@@ -544,7 +544,11 @@ export async function runDispatchCli(
       }
       if (verdict.warning !== undefined) io.stderr(`${verdict.warning}\n`);
     }
-    print(privateReservation ? reservationDryRun : JSON.stringify(parsed.args, null, 2));
+    const checkedInput =
+      checked.conversation === undefined
+        ? parsed.args
+        : { issue: checked.args.issue, ops: checked.conversation };
+    print(privateReservation ? reservationDryRun : JSON.stringify(checkedInput, null, 2));
     return OK;
   }
   const resolved = await callDispatch(session, env, {

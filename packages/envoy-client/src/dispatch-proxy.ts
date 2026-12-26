@@ -298,7 +298,9 @@ function methodRefusal(method: string, path: string, key: string | undefined): s
   if ((DISPATCH_API_METHODS as readonly string[]).includes(method)) {
     const row = writeRoute(method, path);
     if (row !== undefined) {
-      return `${SENDS} ${method} ${quoted} is another write. Send it with dispatch ${row.commands[0]}.`;
+      const choices = row.showAllProxyCommands ? row.commands : row.commands.slice(0, 1);
+      const commands = choices.map((command) => `dispatch ${command}`).join(" or ");
+      return `${SENDS} ${method} ${quoted} is another write. Send it with ${commands}.`;
     }
     if (method === "POST" && isSessionMoveAPIPath(path)) {
       return `${SENDS} Send this session move directly with dispatch api --method POST --path ${path} --body-file -.`;
