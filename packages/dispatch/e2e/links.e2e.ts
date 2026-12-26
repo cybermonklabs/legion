@@ -21,6 +21,7 @@ import {
 import { expectTimeout } from "./expect-timeout";
 import { inboxPane, paneScroller, selectRow } from "./inbox-pane";
 import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
+import { withAlice } from "./users";
 
 const WIDE = { height: 900, width: 1440 };
 
@@ -813,41 +814,19 @@ test("k-link-click: in a folded comment on the Conversation tab and in the spec'
   }
 });
 
-// SLOW(>=2s): four same-tab gestures each observe a five-second window for an unwanted tab.
+// SLOW(>=2s): each folded view observes two five-second windows for unwanted tabs.
 // @firefox: the click each engine sends on a link (k-link-click's first row says why).
 test("k-link-click: in a folded comment on the Conversation tab and in the spec's margin, a click on its web link opens a new page, a click on its dispatch:// link or its key's title moves the page to the other issue, and a Ctrl+click and a middle click on its key's title open it in a new page, the comment staying folded and the pressed link in the page @firefox", async ({
-  context,
-  page,
+  browser,
+  page: conversationPage,
 }) => {
   test.setTimeout(240_000);
   const seed = await seedLinkSpec();
-  await context.route(`${OTHER_SITE}/**`, (route) =>
-    route.fulfill({
-      body: "<!doctype html><title>Another site</title><p>Another site.</p>",
-      contentType: "text/html",
-    })
-  );
-  await page.setViewportSize(WIDE);
   const reference = `dispatch://${seed.other.key}`;
   const margin = await createComment(seed.issueKey, {
     anchor: { artifact: "spec", quote: "names it too" },
     body: `Read [a page elsewhere](${AWAY}), see [the other issue](${reference}) and ${seed.other.key}.`,
   });
-  // The folded card of each comment, as the row above opens it.
-  const places = [
-    {
-      card: () => page.locator(`[data-turn="comment:${seed.commentId}"]`),
-      open: async () => {
-        await page.goto(`/issues/${seed.issueKey}/conversation`);
-      },
-      where: "the Conversation tab's folded comment",
-    },
-    {
-      card: () => page.getByTestId(`margin-comment-${margin.id}`),
-      open: () => openSpec(page, seed.issueKey, "names it too"),
-      where: "the spec margin's folded comment",
-    },
-  ];
   // A click on the web link, and a Ctrl+click and a middle click on the key's title, open a new
   // page and keep the Dispatch page; a click on the `dispatch://` link or on the key's title
   // moves the Dispatch page itself.
@@ -858,25 +837,38 @@ test("k-link-click: in a folded comment on the Conversation tab and in the spec'
     ["the dispatch:// link", "click"],
     ["the key's title", "click"],
   ] as const;
-  for (const { card, open, where } of places) {
+  const checkFoldedLinks = async (
+    page: Page,
+    card: Locator,
+    open: () => Promise<void>,
+    where: string
+  ) => {
+    const context = page.context();
+    await context.route(`${OTHER_SITE}/**`, (route) =>
+      route.fulfill({
+        body: "<!doctype html><title>Another site</title><p>Another site.</p>",
+        contentType: "text/html",
+      })
+    );
+    await page.setViewportSize(WIDE);
     await open();
     const source = page.url();
     for (const [name, how] of presses) {
       const step = `k-link-click: in ${where}, a ${how} on ${name}`;
       await expect(page, `${step} starts at the folded comment's address`).toHaveURL(source);
       // The bare key's title is the last thing the card draws as it opens (the row above).
-      const title = card().locator(`a[data-dispatch-ref="${reference}"]`).nth(1);
+      const title = card.locator(`a[data-dispatch-ref="${reference}"]`).nth(1);
       await expect(title, `k-link-click: ${where} draws the key's title`).toHaveAccessibleName(
         new RegExp(seed.other.title)
       );
       const link =
         name === "the web link"
-          ? card().getByRole("link", { exact: true, name: "a page elsewhere" })
+          ? card.getByRole("link", { exact: true, name: "a page elsewhere" })
           : name === "the dispatch:// link"
-            ? card().locator(`a[data-dispatch-ref="${reference}"]`).first()
+            ? card.locator(`a[data-dispatch-ref="${reference}"]`).first()
             : title;
       await expect(link, `k-link-click: ${where} draws ${name}`).toBeVisible();
-      const folded = card().locator("xpath=descendant-or-self::*[@aria-expanded]").first();
+      const folded = card.locator("xpath=descendant-or-self::*[@aria-expanded]").first();
       await expect(folded, `k-link-click: ${where} is folded`).toHaveAttribute(
         "aria-expanded",
         "false"
@@ -932,7 +924,39 @@ test("k-link-click: in a folded comment on the Conversation tab and in the spec'
         await open();
       }
     }
-  }
+  };
+
+  await withAlice(browser, async (marginPage) => {
+    expect(
+      marginPage.context() !== conversationPage.context(),
+      "folded views have independent popup contexts"
+    ).toBe(true);
+    const conversation = "the Conversation tab's folded comment";
+    const specMargin = "the spec margin's folded comment";
+    const results = await Promise.allSettled([
+      test.step(conversation, () =>
+        checkFoldedLinks(
+          conversationPage,
+          conversationPage.locator(`[data-turn="comment:${seed.commentId}"]`),
+          async () => {
+            await conversationPage.goto(`/issues/${seed.issueKey}/conversation`);
+          },
+          conversation
+        )
+      ),
+      test.step(specMargin, () =>
+        checkFoldedLinks(
+          marginPage,
+          marginPage.getByTestId(`margin-comment-${margin.id}`),
+          () => openSpec(marginPage, seed.issueKey, "names it too"),
+          specMargin
+        )
+      ),
+    ]);
+    for (const result of results) {
+      if (result.status === "rejected") throw result.reason;
+    }
+  });
 });
 
 // SLOW(>=2s): the spec opened three times and a new page loaded.
