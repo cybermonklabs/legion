@@ -12,8 +12,6 @@ apart in listener_docs_test, the one target with that document as data, so an
 edit of the document reruns only them. ORDER_TESTS, the exhaustive answer-order
 walks, each check their orders on every CPU, so each runs alone in a part of its
 own, where it neither starves nor is starved by the timed cases beside it.
-ORDER_NORACE_TESTS repeats the mode-dependent walks on one shared plain binary
-so their full scopes run without race-mode reductions.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
@@ -101,6 +99,19 @@ ORDER_NORACE_TESTS = [
     "TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFrameAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfTwoCopiesUnderTwoFramesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesUnderTwoFramesPartTwoAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesUnderTwoFramesPartThreeAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesUnderTwoFramesPartFourAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesPartTwoAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesPartThreeAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesPartFourAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartTwoAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartThreeAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFramePartFourAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesPartTwoAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesPartThreeAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesPartFourAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesPartFiveAsTheOracleDoes",
 ]
 
 GROUPS = [

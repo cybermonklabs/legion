@@ -72,6 +72,69 @@ func requireRecordAfter(t *testing.T, s orderSequence, n, held int) {
 	}
 }
 
+func TestReusedOrderMetricsKeepCountersLocalAndGaugesAbsolute(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		message orderMessage
+		events  []orderEvent
+		want    orderCounts
+	}{
+		{"an open receipt", orderMessage{age: time.Hour, copies: []orderCopy{{frame: 0}}}, []orderEvent{
+			frameCopy(0, 1), publishCopy(0), replyTo(0, false, bus.RelayReplyReceived),
+			{kind: orderRefused, reason: withheldProjectNotHeld},
+		}, orderCounts{sent: 1, received: 1, refused: 1, refusal: withheldProjectNotHeld, openReceipts: 1, oldestOwed: time.Hour}},
+		{"an awaiting receipt", orderMessage{age: time.Hour, copies: []orderCopy{{frame: 0}}}, []orderEvent{
+			frameCopy(0, 1), publishCopy(0),
+		}, orderCounts{sent: 1, awaiting: 1, oldestOwed: time.Hour}},
+		{"a refusal reason from another release", orderMessage{age: time.Hour, copies: []orderCopy{{frame: 0}}}, []orderEvent{
+			frameCopy(0, 1), publishCopy(0), withheldTo(0, bus.RelayReplyDone, "reason_of_another_release"),
+		}, orderCounts{sent: 1, refused: 1, refusal: "other", acks: 1, awaiting: 1, oldestOwed: time.Hour}},
+		{"a refusal with no reason label", orderMessage{age: time.Hour, copies: []orderCopy{{frame: 0}}}, []orderEvent{
+			frameCopy(0, 1), publishCopy(0), markedTo(0, bus.RelayReplyDone),
+		}, orderCounts{sent: 1, refused: 1, refusal: "other", acks: 1, awaiting: 1, oldestOwed: time.Hour}},
+		{"a stream removal", orderMessage{age: time.Hour, copies: []orderCopy{{frame: 0}}}, []orderEvent{
+			frameCopy(0, 1), publishCopy(0), replyTo(0, false, bus.RelayReplyReceived),
+			{kind: orderRemoved}, {kind: orderRelayEnd},
+		}, orderCounts{sent: 1, received: 1, streamRemoved: 1, openReceiptsTotal: 1}},
+		{"a handover receipt", orderMessage{age: time.Hour, withinBoundary: true, copies: []orderCopy{{frame: 0}}}, []orderEvent{
+			frameCopy(0, 1), publishCopy(0), replyTo(0, false, bus.RelayReplyReceived),
+			replyTo(0, false, bus.RelayReplyNak), {kind: orderRelayEnd},
+		}, orderCounts{sent: 1, handoverReceipts: 1, nak: 1, consumerNaks: 1, openReceiptsTotal: 1}},
+		{"a stored role receipt", orderMessage{role: true, age: time.Hour, receiptSteps: true, copies: []orderCopy{{frame: 0}}}, []orderEvent{
+			frameCopy(0, relayReceiptDeliveries), publishCopy(0), replyTo(0, false, bus.RelayReplyReceived),
+			replyTo(0, false, bus.RelayReplyDone), {kind: orderRelayEnd}, {kind: orderReceiptResult, result: orderReceiptStored},
+		}, orderCounts{sent: 1, redelivered: 1, received: 1, done: 1, roleReceipts: 1, acks: 1}},
+		{"a refused role receipt", orderMessage{role: true, age: time.Hour, receiptSteps: true, copies: []orderCopy{{frame: 0}}}, []orderEvent{
+			frameCopy(0, relayReceiptDeliveries), publishCopy(0), replyTo(0, false, bus.RelayReplyReceived),
+			replyTo(0, false, bus.RelayReplyDone), {kind: orderRelayEnd}, {kind: orderReceiptResult, result: orderReceiptRefused},
+		}, orderCounts{sent: 1, redelivered: 1, received: 1, done: 1, receiptsRefused: 1, acks: 1}},
+		{"an unstored role receipt", orderMessage{role: true, age: time.Hour, receiptSteps: true, copies: []orderCopy{{frame: 0}}}, []orderEvent{
+			frameCopy(0, relayReceiptDeliveries), publishCopy(0), replyTo(0, false, bus.RelayReplyReceived),
+			replyTo(0, false, bus.RelayReplyDone), {kind: orderRelayEnd}, {kind: orderReceiptResult, result: orderReceiptUnstored},
+		}, orderCounts{sent: 1, redelivered: 1, received: 1, done: 1, receiptsNotStored: 1, acks: 1}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fixture := newOrderFixture()
+			s := orderSequence{message: row.message, events: row.events}
+			if failure := fixture.check(s, 0); failure != nil {
+				t.Fatal(failure)
+			}
+			relay := fixture.relay(row.message)
+			defer relay.drain()
+			if got := relay.counts(); got != (orderCounts{}) {
+				t.Fatalf("before the second order the relay counts %+v, want zero counters and absolute empty gauges", got)
+			}
+			for _, e := range row.events {
+				relay.step(e)
+			}
+			if got := relay.counts(); got != row.want {
+				t.Fatalf("the second order counts %+v, want %+v", got, row.want)
+			}
+		})
+	}
+}
+
 // Progress on a taken-over first-handling copy must leave its later done able to complete the
 // entry opened by the replacement copy.
 func TestAProgressBeforeTheDoneOfATakenOverCopyLeavesItsCompletionCounted(t *testing.T) {
