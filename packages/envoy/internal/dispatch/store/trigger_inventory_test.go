@@ -226,6 +226,7 @@ func dispatchTriggers() []triggerListing {
 	for _, event := range []string{"insert", "update", "delete"} {
 		add("document_blocks", "check_states_owe_check_block_"+event, "check_states_owe_check_block", "check states")
 		add("pull_request_heads", "check_states_owe_head_"+event, "check_states_owe_head", "check states")
+		add("issue_role_session_holders", "check_states_owe_ci_role_holders_"+event, "check_states_owe_ci_role_holders", "check states")
 	}
 	add("issue_external_links", "check_states_owe_external_link_write", "check_states_owe_external_link", "check states")
 	add("issue_external_links", "check_states_owe_external_link_update", "check_states_owe_external_link", "check states")

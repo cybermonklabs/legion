@@ -222,6 +222,7 @@ type BlockIndexing struct {
 	firstIndexing                                  bool
 	publicationSeq                                 *int64
 	won                                            bool
+	part                                           bool
 	form                                           versions.Form
 	rule                                           int
 	namesSurvivingRows                             bool
@@ -303,7 +304,7 @@ func (b *BlockIndexing) indexedNodes(blocks []model.ArtifactBlock) ([]model.Arti
 
 func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origins text.Origins, nodes []model.ArtifactBlock, fits []bool, now time.Time) blockTexts {
 	stored, refKey := maps.Clone(index.blocks), b.refKey
-	b.firstIndexing = len(stored) == 0
+	b.firstIndexing = index.unindexed()
 	held := make(map[string]storedBlock, len(nodes))
 	respellable := maps.Clone(index.respellable)
 	var nodeless []nodelessBlock
@@ -498,7 +499,9 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 		return
 	}
 	artifactID, version := b.artifactID, b.version
-	b.queueStand(batch)
+	if !b.part {
+		b.queueStand(batch)
+	}
 	graphstore.QueueNodes(batch, b.stated)
 	if len(b.respelledIDs) > 0 {
 		batch.Queue(fmt.Sprintf("record the blocks version %d of %s holds respelled", version, artifactID), `
@@ -513,22 +516,28 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 		`, artifactID, b.deleted)
 	}
 	if len(b.ids) > 0 {
+		parents, positions := b.takeUpsertPlacements()
 		batch.Queue(fmt.Sprintf("record the blocks version %d of %s changed", version, artifactID), `
-			insert into document_blocks (artifact_id, block_id, node_id, node_kind, node_address, type, text_sha256, excerpt, changed_version, changed_at)
+			insert into document_blocks (artifact_id, block_id, node_id, node_kind, node_address, type, text_sha256, excerpt, changed_version, changed_at, parent_block_id, position)
 			select $1::uuid, b.id, a.ref_key || '#' || b.id,
-			       case when octet_length(a.ref_key || '#' || b.id) <= $9 then $8 end,
-			       case when octet_length(a.ref_key || '#' || b.id) <= $9 then a.ref_key || '#' || b.id end,
-			       b.type, b.sum, b.excerpt, b.since, b.since_at
-			from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::int[], $7::timestamptz[])
-			     as b (id, type, sum, excerpt, since, since_at)
+			       case when b.position is not null or octet_length(a.ref_key || '#' || b.id) <= $9 then $8 end,
+			       case when b.position is not null then $12::text || '#' || b.id
+			            when octet_length(a.ref_key || '#' || b.id) <= $9 then a.ref_key || '#' || b.id end,
+			       b.type, b.sum, b.excerpt, b.since, b.since_at, b.parent, b.position
+			from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::int[], $7::timestamptz[], $10::text[], $11::int[])
+			     as b (id, type, sum, excerpt, since, since_at, parent, position)
 			cross join (select ref_key from artifacts where id = $1::uuid) a
 			on conflict (artifact_id, block_id) do update set
 				type = excluded.type,
 				text_sha256 = excluded.text_sha256,
 				excerpt = excluded.excerpt,
 				changed_version = excluded.changed_version,
-				changed_at = excluded.changed_at
-		`, artifactID, b.ids, b.types, b.sums, b.excerpts, b.since, b.sinceAt, BlockNodeKind, MaxBlockNodeBytes)
+				changed_at = excluded.changed_at,
+				node_kind = case when excluded.position is not null then excluded.node_kind else document_blocks.node_kind end,
+				node_address = case when excluded.position is not null then excluded.node_address else document_blocks.node_address end,
+				parent_block_id = case when excluded.position is not null then excluded.parent_block_id else document_blocks.parent_block_id end,
+				position = coalesce(excluded.position, document_blocks.position)
+		`, artifactID, b.ids, b.types, b.sums, b.excerpts, b.since, b.sinceAt, BlockNodeKind, MaxBlockNodeBytes, parents, positions, b.refKey)
 	}
 	if len(b.textIDs) > 0 {
 		batch.Queue(fmt.Sprintf("record the block texts of version %d of %s", version, artifactID), `
@@ -539,6 +548,9 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 	}
 	b.queueBlockParents(batch)
 	b.queueBlockRefs(batch)
+	if b.part {
+		return
+	}
 	batch.Queue(fmt.Sprintf("record version %d of %s indexed", version, artifactID), `
 		insert into document_indexed_versions (artifact_id, version) values ($1, $2)
 		on conflict (artifact_id, version) do nothing
@@ -927,6 +939,11 @@ func namedNode(refKey, blockID string, fits bool) string {
 		return ""
 	}
 	return blockNodeAddress(refKey, blockID)
+}
+
+func (i BlockIndex) unindexed() bool {
+	return len(i.blocks) == 0 ||
+		i.stand.held && i.stand.version == nil && i.stand.storeVersion == nil && i.stand.latestIndexed == nil
 }
 
 func (i BlockIndex) NodeOf(blockID string) (string, bool) {

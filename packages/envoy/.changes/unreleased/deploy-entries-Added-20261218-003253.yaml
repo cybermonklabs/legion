@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  The secrets broker reads whitespace-separated `BROKER_EXCHANGE_DEPLOY_WORKFLOWS` entries:
+  `<repository>=<repository ID>=<caller path>=<ref>=<recorder path>=<session>`.
+  It issues a deploy token only when GitHub's signed claims match the repository name and
+  numeric ID, the branch ref, the caller and the reusable recorder at that ref. The token
+  names the caller as its service, uses the entry's session, has no person or project, and
+  holds `deploys` as both its project scope and OAuth scope. A direct job or identity
+  mismatch is refused `invalid_request`; asking for `read` or `deploys` is refused
+  `invalid_scope`. Neither path can be listed for another kind of token at any ref.
+  Deploy callers may share the recorder, but it cannot also be a caller. The broker's
+  boot log counts these entries as `deploy_workflows`.
+
+  Dispatch serves a deploys token only on `POST /api/v1/deploys`, `POST /api/v2/deploys`,
+  `GET /api/v1/whoami` and `GET /api/v2/me`. Every other route and `GET /ws/live` answers 403
+  `DEPLOYS_ONLY_TOKEN` before the route does anything. The Envoy listener and the NATS auth
+  service refuse the token. A Dispatch of an older build answers it 401, so move Dispatch to this
+  release before a broker lists a deploy entry.
+time: 2026-12-18T00:32:53Z
+custom:
+    Issue: deploy-entries

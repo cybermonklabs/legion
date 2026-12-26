@@ -372,9 +372,10 @@ func (r *seedRun) reportWords(ctx context.Context) error {
 		return fmt.Errorf("count the candidate words: %w", err)
 	}
 	sort.Slice(hits, func(a, b int) bool { return hits[a].docs < hits[b].docs })
+	limit := min(contracts.SearchKindDepth, len(r.plan.documents))
 	rarest := 0
 	for index, found := range hits {
-		if found.docs > 0 && found.docs < contracts.SearchKindDepth {
+		if found.docs > 0 && found.docs < limit {
 			rarest = index
 		}
 	}
