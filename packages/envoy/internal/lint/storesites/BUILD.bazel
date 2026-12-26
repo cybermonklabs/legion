@@ -5,10 +5,14 @@ load("//bazel/go:defs.bzl", "go_analysis_test", "go_library", "go_tagged_test")
 go_library(
     name = "storesites",
     srcs = [
+        "execution_interfaces.go",
         "find.go",
         "fold.go",
         "index.go",
         "interfaces.go",
+        "ssa.go",
+        "ssa_flow.go",
+        "ssa_values.go",
         "storesites.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/lint/storesites",
@@ -20,7 +24,7 @@ go_library(
         "//packages/envoy/internal/lint/internal/report",
         "//packages/envoy/internal/storesites",
         "@org_golang_x_tools//go/analysis",
-        "@org_golang_x_tools//go/cfg",
+        "@org_golang_x_tools//go/ssa",
         "@org_golang_x_tools//go/types/typeutil",
     ],
 )
@@ -31,16 +35,25 @@ go_analysis_test(
     srcs = [
         "callback_index_test.go",
         "execution_index_test.go",
+        "flow_semantics_test.go",
+        "folded_object_storeaudit_test.go",
         "index_test.go",
         "object_causal_storeaudit_test.go",
+        "request_boundary_storeaudit_test.go",
         "storesites_test.go",
     ],
-    data = glob(["testdata/**"]) + ["//packages/envoy/internal/lint/storesites/testdata/objectcausal:all_files"],  # keep
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/lint/storesites/testdata/objectcausal:all_files",
+        "//packages/envoy/internal/lint/storesites/testdata/objectfolded:all_files",
+        "//packages/envoy/internal/lint/storesites/testdata/requestboundary:all_files",
+    ],  # keep
     embed = [":storesites"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/lint/internal/linttest",
         "//packages/envoy/internal/lint/storesites/testdata/objectcausal",
+        "//packages/envoy/internal/lint/storesites/testdata/objectfolded",
+        "//packages/envoy/internal/lint/storesites/testdata/requestboundary",
         "//packages/envoy/internal/storeaudit",
         "//packages/envoy/internal/storesites",
         "//packages/envoy/internal/testnats",

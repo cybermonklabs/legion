@@ -150,6 +150,8 @@ type Package struct {
 	Hidden           []Hidden
 	Unclassified     []Unclassified
 	InterfaceMethods []methodSite
+	Implementations  []executionImplementation
+	ExecutionMethods []register.Source
 	// Unseen is each function a file the run leaves out declares, where a build with no tag
 	// selects the file.
 	Unseen []string
@@ -162,14 +164,15 @@ type Site struct {
 	Store    string
 	// Folded is false for a site whose store folds to no constant; its Ordinal then counts among
 	// its function's calls of Call that fold to none.
-	Folded    bool
-	Ordinal   int
-	Verbs     []register.Verb
-	Role      register.Role
-	NativeAPI string
-	At        report.Site
-	Origin    register.Origin
-	Runtime   []register.Location
+	Folded      bool
+	Ordinal     int
+	Verbs       []register.Verb
+	Role        register.Role
+	NativeAPI   string
+	NativeCalls []string
+	At          report.Site
+	Origin      register.Origin
+	Runtime     []register.Location
 }
 
 // Hidden is an interface method whose calls the rule cannot follow: its implementation, Through,
@@ -201,6 +204,8 @@ func summarise(pass *analysis.Pass, list register.List) *census {
 	own := Package{Path: pass.Pkg.Path(), Unseen: unseen(pass)}
 	if pass.Pkg.Path() != recorder {
 		f := newFinder(pass, list, files)
+		own.ExecutionMethods = f.executionMethodSources()
+		own.Implementations = f.executionInterfaceUses(files, closure)
 		own.Sites, own.Unclassified = f.sites(files)
 		own.InterfaceMethods = interfaceMethods(pass, files)
 		own.Hidden = f.hidden(files, closure)
@@ -278,7 +283,7 @@ func (f *finder) sites(files []*ast.File) ([]Site, []Unclassified) {
 		source, _ := report.SiteOf(f.pass, origin)
 		positions = append(positions, at)
 		allocated = append(allocated, register.Obligation{
-			Function: found.function, Call: found.call, Store: found.store, Folded: found.folded, Verbs: found.verbs, Role: found.role, NativeAPI: found.nativeAPI,
+			Function: found.function, Call: found.call, Store: found.store, Folded: found.folded, Verbs: found.verbs, Role: found.role, NativeAPI: found.nativeAPI, NativeCalls: found.nativeCalls,
 			Origin: register.Origin{Path: source.Path, Line: source.Line, Column: source.Column}, Runtime: locations[origin],
 		})
 	}
@@ -286,7 +291,7 @@ func (f *finder) sites(files []*ast.File) ([]Site, []Unclassified) {
 	sites := make([]Site, len(allocated))
 	for i, site := range allocated {
 		sites[i] = Site{
-			Function: site.Function, Call: site.Call, Store: site.Store, Folded: site.Folded, Ordinal: site.Ordinal, Verbs: site.Verbs, Role: site.Role, NativeAPI: site.NativeAPI,
+			Function: site.Function, Call: site.Call, Store: site.Store, Folded: site.Folded, Ordinal: site.Ordinal, Verbs: site.Verbs, Role: site.Role, NativeAPI: site.NativeAPI, NativeCalls: site.NativeCalls,
 			At: positions[i], Origin: site.Origin, Runtime: site.Runtime,
 		}
 	}
@@ -301,9 +306,15 @@ func (f *finder) exportFacts() {
 			continue
 		}
 		sum := f.summarize(fn)
-		invocations := f.callbackCalls(fn, nil)
-		if len(sum.returns) > 0 || len(sum.entries) > 0 || len(invocations) > 0 || len(f.callbackExits[fn]) > 0 {
-			f.pass.ExportObjectFact(fn, &funcFact{Returns: sum.returns, Entries: sum.entries, Invocations: invocations, Exits: f.callbackExits[fn]})
+		execution := f.execution
+		var fact *executionFact
+		if execution != nil {
+			if id := execution.objects[fn.Origin()]; id != "" {
+				fact = execution.fact(id)
+			}
+		}
+		if len(sum.returns) > 0 || len(sum.entries) > 0 || fact != nil {
+			f.pass.ExportObjectFact(fn, &funcFact{Returns: sum.returns, Entries: sum.entries, Execution: fact})
 		}
 	}
 }
@@ -452,7 +463,7 @@ func judge(pass *analysis.Pass, list register.List, closure *census) {
 	}
 	for _, pkg := range closure.Packages {
 		entries := listed[pkg.Path]
-		matches, matched := register.Match(obligations(pkg.Sites), entries)
+		matches, matched, assignments := register.Match(obligations(pkg.Sites), entries)
 		for i, site := range pkg.Sites {
 			if !site.Folded {
 				continue
@@ -472,8 +483,18 @@ func judge(pass *analysis.Pass, list register.List, closure *census) {
 				checkVerbs(pass, pkg.Path, site, entries[index])
 			}
 			if len(matches[i]) == 0 {
-				reportSite(pass, site.At, "%s %s calls %s on a store that folds to no constant %s: list it once for each store it can take, as %s, in %s, or take the store as a parameter of a helper",
-					pkg.Path, site.Function, site.Call, verbList(site.Verbs), entryOf(pkg.Path, site, "<store>"), sitesFile)
+				var details strings.Builder
+				for _, store := range slices.Sorted(maps.Keys(assignments[i])) {
+					if assignments[i][store] == site.Ordinal {
+						continue
+					}
+					suggestion := site
+					suggestion.Ordinal = assignments[i][store]
+					fmt.Fprintf(&details, "; if the unknown store is %s, its independent obligation uses %s",
+						store, entryOf(pkg.Path, suggestion, store))
+				}
+				reportSite(pass, site.At, "%s %s calls %s on a store that folds to no constant %s: list it once for each store it can take, as %s, in %s, or take the store as a parameter of a helper%s",
+					pkg.Path, site.Function, site.Call, verbList(site.Verbs), entryOf(pkg.Path, site, "<store>"), sitesFile, details.String())
 			}
 		}
 		for index, entry := range entries {

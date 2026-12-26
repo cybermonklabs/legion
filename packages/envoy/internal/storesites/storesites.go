@@ -16,8 +16,10 @@
 // module function or method by its own), its store and its ordinal: the index, in source order,
 // among the calls of that function with the same callee and store. A call whose store folds to
 // no constant counts among the function's calls of that callee whose store folds to none, and has
-// one entry for each store it can take. A call that names no store (STREAM.NAMES, STREAM.LIST)
-// has the store "".
+// one entry for each store it can take. Concrete-store matching reserves distinct assignments
+// before giving a colliding unknown target the lowest unused ordinal in source order, so a
+// same-bucket object link cannot consume its receiver's key. A call that names no store
+// (STREAM.NAMES, STREAM.LIST) has the store "".
 package storesites
 
 import (

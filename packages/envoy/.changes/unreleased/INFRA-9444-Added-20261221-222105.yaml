@@ -28,13 +28,14 @@ body: |-
   The store audit matches each observed request to one server-confirmed record on its source
   connection, rejects serving processes that exit early, and observes retried missing-store opens.
   Its derived source index uses the analyzer's typed call allocation and register matching.
-  Callable aliases, constrained callbacks and closure captures retain their reaching bindings and
-  guarded invocation paths. Attribution rejects indistinguishable competing origins without
-  crediting a replaced or unused callback, while preserving legitimate helper-level credits.
-  Repeated object reads retain independent receiver and linked-target attribution through helpers,
-  including same-bucket links, their observed verbs and native causal frames.
-  Requests sent by a caller's trace observer retain their nested caller and native object-link
-  recursion without duplicating the adopted outer caller.
+  Go SSA preserves callable aliases, constrained callbacks, closure captures, deferred effects and
+  control-dependent invocation paths. Attribution requires one connected execution of a confirmed
+  request and rejects indistinguishable competing origins without crediting a replaced or unused
+  callback.
+  Repeated object reads retain independent receiver and linked-target keys through helpers,
+  including same-bucket links, their observed verbs and native operations.
+  Requests sent by a caller's trace observer retain their nested ancestry but prove only their own
+  native invocation, not the outer request.
   One cached Bazel action runs the generator from its staged source with the selected SDK and
   offline module proxy. The audit requires that declared input and prebuilt binaries; missing or
   mismatched inputs fail rather than accepting an external direct-Go index or syntax-only keys.
