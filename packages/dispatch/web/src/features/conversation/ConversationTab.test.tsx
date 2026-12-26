@@ -4137,11 +4137,18 @@ for (const { cause, replaced } of [
     };
     const walk: string[] = [];
     const replacedRead = Promise.withResolvers<void>();
+    const firstOlderRead = Promise.withResolvers<void>();
+    const readAgain = Promise.withResolvers<void>();
     answerRequests(
       http.get("/api/v1/issues/:key/comments", async ({ request }) => {
         const page = new URL(request.url).searchParams.get("before") ?? "first";
         walk.push(page);
         if (replaced && walk.length === 1) await replacedRead.promise;
+        if (!replaced && page === "older-1") {
+          await (walk.filter((read) => read === "older-1").length === 1
+            ? firstOlderRead.promise
+            : readAgain.promise);
+        }
         return Response.json(pages[page as keyof typeof pages]);
       })
     );
@@ -4174,6 +4181,8 @@ for (const { cause, replaced } of [
       notifications = holdNotifications();
       await reach();
       await waitFor(() => expect(walk).toEqual(["older-1"]));
+      await reach();
+      firstOlderRead.resolve();
       if (replaced) void queryClient.invalidateQueries({ queryKey: pagesKey });
       await waitFor(() => {
         const state = queryClient.getQueryState(pagesKey);
@@ -4208,6 +4217,8 @@ for (const { cause, replaced } of [
       expect(walk).toEqual([...(replaced ? ["older-1", "first"] : []), "older-1", "older-2"]);
     } finally {
       replacedRead.resolve();
+      firstOlderRead.resolve();
+      readAgain.resolve();
       notifications?.tell();
       await act(async () => {
         cleanup();

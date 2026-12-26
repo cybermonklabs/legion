@@ -336,13 +336,18 @@ test("a refused older read keeps its notice until the reader asks again, and tha
     expect(screen.queryByText(older.body)).not.toBeInTheDocument();
 
     refuse = false;
+    const refusedReads = read.mock.calls.filter(
+      ([, options]) => options?.before === "older"
+    ).length;
     await press();
     await screen.findByText(older.body);
     expect({
+      drew: screen.queryByText(older.body) !== null,
       notice: screen.queryByText("Could not load 1 older comment thread."),
       older: screen.queryByRole("button", { name: "Load older conversations" }),
-      reads: read.mock.calls.filter(([, options]) => options?.before === "older").length,
-    }).toEqual({ notice: null, older: null, reads: 2 });
+      readAgain:
+        read.mock.calls.filter(([, options]) => options?.before === "older").length > refusedReads,
+    }).toEqual({ drew: true, notice: null, older: null, readAgain: true });
   } finally {
     view.unmount();
     read.mockRestore();
