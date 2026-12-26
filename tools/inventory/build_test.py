@@ -66,25 +66,56 @@ COMPUTED_CASE_NAMES = ("HTTP Stop no-answer response: cause is not text",
 # `casecap.bun_timeouts.parse_sources` wrote these rows; `BunRowsContractTests` holds them to it.
 CONTRACTS_BUN_ROWS = {
     COMPUTED_SOURCE: {
-        "calls": [{
-            "id": [COMPUTED_SOURCE, "`HTTP Stop no-answer response: ${name}`"],
-            "key": '["`HTTP Stop no-answer response: ${name}`",1]',
-            "kind": "row", "line": 7, "literal": None, "map": None, "preloadMode": None,
-            "raw": None, "resolved": None, "table": False,
-        }],
+        "calls": [
+            {
+                "computed": True,
+                "id": [
+                    COMPUTED_SOURCE,
+                    "`HTTP Stop no-answer response: ${name}`"
+                ],
+                "key": "[\"`HTTP Stop no-answer response: ${name}`\",1]",
+                "kind": "row",
+                "line": 7,
+                "literal": None,
+                "map": None,
+                "preloadMode": None,
+                "raw": None,
+                "resolved": None,
+                "table": False
+            }
+        ],
+        "computedNames": True,
         "problems": [],
-        "staticRows": None,
+        "staticRows": []
     },
     STATIC_SOURCE: {
-        "calls": [{
-            "id": [STATIC_SOURCE, STATIC_CASE_NAME],
-            "key": '["digests every length as node:crypto\'s SHA-256 does",1]',
-            "kind": "row", "line": 5, "literal": None, "map": None, "preloadMode": None,
-            "raw": None, "resolved": None, "table": False,
-        }],
+        "calls": [
+            {
+                "computed": False,
+                "id": [
+                    STATIC_SOURCE,
+                    "digests every length as node:crypto's SHA-256 does"
+                ],
+                "key": "[\"digests every length as node:crypto's SHA-256 does\",1]",
+                "kind": "row",
+                "line": 5,
+                "literal": None,
+                "map": None,
+                "preloadMode": None,
+                "raw": None,
+                "resolved": None,
+                "table": False
+            }
+        ],
+        "computedNames": False,
         "problems": [],
-        "staticRows": [[STATIC_SOURCE, STATIC_CASE_NAME]],
-    },
+        "staticRows": [
+            [
+                STATIC_SOURCE,
+                "digests every length as node:crypto's SHA-256 does"
+            ]
+        ]
+    }
 }
 
 BINARY = "//p:api_inner"
@@ -819,6 +850,23 @@ class BunComputedNameTests(unittest.TestCase):
         target = self.build_with(hand=[{"target": CONTRACTS, "case": case,
                                         "reason": "a row of the file that needs none"}])
         self.assertEqual([row["listed"] for row in target["computed"]], [False])
+
+    def test_the_literal_names_of_a_computed_name_file_are_expected_tests(self):
+        """A file that registers one name the code computes still names the others literally.
+        Leaving those out is what the verification forbids: a computed name is left out, not
+        every literal name beside it."""
+        rows = {
+            COMPUTED_SOURCE: dict(CONTRACTS_BUN_ROWS[COMPUTED_SOURCE],
+                                  staticRows=[[COMPUTED_SOURCE, "a name the file does write"]]),
+            STATIC_SOURCE: CONTRACTS_BUN_ROWS[STATIC_SOURCE],
+        }
+        target = self.build_with(rows=rows)
+        literal = evidence.bun_case_id([COMPUTED_SOURCE, "a name the file does write"])
+        self.assertIn(literal, [test["name"] for test in target["tests"]])
+        row, = [test for test in target["tests"] if test["name"] == literal]
+        self.assertEqual(row["evidence"], ["source"])
+        self.assertEqual([entry["site"] for entry in target["computed"]], [COMPUTED_SOURCE])
+        self.assertEqual(target["status"], "complete")
 
     def test_a_file_the_scan_gave_no_row_for_is_unknown(self):
         """A source that was never read is not the same ignorance as a computed name: nothing

@@ -439,7 +439,7 @@ def _bun_target(target, *, bun_rows, testlogs_dir, skips, skips_path, hand):
         if row is None:
             unknown.append(f"{label}: {path}: no scan of the source, so it names no case")
             continue
-        if row["staticRows"] is None:
+        if row.get("computedNames"):
             prefix = _bun_file_prefix(path)
             out["computed"].append({
                 "site": path,
@@ -447,8 +447,9 @@ def _bun_target(target, *, bun_rows, testlogs_dir, skips, skips_path, hand):
                 "expression": "a computed Bun test name",
                 "listed": any(case.startswith(prefix) for case in hand_cases),
             })
-            continue
-        for parts in row["staticRows"]:
+        # The rows the scan read are the names the file registers literally. A file that also
+        # computes a name still names these, and only the computed one is left out.
+        for parts in row.get("staticRows") or ():
             static.add(evidence.bun_case_id(parts))
 
     for name in sorted(run_cases | static | hand_cases):
