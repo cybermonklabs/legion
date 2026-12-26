@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Publish Dispatch's keyed-handler run limit for clients and the Go server to share.
+time: 2026-12-08T23:11:37Z
+custom:
+    Issue: pr8233

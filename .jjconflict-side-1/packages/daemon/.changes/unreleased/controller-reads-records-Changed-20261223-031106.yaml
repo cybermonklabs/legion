@@ -1,0 +1,5 @@
+kind: Changed
+body: The controller's role prompt tells it to read open requests from Dispatch rather than expect them in the prompt.
+time: 2026-12-23T03:11:06Z
+custom:
+    Issue: INFRA-3570

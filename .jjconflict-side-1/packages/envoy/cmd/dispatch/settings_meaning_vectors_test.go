@@ -1,0 +1,34 @@
+package main
+
+import (
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+)
+
+var _ = declareSettingReaderCases(map[string]func(t *testing.T){
+	"DISPATCH_MEANING_FILL_DUTY": func(t *testing.T) {
+		for value, want := range map[string]float64{"": api.DefaultMeaningVectorsPacing.Duty, " ": api.DefaultMeaningVectorsPacing.Duty,
+			"0.5": 0.5, " 1 ": 1, "0.01": 0.01, "0.001": 0.001} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_MEANING_FILL_DUTY": value}); boot.MeaningVectorsFillPacing.Duty != want {
+				t.Errorf("DISPATCH_MEANING_FILL_DUTY=%q: got %v, want %v", value, boot.MeaningVectorsFillPacing.Duty, want)
+			}
+		}
+		for _, value := range []string{"0", "-0.1", "1.5", "NaN", "a quarter", "25%", "0.0009", "1e-12"} {
+			refusedWith(t, map[string]string{"DISPATCH_MEANING_FILL_DUTY": value},
+				`DISPATCH_MEANING_FILL_DUTY="`+value+`" (expected a number from 0.001 to 1`)
+		}
+	},
+	"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": func(t *testing.T) {
+		for value, want := range map[string]int64{"": api.DefaultMeaningVectorsPacing.WALBytesPerSecond,
+			" ": api.DefaultMeaningVectorsPacing.WALBytesPerSecond, "1048576": 1048576, " 1 ": 1} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": value}); boot.MeaningVectorsFillPacing.WALBytesPerSecond != want {
+				t.Errorf("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND=%q: got %v, want %v", value, boot.MeaningVectorsFillPacing.WALBytesPerSecond, want)
+			}
+		}
+		for _, value := range []string{"0", "-1", "2MiB", "1.5", "9223372036854775808"} {
+			refusedWith(t, map[string]string{"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": value},
+				`DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND="`+value+`" (expected a positive whole number of bytes`)
+		}
+	},
+})

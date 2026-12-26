@@ -1,0 +1,183 @@
+package supervise
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+)
+
+func closingHarness(t *testing.T) *harness {
+	t.Helper()
+	h := newBareHarness(t)
+	c := queuedClaim()
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	return h
+}
+
+func TestAnIssueCloseRetiresTheClaimAndKeepsItsSessionForAReopen(t *testing.T) {
+	t.Parallel()
+	for _, state := range []ClaimState{StateRegistered, StateReady, StateWorking, StateIdle, StateSuspended} {
+		t.Run(string(state), func(t *testing.T) {
+			h := newHarness(t)
+			h.reach(state)
+			before := h.claim()
+			if before.Session != session || before.SessionFile != sessionFile {
+				t.Fatalf("claim %+v before the close, want its session recorded", before)
+			}
+
+			h.must(RequestIssueClose{Claim: testToken})
+
+			released := h.wantCalls("Release", 1)[0].Released
+			switch {
+			case released.Claim != testToken:
+				t.Errorf("released %+v, want %s", released, testToken)
+			case before.Locator == nil && released.Locator != nil:
+				t.Errorf("released %+v, want no locator for a claim with no process", released)
+			case before.Locator != nil && (released.Locator == nil || *released.Locator != *before.Locator):
+				t.Errorf("released %+v, want the process %+v", released, before.Locator)
+			}
+			h.wantState(StateRetired)
+			if c := h.claim(); c.Session != session || c.SessionFile != sessionFile || c.Locator != nil {
+				t.Errorf("claim %+v after the close, want it retired with its session, its resume path and no locator", c)
+			}
+			if stored := h.store.load(testToken); stored.State != StateRetired || stored.Session != session || stored.SessionFile != sessionFile {
+				t.Errorf("stored %+v, want the retired claim with its session and resume path kept", stored)
+			}
+		})
+	}
+}
+
+func TestAnIssueCloseWhoseReleaseFailsKeepsTheClaimForTheRetry(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateIdle)
+	h.rt.FailRelease(errBoom)
+
+	if err := h.handle(RequestIssueClose{Claim: testToken}); err == nil {
+		t.Fatal("the close succeeded, want the runtime's refusal")
+	}
+	h.wantState(StateIdle)
+	if c := h.claim(); c.Session != session || c.SessionFile != sessionFile {
+		t.Fatalf("claim %+v after the refused release, want its session kept", c)
+	}
+
+	h.rt.FailRelease(nil)
+	h.must(RequestIssueClose{Claim: testToken})
+	h.wantState(StateRetired)
+	if c := h.claim(); c.Session != session || c.SessionFile != sessionFile {
+		t.Fatalf("claim %+v after the retried close, want its session kept", c)
+	}
+}
+
+func TestAnIssueCloseOfARetiredClaimKeepsItsSessionAndWritesNothing(t *testing.T) {
+	t.Parallel()
+	h := closingHarness(t)
+	h.reach(StateIdle)
+	h.must(RequestTreeClose{Claim: testToken})
+	h.wantState(StateRetired)
+	if c := h.claim(); c.Session != session || c.SessionFile != sessionFile {
+		t.Fatalf("claim %+v after the tree close, want its session kept", c)
+	}
+	calls := len(h.rt.Calls())
+	puts := len(h.store.history())
+
+	h.must(RequestIssueClose{Claim: testToken})
+
+	h.wantState(StateRetired)
+	if c := h.claim(); c.Session != session || c.SessionFile != sessionFile {
+		t.Errorf("claim %+v after the issue close, want its session kept whole", c)
+	}
+	if stored := h.store.load(testToken); stored.Session != session || stored.SessionFile != sessionFile {
+		t.Errorf("stored %+v, want the session kept whole", stored)
+	}
+	if got := h.rt.Calls()[calls:]; len(got) > 0 {
+		t.Errorf("asked the runtime %v, want nothing of a retired claim", got)
+	}
+	if got := len(h.store.history()) - puts; got != 0 {
+		t.Errorf("wrote the claim %d times, want nothing to write", got)
+	}
+
+	h.must(RequestIssueClose{Claim: testToken})
+	if got := len(h.store.history()) - puts; got != 0 {
+		t.Errorf("a second close of the claim wrote it %d times, want nothing to write", got)
+	}
+}
+
+func TestAReopenedClaimResumesTheSessionItKept(t *testing.T) {
+	t.Parallel()
+	h := closingHarness(t)
+	h.reach(StateIdle)
+	h.must(RequestIssueClose{Claim: testToken})
+	h.restart()
+
+	h.must(RequestRetry{Claim: testToken})
+
+	h.wantState(StateLaunching)
+	h.wantCalls("Resume", 1)
+	if last := h.lastStartCall(); last.Method != "Resume" || last.Spec.ResumeSessionFile != sessionFile {
+		t.Errorf("the relaunch was %s %+v, want a resume of %s", last.Method, last.Spec, sessionFile)
+	}
+	if built := h.specs.last(t); built.Session != session || built.SessionFile != sessionFile {
+		t.Errorf("the relaunch was built for %+v, want the session it kept whole", built)
+	}
+}
+
+func TestAReopenedClaimWhoseSessionTheStoreLostStartsFreshAndReportsIt(t *testing.T) {
+	t.Parallel()
+	var reported []string
+	h := newBareHarness(t)
+	h.deps.SessionLost = func(_ Claim, _ SessionLoss, detail string) { reported = append(reported, detail) }
+	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		t.Fatal(err)
+	}
+	h.start(queuedClaim())
+	h.reach(StateIdle)
+	h.must(RequestIssueClose{Claim: testToken})
+	h.rt.ScriptResume(fake.SpawnResult{Err: fmt.Errorf("resume %s: %w: the issue's volume went with its pod", testToken, runtime.ErrSessionFileMissing)})
+
+	h.must(RequestRetry{Claim: testToken})
+
+	h.wantState(StateLaunching)
+	h.wantCalls("Resume", 1)
+	spawn := h.wantCalls("Spawn", 2)[1]
+	if spawn.Spec.ResumeSessionFile != "" {
+		t.Errorf("the fresh start is %+v, want it to resume nothing", spawn.Spec)
+	}
+	if c := h.claim(); c.Session != "" || c.SessionFile != "" {
+		t.Errorf("claim %+v after the lost session, want it recording none", c)
+	}
+	if built := h.specs.last(t); built.SessionLost != SessionLossGone {
+		t.Error("the fresh agent's spec was built for a claim that does not know its session was lost")
+	}
+	if len(reported) != 1 || !strings.Contains(reported[0], session) {
+		t.Fatalf("the loss was reported %v, want it told once and naming the session", reported)
+	}
+	h.wantBudgets(Budgets{})
+}
+
+func TestAnUnstartedTreeCloseLeavesAClaimAStartHasRunAgainst(t *testing.T) {
+	t.Parallel()
+	t.Run("unstarted: retired", func(t *testing.T) {
+		h := newHarness(t)
+		if !h.claim().Unstarted() {
+			t.Fatalf("the queued claim is not unstarted: %+v", h.claim())
+		}
+		h.must(RequestTreeClose{Claim: testToken, IfUnstarted: true})
+		h.wantState(StateRetired)
+	})
+	t.Run("a start has run against it since: left alone", func(t *testing.T) {
+		h := newHarness(t)
+		h.reach(StateReady)
+		if h.claim().Unstarted() {
+			t.Fatal("a ready claim reads as unstarted")
+		}
+		h.must(RequestTreeClose{Claim: testToken, IfUnstarted: true})
+		h.wantState(StateReady)
+	})
+}

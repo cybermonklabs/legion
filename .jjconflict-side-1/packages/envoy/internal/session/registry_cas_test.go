@@ -1,0 +1,109 @@
+package session
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+)
+
+func podRegistries(t *testing.T) (a, b *SessionRegistry) {
+	t.Helper()
+	open := func(name string) *SessionRegistry {
+		t.Helper()
+		client := setupNATS(t)
+		reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
+		if err != nil {
+			t.Fatalf("open pod %s's session registry: %v", name, err)
+		}
+		t.Cleanup(reg.StopWatch)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := reg.WaitForCacheReady(ctx); err != nil {
+			t.Fatalf("warm pod %s's session cache: %v", name, err)
+		}
+		return reg
+	}
+	return open("a"), open("b")
+}
+
+func storedSession(t *testing.T, reg *SessionRegistry, sessionID string) map[string]json.RawMessage {
+	t.Helper()
+	entry, err := reg.watcher.KV().Get(sessionID)
+	if err != nil {
+		t.Fatalf("read %s from the session bucket: %v", sessionID, err)
+	}
+	var stored map[string]json.RawMessage
+	if err := json.Unmarshal(entry.Value(), &stored); err != nil {
+		t.Fatalf("decode %s's stored registration %s: %v", sessionID, entry.Value(), err)
+	}
+	return stored
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAStoredFieldThisBuildDoesNotKnowSurvivesAHeartbeatOnAPodWhoseCacheTrails(t *testing.T) {
+	t.Parallel()
+	a, b := podRegistries(t)
+	const sessionID = "ses_contended"
+	if err := b.Put(sessionID, SessionEntry{MachineID: "box-a", Dir: "/work"}); err != nil {
+		t.Fatalf("the session registers through pod B: %v", err)
+	}
+	b.StopWatch()
+	if _, err := a.watcher.KV().Put(sessionID, fmt.Appendf(nil, `{"session_id":%q,"machine_id":"box-a","dir":"/work","updated_at":%d,"projects":null,"future_field":{"kept":true}}`, sessionID, time.Now().UnixMilli())); err != nil {
+		t.Fatalf("a newer build's pod stores the registration: %v", err)
+	}
+	if err := b.Put(sessionID, SessionEntry{MachineID: "box-a", Dir: "/work", Title: "planner"}); err != nil {
+		t.Fatalf("heartbeat through pod B: %v", err)
+	}
+	stored := storedSession(t, a, sessionID)
+	if got := string(stored["future_field"]); got != `{"kept":true}` {
+		t.Fatalf("future_field after pod B's stale heartbeat = %q, want {\"kept\":true}; stored %v", got, stored)
+	}
+	if got := string(stored["title"]); got != `"planner"` {
+		t.Fatalf("title after pod B's stale heartbeat = %s, want the heartbeat's", got)
+	}
+}
+
+type conflictingSessionKV struct {
+	natsgo.KeyValue
+	writes int
+}
+
+func (kv *conflictingSessionKV) race(key string) {
+	_, _ = kv.KeyValue.Put(key, []byte(`{"port":7,"machine_id":"box-b"}`))
+}
+
+func (kv *conflictingSessionKV) Create(key string, value []byte) (uint64, error) {
+	kv.writes++
+	kv.race(key)
+	return kv.KeyValue.Create(key, value)
+}
+
+func (kv *conflictingSessionKV) Update(key string, value []byte, last uint64) (uint64, error) {
+	kv.writes++
+	kv.race(key)
+	return kv.KeyValue.Update(key, value, last)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestASessionWriteThatLosesEveryRaceIsAConflict(t *testing.T) {
+	t.Parallel()
+	a, _ := podRegistries(t)
+	const sessionID = "ses_raced"
+	if err := a.Put(sessionID, SessionEntry{Port: 7, MachineID: "box-a"}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	racing := &conflictingSessionKV{KeyValue: a.watcher.KV().Legacy()}
+	useKV(t, a, racing)
+	err := a.Put(sessionID, SessionEntry{Port: 7, MachineID: "box-a"})
+	if !errors.Is(err, ErrWriteConflict) {
+		t.Fatalf("Put while every write races = %v, want ErrWriteConflict", err)
+	}
+	if racing.writes != entryWriteLosses {
+		t.Fatalf("Put made %d write attempts, want %d", racing.writes, entryWriteLosses)
+	}
+}

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Document edits now check the exact markdown they store with the upload read-back rules, reject new
+  unreadable content, and keep existing unreadable blocks editable. The markdown writer can combine
+  spellings within a paragraph, and edited lists and tables keep their derived attributes in step
+  with the stored text.
+time: 2026-12-08T22:39:33Z
+custom:
+    Issue: pr8228

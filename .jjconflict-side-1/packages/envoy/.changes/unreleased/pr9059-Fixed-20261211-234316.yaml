@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  After the listener's session-consumer connection reconnects in place, a message stored after the
+  session relay's restart now reaches its session at once and in stream order. Before, while the
+  server had not yet read the old connection's close, as behind a proxy or load balancer that
+  keeps the server's end of a connection open, the restart kept the session's consumer and with it
+  the server's old pull request, and the server handed the next message to that request, into a
+  socket nobody reads: the session got the message only after the consumer's 60-second ack wait,
+  behind messages stored later. The restart after a pull lost with its connection now creates the
+  consumer again at its ack floor (in the fresh consumer-names mode, replaces it) whenever the
+  server reports a waiting pull request for it, which takes the old request with it, and keeps the
+  consumer as before when none is waiting.
+time: 2026-12-11T23:43:16Z
+custom:
+    Issue: pr9059

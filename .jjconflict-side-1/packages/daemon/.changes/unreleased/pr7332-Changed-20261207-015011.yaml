@@ -1,0 +1,28 @@
+kind: Changed
+body: |-
+  The merger, through `legion-pr-state`, takes an entry out of the merge queue, or enters the
+  same head again, only where its text says so, and never to change the
+  entry's place in the queue. A merge group's job is never run again. After a `failed_checks`
+  removal, the log of the job that decided each failed required check decides the cause, once the
+  merger leaves out a check that the removal itself ended or that its own run's cancel ended. A
+  failure of the change itself sends the issue back. A failure that the base's newer code causes
+  gets a merge of the base that adapts the change, never git's own merge of the head and the base's
+  tip alone. A check that fails on the base too is a wait, with nothing pushed and nothing taken
+  out. For a cause that is not the entry's fault (`runner shutdown`, `lost communication`,
+  `cancelled from outside` or `flaky test`), the merger enters the head that the daemon's message
+  names again, once for each removal, and records it in a comment whose first line starts
+  `Merge queue entry entered again at <head> for removal <id>:` and that names the deciding job and
+  the sign, so a second message of the same removal makes no second entry. The third removal of one
+  head with the same deciding job and sign gets no entry again: the merger posts a comment whose
+  first line starts `Merge queue entry not entered again at <head> for removal <id>:` and tells its
+  architect once. An entry that GitHub keeps `UNMERGEABLE` on a failed merge group is reported and
+  not taken out, since a later passing group can still merge it; a clean entry kept `UNMERGEABLE`
+  with no merge group still gets one entry again for each head. For a queued entry,
+  `mergeStateStatus` `DIRTY` or a merge-forward message alone takes nothing out: the merger first
+  tests the head on the tip of the base with `git merge-tree`, and a clean merge keeps the entry in
+  the queue. A closed design gate no longer takes a queued entry out or stops a merge already at
+  work: it holds only a merger that has not started, and approved design news that
+  makes the head stale moves the issue back like any other head that must change.
+time: 2026-12-07T01:50:11Z
+custom:
+  Issue: pr7332

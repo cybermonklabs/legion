@@ -1,0 +1,53 @@
+{
+  "properties": {
+    "artifact": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "kind": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "priority": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "project": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "read_through": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "urgency": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "type": "object"
+}

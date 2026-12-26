@@ -1,0 +1,5 @@
+kind: Removed
+body: Legion worker images no longer ship the personal `sdd` skill. They still include Legion's own role skills.
+time: 2026-12-24T04:32:08Z
+custom:
+    Issue: pr13218

@@ -1,0 +1,424 @@
+package workflow
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+func TestEveryPhaseHolderAndTheRootArchitectAreToldTheGateClosedAndOpened(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 4, Status: "in_progress", Rank: "U"}, phase.Planning)
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: "LEGION-208", Project: "LEGION", Title: "a child under test", Parent: new("LEGION-208"), Phase: phase.Testing,
+		Generation: 4, Status: "testing", Rank: "V"}, phase.Testing)
+	seedIssue(t, pool, record.Issue{Key: "LEGION-210", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: "LEGION-208", Project: "LEGION", Title: "a child not started", Parent: new("LEGION-208"), Phase: phase.Admitted,
+		Generation: 4, Status: "todo", Rank: "W"})
+	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
+	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
+	took3 := map[record.DesignStep]int{record.DesignStepSpec: 3}
+	seedTold(t, pool, "LEGION-208", record.AudienceHolder, took3)
+	seedTold(t, pool, "LEGION-209", record.AudienceHolder, took3)
+	seedTold(t, pool, "LEGION-208", record.AudienceArchitect, took3)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+
+	applyMirrored(t, pool, engine, "version-4", intake.DispatchArtifact{
+		Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactVersion, Version: 4})
+	assertOpeningsOwed(t, pool, "LEGION-208")
+	applyMirrored(t, pool, engine, "approved-4", intake.DispatchArtifact{
+		Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 4, Actor: askPerson})
+
+	closed := gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false)
+	assertRoleMessages(t, pool, "LEGION-208", []record.RoleMessage{
+		{Role: treeRoleToken(t, "LEGION-208", claim.RolePlanner), Body: closed},
+		{Role: treeRoleToken(t, "LEGION-208", claim.RoleArchitect), Body: closed},
+	})
+	assertRoleMessages(t, pool, "LEGION-209", []record.RoleMessage{
+		{Role: treeRoleToken(t, "LEGION-209", claim.RoleTester), Body: closed},
+	})
+	assertRoleMessages(t, pool, "LEGION-210", nil)
+	assertOpeningsOwed(t, pool, "LEGION-208", "LEGION-208/architect", "LEGION-208/holder", "LEGION-209/holder")
+	assertOutboxCount(t, pool, "design_changes", 1)
+}
+
+func TestTheDesignApprovedNoticeTellsARebuiltArchitectItOwnsTheWork(t *testing.T) {
+	t.Parallel()
+	alice := dispatch.Actor{Kind: "user", ID: "alice"}
+	for _, opening := range []struct {
+		name  string
+		facts []intake.Fact
+	}{
+		{name: "an approval of the registered version", facts: []intake.Fact{
+			intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4},
+			stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 7}),
+		}},
+		{name: "a registration that carries the approval", facts: []intake.Fact{
+			intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4, ApprovedVersion: 4, ReviewedBy: alice},
+		}},
+	} {
+		t.Run(opening.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			apply := applyFacts(t, pool, engine)
+			seedGatedTree(t, pool)
+			for i, fact := range opening.facts {
+				apply(fmt.Sprintf("fact-%d", i), fact)
+			}
+
+			approved := noticesOfKind(t, pool, gatedRoot, "design-approved")
+			if len(approved) != 1 || approved[0].Version != 4 || approved[0].Actor != "user:alice" || approved[0].Reason != ownsTheWork {
+				t.Fatalf("design-approved notices = %#v, want one of version 4 by user:alice whose reason is %q", approved, ownsTheWork)
+			}
+		})
+	}
+}
+
+func TestAnOpeningGoesAsNewsToAnOwedReviewerAndAsTheMessageWithTheClauseToAnUnowedChild(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedAt(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: gatedRoot, Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 4, Status: "needs_review", Rank: "U"}, phase.Reviewing)
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: gatedRoot, Project: "LEGION", Title: "a child at work", Parent: new(gatedRoot), Phase: phase.Implementing,
+		Generation: 4, Status: "in_progress", Rank: "V"}, phase.Implementing)
+	seedGate(t, pool, record.DesignGate{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc,
+		LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true})
+	seedGate(t, pool, record.DesignGate{Issue: gatedRoot, Step: record.DesignStepSpec, ArtifactID: "artifact-208",
+		LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
+	seedSlot(t, pool, record.Slot{Issue: gatedRoot, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
+	took := map[record.DesignStep]int{record.DesignStepCriteria: 1, record.DesignStepSpec: 3}
+	seedTold(t, pool, gatedRoot, record.AudienceHolder, took)
+	seedTold(t, pool, "LEGION-209", record.AudienceHolder, took)
+	seedTold(t, pool, gatedRoot, record.AudienceArchitect, took)
+	engine := stepsEngine(twoSteps(), nil)
+
+	applyMirrored(t, pool, engine, "criteria-2", intake.DispatchArtifact{
+		Key: gatedRoot, ArtifactID: criteriaDoc, Kind: intake.DispatchArtifactVersion, Version: 2})
+	applyMirrored(t, pool, engine, "criteria-approved-2", stepApproval(gatedRoot, criteriaDoc, 2, record.EventMark{Seq: 11}))
+
+	closed := gateMovedBody(record.DesignStepCriteria, criteriaDoc, 2, false)
+	opened := gateMovedBody(record.DesignStepCriteria, criteriaDoc, 2, true)
+	assertRoleMessages(t, pool, gatedRoot, []record.RoleMessage{
+		{Role: treeRoleToken(t, gatedRoot, claim.RoleReviewer), Body: closed},
+		{Role: treeRoleToken(t, gatedRoot, claim.RoleArchitect), Body: closed},
+	})
+	assertRoleMessages(t, pool, "LEGION-209", []record.RoleMessage{
+		{Role: treeRoleToken(t, "LEGION-209", claim.RoleImplementer), Body: closed},
+		{Role: treeRoleToken(t, "LEGION-209", claim.RoleImplementer), Body: opened + " " + nothingChangedClause(1)},
+	})
+	assertOpeningsOwed(t, pool, gatedRoot, gatedRoot+"/architect", gatedRoot+"/holder")
+}
+
+func TestTheOpeningIsOwedToAnAcceptingChildsRowOnlyWhereAChildsArchitectHoldsIt(t *testing.T) {
+	t.Parallel()
+	const root, child = "LEGION-208", "LEGION-209"
+	for _, tc := range []struct {
+		name string
+		own  bool
+		owed []string
+	}{
+		{"the child's own architect holds its role", true, []string{root + "/architect", root + "/holder", child + "/holder"}},
+		{"the child has no architect of its own", false, []string{root + "/architect", root + "/holder"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedAt(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				Tree: root, Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 4, Status: "in_progress", Rank: "U"}, phase.Planning)
+			seedAt(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				Tree: root, Project: "LEGION", Title: "a child waiting for its acceptance", Parent: new(root), Phase: phase.Accepting,
+				Generation: 4, Status: "needs_review", Rank: "V"}, phase.Accepting)
+			seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "artifact-208", LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
+			seedSlot(t, pool, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
+			took3 := map[record.DesignStep]int{record.DesignStepSpec: 3}
+			seedTold(t, pool, root, record.AudienceHolder, took3)
+			seedTold(t, pool, child, record.AudienceHolder, took3)
+			seedTold(t, pool, root, record.AudienceArchitect, took3)
+			seedArchitectClaimIn(t, pool, root, root, 4, supervise.StateWorking, "")
+			if tc.own {
+				seedArchitectClaimIn(t, pool, root, child, 4, supervise.StateWorking, "")
+			}
+			engine := testEngine(config.DesignGateRootIssues, nil)
+
+			applyMirrored(t, pool, engine, "version-4", intake.DispatchArtifact{
+				Key: root, ArtifactID: "artifact-208", Kind: intake.DispatchArtifactVersion, Version: 4})
+			applyMirrored(t, pool, engine, "approved-4", intake.DispatchArtifact{
+				Key: root, ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 4, Actor: askPerson})
+
+			closed := gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false)
+			assertRoleMessages(t, pool, root, []record.RoleMessage{
+				{Role: treeRoleToken(t, root, claim.RolePlanner), Body: closed},
+				{Role: treeRoleToken(t, root, claim.RoleArchitect), Body: closed},
+			})
+			assertRoleMessages(t, pool, child, nil)
+			assertOpeningsOwed(t, pool, root, tc.owed...)
+		})
+	}
+}
+
+func TestADecisionOnlyCarryFromOpenToOpenSendsNothing(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedAt(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: gatedRoot, Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 4, Status: "in_progress", Rank: "U"}, phase.Implementing)
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: gatedRoot, Project: "LEGION", Title: "a child under test", Parent: new(gatedRoot), Phase: phase.Testing,
+		Generation: 4, Status: "testing", Rank: "V"}, phase.Testing)
+	seedGate(t, pool, record.DesignGate{Issue: gatedRoot, ArtifactID: "artifact-208", LatestVersion: 4, ApprovedVersion: new(4), EverOpened: true})
+	seedSlot(t, pool, record.Slot{Issue: gatedRoot, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
+	took4 := map[record.DesignStep]int{record.DesignStepSpec: 4}
+	seedTold(t, pool, gatedRoot, record.AudienceHolder, took4)
+	seedTold(t, pool, "LEGION-209", record.AudienceHolder, took4)
+	seedTold(t, pool, gatedRoot, record.AudienceArchitect, took4)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+
+	applyMirrored(t, pool, engine, "carried-5", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: "artifact-208",
+		Kind: intake.DispatchArtifactApproved, Version: 5, Reason: "Carried forward from the approval of version 4.", Mark: record.EventMark{Seq: 11},
+		Actor: askPerson, ReviewKind: new("person"), CarriesVersion: new(4), CarryKnown: true})
+	applyMirrored(t, pool, engine, "version-5", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: "artifact-208",
+		Kind: intake.DispatchArtifactVersion, Version: 5})
+
+	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; gate.LatestVersion != 5 || gate.ApprovedVersion == nil || *gate.ApprovedVersion != 5 {
+		t.Fatalf("the spec gate = %+v, want it at version 5 and approved at 5: the carry this case reads never landed", gate)
+	}
+	assertOutboxCount(t, pool, "role_message", 0)
+	assertOpeningsOwed(t, pool, gatedRoot)
+	assertOutboxCount(t, pool, "design_changes", 1)
+}
+
+func TestAChangesRequestThenARestoreTellsEveryHolderNothingChanged(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedAt(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: gatedRoot, Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 4, Status: "in_progress", Rank: "U"}, phase.Implementing)
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: gatedRoot, Project: "LEGION", Title: "a child under test", Parent: new(gatedRoot), Phase: phase.Testing,
+		Generation: 4, Status: "testing", Rank: "V"}, phase.Testing)
+	seedGate(t, pool, record.DesignGate{Issue: gatedRoot, ArtifactID: "artifact-208", LatestVersion: 4, ApprovedVersion: new(4),
+		ApprovedMark: record.EventMark{Seq: 9}, EverOpened: true})
+	seedSlot(t, pool, record.Slot{Issue: gatedRoot, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
+	took4 := map[record.DesignStep]int{record.DesignStepSpec: 4}
+	seedTold(t, pool, gatedRoot, record.AudienceHolder, took4)
+	seedTold(t, pool, "LEGION-209", record.AudienceHolder, took4)
+	seedTold(t, pool, gatedRoot, record.AudienceArchitect, took4)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+
+	applyMirrored(t, pool, engine, "changes-4", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: "artifact-208",
+		Kind: intake.DispatchArtifactChangesRequested, Version: 4, Reason: "name the rollback path", Mark: record.EventMark{Seq: 11}})
+	applyMirrored(t, pool, engine, "restored-4", stepApproval(gatedRoot, "artifact-208", 4, record.EventMark{Seq: 12}))
+
+	closed := gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false)
+	opened := gateMovedBody(record.DesignStepSpec, "artifact-208", 4, true)
+	assertRoleMessages(t, pool, gatedRoot, []record.RoleMessage{
+		{Role: treeRoleToken(t, gatedRoot, claim.RoleImplementer), Body: closed},
+		{Role: treeRoleToken(t, gatedRoot, claim.RoleArchitect), Body: closed},
+		{Role: treeRoleToken(t, gatedRoot, claim.RoleImplementer), Body: opened + " " + nothingChangedClause(4)},
+		{Role: treeRoleToken(t, gatedRoot, claim.RoleArchitect), Body: opened + " " + treeNothingChangedClause(4)},
+	})
+	assertRoleMessages(t, pool, "LEGION-209", []record.RoleMessage{
+		{Role: treeRoleToken(t, "LEGION-209", claim.RoleTester), Body: closed},
+		{Role: treeRoleToken(t, "LEGION-209", claim.RoleTester), Body: opened + " " + nothingChangedClause(4)},
+	})
+	assertOpeningsOwed(t, pool, gatedRoot)
+}
+
+func TestAGateEventThatMovesNothingTellsNobody(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 4, Status: "in_progress", Rank: "U"}, phase.Planning)
+	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3, ApprovedVersion: new(3)})
+	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
+
+	applyMirrored(t, pool, testEngine(config.DesignGateRootIssues, nil), "approved-again", intake.DispatchArtifact{
+		Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 3, Actor: askPerson})
+
+	assertOutboxCount(t, pool, "role_message", 0)
+}
+
+func TestTheGateMessageIsOfEveryGatedStepAndNotTheOneTheEventNames(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedMergingRoot(t, pool)
+	seedGate(t, pool, record.DesignGate{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc,
+		LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true})
+	seedGate(t, pool, record.DesignGate{Issue: gatedRoot, Step: record.DesignStepSpec, ArtifactID: "artifact-208",
+		LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
+	seedTreeLifecycle(t, pool, gatedRoot)
+	took := map[record.DesignStep]int{record.DesignStepCriteria: 1, record.DesignStepSpec: 3}
+	seedTold(t, pool, gatedRoot, record.AudienceHolder, took)
+	seedTold(t, pool, gatedRoot, record.AudienceArchitect, took)
+	engine := stepsEngine(twoSteps(), nil)
+
+	applyMirrored(t, pool, engine, "spec-4", intake.DispatchArtifact{
+		Key: gatedRoot, ArtifactID: "artifact-208", Kind: intake.DispatchArtifactVersion, Version: 4})
+	applyMirrored(t, pool, engine, "criteria-2", intake.DispatchArtifact{
+		Key: gatedRoot, ArtifactID: criteriaDoc, Kind: intake.DispatchArtifactVersion, Version: 2})
+	applyMirrored(t, pool, engine, "criteria-approved-2", stepApproval(gatedRoot, criteriaDoc, 2, record.EventMark{Seq: 11}))
+	closed := gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false)
+	assertCloseLetsTheMergerGoOn(t, pool, closed)
+	assertOpeningsOwed(t, pool, gatedRoot)
+
+	applyMirrored(t, pool, engine, "spec-approved-4", stepApproval(gatedRoot, "artifact-208", 4, record.EventMark{Seq: 12}))
+	assertCloseLetsTheMergerGoOn(t, pool, closed)
+	assertOpeningsOwed(t, pool, gatedRoot, gatedRoot+"/architect", gatedRoot+"/holder")
+}
+
+func TestAnUnregisteredGatedStepLeavesTheMessageAndTheHoldAgreed(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedMergingRoot(t, pool)
+	seedGate(t, pool, record.DesignGate{Issue: gatedRoot, Step: record.DesignStepSpec, ArtifactID: "artifact-208",
+		LatestVersion: 3, ApprovedVersion: new(3)})
+	seedTreeLifecycle(t, pool, gatedRoot)
+	engine := stepsEngine(twoSteps(), nil)
+
+	applyMirrored(t, pool, engine, "spec-4", intake.DispatchArtifact{
+		Key: gatedRoot, ArtifactID: "artifact-208", Kind: intake.DispatchArtifactVersion, Version: 4})
+
+	assertCloseLetsTheMergerGoOn(t, pool, gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false))
+}
+
+func TestARegistrationThatClosesTheStandingGateTellsTheMerger(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedMergingRoot(t, pool)
+	seedGate(t, pool, record.DesignGate{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc,
+		LatestVersion: 1, ApprovedVersion: new(1)})
+	seedGate(t, pool, record.DesignGate{Issue: gatedRoot, Step: record.DesignStepSpec, ArtifactID: "artifact-208",
+		LatestVersion: 3, ApprovedVersion: new(3)})
+	seedTreeLifecycle(t, pool, gatedRoot)
+	engine := stepsEngine(twoSteps(), nil)
+
+	applyMirrored(t, pool, engine, "register-spec-4", intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepSpec,
+		ArtifactID: "artifact-208", Version: 4, DispatchVersion: 4, Since: record.EventMark{Seq: 11}})
+
+	assertCloseLetsTheMergerGoOn(t, pool, gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false))
+}
+
+func TestARegistrationThatOpensTheStandingGateTellsTheMerger(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedMergingRoot(t, pool)
+	seedGate(t, pool, record.DesignGate{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc,
+		LatestVersion: 1, ApprovedVersion: new(1)})
+	seedGate(t, pool, record.DesignGate{Issue: gatedRoot, Step: record.DesignStepSpec, ArtifactID: "artifact-208",
+		LatestVersion: 4})
+	seedTreeLifecycle(t, pool, gatedRoot)
+	took := map[record.DesignStep]int{record.DesignStepCriteria: 1, record.DesignStepSpec: 4}
+	seedTold(t, pool, gatedRoot, record.AudienceHolder, took)
+	seedTold(t, pool, gatedRoot, record.AudienceArchitect, took)
+	engine := stepsEngine(twoSteps(), nil)
+
+	applyMirrored(t, pool, engine, "register-approved-4", intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepSpec,
+		ArtifactID: "artifact-208", Version: 4, DispatchVersion: 4, ApprovedVersion: 4,
+		ApprovedMark: record.EventMark{Seq: 12}, Since: record.EventMark{Seq: 13}})
+
+	opened := gateMovedBody(record.DesignStepSpec, "artifact-208", 4, true)
+	assertRoleMessages(t, pool, gatedRoot, []record.RoleMessage{
+		{Role: treeRoleToken(t, gatedRoot, claim.RoleMerger), Body: opened + " " + nothingChangedClause(4)},
+		{Role: treeRoleToken(t, gatedRoot, claim.RoleArchitect), Body: opened + " " + treeNothingChangedClause(4)},
+	})
+	assertOpeningsOwed(t, pool, gatedRoot)
+}
+
+func seedMergingRoot(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	seedAt(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: gatedRoot, Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 4, Status: "retro", Rank: "U"}, phase.Merging)
+}
+
+func gateMovedBody(step record.DesignStep, document string, version int, open bool) string {
+	if open {
+		return fmt.Sprintf("The design gate of LEGION-208 opened: a person approved version %d of its %s document (%s), "+
+			"and every step the deployment gates now stands open, so the design you are working to is the approved one. "+
+			"A merge the closed gate held is released.", version, step, document)
+	}
+	return fmt.Sprintf("The design gate of LEGION-208 closed: version %d of its %s document (%s) is with its reviewer, "+
+		"so the design you are working to may change. Your phase goes on; a merger that has not started waits until "+
+		"every gated step stands open again.", version, step, document)
+}
+
+func assertCloseLetsTheMergerGoOn(t *testing.T, pool *pgxpool.Pool, closed string) {
+	t.Helper()
+	got := roleMessagesOf(t, pool, gatedRoot)
+	merger, architect := treeRoleToken(t, gatedRoot, claim.RoleMerger), treeRoleToken(t, gatedRoot, claim.RoleArchitect)
+	if len(got) != 2 || got[0].Role != merger || got[1].Role != architect {
+		t.Fatalf("role messages %+v, want one to the merger, then one to the architect", got)
+	}
+	if got[1].Body != closed {
+		t.Fatalf("the architect's close = %q, want %q", got[1].Body, closed)
+	}
+	gate, _, _ := strings.Cut(closed, ". ")
+	if body := got[0].Body; !strings.HasPrefix(body, gate+".") || strings.Contains(body, "wait") {
+		t.Fatalf("the merger's close = %q, want it to open with %q and tell it to wait for nothing: a merger at work goes on", body, gate+".")
+	}
+}
+
+func treeRoleToken(t *testing.T, issue string, role claim.Role) string {
+	t.Helper()
+	token, err := claim.NewToken("legion", issue, role)
+	if err != nil {
+		t.Fatalf("role token of %s's %s: %v", issue, role, err)
+	}
+	return string(token)
+}
+
+func nothingChangedClause(version int) string {
+	return fmt.Sprintf("Nothing your issue holds changed since version %d, which your phase took.", version)
+}
+
+func treeNothingChangedClause(version int) string {
+	return fmt.Sprintf("Nothing the tree holds changed since version %d, which you took.", version)
+}
+
+func seedTold(t *testing.T, pool *pgxpool.Pool, issue string, audience record.DesignAudience, versions map[record.DesignStep]int) {
+	t.Helper()
+	seedAgentTold(t, pool, issue, audience, "", versions)
+}
+
+func seedAgentTold(t *testing.T, pool *pgxpool.Pool, issue string, audience record.DesignAudience, agent claim.Agent,
+	versions map[record.DesignStep]int) {
+	t.Helper()
+	items := make([]record.NewsItem, 0, len(versions))
+	for step, version := range versions {
+		items = append(items, record.NewsItem{Step: step, To: version})
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().RaiseTold(t.Context(), tx, issue, audience, agent, items, time.Date(2026, 9, 22, 0, 0, 0, 0, time.UTC))
+	})
+}
+
+func assertOpeningsOwed(t *testing.T, pool *pgxpool.Pool, tree string, want ...string) {
+	t.Helper()
+	var owed []string
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		rows, err := record.NewStore().TreeTold(t.Context(), tx, tree)
+		for _, row := range rows {
+			if row.OpeningOwed {
+				owed = append(owed, row.Issue+"/"+string(row.Audience))
+			}
+		}
+		return err
+	})
+	slices.Sort(owed)
+	want = slices.Sorted(slices.Values(want))
+	if !slices.Equal(owed, want) {
+		t.Fatalf("the told rows of %s owing the opening = %v, want %v", tree, owed, want)
+	}
+}

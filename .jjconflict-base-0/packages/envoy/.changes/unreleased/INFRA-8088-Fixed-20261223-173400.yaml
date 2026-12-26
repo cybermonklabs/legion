@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Topology tests reuse cleared NATS clusters between independent rows instead of starting one for
+  each row. The non-drift tests run in two shared-binary targets, keeping all three targets inside
+  their existing 60-second deadlines under the recorded two-CPU load.
+time: 2026-12-23T17:34:00Z
+custom:
+  Issue: INFRA-8088

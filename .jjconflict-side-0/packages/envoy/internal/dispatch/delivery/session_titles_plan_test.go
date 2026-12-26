@@ -1,0 +1,141 @@
+package delivery
+
+import (
+	"context"
+	"maps"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/explaintest"
+)
+
+const (
+	titledPlanSession   = "ses_plan_release_sender"
+	untitledPlanSession = "ses_plan_never_titled"
+	unknownPlanSession  = "ses_plan_unknown"
+	titledPlanName      = "Release sender"
+)
+
+var sessionTitlePlanSessions = []string{titledPlanSession, untitledPlanSession, unknownPlanSession}
+
+func newSessionTitlesPlanFixture(t *testing.T) (*store.Pool, context.Context) {
+	t.Helper()
+	pool, ctx := deliveryTestPool(t)
+	seedTitlesIssue(t, ctx, pool)
+
+	at := time.Date(2024, 5, 1, 9, 0, 0, 0, time.UTC)
+	minute := 0
+	next := func() time.Time {
+		minute++
+		return at.Add(time.Duration(minute) * time.Minute)
+	}
+	untitled := actorJSON(t, model.Actor{Kind: "session", ID: titledPlanSession})
+	for range 6 {
+		writeSessionEvent(t, ctx, pool, next(), untitled)
+	}
+	writeSessionEvent(t, ctx, pool, next(), actorJSON(t, model.Actor{
+		Kind: "session", ID: titledPlanSession, Origin: &model.ActorOrigin{SessionTitle: titledPlanName},
+	}))
+	for range 3 {
+		writeSessionEvent(t, ctx, pool, next(), untitled)
+	}
+	for range 4 {
+		writeSessionEvent(t, ctx, pool, next(), actorJSON(t, model.Actor{Kind: "session", ID: untitledPlanSession}))
+	}
+	writeSessionEvent(t, ctx, pool, next(), actorJSON(t, model.Actor{
+		Kind: "user", ID: titledPlanSession, Origin: &model.ActorOrigin{SessionTitle: "A person, not the session"},
+	}))
+	writeSessionEvent(t, ctx, pool, next(), actorJSON(t, model.Actor{
+		Kind: "session", ID: "ses_plan_not_asked_for", Origin: &model.ActorOrigin{SessionTitle: "Unasked for"},
+	}))
+	return pool, ctx
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTheSessionTitlesReadReadsNoEvents(t *testing.T) {
+	t.Parallel()
+	pool, ctx := newSessionTitlesPlanFixture(t)
+	plan, raw := explaintest.AnalyzedPlan(t, ctx, pool, ResolveSessionTitlesQuery, sessionTitlePlanSessions)
+	if read := scannedRelations(t, plan); !slices.Equal(read, []string{"session_titles"}) {
+		t.Fatalf("the session titles read reads %v; want session_titles alone, and no events:\n%s", read, raw)
+	}
+	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
+		t.Fatalf("the session titles read reads %v, which no index condition keys:\n%s", unkeyed, raw)
+	}
+	indexScanOf(t, plan, raw, "session_titles_pkey")
+	explaintest.NewIndexKeys(pool).RequireIndexKeyed(t, plan, "session_titles_pkey", "the session titles read", explaintest.CondOptional)
+
+	titles, err := ResolveSessionTitles(ctx, pool, sessionTitlePlanSessions)
+	if err != nil {
+		t.Fatalf("ResolveSessionTitles: %v", err)
+	}
+	if want := map[string]string{titledPlanSession: titledPlanName}; !maps.Equal(titles, want) {
+		t.Fatalf("ResolveSessionTitles(%v) = %v, want %v", sessionTitlePlanSessions, titles, want)
+	}
+}
+
+func TestARetitleChangesTheStoredTitleInTheEventsOwnTransaction(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const session = "ses_retitled_in_its_transaction"
+	seedTitlesIssue(t, ctx, pool)
+	broker := events.NewBroker()
+	issue := titlesIssue
+	appendTitled := func(t *testing.T, title string) pgx.Tx {
+		t.Helper()
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the write of %q: %v", title, err)
+		}
+		if _, err := broker.Append(ctx, tx, model.Event{
+			IssueKey: &issue, Type: "comment.created", Payload: map[string]any{},
+			Actor: model.Actor{Kind: "session", ID: session, Origin: &model.ActorOrigin{SessionTitle: title}},
+		}); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("append the event titled %q: %v", title, err)
+		}
+		return tx
+	}
+	titleOf := func(t *testing.T) string {
+		t.Helper()
+		titles, err := ResolveSessionTitles(ctx, pool, []string{session})
+		if err != nil {
+			t.Fatalf("ResolveSessionTitles: %v", err)
+		}
+		return SessionTitle(titles, session)
+	}
+
+	first := appendTitled(t, "Release sender")
+	if err := first.Commit(ctx); err != nil {
+		t.Fatalf("commit the first title: %v", err)
+	}
+	if got := titleOf(t); got != "Release sender" {
+		t.Fatalf("the title once the first event committed = %q, want %q", got, "Release sender")
+	}
+
+	retitle := appendTitled(t, "Release captain")
+	if got := titleOf(t); got != "Release sender" {
+		_ = retitle.Rollback(ctx)
+		t.Fatalf("the title another connection reads while the retitle is open = %q, want the committed %q", got, "Release sender")
+	}
+	if err := retitle.Commit(ctx); err != nil {
+		t.Fatalf("commit the retitle: %v", err)
+	}
+	if got := titleOf(t); got != "Release captain" {
+		t.Fatalf("the title once the retitle committed = %q, want %q", got, "Release captain")
+	}
+
+	abandoned := appendTitled(t, "Never committed")
+	if err := abandoned.Rollback(ctx); err != nil {
+		t.Fatalf("roll the abandoned retitle back: %v", err)
+	}
+	if got := titleOf(t); got != "Release captain" {
+		t.Fatalf("the title after a retitle rolled back = %q, want %q", got, "Release captain")
+	}
+}

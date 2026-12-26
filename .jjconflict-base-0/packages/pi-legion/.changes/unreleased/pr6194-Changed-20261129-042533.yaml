@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    The `legion-controller` skill's prioritization pass places each issue the controller admits,
+    and moves each issue whose priority changed, at its priority's place on the board with
+    `dispatch issue-update --issue <KEY> --before <OTHER>` or `--after <OTHER>`: the board order is
+    the delivery order, and it decides which of two conflicting ready pull requests merges first.
+time: 2026-11-29T04:25:33Z
+custom:
+    Issue: pr6194

@@ -1,0 +1,292 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+const sessionHeldSentence = "is recorded for another claim of this daemon; a claim registers only a session it recorded itself, or one no claim has recorded"
+
+func TestAReclaimRegistersANewIdNoOtherClaimHolds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		holderIssue string
+		leave       func(h *harness, holder claim.Token, registered claim.RegisterResponse)
+	}{
+		{
+			name:        "an ended claim's id, reported by another claim of the project",
+			holderIssue: "LEGION-902",
+			leave: func(h *harness, holder claim.Token, registered claim.RegisterResponse) {
+				if recorder := h.request(http.MethodPost, "/legion/v1/claims/exit", claim.ExitRequest{
+					ClaimToken: holder, SessionID: "ses_holder", Secret: registered.Secret,
+					Generation: registered.Generation, Reason: "phase complete",
+				}, nil); recorder.Code != http.StatusNoContent {
+					h.t.Fatalf("exit %s = %d; body %s", holder, recorder.Code, recorder.Body)
+				}
+				h.wantRecords(holder, supervise.StateRetired, "ses_holder")
+			},
+		},
+		{
+			name:        "a suspended claim's id",
+			holderIssue: "LEGION-901",
+			leave: func(h *harness, holder claim.Token, _ claim.RegisterResponse) {
+				h.suspend(holder)
+				h.wantRecords(holder, supervise.StateSuspended, "ses_holder")
+			},
+		},
+		{
+			name:        "two claims in one issue pod, the second reporting the first's id",
+			holderIssue: "LEGION-901",
+			leave: func(h *harness, holder claim.Token, _ claim.RegisterResponse) {
+				h.wantRecords(holder, supervise.StateReady, "ses_holder")
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, broker := sessionHoldHarness(t)
+			holder, holderBoot := h.podRole(tc.holderIssue, claim.RoleImplementer, 1)
+			registered := h.registered(holderBoot, "ses_holder")
+			h.readyAt(holder, "ses_holder", registered)
+			tc.leave(h, holder, registered)
+			settled(h, holder)
+
+			taker, takerBoot := h.podRole("LEGION-901", claim.RoleTester, 1)
+			h.wantSessionRefused(broker, taker, takerBoot, "ses_holder", holder)
+			if enrolled := broker.enrolledAs(holder); len(enrolled) != 1 || enrolled[0] != "ses_holder" {
+				t.Errorf("the holder was enrolled as %v, want once as ses_holder", enrolled)
+			}
+		})
+	}
+
+	t.Run("a fresh id, admitted for the first claim that reports it and then refused to a second", func(t *testing.T) {
+		h, broker := sessionHoldHarness(t)
+		first, firstBoot := h.podRole("LEGION-901", claim.RoleImplementer, 1)
+		h.registered(firstBoot, "ses_new")
+		h.wantRecords(first, supervise.StateRegistered, "ses_new")
+		if got := broker.enrolledAs(first); len(got) != 1 || got[0] != "ses_new" {
+			t.Errorf("the first claim was enrolled as %v, want once as ses_new", got)
+		}
+
+		second, secondBoot := h.podRole("LEGION-901", claim.RoleTester, 1)
+		h.wantSessionRefused(broker, second, secondBoot, "ses_new", first)
+	})
+
+	t.Run("this claim's own earlier id, after a new session, is admitted", func(t *testing.T) {
+		h, broker := sessionHoldHarness(t)
+		owner, boot := h.podRole("LEGION-901", claim.RoleImplementer, 1)
+		h.readyAt(owner, "ses_first", h.registered(boot, "ses_first"))
+
+		boot = h.freshSession(owner, "ses_first", 2)
+		h.readyAt(owner, "ses_second", h.registered(boot, "ses_second"))
+
+		boot = h.freshSession(owner, "ses_second", 3)
+		h.registered(boot, "ses_first")
+		h.wantRecords(owner, supervise.StateRegistered, "ses_first")
+		if got := broker.enrolledAs(owner); strings.Join(got, ",") != "ses_first,ses_second,ses_first" {
+			t.Errorf("the claim was enrolled as %v, want ses_first, ses_second, then ses_first again", got)
+		}
+	})
+
+	t.Run("a relaunch registers this claim's own id again", func(t *testing.T) {
+		h, broker := sessionHoldHarness(t)
+		owner, boot := h.podRole("LEGION-901", claim.RoleImplementer, 1)
+		registered := h.registered(boot, "ses_own")
+		h.readyAt(owner, "ses_own", registered)
+
+		h.runtime.ScriptResume(fake.SpawnResult{Locator: podLocator(owner, "pod-legion-901", 2)})
+		relaunchBoot := h.relaunch(owner)
+		h.hello(owner, "pod-legion-901", "thumbprint-"+string(owner))
+		again := h.registered(relaunchBoot, "ses_own")
+		if again.ClaimToken != owner || again.Generation != registered.Generation+1 {
+			t.Fatalf("the relaunch registered as %+v, want %s at generation %d", again, owner, registered.Generation+1)
+		}
+		if got := broker.enrolledAs(owner); strings.Join(got, ",") != "ses_own,ses_own" {
+			t.Errorf("the claim was enrolled as %v, want twice as ses_own, once per process", got)
+		}
+	})
+}
+
+func (h *harness) wantSessionRefused(broker *enrollmentRecorder, token claim.Token, boot, session string, holder claim.Token) {
+	h.t.Helper()
+	before, calls := h.stored(token), broker.calls()
+	recorder := h.register(boot, session)
+	if recorder.Code != http.StatusConflict {
+		h.t.Errorf("%s registering %s, which %s recorded first, = %d, want 409; body %s", token, session, holder, recorder.Code, recorder.Body)
+	}
+	body := recorder.Body.String()
+	if !strings.Contains(body, session+" "+sessionHeldSentence) {
+		h.t.Errorf("the refusal %s does not say that %s is another claim's", body, session)
+	}
+	if strings.Contains(body, string(holder)) {
+		h.t.Errorf("the refusal %s names %s, the claim that holds the session", body, holder)
+	}
+	got := h.stored(token)
+	if got.State != before.State || got.Session != "" || got.SessionFile != "" || len(got.CapabilityHash) != 0 {
+		h.t.Errorf("the refused claim is %s recording session %q, file %q and a capability %t; want it %s with none of them",
+			got.State, got.Session, got.SessionFile, len(got.CapabilityHash) != 0, before.State)
+	}
+	if enrolled := broker.enrolledAs(token); len(enrolled) != 0 {
+		h.t.Errorf("the refused claim %s was enrolled with the broker as %v, want no enrollment", token, enrolled)
+	}
+	if got := broker.calls(); got != calls {
+		h.t.Errorf("the broker received %d calls from the refused registration, want none", got-calls)
+	}
+}
+
+func (h *harness) wantRecords(token claim.Token, state supervise.ClaimState, session string) {
+	h.t.Helper()
+	if got := h.stored(token); got.State != state || got.Session != session {
+		h.t.Fatalf("%s is %s recording %q, want it %s recording %s", token, got.State, got.Session, state, session)
+	}
+}
+
+func (h *harness) suspend(token claim.Token) {
+	h.t.Helper()
+	m, _ := h.supervisor.Machine(token)
+	if err := m.Handle(h.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
+		h.t.Fatalf("suspend %s: %v", token, err)
+	}
+}
+
+func (h *harness) freshSession(token claim.Token, session string, generation uint64) string {
+	h.t.Helper()
+	h.suspend(token)
+	m, _ := h.supervisor.Machine(token)
+	if err := m.Handle(h.ctx, supervise.RequestForgetSession{Claim: token, Session: session, By: supervise.SuspendedByOperator}); err != nil {
+		h.t.Fatalf("forget %s's session %s: %v", token, session, err)
+	}
+	h.runtime.ScriptSpawn(fake.SpawnResult{Locator: podLocator(token, "pod-legion-901", generation)})
+	if err := m.Handle(h.ctx, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
+		h.t.Fatalf("resume %s: %v", token, err)
+	}
+	h.hello(token, "pod-legion-901", "thumbprint-"+string(token))
+	return h.bootToken(token)
+}
+
+func sessionHoldHarness(t *testing.T) (*harness, *enrollmentRecorder) {
+	t.Helper()
+	h := newHarness(t)
+	broker := &enrollmentRecorder{}
+	h.supervisor.deps.Secrets = broker
+	return h, broker
+}
+
+func (h *harness) podRole(issue string, role claim.Role, generation uint64) (claim.Token, string) {
+	h.t.Helper()
+	token, err := claim.NewToken(testProject, issue, role)
+	if err != nil {
+		h.t.Fatalf("token: %v", err)
+	}
+	h.runtime.ScriptSpawn(fake.SpawnResult{Locator: podLocator(token, "pod-"+strings.ToLower(issue), generation)})
+	launched, boot := h.launch(issue, role)
+	if launched != token {
+		h.t.Fatalf("launched %s, want %s", launched, token)
+	}
+	h.hello(token, "pod-"+strings.ToLower(issue), "thumbprint-"+string(token))
+	return token, boot
+}
+
+func (h *harness) readyAt(token claim.Token, session string, registered claim.RegisterResponse) {
+	h.t.Helper()
+	if recorder := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: token, SessionID: session, Secret: registered.Secret, Generation: registered.Generation,
+	}, nil); recorder.Code != http.StatusNoContent {
+		h.t.Fatalf("ready %s = %d; body %s", token, recorder.Code, recorder.Body)
+	}
+}
+
+func podLocator(token claim.Token, podUID string, generation uint64) runtime.Locator {
+	return runtime.Locator{
+		Runtime: runtime.RuntimeSandbox, Claim: token, Incarnation: runtime.SandboxIncarnation(podUID, generation),
+		Sandbox: &runtime.SandboxLocator{
+			Namespace: "legion", Name: "legion-" + podUID, PodUID: podUID, Container: runtime.IssuePodContainer, Generation: generation,
+		},
+	}
+}
+
+type enrollmentRecorder struct {
+	mu          sync.Mutex
+	enrollments []supervise.PodEnrollment
+	revocations int
+	carried     map[string][]supervise.CarriedEnrollment
+	carriedErr  error
+	asked       int
+}
+
+func (e *enrollmentRecorder) Enroll(_ context.Context, p supervise.PodEnrollment) (string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.enrollments = append(e.enrollments, p)
+	return fmt.Sprintf("enr-%d", len(e.enrollments)), nil
+}
+
+func (e *enrollmentRecorder) Revoke(context.Context, string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.revocations++
+	return nil
+}
+
+func (e *enrollmentRecorder) Carried(_ context.Context, sessionIDs []string) ([]supervise.CarriedEnrollment, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.asked++
+	if e.carriedErr != nil {
+		return nil, e.carriedErr
+	}
+	answer := []supervise.CarriedEnrollment{}
+	for _, id := range sessionIDs {
+		answer = append(answer, e.carried[id]...)
+	}
+	return answer, nil
+}
+
+func (e *enrollmentRecorder) carry(c supervise.CarriedEnrollment) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.carried == nil {
+		e.carried = map[string][]supervise.CarriedEnrollment{}
+	}
+	e.carried[c.SessionID] = append(e.carried[c.SessionID], c)
+}
+
+func (e *enrollmentRecorder) failCarried(err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.carriedErr = err
+}
+
+func (e *enrollmentRecorder) endCarry(sessionID string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.carried, sessionID)
+}
+
+func (e *enrollmentRecorder) calls() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.enrollments) + e.revocations + e.asked
+}
+
+func (e *enrollmentRecorder) enrolledAs(token claim.Token) []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	agent, _ := token.Slot()
+	var sessions []string
+	for _, p := range e.enrollments {
+		if cut := strings.LastIndex(p.Slot, "-g"); cut >= 0 && p.Slot[:cut] == string(agent) {
+			sessions = append(sessions, p.Session)
+		}
+	}
+	return sessions
+}

@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "lines": {
+      "items": {
+        "$ref": "#/components/schemas/UndoLine"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "run": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "run",
+    "lines"
+  ],
+  "type": "object"
+}

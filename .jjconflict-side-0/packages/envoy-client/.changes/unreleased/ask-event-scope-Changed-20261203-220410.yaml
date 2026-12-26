@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A Dispatch event's delivery card holds back `scope_artifact_id`, the document whose question map
+  an `ask.*` event changes, as it holds back `thread_logins` and the other keys only Dispatch's own
+  clients read, so an ask event's card reads the same whether its payload names it or not.
+time: 2026-12-03T22:04:10Z
+custom:
+    Issue: ask-event-scope

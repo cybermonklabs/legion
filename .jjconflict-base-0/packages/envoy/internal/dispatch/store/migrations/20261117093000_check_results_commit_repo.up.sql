@@ -1,0 +1,42 @@
+-- 20261117093000_check_results_commit_repo.up.sql
+-- replaces: 20261117093000_check_results_commit_repo.up.sql sha256:cf4860d39b3b0e76399617ead5c2a2b21d331fb1cdbf9f0d00a2978865b1e6f4
+-- replaces: 20261117093000_check_results_commit_repo.up.sql sha256:3c82258c0eaeade2a4f856400762b0fedd47beb02073add464b73fadcfc5486d
+-- replaces: 20261117093000_check_results_commit_repo.up.sql sha256:0bd85f9d5a0f82937be26a240df58a197bf4dd155aa98d411f6bb02b1340192f
+--
+-- #4426: the repository a result's commit is taken to be of, where that is not the repository
+-- the check's issue resolves to (api/results.go, recordCheckResult).
+--
+--   commit_repo   the canonical `owner/repo` of a repository the check's issue links a pull
+--                 request in and did not resolve to at the write, which the record route took
+--                 the commit to be of (api/results_linked.go, refuseUnknownCommit): one with an
+--                 open or merged linked pull request that GitHub said holds the commit, and no
+--                 other: where a linked read did not answer and no repository is shown to hold
+--                 the commit, no result is stored at all. Null for every other row. A result at
+--                 the merge commit of a pull request the issue links in a second repository
+--                 names a commit of that repository, and the results read compares an
+--                 `after_merge` or a `default_branch` result with that repository's branches
+--                 where the column names one (api/results_comparison.go, onNamedBranch). Asked
+--                 of the issue's own repository, GitHub answers 404 for such a commit and the
+--                 result reads unknown.
+--
+-- A row recorded before this migration carries null here, and so does every result at a commit of
+-- the issue's own repository: the read compares such a row in the repository the check's issue
+-- resolves to, as the release before this one compares every row, at the same cost. No backfill
+-- writes the column: which repository held a stored row's commit is GitHub's to say.
+--
+-- Adding a nullable column with no default is a catalog change that rewrites no row. The ALTER
+-- takes ACCESS EXCLUSIVE on check_results, which every recorded result writes and every results
+-- read reads, and holds it only for the catalog write. It must first wait for every transaction
+-- that holds the table: the runner bounds the wait at pgmigrate.LockTimeout and retries within
+-- the run's shared budget (pgmigrate/doc.go). Exhaustion fails the boot; queued writes wait
+-- through the ALTER's lock waits and work until the transaction ends.
+--
+-- The release before this one neither reads nor writes the column, so the two roll side by side
+-- (`internal/dispatch/store/README.md`): a result that release records
+-- during the roll carries null and is compared as it compares every row. Rolling back past this
+-- migration is an image rollback alone; the column left behind is read by nothing.
+--
+-- A linked read failure with no repository shown to hold the commit refuses with `502
+-- GITHUB_UNREADABLE`. A `before_merge` result uses the repository recorded in this column to select
+-- its pull requests.
+alter table check_results add column commit_repo text;

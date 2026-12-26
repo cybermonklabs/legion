@@ -1,0 +1,5 @@
+kind: Fixed
+body: Activity and turn-outcome reports for a retired claim are refused 409 CLAIM_RETIRED instead of 403 Invalid session secret.
+time: 2026-12-11T12:25:56.331758241Z
+custom:
+    Issue: pr8953

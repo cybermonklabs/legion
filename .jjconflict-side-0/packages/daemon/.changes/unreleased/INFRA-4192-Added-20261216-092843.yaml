@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+    The `legion_gh_calls` line counts repeated reads of finished objects: on the route of a job's log, an attempt's logs, an artifact's archive or a blob, `first` counts the answered reads of an exact path no `legion gh` of the pod had read, and `repeated` those one had. A run's logs count neither, since a re-run changes them.
+    The pod's record of those paths, `.reads` beside the ETag cache's entries, holds the SHA-256 of each path and no token, keeps the 32,768 most recently read, and sends and refuses nothing. A read the record could not be checked against counts as a cache error and as neither.
+time: 2026-12-16T09:28:43Z
+custom:
+    Issue: INFRA-4192

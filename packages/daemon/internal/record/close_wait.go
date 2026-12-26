@@ -428,7 +428,7 @@ func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dis
 	if !known || merge.Head == "" {
 		return CheckWait{}, false
 	}
-	if check.PassStands.Answer == dispatch.PassStandsUnknown && check.PassStands.Reason == dispatch.PassStandsReasonReadFailed {
+	if check.PassStands.Answer == dispatch.PassStandsUnknown && dispatch.ReadsAsReadFailed(check.PassStands.Reason) {
 		return CloseCheckOf(check), true
 	}
 	subject, atHead := f.subjectAtHead(check, merge)

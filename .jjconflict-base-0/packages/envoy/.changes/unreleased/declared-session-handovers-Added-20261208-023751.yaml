@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  Operators can declare one-way handovers of retained session names with
+  `BROKER_SESSION_HANDOVERS`, a JSON list of `session`, `from`, `to` and `registrar`
+  strings. The token exchange checks the pod's registration and key, matches the
+  destination and proved registrar, and replaces only the exact declared holder
+  read under the name's row lock. Fixed and reserved names cannot be taken.
+  A handover moves no grants, requests, logins or withheld names, gives no enrollment
+  consent, and does not widen enrollment adoption. Removing a declaration after a
+  swap does not return the name. Startup logs list declared sessions, committed
+  handovers log at INFO, and mismatched holders stay in operator-only WARN logs,
+  not the caller's `invalid_grant` response.
+time: 2026-12-08T02:37:51Z
+custom:
+    Issue: declared-session-handovers

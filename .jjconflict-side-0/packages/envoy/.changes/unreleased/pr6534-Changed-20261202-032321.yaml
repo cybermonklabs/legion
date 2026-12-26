@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The daemon and Envoy import one public TLS-alert detector, `github.com/sjawhar/envoy/tlsalert`.
+time: 2026-12-02T03:23:21Z
+custom:
+  Issue: pr6534

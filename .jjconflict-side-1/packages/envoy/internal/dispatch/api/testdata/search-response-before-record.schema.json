@@ -1,0 +1,360 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "GET /api/v1/search and GET /api/v1/search/results answer as the build at 5dd96109 declared it: components.schemas.SearchResponse of packages/contracts/schemas/dispatch-openapi.json at that commit, with each schema it names by $ref under $defs. TestAClientBuiltBeforeTheRecordReadsTheAnswer holds each answer to it.",
+  "properties": {
+    "degraded": {
+      "type": "string"
+    },
+    "filters": {
+      "$ref": "#/$defs/SearchFilters"
+    },
+    "limit": {
+      "type": "integer"
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "query": {
+      "$ref": "#/$defs/SearchQueryReading"
+    },
+    "reachable": {
+      "type": "integer"
+    },
+    "results": {
+      "items": {
+        "$ref": "#/$defs/SearchResult"
+      },
+      "type": ["array", "null"]
+    },
+    "took_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": ["results", "total", "reachable", "limit", "offset", "took_ms", "query", "filters"],
+  "type": "object",
+  "$defs": {
+    "Actor": {
+      "properties": {
+        "act": {
+          "$ref": "#/$defs/ActorAct"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/ActorOrigin"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "proven": {
+          "type": "boolean"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": ["kind", "id"],
+      "type": "object"
+    },
+    "ActorAct": {
+      "properties": {
+        "scopes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "session": {
+          "type": "string"
+        },
+        "session_proven": {
+          "type": "boolean"
+        },
+        "token_id": {
+          "type": "string"
+        },
+        "token_name": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ActorOrigin": {
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "machine": {
+          "type": "string"
+        },
+        "pane": {
+          "type": "string"
+        },
+        "session_title": {
+          "type": "string"
+        },
+        "tmux": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "AskAnswerWithTrees": {
+      "properties": {
+        "act": {
+          "$ref": "#/$defs/ActorAct"
+        },
+        "at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "selected": {
+          "items": {
+            "type": "string"
+          },
+          "type": ["array", "null"]
+        },
+        "selected_trees": {
+          "items": {
+            "additionalProperties": true,
+            "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": ["type"],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "text": {
+          "type": ["null", "string"]
+        },
+        "text_tree": {
+          "additionalProperties": true,
+          "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+          "properties": {
+            "type": {
+              "type": "string"
+            }
+          },
+          "required": ["type"],
+          "type": "object"
+        },
+        "user": {
+          "type": "string"
+        }
+      },
+      "required": ["user", "selected", "text", "at"],
+      "type": "object"
+    },
+    "AskResolution": {
+      "properties": {
+        "actor": {
+          "$ref": "#/$defs/Actor"
+        },
+        "at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "dispatch_words": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": ["kind", "reason", "actor", "at"],
+      "type": "object"
+    },
+    "SearchArtifactRef": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "slug": {
+          "type": "string"
+        }
+      },
+      "required": ["slug", "name"],
+      "type": "object"
+    },
+    "SearchAsk": {
+      "properties": {
+        "answer": {
+          "$ref": "#/$defs/AskAnswerWithTrees"
+        },
+        "resolution": {
+          "$ref": "#/$defs/AskResolution"
+        },
+        "state": {
+          "enum": ["open", "answered", "resolved"],
+          "type": "string"
+        }
+      },
+      "required": ["state"],
+      "type": "object"
+    },
+    "SearchFilters": {
+      "properties": {
+        "author": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "updated_since": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "SearchIssue": {
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": ["key", "title", "status"],
+      "type": "object"
+    },
+    "SearchOwner": {
+      "properties": {
+        "artifact_id": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": ["issue", "document"],
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "slug": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": ["kind"],
+      "type": "object"
+    },
+    "SearchQueryReading": {
+      "properties": {
+        "broadened": {
+          "type": "boolean"
+        },
+        "operators": {
+          "items": {
+            "type": "string"
+          },
+          "type": ["array", "null"]
+        }
+      },
+      "required": ["operators", "broadened"],
+      "type": "object"
+    },
+    "SearchResult": {
+      "properties": {
+        "artifact": {
+          "$ref": "#/$defs/SearchArtifactRef"
+        },
+        "ask": {
+          "$ref": "#/$defs/SearchAsk"
+        },
+        "author": {
+          "$ref": "#/$defs/Actor"
+        },
+        "block_id": {
+          "type": "string"
+        },
+        "deleted_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "deleted_by": {
+          "$ref": "#/$defs/Actor"
+        },
+        "edited_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "href": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "issue": {
+          "$ref": "#/$defs/SearchIssue"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "owner": {
+          "$ref": "#/$defs/SearchOwner"
+        },
+        "rank": {
+          "format": "double",
+          "type": "number"
+        },
+        "snippet": {
+          "type": "string"
+        },
+        "snippet_tree": {
+          "additionalProperties": true,
+          "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+          "properties": {
+            "type": {
+              "type": "string"
+            }
+          },
+          "required": ["type"],
+          "type": "object"
+        }
+      },
+      "required": ["kind", "owner", "id", "snippet", "rank", "href"],
+      "type": "object"
+    }
+  }
+}

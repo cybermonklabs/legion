@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  envoy-infra's `aws:Dispatch` and `aws:SecretsBroker` serve on the tailnet from a network you name,
+  so the four AWS components given only their defaults share one VPC: Dispatch and the broker take
+  `vpcId` and `subnetIds` from `aws:NatsService`'s outputs, and Dispatch reaches NATS and the
+  listener at their `internalUrl`, which resolves only inside NATS's VPC. Before, each made a VPC of
+  its own and refused `tailnet` on a named one. `subnetIds` is now a list with one entry per subnet,
+  as `aws:NatsService`'s is, and the tailnet's node state takes a mount target in each. A list sent
+  as one output stays accepted while it is known when the program runs (a stack reference's list),
+  and one not known until the update is refused naming `subnetIds`. Every child an existing program
+  registers is unchanged.
+time: 2026-12-12T02:00:00Z
+custom:
+    Issue: LEGION-836

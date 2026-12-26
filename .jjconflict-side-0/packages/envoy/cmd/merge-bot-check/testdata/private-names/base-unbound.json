@@ -1,0 +1,63 @@
+{
+  "repo": "cybermonklabs/legion",
+  "day": "2026-12-09",
+  "default_branch": "main",
+  "groups": [
+    {
+      "id": "019b0000-0000-7000-8000-000000000001",
+      "pass_at": "2026-12-09T12:00:00Z",
+      "base_sha": "dddddddddddddddddddddddddddddddddddddddd",
+      "size": 2,
+      "mode": "shadow",
+      "members": [
+        {
+          "number": 101,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "rank": {
+            "known": true,
+            "unread": "",
+            "has_issue": false,
+            "issue_key": "",
+            "project": "",
+            "resolved_priority": null,
+            "board_rank": ""
+          }
+        },
+        {
+          "number": 102,
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "rank": {
+            "known": true,
+            "unread": "",
+            "has_issue": false,
+            "issue_key": "",
+            "project": "",
+            "resolved_priority": null,
+            "board_rank": ""
+          }
+        }
+      ],
+      "left_out": []
+    }
+  ],
+  "bases": {
+    "101": {
+      "base_ref_name": "main",
+      "events": [],
+      "error": "GitHub GraphQL: incomplete response"
+    },
+    "102": {
+      "base_ref_name": "main",
+      "events": [
+        {
+          "__typename": "BaseRefChangedEvent",
+          "createdAt": "2026-12-09T12:00:00Z",
+          "previousRefName": "legion/INFRA-8632",
+          "currentRefName": "main"
+        }
+      ],
+      "error": ""
+    }
+  },
+  "check_runs": {}
+}

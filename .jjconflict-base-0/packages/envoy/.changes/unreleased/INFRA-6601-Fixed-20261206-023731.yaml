@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  Search's meaning statement can walk a vector index for issues, asks and messages, where it sorted
+  every vector of those kinds by distance on each search. One HNSW index held every kind's vectors,
+  and those three kinds are each a small share of it, so the planner read all of their vectors out
+  of TOAST and sorted them: about 1.14 million of the 1.25 million shared buffers production's
+  split of 2026-11-26 measured, for each word it tried. Migrations
+  `20261206023335_embeddings_cosine_issue`, `20261206023336_embeddings_cosine_ask_part` and
+  `20261206023337_embeddings_cosine_message_block` build an HNSW index of each kind's vectors alone,
+  concurrently at boot, and the issue arm of the statements an unfiltered search runs takes its
+  nearest issues from that index before it joins `issues`, as the comment arm already did. The walk
+  is approximate where the sort was exact, as the document and comment arms already were. A
+  concurrent index build at boot now runs with `maintenance_work_mem` at 1 GB or its session's own,
+  whichever is larger, and with no parallel maintenance worker (`pgmigrate.IndexBuildMaintenanceWorkMem`),
+  where it read the server's setting, 64 MB by default.
+time: 2026-12-06T02:37:31Z
+custom:
+    Issue: INFRA-6601

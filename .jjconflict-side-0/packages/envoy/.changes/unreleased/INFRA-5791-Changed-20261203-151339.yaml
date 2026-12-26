@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The priorities read (`GET /api/v1/priorities`, full and `?summary=true`) takes the issues that
+  advance each priority from a stored membership, `priority_members`, in place of walking the
+  parent links from every `advances` relation on each request. Deferred constraint triggers on
+  `priority_tuples` and on `issues.parent_key` keep the table equal to the walk in the writer's
+  own transaction, whichever build writes, and a batched boot fill fills the rows stored before
+  them. Until the fill has recorded itself done, the read walks as before.
+  The three migrations take SHARE ROW EXCLUSIVE on one table each at most, `issues` and then
+  `priority_tuples`, and no ACCESS EXCLUSIVE lock. The answers are unchanged.
+time: 2026-12-03T15:13:39Z
+custom:
+    Issue: INFRA-5791

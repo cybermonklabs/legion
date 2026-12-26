@@ -1,0 +1,242 @@
+package admit
+
+import (
+	"context"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+)
+
+const (
+	rcRoot   = "LEGION-880"
+	rcChild  = "LEGION-881"
+	rcDefect = "The retry never stops past its budget."
+	rcHead   = "4d2f6a0c8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d90"
+)
+
+func rcApply(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string, fact intake.Fact) intake.Result {
+	t.Helper()
+	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "test", id, fact, admission.engine, admission)
+	if err != nil {
+		t.Fatalf("apply %s: %v", id, err)
+	}
+	settleOwedPasses(t, pool, admission)
+	return result
+}
+
+func rcMergeOf(number int) string { return "merge-" + strconv.Itoa(number) }
+
+func rcPullRequest(t *testing.T, pool *pgxpool.Pool, key string, number int) {
+	t.Helper()
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{State: record.PullRequestOpen, Issue: key,
+			Repo: "acme/widgets", Number: number, Branch: claim.IssueBranch(key), Base: "main", HeadSHA: "head-" + strconv.Itoa(number),
+			Failing: []string{}}); err != nil {
+			t.Fatalf("record the pull request #%d of %s: %v", number, key, err)
+		}
+	})
+}
+
+func rcMerging(t *testing.T, pool *pgxpool.Pool, key string, number int) {
+	t.Helper()
+	merging := issue(t, pool, key)
+	merging.Phase, merging.Status, merging.DispatchStatus = phase.Merging, "retro", "retro"
+	putIssue(t, pool, merging)
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx, records := context.Background(), record.NewStore()
+		stored, err := records.Plan(ctx, tx, key, merging.Generation)
+		if err != nil {
+			t.Fatalf("read the plan of %s at generation %d: %v", key, merging.Generation, err)
+		}
+		if stored == nil {
+			return
+		}
+		task, ok := stored.MergingTask()
+		if !ok {
+			t.Fatalf("the plan of %s at generation %d holds no one task that merges", key, merging.Generation)
+		}
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, merging.Generation, task), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
+			t.Fatalf("stand task %s of %s at its merge: %v", task, key, err)
+		}
+	})
+	if _, err := pool.Exec(context.Background(), "update pull_requests set state = 'closed' where issue = $1 and state = 'open'", key); err != nil {
+		t.Fatalf("close the earlier run's pull requests of %s: %v", key, err)
+	}
+	rcPullRequest(t, pool, key, number)
+}
+
+func rcMerge(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string, number int) {
+	t.Helper()
+	rcApply(t, pool, admission, key+"-merged-"+strconv.Itoa(number), intake.PullRequestMerged{Repo: "acme/widgets", Number: number,
+		MergeSHA: rcMergeOf(number), HeadSHA: "head-" + strconv.Itoa(number)})
+	if got := issue(t, pool, key); got.Phase != phase.Verifying {
+		t.Fatalf("%s after the merge of #%d stands in %s, want verifying", key, number, got.Phase)
+	}
+}
+
+func rcCheck(key string, number int, result string) dispatch.CheckBlock {
+	block := dispatch.CheckBlock{BlockID: "c-after", ArtifactID: "verification-" + key, When: dispatch.CheckAfterMerge,
+		ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: rcMergeOf(number)}},
+		PassStands:   dispatch.PassStands{Answer: dispatch.PassStandsYes}}
+	if result != "" {
+		block.PassStands = dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonFail, Results: []string{result},
+			Commit: rcMergeOf(number)}
+	}
+	return block
+}
+
+func rcRead(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string, generation uint64, at time.Duration, check dispatch.CheckBlock) {
+	t.Helper()
+	answer := record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key, VerificationArtifactID: check.ArtifactID,
+		Checks: []dispatch.CheckBlock{check}}}
+	rcApply(t, pool, admission, key+"-read-"+strconv.FormatUint(generation, 10), intake.CloseChecksRead{Issue: key, Generation: generation,
+		ReadAt: fixedNow.Add(at), Answer: &answer})
+}
+
+type rcReason struct {
+	generation int64
+	kind       record.DefectKind
+	result     string
+	carriedBy  int64
+	open       bool
+}
+
+func rcReasons(t *testing.T, pool *pgxpool.Pool, key string) []rcReason {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select generation, kind, result_id, coalesce(carried_by, 0),
+		merged_at is null and withdrawn_at is null from defects where issue = $1 order by id`, key)
+	if err != nil {
+		t.Fatalf("read the defects of %s: %v", key, err)
+	}
+	defer rows.Close()
+	var got []rcReason
+	for rows.Next() {
+		var row rcReason
+		if err := rows.Scan(&row.generation, &row.kind, &row.result, &row.carriedBy, &row.open); err != nil {
+			t.Fatalf("scan a defect of %s: %v", key, err)
+		}
+		got = append(got, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the defects of %s: %v", key, err)
+	}
+	return got
+}
+
+func rcChanged(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, count int) {
+	t.Helper()
+	if got := issue(t, pool, key); got.Generation != generation || got.NextChange != generation || got.NextChanges != count {
+		t.Fatalf("%s stands at generation %d with change %d open, %d started; want its next change %d open, %d started", key,
+			got.Generation, got.NextChange, got.NextChanges, generation, count)
+	}
+}
+
+func TestADefectAReadmissionLeftCarriedStartsTheNextChange(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := quiet(t, 2)
+	seedSlottedInPhase(t, pool, testProject, rcRoot, "B", phase.Retro, func(root *record.Issue) {
+		root.Status, root.DispatchStatus, root.LastDispatchSeq = "retro", "retro", 1
+	})
+	rcPullRequest(t, pool, rcRoot, 21)
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: rcRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"}); err != nil {
+			t.Fatalf("seed the implementer's row of %s: %v", rcRoot, err)
+		}
+	})
+	reported := rcApply(t, pool, admission, "rc-report", intake.DefectReport{Issue: rcRoot, Role: claim.RoleImplementer, By: "implementer-claim",
+		Text: rcDefect, Head: rcHead})
+	if reported.Refusal != nil || reported.Defect == nil {
+		t.Fatalf("the report in retro = %+v, want it recorded", reported)
+	}
+	if result := rcApply(t, pool, admission, "rc-return", intake.BackwardMove{Issue: rcRoot, Requester: claim.RoleImplementer, To: phase.Implementing,
+		Reason: "check c-after has no pass at the head"}); result.Refusal != nil {
+		t.Fatalf("the retro's return = %+v, want it taken", result.Refusal)
+	}
+
+	apply(t, pool, admission, "rc-backlog", mnwMove(rcRoot, "", "backlog", 2, "person"), admission.engine)
+	if got := issue(t, pool, rcRoot); !got.Lingers() || got.Status != "backlog" {
+		t.Fatalf("%s after a person's backlog stands in %s with status %s, lingering %t; want it lingering in backlog", rcRoot, got.Phase, got.Status,
+			got.Lingers())
+	}
+	apply(t, pool, admission, "rc-todo", mnwMove(rcRoot, "", "todo", 3, "person"), admission.engine)
+	if got := issue(t, pool, rcRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.NextChange != 0 || got.NextChanges != 0 {
+		t.Fatalf("%s after a person's todo = generation %d in %s, change %d of %d; want the re-admission's run at generation 2 at admitted, no change",
+			rcRoot, got.Generation, got.Phase, got.NextChange, got.NextChanges)
+	}
+	if rows := rcReasons(t, pool, rcRoot); len(rows) != 1 || rows[0].kind != record.DefectKindDefect || rows[0].generation != 1 ||
+		rows[0].carriedBy != 1 || !rows[0].open {
+		t.Fatalf("the defects of %s after the re-admission = %+v, want the reported one open, carried by the generation it ended, 1", rcRoot, rows)
+	}
+
+	rcMerging(t, pool, rcRoot, 22)
+	again := rcApply(t, pool, admission, "rc-report-again", intake.DefectReport{Issue: rcRoot, Role: claim.RoleMerger, By: "merger-claim",
+		Text: rcDefect, Head: rcHead})
+	if again.Refusal != nil || again.Defect == nil {
+		t.Fatalf("the merger's report of the same defect = %+v, want it answered", again)
+	}
+	if answer := *again.Defect; answer.State != intake.DefectSame || answer.Defect != reported.Defect.Defect || answer.NextChange != 3 {
+		t.Errorf("the merger's report of the same defect = %+v, want defect %d answered the same, carried by the next change 3", answer,
+			reported.Defect.Defect)
+	}
+	rcMerge(t, pool, admission, rcRoot, 22)
+	rcRead(t, pool, admission, rcRoot, 2, time.Second, rcCheck(rcRoot, 22, ""))
+
+	rcChanged(t, pool, rcRoot, 3, 1)
+	if rows := rcReasons(t, pool, rcRoot); len(rows) != 1 || rows[0].carriedBy != 3 || !rows[0].open {
+		t.Fatalf("the defects of %s = %+v, want the left defect carried by the next change, 3", rcRoot, rows)
+	}
+}
+
+func TestACheckReasonAReadmissionLeftCarriedIsNoReasonAgain(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := quiet(t, 2)
+	seedSlottedInPhase(t, pool, testProject, rcRoot, "B", phase.Implementing, func(root *record.Issue) {
+		root.DispatchStatus, root.LastDispatchSeq = "in_progress", 1
+	})
+	parent := rcRoot
+	putIssue(t, pool, record.Issue{Key: rcChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+		Title: rcChild, Tree: rcRoot, Parent: &parent, Phase: phase.Merging, Generation: 1, Status: "retro", DispatchStatus: "retro", Rank: "B1",
+		LastDispatchSeq: 1})
+	rcPullRequest(t, pool, rcChild, 31)
+	rcMerge(t, pool, admission, rcChild, 31)
+	rcRead(t, pool, admission, rcChild, 1, time.Second, rcCheck(rcChild, 31, "result-1"))
+	rcChanged(t, pool, rcChild, 2, 1)
+	if rows := rcReasons(t, pool, rcChild); len(rows) != 1 || rows[0].kind != record.DefectKindCheck || rows[0].result != "result-1" || rows[0].carriedBy != 2 {
+		t.Fatalf("the reasons of %s = %+v, want c-after's fail by result-1, carried by its change 2", rcChild, rows)
+	}
+
+	apply(t, pool, admission, "rc-root-backlog", mnwMove(rcRoot, "", "backlog", 2, "person"), admission.engine)
+	apply(t, pool, admission, "rc-root-done", mnwMove(rcRoot, "", record.DoneStatus, 3, "person"), admission.engine)
+	rcApply(t, pool, admission, "rc-linger", intake.LingerExpired{Issue: rcRoot, Generation: 1})
+	handover := mnwMove(rcChild, rcRoot, "todo", 10, "")
+	handover.DaemonActor = true
+	apply(t, pool, admission, "rc-child-handed-over", handover, admission.engine)
+	if got := issue(t, pool, rcChild); got.Tree != rcChild || got.Generation != 3 || got.NextChange != 0 {
+		t.Fatalf("%s after its hand-over = tree %s at generation %d with change %d open; want its own tree at generation 3 with no change",
+			rcChild, got.Tree, got.Generation, got.NextChange)
+	}
+
+	rcMerging(t, pool, rcChild, 32)
+	rcMerge(t, pool, admission, rcChild, 32)
+	rcRead(t, pool, admission, rcChild, 3, 2*time.Second, rcCheck(rcChild, 32, "result-2"))
+
+	rcChanged(t, pool, rcChild, 4, 2)
+	rows := rcReasons(t, pool, rcChild)
+	if len(rows) != 2 || rows[0].result != "result-1" || rows[0].carriedBy != 2 || !rows[0].open ||
+		rows[1].kind != record.DefectKindCheck || rows[1].generation != 3 || rows[1].result != "result-2" || rows[1].carriedBy != 4 {
+		t.Fatalf("the reasons of %s = %+v, want the old fail by result-1 still with change 2 and one new reason, by result-2, carried by the next change 4",
+			rcChild, rows)
+	}
+}

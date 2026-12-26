@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The daemon has the answer loop's question runner, `internal/answerloop`, as code that nothing calls yet.
+  It classifies each message the Envoy listener hands off for a stopped agent, records the question it asks, and answers it through the Oh My Pi answer engine on the agent's own session, then posts the answer where the question was asked, or passes the question to the controller with the daemon's reply naming why.
+  When the answer's Oh My Pi would offer the model a tool beyond the loop's own, the daemon asks the model nothing, posts nothing, and passes the question to the controller; a question whose issue names no repository gets the daemon's reply and goes to the controller with no model call.
+  It answers only an Oh My Pi conversation: a conversation of any other harness, a Claude Code phase worker's included, goes to the controller with no Oh My Pi process started and no model call.
+  A released agent gets what reached it through its wake, during a pause too, and the loop's own answer to an asking agent that is stopped and not released is sent to that agent's session with `"handoff": false`, so the listener keeps it for that session; nothing is written into a conversation in Go.
+  Each wake carries the stopped agent's actual claim token, so a numbered agent's message or question names its own claim rather than the role's first agent.
+time: 2026-11-29T09:35:00Z
+custom:
+    Issue: INFRA-6165

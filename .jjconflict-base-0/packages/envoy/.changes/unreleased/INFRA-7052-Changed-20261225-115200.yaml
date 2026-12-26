@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The broker's migration runner no longer parses its migration set at a boot that has a concurrent
+  index migration to apply, as Dispatch's runner does not. The parse compiled libpg_query's
+  WebAssembly module, about 1.7 s of CPU and 220 MiB of heap. The build's own tests still refuse a
+  set with a malformed migration. A statement Postgres itself refuses fails when its turn comes,
+  with the migrations before it applied.
+time: 2026-12-25T11:52:00Z
+custom:
+  Issue: INFRA-7052

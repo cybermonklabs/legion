@@ -1,0 +1,5 @@
+kind: Changed
+body: The `legion` tool's text says that an answer to `set_status`, `rerun_child` or `release_children` can say the write may have landed, as a `409 ISSUE_CHANGED` or a `502`, and that the caller then reads the issue again before it decides again.
+time: 2026-12-07T10:31:57Z
+custom:
+    Issue: pr6106

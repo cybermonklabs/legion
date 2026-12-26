@@ -1,0 +1,326 @@
+package workflow
+
+import (
+	"fmt"
+	"reflect"
+	"slices"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+type walkedWrite struct {
+	start      bool
+	task, kind string
+	step       int
+	role, typ  string
+	result     string
+	returnedTo int
+	attempt    int64
+}
+
+func assertStepWrites(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, want []walkedWrite) {
+	t.Helper()
+	writes := stepWrites(t, pool, key)
+	got := make([]walkedWrite, len(writes))
+	for i, w := range writes {
+		got[i] = walkedWrite{start: isStart(w), task: w.Task, kind: w.Kind, step: w.Step, role: w.Role, typ: w.Type, result: resultOf(w)}
+		if w.ReturnedTo != nil {
+			got[i].returnedTo = *w.ReturnedTo
+		}
+		if i < len(want) {
+			got[i].attempt = want[i].attempt
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the step record writes of %s =\n%s\nwant\n%s", key, describeWrites(got), describeWrites(want))
+	}
+	for i, w := range writes {
+		if isStart(w) == isEnd(w) {
+			t.Fatalf("step record write %d of %s = %+v, want a start or an end", i, key, w)
+		}
+		if id := StepID(key, generation, record.StepPlace{Task: want[i].task, Kind: want[i].kind, Place: want[i].step}, want[i].attempt); w.ID != id {
+			t.Fatalf("step record write %d of %s (%+v) has id %s, want %s: the id of start %d of %s/%s/%d",
+				i, key, got[i], w.ID, id, want[i].attempt, want[i].task, want[i].kind, want[i].step)
+		}
+	}
+}
+
+func describeWrites(writes []walkedWrite) string {
+	text := ""
+	for _, w := range writes {
+		text += fmt.Sprintf("  %+v\n", w)
+	}
+	return text
+}
+
+func stepStartCounts(t *testing.T, pool *pgxpool.Pool, key string) []string {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), `select distinct on (task, kind, place) task, kind, place, starts from step_starts where issue = $1
+		order by task, kind, place, starts desc`, key)
+	if err != nil {
+		t.Fatalf("read the starts of %s: %v", key, err)
+	}
+	defer rows.Close()
+	var counts []string
+	for rows.Next() {
+		var task, kind string
+		var place int
+		var starts int64
+		if err := rows.Scan(&task, &kind, &place, &starts); err != nil {
+			t.Fatalf("scan a start count of %s: %v", key, err)
+		}
+		counts = append(counts, fmt.Sprintf("%s/%s/%d=%d", task, kind, place, starts))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the starts of %s: %v", key, err)
+	}
+	return counts
+}
+
+func TestTheRecordsOfAnOwnersPlanAreItsTaskAndSteps(t *testing.T) {
+	t.Parallel()
+	implementer := func(attempt int64) walkedWrite {
+		return walkedWrite{start: true, task: "a", kind: record.PlaceStep, step: 1, role: "implementer", typ: "implementation", attempt: attempt}
+	}
+	reviewer := func(attempt int64) walkedWrite {
+		return walkedWrite{start: true, task: "a", kind: record.PlaceStep, step: 2, role: "reviewer", typ: "review", attempt: attempt}
+	}
+	ended := func(start walkedWrite, result string, returnedTo int) walkedWrite {
+		start.start, start.result, start.returnedTo = false, result, returnedTo
+		return start
+	}
+
+	t.Run("the plan implementer reviewer with one rejected review, to its merge", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Admitted)
+		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		walksTodaysLine(t, pool, root.Key, root.Generation)
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		reviewRequestsChanges(t, pool, engine, root.Key)
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+		assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+		seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
+			Branch: "legion/LEGION-208", HeadSHA: "head", MergeSHA: "merge", Failing: []string{}})
+		move(t, pool, engine, root.Key, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
+
+		retro := walkedWrite{start: true, task: "a", kind: record.PlaceRetro, role: "implementer", attempt: 1}
+		merge := walkedWrite{start: true, task: "a", kind: record.PlaceMerge, role: "merger", attempt: 1}
+		assertStepWrites(t, pool, root.Key, root.Generation, []walkedWrite{
+			implementer(1), ended(implementer(1), "passed", 0),
+			reviewer(1), ended(reviewer(1), "failed", 1),
+			implementer(2), ended(implementer(2), "passed", 0),
+			reviewer(2), ended(reviewer(2), "passed", 0),
+			retro, ended(retro, "passed", 0),
+			merge, ended(merge, "passed", 0),
+		})
+		if got, want := stepStartCounts(t, pool, root.Key), []string{"a/retro/0=1", "a/step/1=2", "a/step/2=2"}; !slices.Equal(got, want) {
+			t.Fatalf("the starts of %s = %v, want %v: each place of task a that ran counted, none of its merge, which no merger ran, and no place of the task default",
+				root.Key, got, want)
+		}
+		if got := issueAt(t, pool, root.Key); got != phase.Verifying {
+			t.Fatalf("%s stands at %s, want verifying after its merge: its close waits for its checks", root.Key, got)
+		}
+	})
+
+	t.Run("a stopped task's running record ends stopped", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Admitted)
+		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")); result.Refusal != nil {
+			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
+		}
+		assertStepWrites(t, pool, root.Key, root.Generation, []walkedWrite{
+			implementer(1), ended(implementer(1), "passed", 0),
+			reviewer(1), ended(reviewer(1), "stopped", 0),
+		})
+	})
+
+	t.Run("the retro's rating reaches the record of the task's retro", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Admitted)
+		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		walksTodaysLine(t, pool, root.Key, root.Generation)
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+		applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleImplementer,
+			Claim: wakeTokenOf(t, root.Key, claim.RoleImplementer), Summary: "retro done", Commit: "head", PlanRating: &record.PlanRating{Rating: 2, Reason: "The plan held no tester."}})
+		var rated []record.StepRecord
+		for _, write := range stepWrites(t, pool, root.Key) {
+			if write.PlanRating != nil {
+				rated = append(rated, write)
+			}
+		}
+		if want := StepID(root.Key, 1, record.StepPlace{Task: "a", Kind: record.PlaceRetro}, 1); len(rated) != 1 || rated[0].ID != want || rated[0].Task != "a" ||
+			rated[0].Kind != record.PlaceRetro || rated[0].Role != "implementer" {
+			t.Fatalf("the ratings = %+v, want one on the record %s of the first run of task a's retro", rated, want)
+		}
+	})
+
+	t.Run("an issue with no plan rows records today's steps of the task default", func(t *testing.T) {
+		assertNoPlanRowsRunTodaysSteps(t, returnEngine())
+	})
+}
+
+func assertNoPlanRowsRunTodaysSteps(t *testing.T, engine *Engine) {
+	t.Helper()
+	pool := migratedPool(t)
+	seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
+	for _, step := range []int{1, 2} {
+		startedUncounted(t, pool, "LEGION-208", placeOf("step", step))
+	}
+	move(t, pool, engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	assertStepWrites(t, pool, "LEGION-208", 1, []walkedWrite{
+		{task: defaultTask, kind: record.PlaceStep, step: 2, role: "implementer", typ: "implementation", result: "passed", attempt: 0},
+		{start: true, task: defaultTask, kind: record.PlaceStep, step: 3, role: "tester", typ: "testing", attempt: 1},
+	})
+	if got, want := stepStartCounts(t, pool, "LEGION-208"), []string{"default/step/2=0", "default/step/3=1"}; !slices.Equal(got, want) {
+		t.Fatalf("the starts of LEGION-208 = %v, want %v", got, want)
+	}
+}
+
+func stepOfRow(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role) (string, int64) {
+	t.Helper()
+	row := roleRowOf(t, pool, engine, key, role)
+	return fmt.Sprintf("%s/%d", row.StepTask, row.StepPlace), roleEntryOf(t, pool, engine, key, role).Entry.Entry
+}
+
+func assertRowsName(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, when string, want map[claim.Role]string) {
+	t.Helper()
+	for role, step := range want {
+		if got, entry := stepOfRow(t, pool, engine, key, role); got != step || entry == 0 {
+			t.Fatalf("%s, the %s's row of %s names the step %q at entry %d, want %q on a raised entry", when, role, key, got, entry, step)
+		}
+	}
+}
+
+func TestEachPhaseRowNamesItsStep(t *testing.T) {
+	t.Parallel()
+	t.Run("the plan implementer reviewer", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Admitted)
+		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		walksTodaysLine(t, pool, root.Key, root.Generation)
+		assertRowsName(t, pool, engine, root.Key, "after the implementer's start", map[claim.Role]string{claim.RoleImplementer: "a/1"})
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		assertRowsName(t, pool, engine, root.Key, "after the reviewer's start",
+			map[claim.Role]string{claim.RoleReviewer: "a/2", claim.RoleImplementer: "a/1"})
+		move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+		assertRowsName(t, pool, engine, root.Key, "at the retro",
+			map[claim.Role]string{claim.RoleImplementer: "a/0", claim.RoleReviewer: "a/2"})
+		move(t, pool, engine, root.Key, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
+		assertPhase(t, pool, phase.Merging)
+		assertRowsName(t, pool, engine, root.Key, "at the merge", map[claim.Role]string{claim.RoleMerger: "a/0", claim.RoleImplementer: "a/0"})
+	})
+
+	t.Run("an issue that ran with no plan rows names the default plan's steps after the upgrade", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Implementing)
+		seedAt(t, pool, root, phase.Implementing)
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerSignOff, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
+		assertPhase(t, pool, phase.Merging)
+		assertRowsName(t, pool, engine, root.Key, "at the merge of the upgraded issue", map[claim.Role]string{
+			claim.RoleTester: "default/3", claim.RoleReviewer: "default/4", claim.RoleImplementer: "default/0", claim.RoleMerger: "default/0"})
+	})
+}
+
+func assertPlanNodes(t *testing.T, pool *pgxpool.Pool, key, when string, want ...record.PlanRecord) {
+	t.Helper()
+	if got := planWrites(t, pool, key); !reflect.DeepEqual(append([]record.PlanRecord{}, got...), append([]record.PlanRecord{}, want...)) {
+		t.Fatalf("%s: the plan nodes of %s = %+v, want %+v", when, key, got, want)
+	}
+}
+
+func ownersNode(version int) record.PlanRecord {
+	return record.PlanRecord{ID: PlanID("LEGION-208", 1), Generation: 1, Source: record.PlanSourceOwner,
+		PlanDocument: &record.PlanDocument{ArtifactID: planArtifact, Version: version},
+		Tasks:        []record.PlanRecordTask{{ID: "a", Steps: []string{"implementer", "reviewer"}, Needs: &[]string{}}}}
+}
+
+func TestThePlanNodeIsTheOwnersAndIsWrittenAgainAtEachVersionTaken(t *testing.T) {
+	t.Parallel()
+	t.Run("the owner's plan: version 1 at the start, and version 2 again when it is taken", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := returnEngine()
+		apply := applyFacts(t, pool, engine)
+		root := stepRoot(t, pool, phase.Admitted)
+		task := givenTask(t, "Build the widget.", "implementer", "reviewer")
+		mustTake(t, "version 1 before the work starts", apply(planID(root.Key, root.Generation, 1), ownersPlan(t, root.Key, root.Generation, 1, task)))
+		assertPlanNodes(t, pool, root.Key, "after version 1, before the work starts")
+		firstStep(t, pool, engine, root.Key)
+		assertPlanNodes(t, pool, root.Key, "at the start", ownersNode(1))
+		mustTake(t, "version 2 while a runs, which changes no task", apply(planID(root.Key, root.Generation, 2), ownersPlan(t, root.Key, root.Generation, 2, task)))
+		assertPlanNodes(t, pool, root.Key, "after version 2", ownersNode(1), ownersNode(2))
+	})
+
+	t.Run("a version that changes the stopped task default's text writes the owner's node", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := returnEngine()
+		apply := applyFacts(t, pool, engine)
+		root := stepRoot(t, pool, phase.Admitted)
+		firstStep(t, pool, engine, root.Key)
+		steps := []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
+		defaults := record.PlanRecord{ID: PlanID(root.Key, 1), Generation: 1, Source: record.PlanSourceDefault,
+			Tasks: []record.PlanRecordTask{{ID: plan.DefaultTask, BlockID: "default:" + PlanID(root.Key, 1), Steps: steps, Needs: &[]string{}}}}
+		assertPlanNodes(t, pool, root.Key, "at the start on the default steps", defaults)
+		if result := apply("stop", ownersStop(t, root, plan.DefaultTask)); result.Refusal != nil {
+			t.Fatalf("the owner's stop of default was refused: %+v", result.Refusal)
+		}
+		mustTake(t, "version 1, which changes default's text", apply(planID(root.Key, root.Generation, 1),
+			ownersPlan(t, root.Key, root.Generation, 1, plan.Task{ID: plan.DefaultTask, Text: "Build the widget."})))
+		owners := record.PlanRecord{ID: PlanID(root.Key, 1), Generation: 1, Source: record.PlanSourceOwner,
+			PlanDocument: &record.PlanDocument{ArtifactID: planArtifact, Version: 1},
+			Tasks:        []record.PlanRecordTask{{ID: plan.DefaultTask, BlockID: "default:" + PlanID(root.Key, 1), Steps: steps, Needs: &[]string{}}}}
+		assertPlanNodes(t, pool, root.Key, "after version 1", defaults, owners)
+	})
+
+	t.Run("an issue whose owner gave no plan: the source default with the project's default_steps", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := engineRunningByDefault(t, "implementer", "reviewer")
+		root := stepRoot(t, pool, phase.Admitted)
+		firstStep(t, pool, engine, root.Key)
+		assertPlanNodes(t, pool, root.Key, "at the start", record.PlanRecord{ID: PlanID(root.Key, 1), Generation: 1, Source: record.PlanSourceDefault,
+			Tasks: []record.PlanRecordTask{{ID: plan.DefaultTask, BlockID: "default:" + PlanID(root.Key, 1), Steps: []string{"implementer", "reviewer"}, Needs: &[]string{}}}})
+	})
+}
+
+func TestThereIsOneDefinitionOfTheDefaultSteps(t *testing.T) {
+	t.Parallel()
+	t.Run("the stored steps hold the join of the project's default_steps", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := engineRunningByDefault(t, "implementer", "tester+reviewer")
+		root := stepRoot(t, pool, phase.Admitted)
+		firstStep(t, pool, engine, root.Key)
+		stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+		if got, want := stepsOfTask(stored, plan.DefaultTask), []string{"implementer/implementation", "tester/testing", "+reviewer/review"}; !slices.Equal(got, want) {
+			t.Fatalf("the stored steps of default = %q, want %q", got, want)
+		}
+		assertPlanNodes(t, pool, root.Key, "at the start", record.PlanRecord{ID: PlanID(root.Key, 1), Generation: 1, Source: record.PlanSourceDefault,
+			Tasks: []record.PlanRecordTask{{ID: plan.DefaultTask, BlockID: "default:" + PlanID(root.Key, 1), Steps: []string{"implementer", "tester", "reviewer"}, Needs: &[]string{}}}})
+	})
+
+	t.Run("an issue with no plan rows keeps today's places under the project's default_steps", func(t *testing.T) {
+		assertNoPlanRowsRunTodaysSteps(t, engineRunningByDefault(t, "implementer", "reviewer"))
+	})
+}

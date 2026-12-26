@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An owner's role text tells it to read how the plans of similar issues went with `dispatch plans --project <PROJECT>`, a call the command takes, where it named `dispatch plans` alone, which the command refuses without `--project`.
+time: 2026-12-12T18:35:48Z
+custom:
+    Issue: pr9290

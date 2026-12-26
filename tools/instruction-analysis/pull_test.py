@@ -95,6 +95,15 @@ class PullTest(unittest.TestCase):
             self.assertEqual(len(labels), 1)
             self.assertEqual(owner_labels(labels, OWNER), [])
 
+    def test_read_labels_drops_a_label_without_a_valid_time_zone_aware_time(self):
+        from labels import read_labels
+        rows = [{'case_id': f'case-{i}', 'labeler': 'test@example.com', 'identity_source': 'tailscale',
+                 'verdict': 'agree', 'at': at} for i, at in enumerate(('not-a-date', '2026-01-01T10:00:00', AT))]
+        with TemporaryDirectory() as path:
+            file = Path(path) / 'labels.jsonl'
+            file.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            self.assertEqual([label.case_id for label in read_labels(file)], ['case-2'])
+
     def test_pages_by_id_and_does_not_stop_at_an_out_of_order_timestamp(self):
         from pull import dispatch_events
         paths = []

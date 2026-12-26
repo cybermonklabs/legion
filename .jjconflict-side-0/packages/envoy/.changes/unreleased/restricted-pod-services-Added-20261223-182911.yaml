@@ -1,0 +1,10 @@
+kind: Added
+body: >-
+  BROKER_RESTRICTED_POD_SERVICES limits pod enrollment and session registration to one named
+  Kubernetes service account and one issuer for each worker account. Each entry names the broker
+  service, the worker account and its registrar. The worker's exchange entry must resolve to one
+  issuer. The registrar must be listed as a login for a separately registered service. Existing
+  service settings keep their behavior.
+time: 2026-12-23T18:29:11Z
+custom:
+  Issue: restricted-pod-services

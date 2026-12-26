@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+  Stopped subscriptions live for 30 days plus the 5-minute refresh allowance from the
+  later of the interest row's last write and the session's last heartbeat. When no
+  heartbeat is known, retention starts at the stop instead.
+
+  The hourly sweep touches this machine's non-gone known-session records once their
+  last_seen is at least 24 hours old. It preserves the leader's complete record,
+  including chunked topics, the principal and fields written by newer builds.
+
+  Repository wiring warnings share one lookup in flight per repository and keep
+  wired or unwired answers for 10 minutes, and failures for 1 minute. A registration
+  ending first does not cancel the shared lookup.
+
+  Five new counters count bucket writes sent by reaping, refreshing and chunk
+  collection, including chunk writes, conditional refusals and abandoned answers:
+  envoy_interest_reaper_stopped_total, envoy_interest_reaper_deleted_total,
+  envoy_interest_chunks_collected_total, envoy_known_session_refreshes_total and
+  envoy_known_session_chunks_collected_total. A write is not counted when the
+  bucket handle refuses its key before sending it. A write that NATS refuses
+  during a reconnect is still counted.
+time: 2026-12-09T21:25:43Z
+custom:
+  Issue: session-heartbeat-retention

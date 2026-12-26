@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+    A phase completion the workflow core refuses no longer leaves a handoff record on the Dispatch
+    issue: the completion route writes the record only once the core has judged that it takes the
+    completion (daemon API contract entry `20261220094954`). Before, the route wrote the record
+    first, so a completion refused `RETURN_REFUSED`, `HANDOFF_STALE_ENTRY` or another refusal of
+    what the issue held left a record that no step names, which Dispatch showed and counted as the
+    phase's newest, while the refusal said nothing was recorded. A retry of a completion the core
+    spent on a refusal writes no record either, and a retry of it with another report is answered
+    `HANDOFF_ALREADY_RECORDED`, as the identical retry is, where it was refused
+    `HANDOFF_RETRY_CHANGED`. A retry with another report after a refusal that left its key unspent
+    is judged again, where it was refused `HANDOFF_RETRY_CHANGED`. Where another change of the
+    issue lands while Dispatch takes the record and the core then refuses the completion, the
+    refusal names that record and says that the workflow did not take it, and the daemon logs
+    `api: the workflow refused a completion after its handoff record was written` with the issue
+    and the record. A completion the core takes costs one more database transaction.
+time: 2026-12-20T09:50:34Z
+custom:
+    Issue: INFRA-6532

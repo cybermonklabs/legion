@@ -1,0 +1,11 @@
+kind: Removed
+body: |-
+  `scripts/database-skips.sh` only reads a report now (`--report` with `--package`), as the
+  `check` of each database-backed Go target runs it: the modes that ran `go test` themselves
+  (the default table, `--var`, `--race`, `--timeout`, `--skip`, `--count-table`) and the
+  harness that replayed them over real packages (`scripts/database-skips.test.sh`) are gone.
+  `scripts/database-skips-report.test.sh` holds the reader to its contract over recorded
+  test2json reports and runs no go command. No release changes what it ships.
+time: 2026-12-16T08:25:40Z
+custom:
+  Issue: INFRA-8754

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/issue_create.go
++++ b/packages/envoy/internal/dispatch/api/issue_create.go
+@@ -113,7 +113,7 @@
+ 		writeError(w, r, apicode.RoleHolderForbidden, "only the proven project daemon can create an outage")
+ 		return
+ 	}
+-	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project,
++	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope && r.URL.Path != "/api/v1/issues", caller, input.Project,
+ 		outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
+ 		s.writeHandlerError(w, r, err)
+ 		return

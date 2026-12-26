@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "changed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "plan",
+        "acceptance"
+      ],
+      "type": "string"
+    },
+    "node": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "node",
+    "kind",
+    "issue",
+    "changed_at"
+  ],
+  "type": "object"
+}

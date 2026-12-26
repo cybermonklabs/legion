@@ -110,6 +110,85 @@ func TestAStateEventReachesTheRecordThroughTheEngine(t *testing.T) {
 	}
 }
 
+func TestTheImplementerHearsTheCurrentCheckFailureBeforeSettlement(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	pool := migratedPool(t)
+	seedAt(t, pool, record.Issue{Key: issue, Repo: statesRepo, DefaultBranch: "main", GitHubRepo: statesRepo,
+		Tree: issue, Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}, phase.Testing)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: issue, Repo: statesRepo,
+		Number: 42, Branch: "legion/" + issue, HeadSHA: headOne})
+	seedPhase(t, pool, record.PhaseRow{Issue: issue, Role: claim.RoleImplementer, Claim: "implement-claim"})
+	seedPhase(t, pool, record.PhaseRow{Issue: issue, Role: claim.RoleTester, Claim: "tester-claim"})
+	engine := mergingEngine()
+	event := intake.DispatchCheckState{Key: issue, Repo: statesRepo, Head: headOne, PullRequests: []int{42},
+		Checks: []string{"k1", "k2"}, Check: "k1", State: "no", Reason: "no_result", CICase: "not_completed",
+		Mark: record.EventMark{Seq: 1001, At: stepClock}}
+	applyRefusingNothing(t, pool, engine, event)
+	event.Check = "k2"
+	event.Mark.Seq++
+	applyRefusingNothing(t, pool, engine, event)
+	event.Check, event.CICase, event.Reason, event.Head = "k1", "failure", "fail", "former-head"
+	event.Results = []string{"ci-run:7"}
+	event.FailedCIRunIDs = []int64{7}
+	event.Mark.Seq++
+	applyRefusingNothing(t, pool, engine, event)
+	if messages := roleMessagesOf(t, pool, issue); len(messages) != 0 {
+		t.Fatalf("a pending check or a former head sent %v, want no message", messages)
+	}
+	event.Head = headOne
+	event.State, event.Reason = "unknown", "read_failed"
+	event.Mark.Seq++
+	applyRefusingNothing(t, pool, engine, event)
+	messages := roleMessagesOf(t, pool, issue)
+	if len(messages) != 1 || messages[0].Role != roleToken(t, claim.RoleImplementer) ||
+		!strings.Contains(messages[0].Body, headOne) || !strings.Contains(messages[0].Body, "k1") {
+		t.Errorf("the failure with undecided check standing before settlement sent %+v, want one message naming the check and head to the implementer", messages)
+	}
+	event.State, event.Reason = "no", "fail"
+	event.Mark.Seq++
+	applyRefusingNothing(t, pool, engine, event)
+	if again := roleMessagesOf(t, pool, issue); len(again) != 1 {
+		t.Fatalf("a second event for the same failure sent %+v, want only the first message", again)
+	}
+	event.Check, event.State, event.Reason = "k2", "yes", ""
+	event.Results = []string{"ci-run:12"}
+	event.Mark.Seq++
+	applyRefusingNothing(t, pool, engine, event)
+	held, _ := heldStates(t, pool, issue, headOne, "")
+	if held.States["k1"].CICase != "failure" || held.States["k2"].CICase != "failure" {
+		t.Errorf("the direct and mapped checks must both hold the failure: %+v", held.States)
+	}
+	if again := roleMessagesOf(t, pool, issue); len(again) != 1 {
+		t.Errorf("the same failed run with a different passing proof sent %+v, want just the direct check's notice", again)
+	}
+	event.Check = "k1"
+	event.Results = nil
+	event.FailedCIRunIDs = []int64{7, 9}
+	event.Mark.Seq++
+	applyRefusingNothing(t, pool, engine, event)
+	if distinct := roleMessagesOf(t, pool, issue); len(distinct) != 2 || !strings.Contains(distinct[1].Body, `"k1"`) {
+		t.Errorf("a different run under the same check sent %+v, want two notices in total", distinct)
+	}
+	event.Check, event.FailedCIRunIDs = "k2", []int64{9}
+	event.Mark.Seq++
+	applyRefusingNothing(t, pool, engine, event)
+	if again := roleMessagesOf(t, pool, issue); len(again) != 2 {
+		t.Errorf("run 9 was already reported as part of a mapped result: %+v", again)
+	}
+	applyRefusingNothing(t, pool, engine,
+		settledRunsAt(headOne, 1, []record.AttemptRun{{Name: "unit", ID: 7}, {Name: "integration", ID: 8}}, "unit", "integration"))
+	var reports []string
+	for _, message := range roleMessagesOf(t, pool, issue) {
+		if message.Role == roleToken(t, claim.RoleImplementer) {
+			reports = append(reports, message.Body)
+		}
+	}
+	if len(reports) != 3 || strings.Contains(reports[2], `"unit"`) || !strings.Contains(reports[2], `"integration"`) {
+		t.Fatalf("the suite settlement sent the implementer %+v, want a summary with the other failure but not a repeat of run 7", reports)
+	}
+}
+
 type beginCounter struct {
 	*pgxpool.Pool
 	begun int

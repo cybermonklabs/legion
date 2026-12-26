@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  `agent-secrets NAME -- <command>` runs on its live grant of the same names, `--target` and
+  `--ttl` while another session of the same sign-in has a request for one of those names waiting
+  for a person. It read this machine's notes of pending requests before it asked the broker, so it
+  waited on such a request though a grant it could run on was live, and it took that request's
+  lifetime when it joined it. It now asks the broker first, and the broker answers a live grant
+  first, then joins the ask only to a pending request of the same names, target and lifetime; any
+  other pending request for one of the names refuses the ask `REQUEST_PENDING`, and the command
+  waits for that request's decision and then asks for its own. A rerun with `--wait 0s` beside such
+  a request asks once a run, and the broker refuses each without a call to GitHub. The notes in the
+  sign-in's `pending/` hold the request's id alone again, for the renewer.
+time: 2026-12-20T23:29:24Z
+custom:
+    Issue: INFRA-9159

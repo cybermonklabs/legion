@@ -1,0 +1,5 @@
+kind: Fixed
+body: The NATS authorization service caches its issuer keys and a bounded set of per-server Curve25519 shared keys instead of deriving them for every request. Authorization answers retain the nkeys wire format and signatures.
+time: 2026-12-09T00:00:00Z
+custom:
+    Issue: natscallout-key-cache

@@ -1,0 +1,315 @@
+package daemon
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+func pullStandIn(t *testing.T, pull string) *httptest.Server {
+	t.Helper()
+	return pullStandInWith(t, pull, func(asked []int) string {
+		_, body := graphQLAnswerOf(t, pullAnswer{status: http.StatusOK, body: pull}, asked)
+		return body
+	})
+}
+
+func pullStandInWith(t *testing.T, pull string, graphQL func(asked []int) string, contexts ...headContextAnswer) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer outbox-token" {
+			http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/repos/acme/widgets/pulls/86":
+			_, _ = w.Write([]byte(pull))
+		case "/repos/acme/widgets/pulls/86/reviews":
+			_, _ = w.Write([]byte(`[]`))
+		case "/graphql":
+			asked, handled := readMergeQueryWithContexts(t, w, r, contexts)
+			if !handled {
+				_, _ = io.WriteString(w, graphQL(asked))
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func mergeableStandIn(t *testing.T, state string) *httptest.Server {
+	t.Helper()
+	return pullStandIn(t, `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":`+state+`}`)
+}
+
+func mergeStateStandIn(t *testing.T, state string) *httptest.Server {
+	t.Helper()
+	return pullStandIn(t, `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":true,"mergeable_state":"`+state+`","requested_reviewers":[],"requested_teams":[]}`)
+}
+
+func readRuntime(pool *store.Pool, api string, log *slog.Logger) *workflowRuntime {
+	w := &workflowRuntime{
+		pool: pool, records: projectRecords{Store: record.NewStore(), project: "CAPTURE"},
+		tokens: outboxTokens{}, dispatchProject: "CAPTURE", bootID: "test-boot", log: log, githubAPI: api,
+		mergeStates: newMergeStateSet(), mergeStateRunning: map[pullRead]*mergeStateRun{}, baseWake: newWakeSet[string](),
+		etags: githubrest.NewETags(etagBytes),
+	}
+	w.engineOver(record.NewStore())
+	return w
+}
+
+func (w *workflowRuntime) engineOver(records record.Store) { w.engineUnder(records, ghrepo.Renames{}) }
+
+func (w *workflowRuntime) engineUnder(records record.Store, renames ghrepo.Renames) {
+	w.engine = workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, RepositoryRenames: renames,
+		ReadMergeState: w.queueMergeStateOf, ReadBaseMergeStates: w.queueBaseMergeStates}, w.log,
+		func(records record.Store, engine *workflow.Engine) workflow.CoreEvents {
+			adapter := workflowcore.New(records, engine)
+			w.runner = workflowcore.Runner(w.pool, adapter).WithClock(engine)
+			return workflowcore.NewEvents(w.runner, adapter)
+		})
+	w.handlers = []intake.Handler{w.engine}
+}
+
+func servedAcme() *repositories {
+	served := newRepositories("CAPTURE", ghrepo.Renames{})
+	served.fill(ghrepo.MustParse("acme/widgets"))
+	return served
+}
+
+func capturePhase(t *testing.T, pool *store.Pool) (phase.Phase, *record.PullRequest) {
+	t.Helper()
+	var issue *record.Issue
+	var pr *record.PullRequest
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if issue, err = record.NewStore().Issue(context.Background(), tx, "CAPTURE-1"); err != nil {
+			return err
+		}
+		pr, err = record.NewStore().PullRequestOnBranch(context.Background(), tx, "CAPTURE-1", claim.IssueBranch("CAPTURE-1"))
+		return err
+	}); err != nil {
+		t.Fatalf("read CAPTURE-1: %v", err)
+	}
+	return issue.Phase, pr
+}
+
+func readCapture(t *testing.T, w *workflowRuntime) {
+	t.Helper()
+	if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", ""); err != nil {
+		t.Fatalf("read CAPTURE-1's pull request: %v", err)
+	}
+}
+
+var captureHeadUpdated = time.Date(2026, 10, 8, 22, 15, 0, 0, time.UTC)
+
+func seedCapture(t *testing.T, pool *store.Pool, from phase.Phase, status string, phases ...record.PhaseRow) {
+	t.Helper()
+	records := record.NewStore()
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1", Project: "CAPTURE", Title: "root",
+			Phase: from, Generation: 1, Status: status, Rank: "U"}, from); err != nil {
+			return err
+		}
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-1", Repo: "acme/widgets",
+			Number: 86, Branch: "legion/CAPTURE-1", HeadSHA: "code", HeadUpdatedAt: captureHeadUpdated,
+			CheckedHead: "code", Failing: []string{},
+			CheckRuns:  []record.AttemptRun{{Name: "pr-checks-result", ID: 1}, {Name: "review", ID: 2}},
+			Generation: 1, Snapshot: "settled", Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}); err != nil {
+			return err
+		}
+		for _, row := range append([]record.PhaseRow{{Issue: "CAPTURE-1", Role: claim.RoleImplementer, Claim: "implement-claim"}}, phases...) {
+			if err := records.PutPhase(ctx, tx, row); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed the issue: %v", err)
+	}
+}
+
+func noticeReasons(t *testing.T, pool *store.Pool, kind string) []string {
+	t.Helper()
+	var reasons []string
+	rows, err := pool.Query(context.Background(), "select payload->>'reason' from outbox where kind = 'notice' and payload->>'kind' = $1", kind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var reason string
+		if err := rows.Scan(&reason); err != nil {
+			t.Fatal(err)
+		}
+		reasons = append(reasons, reason)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return reasons
+}
+
+func TestThePerIssueReadCatchesAHeadThatStartsConflictingWithItsBase(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		state        string
+		held         string
+		mergeability record.Mergeability
+		firstRead    bool
+	}{
+		{"conflicting", "false", "", record.MergeabilityConflicting, true},
+		{"not yet computed", "null", "", record.MergeabilityUnknown, false},
+		{"mergeable", "true", "", record.MergeabilityMergeable, false},
+		{"conflict already recorded", "false", "code", record.MergeabilityConflicting, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			seedCapture(t, pool, phase.Merging, "retro",
+				record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleMerger, Claim: "merge-claim", HandoffCommit: "code", Summary: "READY #86 at code"})
+			if tc.held != "" {
+				if _, err := pool.Exec(context.Background(), "update pull_requests set mergeability = $1, conflicting_head = $2 where issue = 'CAPTURE-1'",
+					string(record.MergeabilityConflicting), tc.held); err != nil {
+					t.Fatalf("seed the confirmed conflict: %v", err)
+				}
+			}
+			w := readRuntime(pool, mergeableStandIn(t, tc.state).URL, quietLogger())
+			if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", ""); err != nil {
+				t.Fatalf("read the issue's pull request: %v", err)
+			}
+			got, pr := capturePhase(t, pool)
+			if got != phase.Merging {
+				t.Fatalf("after the read the issue is in %s, want merging: no read of GitHub's mergeability moves an issue", got)
+			}
+			if pr.Mergeability != tc.mergeability {
+				t.Fatalf("recorded mergeability = %q, want %q", pr.Mergeability, tc.mergeability)
+			}
+			confirms := outboxRowsOfKind(t, pool, "CAPTURE-1", record.OutboxKindConflictConfirm)
+			wantConfirms := 0
+			if tc.firstRead {
+				wantConfirms = 1
+			}
+			if first := pr.ConflictRead != nil; first != tc.firstRead || confirms != wantConfirms {
+				t.Fatalf("after the read the record holds first read %+v and the outbox %d second reads, want a first read %t and %d second reads",
+					pr.ConflictRead, confirms, tc.firstRead, wantConfirms)
+			}
+			if pr.ConflictingHead != tc.held {
+				t.Fatalf("confirmed conflict = %q, want %q", pr.ConflictingHead, tc.held)
+			}
+			if reasons := noticeReasons(t, pool, "checks-red"); len(reasons) != 0 {
+				t.Fatalf("checks-red notices %q, want none from a mergeability read", reasons)
+			}
+		})
+	}
+}
+
+func TestThePerIssueReadRecordsGitHubsMergeStateForTheHead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		state     string
+		want      record.MergeState
+		mergeable bool
+	}{
+		{"blocked on what the repository requires", "blocked", record.MergeStateBlocked, false},
+		{"behind", "behind", record.MergeStateBehind, true},
+		{"clean", "clean", record.MergeStateClean, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			seedCapture(t, pool, phase.Merging, "retro",
+				record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleMerger, Claim: "merge-claim", HandoffCommit: "code", Summary: "READY #86 at code"})
+			w := readRuntime(pool, mergeStateStandIn(t, tc.state).URL, quietLogger())
+			opened := time.Now().UTC().Truncate(time.Microsecond)
+			if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", ""); err != nil {
+				t.Fatalf("read the issue's pull request: %v", err)
+			}
+			got, pr := capturePhase(t, pool)
+			if pr.MergeState != tc.want {
+				t.Fatalf("recorded merge state = %q, want %q", pr.MergeState, tc.want)
+			}
+			if pr.MergeState.Mergeable() != tc.mergeable {
+				t.Fatalf("%q reads as mergeable = %t, want %t", pr.MergeState, pr.MergeState.Mergeable(), tc.mergeable)
+			}
+			if got != phase.Merging {
+				t.Fatalf("after the read the issue is in %s, want merging: recording the merge state moves nothing", got)
+			}
+			if pr.StateReadAt.Before(opened) || pr.StateReadAt.After(time.Now().UTC()) {
+				t.Fatalf("the read is recorded as made at %v, want a moment of the read itself (after %v)", pr.StateReadAt, opened)
+			}
+			if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", ""); err != nil {
+				t.Fatalf("read the issue's pull request again: %v", err)
+			}
+			_, again := capturePhase(t, pool)
+			if again.MergeState != tc.want || !again.StateReadAt.After(pr.StateReadAt) {
+				t.Fatalf("the second read left %q read at %v, want the same state read later than %v: a read that confirms what is recorded still moves the read time",
+					again.MergeState, again.StateReadAt, pr.StateReadAt)
+			}
+		})
+	}
+}
+
+func mergeabilityFacts(facts *outboxFactHandler) []intake.PullRequestMergeability {
+	var reads []intake.PullRequestMergeability
+	for _, fact := range facts.facts() {
+		if read, ok := fact.(intake.PullRequestMergeability); ok {
+			reads = append(reads, read)
+		}
+	}
+	return reads
+}
+
+func TestAPullRequestReadCarriesTheBaseCommitGitHubNames(t *testing.T) {
+	t.Parallel()
+	blocked := func(base string) pullAnswer {
+		return pullAnswer{body: `{"number":86,"state":"open","base":{"ref":"main","sha":"` + base + `"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},` +
+			`"mergeable":true,"mergeable_state":"blocked","requested_reviewers":[],"requested_teams":[]}`}
+	}
+	always := func(answer pullAnswer) func(int32) pullAnswer { return func(int32) pullAnswer { return answer } }
+	for _, tc := range []struct {
+		name   string
+		answer func(read int32) pullAnswer
+		want   record.Mergeability
+	}{
+		{"clean", always(cleanPull), record.MergeabilityMergeable},
+		{"conflicting", always(conflictingPull), record.MergeabilityConflicting},
+		{"not computed yet", always(unknownPull), record.MergeabilityUnknown},
+		{"blocked, its verdict read again in GraphQL", func(read int32) pullAnswer {
+			if read == 1 {
+				return blocked("main-before")
+			}
+			return blocked(answeredBase)
+		}, record.MergeabilityMergeable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newReadRig(t, captureInTesting, tc.answer)
+			facts := &outboxFactHandler{}
+			rig.w.handlers = append(rig.w.handlers, facts)
+			readCapture(t, rig.w)
+			reads := mergeabilityFacts(facts)
+			if len(reads) != 1 || reads[0].Mergeable != tc.want || reads[0].HeadSHA != "code" || reads[0].Base != "main" || reads[0].BaseSHA != answeredBase {
+				t.Fatalf("the read applied %+v, want one mergeability %s of head code on main at base commit %s", reads, tc.want, answeredBase)
+			}
+		})
+	}
+}

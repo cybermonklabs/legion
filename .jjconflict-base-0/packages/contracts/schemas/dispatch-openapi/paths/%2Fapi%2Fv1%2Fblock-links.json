@@ -1,0 +1,53 @@
+{
+  "get": {
+    "description": "Links from blocks of one document to blocks of another: ?from=\u003cdocument ref\u003e\u0026to=\u003cdocument ref\u003e; both block nodes, the edge kind, and when and in which version the source wrote each, newest first. from and to accept a reference to an issue spec, another issue document or a project document. Both parameters can name the same document. Dispatch parses the reference without applying the text index length limit. The response is {from, to, links}. Each link contains kind, both block nodes and the source block’s created_at and created_version for the link. The newest link comes first. Each document and block node exposes made_by, made_at, changed_by, changed_at, parent and parent_version where available, and always state (live, gone, proposed, settled or overtaken) and visibility (project, or author for a node its author alone reads), live and project for a node the node and tuple store holds no row of. Both blocks must still be current. A block[] pointer appears only while the target has an allowed type. An invalid document reference returns 400 INVALID_REFERENCE. A missing document returns 404 NOT_FOUND. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+    "operationId": "getApiV1BlockLinks",
+    "parameters": [
+      {
+        "name": "from",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "to",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/BlockLinks"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any"
+  }
+}

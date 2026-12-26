@@ -1,0 +1,119 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+go_library(
+    name = "driver",
+    srcs = [
+        "children.go",
+        "driver.go",
+        "effects.go",
+        "facts.go",
+        "incarnation.go",
+        "lease.go",
+        "model.go",
+        "session.go",
+        "size.go",
+        "translate.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/driver",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/modelcall",
+        "//packages/daemon/internal/agentsession/reqctx",
+        "//packages/daemon/internal/agentsession/sessionlog",
+        "//packages/daemon/internal/agentsession/tools",
+        "//packages/daemon/internal/core/agentsession",
+        "//packages/envoy/agentloop",
+        "//packages/envoy/clock",
+        "@com_github_google_uuid//:uuid",
+        "@io_opentelemetry_go_otel_trace//:trace",
+    ],
+)
+
+# keep
+EXECUTOR_TESTS = [
+    "TestAFailedReconcileIsTriedAgainAtTheNextRenewal",
+    "TestAnUnregisteredExecutorIsNotReconciledOnEveryRenewal",
+    "TestARenewalReconcilesCallsOfARestartedExecutor",
+    "TestARenewalSettlementErrorStopsTheSession",
+    "TestARenewalSettlesCallsOfARemovedExecutor",
+    "TestARestartAtTheSameAddressIsReconciledOnce",
+    "TestAfterARefusedRunTheDriverReconcilesWithTheCurrentExecutor",
+    "TestHungExecutorDoesNotBlockTheLoop",
+]
+
+go_test(
+    name = "driver_test",
+    size = "small",  # keep
+    srcs = [
+        "driver_test.go",
+        "rig_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(EXECUTOR_TESTS),
+    ],  # keep
+    data = ["//packages/daemon/cmd/legion-toolwrap"],  # keep
+    deadline = 60,  # keep
+    embed = [":driver"],
+    env = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)"},  # keep
+    services = ["postgres"],
+    shared_inner = True,  # keep
+    visibility = [
+        "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",
+        "//packages/daemon/internal/agentsession/e2e:__pkg__",
+    ],  # keep
+    deps = [
+        "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/reqctx",
+        "//packages/daemon/internal/agentsession/sessionlog",
+        "//packages/daemon/internal/agentsession/tools",
+        "//packages/daemon/internal/agentsession/toolwrap",
+        "//packages/daemon/internal/core/agentsession",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/testbuild",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/agentloop",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "driver_executor_test",
+    size = "small",
+    of = "driver_test",
+    args = [
+        "-test.run",
+        anchored(EXECUTOR_TESTS),
+    ],
+    deadline = 60,
+    shared = True,
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+)
+
+# keep
+go_control_test(
+    name = "control_simulation_act_before_saving",
+    size = "small",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":driver",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/act-before-saving.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_simulation_rerun_in_doubt",
+    size = "small",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":driver",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/rerun-in-doubt.patch",
+)

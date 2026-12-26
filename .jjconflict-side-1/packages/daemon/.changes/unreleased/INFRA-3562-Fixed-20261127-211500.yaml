@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+    The leak guard keeps a `private` or `internal` visibility answer for 2 minutes, so a repeated
+    `legion gh` call on such a repository makes one GitHub request and not two. It keeps the answer
+    in the role's own state volume, `/var/run/legion/state/legion-gh/visibility`, which no other
+    role of an issue pod sees, and reads it again once the 2 minutes from GitHub's answer pass; a
+    `public` answer stays kept for the pod's life as before, a failed read is never kept, and
+    where no such volume is there (a tmux pane) nothing `private` or `internal` is kept. The shared
+    leak check's own visibility read is still answered fresh. Either keep is read and written only
+    where `legion-gh`, its `visibility` directory and the kept file are no links and belong to the
+    user the guard runs as, with no permission for its group or others; the guard makes a missing
+    directory with mode 0700 and changes the mode of none already there.
+time: 2026-11-27T21:15:00Z
+custom:
+    Issue: INFRA-3562

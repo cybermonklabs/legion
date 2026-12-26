@@ -1,0 +1,26 @@
+//go:build e2e
+
+package daemon
+
+import (
+	"context"
+
+	"github.com/sjawhar/legion/daemon/internal/cipher"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+// bootRecoveryCandidate says which side of TestBrokerBootRecoveryLive this adapter is: this file
+// is the base's, which scripts/e2e/broker-boot-recovery.sh writes over the candidate's adapter
+// (broker_boot_recovery_adapter_live_test.go) in a base tree.
+const bootRecoveryCandidate = false
+
+// bootRecoveryKeep hands one registration to the base's own registrar (brokerRegistrar over
+// cipher.Client). The base has no supervise.BindingWrite and no Binding, Now or Taken: its
+// KeepPodSession writes every registration in the call, so each is recorded as written in it.
+func bootRecoveryKeep(ctx context.Context, client *cipher.Client, in bootRecoveryRegistration) (func(), error) {
+	in.classified(true)
+	return brokerRegistrar{client: client}.KeepPodSession(ctx, supervise.PodSession{
+		PodUID: in.pod, Session: in.session, Thumbprint: in.thumbprint, Generation: in.generation,
+		Latest: func() uint64 { return in.generation }, Token: in.token, After: in.after, Bound: in.bound,
+	})
+}

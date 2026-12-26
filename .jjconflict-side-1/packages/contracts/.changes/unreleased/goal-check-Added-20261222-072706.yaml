@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+    The `goal-check` daemon API entry gives an open root goal its `openedAt` and `nextCheckAt` times in state and issue records.
+    The settings view shows the project's `goal_check_interval_minutes`.
+time: 2026-12-22T07:27:06Z
+custom:
+    Issue: INFRA-9410

@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  New runs keep tasks that passed their own steps distinct from tasks whose required tests and
+  reviews attested them. Dependents may start on an own-step pass. A testing or review task
+  without implementation steps reports failed input task ids with failedTasks; only those
+  inputs return to their last implementation step, on their existing claims and sessions.
+  The attester waits, rejoins corrected input commits and reads again before later steps start.
+  Per-input, per-step evidence survives restarts and carried runs. Both ancestry directions
+  hold done and the sink's merge: each pass contains its implementation input, and an early
+  dependent's own head contains its inputs' attestation heads. Existing runs keep their model.
+  Input failures and passing attestation heads notify each started implementing dependent's
+  exact agent without restarting its step. Informational deliveries keep their retry keys
+  across restarts. A read-only ancestry check cannot promote a branch push into an own-step
+  pass. Returned and reread starts respect open children, and either review/report order keeps
+  the rejection and handoff. Owners may stop passed-but-unattested work or change its text.
+  API entry 20261206215122 adds the optional report field; migration 20261206214137 documents
+  rollback in its header and docs/rollbacks/20261206214137_task_attestations.md.
+time: 2026-12-06T21:51:22Z
+custom:
+  Issue: pr6145

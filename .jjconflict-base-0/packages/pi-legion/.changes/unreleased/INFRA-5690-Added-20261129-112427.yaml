@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The package now ships `preload/not-dumpable.ts`, a Bun preload module, beside `dist` and `agents`; the worker image carries it at `/opt/legion/pi-legion/preload/not-dumpable.ts`.
+  In a microVM pod, `legion worker-shim` starts each role's Oh My Pi with `--preload=<that path>` added to `BUN_OPTIONS` and its own pid in `LEGION_NOT_DUMPABLE_PARENT`, and Bun runs the module in Oh My Pi's process before Oh My Pi's own code.
+  Where the process's parent is the pid that variable names, which only Oh My Pi's is, the module makes the process not dumpable (`prctl(PR_SET_DUMPABLE, 0)`, through `bun:ffi`), so no command Oh My Pi runs can trace it, read its memory or take its descriptors; where the process still reads dumpable after that call, the module throws, naming what it read, and Oh My Pi does not start.
+  Any other Bun process that runs it, such as a Bun child Oh My Pi starts with no environment of its own, stays dumpable.
+  Every process that runs it removes its own `--preload` word from `BUN_OPTIONS`, keeping the other words, and removes `LEGION_NOT_DUMPABLE_PARENT`, from `process.env` and from the C environment alike, so no command Oh My Pi's shell starts finds either.
+  It imports only Bun's and Node's built-in modules, and a gVisor pod and a tmux pane never load it.
+time: 2026-11-29T11:24:27Z
+custom:
+  Issue: INFRA-5690

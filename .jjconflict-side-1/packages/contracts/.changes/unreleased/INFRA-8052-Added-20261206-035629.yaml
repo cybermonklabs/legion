@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Dispatch's OpenAPI documents describe the reads of dispatch://INFRA-8052. The `/api/v1`
+  document declares a `304` on `GET /api/v1/agents`, `GET /api/v1/inbox` and
+  `GET /api/v1/credential-requests`, which are now conditional reads. Both documents gain
+  `GET /agents/states` (its items the schema `AgentStateRow`, whose `last_seen` is null while a
+  session is live), `GET /me/asks/waiting-count`, `GET /projects/{key}/asks/waiting-count` and
+  `GET /me/asks/by-session`, each with its `304`.
+time: 2026-12-06T03:56:29Z
+custom:
+  Issue: INFRA-8052

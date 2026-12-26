@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  `dispatch doc-read` and `dispatch read` read a retired document they name, which no list of its
+  issue's or its project's documents holds, rather than refusing it as one the owner does not hold:
+  by its slug, by its whole id, through a `dispatch://…/artifact/<slug>` reference with or without
+  `@v<N>`, and as the document an ask, a comment or a block at a cut is named through. The read
+  prints `Retired:` with the address of the latest version it saved, and its approval line names no
+  request for approval and no plan review. Dispatch's `Dispatch-Document-Retired` header alone says
+  a document is retired, so a read of a Dispatch older than the header prints no such line. A
+  reference the owner's list answers to resolves as before, a listed filename before a retired
+  slug, and every write resolves among the listed documents alone, as before.
+  `DispatchClient.getArtifact`, `getIssueArtifact` and `getProjectArtifact` take a `DocumentRead`,
+  whose `retired` hook the header calls; each still answers the artifact alone.
+time: 2026-12-08T07:31:23Z
+custom:
+  Issue: pr8012

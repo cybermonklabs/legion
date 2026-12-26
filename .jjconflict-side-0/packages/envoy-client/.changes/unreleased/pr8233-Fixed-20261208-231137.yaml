@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Keep asking under a still-running write's key past the command's default minute, until Dispatch's
+  run window ends, and print one waiting notice. The command's remaining requests share that finite
+  deadline without renewing it. In-process callers retain their own minute and report that the write
+  is still running rather than failed.
+time: 2026-12-08T23:11:37Z
+custom:
+    Issue: pr8233

@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  `events.github_deliveries` parses each pull request and review delivery's fields once, at its
+  insert: migration `20261223092457_github_deliveries_parsed_fields`, which Dispatch applies at boot
+  with the store's other migrations, adds eleven `MATERIALIZED` columns (`state`, `merged`,
+  `head_sha`, `head_ref`, `base_ref`, `merge_commit_sha`, `review_id`, `review_state`, `commit_id`,
+  `author`, `submitted_at`), each the expression a reader of those fields parsed the payload with.
+  `SELECT *` of the table and `events.github_deliveries_public` keep their columns, and the
+  projection `by_kind_time` carries none of the new ones. On 3 million generated deliveries a
+  repository's pull request and review fields read in 75 ms instead of 385 ms, and the insert of a
+  minute of deliveries costs the same within the runs' spread. REFERENCE.md gives the one-time
+  statements that write the columns into parts stored before the migration, after
+  `by_kind_time`'s own.
+time: 2026-12-23T09:24:57Z
+custom:
+    Issue: INFRA-979

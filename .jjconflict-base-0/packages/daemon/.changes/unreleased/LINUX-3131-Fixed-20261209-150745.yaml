@@ -1,0 +1,23 @@
+kind: Fixed
+body: |-
+    A merger whose completion the daemon recorded from its unread merging task in verifying, and
+    which sends that completion again after the daemon dropped the task at its next send, is now
+    answered HANDOFF_ALREADY_RECORDED while the issue stays in verifying on the same generation,
+    as a confirmed merger's retry is, rather than refused HANDOFF_NO_RUN for holding no task.
+    The daemon answers so only where its record shows that it accepted that completion in
+    verifying: for a completion this release records, the receipt it keeps with the completion;
+    for one an earlier release recorded, the merger's completion time later than the issue's
+    newest entry into verifying. A completion key already spent shows nothing, since a refused
+    completion can spend its key too (the daemon unmarks the key only for a refusal it leaves
+    unspent). Once the issue is on a later generation, the retry of a
+    completion this release recorded is refused HANDOFF_NO_RUN with a reason that names the
+    generation of the recorded completion and the issue's generation, and nothing is recorded. A
+    retry of a completion recorded before this release keeps its earlier answer once its issue has
+    left that completion's generation: the daemon rebuilds no such earlier completion. A
+    completion the daemon accepted in merging, before the merge, keeps its earlier answer,
+    whichever release accepted it. A merger with no recorded completion of the issue, and every
+    other role and phase, keeps its answer (daemon API contract entry 20261209150614,
+    retired-merger-retries).
+time: 2026-12-09T15:07:45Z
+custom:
+    Issue: LINUX-3131

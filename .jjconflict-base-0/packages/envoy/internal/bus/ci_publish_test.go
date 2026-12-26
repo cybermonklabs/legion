@@ -1,0 +1,81 @@
+package bus
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/topology"
+)
+
+var ciTestEnvelope = contracts.Envelope{
+	EventID: "event-ci", Source: "github", SourceEventID: "72d3162e-cc78-11e3-81ab-4c9367dc0958",
+	Topic: "notifications.ci.example-org.example-repo.workflow_job", DedupeKey: "github.72d3162e-cc78-11e3-81ab-4c9367dc0958",
+	IssuedAt: 1, PayloadSummary: "workflow_job completed", TraceID: "trace-ci",
+}
+
+func ciCountedClient(t *testing.T) (*Client, *countedPublisher) {
+	t.Helper()
+	client, counted := countedClient(t)
+	for _, store := range topology.Declared() {
+		if store.Name() == topology.CIEventsStream {
+			config := store.Config()
+			config.Replicas, config.MaxBytes = 1, 1<<20
+			if _, err := client.JS().AddStream(&config); err != nil {
+				t.Fatalf("make %s: %v", topology.CIEventsStream, err)
+			}
+		}
+	}
+	counted.off.Store(true)
+	return client, counted
+}
+
+func TestACIPublishNoStreamTookDuringALeaderChangeIsSentAgainAndStored(t *testing.T) {
+	t.Parallel()
+	client, counted := ciCountedClient(t)
+	counted.after = func(n int, err error) {
+		if n == 1 && errors.Is(err, nats.ErrNoStreamResponse) {
+			counted.off.Store(false)
+		}
+	}
+	ack, err := client.PublishCI(rowWait(t), ciTestEnvelope)
+	sent := counted.messages()
+	if err != nil {
+		t.Fatalf("a CI publish no stream took, then sent to its own subject = %v (messages a send %v)", err, sent)
+	}
+	if ack.Sequence == 0 || ack.Duplicate || len(sent) < 2 {
+		t.Fatalf("the publish was acknowledged %+v after %d sends, want a new message stored by a send after the first", ack, len(sent))
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestACIPublishNoStreamTakesEndsWithinItsBound(t *testing.T) {
+	t.Parallel()
+	client, counted := ciCountedClient(t)
+	began := time.Now()
+	_, err := client.PublishCI(context.Background(), ciTestEnvelope)
+	took, sent := time.Since(began), counted.messages()
+	if !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, ErrUnacknowledged) {
+		t.Fatalf("a CI publish no stream takes = %v, want nats.ErrNoStreamResponse without ErrUnacknowledged", err)
+	}
+	if took > ciPublishBound+500*time.Millisecond || len(sent) < 2 || len(sent) > 5 {
+		t.Fatalf("the publish took %s and %d sends, want at most %s and two to five sends", took, len(sent), ciPublishBound)
+	}
+}
+
+func TestACIPublishWhosePayloadIsPastTheMaxPayloadIsRefusedByItsPayloadCheck(t *testing.T) {
+	t.Parallel()
+	client, _ := ciCountedClient(t)
+	item := ciTestEnvelope
+	item.Payload = strings.Repeat("x", int(client.Connection().MaxPayload())+1)
+	_, err := client.PublishCI(context.Background(), item)
+	if !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), fmt.Sprintf("a payload of %d bytes", len(item.Payload))) {
+		t.Fatalf("a CI publish of a %d-byte payload = %v, want ErrTooLarge naming the payload's size", len(item.Payload), err)
+	}
+}

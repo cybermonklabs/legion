@@ -1,0 +1,28 @@
+kind: Fixed
+body: |-
+    A role started in an issue pod or a controller pod that a launch keeps is now told the
+    `PI_CONFIG_FILES` entries the pod was made with that the pod can be shown to hold, then the
+    files of its unit's arms that the pod holds, in place of the `pod.env` value. So a configuration
+    that adds an entry the kept pod lacks no longer stops Oh My Pi in that pod, an overlay the
+    configuration renamed keeps reaching the kept pod under its old path, and an overlay the pod
+    holds is no longer dropped when its volume's `items` or its mount's `sub_path` change. Each time
+    the daemon makes a pod it records, on the pod template its Sandbox stores, each role's entries,
+    the operator's then the role's own, and the files of every declared arm, as the
+    `legion.dev/settings-overlays` annotation. Whether a kept pod holds a file is read from that
+    template alone, and a file under a mount whose files the template does not show (a ConfigMap
+    or Secret with no `items` or an optional one, a claim, NFS, an `emptyDir`) is told only where
+    the record names it. An entry the operator drops keeps reaching a kept pod made with it until
+    the pod is replaced, as an issue pod is at its idle release or when the controller replaces it
+    with `replace_pod`. A pod made before this release carries no record: until it is replaced it is
+    told the configuration's current entries that it can be shown to hold, in the configuration's
+    order, so it leaves out every file under such a mount, and an overlay renamed since reaches it
+    without its old file. No update round opens over it for that. A launch that keeps a pod and
+    leaves out any entry writes one warning once its start is sent, `sandbox runtime: the pod this
+    launch keeps cannot be shown to hold these settings overlays, so its role starts without them
+    until the pod is replaced`, with `issue`, `role`, `generation`, `pod`, `leftOut`, `notCarried`
+    and `record`. It replaces the warning a launch wrote for each arm whose files a kept pod lacked,
+    so an exposure analysis now counts a unit out of an arm by `notCarried`. A launch spec that sets
+    `PI_CONFIG_FILES` is now refused (`Env sets PI_CONFIG_FILES, which the runtime sets itself`).
+time: 2026-11-30T12:28:02Z
+custom:
+    Issue: INFRA-6577

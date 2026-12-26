@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  The shared `legion` tool description distinguishes record-only next changes after a retained
+  merge from ordinary pull-request completion. It directs the implementer to the architect for
+  independent recorded checks, without an empty pull request or completion claim.

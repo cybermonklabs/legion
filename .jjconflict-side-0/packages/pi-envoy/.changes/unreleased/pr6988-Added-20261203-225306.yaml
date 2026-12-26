@@ -1,0 +1,5 @@
+kind: Added
+body: Oh My Pi sessions advertise shell input when their host supports it. The Dispatch live view can offer shell input to those sessions without changing how messages are sent or run.
+time: 2026-12-03T22:53:06.384687703Z
+custom:
+    Issue: pr6988

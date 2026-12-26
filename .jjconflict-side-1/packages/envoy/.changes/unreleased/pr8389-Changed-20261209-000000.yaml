@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  OIDC constructors, `NewIssuerSet` among them, accept `WithWaitArm` to replace
+  issuer IO bounds in tests. The arm covers discovery, token exchange, refresh,
+  revocation, key reads, an issuer set's boot tries and client checks.
+  `LazyVerifier.WaitWithin` applies it to a caller's verifier
+  budget. Armed token clients retain their request context through response-body
+  consumption. A nil or unset arm preserves production timeouts and earlier
+  caller cancellation or deadlines. `testwait.BoundArm` and
+  `clocktest.TimeoutsAtGiveUp` share the test's absolute wall-clock give-up while
+  leaving token-expiry clocks, timestamps, timers and backoffs unchanged.
+time: 2026-12-09T00:00:00Z
+custom:
+    Issue: pr8389

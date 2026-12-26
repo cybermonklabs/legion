@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The answers hook (what people wrote to the session, at `SessionStart` and `SubagentStart`, and at Codex's `SessionStart`) has the same 20 s `timeout` as the hooks started beside it. It had 5 s: on a starved host, where Bun took seconds to start it, Claude Code cancelled it as its list was due, and the session started without the list.
+time: 2026-12-21T03:58:39Z
+custom:
+    Issue: INFRA-7852

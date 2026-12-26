@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "restore_seconds": 9000,
+  "parts": {
+    "download": 1000,
+    "load": 2000,
+    "keys": 1500,
+    "rewrite": 500,
+    "indexes": 3500,
+    "analyze": 500
+  },
+  "export_night": "2026-01-01",
+  "job": "copy-run-first",
+  "tool_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "measured_at": "2026-01-02T01:00:00Z"
+}

@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
-load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # gazelle:build_tags natslive
 
@@ -139,7 +138,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/poolguard",
         "//packages/envoy/testexec",
-        "@com_github_docker_docker//api/types/container",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/secretsmanager",
         "@com_github_pulumi_pulumi_command_sdk//go/command",
@@ -151,36 +149,20 @@ go_test(
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi/internals",
         "@com_github_stretchr_testify//require",
-        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
-        "@com_github_testcontainers_testcontainers_go//exec",
-        "@com_github_testcontainers_testcontainers_go//network",
-        "@com_github_testcontainers_testcontainers_go//wait",
     ],
 )
-
-_AWS_CLI_IMAGE = "//bazel/images:ci_dispatch_aws_cli"
-
-_PGVECTOR_IMAGE = "//bazel/images:ci_dispatch_pgvector"
-
-_POSTGRES_CLIENT_IMAGE = "//bazel/images:ci_dispatch_postgres_client"
 
 # keep
 go_tagged_test(
     name = "aws_natslive_test",
-    size = "medium",
-    timeout = "moderate",
+    size = "small",
     of = "aws_test",
-    deadline = 240,
-    env = {
-        "DISPATCH_TEST_AWS_CLI_IMAGE": IMAGE_TAGS[_AWS_CLI_IMAGE],
-        "DISPATCH_TEST_PGVECTOR_IMAGE": IMAGE_TAGS[_PGVECTOR_IMAGE],
-        "DISPATCH_TEST_POSTGRES_CLIENT_IMAGE": IMAGE_TAGS[_POSTGRES_CLIENT_IMAGE],
-    },
-    images = [
-        _AWS_CLI_IMAGE,
-        _PGVECTOR_IMAGE,
-        _POSTGRES_CLIENT_IMAGE,
-    ],
+    deadline = 60,
     tag = "natslive",
-    tags = ["requires-docker"],
+    target_compatible_with = ["@platforms//os:linux"],
+    tools = [
+        "dispatch_script_shells",
+        "jq",
+        "postgresql16_server",
+    ],
 )

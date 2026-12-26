@@ -1,0 +1,31 @@
+kind: Added
+body: |-
+  The architecture importer reads a repository's `.dispatch/ci-checks.yaml` and stores each
+  distinct text of it once in the new table `ci_check_maps`. It validates the file through the
+  new `internal/dispatch/cichecks` package: `app_id`, `apps`, `checks`, `workflows` and
+  `status_creator`, within fixed bounds. A new table, `ci_check_map_heads`, names for each
+  repository the version that the newest read of the file on the repository's default branch
+  found. The tables take the form of migration `20261223064545_ci_check_maps`, which a later
+  migration extends with the `entries` and `workflows` columns.
+  - Only a source on the repository's default branch reads the file and moves the head row. The
+    importer reads the default branch from GitHub (`GET /repos/{owner}/{repo}`) at most once an
+    hour in each process, and a read sequence (`read_seq`) orders the head row's writes.
+  - Where no enabled source of the repository imports its default branch, its sync retires the
+    head row, and the repository's checks resolve by exact name with GitHub Actions as the CI App.
+  - A change of the head row marks the check states of the repository's open pull requests owed
+    (`ci_check_map_heads_owe`).
+  - The importer lists `.dispatch` first at each moved head, and once at an unmoved head whose
+    repository has no head row yet. It takes the stored version of a blob it has seen, with no
+    GitHub read. A moved head whose `.dispatch` entries did not change still makes one GitHub
+    listing and no blob read.
+  - It writes both tables under the source row's lock and row-version guard. So a branch that
+    moves back to a commit imported before names that commit's version again, and stores no row.
+  - A malformed file stores no row and moves no head row. It logs
+    `dispatch: refused the CI checks map` with the repository, the commit and the reason, and
+    keeps the version in force. A moved head row logs `dispatch: imported the CI checks map`. A
+    failed GitHub read of the file fails the sync, so the next trigger reads that commit again.
+  This repository also gains `.dispatch/ci-checks.yaml`, which names GitHub Actions
+  (`app_id: 15368`) as its CI App.
+time: 2026-12-03T08:48:00Z
+custom:
+    Issue: INFRA-7388

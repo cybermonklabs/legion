@@ -1,0 +1,5 @@
+kind: Removed
+body: The close no longer reads `not_yet_due`, which no Dispatch answers.
+time: 2026-12-23T00:45:00.168709528Z
+custom:
+    Issue: pr12442

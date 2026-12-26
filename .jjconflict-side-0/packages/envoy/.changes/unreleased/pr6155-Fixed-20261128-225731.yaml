@@ -1,0 +1,40 @@
+kind: Fixed
+body: |-
+  Dispatch's CI verify loop no longer makes a new KV watch of the verify requests at every pass.
+  Each pass, every 5 seconds in each Dispatch process, made a watch of `verify.*` on the CI bucket
+  and stopped it. The bucket keeps one message per key, so each watch started at the stream's
+  first sequence, and every answered request leaves a delete marker for the bucket's 7-day TTL. So
+  each pass walked every block from the oldest marker to the end of the bucket on the hub server
+  that held the watch's consumer, a walk that grew with every request answered. In the deployment
+  every hub server's memory grew 60 to 170 MiB an hour from the first verify pass, and listings
+  missed their 4-second bound more often as the walk grew. Each Dispatch process now keeps one
+  watch of the verify keys for its life (`cistore.VerifyWatch`), which the first pass makes and
+  which follows every put and delete; every pass lists from it. Six events make a new watch, a
+  walk of the bucket whole: the bucket deleted and created again; the watcher ended (its
+  connection closed, or nats.go met a failure it does not retry while it made its ordered consumer
+  again); a read whose scan delivers nothing for 8 seconds; a read whose completion check cannot
+  read the bucket's stream; reads of the stream failing without a break for 30 minutes; and a read
+  of the stream answered "stream not found" for the stream the watch reads. The watcher's own
+  re-reads wait a backoff of 5 seconds, doubled up to 2 minutes and started again once a read
+  completes (`kvwatch.WithRereadBackoff`, which also sets the 8-second scan idle timeout and which
+  the listener's caches do not set), and the watcher stops the read it is to re-read when it arms
+  one, which deletes that read's consumer; a listing makes the watcher again when it ended, when its
+  connection closed while a re-read waited, or when a read of the stream was answered "stream not
+  found", by the same backoff: at once, then after the same waits. So a hub that stalls costs each
+  process at most one walk of the bucket whole every 2 minutes once the backoff has reached its
+  cap, starting from 5 seconds again after each read that completes. After a NATS reconnect, and at
+  each check of the consumer's idle heartbeats, every 10 seconds, that heard nothing since the
+  check before, nats.go makes the watch's consumer again from the record after the last verify
+  record it delivered, and the server walks every block written since then: the bucket whole for
+  a watch that has delivered no record yet, which is why a read whose scan delivers nothing is
+  stopped at 8 seconds, before nats.go's first check. The shutdown deletes the consumer. A listing
+  waits up to its 4-second bound for the read a repair or a re-read began, and forgets a request
+  older than the bucket's MaxAge, which the bucket expires with no delete marker. A request that
+  `DoneVerifying` deleted, or found gone, leaves the watch at once, so one removed with no delete
+  marker is not listed again. The watch follows the bucket a moment behind its writes, so a request
+  written as a pass lists may be listed only by the next pass. Every kvwatch watcher, the
+  listener's caches included, now ends when a re-read meets its connection closed, rather than
+  re-reading it again and again.
+time: 2026-11-28T22:57:31Z
+custom:
+    Issue: pr6155

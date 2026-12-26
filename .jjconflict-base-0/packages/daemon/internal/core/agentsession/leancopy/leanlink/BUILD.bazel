@@ -1,0 +1,37 @@
+load("//bazel/go:defs.bzl", "all_files", "go_library", "go_test")
+
+all_files(exclude = ["testdata/axioms/.lake/**"])
+
+# gazelle:build_tags leancopy
+
+go_library(
+    name = "leanlink",
+    srcs = [
+        "expected.go",
+        "expected_leancopy.go",
+        "expected_plain.go",
+        "lake.go",
+        "link.go",
+        "module.go",
+        "stub.go",
+    ],
+    cdeps = ["//packages/daemon/internal/core/agentsession/lean:link"],
+    cgo = True,
+    importpath = "github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leanlink",
+    visibility = ["//packages/daemon/internal/core/agentsession/leancopy:__subpackages__"],
+    deps = ["//packages/daemon/internal/testwait"],
+)
+
+go_test(
+    name = "leanlink_test",
+    size = "small",
+    srcs = ["lake_test.go"],
+    data = glob(
+        ["testdata/**"],
+        exclude = ["testdata/axioms/.lake/**"],
+    ),
+    embed = [":leanlink"],
+    package_test_files = False,  # keep
+    visibility = ["//packages/daemon/internal/core/agentsession/lean:__pkg__"],
+    deps = ["//packages/daemon/internal/testwait"],
+)

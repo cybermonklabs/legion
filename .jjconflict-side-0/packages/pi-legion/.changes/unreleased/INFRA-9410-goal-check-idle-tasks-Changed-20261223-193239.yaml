@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The goal check looks for tasks marked as running with no recent progress and asks why open tasks have no worker.
+  The council checks whether each wait still matters and which tasks can start without causing rework.
+time: 2026-12-23T19:32:39Z
+custom:
+    Issue: INFRA-9410

@@ -1,0 +1,103 @@
+package record
+
+import (
+	"context"
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+)
+
+func TestThePhasesOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC)
+
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, issue := range []Issue{
+			{Key: "AAA-1", Project: "AAA"}, {Key: "AAA-2", Project: "AAA"}, {Key: "BBB-1", Project: "BBB"},
+		} {
+			issue.Repo, issue.GitHubRepo, issue.DefaultBranch = "sjawhar/legion", "sjawhar/legion", "main"
+			issue.Tree, issue.Title, issue.Phase = issue.Key, issue.Key, phase.Reviewing
+			issue.Generation, issue.Status, issue.Rank = 1, "in_progress", "U"
+			must(t, writeIssue(ctx, tx, records, issue))
+		}
+		written := func(issue string, role claim.Role) PhaseRow {
+			return PhaseRow{
+				Issue: issue, Role: role, Claim: claim.Token("legion-" + strings.ToLower(issue) + "-" + string(role)),
+				HandoffCommit: "commit-" + issue, Pass: 2, HandoffRecord: "record-" + issue, HandoffVersion: 3,
+				BackwardMoves: map[string]int{"reviewing-implementing": 2}, Verdict: "pass",
+				Summary: "the summary of " + issue, HandoffReport: `{"of":"` + issue + `"}`, HandoffSession: "ses-" + issue,
+				Decision:    &ReviewDecision{State: "approved", Body: "ship it", Head: "head-" + issue},
+				CompletedAt: at, Entry: 6, EntryTask: "the task of " + issue, EntryRaisedAt: at,
+				EntryAwaiting: &Awaiting{Ask: "ask-" + issue, AnsweredBy: AnsweredByAsk, Since: EventMark{Seq: 4}},
+				ReviewedHead:  "reviewed-" + issue, StepTask: "task-" + issue, StepPlace: 2,
+			}
+		}
+		legacyEntry := func(row PhaseRow) {
+			awaiting, err := json.Marshal(row.EntryAwaiting)
+			must(t, err)
+			_, err = tx.Exec(ctx, `update phases set entry = $5, entry_task = $6, entry_raised_at = $7, entry_awaiting = $8,
+				entry_moved_back = true, entry_from = 'testing' where issue = $1 and role = $2 and step_task = $3 and step_place = $4`,
+				row.Issue, string(row.Role), row.StepTask, row.StepPlace, row.Entry, row.EntryTask, row.EntryRaisedAt, awaiting)
+			must(t, err)
+		}
+		listed := func(row PhaseRow) PhaseRow {
+			return PhaseRow{
+				Issue: row.Issue, Role: row.Role, Claim: row.Claim, HandoffCommit: row.HandoffCommit, Pass: row.Pass,
+				HandoffRecord: row.HandoffRecord, HandoffVersion: row.HandoffVersion,
+				BackwardMoves: row.BackwardMoves, Decision: row.Decision, Entry: row.Entry, StepTask: row.StepTask,
+				StepPlace: row.StepPlace,
+			}
+		}
+		rows := []PhaseRow{
+			written("AAA-1", claim.RoleImplementer), written("AAA-1", claim.RoleReviewer),
+			written("AAA-2", claim.RolePlanner), written("BBB-1", claim.RoleImplementer),
+		}
+		for _, row := range rows {
+			must(t, records.PutPhase(ctx, tx, row))
+			legacyEntry(row)
+		}
+
+		for _, tc := range []struct {
+			project string
+			want    map[string][]PhaseRow
+		}{
+			{"AAA", map[string][]PhaseRow{
+				"AAA-1": {listed(rows[0]), listed(rows[1])},
+				"AAA-2": {listed(rows[2])},
+			}},
+			{"BBB", map[string][]PhaseRow{"BBB-1": {listed(rows[3])}}},
+			{"CCC", map[string][]PhaseRow{}},
+		} {
+			got, err := records.AllPhases(ctx, tx, tc.project)
+			must(t, err)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("the phases of %s are %#v, want %#v: another project's rows are no entry of this read, and only the columns the state route reads are read",
+					tc.project, got, tc.want)
+			}
+		}
+
+		all, err := records.AllPhases(ctx, tx, "AAA")
+		must(t, err)
+		for _, key := range []string{"AAA-1", "AAA-2"} {
+			own, err := records.Phases(ctx, tx, key)
+			must(t, err)
+			want := make([]PhaseRow, len(own))
+			for i, row := range own {
+				want[i] = listed(row)
+			}
+			if !reflect.DeepEqual(all[key], want) {
+				t.Fatalf("AllPhases answers %s %#v, and Phases answers %#v", key, all[key], own)
+			}
+		}
+	})
+}

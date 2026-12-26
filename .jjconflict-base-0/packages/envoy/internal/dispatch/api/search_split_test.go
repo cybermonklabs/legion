@@ -1,0 +1,67 @@
+package api
+
+import (
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+var searchKeywordLegsSQL = searchKeywordLegs(searchKeywordRank)
+
+func searchSplitLiteral(t *testing.T, value any, vector string) string {
+	t.Helper()
+	switch v := value.(type) {
+	case nil:
+		return "null"
+	case bool:
+		return strconv.FormatBool(v)
+	case string:
+		if v == vector {
+			return searchSplitVectorVariable
+		}
+		return store.QuoteLiteral(v)
+	case []byte:
+		return store.QuoteLiteral(string(v))
+	case int:
+		return strconv.Itoa(v)
+	case int64:
+		return strconv.FormatInt(v, 10)
+	case float64:
+		return strconv.FormatFloat(v, 'g', -1, 64)
+	case []string:
+		elements := make([]string, len(v))
+		for index, element := range v {
+			elements[index] = `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(element) + `"`
+		}
+		return store.QuoteLiteral("{" + strings.Join(elements, ",") + "}")
+	case []time.Time:
+		elements := make([]string, len(v))
+		for index, value := range v {
+			elements[index] = value.Format(time.RFC3339Nano)
+		}
+		return searchSplitLiteral(t, elements, vector)
+	case *time.Time:
+		if v == nil {
+			return "null"
+		}
+		return store.QuoteLiteral(v.Format(time.RFC3339Nano))
+	}
+	t.Fatalf("split.sql has no literal for a %T (%v)", value, value)
+	return ""
+}
+
+const searchSplitVectorVariable = ":'query_vector'"
+
+func searchSplitValues(literals []string, vector string) []string {
+	values := slices.Clone(literals)
+	for index, literal := range values {
+		if literal == searchSplitVectorVariable {
+			values[index] = store.QuoteLiteral(vector)
+		}
+	}
+	return values
+}

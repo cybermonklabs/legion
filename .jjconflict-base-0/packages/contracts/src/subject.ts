@@ -1,0 +1,527 @@
+import { utf8Bytes } from "./dispatch-text-rules";
+import { sha256Hex } from "./sha256";
+
+export const AGENT_TOPIC_PREFIX = "notifications.agent." as const;
+export const ROLE_TOPIC_PREFIX = "notifications.role." as const;
+
+export const SHORT_TOPIC_NAMESPACES = [
+  "github",
+  "dispatch",
+  "agent",
+  "role",
+  "team",
+  "slack",
+  "legion",
+  "ghostwispr",
+  "whatsapp",
+  "envoy",
+] as const;
+
+const SHORT_TOPIC_NAMESPACE_SET = new Set<string>(SHORT_TOPIC_NAMESPACES);
+
+export function normalizeSubscriptionTopic(topic: string): string {
+  const dot = topic.indexOf(".");
+  const first = dot === -1 ? topic : topic.slice(0, dot);
+  return SHORT_TOPIC_NAMESPACE_SET.has(first) ? `notifications.${topic}` : topic;
+}
+
+export const NO_PROJECT = "_" as const;
+
+export const LEGION_NOTICE_TOPIC_PREFIX = "notifications.legion." as const;
+
+export type LegionNoticeSubject<
+  Project extends string = string,
+  Issue extends string = string,
+> = `${typeof LEGION_NOTICE_TOPIC_PREFIX}${Project}.${Issue}`;
+
+export function legionControllerNoticeSubject<Project extends string>(
+  project: Project
+): LegionNoticeSubject<Project, "controller"> {
+  return `${LEGION_NOTICE_TOPIC_PREFIX}${project}.controller`;
+}
+
+export type LegionWakeSubject<Token extends string = string> =
+  `${typeof LEGION_NOTICE_TOPIC_PREFIX}${Token}.wake`;
+
+export function legionWakeSubject<Token extends string>(token: Token): LegionWakeSubject<Token> {
+  return `${LEGION_NOTICE_TOPIC_PREFIX}${token}.wake`;
+}
+
+export const LEGION_STATE_SUFFIX = ".state" as const;
+
+export type LegionStateSubject<Token extends string = string> =
+  `${typeof LEGION_NOTICE_TOPIC_PREFIX}${Token}${typeof LEGION_STATE_SUFFIX}`;
+
+export function legionStateSubject<Token extends string>(token: Token): LegionStateSubject<Token> {
+  return `${LEGION_NOTICE_TOPIC_PREFIX}${token}${LEGION_STATE_SUFFIX}`;
+}
+
+export const LEGION_WORKER_SUFFIX = ".worker" as const;
+
+export type LegionWorkerSubject<Token extends string = string> =
+  `${typeof LEGION_NOTICE_TOPIC_PREFIX}${Token}${typeof LEGION_WORKER_SUFFIX}`;
+
+export function legionWorkerSubject<Token extends string>(
+  token: Token
+): LegionWorkerSubject<Token> {
+  return `${LEGION_NOTICE_TOPIC_PREFIX}${token}${LEGION_WORKER_SUFFIX}`;
+}
+
+export type MergeBotRunSubject<
+  Token extends string = string,
+  Event extends string = string,
+> = `${typeof LEGION_NOTICE_TOPIC_PREFIX}${Token}.mergebot.run.${Event}`;
+
+export function mergeBotRunSubject<Token extends string, Event extends string>(
+  token: Token,
+  event: Event
+): MergeBotRunSubject<Token, Event> {
+  return `${LEGION_NOTICE_TOPIC_PREFIX}${token}.mergebot.run.${event}`;
+}
+
+export const DISPATCH_TOPIC_PREFIX = "notifications.dispatch." as const;
+export const DISPATCH_ISSUE_TOPIC_PREFIX = `${DISPATCH_TOPIC_PREFIX}issue.` as const;
+export const DISPATCH_DOCUMENT_TOPIC_PREFIX = `${DISPATCH_TOPIC_PREFIX}document.` as const;
+export const DISPATCH_RECORD_TOPIC_PREFIX = `${DISPATCH_TOPIC_PREFIX}record.` as const;
+
+export type DispatchIssueSubject<
+  Project extends string = string,
+  IssueKey extends string = string,
+  Type extends string = string,
+> = `${typeof DISPATCH_ISSUE_TOPIC_PREFIX}${Project}.${IssueKey}.${Type}`;
+
+export function dispatchIssueSubject<
+  Project extends string,
+  IssueKey extends string,
+  Type extends string,
+>(project: Project, issueKey: IssueKey, type: Type): DispatchIssueSubject<Project, IssueKey, Type>;
+export function dispatchIssueSubject(project: string, issueKey: string, type: string) {
+  return `${DISPATCH_ISSUE_TOPIC_PREFIX}${project}.${issueKey}.${type}`;
+}
+
+export type LegacyDispatchIssueSubject<
+  IssueKey extends string = string,
+  Type extends string = string,
+> = `${typeof DISPATCH_ISSUE_TOPIC_PREFIX}${IssueKey}.${Type}`;
+
+export function legacyDispatchIssueSubject<IssueKey extends string, Type extends string>(
+  issueKey: IssueKey,
+  type: Type
+): LegacyDispatchIssueSubject<IssueKey, Type>;
+export function legacyDispatchIssueSubject(issueKey: string, type: string) {
+  return `${DISPATCH_ISSUE_TOPIC_PREFIX}${issueKey}.${type}`;
+}
+
+export type DispatchDocumentSubject<
+  Project extends string = string,
+  Slug extends string = string,
+  Type extends string = string,
+> = `${typeof DISPATCH_DOCUMENT_TOPIC_PREFIX}${Project}.${Slug}.${Type}`;
+
+export function dispatchDocumentSubject<
+  Project extends string,
+  Slug extends string,
+  Type extends string,
+>(project: Project, slug: Slug, type: Type): DispatchDocumentSubject<Project, Slug, Type>;
+export function dispatchDocumentSubject(project: string, slug: string, type: string) {
+  return `${DISPATCH_DOCUMENT_TOPIC_PREFIX}${project}.${slug}.${type}`;
+}
+
+export type DispatchRecordSubject<
+  Project extends string = string,
+  IssueKey extends string = string,
+  Type extends string = string,
+> = `${typeof DISPATCH_RECORD_TOPIC_PREFIX}${Project}.${IssueKey}.${Type}`;
+
+export function dispatchRecordSubject<
+  Project extends string,
+  IssueKey extends string,
+  Type extends string,
+>(project: Project, issueKey: IssueKey, type: Type): DispatchRecordSubject<Project, IssueKey, Type>;
+export function dispatchRecordSubject(project: string, issueKey: string, type: string) {
+  return `${DISPATCH_RECORD_TOPIC_PREFIX}${project}.${issueKey}.${type}`;
+}
+
+export type AgentSubject<
+  Project extends string = string,
+  Session extends string = string,
+> = `${typeof AGENT_TOPIC_PREFIX}${Project}.${Session}`;
+
+export function agentSubject<Project extends string, Session extends string>(
+  project: Project,
+  session: Session
+): AgentSubject<Project, Session>;
+export function agentSubject(project: string, session: string) {
+  return `${AGENT_TOPIC_PREFIX}${project}.${session}`;
+}
+
+export type LegacyAgentSubject<Session extends string = string> =
+  `${typeof AGENT_TOPIC_PREFIX}${Session}`;
+
+export function legacyAgentSubject<Session extends string>(
+  session: Session
+): LegacyAgentSubject<Session>;
+export function legacyAgentSubject(session: string) {
+  return `${AGENT_TOPIC_PREFIX}${session}`;
+}
+
+export type RoleSubject<
+  Project extends string = string,
+  Role extends string = string,
+> = `${typeof ROLE_TOPIC_PREFIX}${Project}.${Role}`;
+
+export function roleSubject<Project extends string, Role extends string>(
+  project: Project,
+  role: Role
+): RoleSubject<Project, Role>;
+export function roleSubject(project: string, role: string) {
+  return `${ROLE_TOPIC_PREFIX}${project}.${role}`;
+}
+
+export type GithubSubject<
+  Owner extends string = string,
+  Repo extends string = string,
+  Kind extends string = string,
+> = `notifications.github.${SanitizedSubjectSegment<Owner>}.${SanitizedSubjectSegment<Repo>}.${Kind}`;
+
+export const GITHUB_TOPIC_PREFIX = "notifications.github." as const;
+
+export const GITHUB_CI_KIND = "ci" as const;
+
+export const GITHUB_STREAM_KIND = "stream" as const;
+
+export const GITHUB_KINDS_NAMED_ONLY: readonly string[] = [GITHUB_CI_KIND, GITHUB_STREAM_KIND];
+
+const GITHUB_KIND_INDEX = 4;
+
+export function githubNamedOnlyKind(subject: string): string | undefined {
+  if (!subject.startsWith(GITHUB_TOPIC_PREFIX)) return undefined;
+  const tokens = subject.split(".");
+  const kind = tokens[GITHUB_KIND_INDEX];
+  return tokens.length > GITHUB_KIND_INDEX + 1 &&
+    kind !== undefined &&
+    GITHUB_KINDS_NAMED_ONLY.includes(kind)
+    ? kind
+    : undefined;
+}
+
+export function topicNamesGithubKind(topic: string, kind: string): boolean {
+  return topic.startsWith(GITHUB_TOPIC_PREFIX) && topic.split(".")[GITHUB_KIND_INDEX] === kind;
+}
+
+function githubRepositoryPrefix(owner: string, repo: string): string {
+  return `${GITHUB_TOPIC_PREFIX}${sanitizeSubjectSegment(owner)}.${sanitizeSubjectSegment(repo)}`;
+}
+
+export function githubSubject<Owner extends string, Repo extends string, Kind extends string>(
+  owner: Owner,
+  repo: Repo,
+  kind: Kind
+): GithubSubject<Owner, Repo, Kind>;
+export function githubSubject(owner: string, repo: string, kind: string) {
+  return `${githubRepositoryPrefix(owner, repo)}.${kind}`;
+}
+
+export type SlackSubject<
+  Team extends string = string,
+  Channel extends string = string,
+  Kind extends string = string,
+> = `notifications.slack.${Team}.${Channel}.${Kind}`;
+
+export function slackSubject<Team extends string, Channel extends string, Kind extends string>(
+  team: Team,
+  channel: Channel,
+  kind: Kind
+): SlackSubject<Team, Channel, Kind>;
+export function slackSubject(team: string, channel: string, kind: string) {
+  return `notifications.slack.${team}.${channel}.${kind}`;
+}
+
+export const SUBJECT_SEGMENT_REPLACED = [".", " ", "\t", "\r", "\n", "*", ">"] as const;
+
+type SubjectSegmentReplaced = (typeof SUBJECT_SEGMENT_REPLACED)[number];
+
+export function sanitizeSubjectSegment(value: string): string {
+  const replaced: readonly string[] = SUBJECT_SEGMENT_REPLACED;
+  return Array.from(value, (char) => (replaced.includes(char) ? "_" : char)).join("");
+}
+
+type SanitizedSubjectSegment<
+  Value extends string,
+  Done extends string = "",
+> = Value extends `${infer Head}${infer Tail}`
+  ? SanitizedSubjectSegment<Tail, `${Done}${Head extends SubjectSegmentReplaced ? "_" : Head}`>
+  : `${Done}${Value}`;
+
+export type SlackThreadSubject<
+  Team extends string = string,
+  Channel extends string = string,
+  ThreadTs extends string = string,
+  Kind extends string = string,
+> = `notifications.slack.${Team}.${Channel}.thread.${SanitizedSubjectSegment<ThreadTs>}.${Kind}`;
+
+export function slackThreadSubject<
+  Team extends string,
+  Channel extends string,
+  ThreadTs extends string,
+  Kind extends string,
+>(
+  team: Team,
+  channel: Channel,
+  threadTs: ThreadTs,
+  kind: Kind
+): SlackThreadSubject<Team, Channel, ThreadTs, Kind>;
+export function slackThreadSubject(team: string, channel: string, threadTs: string, kind: string) {
+  return `notifications.slack.${team}.${channel}.thread.${sanitizeSubjectSegment(threadTs)}.${kind}`;
+}
+
+export type GithubResourceSubject<
+  Owner extends string = string,
+  Repo extends string = string,
+  ResourceType extends string = string,
+  ResourceNumber extends string | number = string | number,
+> = `notifications.github.${SanitizedSubjectSegment<Owner>}.${SanitizedSubjectSegment<Repo>}.${ResourceType}.${ResourceNumber}`;
+
+export function githubResourceSubject<
+  Owner extends string,
+  Repo extends string,
+  ResourceType extends string,
+  ResourceNumber extends string | number,
+>(
+  owner: Owner,
+  repo: Repo,
+  resourceType: ResourceType,
+  resourceNumber: ResourceNumber
+): GithubResourceSubject<Owner, Repo, ResourceType, ResourceNumber>;
+export function githubResourceSubject(
+  owner: string,
+  repo: string,
+  resourceType: string,
+  resourceNumber: number | string
+) {
+  return `${githubRepositoryPrefix(owner, repo)}.${resourceType}.${resourceNumber}`;
+}
+
+export type GithubPushRefType = "branch" | "tag";
+
+export const SUBJECT_MAX_BYTES = 4032;
+
+export const NATS_MAX_CONTROL_LINE_BYTES = 4096;
+
+export const NATS_SIZE_FIELD_MAX_DIGITS = 9;
+
+export const NATS_SUBSCRIPTION_ID_MAX_DIGITS = 19;
+
+export type GithubPushSubject<
+  Owner extends string = string,
+  Repo extends string = string,
+  RefType extends GithubPushRefType = GithubPushRefType,
+  RefName extends string = string,
+> = `notifications.github.${SanitizedSubjectSegment<Owner>}.${SanitizedSubjectSegment<Repo>}.push.${RefType}.${SanitizedSubjectSegment<RefName>}`;
+
+export function githubPushSubject<
+  Owner extends string,
+  Repo extends string,
+  RefType extends GithubPushRefType,
+  RefName extends string,
+>(
+  owner: Owner,
+  repo: Repo,
+  refType: RefType,
+  refName: RefName
+): GithubPushSubject<Owner, Repo, RefType, RefName>;
+export function githubPushSubject(
+  owner: string,
+  repo: string,
+  refType: GithubPushRefType,
+  refName: string
+) {
+  const prefix = `${githubRepositoryPrefix(owner, repo)}.push.${refType}.`;
+  const segment = sanitizeSubjectSegment(refName);
+  if (utf8Bytes(prefix) + utf8Bytes(segment) <= SUBJECT_MAX_BYTES) {
+    return prefix + segment;
+  }
+  const suffix = `~${sha256Hex(new TextEncoder().encode(refName)).slice(0, 16)}`;
+  let room = SUBJECT_MAX_BYTES - utf8Bytes(prefix) - suffix.length;
+  let kept = "";
+  for (const char of segment) {
+    const size = utf8Bytes(char);
+    if (size > room) {
+      break;
+    }
+    kept += char;
+    room -= size;
+  }
+  return prefix + kept + suffix;
+}
+
+export type GithubWorkflowAction = "requested" | "in_progress" | "completed";
+
+export type GithubWorkflowSubject<
+  Owner extends string = string,
+  Repo extends string = string,
+  Workflow extends string = string,
+  Action extends GithubWorkflowAction = GithubWorkflowAction,
+> = `notifications.github.${SanitizedSubjectSegment<Owner>}.${SanitizedSubjectSegment<Repo>}.workflow.${SanitizedSubjectSegment<Workflow>}.${Action}`;
+
+export function githubWorkflowSubject<
+  Owner extends string,
+  Repo extends string,
+  Workflow extends string,
+  Action extends GithubWorkflowAction,
+>(
+  owner: Owner,
+  repo: Repo,
+  workflowFilename: Workflow,
+  action: Action
+): GithubWorkflowSubject<Owner, Repo, Workflow, Action>;
+export function githubWorkflowSubject(
+  owner: string,
+  repo: string,
+  workflowFilename: string,
+  action: GithubWorkflowAction
+) {
+  return `${githubRepositoryPrefix(owner, repo)}.workflow.${sanitizeSubjectSegment(workflowFilename)}.${action}`;
+}
+
+export type GithubDefaultBranchWorkflowSubject<
+  Owner extends string = string,
+  Repo extends string = string,
+  Workflow extends string = string,
+  Action extends GithubWorkflowAction = GithubWorkflowAction,
+  Event extends string = string,
+> = `notifications.github.${SanitizedSubjectSegment<Owner>}.${SanitizedSubjectSegment<Repo>}.default_branch.workflow.${SanitizedSubjectSegment<Workflow>}.${SanitizedSubjectSegment<Action>}.${SanitizedSubjectSegment<Event>}`;
+
+export function githubDefaultBranchWorkflowSubject<
+  Owner extends string,
+  Repo extends string,
+  Workflow extends string,
+  Action extends GithubWorkflowAction,
+  Event extends string,
+>(
+  owner: Owner,
+  repo: Repo,
+  workflowFilename: Workflow,
+  action: Action,
+  event: Event
+): GithubDefaultBranchWorkflowSubject<Owner, Repo, Workflow, Action, Event>;
+export function githubDefaultBranchWorkflowSubject(
+  owner: string,
+  repo: string,
+  workflowFilename: string,
+  action: GithubWorkflowAction,
+  event: string
+) {
+  return `${githubRepositoryPrefix(owner, repo)}.default_branch.workflow.${sanitizeSubjectSegment(workflowFilename)}.${sanitizeSubjectSegment(action)}.${sanitizeSubjectSegment(event)}`;
+}
+
+export function githubDefaultBranchWorkflowAction(subject: string): string | undefined {
+  const tokens = subject.split(".");
+  if (
+    tokens.length === 9 &&
+    tokens[0] === "notifications" &&
+    tokens[1] === "github" &&
+    tokens[4] === "default_branch" &&
+    tokens[5] === "workflow" &&
+    tokens.every((token) => token !== "")
+  ) {
+    return tokens[7];
+  }
+  return undefined;
+}
+
+export function isGithubDefaultBranchWorkflowSubject(
+  subject: string
+): subject is GithubDefaultBranchWorkflowSubject {
+  return githubDefaultBranchWorkflowAction(subject) !== undefined;
+}
+
+export type GithubJobAction = "completed";
+
+export type GithubJobSubject<
+  Owner extends string = string,
+  Repo extends string = string,
+  RunId extends string | number = string | number,
+  Action extends GithubJobAction = GithubJobAction,
+> = `notifications.github.${SanitizedSubjectSegment<Owner>}.${SanitizedSubjectSegment<Repo>}.job.${SanitizedSubjectSegment<`${RunId}`>}.${Action}`;
+
+export function githubJobSubject<
+  Owner extends string,
+  Repo extends string,
+  RunId extends string | number,
+  Action extends GithubJobAction,
+>(
+  owner: Owner,
+  repo: Repo,
+  runId: RunId,
+  action: Action
+): GithubJobSubject<Owner, Repo, RunId, Action>;
+export function githubJobSubject(
+  owner: string,
+  repo: string,
+  runId: string | number,
+  action: GithubJobAction
+) {
+  return `${githubRepositoryPrefix(owner, repo)}.job.${sanitizeSubjectSegment(String(runId))}.${action}`;
+}
+
+export const GHOSTWISPR_TOPIC_PREFIX = "notifications.ghostwispr." as const;
+
+export type GhostWisprSubject<
+  SessionId extends string = string,
+  Kind extends string = string,
+> = `${typeof GHOSTWISPR_TOPIC_PREFIX}${SessionId}.${Kind}`;
+
+export function ghostWisprSubject<SessionId extends string, Kind extends string>(
+  sessionId: SessionId,
+  kind: Kind
+): GhostWisprSubject<SessionId, Kind>;
+export function ghostWisprSubject(sessionId: string, kind: string) {
+  return `${GHOSTWISPR_TOPIC_PREFIX}${sessionId}.${kind}`;
+}
+
+export type WhatsappSubject<
+  Phone extends string = string,
+  Jid extends string = string,
+  Kind extends string = string,
+> = `notifications.whatsapp.${Phone}.${Jid}.${Kind}`;
+
+export function whatsappSubject<Phone extends string, Jid extends string, Kind extends string>(
+  phone: Phone,
+  jid: Jid,
+  kind: Kind
+): WhatsappSubject<Phone, Jid, Kind>;
+export function whatsappSubject(phone: string, jid: string, kind: string) {
+  return `notifications.whatsapp.${phone}.${jid}.${kind}`;
+}
+
+export type Subject =
+  | LegionNoticeSubject
+  | LegionWakeSubject
+  | LegionStateSubject
+  | LegionWorkerSubject
+  | MergeBotRunSubject
+  | AgentSubject
+  | LegacyAgentSubject
+  | RoleSubject
+  | DispatchIssueSubject
+  | LegacyDispatchIssueSubject
+  | DispatchDocumentSubject
+  | DispatchRecordSubject
+  | GithubSubject
+  | GithubResourceSubject
+  | GithubPushSubject
+  | GithubWorkflowSubject
+  | GithubDefaultBranchWorkflowSubject
+  | GithubJobSubject
+  | SlackSubject
+  | SlackThreadSubject
+  | GhostWisprSubject
+  | WhatsappSubject;
+
+export function uncapturedTopicWarning(topic: string, sessionID: string): string {
+  return `${topic} is registered, but no stream subject captures it yet, so nothing is delivered to ${sessionID} on it until one does; to hear what agents publish, follow a notifications.team.<name> topic`;
+}
+
+export const MESSAGE_NOT_SENT_PREFIX =
+  "envoy: the message was not sent, and may be sent again later";

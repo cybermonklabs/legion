@@ -1,0 +1,5 @@
+kind: Fixed
+body: Workers retry unanswered role claims and, with a listener that supports conditional claims, do not replace a third session on retry.
+time: 2026-12-11T12:47:47.478445029Z
+custom:
+    Issue: pr8959

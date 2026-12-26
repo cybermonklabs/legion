@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  In worker images, pi-legion no longer records OpenAI's `cyber_policy` refusal as a failure of
+  the refused route, so a Legion session keeps no route cooldown after it: a cyber_policy refusal
+  is about one request's content, not the route, so it cools nothing. Before, a refusal Oh My Pi
+  left in place cooled that OpenAI route for five minutes in the role's whole Oh My Pi process.
+  Every other content filter still cools its route, and the daemon handles the refused turn as
+  before.
+time: 2026-12-19T19:09:02Z
+custom:
+  Issue: pr11020

@@ -1,0 +1,5 @@
+kind: Added
+body: '`CLAUDE_ENVOY_MOD_POLL_HOLD_MS`, `CLAUDE_ENVOY_COMMAND_WAITING_MS`, `CLAUDE_ENVOY_JJ_CHAIN_TIMEOUT_MS` and `CLAUDE_ENVOY_OPEN_ASKS_TIMEOUT_MS` each name a shorter interval than its default for the plugin''s tests: the mod link''s 5 s poll hold, the 10 s wait before the "still running" notice, and the open-asks hook''s 3 s jj and Dispatch-read bounds. Each takes a whole number of milliseconds from 1 to its default and keeps the default otherwise, so a run without them is unchanged.'
+time: 2026-12-12T06:15:00.000000000Z
+custom:
+    Issue: pr9165

@@ -1,0 +1,226 @@
+package api
+
+import (
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+)
+
+type cliInput struct {
+	In   requestPart `json:"in"`
+	Name string      `json:"name"`
+}
+
+type cliFixed struct {
+	cliInput
+	Value any `json:"value"`
+}
+
+type cliBind struct {
+	cliInput
+	Item bool   `json:"item,omitempty"`
+	Flag string `json:"flag,omitempty"`
+}
+
+type cliVariant struct {
+	TargetFlag string   `json:"target_flag"`
+	Flags      []string `json:"flags"`
+	Output     string   `json:"output"`
+}
+
+type cliCompletion struct {
+	Flag      string `json:"flag"`
+	Operation string `json:"operation"`
+}
+
+type cliBinding struct {
+	Path     string          `json:"path"`
+	Fixed    []cliFixed      `json:"fixed,omitempty"`
+	Bind     []cliBind       `json:"bind,omitempty"`
+	Variant  *cliVariant     `json:"variant,omitempty"`
+	Examples []string        `json:"examples"`
+	Text     []string        `json:"text,omitempty"`
+	Complete []cliCompletion `json:"complete,omitempty"`
+}
+
+type dataCheck struct {
+	Check string   `json:"check"`
+	Input cliInput `json:"input"`
+	Code  string   `json:"code"`
+}
+
+type cliPathUse struct {
+	row     string
+	variant *cliVariant
+}
+
+func validateCLIMetadata(routes []apiRoute) []string {
+	var faults []string
+	var usedPaths map[string][]cliPathUse
+	for _, route := range routes {
+		if route.Version != apiV2 || (len(route.CLI) == 0 && len(route.DataChecks) == 0) {
+			continue
+		}
+		name := route.Method + " " + route.Pattern
+		fault := func(format string, values ...any) {
+			faults = append(faults, name+": "+fmt.Sprintf(format, values...)+".")
+		}
+		if len(route.CLI) > 0 && route.NoCommand != "" {
+			fault("the row states both CLI and NoCommand")
+		}
+		inputs, err := cliInputsOf(route)
+		if err != nil {
+			fault("the command query inputs cannot be read: %v", err)
+		}
+		for _, binding := range route.CLI {
+			if !validCLIPath(binding.Path) {
+				fault("command path %q must be one to three words separated by one space", binding.Path)
+			} else {
+				if usedPaths == nil {
+					usedPaths = make(map[string][]cliPathUse)
+				}
+				for _, prior := range usedPaths[binding.Path] {
+					if !distinctCLIVariants(prior.variant, binding.Variant) {
+						fault("command path %q is also used by %s without distinct, nonempty variant target flags", binding.Path, prior.row)
+					}
+				}
+				usedPaths[binding.Path] = append(usedPaths[binding.Path], cliPathUse{name, binding.Variant})
+			}
+			if len(binding.Examples) < 2 || slices.ContainsFunc(binding.Examples, emptyCLIText) {
+				fault("binding %q must have at least two nonempty examples", binding.Path)
+			}
+			body := inputs.bodyType(route.Body, binding.Fixed)
+			for _, fixed := range binding.Fixed {
+				if !inputs.declares(fixed.cliInput, body) {
+					fault("binding %q fixes undeclared %s input %q", binding.Path, fixed.In, fixed.Name)
+				} else if fixed.cliInput == inputs.discriminator {
+					arm, text := fixed.Value.(string)
+					if _, declared := route.Body.Arms[arm]; !text || !declared {
+						fault("binding %q fixes undeclared %s %#v", binding.Path, fixed.Name, fixed.Value)
+					}
+				}
+			}
+			for _, bind := range binding.Bind {
+				hasFlag := bind.Flag != ""
+				if bind.Item == hasFlag || (hasFlag && emptyCLIText(bind.Flag)) {
+					fault("binding %q must bind %s input %q to either item or flag", binding.Path, bind.In, bind.Name)
+				}
+				if !inputs.declares(bind.cliInput, body) {
+					fault("binding %q binds undeclared %s input %q", binding.Path, bind.In, bind.Name)
+				}
+			}
+		}
+		if len(route.DataChecks) == 0 {
+			continue
+		}
+		body := inputs.bodyType(route.Body, nil)
+		for _, check := range route.DataChecks {
+			if emptyCLIText(check.Check) {
+				fault("a data check has an empty check")
+			}
+			if emptyCLIText(check.Code) {
+				fault("data check %q has an empty code", check.Check)
+			}
+			if !inputs.declares(check.Input, body) {
+				fault("data check %q reads undeclared %s input %q", check.Check, check.Input.In, check.Input.Name)
+			}
+		}
+	}
+	return faults
+}
+
+func validCLIPath(path string) bool {
+	fields := strings.Fields(path)
+	return len(fields) >= 1 && len(fields) <= 3 && strings.Join(fields, " ") == path
+}
+
+func emptyCLIText(text string) bool { return strings.TrimSpace(text) == "" }
+
+func distinctCLIVariants(left, right *cliVariant) bool {
+	return left != nil && right != nil && !emptyCLIText(left.TargetFlag) &&
+		!emptyCLIText(right.TargetFlag) && left.TargetFlag != right.TargetFlag
+}
+
+type cliOperationInputs struct {
+	path          []string
+	query         v2QuerySchema
+	legacyQuery   reflect.Type
+	bodyKind      bodyKind
+	discriminator cliInput
+}
+
+func cliInputsOf(route apiRoute) (cliOperationInputs, error) {
+	inputs := cliOperationInputs{path: openAPIPathParameters(route.Pattern), bodyKind: route.Body.Kind}
+	switch route.Body.Kind {
+	case bodyStateUnion:
+		inputs.discriminator = cliInput{partBody, "state"}
+	case bodyKindUnion:
+		if patternNames(route.Pattern, "kind") {
+			inputs.discriminator = cliInput{partPath, "kind"}
+		} else {
+			inputs.discriminator = cliInput{partBody, "kind"}
+		}
+	}
+	if route.decoded() {
+		query, err := compileV2Query(route.Query)
+		inputs.query = query
+		return inputs, err
+	}
+	inputs.legacyQuery = reflect.TypeOf(route.shape().Params)
+	return inputs, nil
+}
+
+func (inputs cliOperationInputs) declares(input cliInput, body reflect.Type) bool {
+	switch input.In {
+	case partPath:
+		return slices.Contains(inputs.path, input.Name)
+	case partQuery:
+		if input.Name == "session" {
+			return true
+		}
+		if _, declared := inputs.query.field(input.Name); declared {
+			return true
+		}
+		if typ := inputs.legacyQuery; typ != nil && typ.Kind() == reflect.Struct {
+			for i := range typ.NumField() {
+				if key, declared := typ.Field(i).Tag.Lookup("query"); declared && key == input.Name {
+					return true
+				}
+			}
+		}
+	case partBody:
+		if input == inputs.discriminator {
+			return true
+		}
+		if inputs.bodyKind == bodyUpload {
+			if _, declared := openAPIMultipartSchema["properties"].(map[string]any)[input.Name]; declared {
+				return true
+			}
+		}
+		if body != nil {
+			_, declared := membersDeclaredBy(body)[input.Name]
+			return declared
+		}
+	}
+	return false
+}
+
+func (inputs cliOperationInputs) bodyType(body requestBody, fixed []cliFixed) reflect.Type {
+	switch body.Kind {
+	case bodyJSON, bodyUpload:
+		return reflect.TypeOf(body.Type)
+	case bodyStateUnion, bodyKindUnion:
+	default:
+		return nil
+	}
+	for _, value := range fixed {
+		if value.cliInput == inputs.discriminator {
+			if name, ok := value.Value.(string); ok {
+				return reflect.TypeOf(body.Arms[name])
+			}
+			return nil
+		}
+	}
+	return nil
+}

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    Opening the live view of a long session no longer stops the session while the view reads its
+    history: the first watch after the session was taken up reads the history behind its live
+    context a slice of the event loop at a time, where it read it in one block (1.9 s on a session
+    of 1.57 GB), so a Stop or a Send pressed meanwhile is answered. The view shows the session once
+    that read ends, with every turn in its place.
+time: 2026-12-22T00:30:00Z
+custom:
+    Issue: LINUX-4043

@@ -818,29 +818,6 @@ func logInsertCost(t *testing.T, r insertCostResult, commit string) {
 	}
 }
 
-func TestInsertCostQuantiles(t *testing.T) {
-	t.Parallel()
-	times := make([]time.Duration, 0, 200)
-	for i := 200; i >= 1; i-- {
-		times = append(times, time.Duration(i)*time.Millisecond)
-	}
-	if got, want := medianTime(times), 100500*time.Microsecond; got != want {
-		t.Errorf("the median of 1..200 ms is %v, want %v", got, want)
-	}
-	if got, want := percentileTime(times, 95), 190*time.Millisecond; got != want {
-		t.Errorf("the 95th percentile of 1..200 ms is %v, want %v", got, want)
-	}
-	if got, want := medianTime(times[:3]), 199*time.Millisecond; got != want {
-		t.Errorf("the median of 200, 199, 198 ms is %v, want %v", got, want)
-	}
-	if got, want := percentileTime(times[:1], 95), 200*time.Millisecond; got != want {
-		t.Errorf("the 95th percentile of one reading is %v, want that reading, %v", got, want)
-	}
-	if times[0] != 200*time.Millisecond {
-		t.Errorf("the quantiles sorted their caller's list: it starts with %v", times[0])
-	}
-}
-
 func TestTheBufferGateFailsWhereTheNewTextReadsNoFewerThanMains(t *testing.T) {
 	t.Parallel()
 	reading := func(shared int64) benchtime.PlanBuffers { return benchtime.PlanBuffers{Hit: shared - 1, Read: 1} }

@@ -1,0 +1,248 @@
+package projection
+
+import (
+	"context"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
+	opened := projectedAt.Add(-2 * time.Hour)
+	approved := 1
+	held := lineIssue("LEGION-703", "LEGION-700", "in_progress", phase.Held, "S")
+	held.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldEscalated}
+	parked := lineIssue("LEGION-710", "LEGION-710", "backlog", phase.Implementing, "U")
+	lingerUntil := projectedAt.Add(time.Hour)
+	parked.LingerUntil = &lingerUntil
+	store := projectionStore{
+		rank: record.RankState{Decision: &record.RankDecision{
+			Project: "LEGION", Setting: record.PriorityFirst, ReadAt: projectedAt,
+			Bands: []record.RankBand{{Band: "none", Starting: []string{"LEGION-200", "LEGION-201"}}},
+			First: "LEGION-200", Waiting: []string{"LEGION-200"},
+			Holders: []record.RankHolder{
+				{Issue: "LEGION-100"},
+				{Issue: "LEGION-500"},
+				{Issue: "LEGION-501"},
+			},
+		}},
+		issues: []record.Issue{
+			lineIssue("LEGION-100", "LEGION-100", "in_progress", phase.Accepting, "A"),
+			lineIssue("LEGION-101", "LEGION-100", "in_progress", phase.Implementing, "B"),
+			lineIssue("LEGION-110", "LEGION-100", "todo", phase.Admitted, "C"),
+			lineIssue("LEGION-200", "LEGION-200", "todo", phase.Admitted, "D"),
+			lineIssue("LEGION-201", "LEGION-201", "todo", phase.Admitted, "E"),
+			lineIssue("LEGION-300", "LEGION-300", "in_progress", phase.Admitted, "F"),
+			lineIssue("LEGION-301", "LEGION-300", "todo", phase.Admitted, "G"),
+			lineIssue("LEGION-600", "LEGION-600", "in_progress", phase.Admitted, "N"),
+			lineIssue("LEGION-601", "LEGION-600", "todo", phase.Admitted, "O"),
+			lineIssue("LEGION-401", "LEGION-401", "in_progress", phase.Implementing, "I"),
+			lineIssue("LEGION-500", "LEGION-500", "in_progress", phase.Implementing, "J"),
+			lineIssue("LEGION-501", "LEGION-500", "in_progress", phase.Held, "K"),
+			lineIssue("LEGION-502", "LEGION-502", "done", phase.Done, "L"),
+			lineIssue("LEGION-503", "LEGION-503", "backlog", phase.Admitted, "M"),
+			lineIssue("LEGION-700", "LEGION-700", "in_progress", phase.Accepting, "P"),
+			lineIssue("LEGION-701", "LEGION-700", "in_progress", phase.Retro, "Q"),
+			lineIssue("LEGION-702", "LEGION-700", "in_progress", phase.Merging, "R"),
+			held,
+			parked,
+			lineIssue("LEGION-711", "LEGION-710", "in_progress", phase.Retro, "T"),
+		},
+		slots: []record.Slot{
+			{Issue: "LEGION-100", Index: 0, AdmittedAt: opened},
+			{Issue: "LEGION-500", Index: 1, AdmittedAt: opened},
+			{Issue: "LEGION-501", Index: 2, AdmittedAt: opened},
+		},
+		lifecycles: []string{"LEGION-300", "LEGION-600", "LEGION-700", "LEGION-710"},
+		gates: map[string]map[record.DesignStep]record.DesignGate{
+			"LEGION-100": {record.DesignStepSpec: {Issue: "LEGION-100", Step: record.DesignStepSpec,
+				LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 6, At: opened}, EverOpened: true}},
+			"LEGION-300": {record.DesignStepSpec: {Issue: "LEGION-300", Step: record.DesignStepSpec,
+				LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 7, At: opened}, EverOpened: true}},
+			"LEGION-600": {record.DesignStepSpec: {Issue: "LEGION-600", Step: record.DesignStepSpec,
+				LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 8, At: opened}, EverOpened: true}},
+			"LEGION-700": {record.DesignStepSpec: {Issue: "LEGION-700", Step: record.DesignStepSpec,
+				LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 9, At: opened}, EverOpened: true}},
+		},
+		mirror: []record.DispatchIssueRow{
+			{Key: "LEGION-110", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-900", "LEGION-901"}},
+			{Key: "LEGION-201", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-900"}},
+			{Key: "LEGION-300", Project: "LEGION", Status: "in_progress"},
+			{Key: "LEGION-301", Project: "LEGION", Status: "todo", Parent: "LEGION-300", Blockers: []string{"LEGION-300"}},
+			{Key: "LEGION-302", Project: "LEGION", Status: "todo", Parent: "LEGION-300"},
+			{Key: "LEGION-303", Project: "LEGION", Status: "todo", Parent: "LEGION-300"},
+			{Key: "LEGION-900", Project: "LEGION", Status: "in_progress"},
+			{Key: "LEGION-901", Project: "LEGION", Status: "todo"},
+			{Key: "LEGION-600", Project: "LEGION", Status: "in_progress"},
+			{Key: "LEGION-601", Project: "LEGION", Status: "todo", Parent: "LEGION-600", Blockers: []string{"LEGION-900"}},
+			{Key: "LEGION-602", Project: "LEGION", Status: "todo", Parent: "LEGION-601"},
+			{Key: "LEGION-603", Project: "LEGION", Status: "todo", Parent: "LEGION-601"},
+		},
+	}
+	token := func(issue string, role claim.Role) claim.Token {
+		t.Helper()
+		token, err := claim.NewToken("legion", issue, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	stranded := []supervise.Claim{
+		{Token: token("LEGION-100", claim.RoleArchitect), Project: "legion", Tree: "LEGION-100", Issue: "LEGION-100",
+			Role: claim.RoleArchitect, State: supervise.StateSuspended},
+		{Token: token("LEGION-101", claim.RoleImplementer), Project: "legion", Tree: "LEGION-100", Issue: "LEGION-101",
+			Role: claim.RoleImplementer, State: supervise.StateFailed},
+	}
+	claims := append([]supervise.Claim{
+		{Token: token("LEGION-500", claim.RoleImplementer), Project: "legion", Tree: "LEGION-500", Issue: "LEGION-500",
+			Role: claim.RoleImplementer, State: supervise.StateWorking, Session: "ses_implementer_500"},
+		{Token: token("LEGION-700", claim.RoleArchitect), Project: "legion", Tree: "LEGION-700", Issue: "LEGION-700",
+			Role: claim.RoleArchitect, State: supervise.StateWorking, Session: "ses_architect_700"},
+		{Token: token("LEGION-701", claim.RoleImplementer), Project: "legion", Tree: "LEGION-700", Issue: "LEGION-701",
+			Role: claim.RoleImplementer, State: supervise.StateWorking, Session: "ses_implementer_701"},
+		{Token: token("LEGION-702", claim.RoleMerger), Project: "legion", Tree: "LEGION-700", Issue: "LEGION-702",
+			Role: claim.RoleMerger, State: supervise.StateIdle, Session: "ses_merger_702"},
+		{Token: token("LEGION-711", claim.RoleImplementer), Project: "legion", Tree: "LEGION-710", Issue: "LEGION-711",
+			Role: claim.RoleImplementer, State: supervise.StateSuspended, Session: "ses_implementer_711"},
+	}, stranded...)
+
+	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: claims, Stranded: stranded, Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	if want := []string{"LEGION-100", "LEGION-500", "LEGION-501"}; !reflect.DeepEqual(got.Admission.Active, want) {
+		t.Fatalf("admission.active = %#v, want %#v", got.Admission.Active, want)
+	}
+	if want := []string{"LEGION-200", "LEGION-201"}; !reflect.DeepEqual(got.Admission.Waiting, want) {
+		t.Fatalf("admission.waiting = %#v, want %#v", got.Admission.Waiting, want)
+	}
+	want := []api.BlockedIssue{
+		{Issue: "LEGION-110", BlockedBy: []string{"LEGION-900", "LEGION-901"}},
+		{Issue: "LEGION-201", BlockedBy: []string{"LEGION-900"}},
+		{Issue: "LEGION-300", BlockedBy: []string{"LEGION-301", "LEGION-302", "LEGION-303"}},
+		{Issue: "LEGION-301", BlockedBy: []string{"LEGION-300"}, Cycle: "LEGION-300"},
+		{Issue: "LEGION-600", BlockedBy: []string{"LEGION-601"}},
+		{Issue: "LEGION-601", BlockedBy: []string{"LEGION-900", "LEGION-602", "LEGION-603"}},
+	}
+	if !reflect.DeepEqual(got.Admission.Blocked, want) {
+		t.Fatalf("admission.blocked = %#v, want %#v", got.Admission.Blocked, want)
+	}
+
+	line := got.Issues["LEGION-201"].WaitingLine
+	if line == nil {
+		t.Fatalf("LEGION-201 stands in the line and carries no waitingLine: %#v", got.Issues["LEGION-201"])
+	}
+	answers := map[string]api.WhyView{
+		"LEGION-100": {State: api.WhyClaimStopped,
+			Reason: "Its phase is accepting and its tree's architect claim is stranded at suspended, so nothing will wake it."},
+		"LEGION-101": {State: api.WhyClaimStopped,
+			Reason: "Its phase is implementing and its implementer is stranded at failed, so nothing will wake it."},
+		"LEGION-200": {State: api.WhyWaiting,
+			Reason: "It has not started. It has no priority, so it waits after every issue at P0 to P3. " +
+				"It is 1st of 2 issues with no priority that have not started, in Dispatch's delivery rank."},
+		"LEGION-201": {State: api.WhyWaiting,
+			Reason: "It has not started. It has no priority, so it waits after every issue at P0 to P3. " +
+				"It is 2nd of 2 issues with no priority that have not started, in Dispatch's delivery rank. " +
+				"It waits on LEGION-900, which is not done."},
+		"LEGION-110": {State: api.WhyBlocked,
+			Reason: "It waits on LEGION-900 and LEGION-901, which are not done."},
+		"LEGION-300": {State: api.WhyBlocked,
+			Reason: "Its own first phase waits for the open issues below it: LEGION-301, LEGION-302 and LEGION-303."},
+		"LEGION-301": {State: api.WhyBlocked,
+			Reason: "A blocked_by link holds it under LEGION-300, which stands above it in its own tree."},
+		"LEGION-600": {State: api.WhyBlocked,
+			Reason: "Its own first phase waits for the open issues below it: LEGION-601."},
+		"LEGION-601": {State: api.WhyBlocked,
+			Reason: "Its own first phase waits for the open issues below it: LEGION-602 and LEGION-603. " +
+				"It waits on LEGION-900, which is not done."},
+		"LEGION-401": {State: api.WhyUnlisted,
+			Reason: "The design gate of its tree stands shut: LEGION-401 waits for a person's approval of each gated " +
+				"step's document at its current version, and the daemon starts no issue of that tree until it opens."},
+		"LEGION-703": {State: api.WhyUnlisted,
+			Reason: "The daemon holds it in the workflow, and it stands in neither the issues at work nor the waiting line, " +
+				"so no slot has been offered to it. No rule of the held list says what it waits for."},
+		"LEGION-711": {State: api.WhyUnlisted,
+			Reason: "Its tree is closed: LEGION-710 has finished, or lingers after leaving the workflow, " +
+				"or waits in the line for the promotion that opens its tree again, and the daemon starts no issue of that tree; " +
+				"in the last case that root's promotion ends this hold."},
+	}
+	for key, view := range got.Issues {
+		answer, answered := answers[key]
+		switch {
+		case !answered && view.Why != nil:
+			t.Errorf("%s carries why %+v, want none: it is at work, done or out of the workflow", key, view.Why)
+		case !answered:
+		case view.Why == nil:
+			t.Errorf("%s carries no why, want %+v", key, answer)
+		case *view.Why != answer:
+			t.Errorf("%s's why = %+v, want %+v", key, *view.Why, answer)
+		}
+	}
+	for key := range answers {
+		if _, projected := got.Issues[key]; !projected {
+			t.Errorf("%s is absent from the projected state, so its why proves nothing", key)
+		}
+	}
+	if line.Reason != "It has not started. It has no priority, so it waits after every issue at P0 to P3. "+
+		"It is 2nd of 2 issues with no priority that have not started, in Dispatch's delivery rank." {
+		t.Errorf("LEGION-201's waitingLine.reason = %q, want the place alone", line.Reason)
+	}
+}
+
+func TestTheClaimStoppedAnswerNamesTheStrandedClaimByItsClaim(t *testing.T) {
+	second, err := claim.AgentToken("legion", "LEGION-801", "implementer-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, err := claim.NewToken("legion", "LEGION-802", claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stranded := []supervise.Claim{
+		{Token: second, Project: "legion", Tree: "LEGION-801", Issue: "LEGION-801",
+			Role: claim.RoleImplementer, State: supervise.StateFailed},
+		{Token: own, Project: "legion", Tree: "LEGION-802", Issue: "LEGION-802",
+			Role: claim.RoleImplementer, State: supervise.StateFailed},
+	}
+	store := projectionStore{issues: []record.Issue{
+		lineIssue("LEGION-801", "LEGION-801", "in_progress", phase.Implementing, "A"),
+		lineIssue("LEGION-802", "LEGION-802", "in_progress", phase.Implementing, "B"),
+	}}
+	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION",
+		Claims: stranded, Stranded: stranded, Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	role, failed := string(claim.RoleImplementer), string(supervise.StateFailed)
+	for _, want := range []struct {
+		key           string
+		names, leaves []string
+	}{
+		{key: "LEGION-801", names: []string{role, string(second), failed}},
+		{key: "LEGION-802", names: []string{role, failed}, leaves: []string{string(own)}},
+	} {
+		why := got.Issues[want.key].Why
+		if why == nil || why.State != api.WhyClaimStopped {
+			t.Errorf("%s's why = %+v, want claim_stopped", want.key, why)
+			continue
+		}
+		for _, value := range want.names {
+			if !strings.Contains(why.Reason, value) {
+				t.Errorf("%s's answer %q does not name %q", want.key, why.Reason, value)
+			}
+		}
+		for _, value := range want.leaves {
+			if strings.Contains(why.Reason, value) {
+				t.Errorf("%s's answer %q names %q, want the role's own claim named by its role alone",
+					want.key, why.Reason, value)
+			}
+		}
+	}
+}

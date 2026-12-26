@@ -1,0 +1,5 @@
+kind: Fixed
+body: Pull-request merge-state reads follow a newer open head before recording its merge state, without replacing a head or lifecycle clock recorded after the lookup. Per-issue reads, merge-state ladders, base batches and conflict confirms also record a merge reported by GitHub at its actual head, merge commit, base and merge time, including a whole GraphQL answer that replaces an open REST answer. The merge-queue reader remains bound to its queued head. A per-issue review read gets its own timeout after the merge-state apply, and checks settled at an unrecorded head request a merge-state read in every workflow phase.
+time: 2026-12-11T09:03:15.649448585Z
+custom:
+    Issue: pr8910
