@@ -230,7 +230,6 @@ type routeRow struct {
 	DataChecks []dataCheck
 
 	BodyLimit routeBodyLimit
-	// spooled (refuseUploadToAClosedIssue).
 	RefusesClosedOwner     bool
 	NoRequestKey           bool
 	NoSession              bool
