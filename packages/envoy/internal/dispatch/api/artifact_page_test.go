@@ -30,9 +30,11 @@ func TestAFramedPageVersionAnswersASandboxedPage(t *testing.T) {
 				"Content-Security-Policy": "sandbox allow-scripts; frame-ancestors 'self'",
 				"Referrer-Policy":         "no-referrer",
 				"Cache-Control":           "private, no-cache",
-				"Vary":                    "Sec-Fetch-Dest",
 				"X-Content-Type-Options":  "nosniff",
 			})
+			if !strings.Contains(strings.Join(response.Header().Values("Vary"), ","), "Sec-Fetch-Dest") {
+				t.Errorf("framed page Vary %q does not include Sec-Fetch-Dest", response.Header().Values("Vary"))
+			}
 			if response.Header().Get("ETag") == "" {
 				t.Error("framed page has no ETag")
 			}

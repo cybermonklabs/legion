@@ -1549,19 +1549,21 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
-	var content []byte
-	var contentType, sha *string
-	var size *int64
-	var newer bool
-	if err := pool.QueryRow(ctx, `
-		select content, mime, sha256, size, `+newerVersionProbe+`
-		from artifact_versions where artifact_id = $1 and number = $2
-	`, artifact.ID, number).Scan(&content, &contentType, &sha, &size, &newer); err != nil {
+	content, contentType, sha, size, newer, err := s.fileVersionRow(ctx, artifact.ID, number)
+	if err != nil {
 		refuse(err)
 		return
 	}
 	filename := versionFilename(artifact.Name, false, number, newer)
 	s.serveFileVersion(w, r, artifact.ID, filename, number, options.download, content, contentType, sha, size)
+}
+
+func (s *server) fileVersionRow(ctx context.Context, artifactID string, number int) (content []byte, contentType, sha *string, size *int64, newer bool, err error) {
+	err = s.deps.Store.Pool.QueryRow(ctx, `
+		select content, mime, sha256, size, `+newerVersionProbe+`
+		from artifact_versions where artifact_id = $1 and number = $2
+	`, artifactID, number).Scan(&content, &contentType, &sha, &size, &newer)
+	return
 }
 
 const newerVersionProbe = `(select newer.number from artifact_versions newer where newer.artifact_id = $1 and newer.number > $2 order by newer.number limit 1) is not null`

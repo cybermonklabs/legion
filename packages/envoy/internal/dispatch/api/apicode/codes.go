@@ -76,8 +76,10 @@ var (
 	// conversations hold files and images, while a document belongs to an issue or project.
 	ArtifactInput        = both("ARTIFACT_INPUT", http.StatusBadRequest)
 	ArtifactKindMismatch = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest)
-	ArtifactLinked       = both("ARTIFACT_LINKED", http.StatusBadRequest)
-	ArtifactNameTaken    = both("ARTIFACT_NAME_TAKEN", http.StatusConflict)
+	// NotAPage is 415: a file page address named a version holding Markdown.
+	NotAPage          = v2Only("NOT_A_PAGE", http.StatusUnsupportedMediaType)
+	ArtifactLinked    = both("ARTIFACT_LINKED", http.StatusBadRequest)
+	ArtifactNameTaken = both("ARTIFACT_NAME_TAKEN", http.StatusConflict)
 	// ArtifactNotFound also answers a caller that cannot see a document's project, as do
 	// IssueNotFound and ProjectNotFound for a path that names the document by its issue's or
 	// project's key. A route whose path names a document is sightPath on that row, so the sight

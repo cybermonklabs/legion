@@ -1,0 +1,5 @@
+kind: Added
+body: A file version's page address answers sandboxed HTML in a frame and a download outside a frame.
+time: 2026-12-26T00:03:37Z
+custom:
+    Issue: INFRA-3895

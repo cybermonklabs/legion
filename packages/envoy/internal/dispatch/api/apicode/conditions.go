@@ -843,6 +843,8 @@ var (
 	FileStoreDown = Condition{"file store unavailable"}
 	// FileBytesMissing is a file version whose bytes the file store does not hold.
 	FileBytesMissing = Condition{"file bytes missing"}
+	// VersionHoldsMarkdown is a document version, not a file page.
+	VersionHoldsMarkdown = Condition{"version holds markdown"}
 	// FileStoreNotConfigured is a file version whose bytes are in a file store this server is
 	// not configured to read.
 	FileStoreNotConfigured = Condition{"file store not configured"}
