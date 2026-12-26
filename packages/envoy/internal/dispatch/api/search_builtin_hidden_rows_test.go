@@ -230,14 +230,9 @@ func TestHiddenRowsChangeNoBuiltinKeywordAnswer(t *testing.T) {
 			select 'CUTPUB', s.before + (row_number() over (order by c.id))::int,
 			       'comment.created', c.author, to_jsonb(c), false
 			from written c cross join reserved s
-			returning id, seq, created_at, payload
-		), written_versions as (
-			insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
-			select 'comment', c.id::text, 'CUTPUB', e.id, e.seq, e.created_at, c.body, 'event', c.search
-			from written c join written_events e on e.payload->>'id' = c.id::text
 			returning id
 		)
-		select 'comment/' || id from written_versions order by id desc`, pastConversation, conversationSession)
+		select 'comment/' || id from written order by id desc`, pastConversation, conversationSession)
 	if err != nil {
 		t.Fatalf("seed the conversation's past comments and versions: %v", err)
 	}
