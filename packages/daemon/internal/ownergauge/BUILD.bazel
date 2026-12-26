@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "ownergauge_test",
+    size = "small",
     srcs = ["metrics_test.go"],
     embed = [":ownergauge"],
 )

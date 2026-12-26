@@ -652,6 +652,7 @@ type Store interface {
 
 	OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error)
 	UnfinishedLanes(ctx context.Context, tx pgx.Tx, project string) ([]LaneKey, error)
+	OldestOverdueLifecycle(ctx context.Context, tx pgx.Tx, project string, now time.Time) (float64, error)
 
 	HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error)
 

@@ -269,12 +269,15 @@ var lifecycleOverdueSinceSQL = builtSQL(`case
 var oldestOverdueLifecycleSQL builtSQL = `select greatest(extract(epoch from ($2::timestamptz - min(` + lifecycleOverdueSinceSQL + `))), 0)::double precision
 	from outbox left join project_pauses held_pause on held_pause.id = outbox.held_by_pause
 	left join slots current_slot on current_slot.issue = outbox.issue and ` + lifecycleSlotStartSQL + `
-	where outbox.project = $1 and kind in ` + lifecycleKindInList + `
+	where outbox.project = $1 and kind in ` + lifecycleLaneKindInList + `
 	and (lease_until > $2 or ` + outboxPauseFree + `)`
 
-// OldestOverdueLifecycle returns seconds since the oldest lifecycle work became overdue,
-// or zero when no eligible work is past due.
-func OldestOverdueLifecycle(ctx context.Context, tx pgx.Tx, project string, now time.Time) (float64, error) {
+// OldestOverdueLifecycle returns seconds since the oldest lifecycle work of the project became
+// overdue, or zero when no eligible work is past due.
+func (s *Postgres) OldestOverdueLifecycle(ctx context.Context, tx pgx.Tx, project string, now time.Time) (float64, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return 0, err
+	}
 	var seconds float64
 	err := tx.QueryRow(ctx, string(oldestOverdueLifecycleSQL), project, now).Scan(&seconds)
 	if err != nil {

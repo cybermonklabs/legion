@@ -31,6 +31,7 @@ var listedFencedReads = []string{
 	"record Postgres.SlottedIssues", "record Postgres.OpenPullRequestsOnBase", "record Postgres.Slots",
 	"record HeldTodoWake", "record Postgres.OpenPullRequests", "record Postgres.HolderClaims",
 	"record Postgres.AllPhases", "record Postgres.GatedIssues", "record Postgres.UnfinishedLanes",
+	"record Postgres.OldestOverdueLifecycle",
 	"record Postgres.PendingStatusWrites", "record Postgres.Assignments", "record Postgres.TreeTold",
 	"record Postgres.InitFlowBoot", "record Postgres.FlowRunsTx", "record Postgres.FlowReadingsTx",
 	"record FlowRepositoriesTx", "record FlowIssueFactsTx",

@@ -1005,13 +1005,17 @@ var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspe
 
 var projectKindDueKinds = append(slices.Clone(lifecycleIndexKinds), laneKinds[LaneCorePoint]...)
 
-var lifecycleKindInList = builtSQL(func() string {
-	names := make([]string, len(lifecycleIndexKinds))
-	for i, kind := range lifecycleIndexKinds {
+func kindInList(kinds []OutboxKind) builtSQL {
+	names := make([]string, len(kinds))
+	for i, kind := range kinds {
 		names[i] = sqlText(string(kind))
 	}
-	return `(` + strings.Join(names, ", ") + `)`
-}())
+	return builtSQL(`(` + strings.Join(names, ", ") + `)`)
+}
+
+var lifecycleKindInList = kindInList(lifecycleIndexKinds)
+
+var lifecycleLaneKindInList = kindInList(laneKinds[LaneLifecycle])
 
 var stateKindNames = kindNames(laneKinds[LaneState])
 

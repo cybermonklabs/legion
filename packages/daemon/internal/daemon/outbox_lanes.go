@@ -171,11 +171,6 @@ func (r *outbox) sweepInterval() time.Duration {
 	return outboxLease
 }
 
-// sweep reads the project's pause into the daemon's flag (refreshPause, decision 18 of
-// dispatch://INFRA-3759) and wakes every lane of the project with a row still in the outbox
-// (wakeUnfinished). A pause read that fails is logged and the flag keeps what it held: the next
-// sweep reads it again, and the outbox's own claim reads the pause from the store at every row
-// regardless (record's outboxPauseFree).
 func (r *outbox) sweep(ctx context.Context) bool {
 	if r.ownerFaults != "" && r.waitForOwnerFault(ctx, "block-outbox", "") != nil {
 		return false
@@ -195,10 +190,6 @@ func (r *outbox) sweep(ctx context.Context) bool {
 	return pauseErr == nil && ok
 }
 
-// wakeUnfinished wakes every lane of the project with a row still in the outbox: due, running,
-// backing off or held. A lane that has nothing to run goes back to waiting, so it costs an idle
-// lane one list; a lane whose rows a lapsed lease held back is the one it is for, and so is every
-// lane a resume lets its held rows out on (decision 22).
 func (r *outbox) wakeUnfinished(ctx context.Context, readOverdue bool) (float64, bool) {
 	var lanes []record.LaneKey
 	var overdue float64
@@ -214,7 +205,7 @@ func (r *outbox) wakeUnfinished(ctx context.Context, readOverdue bool) (float64,
 			if r.ownerFaults != "" && r.hasOwnerFault("fail-outbox-age", "") {
 				_, ageErr = tx.Exec(ctx, `select 1/0`)
 			} else {
-				overdue, ageErr = record.OldestOverdueLifecycle(ctx, tx, r.dispatchProject, r.now().UTC())
+				overdue, ageErr = r.records.OldestOverdueLifecycle(ctx, tx, r.dispatchProject, r.now().UTC())
 			}
 			return ageErr
 		}

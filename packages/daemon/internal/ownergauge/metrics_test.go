@@ -1,6 +1,7 @@
 package ownergauge
 
 import (
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -58,12 +59,13 @@ func TestTheListenerServesOnlyMetrics(t *testing.T) {
 	if body := scrape("/metrics", http.StatusOK); strings.Contains(body, `loop="outbox"`) || strings.Contains(body, "owner_outbox_oldest_overdue_seconds{") {
 		t.Fatalf("loop timestamp call published an outbox sample before the first successful sweep: %s", body)
 	}
-	g.OutboxRan(time.Now(), 240)
+	ran := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	g.OutboxRan(ran, 240)
 	body := scrape("/metrics", http.StatusOK)
 	for _, sample := range []string{
 		`owner_loop_last_run_timestamp_seconds{owner="legion-test",loop="resume",deployment="test-daemon"} `,
 		`owner_loop_last_run_timestamp_seconds{owner="legion-test",loop="timer",deployment="test-daemon"} `,
-		`owner_loop_last_run_timestamp_seconds{owner="legion-test",loop="outbox",deployment="test-daemon"} `,
+		fmt.Sprintf("owner_loop_last_run_timestamp_seconds{owner=%q,loop=%q,deployment=%q} %d\n", "legion-test", "outbox", "test-daemon", ran.Unix()),
 		"owner_outbox_oldest_overdue_seconds{owner=\"legion-test\",deployment=\"test-daemon\"} 240\n",
 	} {
 		if !strings.Contains(body, sample) {

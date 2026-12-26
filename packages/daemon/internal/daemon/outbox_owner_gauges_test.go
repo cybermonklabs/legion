@@ -120,6 +120,9 @@ func assertOutboxAge(t *testing.T, r *outbox, want float64) {
 	if got := outboxSample(t, r, "owner_outbox_oldest_overdue_seconds"); got != want {
 		t.Fatalf("oldest overdue = %g seconds, want %g", got, want)
 	}
+	if got, want := outboxSample(t, r, "owner_loop_last_run_timestamp_seconds"), float64(r.now().Unix()); got != want {
+		t.Fatalf("the sweep published %g as its last run, want %g, the moment it finished", got, want)
+	}
 }
 
 func outboxSample(t *testing.T, r *outbox, name string) float64 {

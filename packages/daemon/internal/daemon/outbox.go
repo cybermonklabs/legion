@@ -799,15 +799,6 @@ func retryDelay(kind record.OutboxKind, attempts int) time.Duration {
 	return fault.Backoff(attempts)
 }
 
-// retryAt returns row to the outbox, due again at nextAt, with cause as its last error. The row
-// keeps cause's text as record.Store.RetryOutbox stores it (storetext.FarSideError). The whole
-// text is logged where the failed attempt is settled (settle), not here: its callers besides
-// settle's retry, runRow's deferrals of a row behind another row's GitHub rate limit and of a row
-// the test hold holds, made no attempt, and the error a rate limit's deferral wraps is the limited
-// row's own, which that row's settle logged. A cause that is a wait for the issue's pod
-// (runtime.ErrAwaitsPodUpdate, roleWaitsForItsPod) hands the store now by the outbox's clock,
-// which the row keeps as the moment its wait began; any other cause hands none, and the store
-// clears the wait (record.Store.RetryOutbox).
 func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.Time, cause error, failedAt *time.Time) error {
 	var awaitsPodAt *time.Time
 	if errors.Is(cause, runtime.ErrAwaitsPodUpdate) {
