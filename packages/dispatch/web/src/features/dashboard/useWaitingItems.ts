@@ -1,9 +1,9 @@
-import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
+import { queryOptions, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
 import {
-  issueCoverageQuery,
+  heldCoverageQuery,
   issueOpenAsksQuery,
   issueQuery,
   myRepliesKey,
@@ -242,11 +242,12 @@ export function useWaitingItems(issueKey: string, fullIssue = false): WaitingVie
   const changes = useQueries({
     combine: everyDocumentsChanges,
     queries: changeDocuments.map((artifact) => ({
+  const queryClient = useQueryClient();
       ...decisionChangesQuery(issueKey, artifact),
       ...EVENT_FRESH,
     })),
   });
-  const coverage = useQuery({ ...issueCoverageQuery(issueKey, false), ...EVENT_FRESH }).data;
+  const coverage = useQuery({ ...heldCoverageQuery(queryClient, issueKey), ...EVENT_FRESH }).data;
   const replies = useQuery({ ...dashboardRepliesQuery(issueKey), ...EVENT_FRESH }).data;
   const loaded =
     whoAmI !== undefined &&

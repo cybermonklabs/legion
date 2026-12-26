@@ -1,10 +1,10 @@
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 
 import { legionIssueQuery } from "../../api/legion-issue";
 import {
   handoffsQuery,
-  issueCoverageQuery,
+  heldCoverageQuery,
   issueOpenAsksQuery,
   issueQuery,
   standingResultsQuery,
@@ -45,13 +45,14 @@ function threadReads(
 }
 
 export default function DashboardTab({ issueKey, page }: DashboardTabProps): ReactNode {
+  const queryClient = useQueryClient();
   const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH });
   const legion = useQuery(legionIssueQuery(issueKey)).data;
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
   const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH });
   const results = useQuery({ ...standingResultsQuery(issueKey, false), ...EVENT_FRESH });
-  const coverage = useQuery({ ...issueCoverageQuery(issueKey, false), ...EVENT_FRESH });
+  const coverage = useQuery({ ...heldCoverageQuery(queryClient, issueKey), ...EVENT_FRESH });
   const { items, loaded } = useWaitingItems(issueKey);
   const [drawn, setDrawn] = useState(WAITING_STEP);
   const walkRoot = useWaitingWalk({
