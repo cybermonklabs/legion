@@ -7,7 +7,6 @@ import { ApiError } from "../../api/client";
 import {
   projectArchitectureSourcesQuery,
   projectAsksWaitingCountQuery,
-  projectPlansQuery,
   projectsQuery,
 } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
@@ -46,7 +45,11 @@ import { useUserPreference } from "../shell/userPreference";
 import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
 import { ProjectAccessPanel } from "./ProjectAccessPanel";
-import { ProjectFinishedIssues } from "./ProjectFinishedIssues";
+import {
+  type FinishedIssuePages,
+  ProjectFinishedIssues,
+  useFinishedIssuePages,
+} from "./ProjectFinishedIssues";
 
 const IssuesTable = lazy(() =>
   importWhenOnline(() => import("./IssuesTable")).then((module) => ({
@@ -65,6 +68,45 @@ const tabs: readonly TabDefinition<ProjectTab>[] = [
 type IssueView = "list" | "board";
 
 export function ProjectPage(): ReactNode {
+  const address = usePageAddress();
+  const route = parseProjectPath(address.pathname, address.search);
+  if (route?.kind === "finished") {
+    return <FinishedProjectPage key={route.project} project={route.project} />;
+  }
+  return <ProjectPageContent />;
+}
+
+function FinishedProjectPage({ project }: { project: string }): ReactNode {
+  const pages = useFinishedIssuePages(project);
+  const { query } = pages;
+  const [hasRead, setHasRead] = useState(false);
+  const freshRead = query.isFetchedAfterMount && query.isSuccess && !query.isPlaceholderData;
+  const denied =
+    query.error instanceof ApiError && (query.error.status === 403 || query.error.status === 404);
+  const canRead = !denied && (hasRead || freshRead);
+  useEffect(() => {
+    if (freshRead) setHasRead(true);
+  }, [freshRead]);
+  useDocumentTitle("Finished · Dispatch", !denied && !canRead);
+  if (denied) {
+    return <NotFoundPage />;
+  }
+  if (canRead) {
+    return <ProjectPageContent finishedPages={pages} />;
+  }
+  if (query.isError) {
+    return (
+      <QueryError
+        message="Could not load this project's finished issues."
+        onRetry={() => void query.refetch()}
+        retrying={query.isFetching}
+      />
+    );
+  }
+  return <p className={textMutedOnCanvas}>Loading project…</p>;
+}
+
+function ProjectPageContent({ finishedPages }: { finishedPages?: FinishedIssuePages }): ReactNode {
   const address = usePageAddress();
   const navigate = useNavigate();
   const [issueView, setIssueView] = useUserPreference<IssueView>(
@@ -90,24 +132,15 @@ export function ProjectPage(): ReactNode {
   const route = parseProjectPath(address.pathname, address.search);
   const projectKey = route?.project;
   const human = useIsHuman();
-  const finishedPlans = useQuery({
-    ...projectPlansQuery(projectKey ?? "", 0),
-    enabled: route?.kind === "finished",
-  });
-  const finishedDenied =
-    finishedPlans.error instanceof ApiError &&
-    (finishedPlans.error.status === 403 || finishedPlans.error.status === 404);
-  const canReadFinished =
-    route?.kind !== "finished" || (finishedPlans.data !== undefined && !finishedDenied);
   const blockedOnYou = useQuery({
     ...projectAsksWaitingCountQuery(projectKey ?? ""),
-    enabled: human && projectKey !== undefined && canReadFinished,
+    enabled: human && projectKey !== undefined,
   }).data;
-  const projects = useQuery({ ...projectsQuery(), enabled: canReadFinished });
+  const projects = useQuery(projectsQuery());
   const project = projects.data?.find((candidate) => candidate.key === route?.project);
   const sources = useQuery({
     ...projectArchitectureSourcesQuery(projectKey ?? ""),
-    enabled: projectKey !== undefined && canReadFinished,
+    enabled: projectKey !== undefined,
   });
   const hasSource = (sources.data?.length ?? 0) > 0;
   const params = useAddressParams();
@@ -131,7 +164,7 @@ export function ProjectPage(): ReactNode {
   ]);
   const standaloneAccess = route?.kind === "access" && project === undefined && !projects.isPending;
   useDocumentTitle(
-    project === undefined || route === undefined || !canReadFinished
+    project === undefined || route === undefined
       ? "Not found · Dispatch"
       : `${route.project} · ${project.name} · Dispatch`,
     !standaloneAccess
@@ -142,21 +175,6 @@ export function ProjectPage(): ReactNode {
   }
   if (route === undefined || route.kind === "document") {
     return <NotFoundPage />;
-  }
-  if (!canReadFinished) {
-    if (finishedDenied) {
-      return <NotFoundPage />;
-    }
-    if (finishedPlans.isPending) {
-      return <p className={textMutedOnCanvas}>Loading project…</p>;
-    }
-    return (
-      <QueryError
-        message="Could not load this project's finished issues."
-        onRetry={() => void finishedPlans.refetch()}
-        retrying={finishedPlans.isFetching}
-      />
-    );
   }
   const sourceError = (
     <QueryError
@@ -373,8 +391,8 @@ export function ProjectPage(): ReactNode {
         id="project-finished-panel"
         role="tabpanel"
       >
-        {activeTab === "finished" ? (
-          <ProjectFinishedIssues key={route.project} project={route.project} />
+        {activeTab === "finished" && finishedPages !== undefined ? (
+          <ProjectFinishedIssues {...finishedPages} />
         ) : null}
       </div>
     </section>

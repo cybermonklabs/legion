@@ -18,7 +18,7 @@ import { controlBar } from "../../__tests__/chips-line";
 import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
-import { membersQuery, projectAsksWaitingCountQuery } from "../../api/queries";
+import { membersQuery, projectAsksWaitingCountQuery, projectPlansQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import type { ArchitectureSource, IssueSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -249,6 +249,62 @@ test("Finished shows issue records across pages", async () => {
   } finally {
     page.restore();
     consoleError.mockRestore();
+  }
+});
+
+test("reopening Finished checks access even when the previous page is fresh", async () => {
+  let allowed = true;
+  const fetches: number[] = [];
+  answerRequests(
+    http.get("/api/v2/projects/CORE/plans", ({ request }) => {
+      fetches.push(Number(new URL(request.url).searchParams.get("offset")));
+      if (!allowed) {
+        return Response.json({ code: "PROJECT_NOT_FOUND" }, { status: 404 });
+      }
+      return Response.json({ items: [], total: 0, limit: 50, offset: 0 });
+    })
+  );
+  const page = renderPage("/projects/CORE/issues");
+  const user = userEvent.setup();
+  page.queryClient.setQueryDefaults(projectPlansQuery("CORE", 0).queryKey, { staleTime: Infinity });
+  try {
+    await user.click(await screen.findByRole("tab", { name: "Finished" }));
+    await screen.findByRole("table", { name: "Finished issues" });
+    await user.click(screen.getByRole("tab", { name: "Issues" }));
+    allowed = false;
+    await user.click(screen.getByRole("tab", { name: "Finished" }));
+    const heading = await screen.findByRole("heading", { name: /^(Core|Page not found)$/u });
+    expect(heading).toHaveTextContent("Page not found");
+    expect(screen.queryByRole("table", { name: "Finished issues" })).not.toBeInTheDocument();
+    expect(fetches).toEqual([0, 0]);
+  } finally {
+    page.restore();
+  }
+});
+
+test("a denial on a later Finished page closes the project view", async () => {
+  answerRequests(
+    http.get("/api/v2/projects/CORE/plans", ({ request }) => {
+      if (new URL(request.url).searchParams.get("offset") === "1") {
+        return Response.json({ code: "PROJECT_NOT_FOUND" }, { status: 404 });
+      }
+      return Response.json({ items: [], total: 2, limit: 1, offset: 0 });
+    })
+  );
+  const page = renderPage("/projects/CORE/finished");
+  try {
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Next page" }));
+    await waitFor(() =>
+      expect(page.queryClient.getQueryState(projectPlansQuery("CORE", 1).queryKey)?.status).toBe(
+        "error"
+      )
+    );
+    const heading = await screen.findByRole("heading", { name: /^(Core|Page not found)$/u });
+    expect(heading).toHaveTextContent("Page not found");
+    expect(screen.queryByRole("tab", { name: "Finished" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("table", { name: "Finished issues" })).not.toBeInTheDocument();
+  } finally {
+    page.restore();
   }
 });
 

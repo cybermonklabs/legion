@@ -1,7 +1,11 @@
 import { LEGION_PLAN_RATING_MOST } from "@legion/contracts";
-import type { FinishedIssue, PlanRecord } from "@legion/contracts/dispatch-api-v2";
+import type {
+  FinishedIssue,
+  PageOfFinishedIssue,
+  PlanRecord,
+} from "@legion/contracts/dispatch-api-v2";
 import { durationText } from "@legion/contracts/elapsed-text";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -85,13 +89,22 @@ function FinishedIssueRow({ issue }: { issue: FinishedIssue }): ReactNode {
   );
 }
 
-export function ProjectFinishedIssues({ project }: { project: string }): ReactNode {
+export interface FinishedIssuePages {
+  query: UseQueryResult<PageOfFinishedIssue>;
+  setOffset: (offset: number) => void;
+}
+
+export function useFinishedIssuePages(project: string): FinishedIssuePages {
   const [offset, setOffset] = useState(0);
   const query = useQuery({
     ...projectPlansQuery(project, offset),
     placeholderData: keepPreviousData,
-    refetchOnMount: false,
+    refetchOnMount: "always",
   });
+  return { query, setOffset };
+}
+
+export function ProjectFinishedIssues({ query, setOffset }: FinishedIssuePages): ReactNode {
   const page = query.data;
   const issues = page?.items ?? [];
   const nextOffset = page === undefined ? 0 : page.offset + page.limit;
