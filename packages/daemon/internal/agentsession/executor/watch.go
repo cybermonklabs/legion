@@ -462,7 +462,8 @@ func (o *output) finish(rec *toolwrap.Record) error {
 			Text: "Tool output is incomplete: the executor stopped reading the output pipe before the end."})
 	}
 	appended := false
-	if o.e.claimNamespaceNotice(o.sid) {
+	claimed := o.e.claimNamespaceNotice(o.sid)
+	if claimed {
 		result.Result.Content = append(result.Result.Content, event.Content{Type: "text", Text: event.HarnessNotice(o.e.namespaceNotice)})
 		defer func() {
 			if !appended {
@@ -495,11 +496,12 @@ func (o *output) finish(rec *toolwrap.Record) error {
 	}
 	ev.Epoch = rec.Epoch
 	var receipt int64
-	fileResult := false
+	fileResult := rec.File && status == event.StatusOK
+	single := false
 	if log, ok := o.e.cfg.Log.(interface {
 		AppendFileResult(context.Context, uuid.UUID, event.Event) (int64, error)
-	}); rec.File && status == event.StatusOK && ok {
-		fileResult = true
+	}); ok && (fileResult || claimed) {
+		single = true
 		if err := o.send(o.held); err != nil {
 			return err
 		}
@@ -513,7 +515,7 @@ func (o *output) finish(rec *toolwrap.Record) error {
 	} else if err := o.send(o.held, ev); err != nil {
 		return err
 	}
-	appended = !fileResult || receipt > 0
+	appended = !single || receipt > 0
 	s := o.e.lockFollowerSession(o.sid)
 	if s == nil {
 		return o.e.ctx.Err()
@@ -533,7 +535,7 @@ func (o *output) finish(rec *toolwrap.Record) error {
 		return o.awaitRetained(rec)
 	}
 	defer s.unlock()
-	if receipt > 0 {
+	if fileResult && receipt > 0 {
 		if err := toolwrap.CommitFileReceipt(sessionDir(o.e.cfg.Dir, o.sid), o.call, receipt); err != nil {
 			o.e.cfg.Logf("executor: file result %s/%s has no local receipt: %v", o.sid, o.call, err)
 		}

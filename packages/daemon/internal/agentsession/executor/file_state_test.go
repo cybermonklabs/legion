@@ -115,8 +115,9 @@ func TestToldSessionsAreForgottenWhenTheyEndOrAreSetAside(t *testing.T) {
 }
 
 // When the private namespace probe fails, each session's model is told once, on its first tool
-// result, with the notice labelled as the harness's: two sessions each get it, and a second call
-// in a session gets only its output.
+// result that the log keeps, with the notice labelled as the harness's: two sessions each get it,
+// a second call in a session gets only its output, and a first result the log drops as a duplicate
+// (the driver recorded may_have_run first) leaves the notice for the session's next result.
 func TestAGroupOnlyExecutorTellsEachSessionOnce(t *testing.T) {
 	r := newRig(t)
 	_ = r.e.Close()
@@ -149,6 +150,36 @@ func TestAGroupOnlyExecutorTellsEachSessionOnce(t *testing.T) {
 		}).Result.Content
 	}
 	output := func(call string) event.Content { return event.Content{Type: "text", Text: call + "\n"} }
+	dup := r.log.session(t, r.work)
+	gate := filepath.Join(t.TempDir(), "gate")
+	r.log.plan(t, dup, "lost")
+	lostArgs, err := json.Marshal(shellArgs{Command: "while [ ! -e " + gate + " ]; do sleep 0.05; done; echo lost"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := testwait.Context(t)
+	if err := r.e.Run(ctx, Run{Session: dup, Call: "lost", Epoch: r.epoch, Name: "sh", Dir: r.work, Args: lostArgs,
+		Env: map[string]string{"PATH": "/usr/bin:/bin"}}); err != nil {
+		t.Fatal(err)
+	}
+	mayHaveRun, err := event.New(event.KindToolResult, event.AuthorDriver, event.ToolResult{CallID: "lost", Status: event.StatusMayHaveRun,
+		Result: event.TextResult("the driver could not confirm the stop", true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.log.Write(ctx, dup, r.epoch, mayHaveRun); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the executor to finish the call whose result the log already holds", func() (bool, bool) {
+		_, err := os.Stat(recordPath(r.e.cfg.Dir, dup, "lost"))
+		return true, errors.Is(err, os.ErrNotExist)
+	})
+	if res, _, _ := r.log.result(t, dup, "lost"); res.Status != event.StatusMayHaveRun {
+		t.Fatalf("the log kept %+v for the lost call, want the driver's may_have_run", res)
+	}
 	for _, tc := range []struct {
 		sid  uuid.UUID
 		call string
@@ -157,6 +188,7 @@ func TestAGroupOnlyExecutorTellsEachSessionOnce(t *testing.T) {
 		{r.sid, "first", []event.Content{output("first"), notice}},
 		{r.sid, "second", []event.Content{output("second")}},
 		{other, "other", []event.Content{output("other"), notice}},
+		{dup, "after", []event.Content{output("after"), notice}},
 	} {
 		if got := content(tc.sid, tc.call); !reflect.DeepEqual(got, tc.want) {
 			t.Fatalf("%s's result is %+v, want %+v", tc.call, got, tc.want)
