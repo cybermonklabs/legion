@@ -475,7 +475,12 @@ test("a new handoff during phone review keeps all revealed versions and Back res
       { summary: "Arrives in review" },
       author
     );
-    expect((await nextRead).status()).toBe(200);
+    const refreshed = await nextRead;
+    expect(refreshed.status()).toBe(200);
+    const pageTwo = (await refreshed.json()) as { handoffs: { id: string }[]; remaining: number };
+    expect(pageTwo.handoffs).toHaveLength(20);
+    expect(pageTwo.remaining).toBe(19);
+    expect(pageTwo.handoffs.map(({ id }) => `${path}?handoff=${id}`)).not.toContain(href);
     await expect(links).toHaveCount(41);
     expect(
       new Set(await links.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("href"))))
@@ -542,10 +547,20 @@ test("a late handoff response cannot replace or focus the newer selection", asyn
     const record = threadsView(page).locator(`[data-thread-handoff="${second.id}"]`);
     const heading = record.getByRole("heading");
     await expect(heading).toBeFocused();
-    await expect(record.locator('[data-handoff-field="summary"]')).toHaveText("Second response");
+    const summary = record
+      .locator('[data-handoff-field="summary"]')
+      .getByText("Second response", { exact: true });
+    await expect(summary).toBeVisible();
+    await heading.evaluate((node) => {
+      document.addEventListener("focusin", (event) => {
+        if (event.target !== node) node.dataset.focusLeftAfterOpen = "true";
+      });
+    });
     const late = page.waitForResponse((response) => new URL(response.url()).pathname === firstRead);
     release.resolve();
-    await (await late).finished();
+    const answered = await late;
+    expect(await answered.finished()).toBeNull();
+    expect(await answered.json()).toMatchObject({ id: first.id });
     await page.evaluate(() => {
       const { promise, resolve } = Promise.withResolvers<void>();
       requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
@@ -553,7 +568,8 @@ test("a late handoff response cannot replace or focus the newer selection", asyn
     });
     await expect(page).toHaveURL(`${path}?handoff=${second.id}`);
     await expect(heading).toBeFocused();
-    await expect(record.locator('[data-handoff-field="summary"]')).toHaveText("Second response");
+    await expect(heading).not.toHaveAttribute("data-focus-left-after-open", "true");
+    await expect(summary).toBeVisible();
     await expect(threadsView(page).locator(`[data-thread-handoff="${first.id}"]`)).toHaveCount(0);
   } finally {
     release.resolve();
