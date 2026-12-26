@@ -327,7 +327,7 @@ var corpusTables = map[string]corpusTable{
 				reason: "the seen mark is a hint the next read sets again: the mark drops its failure, and the write answers on"},
 			"api.server.markStepsPinned": {kind: corpusDrops,
 				reason:       "the pinned mark is a hint the next read sets again: the mark drops its failure, and the write answers on; its write is the steps table's pinned column",
-				unreadWrites: map[string]string{"api.server.markStepsPinned": "9df0fac6d5640c26"}},
+				unreadWrites: map[string]string{"api.server.markStepsPinned": "242f6afabc7205ce"}},
 			"api.server.markStepsMoved": {kind: corpusDrops,
 				reason:       "the moved mark is a hint the next read sets again: the mark drops its failure, and the write answers on; its write is the steps table's moved column",
 				unreadWrites: map[string]string{"api.server.markStepsMoved": "0123456789abcdef"}},

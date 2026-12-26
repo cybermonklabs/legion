@@ -687,13 +687,25 @@ func (r *reader) nodeOf(fn *types.Func) *node {
 		return nil
 	}
 	name := funcName(fn)
-	if found := r.prog.Func(fn.Pkg().Path(), name[strings.Index(name, ".")+1:]); found != nil {
-		return r.nodes[found]
+	local := false
+	if recv := fn.Signature().Recv(); recv != nil {
+		if named := namedOf(recv.Type()); named != nil {
+			local = named.Obj().Parent() != fn.Pkg().Scope()
+		}
 	}
-	if held := r.named[name]; len(held) > 0 {
-		return held[0]
+	if !local {
+		if found := r.prog.Func(fn.Pkg().Path(), name[strings.Index(name, ".")+1:]); found != nil {
+			return r.nodes[found]
+		}
+		if held := r.named[name]; len(held) > 0 {
+			return held[0]
+		}
 	}
-	n := &node{name: name, renders: program.Rendering(fn)}
+	n := &node{name: name, object: fn, renders: program.Rendering(fn)}
+	if r.byObject == nil {
+		r.byObject = map[*types.Func]*node{}
+	}
+	r.byObject[fn] = n
 	for param := range fn.Signature().Params().Variables() {
 		if namedKey(param.Type()) == "net/http.ResponseWriter" {
 			n.takesWriter = true

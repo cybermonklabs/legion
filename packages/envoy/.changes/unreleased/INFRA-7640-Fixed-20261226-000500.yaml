@@ -11,13 +11,15 @@ body: |-
   caller-resolution exceptions to configured credential resolution and reject
   changed transaction settings, replacement transactions, advisory try-locks
   and unsupported Unicode-escaped SQL identifiers.
-  SQL-builder and dependency pins follow returned declarations, independently
-  keyed literal sends, local string-list suppliers, helper calls and initializer
-  alias mutations. Failed collection proofs cannot be waived by opaque-value
-  leaves, including tuple results, pointer aliases and reused append storage.
-  Retained callback analysis refuses unproved tuple arguments, aggregate
-  transfers and backing-array escapes, terminates on recursive container types
-  and proves empty forwarded variadic setters from actual calls.
+  SQL-builder and dependency pins follow selected scalar and collection
+  results, independently keyed literal sends, captured caller inputs, helper
+  calls and storage aliases. Failed collection proofs cannot be waived by
+  opaque-value leaves, including mutations through pointer aliases and
+  reused append storage. Summary expansion is bounded before pin traversal.
+  Retained callback analysis refuses missing result summaries, unproved
+  tuple arguments, aggregate transfers and backing-array escapes, terminates
+  on recursive container types and proves empty forwarded variadic setters
+  from actual calls.
   OIDC test deadlines are built inside the issuer package, where the census
   follows their implementation instead of treating the callback as a test seam.
   Result checks judge database-backed CI absence and supersession on the

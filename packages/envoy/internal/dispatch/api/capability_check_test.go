@@ -120,8 +120,8 @@ func TestADeploysTokenGetsAdviceWithoutExecutingItsWrite(t *testing.T) {
 	rig := newCapabilityRig(t, testServerOptions{tracer: capabilityTracer{}})
 	caller := deployCapabilityCaller(t, rig)
 	browser := rig.class(t, "browser")
-	documentResponse := rig.check.serve(browser.request(t, http.MethodPost, "/api/v1/issues/"+capabilityPrivateIssue+"/artifacts",
-		map[string]any{"name": "Private advice document"}))
+	documentResponse := rig.check.serve(browser.request(t, http.MethodPost, "/api/v1/projects/"+privateTestProject+"/artifacts",
+		map[string]any{"name": "Private advice document", "content": "A private project document."}))
 	requireTaken(t, "create the hidden reply document", documentResponse, http.StatusCreated)
 	document := decodeBody[uploadedArtifact](t, documentResponse).Artifact
 	commentResponse := rig.check.serve(browser.request(t, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments",

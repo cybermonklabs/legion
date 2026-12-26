@@ -191,7 +191,19 @@ func (w *writesWalk) build(code *builtCode, statement writeStatement, functions 
 				for _, sent := range held.Sent {
 					elsewhere = append(elsewhere, sent.Text)
 				}
-				placed = placedPieces(held.Returns, elsewhere)
+				returns := held.Returns
+				if len(held.Results) > 0 {
+					count := len(returns)
+					for _, result := range held.Results {
+						count += len(result)
+					}
+					returns = make([]program.Text, 0, count)
+					returns = append(returns, held.Returns...)
+					for _, result := range held.Results {
+						returns = append(returns, result...)
+					}
+				}
+				placed = placedPieces(returns, elsewhere)
 			case kind == "decl" && code.decls[name] != nil:
 				pieces = code.decls[name].Pieces
 				placed = placedPieces([]program.Text{code.decls[name].Value}, nil)
@@ -596,7 +608,14 @@ func (r *renderer[T]) render(at *renderFrame, text program.Text) T {
 		}
 		entered := &renderFrame{fn: callee, args: text.Of, caller: at, depth: at.depth + 1}
 		var texts T
-		for _, returned := range r.reached(entered, callee.Returns) {
+		returns := callee.Returns
+		if text.Result != 0 {
+			if text.Result < 1 || text.Result > len(callee.Results) || callee.Results[text.Result-1] == nil {
+				return r.read.part()
+			}
+			returns = callee.Results[text.Result-1]
+		}
+		for _, returned := range r.reached(entered, returns) {
 			texts = r.union(texts, r.render(entered, returned))
 		}
 		return texts

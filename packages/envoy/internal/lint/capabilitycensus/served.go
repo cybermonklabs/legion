@@ -376,6 +376,15 @@ func programReads(roots []*program.Func, held map[*program.Func][]*program.Func,
 		for fn.Function.Name == "" && fn.Declaring != nil {
 			fn = fn.Declaring
 		}
+		if fn.Function.Name == "" {
+			name := censusName(fn)
+			hash := ""
+			if fn.Function.Ordinal > 0 && fn.Package.Site(fn.Function.At).Path != "" {
+				hash = code.literalCode("", fn.Function.Code, fn.Function.Names, fn.Function.PinSent)
+			}
+			pins[name] = hash
+			continue
+		}
 		if fn.Function.Name != "" {
 			name := fn.Package.Path + "." + fn.Function.Name
 			hash := code.ownCode(name)

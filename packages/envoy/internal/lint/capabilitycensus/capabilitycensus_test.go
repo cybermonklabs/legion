@@ -2,6 +2,7 @@ package capabilitycensus
 
 import (
 	"fmt"
+	"go/ast"
 	"io/fs"
 	"maps"
 	"os"
@@ -10,9 +11,11 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
+	"github.com/sjawhar/envoy/internal/lint/internal/program"
 )
 
 const apiTree = "github.com/sjawhar/envoy/internal/dispatch/api"
@@ -735,4 +738,143 @@ var inertReports = []string{
 	untested("internal/dispatch/api/census.go", 4, checkStop, "api.Gone", "Census.RequestScoped names it, and package api declares no type of that name"),
 	untested("internal/dispatch/api/inert.go", 294, checkStop, "plantinert.Queue", "a value of it can outlive the run that makes it here, in the "+
 		"package-level variable api.parkedQueue"),
+}
+
+func TestFilteredGenericCallbackResultsStayUnread(t *testing.T) {
+	const callbackPath = "github.com/sjawhar/envoy/internal/callback"
+	const supplierPath = "github.com/sjawhar/envoy/internal/callbacksupplier"
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		apiPath + "/api.go": `package api
+import "github.com/sjawhar/envoy/internal/callback"
+func Run(fn func()) { callback.Use(fn) }
+`,
+		apiPath + "/api_test.go": `package api
+import _ "github.com/sjawhar/envoy/internal/callbacksupplier"
+`,
+		callbackPath + "/callback.go": `package callback
+func Use(fn func()) { fn() }
+`,
+		supplierPath + "/supplier.go": `package callbacksupplier
+import "github.com/sjawhar/envoy/internal/callback"
+var tick func()
+var opaque any
+func Any[T any](seed bool) T { tick(); var result T; return result }
+func Constrained[F ~func()](seed bool) F { tick(); var result F; return result }
+func Tuple[T any](seed bool) (func(), T) { tick(); var result T; return func() { tick() }, result }
+func Known(seed bool) func() { return func() { tick() } }
+func Mixed(seed bool) func() {
+	if seed { return opaque.(func()) }
+	return func() { tick() }
+}
+func Scalar[T ~int](seed bool) T { tick(); return 0 }
+func NoResult(seed bool) { tick() }
+func PassAny() { callback.Use(Any[func()](true)) }
+func PassConstrained() { callback.Use(Constrained[func()](true)) }
+func PassTupleKnown() { fn, _ := Tuple[func()](true); callback.Use(fn) }
+func PassTupleUnknown() { _, fn := Tuple[func()](true); callback.Use(fn) }
+func PassKnown() { callback.Use(Known(true)) }
+func PassMixed() { callback.Use(Mixed(true)) }
+func PassMerged(seed bool) {
+	fn := Known(true)
+	if seed { fn = Any[func()](true) }
+	callback.Use(fn)
+}
+func NoCallback() { NoResult(true); _ = Scalar[int](true) }
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	var inspected bool
+	inspect := &analysis.Analyzer{
+		Name:     "genericcallbackorigins",
+		Doc:      "checks unknown generic callback results after production filtering",
+		Requires: []*analysis.Analyzer{program.Analyzer},
+		Run: func(pass *analysis.Pass) (any, error) {
+			if pass.Pkg.Path() != apiPath || !slices.ContainsFunc(pass.Files, func(file *ast.File) bool {
+				return strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go")
+			}) {
+				return nil, nil
+			}
+			inspected = true
+			prog := pass.ResultOf[program.Analyzer].(*program.Result).Program()
+			r := &reader{
+				pass: pass, prog: prog, nodes: map[*program.Func]*node{}, named: map[string][]*node{},
+				funcsRead: map[funcsKey]funcs{}, storedNames: map[string]string{},
+			}
+			r.declare(nil)
+			for _, n := range r.all {
+				r.readCalls(n)
+			}
+			for _, name := range []string{"Any", "Constrained", "Scalar", "NoResult"} {
+				fn := prog.Func(supplierPath, name)
+				if fn == nil || r.nodes[fn] == nil {
+					t.Fatalf("the summary omitted callbacksupplier.%s", name)
+				}
+				if r.inProduction(r.nodes[fn]) || len(fn.Function.FuncReturns) != 0 {
+					t.Fatalf("callbacksupplier.%s must be test-only with no function-result summary", name)
+				}
+			}
+			r.readFuncCallees()
+			for _, row := range []struct {
+				caller, literal string
+				unread          bool
+			}{
+				{caller: "PassAny", unread: true},
+				{caller: "PassConstrained", unread: true},
+				{caller: "PassTupleKnown", literal: "Tuple"},
+				{caller: "PassTupleUnknown", unread: true},
+				{caller: "PassKnown", literal: "Known"},
+				{caller: "PassMixed", literal: "Mixed", unread: true},
+				{caller: "PassMerged", literal: "Known", unread: true},
+			} {
+				caller := r.nodes[prog.Func(supplierPath, row.caller)]
+				if caller == nil {
+					t.Fatalf("the summary omitted callbacksupplier.%s", row.caller)
+				}
+				var found bool
+				for _, c := range caller.calls {
+					if c.site.Callee.Path != callbackPath || c.site.Callee.Name != "Use" {
+						if len(c.callees) != 0 {
+							t.Errorf("%s keeps a test-only supplier as a production callee", row.caller)
+						}
+						continue
+					}
+					found = true
+					got := r.argumentFuncs(caller, c, 0)
+					wantFunctions := 0
+					if row.literal != "" {
+						wantFunctions = 1
+					}
+					if got.unread != row.unread || got.inert || len(got.fns) != wantFunctions {
+						t.Errorf("%s callback origins = %+v, want %d function(s), unread %t and not inert", row.caller, got, wantFunctions, row.unread)
+					}
+					if row.literal != "" && len(got.fns) == 1 && got.fns[0].fn.Declaring != prog.Func(supplierPath, row.literal) {
+						t.Errorf("%s callback comes from %s, want %s's literal", row.caller, got.fns[0].name, row.literal)
+					}
+					if row.unread && !slices.Equal(c.unreadArgs, []int{0}) || !row.unread && len(c.unreadArgs) != 0 {
+						t.Errorf("%s unread callback arguments = %v, want unread %t at argument 0", row.caller, c.unreadArgs, row.unread)
+					}
+				}
+				if !found {
+					t.Errorf("%s has no summarized callback.Use call", row.caller)
+				}
+			}
+			control := r.nodes[prog.Func(supplierPath, "NoCallback")]
+			if control == nil || len(control.calls) != 2 {
+				t.Fatal("the summary omitted the non-callback control calls")
+			}
+			for _, c := range control.calls {
+				if len(r.funcArguments(control, c)) != 0 || len(c.unreadArgs) != 0 {
+					t.Errorf("non-callback call %s has unread function arguments %v", c.site.Callee.Name, c.unreadArgs)
+				}
+			}
+			return nil, nil
+		},
+	}
+	analysistest.Run(t, dir, inspect, apiPath)
+	if !inspected {
+		t.Fatal("the analyzer did not inspect the API test pass")
+	}
 }

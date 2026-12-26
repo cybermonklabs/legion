@@ -33,7 +33,7 @@ func changeQuery() { mutableQuery = "select 2" }
 func helperSQL() string { return mutableQuery }
 
 func fill(arms []string) { arms[0] = "pg_try_advisory_lock(1)" }
-func parts() (string, []string) { return "label", []string{"first"} }
+func parts() (string, []string) { arms := []string{"first"}; fill(arms); return "label", arms }
 func nestedFill(arms []string) string { fill(arms); return "first" }
 func hiddenSort(arms []string) string { slices.Sort(arms); return "first" }
 
@@ -42,6 +42,21 @@ func direct() []string {
 	fill(arms)
 	return arms
 }
+
+func QuoteLiterals(arms []string) string {
+	quoted := make([]string, len(arms))
+	for index, arm := range arms { quoted[index] = "'" + strings.ReplaceAll(arm, "'", "''") + "'" }
+	return strings.Join(quoted, ",")
+}
+
+func quoted() string {
+	arms := []string{"first"}
+	fill(arms)
+	return QuoteLiterals(arms)
+}
+
+func quotedUnchanged() string { return QuoteLiterals([]string{"first"}) }
+func ignored(arms []string) string { return "first" }
 
 func parameter(arms []string) []string {
 	fill(arms)
@@ -119,6 +134,9 @@ func ReadClosure(ctx context.Context, q queryer) { _, _ = q.Exec(ctx, "select " 
 func ReadConverted(ctx context.Context, q queryer) { _, _ = q.Exec(ctx, "select " + strings.Join(converted(), ",")) }
 func ReadClipped(ctx context.Context, q queryer) { _, _ = q.Exec(ctx, "select " + strings.Join(clipped(), ",")) }
 func ReadTuple(ctx context.Context, q queryer) { _, _ = q.Exec(ctx, "select " + strings.Join(tuple(), ",")) }
+func ReadQuoted(ctx context.Context, q queryer) { _, _ = q.Exec(ctx, "select " + quoted()) }
+func ReadQuotedUnchanged(ctx context.Context, q queryer) { _, _ = q.Exec(ctx, "select " + quotedUnchanged()) }
+func ReadIgnoredOpaque(arms []string, ctx context.Context, q queryer) { _, _ = q.Exec(ctx, "select " + ignored(arms)) }
 func ReadUnchanged(ctx context.Context, q queryer) { _, _ = q.Exec(ctx, "select " + strings.Join(unchanged(values[:]), ",")) }
 func ReadForwarded(ctx context.Context, q queryer) { _, _ = q.Exec(ctx, "select " + strings.Join(forwarded(), ",")) }
 func ReadHiddenSort(ctx context.Context, q queryer) { _, _ = q.Exec(ctx, "select " + strings.Join(sortedBehindHelper(), ",")) }
@@ -154,7 +172,7 @@ func ReadNested(ctx context.Context, q queryer) {
 		t.Fatal("the analyzer produced no program")
 	}
 	code := newBuiltCode(prog)
-	for _, name := range []string{"ReadDirect", "ReadParameter", "ReadAlias", "ReadClosure", "ReadConverted", "ReadClipped", "ReadTuple", "ReadForwarded", "ReadHiddenSort", "ReadLiteral", "ReadCaptured", "ReadNested"} {
+	for _, name := range []string{"ReadDirect", "ReadParameter", "ReadAlias", "ReadClosure", "ReadConverted", "ReadClipped", "ReadTuple", "ReadForwarded", "ReadHiddenSort", "ReadQuoted", "ReadLiteral", "ReadCaptured", "ReadNested"} {
 		full := path + "." + name
 		if got := code.functionCode(full); got != "" {
 			t.Errorf("%s supplies function pin %q despite an unproved collection mutation or result", name, got)
@@ -169,7 +187,7 @@ func ReadNested(ctx context.Context, q queryer) {
 			t.Errorf("%s supplies explicit pin %q and missing %q, want no pin and its required name", name, got, missing)
 		}
 	}
-	for _, name := range []string{"ReadUnchanged", "ReadSorted", "ReadExcluded"} {
+	for _, name := range []string{"ReadUnchanged", "ReadSorted", "ReadExcluded", "ReadQuotedUnchanged", "ReadIgnoredOpaque"} {
 		if got := code.functionCode(path + "." + name); got == "" {
 			t.Errorf("%s cannot supply its read-only collection caller's code pin", name)
 		}
@@ -183,6 +201,7 @@ func ReadNested(ctx context.Context, q queryer) {
 	for _, row := range []struct{ name, supplier string }{
 		{"direct", "fill"}, {"parameter", "fill"}, {"alias", "fill"}, {"closure", "fill"}, {"converted", "fill"}, {"clipped", "fill"}, {"tuple", "parts"},
 		{"forwarded", "nestedFill"}, {"sortedBehindHelper", "hiddenSort"},
+		{"quoted", "fill"},
 	} {
 		fn := code.funcs[path+"."+row.name]
 		if fn == nil {
@@ -191,11 +210,25 @@ func ReadNested(ctx context.Context, q queryer) {
 		}
 		var origin, hard bool
 		var visit func(program.Text)
+		active := map[string]bool{}
 		visit = func(text program.Text) {
 			hard = hard || text.Unpinned
 			origin = origin || text.Kind == program.TextCall && text.Name == path+"."+row.supplier
 			for _, each := range text.Of {
 				visit(each)
+			}
+			if text.Kind == program.TextCall && !active[text.Name] {
+				if callee := code.funcs[text.Name]; callee != nil {
+					active[text.Name] = true
+					returns := callee.Returns
+					if text.Result > 0 && text.Result <= len(callee.Results) {
+						returns = callee.Results[text.Result-1]
+					}
+					for _, returned := range returns {
+						visit(returned)
+					}
+					delete(active, text.Name)
+				}
 			}
 		}
 		for _, returned := range fn.Returns {
@@ -330,7 +363,8 @@ const queryTail = "1"
 var mutableQuery = "select 1"
 var opaqueSQL func() string
 func changeQuery() { mutableQuery = "select 2" }
-func parts() (string, []string) { return "", []string{"1"} }
+func parts() (string, []string) { arms := []string{"1"}; fillParts(arms); return "", arms }
+func fillParts(arms []string) { arms[0] = "2" }
 func helperSQL() string { return "select " + queryTail }
 
 func ReadLiteral(ctx context.Context, q queryer) {
@@ -514,7 +548,8 @@ import (
 type queryer interface { Exec(context.Context, string) (int, error) }
 const predicate = "true"
 var opaqueSQL func() string
-func parts() (string, []string) { return "", []string{"true"} }
+func parts() (string, []string) { arms := []string{"true"}; fillParts(arms); return "", arms }
+func fillParts(arms []string) { arms[0] = "false" }
 func helperSQL() string { return predicate }
 func inner(ctx context.Context, q queryer) string {
 	_, _ = q.Exec(ctx, helperSQL())
@@ -557,5 +592,276 @@ var _ = strings.Join
 				}}
 			analysistest.Run(t, dir, analyzer, path)
 		})
+	}
+}
+
+func TestSQLPinsBindMethodExpressionAndVariadicActuals(t *testing.T) {
+	const path = "github.com/sjawhar/envoy/internal/sqlslots"
+	const source = `package sqlslots
+
+import (
+	"context"
+	"strings"
+)
+
+type queryer interface { Exec(context.Context, string) (int, error) }
+type sender struct{}
+var mutableQuery = "select 1"
+var opaqueSQL func() string
+func changeQuery() { mutableQuery = "select 2" }
+func fillParts(arms []string) { arms[0] = "2" }
+func quoteParts(arms []string) string {
+	quoted := make([]string, len(arms))
+	for index, arm := range arms { quoted[index] = strings.ReplaceAll(arm, "'", "''") }
+	return strings.Join(quoted, ",")
+}
+func collectionSQL() string { arms := []string{"1"}; fillParts(arms); return quoteParts(arms) }
+func helperSQL() string { return "select 1" }
+func (sender) send(ctx context.Context, q queryer, statement string) string {
+	_, _ = q.Exec(ctx, statement)
+	return "true"
+}
+func sendParts(ctx context.Context, q queryer, parts ...string) string {
+	_, _ = q.Exec(ctx, strings.Join(parts, ""))
+	return "true"
+}
+func MethodExpression(ctx context.Context, q queryer) string { return sender.send(sender{}, ctx, q, helperSQL()) }
+func Variadic(ctx context.Context, q queryer) string { return sendParts(ctx, q, "select ", helperSQL()) }
+func Spread(ctx context.Context, q queryer) string { return sendParts(ctx, q, []string{"select ", helperSQL()}...) }
+func Empty(ctx context.Context, q queryer) string { return sendParts(ctx, q) }
+`
+	for _, row := range []struct {
+		name, body string
+		unpinnable bool
+	}{
+		{name: "constant", body: `return "select 1"`},
+		{name: "opaque", body: `return opaqueSQL()`},
+		{name: "assigned-declaration", body: `return mutableQuery`, unpinnable: true},
+		{name: "invalid-collection-actual", body: `return collectionSQL()`, unpinnable: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dir, cleanup, err := analysistest.WriteFiles(map[string]string{path + "/slots.go": strings.Replace(source, `return "select 1"`, row.body, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(cleanup)
+			analyzer := &analysis.Analyzer{Name: "sqlslots", Doc: "checks declaration-slot SQL dependency bindings", Requires: []*analysis.Analyzer{program.Analyzer},
+				Run: func(pass *analysis.Pass) (any, error) {
+					code := newBuiltCode(pass.ResultOf[program.Analyzer].(*program.Result).Program())
+					for _, name := range []string{"MethodExpression", "Variadic", "Spread", "Empty"} {
+						fn := code.funcs[path+"."+name]
+						if fn == nil {
+							t.Errorf("the fixture keeps no supplier %s", name)
+							continue
+						}
+						lines := map[string]bool{}
+						_, unpinned := code.followFrom(fn, program.Text{Kind: program.TextAll, Of: fn.Returns}, lines, true)
+						want := row.unpinnable && name != "Empty"
+						if (len(unpinned) > 0) != want {
+							t.Errorf("%s has hard failures %q and pin %q, want unpinnable %t", name, unpinned, linesHash(lines), want)
+						}
+						if name != "Empty" {
+							callee := path + ".sendParts"
+							slot, width := 2, 3
+							if name == "MethodExpression" {
+								callee = path + ".sender.send"
+							}
+							if len(fn.Returns) != 1 || fn.Returns[0].Kind != program.TextCall || fn.Returns[0].Name != callee ||
+								len(fn.Returns[0].Of) != width {
+								t.Errorf("%s does not bind its TextCall to declaration slots: %#v", name, fn.Returns)
+							} else {
+								actual := fn.Returns[0].Of[slot]
+								if name == "MethodExpression" {
+									if actual.Kind != program.TextCall || actual.Name != path+".helperSQL" {
+										t.Errorf("%s binds its statement slot to %#v, want helperSQL", name, actual)
+									}
+								} else if actual.Kind != program.TextDeps || len(actual.Of) != 2 ||
+									actual.Of[1].Kind != program.TextCall || actual.Of[1].Name != path+".helperSQL" {
+									t.Errorf("%s omits its variadic tail helper: %#v", name, actual)
+								}
+							}
+						}
+					}
+					return nil, nil
+				}}
+			analysistest.Run(t, dir, analyzer, path)
+		})
+	}
+}
+
+func TestSQLPinsFollowCapturedActualsAcrossCallerFrames(t *testing.T) {
+	t.Parallel()
+	const path = "github.com/sjawhar/envoy/internal/sqlframes"
+	const source = `package sqlframes
+
+import (
+	"context"
+	"strconv"
+	"strings"
+)
+
+type queryer interface { Exec(context.Context, string) (int, error) }
+var mutableQuery = "select 1"
+var mutableLimit = 1
+func change() { mutableQuery = "select 2"; mutableLimit = 2 }
+func helperSQL() string { return mutableQuery }
+func parts() (string, []string) { arms := []string{"1"}; fillParts(arms); return "label", arms }
+func fillParts(arms []string) { arms[0] = "2" }
+func ReadOuter(statement string, ctx context.Context, q queryer) {
+	func() { _, _ = q.Exec(ctx, statement) }()
+}
+func SupplyOuter(ctx context.Context, q queryer) { func() { ReadOuter(helperSQL(), ctx, q) }() }
+func ReadCollection(ctx context.Context, q queryer, arms []string) {
+	func() { _, _ = q.Exec(ctx, "select " + strings.Join(arms, ",")) }()
+}
+func SupplyCollection(ctx context.Context, q queryer) {
+	_, arms := parts()
+	ReadCollection(ctx, q, arms)
+}
+func ReadInteger(ctx context.Context, q queryer, limit int) {
+	func() { _, _ = q.Exec(ctx, "select " + strconv.Itoa(limit)) }()
+}
+func SupplyInteger(ctx context.Context, q queryer) { ReadInteger(ctx, q, mutableLimit) }
+func ReadConstant(ctx context.Context, q queryer, limit int) {
+	func() { _, _ = q.Exec(ctx, "select " + strconv.Itoa(limit)) }()
+}
+func SupplyConstant(ctx context.Context, q queryer) { ReadConstant(ctx, q, 1) }
+func ReadLiteralFormal(ctx context.Context, q queryer) {
+	func(limit int) { _, _ = q.Exec(ctx, "select " + strconv.Itoa(limit)) }(mutableLimit)
+}
+`
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{path + "/frames.go": source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	analyzer := &analysis.Analyzer{Name: "sqlframes", Doc: "checks SQL dependency pins across lexical caller frames", Requires: []*analysis.Analyzer{program.Analyzer},
+		Run: func(pass *analysis.Pass) (any, error) {
+			code := newBuiltCode(pass.ResultOf[program.Analyzer].(*program.Result).Program())
+			for _, name := range []string{"ReadOuter", "ReadCollection", "ReadInteger"} {
+				if got := code.functionCode(path + "." + name); got != "" {
+					t.Errorf("%s loses its known hard-invalid captured actual and supplies pin %q", name, got)
+				}
+			}
+			for _, name := range []string{"ReadConstant", "ReadLiteralFormal"} {
+				if got := code.functionCode(path + "." + name); got == "" {
+					t.Errorf("%s refuses a constant or literal-local opaque input", name)
+				}
+			}
+			return nil, nil
+		}}
+	analysistest.Run(t, dir, analyzer, path)
+}
+
+func TestSelectedSQLResultsKeepTheirOwnDependencyProof(t *testing.T) {
+	t.Parallel()
+	const path = "github.com/sjawhar/envoy/internal/sqlresults"
+	code := newBuiltCode(&program.Program{Packages: []*program.Package{{
+		Texts: []program.TextFunc{{
+			Name: path + ".parts", Code: "parts",
+			Returns: []program.Text{{Kind: program.TextConst, Name: "primary"}},
+			Results: [][]program.Text{
+				{{Kind: program.TextConst, Name: "label"}},
+				{{Kind: program.TextJoin, Of: []program.Text{{Kind: program.TextConst, Name: "select "}, {Kind: program.TextParam, Value: 0}}}},
+				{{Kind: program.TextDecl, Name: path + ".mutable"}},
+				nil,
+			},
+		}},
+		Declarations: []program.TextDeclaration{{Name: path + ".mutable", Code: "mutable", Var: true, Value: program.Text{Kind: program.TextConst, Name: "3"}}},
+		AssignedVars: []string{path + ".mutable"},
+	}}})
+	for _, row := range []struct {
+		name, want string
+		result     int
+		unpinnable bool
+	}{
+		{name: "primary", want: "primary"},
+		{name: "first", result: 1, want: "label"},
+		{name: "selected", result: 2, want: "select 2"},
+		{name: "assigned-selected", result: 3, want: builtPart, unpinnable: true},
+		{name: "unsupported-selected", result: 4, want: builtPart, unpinnable: true},
+		{name: "missing-selected", result: 5, want: builtPart, unpinnable: true},
+		{name: "negative-selected", result: -1, want: builtPart, unpinnable: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			text := program.Text{Kind: program.TextCall, Name: path + ".parts", Result: row.result, Of: []program.Text{{Kind: program.TextConst, Name: "2"}}}
+			in := &program.TextFunc{Name: path + ".Read", Code: "read"}
+			lines := map[string]bool{}
+			_, unpinned := code.followFrom(in, text, lines, false)
+			if (len(unpinned) > 0) != row.unpinnable || (linesHash(lines) == "") != row.unpinnable {
+				t.Errorf("selected result %d has hard failures %q and pin %q, want unpinnable %t", row.result, unpinned, linesHash(lines), row.unpinnable)
+			}
+			got := newTextRenderer(code).render(&renderFrame{fn: in}, text)
+			if !slices.Equal(got, []string{row.want}) {
+				t.Errorf("selected result %d renders %q, want %q", row.result, got, []string{row.want})
+			}
+		})
+	}
+	missing := program.Text{Kind: program.TextCall, Name: path + ".missing", Result: 2}
+	lines := map[string]bool{}
+	_, unpinned := code.followFrom(&program.TextFunc{Name: path + ".Read"}, missing, lines, false)
+	if len(unpinned) == 0 || linesHash(lines) != "" {
+		t.Errorf("a selected call without a summary has hard failures %q and pin %q, want hard refusal", unpinned, linesHash(lines))
+	}
+	if got := newTextRenderer(code).render(&renderFrame{fn: &program.TextFunc{Name: path + ".Read"}}, missing); !slices.Equal(got, []string{builtPart}) {
+		t.Errorf("a selected call without a summary renders %q, want unknown", got)
+	}
+}
+
+func TestKnownTupleSQLResultsPinSelectedScalarAndCollection(t *testing.T) {
+	t.Parallel()
+	const path = "github.com/sjawhar/envoy/internal/sqltuple"
+	const source = `package sqltuple
+
+import (
+	"context"
+	"strings"
+)
+
+type queryer interface { Exec(context.Context, string) (int, error) }
+const label = "1"
+const arm = "2"
+func parts() (string, []string) { return label, []string{arm} }
+func fill(arms []string) { arms[0] = "3" }
+func Read(ctx context.Context, q queryer) {
+	statement, arms := parts()
+	_, _ = q.Exec(ctx, "select " + statement + "," + strings.Join(arms, ","))
+}
+`
+	collect := func(t *testing.T, source string) string {
+		t.Helper()
+		dir, cleanup, err := analysistest.WriteFiles(map[string]string{path + "/tuple.go": source})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(cleanup)
+		var pin string
+		analyzer := &analysis.Analyzer{Name: "sqltuple", Doc: "checks selected scalar and collection dependency pins", Requires: []*analysis.Analyzer{program.Analyzer},
+			Run: func(pass *analysis.Pass) (any, error) {
+				code := newBuiltCode(pass.ResultOf[program.Analyzer].(*program.Result).Program())
+				pin = code.functionCode(path + ".Read")
+				return nil, nil
+			}}
+		analysistest.Run(t, dir, analyzer, path)
+		return pin
+	}
+	baseline := collect(t, source)
+	if baseline == "" {
+		t.Fatal("a complete known tuple supplies no SQL dependency pin")
+	}
+	for _, row := range []struct{ name, from, to string }{
+		{"scalar-result", `const label = "1"`, `const label = "4"`},
+		{"collection-result", `const arm = "2"`, `const arm = "5"`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if pin := collect(t, strings.Replace(source, row.from, row.to, 1)); pin == "" || pin == baseline {
+				t.Errorf("the selected result edit supplies pin %q, want a complete pin different from %q", pin, baseline)
+			}
+		})
+	}
+	mutated := strings.Replace(source, `func parts() (string, []string) { return label, []string{arm} }`,
+		`func parts() (string, []string) { arms := []string{arm}; fill(arms); return label, arms }`, 1)
+	if pin := collect(t, mutated); pin != "" {
+		t.Errorf("a selected collection's failed mutation proof supplies pin %q", pin)
 	}
 }

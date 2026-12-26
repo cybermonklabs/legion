@@ -195,15 +195,6 @@ func (s *Sink) literalPinSent(target *ast.FuncLit) []Text {
 		signature, _ := s.info.TypeOf(literal).(*types.Signature)
 		nested := NewSink(s.info, literal.Body, signature)
 		nested.ReadBodies(s.bodies)
-		var bind func(*Text)
-		bind = func(text *Text) {
-			if text.Kind == TextParam {
-				*text = Text{Kind: TextOther, Name: "parameter " + strconv.Itoa(text.Value) + " of a function literal, whose calls the statement text does not give"}
-			}
-			for index := range text.Of {
-				bind(&text.Of[index])
-			}
-		}
 		var texts []Text
 		if target == nil || literal == target {
 			built := nested.Built()
@@ -218,48 +209,54 @@ func (s *Sink) literalPinSent(target *ast.FuncLit) []Text {
 		} else {
 			texts = append(texts, nested.literalPinSent(target)...)
 		}
-		for index := range texts {
-			bind(&texts[index])
-		}
-		captures := map[*types.Var]bool{}
-		dependencies := Text{Kind: TextDeps, Of: texts}
-		unresolved := map[string]bool{}
-		var collect func(Text)
-		collect = func(text Text) {
-			if text.Kind == TextOther {
-				unresolved[text.Name] = true
-			}
-			for _, each := range text.Of {
-				collect(each)
-			}
-		}
-		collect(dependencies)
-		if len(texts) > 0 {
-			ast.Inspect(literal.Body, func(visited ast.Node) bool {
-				ident, ok := visited.(*ast.Ident)
-				if !ok {
-					return true
-				}
-				variable, ok := s.info.Uses[ident].(*types.Var)
-				if !ok || captures[variable] || packageLevel(variable) || variable.Pos() >= literal.Pos() ||
-					variable.Pos() < s.body.Pos() && !slices.Contains(s.params, variable) ||
-					!unresolved["the variable "+variable.Name()] && !unresolved["the captured string collection "+variable.Name()] {
-					return true
-				}
-				captures[variable] = true
-				switch {
-				case isString(variable.Type()):
-					dependencies.Of = append(dependencies.Of, s.Text(ident))
-				case stringCollection(variable.Type()):
-					dependencies.Of = append(dependencies.Of, s.collectionSource(ident, map[*types.Var]bool{}))
-				}
-				return true
-			})
-			sent = append(sent, dependencies)
+		for _, text := range texts {
+			sent = append(sent, s.bindLiteralText(literal, text))
 		}
 		return false
 	})
 	return sent
+}
+
+func (s *Sink) bindLiteralText(literal *ast.FuncLit, text Text) Text {
+	captures := map[string]*ast.Ident{}
+	ast.Inspect(literal.Body, func(visited ast.Node) bool {
+		ident, ok := visited.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		variable, ok := s.info.Uses[ident].(*types.Var)
+		if !ok || packageLevel(variable) || variable.IsField() || variable.Pos() >= literal.Pos() ||
+			variable.Pos() < s.body.Pos() && !slices.Contains(s.params, variable) {
+			return true
+		}
+		if stringCollection(variable.Type()) {
+			captures["the captured string collection "+variable.Name()] = ident
+		} else if !isString(variable.Type()) && !isInt(variable.Type()) {
+			return true
+		}
+		captures["the variable "+variable.Name()] = ident
+		return true
+	})
+	var bind func(Text) Text
+	bind = func(text Text) Text {
+		if text.Kind == TextParam {
+			return Text{Kind: TextOther, Name: "parameter " + strconv.Itoa(text.Value) + " of a function literal, whose calls the statement text does not give"}
+		}
+		if text.Kind == TextOther && !text.Unpinned {
+			if ident := captures[text.Name]; ident != nil {
+				if stringCollection(s.info.TypeOf(ident)) {
+					return s.collectionSource(ident, newTextWalk())
+				}
+				return s.Text(ident)
+			}
+		}
+		text.When = nil
+		for index := range text.Of {
+			text.Of[index] = bind(text.Of[index])
+		}
+		return text
+	}
+	return bind(text)
 }
 
 func (s *Sink) sentSQL(c *ast.CallExpr) ast.Expr {
@@ -298,38 +295,37 @@ func Pieces(root ast.Node) []string {
 func (b *builder) recordAssignedVars() {
 	aliases := map[*types.Var][]*types.Var{}
 	for _, file := range b.sources {
-		for _, declared := range file.Decls {
-			gen, ok := declared.(*ast.GenDecl)
-			if !ok || gen.Tok != token.VAR {
-				continue
-			}
-			for _, spec := range gen.Specs {
-				value, ok := spec.(*ast.ValueSpec)
-				if !ok || len(value.Values) != len(value.Names) {
-					continue
+		ast.Inspect(file, func(visited ast.Node) bool {
+			pairedTextStores(visited, func(target, value ast.Expr) {
+				ident, ok := ast.Unparen(target).(*ast.Ident)
+				if !ok {
+					return
 				}
-				for index, name := range value.Names {
-					variable, ok := b.pass.TypesInfo.Defs[name].(*types.Var)
-					if !ok {
-						continue
-					}
-					switch variable.Type().Underlying().(type) {
-					case *types.Slice, *types.Pointer:
-						if source := collectionAlias(b.pass.TypesInfo, value.Values[index]); source != nil && packageLevel(source) {
-							aliases[variable] = append(aliases[variable], source)
-						}
+				variable, _ := b.pass.TypesInfo.ObjectOf(ident).(*types.Var)
+				if variable == nil {
+					return
+				}
+				switch variable.Type().Underlying().(type) {
+				case *types.Slice, *types.Pointer:
+					if source := collectionAlias(b.pass.TypesInfo, value); source != nil {
+						aliases[variable] = append(aliases[variable], source)
 					}
 				}
-			}
-		}
+			})
+			return true
+		})
 	}
 	held := map[string]bool{}
+	seen := map[*types.Var]bool{}
 	var add func(*types.Var)
 	add = func(variable *types.Var) {
-		if variable == nil || !packageLevel(variable) || held[objectName(variable)] {
+		if variable == nil || seen[variable] {
 			return
 		}
-		held[objectName(variable)] = true
+		seen[variable] = true
+		if packageLevel(variable) {
+			held[objectName(variable)] = true
+		}
 		for _, source := range aliases[variable] {
 			add(source)
 		}
@@ -345,14 +341,15 @@ func (b *builder) recordAssignedVars() {
 	for _, file := range b.sources {
 		ast.Inspect(file, func(visited ast.Node) bool {
 			call, ok := visited.(*ast.CallExpr)
-			if !ok || len(call.Args) != 2 {
+			if !ok || len(call.Args) < 2 {
 				return true
 			}
 			fun, ok := ast.Unparen(call.Fun).(*ast.Ident)
 			if !ok {
 				return true
 			}
-			if builtin, ok := b.pass.TypesInfo.Uses[fun].(*types.Builtin); ok && builtin.Name() == "copy" {
+			if builtin, ok := b.pass.TypesInfo.Uses[fun].(*types.Builtin); ok &&
+				(builtin.Name() == "copy" || builtin.Name() == "append") {
 				add(collectionAlias(b.pass.TypesInfo, call.Args[0]))
 			}
 			return true

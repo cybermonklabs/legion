@@ -359,6 +359,9 @@ func (code *builtCode) followFrom(in *program.TextFunc, text program.Text, lines
 		case program.TextCall:
 			callee := code.funcs[text.Name]
 			if callee == nil {
+				if text.Result != 0 {
+					lines[""] = true
+				}
 				unheld("a call of " + text.Name + ", whose result the census holds no text of")
 				return
 			}
@@ -375,8 +378,22 @@ func (code *builtCode) followFrom(in *program.TextFunc, text program.Text, lines
 				lines[""] = true
 				return
 			}
+			kept, failed := len(others), len(unpinned)
+			for _, argument := range text.Of {
+				visit(at, argument)
+			}
+			others = append(others[:kept], unpinned[failed:]...)
 			entered := &frame{fn: callee, args: text.Of, caller: at, depth: at.depth + 1}
-			for _, returned := range callee.Returns {
+			returns := callee.Returns
+			if text.Result != 0 {
+				if text.Result < 1 || text.Result > len(callee.Results) || callee.Results[text.Result-1] == nil {
+					unheld("result " + strconv.Itoa(text.Result) + " of " + callee.Name + ", whose text the census cannot follow")
+					lines[""] = true
+					return
+				}
+				returns = callee.Results[text.Result-1]
+			}
+			for _, returned := range returns {
 				visit(entered, returned)
 			}
 			if len(callee.Built) > 0 || len(callee.Sent) > 0 || len(callee.PinSent) > 0 {
@@ -710,14 +727,21 @@ func (c *checker) literalCode(n *node) string {
 	if c.code == nil {
 		c.code = newBuiltCode(c.prog)
 	}
+	return c.code.literalCode(declaring, own, names, sent)
+}
+
+func (code *builtCode) literalCode(declaring, own string, names []string, sent []program.Text) string {
+	if own == "" {
+		return ""
+	}
 	lines := map[string]bool{"literal " + own: true}
 	in := &program.TextFunc{Name: declaring, Code: own, PinSent: sent}
 	for _, name := range names {
-		if _, unread := c.code.followFrom(in, program.Text{Kind: program.TextDecl, Name: name}, lines, false); len(unread) > 0 {
+		if _, unread := code.followFrom(in, program.Text{Kind: program.TextDecl, Name: name}, lines, false); len(unread) > 0 {
 			return ""
 		}
 	}
-	if !c.code.statementDependencies(in, lines) {
+	if !code.statementDependencies(in, lines) {
 		return ""
 	}
 	if len(lines) == 1 {

@@ -502,16 +502,25 @@ func (r *run) entryCode(code *builtCode, n *node) string {
 		}
 		name = program.TextName(fn)
 	}
+	if fn != nil && fn.Signature().Recv() != nil && types.IsInterface(fn.Signature().Recv().Type()) {
+		receiver := namedOf(fn.Signature().Recv().Type())
+		if receiver != nil && receiver.Obj().Parent() == fn.Pkg().Scope() {
+			if _, found := code.funcs[name]; found && code.ownCode(name) == "" {
+				return ""
+			}
+			if _, found := code.hashes[name]; found && code.ownCode(name) == "" {
+				return ""
+			}
+		}
+		return linesHash(map[string]bool{"interface " + types.ObjectString(fn, nil): true})
+	}
 	if _, found := code.funcs[name]; found {
 		return code.ownCode(name)
 	}
 	if _, found := code.hashes[name]; found {
 		return code.ownCode(name)
 	}
-	if fn == nil || fn.Signature().Recv() == nil || !types.IsInterface(fn.Signature().Recv().Type()) {
-		return ""
-	}
-	return linesHash(map[string]bool{"interface " + types.ObjectString(fn, nil): true})
+	return ""
 }
 
 func (c *checker) declaredFunc(name string) *types.Func {
@@ -536,7 +545,13 @@ func (c *checker) declaredFunc(name string) *types.Func {
 					if !types.IsInterface(receiver) {
 						receiver = types.NewPointer(receiver)
 					}
-					object, _, _ = types.LookupFieldOrMethod(receiver, true, pkg, method)
+					selected, index, _ := types.LookupFieldOrMethod(receiver, true, pkg, method)
+					if len(index) == 1 {
+						if fn, ok := selected.(*types.Func); ok && fn.Signature().Recv() != nil &&
+							types.Identical(namedOf(fn.Signature().Recv().Type()), namedOf(declared.Type())) {
+							object = fn
+						}
+					}
 				}
 			}
 			if fn, ok := object.(*types.Func); ok {

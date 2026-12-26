@@ -172,6 +172,11 @@ func (r *reader) resultFuncs(n *node, v value, sites, hold bool, seen map[any]bo
 	callees := r.followed(v.call)
 	if len(callees) == 0 {
 		callees = r.staticCallee(v.call)
+		if len(callees) > 0 && !slices.ContainsFunc(callees[0].fn.Function.FuncReturns, func(returned program.Returned) bool {
+			return returned.Result == v.number && len(returned.From) > 0
+		}) {
+			return funcs{unread: true}
+		}
 	}
 	if len(callees) == 0 {
 		return funcs{unread: true}

@@ -99,32 +99,11 @@ func (s *Sink) Assigned() []*types.Var {
 }
 
 func (s *Sink) rootVar(expression ast.Expr) *types.Var {
-	for {
-		switch x := ast.Unparen(expression).(type) {
-		case *ast.Ident:
-			if variable, ok := s.info.Uses[x].(*types.Var); ok && packageLevel(variable) {
-				return variable
-			}
-			return nil
-		case *ast.SelectorExpr:
-			if variable, ok := s.info.Uses[x.Sel].(*types.Var); ok && packageLevel(variable) {
-				return variable
-			}
-			expression = x.X
-		case *ast.IndexExpr:
-			expression = x.X
-		case *ast.IndexListExpr:
-			expression = x.X
-		case *ast.StarExpr:
-			expression = x.X
-		case *ast.SliceExpr:
-			expression = x.X
-		case *ast.TypeAssertExpr:
-			expression = x.X
-		default:
-			return nil
-		}
+	variable := collectionAlias(s.info, expression)
+	if packageLevel(variable) {
+		return variable
 	}
+	return nil
 }
 
 func (b *builder) recordContexts() {
