@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 group_names=(env-spellings-1 env-spellings-2 env-reads env-writer-1 env-writer-2 rollback-1 rollback-2
-  schema-key url-refused-1 url-refused-2 url-accepted latest-selector)
+  schema-key url-refused-1 url-refused-2 url-accepted latest-selector
+  migrate-success migrate-failure migrate-deadline migrate-rollback migrate-safety)
 if (($# == 1)) && [[ "$1" == --groups ]]; then
   printf '%s\n' "${group_names[@]}"
   exit 0
@@ -50,7 +51,7 @@ fi
 export LOCPATH="$TEST_SRCDIR/${locale_ctype%/C.utf8/LC_CTYPE}"
 cp "$(dirname "$0")/../compose/dispatch.compose.yml" "$compose/dispatch.compose.yml"
 unset ENVOY_ACCOUNT_GOOGLE_AUDIENCE ENVOY_ACCOUNT_TOKEN_FILE DISPATCH_NATS_TOKEN_DIR DISPATCH_SERVER_URL DATABASE_URL \
-  DISPATCH_AGENT_TOKEN NATS_URLS ENVOY_IMAGE_TAG AUTODEPLOY_TEST_UNSET
+  DISPATCH_AGENT_TOKEN NATS_URLS ENVOY_IMAGE_TAG AUTODEPLOY_TEST_UNSET MIGRATE_DEADLINE
 password='s@cret-canary'
 url_without_password='postgres://dispatch@db.test:5432/dispatch?sslmode=require'
 psql_run="^psql .*$url_without_password\$"
@@ -69,6 +70,9 @@ EOF
   seq 1 112 >"$schema"
   rm -f "$schema.up" "$schema.running" "$schema.candidate" "$schema.held" "$schema.key"
   touch "$schema.running"
+  rm -f "$schema.serving" "$schema.migrate.name" "$schema.migrate.exists" "$schema.migrate.running" "$schema.migrate.deadline" "$schema.migrate.completed" "$schema.migrate.watchdog" "$schema.migrate.stdin"
+  printf 'old-image\n' >"$schema.serving"
+  : >"$schema.events"
   : >"$log"
   : >"$argv"
 }
@@ -98,6 +102,13 @@ held_migration_commits() {
   if [[ -n "${AUTODEPLOY_TEST_MIGRATE_ON_STOP:-}" && -e "$AUTODEPLOY_TEST_SCHEMA.up" && ! -e "$AUTODEPLOY_TEST_SCHEMA.held" ]]; then
     printf '%s\n' "$AUTODEPLOY_TEST_MIGRATE_ON_STOP" >>"$AUTODEPLOY_TEST_SCHEMA"
     touch "$AUTODEPLOY_TEST_SCHEMA.held"
+  fi
+}
+serving_image() {
+  if [[ -e "$AUTODEPLOY_TEST_SCHEMA.serving" ]]; then
+    cat "$AUTODEPLOY_TEST_SCHEMA.serving"
+  else
+    printf 'stopped\n'
   fi
 }
 # Both ways of reading an image are recorded, so a case can show the deployer read none.
@@ -170,6 +181,36 @@ case "$1" in
     done
     exec env -i "${container_env[@]}" "$@"
     ;;
+  stop | rm)
+    printf 'docker %s\n' "$*" >>"$AUTODEPLOY_TEST_ARGV"
+    if [[ ! -e "$AUTODEPLOY_TEST_SCHEMA.migrate.name" ||
+      "${!#}" != "$(<"$AUTODEPLOY_TEST_SCHEMA.migrate.name")" ]]; then
+      printf 'unexpected one-off container: %s\n' "${!#}" >&2
+      exit 1
+    fi
+    if [[ "${AUTODEPLOY_TEST_MIGRATE_CLEANUP_FAIL:-}" == 1 ||
+      ! -e "$AUTODEPLOY_TEST_SCHEMA.migrate.exists" ]]; then
+      exit 1
+    fi
+    printf 'migrate-%s %s\n' "$1" "${!#}" >>"$AUTODEPLOY_TEST_SCHEMA.events"
+    rm -f "$AUTODEPLOY_TEST_SCHEMA.migrate.running"
+    [[ "$1" != rm ]] || rm -f "$AUTODEPLOY_TEST_SCHEMA.migrate.exists"
+    ;;
+  ps)
+    printf 'docker %s\n' "$*" >>"$AUTODEPLOY_TEST_ARGV"
+    if [[ $# != 4 || "$2 $3" != '-q --filter' ||
+      "$4" != "name=^/$(<"$AUTODEPLOY_TEST_SCHEMA.migrate.name")$" ]]; then
+      printf 'unexpected migration container query: %s\n' "$*" >&2
+      exit 1
+    fi
+    if [[ "${AUTODEPLOY_TEST_MIGRATE_PS_FAIL:-}" == 1 ]]; then
+      printf 'Docker transport unavailable\n' >&2
+      exit 1
+    fi
+    if [[ -e "$AUTODEPLOY_TEST_SCHEMA.migrate.running" ]]; then
+      printf 'migration-container\n'
+    fi
+    ;;
   compose)
     # Compose's own reading of the file: the real binary, and no line of the compose log.
     # With AUTODEPLOY_TEST_ENV_READ_FAIL=1, a read of the env file's variables alone fails: the
@@ -182,10 +223,11 @@ case "$1" in
       "compose version"* | *" config "*) exec "$AUTODEPLOY_TEST_REAL_DOCKER" "$@" ;;
     esac
     printf '%s\n' "$*" >>"$AUTODEPLOY_TEST_LOG"
-    if [[ -n "${AUTODEPLOY_TEST_REGISTRY_LOG:-}" && (" $* " == *" pull "* || " $* " == *" up "*) ]]; then
+    if [[ -n "${AUTODEPLOY_TEST_REGISTRY_LOG:-}" && (" $* " == *" pull "* || " $* " == *" run "* || " $* " == *" up "*) ]]; then
       if ! { [[ $# == 8 && "$6" == pull && "$7" == -q && "$8" == dispatch ]] ||
+             [[ $# == 13 && "$6 $7 $8 $9 ${10}" == 'run --rm --no-deps -T --name' && "${12} ${13}" == 'dispatch migrate' ]] ||
              [[ $# == 9 && "$6" == up && "$7" == -d && "$8" == --no-deps && "$9" == dispatch ]]; }; then
-        printf 'unexpected Dispatch pull or start: %s\n' "$*" >&2
+        printf 'unexpected Dispatch pull, migrate or start: %s\n' "$*" >&2
         exit 1
       fi
       # Ask real Compose which image this command selects, then resolve that reference in the
@@ -200,17 +242,66 @@ case "$1" in
       printf '%s %s -> %s\n' "$6" "$image" "$resolved_digest" >>"$AUTODEPLOY_TEST_REGISTRY_LOG"
     fi
     case "$*" in
+      *" run "*)
+        printf 'docker %s\n' "$*" >>"$AUTODEPLOY_TEST_ARGV"
+        compose_args=("${@:1:5}")
+        shift 6
+        name=dispatch-test-dispatch-run-migrate
+        remove=false
+        while [[ "${1:-}" == -* ]]; do
+          case "$1" in
+            --rm) remove=true; shift ;;
+            --no-deps | -T) shift ;;
+            --name) name=$2; shift 2 ;;
+            --name=*) name=${1#*=}; shift ;;
+            *) printf 'unexpected Compose run option: %s\n' "$1" >&2; exit 1 ;;
+          esac
+        done
+        if [[ "$*" != 'dispatch migrate' ]]; then
+          printf 'unexpected Compose one-off command: %s\n' "$*" >&2
+          exit 1
+        fi
+        image_config=$("$AUTODEPLOY_TEST_REAL_DOCKER" "${compose_args[@]}" config --format json) || exit 1
+        image=$(jq -er '.services.dispatch.image' <<<"$image_config") || exit 1
+        printf '%s\n' "$name" >"$AUTODEPLOY_TEST_SCHEMA.migrate.name"
+        printf '%s\n' "${AUTODEPLOY_TEST_MIGRATE_DEADLINE_SECONDS:-none}" >"$AUTODEPLOY_TEST_SCHEMA.migrate.deadline"
+        touch "$AUTODEPLOY_TEST_SCHEMA.migrate.exists" "$AUTODEPLOY_TEST_SCHEMA.migrate.running"
+        printf 'migrate-start %s serving=%s\n' "$image" "$(serving_image)" >>"$AUTODEPLOY_TEST_SCHEMA.events"
+        if IFS= read -r -t 1 _; then touch "$AUTODEPLOY_TEST_SCHEMA.migrate.stdin"; fi
+        status=${AUTODEPLOY_TEST_MIGRATE_STATUS:-0}
+        applied=${AUTODEPLOY_TEST_MIGRATE_TO:-}
+        if [[ "${AUTODEPLOY_TEST_MIGRATE_TIMED_OUT:-}" == 1 ]] || ((status != 0)); then
+          applied=${AUTODEPLOY_TEST_MIGRATE_PARTIAL_TO:-}
+        fi
+        if [[ -n "$applied" ]]; then
+          printf '%s\n' "$applied" >>"$AUTODEPLOY_TEST_SCHEMA"
+        fi
+        if [[ "${AUTODEPLOY_TEST_MIGRATE_TIMED_OUT:-}" == 1 ]]; then
+          printf 'migrate-timeout serving=%s\n' "$(serving_image)" >>"$AUTODEPLOY_TEST_SCHEMA.events"
+          exit 0
+        fi
+        printf 'migrate-finish %s serving=%s\n' "$status" "$(serving_image)" >>"$AUTODEPLOY_TEST_SCHEMA.events"
+        touch "$AUTODEPLOY_TEST_SCHEMA.migrate.completed"
+        rm -f "$AUTODEPLOY_TEST_SCHEMA.migrate.running"
+        if "$remove"; then
+          rm -f "$AUTODEPLOY_TEST_SCHEMA.migrate.exists"
+        fi
+        exit "$status"
+        ;;
       *" pull "*)
         if [[ "${AUTODEPLOY_TEST_PULL_FAIL:-}" == 1 ]]; then
           exit 1
         fi
+        printf 'pull %s\n' "${ENVOY_IMAGE_TAG:-}" >>"$AUTODEPLOY_TEST_SCHEMA.events"
         ;;
       *" up "*)
         tag=${ENVOY_IMAGE_TAG:-}
+        printf 'serving-up %s\n' "$tag" >>"$AUTODEPLOY_TEST_SCHEMA.events"
+        printf '%s\n' "$tag" >"$AUTODEPLOY_TEST_SCHEMA.serving"
         if [[ "${tag%@*}" == new-image ]]; then
           touch "$AUTODEPLOY_TEST_SCHEMA.up" "$AUTODEPLOY_TEST_SCHEMA.candidate"
-          if [[ -n "${AUTODEPLOY_TEST_MIGRATE_TO:-}" ]]; then
-            printf '%s\n' "$AUTODEPLOY_TEST_MIGRATE_TO" >>"$AUTODEPLOY_TEST_SCHEMA"
+          if [[ -n "${AUTODEPLOY_TEST_CANDIDATE_MIGRATE_TO:-}" ]]; then
+            printf '%s\n' "$AUTODEPLOY_TEST_CANDIDATE_MIGRATE_TO" >>"$AUTODEPLOY_TEST_SCHEMA"
           fi
         else
           held_migration_commits
@@ -219,11 +310,17 @@ case "$1" in
         touch "$AUTODEPLOY_TEST_SCHEMA.running"
         ;;
       *" stop "*)
+        if [[ "${!#}" != dispatch ]]; then
+          printf 'unexpected compose stop target: %s\n' "${!#}" >&2
+          exit 1
+        fi
         if [[ "${AUTODEPLOY_TEST_STOP_FAIL:-}" == 1 ]]; then
           exit 1
         fi
         held_migration_commits
         if [[ "${AUTODEPLOY_TEST_STOP_LEAVES_RUNNING:-}" != 1 ]]; then
+          printf 'serving-stop %s\n' "$(serving_image)" >>"$AUTODEPLOY_TEST_SCHEMA.events"
+          rm -f "$AUTODEPLOY_TEST_SCHEMA.serving"
           rm -f "$AUTODEPLOY_TEST_SCHEMA.running"
         fi
         ;;
@@ -256,6 +353,7 @@ case "$*" in
 esac
 case "$*" in
   *"/healthz"*)
+    printf 'health %s\n' "$(<"$AUTODEPLOY_TEST_SCHEMA.serving")" >>"$AUTODEPLOY_TEST_SCHEMA.events"
     nats=true
     if [[ -e "$AUTODEPLOY_TEST_SCHEMA.candidate" ]]; then
       nats="${AUTODEPLOY_TEST_CANDIDATE_NATS:-true}"
@@ -263,6 +361,7 @@ case "$*" in
     printf '{"ok":true,"db":true,"nats":%s}' "$nats"
     ;;
   *"/auth/start"*)
+    printf 'login %s\n' "$(<"$AUTODEPLOY_TEST_SCHEMA.serving")" >>"$AUTODEPLOY_TEST_SCHEMA.events"
     if [[ -n "${AUTODEPLOY_TEST_REDIRECT:-}" ]]; then
       printf 'https://github.com/login/oauth/authorize?redirect_uri=%s' \
         "$(python3 -c 'import sys, urllib.parse as u; print(u.quote(sys.argv[1], safe=""))' "$AUTODEPLOY_TEST_REDIRECT")"
@@ -278,16 +377,56 @@ if [[ "${AUTODEPLOY_TEST_SLEEP_REAL:-}" == 1 ]]; then
   exec /bin/sleep "$@"
 fi
 EOF
+export AUTODEPLOY_TEST_REAL_TIMEOUT
+AUTODEPLOY_TEST_REAL_TIMEOUT=$(command -v timeout)
 cat >"$bin/timeout" <<'EOF'
 #!/usr/bin/env bash
-[[ "$1" != -k ]] || shift 2
-if [[ "$2 $3" == "docker run" ]]; then
-  printf 'timeout %s\n' "$*" >>"$AUTODEPLOY_TEST_ARGV"
+kill_after=()
+if [[ "$1" == -k ]]; then kill_after=("$1" "$2"); shift 2; fi
+duration=$1
+shift
+if [[ "$1 $2" == "docker run" ]]; then
+  printf 'timeout %s %s\n' "$duration" "$*" >>"$AUTODEPLOY_TEST_ARGV"
 fi
-if [[ "${AUTODEPLOY_TEST_CONFIG_TIMEOUT:-}" == 1 && "$2 $3" == "docker compose" && " $* " == *" config "* ]]; then
+if [[ "${AUTODEPLOY_TEST_CONFIG_TIMEOUT:-}" == 1 && "$1 $2" == "docker compose" && " $* " == *" config "* ]]; then
   exit 124
 fi
-exec "${@:2}"
+if [[ "$1 $2" == "docker compose" && " $* " == *" run "*" dispatch migrate "* ]]; then
+  seconds=${duration%s}
+  [[ "$seconds" =~ ^[0-9]+$ ]] || { printf 'unexpected migrate deadline: %s\n' "$duration" >&2; exit 2; }
+  printf 'timeout-migrate %s %s\n' "$duration" "$*" >>"$AUTODEPLOY_TEST_ARGV"
+  export AUTODEPLOY_TEST_MIGRATE_DEADLINE_SECONDS="$seconds"
+  if [[ "${AUTODEPLOY_TEST_MIGRATE_IGNORE_TERM:-}" == 1 ]]; then
+    AUTODEPLOY_TEST_MIGRATE_TIMED_OUT=1 "$@" || exit "$?"
+    exec python3 - "$AUTODEPLOY_TEST_REAL_TIMEOUT" "${kill_after[@]}" "$duration" <<'PY'
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+command = [*sys.argv[1:], "bash", "-c", "trap '' TERM; while :; do /bin/sleep 1; done"]
+process = subprocess.Popen(command, start_new_session=True)
+try:
+    status = process.wait(timeout=10)
+except subprocess.TimeoutExpired:
+    Path(os.environ["AUTODEPLOY_TEST_SCHEMA"] + ".migrate.watchdog").touch()
+    status = 125
+finally:
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    process.wait()
+sys.exit(128 - status if status < 0 else status)
+PY
+  fi
+  if ((seconds > 0 && ${AUTODEPLOY_TEST_MIGRATE_SECONDS:-0} > seconds)); then
+    AUTODEPLOY_TEST_MIGRATE_TIMED_OUT=1 "$@" || exit "$?"
+    exit 124
+  fi
+fi
+exec "$@"
 EOF
 real_python3=$(python3 -c 'import sys; print(sys.executable)')
 cat >"$bin/python3" <<EOF
@@ -303,6 +442,9 @@ cat >"$bin/mv" <<'EOF'
 if [[ "${*: -1}" == */.env ]]; then
   source=${*: -2:1}
   printf 'mv-source %s %s\n' "$source" "$(stat -c %a "$source")" >>"$AUTODEPLOY_TEST_ARGV"
+  if [[ "${AUTODEPLOY_TEST_ENV_MV_FAIL:-}" == 1 ]]; then
+    exit 1
+  fi
   if [[ "${AUTODEPLOY_TEST_KILL_AT_ENV_MV:-}" == 1 ]]; then
     kill -9 "$PPID"
     exit 137
@@ -360,6 +502,7 @@ printf 'psql: PSQL-STDERR-CANARY %s\n' "$*" >&2
 source "$AUTODEPLOY_TEST_TOOLS/libpq.sh"
 connection_password psql "$@" || exit 2
 if [[ "${AUTODEPLOY_TEST_SCHEMA_UNREADABLE:-}" == 1 ||
+  ("${AUTODEPLOY_TEST_SCHEMA_UNREADABLE_AFTER_MIGRATE:-}" == 1 && -e "$AUTODEPLOY_TEST_SCHEMA.migrate.completed") ||
   ("${AUTODEPLOY_TEST_SCHEMA_UNREADABLE_AFTER_UP:-}" == 1 && -e "$AUTODEPLOY_TEST_SCHEMA.up") ]]; then
   exit 2
 fi
@@ -605,8 +748,8 @@ fi
 if ! compgen -G "$backups/pre-new-image-*.dump" >/dev/null; then
   fail 'deployer did not write the pre-deploy database backup'
 fi
-if [[ $(<"$log") != *" pull "*$'\n'*" up "*$'\n'*" stop dispatch"$'\n'*" ps "*$'\n'*" up "* ]] || [[ $(wc -l <"$log") -ne 5 ]]; then
-  fail 'deployer did not pull, deploy, stop, confirm the stop, and roll back after the origin check failed'
+if [[ $(<"$log") != *" pull "*$'\n'*" run "*" dispatch migrate"$'\n'*" up "*$'\n'*" stop dispatch"$'\n'*" ps "*$'\n'*" up "* ]] || [[ $(wc -l <"$log") -ne 6 ]]; then
+  fail 'deployer did not pull, migrate, deploy, stop, confirm the stop, and roll back after the origin check failed'
 fi
 if [[ "$output" != *"rolling back to old-image"* ]]; then
   fail 'deployer did not report the redirect-uri rollback'
@@ -615,11 +758,11 @@ if [[ $(<"$compose/.env") != *"ENVOY_IMAGE_SCHEMA=old-image:$(schema_value)"* ]]
   fail 'deployer did not record the set of migrations old-image runs against'
 fi
 if [[ $(grep -c "^pg_dump -Fc $url_without_password\$" "$argv") -ne 1 ]] ||
-  [[ $(grep -c "$psql_run" "$argv") -ne 2 ]] || [[ $(grep -cF "$schema_try" "$argv") -ne 2 ]] ||
-  [[ $(grep -cF "$schema_read" "$argv") -ne 2 ]]; then
-  fail 'deployer did not run pg_dump once and psql twice (before the deploy and after the stop) on the URL without its password, each run the try for the runner key and then the read'
+  [[ $(grep -c "$psql_run" "$argv") -ne 3 ]] || [[ $(grep -cF "$schema_try" "$argv") -ne 3 ]] ||
+  [[ $(grep -cF "$schema_read" "$argv") -ne 3 ]]; then
+  fail 'deployer did not run pg_dump once and psql three times (before migrate, after migrate and after the stop) on the URL without its password, each run the try for the runner key and then the read'
 fi
-if [[ $(grep -c '^docker run ' "$argv") -ne 3 || $(grep -c '^docker run --init ' "$argv") -ne 3 ]]; then
+if [[ $(grep -c '^docker run ' "$argv") -ne 4 || $(grep -c '^docker run --init ' "$argv") -ne 4 ]]; then
   fail 'deployer ran a database client container without --init, which a timeout could not stop'
 fi
 if [[ "$output" == *"Nothing changed."* ]]; then
@@ -646,7 +789,7 @@ fi
 printf 'PASS: %s\n' 'an image with NATS turned off (nats null) passes the health check and goes on to the origin check'
 
 fresh_env
-if output=$(AUTODEPLOY_TEST_MIGRATE_TO=113 deploy_once); then
+if output=$(AUTODEPLOY_TEST_CANDIDATE_MIGRATE_TO=113 deploy_once); then
   fail 'deployer did not fail after a deploy that moved the schema failed its origin check'
 fi
 no_secret 'the refusal'
@@ -686,7 +829,7 @@ printf 'PASS: %s\n' 'a migration that commits as the failed image stops is read 
 
 fresh_env
 printf '%s\n' 20260115123000 >>"$schema"
-if output=$(AUTODEPLOY_TEST_MIGRATE_TO=113 deploy_once); then
+if output=$(AUTODEPLOY_TEST_CANDIDATE_MIGRATE_TO=113 deploy_once); then
   fail 'deployer did not fail after a deploy that applied an out-of-order migration failed its origin check'
 fi
 no_secret 'the out-of-order refusal'
@@ -700,7 +843,7 @@ printf 'PASS: %s\n' 'an out-of-order migration that leaves max(version) where it
 
 fresh_env
 printf 'ENVOY_IMAGE_SCHEMA=old-image:112\n' >>"$compose/.env"
-if output=$(AUTODEPLOY_TEST_MIGRATE_TO=113 deploy_once); then
+if output=$(AUTODEPLOY_TEST_CANDIDATE_MIGRATE_TO=113 deploy_once); then
   fail 'deployer did not fail on an old-form record after a deploy that moved the schema failed'
 fi
 no_secret 'the old-form record'
@@ -761,13 +904,13 @@ if output=$(deploy_once); then
   fail 'deployer did not fail after the origin check rejected the deployment behind a held key'
 fi
 no_secret 'the held migration key'
-if [[ $(grep -cF "$schema_read" "$argv") -ne 2 ]] || [[ "$output" == *"could not read the schema version"* ]]; then
+if [[ $(grep -cF "$schema_read" "$argv") -ne 3 ]] || [[ "$output" == *"could not read the schema version"* ]]; then
   fail 'deployer read the applied set while another session held the migration key, so a failing read ended its poll'
 fi
 if [[ $(<"$schema.key") -ne 0 ]]; then
   fail 'deployer did not try the held migration key more than once'
 fi
-if [[ $(grep -c "$psql_run" "$argv") -ne 4 ]] || [[ $(grep -cF "$schema_try" "$argv") -ne 4 ]] ||
+if [[ $(grep -c "$psql_run" "$argv") -ne 5 ]] || [[ $(grep -cF "$schema_try" "$argv") -ne 5 ]] ||
   [[ "$output" != *"rolling back to old-image"* ]] ||
   [[ "$output" == *"refusing to roll back"* ]] || [[ $(<"$compose/.env") != *"ENVOY_IMAGE_SCHEMA=old-image:$(schema_value)"* ]]; then
   fail 'deployer did not poll the held migration key and deploy once it came free'
@@ -894,7 +1037,7 @@ for case in \
   fi
   no_secret "$case_url"
   if [[ "$output" != *"rolling back to old-image"* ]] ||
-    [[ $(awk -v url="$case_client_url" '$NF == url' "$argv" | wc -l) -ne 3 ]] ||
+    ! awk -v url="$case_client_url" '($1 == "psql" || $1 == "pg_dump") { seen = 1; if ($NF != url) bad = 1 } END { exit bad || !seen }' "$argv" ||
     { [[ -n "$case_password" ]] && grep -qF -- "$case_password" "$argv"; }; then
     fail "deployer did not hand the clients $case_client_url, with the password as PGPASSWORD alone"
   fi
@@ -959,10 +1102,10 @@ fresh_env
 output=$(AUTODEPLOY_TEST_REGISTRY_LOG="$registry_log" AUTODEPLOY_TEST_REDIRECT=http://browser.test:8766/auth/callback deploy_once) ||
   fail "deployer exited $? for a readable latest; registry requests: $(<"$registry_log")"
 promoted_image="ghcr.io/cybermonklabs/legion/envoy:new-image@$promoted_digest"
-expected=$(printf 'inspect example.test/dispatch:latest\npull %s -> %s\nup %s -> %s' \
-  "$promoted_image" "$promoted_digest" "$promoted_image" "$promoted_digest")
+expected=$(printf 'inspect example.test/dispatch:latest\npull %s -> %s\nrun %s -> %s\nup %s -> %s' \
+  "$promoted_image" "$promoted_digest" "$promoted_image" "$promoted_digest" "$promoted_image" "$promoted_digest")
 [[ $(<"$registry_log") == "$expected" ]] ||
-  fail "expected one latest inspection and pull/up of $promoted_image; registry requests: $(<"$registry_log")"
+  fail "expected one latest inspection and pull/migrate/up of $promoted_image; registry requests: $(<"$registry_log")"
 if [[ "$output" == *"deployed new-image ("* ]]; then
   printf 'PASS: %s\n' 'deployer selects the commit latest names (new-image), not the newest published (newer-image)'
 else
@@ -970,7 +1113,7 @@ else
 fi
 [[ $(compose_dispatch_image) == "$promoted_image" ]] ||
   fail 'Compose did not select the exact promoted image from the persisted reference'
-printf 'PASS: pull, up, and Compose reading the persisted ref select %s\n' "$promoted_image"
+printf 'PASS: pull, migrate, up, and Compose reading the persisted ref select %s\n' "$promoted_image"
 if [[ "$output" == *"newer-image"* ]]; then
   fail "deployer mentioned newer-image, which it should never consider"
 fi
@@ -1023,7 +1166,7 @@ fi
   fail 'rollback did not preserve the last healthy reference or record its schema'
 printf 'PASS: failed promotion restarts the persisted previous digest, not its mutable tag\n'
 
-if output=$(AUTODEPLOY_TEST_MIGRATE_TO=113 deploy_once); then
+if output=$(AUTODEPLOY_TEST_CANDIDATE_MIGRATE_TO=113 deploy_once); then
   fail 'deployer kept a failed image that changed the schema'
 fi
 if output=$(deploy_once); then
@@ -1065,6 +1208,278 @@ latest_refused 'non-string revision' 'could not read latest image'
 
 export AUTODEPLOY_TEST_MANIFESTS="$default_manifests"
 unset AUTODEPLOY_TEST_COMMITS
+}
+
+group_migrate_success() {
+local configured elapsed deadline events
+local image="ghcr.io/cybermonklabs/legion/envoy:$default_ref"
+for configured in default 600; do
+  fresh_env
+  if [[ "$configured" == default ]]; then
+    elapsed=480
+    deadline=1800
+  else
+    elapsed=600
+    deadline=600
+  fi
+  output=$(
+    [[ "$configured" == default ]] || export MIGRATE_DEADLINE="$configured"
+    AUTODEPLOY_TEST_MIGRATE_SECONDS="$elapsed" AUTODEPLOY_TEST_MIGRATE_TO=113 \
+      AUTODEPLOY_TEST_REDIRECT=http://browser.test:8766/auth/callback deploy_once <<<'operator input'
+  ) || fail "$configured deadline: deployer rejected a successful ${elapsed}s migration"
+  events=$(<"$schema.events")
+  [[ "$events" == "pull $default_ref"$'\n'"migrate-start $image serving=old-image"$'\n'"migrate-finish 0 serving=old-image"$'\n'*"serving-up $default_ref"$'\n'"health $default_ref"$'\n'"login $default_ref" &&
+    "$events" != *serving-stop* && $(grep -c '^serving-up ' "$schema.events") == 1 ]] ||
+    fail "$configured deadline: candidate replaced the base without a completed one-off migration, or the base stopped while it ran; events: $events"
+  [[ -e "$schema.migrate.deadline" && "$(<"$schema.migrate.deadline")" == "$deadline" ]] ||
+    fail "$configured deadline: migrate did not receive its ${deadline}s deadline"
+  [[ ! -e "$schema.migrate.stdin" ]] ||
+    fail "$configured deadline: migrate consumed the deployer's standard input"
+  [[ $(compose_resolves ENVOY_IMAGE_TAG) == "$default_ref" && "$(<"$schema.serving")" == "$default_ref" &&
+    "$output" == *"deployed new-image ("* && $(schema_value) == 113-113-* ]] ||
+    fail "$configured deadline: the migrated candidate did not serve and save its immutable promoted pin"
+  [[ $(compose_resolves ENVOY_IMAGE_SCHEMA) == "old-image:$(schema_value)" ]] ||
+    fail "$configured deadline: successful migration did not advance the base's recorded schema"
+  no_secret "$configured deadline successful migration"
+  printf 'PASS: a %ss migration keeps the base serving, receives a %ss deadline, then deploys and pins the promoted digest\n' "$elapsed" "$deadline"
+done
+}
+
+group_migrate_failure() {
+local initial_record recorded events
+local image="ghcr.io/cybermonklabs/legion/envoy:$default_ref"
+for initial_record in missing present; do
+fresh_env
+recorded=
+if [[ "$initial_record" == present ]]; then
+  recorded="old-image:$(schema_value)"
+  with_line ENVOY_IMAGE_SCHEMA "ENVOY_IMAGE_SCHEMA=$recorded"
+fi
+if output=$(AUTODEPLOY_TEST_MIGRATE_SECONDS=30 AUTODEPLOY_TEST_MIGRATE_STATUS=42 \
+  AUTODEPLOY_TEST_REDIRECT=http://browser.test:8766/auth/callback deploy_once); then
+  fail 'deployer accepted a one-off migration that exited 42'
+fi
+events=$(<"$schema.events")
+[[ "$events" == "pull $default_ref"$'\n'"migrate-start $image serving=old-image"$'\n'"migrate-finish 42 serving=old-image"* &&
+  "$events" != *serving-up* && "$events" != *serving-stop* &&
+  -e "$schema.running" && "$(<"$schema.serving")" == old-image ]] ||
+  fail "a failed migration stopped or replaced the serving base; events: $events"
+[[ $(compose_resolves ENVOY_IMAGE_TAG) == old-image && $(compose_resolves ENVOY_IMAGE_SCHEMA) == "$recorded" &&
+  "$output" == *migrat*"42"* && "$output" != *"deployed new-image ("* ]] ||
+  fail 'a failed migration changed the pin or schema record, or did not report its exit status'
+no_secret 'the failed migration'
+printf 'PASS: a migration that exits 42 keeps the base and pin and reports the failure\n'
+done
+}
+
+group_migrate_deadline() {
+local configured elapsed deadline recorded events
+local image="ghcr.io/cybermonklabs/legion/envoy:$default_ref"
+for configured in default 600; do
+  fresh_env
+  recorded="old-image:$(schema_value)"
+  with_line ENVOY_IMAGE_SCHEMA "ENVOY_IMAGE_SCHEMA=$recorded"
+  if [[ "$configured" == default ]]; then deadline=1800; else deadline=600; fi
+  elapsed=$((deadline + 1))
+  if output=$(
+    [[ "$configured" == default ]] || export MIGRATE_DEADLINE="$configured"
+    AUTODEPLOY_TEST_MIGRATE_SECONDS="$elapsed" AUTODEPLOY_TEST_MIGRATE_TO=113 \
+      AUTODEPLOY_TEST_REDIRECT=http://browser.test:8766/auth/callback deploy_once
+  ); then
+    fail "$configured deadline: deployer accepted a ${elapsed}s migration beyond its ${deadline}s deadline"
+  fi
+  events=$(<"$schema.events")
+  [[ -e "$schema.migrate.deadline" && "$(<"$schema.migrate.deadline")" == "$deadline" &&
+    "$events" == "pull $default_ref"$'\n'"migrate-start $image serving=old-image"$'\n'"migrate-timeout serving=old-image"* ]] ||
+    fail "$configured deadline: migration was not cut off by its passed positive ${deadline}s deadline; events: $events"
+  [[ ! -e "$schema.migrate.running" &&
+    ("$events" == *$'\n'"migrate-stop "* || "$events" == *$'\n'"migrate-rm "*) ]] ||
+    fail "$configured deadline: timeout ended only the Docker client and left the one-off container running; events: $events"
+  [[ "$events" != *serving-up* && "$events" != *serving-stop* &&
+    -e "$schema.running" && "$(<"$schema.serving")" == old-image &&
+    $(compose_resolves ENVOY_IMAGE_TAG) == old-image && $(compose_resolves ENVOY_IMAGE_SCHEMA) == "$recorded" ]] ||
+    fail "$configured deadline: migration timeout stopped or replaced the serving base, or changed its pin or schema record"
+  [[ "$output" == *migrat* && ("$output" == *"124"* || "$output" == *"deadline"* || "$output" == *"timed out"*) &&
+    "$output" != *"deployed new-image ("* ]] ||
+    fail "$configured deadline: migration timeout cause was not logged"
+  no_secret "$configured deadline migration timeout"
+  printf 'PASS: a %ss migration exceeds its %ss deadline, stops its one-off container and keeps the base and pin\n' "$elapsed" "$deadline"
+done
+
+fresh_env
+recorded="old-image:$(schema_value)"
+with_line ENVOY_IMAGE_SCHEMA "ENVOY_IMAGE_SCHEMA=$recorded"
+if output=$(MIGRATE_DEADLINE=1 AUTODEPLOY_TEST_MIGRATE_IGNORE_TERM=1 deploy_once); then
+  fail 'deployer accepted a migration client that ignored TERM'
+fi
+[[ ! -e "$schema.migrate.watchdog" && ! -e "$schema.migrate.running" &&
+  "$(<"$schema.serving")" == old-image && -e "$schema.running" &&
+  $(compose_resolves ENVOY_IMAGE_TAG) == old-image && $(compose_resolves ENVOY_IMAGE_SCHEMA) == "$recorded" &&
+  "$output" == *"137"*"deadline 1s"* ]] ||
+  fail 'the migration deadline did not kill a TERM-ignoring client and clean up its container while preserving the base and pin'
+no_secret 'the TERM-ignoring migration client'
+printf 'PASS: the migration deadline kills a TERM-ignoring client before the watchdog and cleans up its container without stopping the base\n'
+}
+
+group_migrate_rollback() {
+local events
+local image="ghcr.io/cybermonklabs/legion/envoy:$default_ref"
+fresh_env
+if output=$(AUTODEPLOY_TEST_MIGRATE_SECONDS=30 AUTODEPLOY_TEST_MIGRATE_TO=113 \
+  AUTODEPLOY_TEST_CANDIDATE_NATS=false AUTODEPLOY_TEST_REDIRECT=http://browser.test:8766/auth/callback deploy_once); then
+  fail 'deployer kept a candidate that failed health after a successful migration'
+fi
+events=$(<"$schema.events")
+[[ "$events" == "pull $default_ref"$'\n'"migrate-start $image serving=old-image"$'\n'"migrate-finish 0 serving=old-image"$'\n'*"serving-up $default_ref"$'\n'*"serving-stop $default_ref"$'\n'"serving-up old-image"$'\n'"health old-image" &&
+  $(grep -c '^serving-up ' "$schema.events") == 2 && -e "$schema.running" && "$(<"$schema.serving")" == old-image ]] ||
+  fail "a candidate health failure did not restore the base after migration advanced its schema; events: $events"
+[[ $(schema_value) == 113-113-* && $(compose_resolves ENVOY_IMAGE_TAG) == old-image &&
+  $(compose_resolves ENVOY_IMAGE_SCHEMA) == "old-image:$(schema_value)" &&
+  "$output" == *"did not answer 200 with NATS connected"*"rolling back to old-image"* &&
+  "$output" != *"refusing to roll back"* ]] ||
+  fail 'a successful migration left a stale schema baseline that refused the compatible base rollback'
+no_secret 'the compatible rollback after a successful migration'
+printf 'PASS: after a successful migration, failed candidate health restores the base over its recorded advanced schema\n'
+
+fresh_env
+if output=$(AUTODEPLOY_TEST_MIGRATE_TO=113 deploy_once); then
+  fail 'deployer kept a candidate whose login check failed after a successful migration'
+fi
+events=$(<"$schema.events")
+[[ "$events" == *"migrate-finish 0 serving=old-image"$'\n'*"serving-up $default_ref"$'\n'"health $default_ref"$'\n'"login $default_ref"$'\n'"serving-stop $default_ref"$'\n'"serving-up old-image"$'\n'"health old-image" &&
+  "$(<"$schema.serving")" == old-image && $(compose_resolves ENVOY_IMAGE_TAG) == old-image &&
+  $(compose_resolves ENVOY_IMAGE_SCHEMA) == "old-image:$(schema_value)" && $(schema_value) == 113-113-* &&
+  "$output" == *"OAuth redirect_uri"*"rolling back to old-image"* && "$output" != *"refusing to roll back"* ]] ||
+  fail "a candidate login failure did not restore the base over the successfully migrated schema; events: $events"
+no_secret 'the login rollback after a successful migration'
+printf 'PASS: after a successful migration, failed candidate login restores the base over its advanced schema\n'
+}
+
+group_migrate_safety() {
+local invalid recorded expected ended seconds status fault
+for invalid in 0 -1 1.5 seconds 01; do
+  fresh_env
+  recorded="old-image:$(schema_value)"
+  with_line ENVOY_IMAGE_SCHEMA "ENVOY_IMAGE_SCHEMA=$recorded"
+  if output=$(MIGRATE_DEADLINE="$invalid" deploy_once); then
+    fail "deployer accepted an invalid MIGRATE_DEADLINE ($invalid)"
+  fi
+  [[ "$output" == *MIGRATE_DEADLINE*"positive integer"* && ! -s "$log" &&
+    "$(<"$schema.serving")" == old-image && $(compose_resolves ENVOY_IMAGE_TAG) == old-image &&
+    $(compose_resolves ENVOY_IMAGE_SCHEMA) == "$recorded" ]] ||
+    fail "invalid MIGRATE_DEADLINE ($invalid) changed the serving base or pin, or was not refused by name"
+  if grep -q '^pg_dump ' "$argv"; then
+    fail "invalid MIGRATE_DEADLINE ($invalid) reached the backup"
+  fi
+  no_secret 'the invalid migrate deadline'
+  printf 'PASS: invalid MIGRATE_DEADLINE %s is refused before backup or container changes\n' "$invalid"
+done
+
+fresh_env
+recorded="old-image:$(schema_value)"
+with_line ENVOY_IMAGE_SCHEMA "ENVOY_IMAGE_SCHEMA=$recorded"
+if output=$(AUTODEPLOY_TEST_MIGRATE_TO=113 AUTODEPLOY_TEST_SCHEMA_UNREADABLE_AFTER_MIGRATE=1 deploy_once); then
+  fail 'deployer replaced the base without reading the schema after migrating'
+fi
+[[ "$output" == *"could not read the schema version after migrating new-image (status 2); not replacing old-image"* &&
+  $(grep -c '^migrate-finish 0 ' "$schema.events") == 1 &&
+  "$(<"$schema.serving")" == old-image && -e "$schema.running" &&
+  $(compose_resolves ENVOY_IMAGE_TAG) == old-image && $(compose_resolves ENVOY_IMAGE_SCHEMA) == "$recorded" ]] ||
+  fail 'an unreadable post-migration schema did not preserve the base, pin and original schema record'
+if grep -q -e '^serving-up ' -e '^serving-stop ' "$schema.events"; then
+  fail 'an unreadable post-migration schema stopped or replaced the base'
+fi
+no_secret 'the unreadable schema after migrating'
+printf 'PASS: an unreadable post-migration schema leaves the base serving without advancing its record or pin\n'
+
+fresh_env
+recorded="old-image:$(schema_value)"
+with_line ENVOY_IMAGE_SCHEMA "ENVOY_IMAGE_SCHEMA=$recorded"
+if output=$(AUTODEPLOY_TEST_MIGRATE_TO=113 AUTODEPLOY_TEST_ENV_MV_FAIL=1 deploy_once); then
+  fail 'deployer replaced the base without saving its migrated schema record'
+fi
+[[ "$output" == *"could not record the migrated schema version old-image runs against; not replacing old-image"* &&
+  "$(<"$schema.serving")" == old-image && -e "$schema.running" && $(schema_value) == 113-113-* &&
+  $(compose_resolves ENVOY_IMAGE_TAG) == old-image && $(compose_resolves ENVOY_IMAGE_SCHEMA) == "$recorded" ]] ||
+  fail 'a failed migrated-schema write did not preserve the base, pin and original record'
+if grep -q -e '^serving-up ' -e '^serving-stop ' "$schema.events"; then
+  fail 'a failed migrated-schema write stopped or replaced the base'
+fi
+no_secret 'the failed migrated-schema record write'
+printf 'PASS: a failed migrated-schema write leaves the base serving without replacing its pin or original record\n'
+
+fresh_env
+with_line ENVOY_IMAGE_SCHEMA 'ENVOY_IMAGE_SCHEMA=old-image:112'
+if output=$(AUTODEPLOY_TEST_MIGRATE_TO=113 deploy_once); then
+  fail 'deployer accepted the failed candidate after migration advanced an old-form baseline'
+fi
+expected="old-image:$(schema_value)"
+[[ "$(<"$schema.serving")" == old-image && $(schema_value) == 113-113-* &&
+  $(compose_resolves ENVOY_IMAGE_SCHEMA) == "$expected" && "$output" == *"rolling back to old-image"* &&
+  "$output" != *"refusing to roll back"* ]] ||
+  fail 'a clean migration did not advance the matching old-form record to a full-set compatible rollback baseline'
+no_secret 'the migrated old-form baseline'
+printf 'PASS: successful migration advances a matching old-form record before candidate failure and rollback\n'
+
+for ended in timeout failure; do
+  fresh_env
+  with_line ENVOY_IMAGE_SCHEMA "ENVOY_IMAGE_SCHEMA=old-image:$(schema_value)"
+  if [[ "$ended" == timeout ]]; then seconds=1801 status=0; else seconds=30 status=42; fi
+  if output=$(AUTODEPLOY_TEST_MIGRATE_SECONDS="$seconds" AUTODEPLOY_TEST_MIGRATE_STATUS="$status" \
+    AUTODEPLOY_TEST_MIGRATE_PARTIAL_TO=113 deploy_once); then
+    fail "deployer accepted a migration that ended in $ended after applying one migration"
+  fi
+  [[ "$(<"$schema.serving")" == old-image && $(schema_value) == 113-113-* &&
+    $(compose_resolves ENVOY_IMAGE_TAG) == old-image &&
+    $(compose_resolves ENVOY_IMAGE_SCHEMA) == "old-image:$(schema_value)" ]] ||
+    fail "a migration that ended in $ended after applying one migration did not leave the base serving"
+  if output=$(AUTODEPLOY_TEST_MIGRATE_TO=114 AUTODEPLOY_TEST_CANDIDATE_NATS=false deploy_once); then
+    fail "deployer kept an unhealthy candidate on the retry after a migration that ended in $ended"
+  fi
+  [[ -e "$schema.running" && "$(<"$schema.serving")" == old-image && $(schema_value) == 114-114-* &&
+    $(compose_resolves ENVOY_IMAGE_SCHEMA) == "old-image:$(schema_value)" &&
+    "$output" == *"rolling back to old-image"* && "$output" != *"refusing to roll back"* ]] ||
+    fail "after a migration that ended in $ended partway, the retry's failed candidate left the base stopped"
+  no_secret "the retry after a partial migration ($ended)"
+  printf 'PASS: a retry after a migration that ended in %s partway restores the base when its candidate fails\n' "$ended"
+done
+
+for fault in AUTODEPLOY_TEST_MIGRATE_CLEANUP_FAIL AUTODEPLOY_TEST_MIGRATE_PS_FAIL; do
+  fresh_env
+  recorded="old-image:$(schema_value)"
+  with_line ENVOY_IMAGE_SCHEMA "ENVOY_IMAGE_SCHEMA=$recorded"
+  if output=$(
+    export "$fault=1"
+    AUTODEPLOY_TEST_MIGRATE_SECONDS=1801 AUTODEPLOY_TEST_MIGRATE_PARTIAL_TO=113 deploy_once
+  ); then
+    fail "deployer accepted a partial migration without confirmed cleanup ($fault)"
+  fi
+  [[ "$output" == *"could not confirm migration container for new-image stopped"* &&
+    "$(<"$schema.serving")" == old-image && -e "$schema.running" && $(schema_value) == 113-113-* &&
+    $(compose_resolves ENVOY_IMAGE_TAG) == old-image && $(compose_resolves ENVOY_IMAGE_SCHEMA) == "$recorded" ]] ||
+    fail "unconfirmed migration cleanup advanced the baseline or changed the serving base ($fault)"
+  no_secret "unconfirmed migration cleanup ($fault)"
+  printf 'PASS: unconfirmed migration cleanup preserves the original schema record and serving base (%s)\n' "$fault"
+done
+
+fresh_env
+recorded="old-image:$(schema_value)"
+with_line ENVOY_IMAGE_SCHEMA "ENVOY_IMAGE_SCHEMA=$recorded"
+printf '113\n' >>"$schema"
+if output=$(AUTODEPLOY_TEST_MIGRATE_STATUS=42 AUTODEPLOY_TEST_MIGRATE_PARTIAL_TO=114 deploy_once); then
+  fail 'deployer accepted a partial migration starting from an unexpected schema'
+fi
+[[ "$(<"$schema.serving")" == old-image && $(schema_value) == 114-114-* &&
+  $(compose_resolves ENVOY_IMAGE_SCHEMA) == "$recorded" ]] ||
+  fail 'a failed partial migration overwrote an already-mismatching baseline'
+if output=$(AUTODEPLOY_TEST_CANDIDATE_NATS=false deploy_once); then
+  fail 'deployer accepted an unhealthy candidate after an unexpected preexisting schema change'
+fi
+[[ "$output" == *"refusing to roll back to old-image"* &&
+  $(compose_resolves ENVOY_IMAGE_SCHEMA) == "$recorded" ]] ||
+  fail 'a partial migration adopted preexisting unexpected schema drift on retry'
+no_secret 'the partial migration over preexisting schema drift'
+printf 'PASS: a partial migration preserves refusal of preexisting unexpected schema drift across retry\n'
 }
 
 "group_${group//-/_}"

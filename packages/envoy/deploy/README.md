@@ -216,7 +216,7 @@ The Slack app manifest is `packages/envoy/internal/intake/receiver/legion-app-ma
 annotation from the same image index behind `latest`. It leaves the service unchanged if the
 digest is missing or invalid, or the revision does not match one of the last 30 commits on `main`.
 `release-envoy-listener.yaml` advances `latest` after its own release checks pass, without waiting for CI.
-The deployer creates a `pg_dump`, then pulls and starts `dispatch` by that digest, not by resolving
+The deployer creates a `pg_dump`, then pulls, migrates and starts `dispatch` by that digest, not by resolving
 the commit tag. It retains the ten newest pre-deploy dumps. Its
 defaults target the devbox; set `REPO`, `COMPOSE_PROJECT`, or `BACKUPS` to run
 against another checkout, Compose project, or dump directory.
@@ -257,17 +257,48 @@ for a later start. A `compose/.env` that is a symlink is replaced, at the deploy
 a regular file with the mode of the link's target; edits after that go to `compose/.env` itself,
 since the link's old target no longer reaches Compose.
 
-Two releases of Dispatch never serve the database together in this compose deployment:
-`docker compose up -d --no-deps dispatch` stops and removes the old container before it starts the
-new one, which boots and migrates. That order is this deployer's own, not a rule every deployment
-keeps: a deployment that rolls Dispatch instead, running two processes against one database while
-it rolls, is supported under the preconditions the server's own guidance names — the same keys
-in every process (`DISPATCH_SIGNING_KEY`, or one shared data directory), which the server checks
-itself (a process whose keys a live process does not share refuses to start), and every
-migration written to leave the release before it able to read and write the schema
-([Running more than one process](../../../docs/site/src/content/docs/dispatch/server/processes.md) and the [Dispatch store README](../internal/dispatch/store/README.md)). What
-no deployment does is start an image older than its database's schema: migrations `0113` and
-`0117` are each deployed with no earlier release running, and none is started over either again.
+After pulling the promoted image, the deployer runs `envoy-dispatch migrate` in a named one-off
+container through `docker compose run --rm --no-deps -T ... dispatch migrate`, with standard input
+closed so it cannot consume the operator's input.
+The container inherits the serving service's settings, environment and volumes, including its
+database connection and signing-key data directory.
+The base image keeps serving while the one-off container applies migrations and release passes.
+Set `MIGRATE_DEADLINE` in the deployer's supervised service environment to a positive integer
+number of seconds; its default is 1800 s, independent of the 90-second health check.
+A failed migrate run leaves the base serving, keeps its image pin, and logs the exit status.
+A run that exceeds the deadline is reported with status 124.
+If the client keeps waiting after TERM, the deployer kills it after five more seconds and reports
+status 137 with the configured deadline before cleaning up the container.
+The deployer explicitly stops and removes the named one-off container, then confirms through a
+successful Docker query that it no longer runs; a Docker transport failure cannot confirm absence.
+Once the container has stopped, the deployer records any migrations committed before the failure
+as the schema the base serves, but only if its record matched the database before the run.
+If no migration committed, the schema record stays unchanged.
+This lets a clean retry migrate further and restore the base if its candidate fails, without
+adopting preexisting unexpected schema changes.
+Failed cleanup confirmation, schema reading or record writing leaves the original record in place.
+
+After migration succeeds, the deployer reads the applied migration set again and records it for
+the base before replacing the serving container.
+An unreadable set or a failed record write leaves the base serving without starting the candidate.
+`docker compose up -d --no-deps dispatch` then replaces the base with the promoted image, which
+still boots with `DISPATCH_MIGRATE_STEP` off.
+Two app releases do not serve together, but the migration runs while the base serves, so the
+rolling-release compatibility rules apply: every migration must leave the preceding release
+able to read and write, and all processes need the same signing keys, supplied through
+`DISPATCH_SIGNING_KEY` or one shared data directory.
+See [Running more than one process](../../../docs/site/src/content/docs/dispatch/server/processes.md)
+and [Rolling releases](../internal/dispatch/store/README.md#rolling-releases).
+The stop-the-world upgrades across migrations `0113` and `0117` cannot use this order:
+each requires every earlier release stopped before migration and none restarted over its schema.
+
+Before release 1 of the message-to-comment transition merges, the operator of each auto-deployed
+stack must move the deployer's host checkout to a commit containing this migrate-before-replace
+behavior and restart the supervised deployer; it does not update itself.
+An auto-deployed stack takes release 1 as soon as it merges.
+For a stack whose hub admits listeners through Cipher's callout, the operator must therefore
+complete the callout-floor and census reads before that merge: verify the floor is in force and
+the hub's listener census passes, rather than waiting until after the stack takes release 1.
 
 Run it continuously in its supervised host service, or use one pass for a
 smoke check:
@@ -286,33 +317,34 @@ reports that it did not become healthy. After health succeeds, the deployer
 reads `DISPATCH_SERVER_URL` from `compose/.env` and checks that `/auth/start`
 emits exactly `$DISPATCH_SERVER_URL/auth/callback`. It persists the new
 `ENVOY_IMAGE_TAG` only after both checks. A pull that fails keeps the previous image serving.
-A deploy that fails after the new image starts restores the previous reference and restarts
-only `dispatch`, unless the failed image changed the set of migrations the database has applied.
-Before each deploy the deployer reads every version in `schema_migrations` and records, as
-`ENVOY_IMAGE_SCHEMA=<ENVOY_IMAGE_TAG>:<max>-<count>-<digest>` in `compose/.env`, the set the
-deployed image runs against: the highest version applied, how many are applied,
-and the SHA-256 of the versions, ascending, one per line. The last colon separates the image
-selector from the schema record, so a selector that includes `@sha256:…` works too. It is the set and not
-`max(version)` alone because a migration whose version is below one already
-applied, a numbered migration merged after a timestamped one deployed, leaves
-the max where it was. The deployer keeps that record until the image reference changes, so a
-retry of a failed image compares against the set the previous image ran against,
-not the one the failed attempt left. When a deploy fails, it first stops the
-failed image and confirms that no `dispatch` container still runs. Then it reads
-the versions again, waiting on the advisory lock Dispatch's migration runner
-holds, so a migration the failed image left in flight ends before the read. If
-the stop or the read fails, or the value differs from the record, it starts
-nothing, logs `refusing to roll back to <previous>` with both values, each as
-`<max> (<count> applied)`, and exits 1. Recovery is then forward: deploy an image
-that fixes the failure, or start the failed one by hand once its failure is
-understood. Never start the previous tag against the newer schema.
+A candidate that fails its health or login check gives way to the base over the schema the
+successful migrate run recorded, unless the candidate changed the applied set again.
+The deployer stores that set as
+`ENVOY_IMAGE_SCHEMA=<ENVOY_IMAGE_TAG>:<max>-<count>-<digest>` in `compose/.env`: the highest
+applied version, the number applied, and the SHA-256 of the versions, ascending, one per line.
+The last colon separates the image selector from the schema record, so a selector containing
+`@sha256:…` works too.
+The set, rather than `max(version)` alone, also detects a migration merged below one already applied.
+Before migrating, the deployer compares the database with any record for the base.
+If they already differ, a successful migrate run does not replace that record: a retry must not
+adopt an unexpected schema change left by a failed candidate.
 
-A record the deployer before this one wrote is `<tag>:<version>`, a bare
-`max(version)`. While the tag that wrote it is still deployed it is compared the
-old way, refusing the rollback once the max has moved past it, so a retry in
-flight across the upgrade keeps the safety it started with; it sees an
-out-of-order migration only through the max. The first deploy under a new tag
-records the set.
+When a candidate fails, the deployer first stops it and confirms no `dispatch` container still runs.
+It then reads the versions while holding the migration runner's advisory lock, so an in-flight
+migration ends before the read.
+If the stop or read fails, or the set differs from the base's record, it starts nothing,
+logs `refusing to roll back to <previous>` with the schema values as `<max> (<count> applied)`,
+and exits 1.
+Recovery is then forward: deploy an image that fixes the failure, or start the failed one by
+hand once its failure is understood.
+Do not restart the base over an unexpected schema change.
+
+A bare-max record, `<tag>:<version>`, compares only `max(version)` and refuses rollback once
+the maximum has increased unexpectedly.
+A successful one-off migration that advances that maximum replaces the record with the full set.
+A successful run that leaves the maximum unchanged retains the bare-max comparison until the
+image reference changes; recording confirmed partial migrations also replaces it with the full set.
+The bare-max form cannot detect an out-of-order migration that leaves the maximum unchanged.
 
 The deployer's database clients (`pg_dump` for the backup, `psql` for the schema
 version) run in the `pg_dump` image under `docker run --init`, so the bound
