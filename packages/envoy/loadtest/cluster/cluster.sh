@@ -3091,7 +3091,7 @@ replay_checksum() {
 
 # shellcheck disable=SC2016 # jq's variables
 QUIET_JQ='def secs: (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) + ((capture("\\.(?<f>[0-9]+)Z$").f // "0") | "0." + . | tonumber);
-  [inputs | fromjson? | select(.role == "dispatch" and .pod == $pod and .error == "" and .usage_usec != null)
+  [inputs | fromjson? | objects | select(.role == "dispatch" and .pod == $pod and .error == "" and .usage_usec != null)
     | {t: (.at | secs), u: .usage_usec} | select(.t >= $since)] | sort_by(.t)
   | (last // empty) as $l | (map(select(.t <= $l.t - 30)) | last // empty) as $f
   | map(select(.t >= $f.t)) as $s

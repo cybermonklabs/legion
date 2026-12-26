@@ -162,6 +162,25 @@ tool_harness_test(
 )
 
 # keep
+tool_harness_test(
+    name = "test_target_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "test_target_test",
+    ],
+    data = [
+        ".github/scripts/test-target.py",
+        ".github/scripts/test_target_test.py",
+        "//bazel/go:test2json",
+    ],
+    env = {"TEST_TARGET_TEST2JSON": "$(rootpath //bazel/go:test2json)"},
+    tags = ["block-network"],
+    tools = ["git"],
+)
+
+# keep
 harness_test(
     name = "go_version_test",
     size = "small",
