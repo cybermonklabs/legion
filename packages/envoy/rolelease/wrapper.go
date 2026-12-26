@@ -70,9 +70,9 @@ const WrapperRoleMaxBytes = native.SubjectMaxBytes - len(native.RoleMailboxPrefi
 // at its maximum: the role at WrapperRoleMaxBytes, the project at ten bytes, a session at
 // native.NativeSessionIDMaxBytes, a process at native.PresenceClientInstanceIDMaxBytes, the topic at
 // DaemonTopicMaxBytes, each text that can hold a quote or a backslash at twice its bytes for its
-// escapes, a delivered answer with its holder, and the larger of the caller and the imported
-// anchor, which a wrapper never holds both. The largest wrapper is a daemon's, the one kind of send
-// that holds a topic.
+// escapes, a delivered answer with its holder and epoch pair, and the larger of the caller and the
+// imported anchor, which a wrapper never holds both. The largest wrapper is a daemon's, the one kind
+// of send that holds a topic.
 func StoredRoleWrapperMaxBytes(publicationIDBytes, identityBytes int) int {
 	const (
 		kindMax    = len(CallerDaemon)
@@ -95,7 +95,8 @@ func StoredRoleWrapperMaxBytes(publicationIDBytes, identityBytes int) int {
 		len(`,"answer":{"outcome":"`) + len(OutcomeDelivered) +
 		len(`","holder":{"session":"`) + native.NativeSessionIDMaxBytes +
 		len(`","process":"`) + 2*native.PresenceClientInstanceIDMaxBytes +
-		len(`","holder_state":"`) + stateMax + len(`"}}`) +
+		len(`","holder_state":"`) + stateMax +
+		len(`","holder_generation":`) + counterMax + len(`,"holder_epoch":`) + counterMax + len(`}}`) +
 		len(`}`)
 	return len(storedCopyOpen) + len(storedCopyRecovery) + recovery + len(storedCopyClose)
 }

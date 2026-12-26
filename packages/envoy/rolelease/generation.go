@@ -463,7 +463,7 @@ func (p *copyPlan) create(ops ...KeyOp) {
 
 func openLegacyForward(send SendRecord) bool {
 	return send.Path == PathAction && send.Action != nil && send.Action.Kind == ActionForward && send.Action.IDForm == ForwardIDLegacy &&
-		!send.Converted() && (send.State == SendAccepting || send.State == SendUncertain)
+		!send.Converted && (send.State == SendAccepting || send.State == SendUncertain)
 }
 
 // MoveComplete is step 4's first write, made once every batch of step 3 has landed:

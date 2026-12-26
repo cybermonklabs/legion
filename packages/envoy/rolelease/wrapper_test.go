@@ -75,6 +75,7 @@ func largestWrapper(publicationIDBytes, identityBytes int) rolelease.StoredRoleW
 			Session: strings.Repeat("h", native.NativeSessionIDMaxBytes),
 			Process: strings.Repeat(`"`, native.PresenceClientInstanceIDMaxBytes),
 			State:   rolelease.HolderUnresponsive,
+			Pair:    rolelease.Pair{Generation: rolelease.MaxCounter, Count: rolelease.MaxCounter},
 		}},
 	}
 }

@@ -441,7 +441,7 @@ func rcFresh(w *rcWorld, ctx context.Context, id rolelease.SendIdentity, key str
 		if err != nil {
 			return rolelease.RoleSendAnswer{}, err
 		}
-		in.Holder = &rolelease.HolderSnapshot{Session: h.Session, Process: h.ClientInstanceID, State: state}
+		in.Holder = rolelease.SnapshotHolder(*w.lease().Active, state)
 	}
 	admission, err := rolelease.DecideSendAdmission(in)
 	if err != nil {
@@ -1033,7 +1033,7 @@ func rcG4(impl rcImpl) error {
 		pub := fmt.Sprintf("pub-%d", w.n)
 		send := rcSend(pub, recProject)
 		w.ids[pub] = rolelease.SendKeyHash(*send.Caller, pub)
-		record, _, err := rolelease.AdmitSend(rolelease.AdmissionKey(w.gen, w.ids[pub]), send)
+		record, _, err := rolelease.AdmitSend(rolelease.AdmissionKey(w.gen, w.ids[pub]), send, s3Selected())
 		if err != nil {
 			return err
 		}
@@ -1101,7 +1101,7 @@ func rcRebuiltRun(impl rcImpl, name, origin string, route rolelease.SenderRoute)
 			s2Expect(record.State == rolelease.SendStored && record.Copy != nil && record.Copy.Sequence == m.seq && record.Copy.StoredAt.Equal(m.copy.StoredAt) && record.Copy.StreamID == s3MailboxStream,
 				"run %s: the rebuilt record of %s is %s with copy %+v, want stored at the copy's exact sequence and time", name, m.pub, record.State, record.Copy),
 			s2Expect(record.Caller != nil && *record.Caller == *s3Caller() && record.Anchor == nil, "run %s: the rebuilt record keeps caller %+v and anchor %+v, want the wrapper's caller", name, record.Caller, record.Anchor),
-			s2Expect(record.Answer == nil && record.StatedSender == recSender && record.ReadUnknown, "run %s: the rebuilt record holds answer %+v, stated sender %q and read_state unknown %v", name, record.Answer, record.StatedSender, record.ReadUnknown),
+			s2Expect(record.Answer != nil && *record.Answer == s3Selected() && record.StatedSender == recSender && record.ReadUnknown, "run %s: the rebuilt record holds answer %+v, stated sender %q and read_state unknown %v", name, record.Answer, record.StatedSender, record.ReadUnknown),
 			s2Expect(record.OriginSubject == origin && s2Header(m.copy, native.HeaderOriginSubject) == origin,
 				"run %s: the rebuilt record's origin_subject is %q, want the copy's Envoy-Origin-Subject %q", name, record.OriginSubject, s2Header(m.copy, native.HeaderOriginSubject)),
 			s2Expect(entry.Admission == key, "run %s: the rebuilt record's index names %q, want the wrapper's caller's key %q", name, entry.Admission, key),

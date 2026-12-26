@@ -124,7 +124,7 @@ func (e *laneExecutor) Calls() []rolelease.ExecutorAction {
 
 type s3Impl struct {
 	decideAdmission  func(rolelease.SendAdmissionInput) (rolelease.SendAdmission, error)
-	admitSend        func(string, rolelease.CanonicalSend) (rolelease.SendRecord, rolelease.Batch, error)
+	admitSend        func(string, rolelease.CanonicalSend, rolelease.SelectedAnswer) (rolelease.SendRecord, rolelease.Batch, error)
 	sendCopy         func(rolelease.SendRecord, string, uint64) (rolelease.Publish, error)
 	verifyCopy       func(rolelease.SendRecord, rolelease.Published, rolelease.MailboxCopy) (rolelease.StoredCopy, error)
 	findCopy         func(rolelease.SendRecord, []rolelease.MailboxCopy) (rolelease.StoredCopy, bool, error)
@@ -136,12 +136,15 @@ type s3Impl struct {
 	sendAction       func(*s3World, context.Context, string, rolelease.LegacySend) error
 	admitAction      func(string, rolelease.LegacySend, *rolelease.ForwardRead) (rolelease.SendRecord, rolelease.Batch, error)
 	decideExecution  func(rolelease.SendRecord, rolelease.ExecutionContext) (*rolelease.ExecutorAction, error)
-	applyResult      func(string, rolelease.Entry, rolelease.ExecutionResult, *rolelease.ForwardRead) (*rolelease.Batch, error)
+	applyResult      func(string, rolelease.Entry, rolelease.ExecutionResult, rolelease.ActionSettlement) (*rolelease.Batch, error)
 	checkCompletion  func(rolelease.VerifiedCaller, rolelease.SendRecord) error
 	decideAct        func(rolelease.SendRecord, string, rolelease.ExecutionEvidence) (rolelease.ActDecision, error)
 	recordPreemption func(string, rolelease.Entry, string) (rolelease.SendRecord, rolelease.Batch, error)
-	settleBinding    func(string, rolelease.Entry, rolelease.FenceBinding, *rolelease.ForwardRead, *time.Time) (*rolelease.Batch, error)
-	settleOwnCopy    func(string, rolelease.Entry, rolelease.StoredCopy, *rolelease.ForwardRead, *time.Time) (*rolelease.Batch, error)
+	settleBinding    func(string, rolelease.Entry, rolelease.FenceBinding, rolelease.ActionSettlement) (*rolelease.Batch, error)
+	settleOwnCopy    func(string, rolelease.Entry, rolelease.StoredCopy, rolelease.ActionSettlement) (*rolelease.Batch, error)
+	endAction        func(string, rolelease.Entry, rolelease.LeaseRead, rolelease.ActionRead, *rolelease.ForwardRead, time.Time) (*rolelease.Batch, error)
+	discharge        func(string, rolelease.Entry, rolelease.MailboxCopy, rolelease.MailboxCopy) (*rolelease.Batch, error)
+	settleDone       func(string, rolelease.Entry, rolelease.ActionDone, time.Time) (rolelease.SendRecord, rolelease.Batch, error)
 	decideMoveSend   func(rolelease.MoveInput, rolelease.SendRecord, string, rolelease.MoveSendEvidence) (rolelease.MoveDecision, error)
 	applyMoveSend    func(string, rolelease.Entry, rolelease.MoveApply) (*rolelease.Batch, error)
 	decideMoveCtl    func(rolelease.MoveInput, rolelease.ControlRecord) (rolelease.MoveDecision, error)
@@ -184,6 +187,9 @@ func realS3() s3Impl {
 		recordPreemption: rolelease.RecordPreemption,
 		settleBinding:    rolelease.SettleBinding,
 		settleOwnCopy:    rolelease.SettleOwnCopy,
+		endAction:        rolelease.EndAction,
+		discharge:        rolelease.DischargeNotice,
+		settleDone:       rolelease.SettleAction,
 		decideMoveSend:   rolelease.DecideMoveSend,
 		applyMoveSend:    rolelease.ApplyMoveSend,
 		decideMoveCtl:    rolelease.DecideMoveControl,
@@ -314,7 +320,7 @@ func (w *s3World) checkIndexFirst(ctx context.Context) {
 			continue
 		}
 		r, err := rolelease.DecodeAdmissionRecord(e.Key, e.Value)
-		if err != nil || r.Send == nil || r.Send.Copy == nil || r.Send.State != rolelease.SendStored || (r.Send.Path == rolelease.PathAction && r.Send.Answer == nil) {
+		if err != nil || r.Send == nil || r.Send.Copy == nil || r.Send.State != rolelease.SendStored || (r.Send.Path == rolelease.PathAction && !r.Send.Converted) {
 			continue
 		}
 		info, _ := rolelease.ParseKey(e.Key)
@@ -351,7 +357,11 @@ func (w *s3World) copies(ctx context.Context) []rolelease.MailboxCopy {
 }
 
 func (w *s3World) send(ctx context.Context, key string, send rolelease.CanonicalSend, stop string) (rolelease.SendCondition, error) {
-	_, batch, err := w.impl.admitSend(key, send)
+	return w.sendSelected(ctx, key, send, s3Selected(), stop)
+}
+
+func (w *s3World) sendSelected(ctx context.Context, key string, send rolelease.CanonicalSend, answer rolelease.SelectedAnswer, stop string) (rolelease.SendCondition, error) {
+	_, batch, err := w.impl.admitSend(key, send, answer)
 	if err != nil {
 		return "", err
 	}
@@ -485,7 +495,7 @@ func (w *s3World) retry(ctx context.Context, key string, retry rolelease.SendRet
 
 func (w *s3World) pass(ctx context.Context, key string) error {
 	record, read, err := w.record(key)
-	if err != nil || record.State != rolelease.SendAccepting || (record.Path == rolelease.PathAction && record.Answer == nil) {
+	if err != nil || record.State != rolelease.SendAccepting || (record.Path == rolelease.PathAction && !record.Converted) {
 		return err
 	}
 	d, err := w.impl.decidePass(w.impl.copyOrigin(w, record), w.copies(ctx), time.Now())
@@ -602,7 +612,7 @@ func (w *s3World) deliver(ctx context.Context, key string, result rolelease.Exec
 	if err := w.impl.checkCompletion(completer, record); err != nil {
 		return err
 	}
-	batch, err := w.impl.applyResult(key, read, result, w.forwardRead(s3Gen))
+	batch, err := w.impl.applyResult(key, read, result, w.settlement(record, nil))
 	if err != nil {
 		return err
 	}
@@ -617,6 +627,20 @@ func s3Expect(cond bool, format string, args ...any) error {
 }
 
 func s3Check(errs ...error) error { return errors.Join(errs...) }
+
+func s3Selected() rolelease.SelectedAnswer {
+	return rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored}
+}
+
+func (w *s3World) settlement(record rolelease.SendRecord, duplicateAt *time.Time) rolelease.ActionSettlement {
+	s := rolelease.ActionSettlement{DuplicateAt: duplicateAt}
+	if record.Action.Kind == rolelease.ActionKeep {
+		s.WakeID = w.nextID()
+	} else {
+		s.Forward = w.forwardRead(s3Gen)
+	}
+	return s
+}
 
 func s3Stored(w *s3World, key string) (rolelease.SendRecord, error) {
 	record, _, err := w.record(key)
@@ -970,8 +994,8 @@ func TestInterruptedSendCompletesFromItsRecord(t *testing.T) {
 			i.checkCompletion = func(rolelease.VerifiedCaller, rolelease.SendRecord) error { return nil }
 		})},
 		{"duplicate-completion-changes-the-outcome", "NL5", s3With(real, func(i *s3Impl) {
-			i.applyResult = func(key string, read rolelease.Entry, result rolelease.ExecutionResult, fwd *rolelease.ForwardRead) (*rolelease.Batch, error) {
-				batch, err := rolelease.ApplyExecutionResult(key, read, result, fwd)
+			i.applyResult = func(key string, read rolelease.Entry, result rolelease.ExecutionResult, s rolelease.ActionSettlement) (*rolelease.Batch, error) {
+				batch, err := rolelease.ApplyExecutionResult(key, read, result, s)
 				if batch != nil || err != nil || result.Copy == nil {
 					return batch, err
 				}
@@ -1190,7 +1214,7 @@ func s3NL6(impl s3Impl) error {
 			if act.Step != rolelease.ActBind || act.Binding == nil {
 				return fmt.Errorf("the act decided %+v, want a refused binding", act)
 			}
-			batch, err := w.impl.settleBinding(key, read, *act.Binding, nil, nil)
+			batch, err := w.impl.settleBinding(key, read, *act.Binding, rolelease.ActionSettlement{})
 			if err != nil {
 				return err
 			}
@@ -1278,20 +1302,20 @@ func s3NL6(impl s3Impl) error {
 func s3NL6Faults(real s3Impl) []recFault[s3Impl] {
 	return []recFault[s3Impl]{
 		{"settle-from-a-negative-result", "NL6", s3With(real, func(i *s3Impl) {
-			i.applyResult = func(key string, read rolelease.Entry, result rolelease.ExecutionResult, fwd *rolelease.ForwardRead) (*rolelease.Batch, error) {
+			i.applyResult = func(key string, read rolelease.Entry, result rolelease.ExecutionResult, s rolelease.ActionSettlement) (*rolelease.Batch, error) {
 				if result.Outcome == rolelease.ExecutionStored {
-					return rolelease.ApplyExecutionResult(key, read, result, fwd)
+					return rolelease.ApplyExecutionResult(key, read, result, s)
 				}
-				return rolelease.SettleBinding(key, read, rolelease.FenceBinding{Digest: recDigest, Kind: rolelease.BindingRefused, Answer: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonUnclaimed}}, fwd, nil)
+				return rolelease.SettleBinding(key, read, rolelease.FenceBinding{Digest: recDigest, Kind: rolelease.BindingRefused, Answer: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonUnclaimed}}, s)
 			}
 		})},
 		{"ignore-a-late-stored-result", "NL6", s3With(real, func(i *s3Impl) {
-			i.applyResult = func(string, rolelease.Entry, rolelease.ExecutionResult, *rolelease.ForwardRead) (*rolelease.Batch, error) {
+			i.applyResult = func(string, rolelease.Entry, rolelease.ExecutionResult, rolelease.ActionSettlement) (*rolelease.Batch, error) {
 				return nil, nil
 			}
 		})},
 		{"ignore-the-refused-binding", "NL6", s3With(real, func(i *s3Impl) {
-			i.settleBinding = func(string, rolelease.Entry, rolelease.FenceBinding, *rolelease.ForwardRead, *time.Time) (*rolelease.Batch, error) {
+			i.settleBinding = func(string, rolelease.Entry, rolelease.FenceBinding, rolelease.ActionSettlement) (*rolelease.Batch, error) {
 				return nil, nil
 			}
 		})},

@@ -117,6 +117,15 @@ func HolderStateOf(ctx context.Context, holder Holder, presence Presence, now ti
 	return p.state(now), nil
 }
 
+// SnapshotHolder is the holder of a as a send's decision records it, in the state that
+// HolderStateOf gives, or nil for a vacant role.
+func SnapshotHolder(a Active, state HolderState) *HolderSnapshot {
+	if a.Holder == nil {
+		return nil
+	}
+	return &HolderSnapshot{Session: a.Holder.Session, Process: a.Holder.ClientInstanceID, State: state, Pair: a.Pair}
+}
+
 // NoLeaseDirective is what a call on a role with no lease does in place of a lease mutation.
 type NoLeaseDirective string
 

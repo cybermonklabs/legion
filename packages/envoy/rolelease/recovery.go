@@ -1120,17 +1120,13 @@ func (r *recovery) orphanRecord(project string, c MailboxCopy) (string, SendReco
 		State: SendStored, PublicationID: wrapper.PublicationID, StatedSender: stated, SenderKind: wrapper.SenderKind,
 		Route: wrapper.Route, Caller: wrapper.Caller, Role: wrapper.Role, Project: wrapper.Project, Path: PathCanonical,
 		OriginSubject: origin, Copy: &StoredCopy{StreamID: storedStreamID(c), Sequence: c.Sequence, StoredAt: c.StoredAt},
-		CreatedAt: c.StoredAt, ReadUnknown: true, Anchor: wrapper.Anchor,
+		CreatedAt: c.StoredAt, ReadUnknown: true, Anchor: wrapper.Anchor, Answer: &wrapper.Answer,
 	}
 	source, err := noticeSourceOf(envelope)
 	if err != nil {
 		return "", SendRecord{}, err
 	}
 	record.Source = &source
-	if wrapper.Answer.Outcome != OutcomeStored || wrapper.Answer.Holder != nil {
-		answer := wrapper.Answer
-		record.Answer = &answer
-	}
 	if wrapper.SenderKind == CallerDaemon {
 		var fields struct {
 			Summary   string `json:"payload_summary"`
@@ -1155,7 +1151,7 @@ func markerNonce(c MailboxCopy) (string, error) {
 }
 
 func roleMailCopy(s SendRecord) bool {
-	return (s.State == SendStored || s.State == SendSettled) && s.Copy != nil && (s.Path == PathCanonical || s.Converted())
+	return (s.State == SendStored || s.State == SendSettled) && s.Copy != nil && (s.Path == PathCanonical || s.Converted)
 }
 
 func dataCopyAt(copies []MailboxCopy, basis RecoveryBasis, role, project string, seq uint64) *MailboxCopy {

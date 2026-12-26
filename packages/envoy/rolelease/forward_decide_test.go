@@ -49,6 +49,7 @@ func (w *s3World) terminal(ctx context.Context, key, path string, duplicateAt *t
 		return nil, err
 	}
 	fwd := w.forwardRead(info.Generation)
+	settlement := rolelease.ActionSettlement{Forward: fwd, DuplicateAt: duplicateAt}
 	at := time.Now().UTC()
 	copy := rolelease.StoredCopy{StreamID: s3LaneStream, Sequence: 50, StoredAt: at, KeepUntil: at.Add(72 * time.Hour)}
 	move := func(d rolelease.MoveDecision) (*rolelease.Batch, error) {
@@ -58,15 +59,15 @@ func (w *s3World) terminal(ctx context.Context, key, path string, duplicateAt *t
 	var batch *rolelease.Batch
 	switch path {
 	case "own-copy":
-		batch, err = w.impl.settleOwnCopy(key, read, rolelease.StoredCopy{StreamID: copy.StreamID, Sequence: copy.Sequence, StoredAt: copy.StoredAt}, fwd, duplicateAt)
+		batch, err = w.impl.settleOwnCopy(key, read, rolelease.StoredCopy{StreamID: copy.StreamID, Sequence: copy.Sequence, StoredAt: copy.StoredAt}, settlement)
 	case "repeat", "foreign-duplicate":
 		kind := rolelease.BindingRepeat
 		if path == "foreign-duplicate" {
 			kind = rolelease.BindingForeignDuplicate
 		}
-		batch, err = w.impl.settleBinding(key, read, rolelease.FenceBinding{Digest: recDigest, Kind: kind, Copy: &copy}, fwd, duplicateAt)
+		batch, err = w.impl.settleBinding(key, read, rolelease.FenceBinding{Digest: recDigest, Kind: kind, Copy: &copy}, settlement)
 	case "refused":
-		batch, err = w.impl.settleBinding(key, read, *s3Bound(rolelease.BindingRefused, 0), fwd, duplicateAt)
+		batch, err = w.impl.settleBinding(key, read, *s3Bound(rolelease.BindingRefused, 0), settlement)
 	case "move-stored":
 		batch, err = move(rolelease.MoveDecision{Stored: &rolelease.StoredCopy{StreamID: copy.StreamID, Sequence: copy.Sequence, StoredAt: copy.StoredAt}})
 	case "move-canonical":
@@ -338,7 +339,7 @@ func s3F2(f s3Forward) error {
 			return s3Check(
 				s3Expect(errors.Is(racing, rolelease.ErrSwitchRefused), "a switch beside the outstanding action answered %v", racing),
 				s3Expect(errors.Is(crashed, rolelease.ErrStoreFull) && open.State == rolelease.SendAccepting && outstanding == 2, "before its batch the action is %s with count %d (%v)", open.State, outstanding, crashed),
-				s3Expect(settled.State != rolelease.SendAccepting || settled.Converted(), "the terminal batch left %s", settled.State),
+				s3Expect(settled.State != rolelease.SendAccepting || settled.Converted, "the terminal batch left %s", settled.State),
 				s3Expect(duplicate == nil && again.State == settled.State, "the duplicate completion wrote %v", duplicate),
 				s3Expect(record.Outstanding == 1 && record.Barrier.Equal(want), "the terminal path left %+v, want count 1 and barrier %s", record, want),
 				s3Expect(errors.Is(early, rolelease.ErrSwitchRefused), "the switch 72 hours after the old barrier answered %v", early),
@@ -429,7 +430,7 @@ func s3F7(f s3Forward) error {
 			settled, _, _ := w.record(key)
 			return s3Check(
 				s3Expect(slices.Equal(before.Value, after.Value) && before.Revision == after.Revision, "the prefixed %s path changed fwd from %s to %s", path, before.Value, after.Value),
-				s3Expect(settled.State != rolelease.SendAccepting || settled.Converted(), "the prefixed %s path left %s", path, settled.State))
+				s3Expect(settled.State != rolelease.SendAccepting || settled.Converted, "the prefixed %s path left %s", path, settled.State))
 		})
 		if err != nil {
 			errs = append(errs, fmt.Errorf("prefixed path %s: %w", path, err))
@@ -468,11 +469,11 @@ func s3ForwardAdded(batch *rolelease.Batch, err error, fwd *rolelease.ForwardRea
 
 func s3ForwardFaults(real s3Forward) []recFault[s3Forward] {
 	bypass := fwdWith(real, func(f *s3Forward) {
-		f.settleOwnCopy = func(key string, read rolelease.Entry, c rolelease.StoredCopy, fwd *rolelease.ForwardRead, at *time.Time) (*rolelease.Batch, error) {
-			return s3DropForwardOp(rolelease.SettleOwnCopy(key, read, c, fwd, at))
+		f.settleOwnCopy = func(key string, read rolelease.Entry, c rolelease.StoredCopy, s rolelease.ActionSettlement) (*rolelease.Batch, error) {
+			return s3DropForwardOp(rolelease.SettleOwnCopy(key, read, c, s))
 		}
-		f.settleBinding = func(key string, read rolelease.Entry, b rolelease.FenceBinding, fwd *rolelease.ForwardRead, at *time.Time) (*rolelease.Batch, error) {
-			return s3DropForwardOp(rolelease.SettleBinding(key, read, b, fwd, at))
+		f.settleBinding = func(key string, read rolelease.Entry, b rolelease.FenceBinding, s rolelease.ActionSettlement) (*rolelease.Batch, error) {
+			return s3DropForwardOp(rolelease.SettleBinding(key, read, b, s))
 		}
 	})
 	moveOutside := fwdWith(real, func(f *s3Forward) {
@@ -505,16 +506,19 @@ func s3ForwardFaults(real s3Forward) []recFault[s3Forward] {
 		{"bypass-the-terminal-batch", "F2", bypass},
 		{"apply-a-move-decision-outside-the-batch", "F2", moveOutside},
 		{"ignore-the-verified-duplicate", "F2", fwdWith(real, func(f *s3Forward) {
-			f.settleOwnCopy = func(key string, read rolelease.Entry, c rolelease.StoredCopy, fwd *rolelease.ForwardRead, _ *time.Time) (*rolelease.Batch, error) {
-				return rolelease.SettleOwnCopy(key, read, c, fwd, nil)
+			f.settleOwnCopy = func(key string, read rolelease.Entry, c rolelease.StoredCopy, s rolelease.ActionSettlement) (*rolelease.Batch, error) {
+				s.DuplicateAt = nil
+				return rolelease.SettleOwnCopy(key, read, c, s)
 			}
-			f.settleBinding = func(key string, read rolelease.Entry, b rolelease.FenceBinding, fwd *rolelease.ForwardRead, _ *time.Time) (*rolelease.Batch, error) {
-				return rolelease.SettleBinding(key, read, b, fwd, nil)
+			f.settleBinding = func(key string, read rolelease.Entry, b rolelease.FenceBinding, s rolelease.ActionSettlement) (*rolelease.Batch, error) {
+				s.DuplicateAt = nil
+				return rolelease.SettleBinding(key, read, b, s)
 			}
 		})},
 		{"decrement-on-a-duplicate-completion", "F2", fwdWith(real, func(f *s3Forward) {
-			f.settleOwnCopy = func(key string, read rolelease.Entry, c rolelease.StoredCopy, fwd *rolelease.ForwardRead, at *time.Time) (*rolelease.Batch, error) {
-				batch, err := rolelease.SettleOwnCopy(key, read, c, fwd, at)
+			f.settleOwnCopy = func(key string, read rolelease.Entry, c rolelease.StoredCopy, s rolelease.ActionSettlement) (*rolelease.Batch, error) {
+				batch, err := rolelease.SettleOwnCopy(key, read, c, s)
+				fwd := s.Forward
 				if batch != nil || err != nil || fwd == nil || fwd.Record.Outstanding == 0 {
 					return batch, err
 				}
@@ -559,15 +563,15 @@ func s3ForwardFaults(real s3Forward) []recFault[s3Forward] {
 			}
 		})},
 		{"decrement-for-a-prefixed-action", "F7", fwdWith(real, func(f *s3Forward) {
-			f.settleOwnCopy = func(key string, read rolelease.Entry, c rolelease.StoredCopy, fwd *rolelease.ForwardRead, at *time.Time) (*rolelease.Batch, error) {
-				batch, err := rolelease.SettleOwnCopy(key, read, c, fwd, at)
-				return s3ForwardAdded(batch, err, fwd, true, nil)
+			f.settleOwnCopy = func(key string, read rolelease.Entry, c rolelease.StoredCopy, s rolelease.ActionSettlement) (*rolelease.Batch, error) {
+				batch, err := rolelease.SettleOwnCopy(key, read, c, s)
+				return s3ForwardAdded(batch, err, s.Forward, true, nil)
 			}
 		})},
 		{"advance-the-barrier-for-a-prefixed-action", "F7", fwdWith(real, func(f *s3Forward) {
-			f.settleBinding = func(key string, read rolelease.Entry, b rolelease.FenceBinding, fwd *rolelease.ForwardRead, at *time.Time) (*rolelease.Batch, error) {
-				batch, err := rolelease.SettleBinding(key, read, b, fwd, at)
-				return s3ForwardAdded(batch, err, fwd, false, at)
+			f.settleBinding = func(key string, read rolelease.Entry, b rolelease.FenceBinding, s rolelease.ActionSettlement) (*rolelease.Batch, error) {
+				batch, err := rolelease.SettleBinding(key, read, b, s)
+				return s3ForwardAdded(batch, err, s.Forward, false, s.DuplicateAt)
 			}
 		})},
 		{"create-without-the-forward-batch", "F7", fwdWith(real, func(f *s3Forward) {

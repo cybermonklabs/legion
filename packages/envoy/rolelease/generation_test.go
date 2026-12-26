@@ -1382,7 +1382,7 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 				open := record.State == rolelease.SendAccepting || record.State == rolelease.SendStored || record.State == rolelease.SendUncertain
 				if open || record.Decision != nil && record.Decision.Owed {
 					carried[recKey(to, record)] = string(value)
-					if record.Copy != nil && (record.Path == rolelease.PathCanonical || record.Converted()) {
+					if record.Copy != nil && (record.Path == rolelease.PathCanonical || record.Converted) {
 						stored[record.Copy.Sequence] = recKey(to, record)
 					}
 				} else {

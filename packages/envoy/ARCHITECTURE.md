@@ -44,6 +44,8 @@ The three share one module, which pins their dependency versions, and one image;
   A send's expiry, loss or recipient refusal is decided once, and its SEND record keeps that decision with what the sender's notice prints of the message, so a recovery finishes the decision after the lease or the stored copy is lost.
   A stored marker, dead letter or sender notice that is no older than the send names its decision; a handled position or a floor alone names none, since either can cover the other kind.
   A decision that still owes a write stays owed in its record: every read of its copy takes the copy as decided, and it takes the project's one pending slot only behind the earlier undecided copies.
+  A send's answer is selected once, before its copy is published, and its record and its copy's wrapper keep it with the holder and epoch pair observed then; no retry, move or recovery selects it again or takes the pair from the current lease.
+  A send to a role that has no lease finishes in its own record: the record owes the loss's marker and notice, and an executed action's answer does not make it a canonical send, which only a move does.
   Each marker-collection pass obtains its age sample from an acknowledged conditional checkpoint write against fresh leader-observed stream history and bounds.
   The core selects the starting frontier; the runtime owns age samples, cancellation and purging.
   Role-gap constructors return templates; the runtime supplies a fresh leader-observed subject predecessor immediately before storage.

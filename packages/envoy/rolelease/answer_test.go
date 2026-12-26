@@ -22,7 +22,17 @@ func s3Admission(caller rolelease.VerifiedCaller, mode rolelease.SendMode, autho
 }
 
 func s3HolderIn(state rolelease.HolderState) *rolelease.HolderSnapshot {
-	return &rolelease.HolderSnapshot{Session: recSession, Process: "proc-1", State: state}
+	return &rolelease.HolderSnapshot{Session: recSession, Process: "proc-1", State: state, Pair: rolelease.Pair{Generation: s3Gen, Count: 2}}
+}
+
+func s3Observed(state rolelease.HolderState) *rolelease.HolderSnapshot {
+	h := s3HolderIn(state)
+	h.Pair = rolelease.Pair{}
+	return h
+}
+
+func s3Delivered() rolelease.RoleSendAnswer {
+	return rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeDelivered, Holder: s3HolderIn(rolelease.HolderLive)}
 }
 
 func s3OriginOf(sender rolelease.VerifiedSender) string {
@@ -98,7 +108,7 @@ func (w *s3World) newSend(ctx context.Context, generation uint64, in rolelease.S
 		}
 		return w.retry(ctx, key, retry)
 	}
-	cond, err := w.send(ctx, key, send, "")
+	cond, err := w.sendSelected(ctx, key, send, *d.Answer, "")
 	switch {
 	case errors.Is(err, rolelease.ErrStoreFull):
 		return rolelease.DecideRoleSendAnswer(rolelease.SendSituation{Condition: rolelease.ConditionPending})
@@ -122,12 +132,17 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 		in.Sender.Delegated = &inner
 		return in
 	}
+	tooLarge := func(in rolelease.SendAdmissionInput) rolelease.SendAdmissionInput {
+		in.TooLarge = true
+		return in
+	}
 	type pathCase struct {
 		name   string
 		in     rolelease.SendAdmissionInput
 		choice rolelease.AdmissionChoice
 		reason rolelease.RefusalReason
 	}
+	delivered := map[string]bool{"daemon-live": true, "require-running-live": true, "daemon-require-running-live": true}
 	lease, ordinary, only := rolelease.AuthorityLease, rolelease.ModeOrdinary, rolelease.ModeConnectedOnly
 	cases := []pathCase{
 		{"session-live", s3Admission(session, ordinary, lease, s3HolderIn(rolelease.HolderLive)), rolelease.ChooseCanonical, ""},
@@ -142,7 +157,12 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 		{"daemon-gone", s3Admission(daemon, ordinary, lease, s3HolderIn(rolelease.HolderGone)), rolelease.ChooseRefusal, rolelease.ReasonHolderLapsed},
 		{"require-running-live", s3Admission(session, only, lease, s3HolderIn(rolelease.HolderLive)), rolelease.ChooseCanonical, ""},
 		{"require-running-stopped", s3Admission(session, only, lease, s3HolderIn(rolelease.HolderStopped)), rolelease.ChooseRefusal, rolelease.ReasonSessionStopped},
-		{"require-running-no-holder", s3Admission(session, only, lease, nil), rolelease.ChooseRefusal, rolelease.ReasonUnclaimed},
+		{"require-running-no-holder", s3Admission(session, only, lease, nil), rolelease.ChooseRefusal, rolelease.ReasonSessionStopped},
+		{"daemon-require-running-live", s3Admission(daemon, only, lease, s3HolderIn(rolelease.HolderLive)), rolelease.ChooseCanonical, ""},
+		{"daemon-require-running-gone", s3Admission(daemon, only, lease, s3HolderIn(rolelease.HolderGone)), rolelease.ChooseRefusal, rolelease.ReasonSessionStopped},
+		{"daemon-require-running-no-holder", s3Admission(daemon, only, lease, nil), rolelease.ChooseRefusal, rolelease.ReasonSessionStopped},
+		{"dispatch-too-large", tooLarge(s3Admission(dispatch, ordinary, lease, nil)), rolelease.ChooseRefusal, rolelease.ReasonTooLarge},
+		{"daemon-lapsed-too-large", tooLarge(s3Admission(daemon, ordinary, lease, s3HolderIn(rolelease.HolderGone))), rolelease.ChooseRefusal, rolelease.ReasonHolderLapsed},
 		{"no-lease-authority", s3Admission(session, ordinary, rolelease.AuthorityNoLease, nil), rolelease.ChooseAction, ""},
 		{"role-moving", s3Admission(session, ordinary, rolelease.AuthorityMoving, nil), rolelease.ChooseUnavailable, ""},
 		{"listener-delegates", delegated(listener, session), rolelease.ChooseCanonical, ""},
@@ -195,11 +215,19 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 					return fmt.Errorf("the answer %+v has no durable record: %w", answer, err)
 				}
 				if c.choice == rolelease.ChooseRefusal {
+					want := rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeRefused, Reason: string(c.reason)}
+					if c.reason == rolelease.ReasonSessionStopped || c.reason == rolelease.ReasonHolderLapsed {
+						want.Holder = c.in.Holder
+					}
 					return s3Check(s3Expect(record.State == rolelease.SendRefused && copies == 0, "the refusal recorded %s with %d copies", record.State, copies),
-						s3Expect(answer.Reason == string(c.reason) && again.Reason == answer.Reason, "answered %+v then %+v", answer, again))
+						s3Answer(answer, want), s3Answer(again, want))
+				}
+				want := s3StoredAnswer()
+				if delivered[c.name] {
+					want = rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeDelivered, Holder: c.in.Holder}
 				}
 				return s3Check(s3Expect(record.State == rolelease.SendStored && copies == 1, "the canonical send recorded %s with %d copies", record.State, copies),
-					s3Answer(answer, s3StoredAnswer()), s3Answer(again, s3StoredAnswer()))
+					s3Answer(answer, want), s3Answer(again, want))
 			})
 			if err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", c.name, err))
@@ -453,7 +481,7 @@ func TestRoleServiceRecordsEveryOutcomeAndRefusal(t *testing.T) {
 		})},
 		{"create-the-record-accepting-then-refuse-it", "recorded-refusal", s3With(real, func(i *s3Impl) {
 			i.admitRefusal = func(key string, send rolelease.CanonicalSend, _ rolelease.SelectedAnswer) (rolelease.SendRecord, rolelease.Batch, error) {
-				return rolelease.AdmitSend(key, send)
+				return rolelease.AdmitSend(key, send, s3Selected())
 			}
 		})},
 		{"net-out-a-replaced-or-deleted-key-version", "full-lease", s3With(real, func(i *s3Impl) {
@@ -543,7 +571,7 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 				}
 				w.leases.Restore(cut)
 				accepted, err := w.newSend(ctx, s3Gen, s3Admission(session, rolelease.ModeConnectedOnly, rolelease.AuthorityLease, s3HolderIn(rolelease.HolderLive)), s3Send("pub-1"))
-				return s3Check(err, s3Expect(refused.Outcome == rolelease.OutcomeRefused, "the stopped holder answered %+v", refused), s3Answer(accepted, s3StoredAnswer()))
+				return s3Check(err, s3Expect(refused.Outcome == rolelease.OutcomeRefused, "the stopped holder answered %+v", refused), s3Answer(accepted, s3Delivered()))
 			})
 		}},
 		{"daemon-old-id", func(impl s3Impl) error {
@@ -559,7 +587,7 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 				}
 				old, err := w.newSend(ctx, s3Gen, held, s3Send("pub-old"))
 				refusal := rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeRefused, Reason: string(rolelease.ReasonUnclaimed)}
-				return s3Check(err, s3Answer(unclaimed, refusal), s3Answer(fresh, s3StoredAnswer()), s3Answer(old, refusal))
+				return s3Check(err, s3Answer(unclaimed, refusal), s3Answer(fresh, s3Delivered()), s3Answer(old, refusal))
 			})
 		}},
 		{"lost-record-original-id", func(impl s3Impl) error {
@@ -903,7 +931,7 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 				return s3Check(err, s3Answer(unclaimed, refusal), s3Answer(stored, s3StoredAnswer()),
 					s3Expect(inside == 0, "the purge removed %d records inside the answer window", inside), s3Answer(kept, refusal),
 					s3Expect(past == 1, "the purge removed %d records past the window, want the refused one and not the stored one", past),
-					s3Answer(still, s3StoredAnswer()), s3Answer(fresh, s3StoredAnswer()))
+					s3Answer(still, s3StoredAnswer()), s3Answer(fresh, s3Delivered()))
 			})
 		}},
 	}

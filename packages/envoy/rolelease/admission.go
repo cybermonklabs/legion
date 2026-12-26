@@ -97,7 +97,9 @@ const (
 // RefusalReason is the reason of a refused role send.
 type RefusalReason string
 
-// The reasons of a refused role send. A session_stopped or holder_lapsed refusal names the holder.
+// The reasons of a refused role send. A holder_lapsed refusal names the holder, and a
+// session_stopped one names it unless the role had none. A too_large refusal is of a send whose
+// message, with the headers of its copy, passes a limit of the stream or the server.
 const (
 	ReasonSessionStopped  RefusalReason = "session_stopped"
 	ReasonUnclaimed       RefusalReason = "unclaimed"
@@ -107,9 +109,10 @@ const (
 	ReasonForbiddenCaller RefusalReason = "forbidden_caller"
 	ReasonForbiddenMode   RefusalReason = "forbidden_mode"
 	ReasonNoSourceSession RefusalReason = "no_source_session"
+	ReasonTooLarge        RefusalReason = "too_large"
 )
 
-var refusalReasons = []RefusalReason{ReasonSessionStopped, ReasonUnclaimed, ReasonHolderLapsed, ReasonLost, ReasonSenderMismatch, ReasonForbiddenCaller, ReasonForbiddenMode, ReasonNoSourceSession}
+var refusalReasons = []RefusalReason{ReasonSessionStopped, ReasonUnclaimed, ReasonHolderLapsed, ReasonLost, ReasonSenderMismatch, ReasonForbiddenCaller, ReasonForbiddenMode, ReasonNoSourceSession, ReasonTooLarge}
 
 func reasonNamesHolder(reason RefusalReason) bool {
 	return reason == ReasonSessionStopped || reason == ReasonHolderLapsed
@@ -126,12 +129,15 @@ const (
 	HolderStopped      HolderState = "stopped"
 )
 
-// HolderSnapshot is the holder that an answer, a binding or a legacy action names: its session, its
-// process (the client_instance_id, empty for an empty-id process) and its holder_state.
+// HolderSnapshot is the holder that an answer, a binding or a legacy action names, as the send's
+// decision read it: its session, its process (the client_instance_id, empty for an empty-id
+// process), its holder_state, and its epoch pair, zero for a holder that no lease holds. A retry
+// answers the pair recorded here, whatever pair the lease holds by then.
 type HolderSnapshot struct {
 	Session string
 	Process string
 	State   HolderState
+	Pair    Pair
 }
 
 // SelectedAnswer is a recorded answer: delivered with the holder, stored, or refused with its
@@ -215,19 +221,20 @@ type LegacyAction struct {
 // SendRecord is the SEND arm of an admission record. OriginSubject is the subject on which the send
 // was published, which its copy's publication digest covers, written at the record's first write:
 // envoy.roles.v1.send.<kind>.<caller> for a direct send, the forwarding listener's subject for a
-// forwarded send, and the original's origin subject for an imported record. Answer is set on a
-// refused or ended record, on a legacy action that a binding refused, on a legacy action that a move
-// converted to a canonical record, whose selected answer no later write changes, and on a canonical
-// stored or settled record that a recovery rebuilt from a copy whose wrapper holds a positive
-// selected answer; a stored or settled record with no Answer answers stored. Caller is absent
-// exactly when Anchor is set, on an imported copy's record. Notice is a daemon send's, kept for the
-// record's life because the daemon keeps no copy of a notice that it sent. Retired is the durable
-// canonical copy that a stored or settled legacy action's old transport retired to, after which its
-// old transport and notice stop. Source is what the send's notice prints of the message, kept once
-// a canonical record drops the message; a legacy action keeps the whole envelope. Original is the
-// send's own copy once a recovery moved Copy to the marker that stands in for it, or ended the
-// record lost. Decision is the expiry, loss or refusal that ended the send's wait, absent for a
-// handled one.
+// forwarded send, and the original's origin subject for an imported record. Answer is the answer
+// selected for the send, with the holder observed then, which no later write but a loss changes: at
+// admission for a canonical send, by the execution for a legacy action that ran, by a binding or a
+// move, and from the wrapper for a record that a recovery rebuilt. A stored or settled record with
+// no Answer answers stored. Converted is a legacy action that a move turned into a canonical send
+// with a positive answer; a stored value of such an action that does not say which it is reads as
+// converted. Caller is absent exactly when Anchor is set, on an imported copy's record. Notice is a
+// daemon send's, kept for the record's life because the daemon keeps no copy of a notice that it
+// sent. Retired is the durable canonical copy that a stored or settled legacy action's old
+// transport retired to, after which its old transport and notice stop. Source is what the send's
+// notice prints of the message, kept once a canonical record drops the message; a legacy action
+// keeps the whole envelope. Original is the send's own copy once a recovery moved Copy to the
+// marker that stands in for it, or ended the record lost. Decision is the expiry, loss or refusal
+// that ended the send's wait, absent for a handled one.
 // AnsweredAt is the timestamp of the first committed conditional decision to return this outcome
 // to an authorized caller, not completion or physical reply time. Missing evidence prevents purge.
 type SendRecord struct {
@@ -253,15 +260,10 @@ type SendRecord struct {
 	ReadUnknown   bool
 	Anchor        *ImportAnchor
 	Retired       *StoredCopy
+	Converted     bool
 	Source        *NoticeSource
 	Original      *StoredCopy
 	Decision      *SendDecision
-}
-
-// Converted reports whether the record is a legacy action that a move converted to a canonical
-// record with its selected answer.
-func (r SendRecord) Converted() bool {
-	return r.Path == PathAction && r.Answer != nil && r.Answer.Outcome != OutcomeRefused
 }
 
 // ControlState is the state of a CONTROL admission record.
@@ -336,6 +338,7 @@ type sendWire struct {
 	ReadState     *string     `json:"read_state,omitzero"`
 	Anchor        *copyWire   `json:"import_anchor,omitzero"`
 	Retired       *copyWire   `json:"retired_to,omitzero"`
+	Converted     *bool       `json:"converted,omitzero"`
 
 	Source   *noticeSourceWire `json:"notice_source,omitzero"`
 	Original *copyWire         `json:"original,omitzero"`
@@ -364,6 +367,9 @@ type holderWire struct {
 	Session *string `json:"session,omitzero"`
 	Process *string `json:"process,omitzero"`
 	State   *string `json:"holder_state,omitzero"`
+
+	Generation *uint64 `json:"holder_generation,omitzero"`
+	Epoch      *uint64 `json:"holder_epoch,omitzero"`
 }
 
 type answerWire struct {
@@ -602,6 +608,9 @@ func sendToWire(r SendRecord) *sendWire {
 		Original:      copyToWire(r.Original),
 		Decision:      decisionToWire(r.Decision),
 	}
+	if r.Converted || positiveAction(r) {
+		wire.Converted = new(r.Converted)
+	}
 	if !r.AnsweredAt.IsZero() {
 		wire.AnsweredAt = new(formatFixedTime(r.AnsweredAt))
 	}
@@ -700,7 +709,18 @@ func sendFromWire(c *recordCheck, w sendWire) SendRecord {
 	if w.Original != nil {
 		r.Original = copyFromWire(c, "original", *w.Original, keepOptional)
 	}
+	r.Converted = positiveAction(r)
+	if w.Converted != nil {
+		if !*w.Converted && !r.Converted {
+			c.fail("member \"converted\" is false on a record that is no legacy action with a positive answer")
+		}
+		r.Converted = *w.Converted
+	}
 	return r
+}
+
+func positiveAction(r SendRecord) bool {
+	return r.Path == PathAction && r.Answer != nil && r.Answer.Outcome != OutcomeRefused
 }
 
 func checkSend(c *recordCheck, r SendRecord) {
@@ -763,6 +783,9 @@ func checkSend(c *recordCheck, r SendRecord) {
 	if r.Retired != nil && (r.Path != PathAction || (r.State != SendStored && r.State != SendSettled)) {
 		c.fail("member \"retired_to\" is set on a %s record of the %s path, not on a stored or settled legacy action", r.State, r.Path)
 	}
+	if r.Converted && (r.Path != PathAction || r.Answer == nil || r.State == SendUncertain || r.State == SendRefused) {
+		c.fail("member \"converted\" is set on a %s record of the %s path, not on a legacy action that a move gave a positive answer", r.State, r.Path)
+	}
 	if r.Copy != nil && !r.Copy.KeepUntil.IsZero() && r.Path != PathAction {
 		c.fail("member \"copy.keep_until\" is set on a record of the %s path, and only a legacy action's settlement names a keep deadline", r.Path)
 	}
@@ -774,11 +797,11 @@ func checkSendState(c *recordCheck, r SendRecord) {
 		if r.Copy != nil {
 			c.fail("an accepting record holds a copy")
 		}
-		if r.Path == PathCanonical && (r.Message == "" || r.Answer != nil) {
-			c.fail("a canonical accepting record holds its message and no selected answer")
+		if r.Path == PathCanonical && r.Message == "" {
+			c.fail("a canonical accepting record holds its message")
 		}
-		if r.Path == PathAction && r.Message != "" {
-			c.fail("a legacy action holds its message in its action")
+		if r.Path == PathAction && (r.Message != "" || (r.Answer != nil) != r.Converted) {
+			c.fail("an accepting legacy action holds its message in its action, and a selected answer exactly once a move converted it")
 		}
 		checkPositive(c, r)
 	case SendStored, SendSettled:
@@ -994,7 +1017,11 @@ func holderToWire(holder *HolderSnapshot) *holderWire {
 	if holder == nil {
 		return nil
 	}
-	return &holderWire{Session: new(holder.Session), Process: new(holder.Process), State: new(string(holder.State))}
+	wire := &holderWire{Session: new(holder.Session), Process: new(holder.Process), State: new(string(holder.State))}
+	if holder.Pair != (Pair{}) {
+		wire.Generation, wire.Epoch = new(holder.Pair.Generation), new(holder.Pair.Count)
+	}
+	return wire
 }
 
 func holderFromWire(c *recordCheck, member string, w *holderWire) *HolderSnapshot {
@@ -1007,6 +1034,9 @@ func holderFromWire(c *recordCheck, member string, w *holderWire) *HolderSnapsho
 	}
 	if c.present(member+".process", w.Process != nil) {
 		holder.Process = *w.Process
+	}
+	if w.Generation != nil || w.Epoch != nil {
+		holder.Pair = Pair{Generation: c.counter(member+".holder_generation", w.Generation, 1), Count: c.counter(member+".holder_epoch", w.Epoch, 1)}
 	}
 	if !native.ValidNativeSessionID(holder.Session) {
 		c.fail("member %q is no session id", member+".session")
@@ -1057,7 +1087,7 @@ func checkAnswer(c *recordCheck, member string, answer SelectedAnswer) {
 		switch {
 		case !slices.Contains(refusalReasons, answer.Reason):
 			c.fail("member %q is refused with %q, no refusal reason", member, answer.Reason)
-		case reasonNamesHolder(answer.Reason) && answer.Holder == nil:
+		case answer.Reason == ReasonHolderLapsed && answer.Holder == nil:
 			c.fail("member %q is refused with %q, which names the holder", member, answer.Reason)
 		case !reasonNamesHolder(answer.Reason) && answer.Holder != nil:
 			c.fail("member %q is refused with %q, which names no holder", member, answer.Reason)

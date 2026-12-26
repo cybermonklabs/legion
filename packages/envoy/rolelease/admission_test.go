@@ -168,7 +168,7 @@ func sendForms() []sendForm {
 	uncertain := legacyForward()
 	uncertain.State = rolelease.SendUncertain
 	converted := legacyForward()
-	converted.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeDelivered, Holder: recHolder()}
+	converted.Converted, converted.Answer = true, &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeDelivered, Holder: recLeaseHolder()}
 	bindingRefused := legacyForward()
 	bindingRefused.State, bindingRefused.Notice = rolelease.SendRefused, nil
 	bindingRefused.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonHolderLapsed, Holder: &rolelease.HolderSnapshot{Session: recSession, Process: "proc-1", State: rolelease.HolderUnresponsive}}
@@ -195,6 +195,19 @@ func sendForms() []sendForm {
 	answered.WakePending, answered.WakeID, answered.ReadUnknown = false, "", true
 	answered.Copy = &rolelease.StoredCopy{StreamID: recStream, Sequence: 90, StoredAt: recAt(2 * time.Second)}
 	answered.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeDelivered, Holder: recHolder()}
+	selected := canonicalSend()
+	selected.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeDelivered, Holder: recLeaseHolder()}
+	unheld, large := refused, refused
+	unheld.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonSessionStopped}
+	large.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonTooLarge}
+	forwarded := legacyForward()
+	forwarded.State, forwarded.Copy = rolelease.SendStored, &rolelease.StoredCopy{StreamID: recOtherStream, Sequence: 50, StoredAt: recAt(time.Second)}
+	forwarded.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeDelivered, Holder: recHolder()}
+	waking := bound
+	waking.Copy = &rolelease.StoredCopy{StreamID: recOtherStream, Sequence: 13, StoredAt: recAt(time.Second)}
+	waking.Answer, waking.WakePending, waking.WakeID = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored}, true, recWakeID
+	unread := ended
+	unread.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeLost, Nonce: leaseNonce, ReadState: rolelease.ReadUnknown, Owed: true}
 	anchored := answered
 	anchored.AnsweredAt = recAt(2 * time.Hour)
 	anchored.Copy = &rolelease.StoredCopy{StreamID: recStream, Sequence: 91, StoredAt: recAt(2 * time.Second)}
@@ -218,6 +231,12 @@ func sendForms() []sendForm {
 		{"legacy-keep-retired", retired},
 		{"legacy-keep-bound-copy", bound},
 		{"canonical-stored-with-answer", answered},
+		{"canonical-accepting-with-answer", selected},
+		{"refusal-with-no-holder", unheld},
+		{"refusal-too-large", large},
+		{"legacy-forward-delivered", forwarded},
+		{"legacy-keep-wake-pending", waking},
+		{"legacy-loss-owed", unread},
 		{"stored-after-first-reply", anchored},
 		{"settled-after-first-reply", anchoredSettled},
 		{"refused-after-first-reply", anchoredRefused},
@@ -337,7 +356,7 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 			action.NonceSuffix = recWakeID
 			preempted.Action = &action
 			converted := r
-			converted.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeDelivered, Holder: recHolder()}
+			converted.Converted, converted.Answer = true, &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeDelivered, Holder: recLeaseHolder()}
 			completed := converted
 			completed.State, completed.Copy = rolelease.SendStored, &rolelease.StoredCopy{StreamID: recStream, Sequence: 90, StoredAt: recAt(time.Hour)}
 			for name, write := range map[string]rolelease.SendRecord{"uncertain": uncertain, "pre-empted": preempted, "converted": converted, "completed": completed} {
@@ -422,6 +441,12 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 				got, err := rolelease.DecodeAdmissionRecord(formKey, data)
 				if err != nil || !reflect.DeepEqual(*got.Send, form.record) {
 					return fmt.Errorf("the %s record decodes as %+v, %v", form.name, got.Send, err)
+				}
+				if form.record.Converted {
+					older, err := rolelease.DecodeAdmissionRecord(formKey, recSet(t, data, "send.converted", recDelete))
+					if err != nil || !older.Send.Converted {
+						return fmt.Errorf("the %s record with no converted member decodes as %+v, %v", form.name, older.Send, err)
+					}
 				}
 			}
 			for _, state := range []rolelease.ControlState{rolelease.ControlAdmitted, rolelease.ControlDispatched, rolelease.ControlStarted, rolelease.ControlDone, rolelease.ControlEffectUnknown, rolelease.ControlNeverExecuted} {
@@ -585,6 +610,16 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		admissions.malformed("answer-time-on-uncertain", formKeys["uncertain"], string(recSet(t, forms["uncertain"], "send.answered_at", rolelease.FormatFixedTime(recNow))))
 		admissions.malformed("keep-deadline-on-a-canonical-copy", storedKey, string(recSet(t, storedValue, "send.copy.keep_until", rolelease.FormatFixedTime(recAt(72*time.Hour)))))
 		admissions.malformed("refusal-answer-on-a-canonical-copy", storedKey, string(recSet(t, storedValue, "send.answer", map[string]any{"outcome": "refused", "reason": "unclaimed"})))
+		admissions.malformed("refusal-answer-on-an-accepting-record", formKeys["canonical-accepting"], string(recSet(t, forms["canonical-accepting"], "send.answer", map[string]any{"outcome": "refused", "reason": "unclaimed"})))
+		admissions.malformed("delivered-with-no-holder", formKeys["canonical-accepting-with-answer"], string(recSet(t, forms["canonical-accepting-with-answer"], "send.answer.holder", recDelete)))
+		admissions.malformed("holder-with-no-count", formKeys["canonical-accepting-with-answer"], string(recSet(t, forms["canonical-accepting-with-answer"], "send.answer.holder.holder_epoch", recDelete)))
+		admissions.malformed("holder-with-no-generation", formKeys["canonical-accepting-with-answer"], string(recSet(t, forms["canonical-accepting-with-answer"], "send.answer.holder.holder_generation", recDelete)))
+		admissions.malformed("holder-of-generation-0", formKeys["canonical-accepting-with-answer"], string(recSet(t, forms["canonical-accepting-with-answer"], "send.answer.holder.holder_generation", 0)))
+		admissions.malformed("holder-count-above-2^53-1", formKeys["canonical-accepting-with-answer"], string(recSet(t, forms["canonical-accepting-with-answer"], "send.answer.holder.holder_epoch", 9007199254740992)))
+		admissions.malformed("too-large-with-a-holder", formKeys["refusal-too-large"], string(recSet(t, forms["refusal-too-large"], "send.answer.holder", map[string]any{"session": recSession, "process": "", "holder_state": "stopped"})))
+		admissions.malformed("converted-canonical-record", formKeys["canonical-accepting-with-answer"], string(recSet(t, forms["canonical-accepting-with-answer"], "send.converted", true)))
+		admissions.malformed("not-converted-with-no-answer", formKeys["legacy-forward-open"], string(recSet(t, forms["legacy-forward-open"], "send.converted", false)))
+		admissions.malformed("open-action-with-an-answer", formKeys["converted-to-canonical"], string(recSet(t, forms["converted-to-canonical"], "send.converted", false)))
 		admissions.malformed("keep-deadline-on-a-retirement", formKeys["legacy-keep-retired"], string(recSet(t, forms["legacy-keep-retired"], "send.retired_to.keep_until", rolelease.FormatFixedTime(recAt(72*time.Hour)))))
 		admissions.malformed("keep-deadline-on-an-import-anchor", formKeys["imported-read-unknown"], string(recSet(t, importedValue, "send.import_anchor.keep_until", rolelease.FormatFixedTime(recAt(72*time.Hour)))))
 		admissions.malformed("keep-deadline-in-seconds", formKeys["legacy-keep-bound-copy"], string(recSet(t, forms["legacy-keep-bound-copy"], "send.copy.keep_until", "2026-12-27T17:33:01Z")))
@@ -728,6 +763,8 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 			{"foreign-duplicate", rolelease.FenceBinding{Digest: recDigest, Kind: rolelease.BindingForeignDuplicate, Copy: boundCopy}},
 			{"refused-unclaimed", rolelease.FenceBinding{Digest: recDigest, Kind: rolelease.BindingRefused, Answer: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonUnclaimed}}},
 			{"refused-holder-lapsed", rolelease.FenceBinding{Digest: recDigest, Kind: rolelease.BindingRefused, Answer: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonHolderLapsed, Holder: recHolder()}}},
+			{"refused-with-no-holder", rolelease.FenceBinding{Digest: recDigest, Kind: rolelease.BindingRefused, Answer: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonSessionStopped}}},
+			{"refused-too-large", rolelease.FenceBinding{Digest: recDigest, Kind: rolelease.BindingRefused, Answer: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonTooLarge}}},
 			{"largest", largestBinding},
 		} {
 			data, err := rolelease.EncodeFenceBinding(named.binding)
@@ -743,6 +780,7 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		bindings.malformed("repeat-without-copy", "", string(recSet(t, repeat, "copy", recDelete)))
 		bindings.malformed("copy-without-keep-deadline", "", string(recSet(t, repeat, "copy.keep_until", recDelete)))
 		bindings.malformed("holder-lapsed-without-holder", "", string(recSet(t, lapsed, "answer.holder", recDelete)))
+		bindings.malformed("holder-with-an-epoch-pair", "", string(recSet(t, recSet(t, lapsed, "answer.holder.holder_generation", 3), "answer.holder.holder_epoch", 7)))
 		bindings.malformed("refusal-without-reason", "", string(recSet(t, lapsed, "answer.reason", recDelete)))
 		bindings.malformed("refused-lost", "", string(recSet(t, recSet(t, lapsed, "answer.reason", "lost"), "answer.holder", recDelete)))
 		bindings.malformed("refused-with-copy", "", string(recSet(t, lapsed, "copy", map[string]any{"stream_id": recStream, "sequence": 1, "stored_at": rolelease.FormatFixedTime(recNow), "keep_until": rolelease.FormatFixedTime(recNow)})))
