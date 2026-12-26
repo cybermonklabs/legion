@@ -42,7 +42,7 @@ import (
 // cosine distance is the full vector's at half precision: on the production-shaped seeded corpus of
 // 2026-12-09 it differed from the vector(1536) distance every other arm reads off embeddings by at
 // most 1.7e-5 over the windows the two re-ranks shared, so it sits on the scale the fusion's meaning
-// list and the floor read (searchBM25FusedSQL, searchMeaningFloor).
+// list and the floor read (searchBM25Fused, searchMeaningFloor).
 //
 // Neither arm runs while DISPATCH_MEANING_VECTOR_ARMS is off (meaningVectorsMayRun), nor at a cut;
 // those kinds are then found by their own-window legs.

@@ -106,6 +106,13 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 					answer = answer[:len(answer)-1]
 				}
 			}
+			if len(answer) == 0 {
+				t.Fatal("ExplainSearch binds no issue-placement setting")
+			}
+			if added, ok := answer[len(answer)-1].(bool); !ok || added {
+				t.Fatalf("ExplainSearch binds issue placement %v, want false for the default server", answer[len(answer)-1])
+			}
+			answer = answer[:len(answer)-1]
 			if len(answer) < 4 {
 				t.Fatalf("ExplainSearch binds %d arguments, fewer than the BM25 read's answer alone", len(plan.Arguments))
 			}

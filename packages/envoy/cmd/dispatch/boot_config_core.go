@@ -123,6 +123,8 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	if boot.MeaningVectorArms && boot.SearchHedgeAfter > 0 {
 		problems.group("conflict", errHedgeBesideTheArms, "DISPATCH_SEARCH_HEDGE_AFTER", "DISPATCH_MEANING_VECTOR_ARMS")
 	}
+	boot.SearchAddedIssues, err = settingOn(env, "DISPATCH_SEARCH_ADDED_ISSUES")
+	problems.invalid("DISPATCH_SEARCH_ADDED_ISSUES", err)
 	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
 	boot.MeaningGraphBuild = meaningGraphBuildBudget(env, problems)
 	boot.MeaningVectorPrewarm = meaningVectorPrewarm(env, problems)
@@ -289,6 +291,17 @@ func meaningVectorArms(env settingValues) (bool, error) {
 }
 
 var errHedgeBesideTheArms = errors.New("DISPATCH_SEARCH_HEDGE_AFTER and DISPATCH_MEANING_VECTOR_ARMS=on are both set: with the arms on, a search already runs its keyword read beside its vector arms on a second connection, and the hedge would repeat that read on a third; unset DISPATCH_SEARCH_HEDGE_AFTER or set DISPATCH_MEANING_VECTOR_ARMS=off")
+
+func settingOn(env settingValues, name string) (bool, error) {
+	switch value := env.get(name); value {
+	case "", "off":
+		return false, nil
+	case "on":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s=%q (expected on or off)", name, value)
+	}
+}
 
 func searchHedgeAfter(env settingValues) (time.Duration, error) {
 	raw := strings.TrimSpace(env.get("DISPATCH_SEARCH_HEDGE_AFTER"))

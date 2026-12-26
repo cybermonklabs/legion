@@ -714,4 +714,50 @@ func TestTheWorkerLogsEachItemItTookOnceItsBatchHasCommitted(t *testing.T) {
 			}
 		}
 	}
+	for _, commit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("caller commits %t", commit), func(t *testing.T) {
+			key := searchItemKey{"comment", uuid.NewString()}
+			searchItemsCommit(t, database, "write a caller-owned batch's comment",
+				[]searchItemsStatement{insertSearchComment(key.id, "A comment about the quokka.")})
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if taken, err := store.DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm); err != nil || taken != 1 {
+				t.Fatalf("the caller-owned batch took %d queue rows (%v), want one", taken, err)
+			}
+			var applied bool
+			if err := tx.QueryRow(ctx, `select exists (select from search_items where kind = $1 and id = $2)`,
+				key.kind, key.id).Scan(&applied); err != nil || !applied {
+				t.Fatalf("read the applied item in the caller's still-open transaction: %t, %v", applied, err)
+			}
+			if stamps := loggedSearchWrites(t, logged, store.SearchWriteTakenLine)[key]; len(stamps) != 0 {
+				t.Fatalf("the uncommitted batch logged %v, want no line", stamps)
+			}
+			if commit {
+				err = tx.Commit(ctx)
+			} else {
+				err = tx.Rollback(ctx)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := 0
+			if commit {
+				want = 1
+			}
+			if stamps := loggedSearchWrites(t, logged, store.SearchWriteTakenLine)[key]; len(stamps) != want {
+				t.Fatalf("the caller ended its transaction (commit %t) and logged %v, want %d lines", commit, stamps, want)
+			}
+			if !commit {
+				if taken, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm); err != nil || taken != 1 {
+					t.Fatalf("the batch after rollback took %d queue rows (%v), want one", taken, err)
+				}
+				if stamps := loggedSearchWrites(t, logged, store.SearchWriteTakenLine)[key]; len(stamps) != 1 {
+					t.Fatalf("the committed batch after rollback logged %v, want one line", stamps)
+				}
+			}
+		})
+	}
 }

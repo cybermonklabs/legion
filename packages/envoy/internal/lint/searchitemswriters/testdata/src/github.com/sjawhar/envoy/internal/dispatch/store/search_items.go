@@ -20,17 +20,17 @@ type Store struct {
 	Tx   pgx.Tx
 }
 
-// DrainSearchItemsQueue takes the lock through lockSearchItems, then writes through
+// DrainSearchItemsQueueIn takes the lock through lockSearchItems, then writes through
 // upsertSearchItems and deletes the rows of the items gone: the worker's batch, which a search's
 // drain runs past its stop.
-func (s *Store) DrainSearchItemsQueue(ctx context.Context) error {
-	if err := lockSearchItems(ctx, s.Tx); err != nil {
+func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx) error {
+	if err := lockSearchItems(ctx, tx); err != nil {
 		return err
 	}
-	if err := upsertSearchItems(ctx, s.Tx); err != nil {
+	if err := upsertSearchItems(ctx, tx); err != nil {
 		return err
 	}
-	return s.Tx.Exec(ctx, "delete from search_items s using unnest($1::text[]) as gone (id) where s.id = gone.id")
+	return tx.Exec(ctx, "delete from search_items s using unnest($1::text[]) as gone (id) where s.id = gone.id")
 }
 
 // FillSearchItems takes the lock in a function literal of its own, then writes through
@@ -100,4 +100,9 @@ func lockSearchItems(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	return nil
+}
+
+// DrainSearchItemsQueue runs the worker's batch in the store's transaction.
+func (s *Store) DrainSearchItemsQueue(ctx context.Context) error {
+	return DrainSearchItemsQueueIn(ctx, s.Tx)
 }

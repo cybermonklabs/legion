@@ -257,6 +257,18 @@ does a computed import outside a callback Playwright runs in the browser (`page.
 `bazel test //packages/dispatch:e2e_full_suite` runs the numbered real and stub groups.
 Their assignments are in `browser-groups.bzl`; standalone targets such as
 `//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
+Only groups split across multiple targets declare `e2e/shard-weights.json` as runtime data.
+The runner stages the tracked table beside `e2e/shard-reporter.ts`, without copying it into the generated import closure.
+
+Bazel runs the browser targets side by side, and none runs alone. Each full shard keeps its
+writable files in its own test directory and holds its loopback ports until its services stop.
+A target's `cpu:N` tag reserves the CPUs it uses at its busiest: a full shard runs one Playwright
+worker, with its own Dispatch stack, for each CPU it reserves (`_FULL_SHARD_WORKERS`, passed as
+`DISPATCH_E2E_CPU_BUDGET`), `e2e_chromium_alone` reserves the four CPUs of a CI test runner
+(its clock tests count main-thread time, which a test beside it would add to), and every other
+target reserves the 90th percentile of the cores it used alone, read once a second. Because no
+target uses much more than it reserves, the clock targets' bounds and the other targets'
+deadlines hold with the others running beside them.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
@@ -375,7 +387,12 @@ A stack's PostgreSQL comes from one of two variables. On a machine with Docker a
 `initdb` and `pg_ctl`. The sealed browser targets use the binaries Bazel declares. A run of more than one
 stack refuses to start when neither variable is set.
 Each stack's data lives in its own `worker-<i>` directory under the run's own
-temporary directory and goes with the run. Either way the server runs with
+temporary directory and goes with the run. With `DISPATCH_E2E_PG_BIN`, each
+stack starts from a copy of one template cluster. When the run names its server
+in `DISPATCH_E2E_SERVER_BIN` and serves one build, the template first takes that
+server's `migrate` (`e2e/migrate-database.sh`), so a stack's server boots on a
+migrated database instead of migrating its own; a run with Dispatch B of another
+build, or an IAP pair, migrates at each server's boot as before. Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a
@@ -1187,8 +1204,8 @@ Three clockless checks run in the regular `chromium` project:
 - `e2e/inbox-dismissed-scale.e2e.ts` checks the rendered window over 5,000 dismissals, cursor paging, keyboard selection and restoring a row.
 
 `chromium-alone` also runs `e2e/conversation-large.e2e.ts`, which holds the Conversation of an
-issue larger than the largest in production to every card drawn within 10 s of the press, with no
-long task over 500 ms, at 1440 px and at 390 px, and to a failed comments read that the tab says.
+issue larger than the largest in production to every card drawn, with no long task over 500 ms from
+the press on, at 1440 px and at 390 px, and to a failed comments read that the tab says.
 
 `chromium-alone` also runs `e2e/deep-documents.e2e.ts`, one row for each of the five deep corpus
 documents (the chained and nested lists, the 100-deep quotes and the 32-deep typed blocks).
@@ -1598,10 +1615,9 @@ and which keys close the list or pick a person: the six independent list groups 
 `table-controls-interactions` (the "Lists of options" section above). Hand on's list is that
 same list, so its Inbox move rows in `asked-of` and `issue-page-m` run in Chromium alone:
 this engine's Linux build focuses a pressed control as Chromium does (`e2e/safari-press.ts`).
-Focus at the phone Inbox options panel and the chips beside it: four
+Focus at the phone Inbox options panel and the chips beside it: three
 `table-controls-interactions` rows walk the chips by Tab, open the overflow panel and pick
-a chip by pointer, press Escape on the closed Inbox options trigger with selection active,
-and recover focus inside Inbox options when Mark all read goes.
+a chip by pointer, and recover focus inside Inbox options when Mark all read goes.
 A send held open across two in-app navigations, with the row's draft, its picker and its
 Reply held until the server answers: `keyboard-agents-picker`'s row back after the reader
 left mid-send, which carries `@webkit` alone because each of its six measured failures was

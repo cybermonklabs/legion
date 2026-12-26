@@ -144,12 +144,30 @@ SERVICES = {
         },
         data = [],
     ),
+    "clickhouse_volume_timeline": struct(
+        label = "//bazel/clickhouse:server_volume_timeline",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_timeline.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_timeline.http}",
+        },
+        data = [],
+    ),
     "clickhouse_ci_wait_volume": struct(
         label = "//bazel/clickhouse:server_volume_ci_wait_volume",
         env = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_ci_wait_volume.native}",
             "TELEMETRY_CLICKHOUSE_STATE": "migrated, CI volume filled",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_ci_wait_volume.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_github_use_volume": struct(
+        label = "//bazel/clickhouse:server_volume_github_use",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_github_use.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated, GitHub-use volume filled",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_github_use.http}",
         },
         data = [],
     ),
@@ -292,12 +310,12 @@ def service_test_tags(tags):
     (bazel/tools/test-docker.sh), where svcinit's ports for its servers are.
 
     An owner tagged no-sandbox keeps it, and stays external whatever cacheable
-    says, since its tests write outside the sandbox's writable paths. svcinit holds each port it
-    assigned until the server binds it (bazel/patches' rules_itest-hold-service-ports.patch), so its
-    servers on the host's loopback collide with no other test's. It is for a test whose servers
-    are its own while it still builds or runs host programs from the checkout (a chain that builds
-    a binary with the host's go, or runs the host's Claude Code under the runner's HOME): once
-    those reads are declared inputs, the test drops no-sandbox and runs in the sandbox."""
+    says, since its tests write outside the sandbox's writable paths. On Linux, svcinit keeps its
+    assigned ports reserved until it exits (bazel/patches/rules_itest-hold-service-ports.patch).
+    This tag is for a test that starts its own servers and builds or runs host programs from the
+    checkout. For example, it can build a binary with the host's Go or run Claude Code under the
+    runner's HOME. Once those reads are declared inputs, the test drops no-sandbox and runs in
+    the sandbox."""
     kept = without(tags, SANDBOX_EXITS + ["block-network"])
     if "no-sandbox" in tags:
         return kept + ([] if "external" in kept else ["external"]) + ["no-sandbox"]

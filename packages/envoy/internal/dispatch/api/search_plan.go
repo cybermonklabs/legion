@@ -15,7 +15,7 @@ import (
 
 // SearchPlanRequest names a search of the present as GET /api/v2/search-results takes it, by a
 // caller who sees every project and draws no display trees, with no project, filter or date, at
-// the default limit and offset 0.
+// the default limit and offset 0, with issue addition off (DISPATCH_SEARCH_ADDED_ISSUES=off).
 type SearchPlanRequest struct {
 	Words string
 	// Kind is "" for every kind, or one of issue, document, comment, ask and message.
@@ -168,7 +168,7 @@ func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPla
 	if read, err = countBM25(ctx, tx, parameters, read); err != nil {
 		return SearchPlan{}, fmt.Errorf("explain a search: run its capped count: %w", err)
 	}
-	plan.Arguments = searchBM25StatementArguments(plan.Arguments, read)
+	plan.Arguments = searchBM25StatementArguments(plan.Arguments, read, false)
 	if !request.KeywordsOnly {
 		var queue *meaningQueue
 		if len(arms) > 0 {

@@ -14,8 +14,8 @@ import (
 // SearchWriteCommittedLine is the line a process writes for each item a transaction of its own
 // queued on search_items_queue, once that transaction's commit has returned: the item's kind and
 // id, and committed_at, the moment the commit returned (RFC 3339 with nanoseconds, UTC).
-// SearchWriteTakenLine is the line DrainSearchItemsQueue writes for each item its batch applied to
-// search_items, once the batch's commit has returned, with the same attributes. For a write, the
+// SearchWriteTakenLine is the line a process writes for each item DrainSearchItemsQueueIn applied
+// to search_items, once the caller's commit has returned, with the same attributes. For a write, the
 // first taken line of its item at or after its committed line, less that committed line, is how
 // long the keyword index took to answer it.
 const (
@@ -32,7 +32,10 @@ const searchWriteStampsSetting = "dispatch.search_write_stamps"
 // separated by a space.
 const queuedSearchItemNotice = "dispatch: queued a searchable item"
 
-const queuedSearchItemsKey = "dispatch.store.queuedSearchItems"
+const (
+	queuedSearchItemsKey = "dispatch.store.queuedSearchItems"
+	takenSearchItemsKey  = "dispatch.store.takenSearchItems"
+)
 
 // stampSearchWrites has each connection that config opens set searchWriteStampsSetting in its
 // startup message, keep the items its notices name (noteQueuedSearchItem), and write
@@ -84,19 +87,23 @@ func (searchWriteStamps) TraceCopyFromEnd(_ context.Context, conn *pgx.Conn, dat
 }
 
 // settleQueuedSearchItems runs as each statement, batch or copy of conn ends. Where it left no
-// transaction open it ended one: the items its notices named committed where it succeeded and was
-// no commit that rolled back (whose tag is ROLLBACK), and are forgotten otherwise.
+// transaction open it ended one: queued and applied items are logged only where it succeeded and
+// was no commit that rolled back (whose tag is ROLLBACK), and are forgotten otherwise.
 func settleQueuedSearchItems(conn *pgconn.PgConn, tag pgconn.CommandTag, err error) {
 	custom := conn.CustomData()
-	queued, held := custom[queuedSearchItemsKey].([]SearchItemKey)
-	if !held || conn.TxStatus() != 'I' {
+	queued, _ := custom[queuedSearchItemsKey].([]SearchItemKey)
+	taken, _ := custom[takenSearchItemsKey].([]SearchItemKey)
+	if (len(queued) == 0 && len(taken) == 0) || conn.TxStatus() != 'I' {
 		return
 	}
 	delete(custom, queuedSearchItemsKey)
+	delete(custom, takenSearchItemsKey)
 	if err != nil || tag.String() == "ROLLBACK" {
 		return
 	}
-	logSearchItems(SearchWriteCommittedLine, queued, time.Now())
+	at := time.Now()
+	logSearchItems(SearchWriteCommittedLine, queued, at)
+	logSearchItems(SearchWriteTakenLine, taken, at)
 }
 
 // logSearchItems writes line once for each distinct item of items, with at as its committed_at.

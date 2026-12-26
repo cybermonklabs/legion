@@ -63,58 +63,60 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/v2rawquery"
 )
 
-// Analyzers is every code-rule analyzer of the module, sorted by name. An analyzer that holds no
-// rule and only gives other analyzers its facts or its result stays out of the list: the
-// multichecker runs it because the analyzers that require it are here.
-var Analyzers = []*analysis.Analyzer{
-	appendonly.Analyzer,
-	approvalreaders.Analyzer,
-	askedofexpr.Analyzer,
-	boardreadpath.Analyzer,
-	changekindarms.Analyzer,
-	changekinds.Analyzer,
-	changelocktakers.Analyzer,
-	cirecordwriters.Analyzer,
-	copylockorder.Analyzer,
-	copyrule.Analyzer,
-	decisionblock.Analyzer,
-	decisionsdoc.Analyzer,
-	deletedwriters.Analyzer,
-	dispatchboundary.Analyzer,
-	errorbody.Analyzer,
-	eventinsert.Analyzer,
-	eventtypes.Analyzer,
-	expectsreply.Analyzer,
-	fixtureimports.Analyzer,
-	formgate.Analyzer,
-	goingauthorrule.Analyzer,
-	headcuts.Analyzer,
-	headsreads.Analyzer,
-	indexwriters.Analyzer,
-	issuecolumns.Analyzer,
-	issueroute.Analyzer,
-	itemwriters.Analyzer,
-	keyedwrite.Analyzer,
-	livecommits.Analyzer,
-	lockwaits.Analyzer,
-	ownerlocks.Analyzer,
-	projectionwrites.Analyzer,
-	querykeys.Analyzer,
-	regexguard.Analyzer,
-	revieworder.Analyzer,
-	reviewwrite.Analyzer,
-	revisionfence.Analyzer,
-	routefiles.Analyzer,
-	schemawake.Analyzer,
-	searchcallers.Analyzer,
-	searchitemswriters.Analyzer,
-	searchlabel.Analyzer,
-	sessiontopics.Analyzer,
-	specgraphimports.Analyzer,
-	storereads.Analyzer,
-	storewriters.Analyzer,
-	threadwrites.Analyzer,
-	v2rawquery.Analyzer,
+// Analyzers returns every code-rule analyzer of the module, sorted by name.
+// An analyzer that holds no rule and only gives other analyzers its facts or its result
+// stays out of the list: the multichecker runs it because the analyzers that require it are here.
+func Analyzers() []*analysis.Analyzer {
+	return []*analysis.Analyzer{
+		appendonly.Analyzer,
+		approvalreaders.Analyzer,
+		askedofexpr.Analyzer,
+		boardreadpath.Analyzer,
+		changekindarms.Analyzer,
+		changekinds.Analyzer,
+		changelocktakers.Analyzer,
+		cirecordwriters.Analyzer,
+		copylockorder.Analyzer,
+		copyrule.Analyzer,
+		decisionblock.Analyzer,
+		decisionsdoc.Analyzer,
+		deletedwriters.Analyzer,
+		dispatchboundary.Analyzer,
+		errorbody.Analyzer,
+		eventinsert.Analyzer,
+		eventtypes.Analyzer,
+		expectsreply.Analyzer,
+		fixtureimports.Analyzer,
+		formgate.Analyzer,
+		goingauthorrule.Analyzer,
+		headcuts.Analyzer,
+		headsreads.Analyzer,
+		indexwriters.Analyzer,
+		issuecolumns.Analyzer,
+		issueroute.Analyzer,
+		itemwriters.Analyzer,
+		keyedwrite.Analyzer,
+		livecommits.Analyzer,
+		lockwaits.Analyzer,
+		ownerlocks.Analyzer,
+		projectionwrites.Analyzer,
+		querykeys.Analyzer,
+		regexguard.Analyzer,
+		revieworder.Analyzer,
+		reviewwrite.Analyzer,
+		revisionfence.Analyzer,
+		routefiles.Analyzer,
+		schemawake.Analyzer,
+		searchcallers.Analyzer,
+		searchitemswriters.Analyzer,
+		searchlabel.Analyzer,
+		sessiontopics.Analyzer,
+		specgraphimports.Analyzer,
+		storereads.Analyzer,
+		storewriters.Analyzer,
+		threadwrites.Analyzer,
+		v2rawquery.Analyzer,
+	}
 }
 
 // FactAnalyzers is every analyzer that declares facts and that an analyzer of Analyzers is or
@@ -122,7 +124,7 @@ var Analyzers = []*analysis.Analyzer{
 // that a vetted package imports: no other analyzer exports a fact, and go vet drops what that run
 // reports. One left out would leave its facts unwritten for every package that imports the one it
 // analyses, so the list is read off Analyzers and what each requires.
-var FactAnalyzers = declaringFacts(Analyzers)
+func FactAnalyzers() []*analysis.Analyzer { return declaringFacts(Analyzers()) }
 
 func declaringFacts(analyzers []*analysis.Analyzer) []*analysis.Analyzer {
 	var declaring []*analysis.Analyzer

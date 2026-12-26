@@ -57,6 +57,20 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_MEANING_VECTOR_ARMS": value}, `DISPATCH_MEANING_VECTOR_ARMS="`+value+`" (expected on or off)`)
 		}
 	},
+	"DISPATCH_SEARCH_ADDED_ISSUES": func(t *testing.T) {
+		for value, on := range map[string]bool{"": false, "off": false, "on": true} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_ADDED_ISSUES": value})
+			if boot.SearchAddedIssues != on {
+				t.Errorf("DISPATCH_SEARCH_ADDED_ISSUES=%q: SearchAddedIssues = %v, want %v", value, boot.SearchAddedIssues, on)
+			}
+			if options := appContextOptions(boot, routes.AppContextOptions{}); options.SearchAddedIssues != on {
+				t.Errorf("DISPATCH_SEARCH_ADDED_ISSUES=%q: the router is handed SearchAddedIssues = %v, want %v", value, options.SearchAddedIssues, on)
+			}
+		}
+		for _, value := range []string{"ON", "On", " on", "1", "true", "yes"} {
+			refusedWith(t, map[string]string{"DISPATCH_SEARCH_ADDED_ISSUES": value}, `DISPATCH_SEARCH_ADDED_ISSUES="`+value+`" (expected on or off)`)
+		}
+	},
 })
 
 // The boot refuses DISPATCH_SEARCH_HEDGE_AFTER beside DISPATCH_MEANING_VECTOR_ARMS=on, naming both

@@ -15,7 +15,7 @@ import (
 )
 
 var ProjectionWriteHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(?:` +
-	tableSchema + `)?(` + literalAlternation(slices.Sorted(maps.Keys(censustest.ProjectedColumns))) + `)\b`)
+	tableSchema + `)?(` + literalAlternation(slices.Sorted(maps.Keys(censustest.ProjectedColumns()))) + `)\b`)
 
 const tableSchema = `(?:\w+|"[^"]+")\.`
 
