@@ -108,6 +108,12 @@ type sharedTB struct {
 
 func (s *sharedTB) Cleanup(clean func()) { s.cleanups = append(s.cleanups, clean) }
 
+func (s *sharedTB) Helper() {
+	if s.TB != nil {
+		s.TB.Helper()
+	}
+}
+
 func (s *sharedTB) Errorf(format string, args ...any) {
 	s.failed = true
 	report := s.report
@@ -298,6 +304,7 @@ type Server struct {
 
 	mu        sync.Mutex
 	srv       *natsserver.Server
+	retiring  bool
 	jetStream bool
 	monitor   string
 	started   time.Time
@@ -718,6 +725,12 @@ func newServerIn(t testing.TB, parent, config string, serverArgs []string, authe
 	t.Cleanup(func() {
 		unregisterServer(address)
 		server.cleanup(t)
+		server.mu.Lock()
+		retiring := server.retiring
+		server.mu.Unlock()
+		if retiring {
+			return
+		}
 		server.relay.Close(t)
 		if err := os.RemoveAll(dir); err != nil {
 			t.Errorf("remove the test NATS server's directory: %v", err)
@@ -832,21 +845,26 @@ func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
 }
 
 type launching struct {
-	srv       *natsserver.Server
-	jetStream bool
-	routing   routeOptions
-	returned  chan struct{}
-	failed    <-chan struct{}
-	began     time.Time
-	starting  time.Time
-	started   time.Time
-	launched  bool
+	server      *Server
+	srv         *natsserver.Server
+	jetStream   bool
+	routing     routeOptions
+	returned    chan struct{}
+	failed      <-chan struct{}
+	began       time.Time
+	starting    time.Time
+	started     time.Time
+	transferred bool
 }
 
 func (s *Server) launch(t testing.TB) startTimes {
 	t.Helper()
 	launch := s.begin(t)
-	defer launch.abandon(t)
+	defer func() {
+		if launch.abandon() {
+			go launch.retire()
+		}
+	}()
 	return s.finish(t, launch)
 }
 
@@ -865,7 +883,7 @@ func (s *Server) begin(t testing.TB) *launching {
 	}
 	failed := s.log.newRun()
 	srv.SetLoggerV2(s.log, opts.Debug, opts.Trace, false)
-	launch := &launching{srv: srv, jetStream: opts.JetStream, routing: routeOptionsOf(opts), returned: make(chan struct{}), failed: failed, began: began, starting: observeBegin(), started: time.Now()}
+	launch := &launching{server: s, srv: srv, jetStream: opts.JetStream, routing: routeOptionsOf(opts), returned: make(chan struct{}), failed: failed, began: began, starting: observeBegin(), started: time.Now()}
 	go func() {
 		defer close(launch.returned)
 		srv.Start()
@@ -873,20 +891,25 @@ func (s *Server) begin(t testing.TB) *launching {
 	return launch
 }
 
-func (l *launching) abandon(t testing.TB) {
-	if l.launched {
-		return
+func (l *launching) abandon() bool {
+	if l.transferred {
+		return false
 	}
-	if end := boundOf(t); end.bounded {
-		expired := time.NewTimer(end.left())
-		select {
-		case <-l.returned:
-		case <-expired.C:
-		}
-		expired.Stop()
-	}
+	l.transferred = true
+	l.server.mu.Lock()
+	l.server.retiring = true
+	l.server.mu.Unlock()
+	return true
+}
+
+func (l *launching) retire() {
+	<-l.returned
 	l.srv.Shutdown()
 	l.srv.WaitForShutdown()
+	l.server.relay.Close(&sharedTB{})
+	if err := os.RemoveAll(filepath.Dir(l.server.configPath)); err != nil {
+		fmt.Fprintf(os.Stderr, "remove the abandoned test NATS server's directory: %v\n", err)
+	}
 }
 
 func (s *Server) finish(t testing.TB, launch *launching) startTimes {
@@ -910,7 +933,7 @@ func (s *Server) finish(t testing.TB, launch *launching) startTimes {
 	defer s.mu.Unlock()
 	s.srv = launch.srv
 	s.started = launch.started
-	launch.launched = true
+	launch.transferred = true
 	s.jetStream = launch.jetStream
 	s.routing = launch.routing
 	if addr := launch.srv.MonitorAddr(); addr != nil {

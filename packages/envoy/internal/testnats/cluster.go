@@ -158,17 +158,22 @@ func (l FileStoreLimit) startClusterAs(t testing.TB, parent string, n int, confi
 		relays[i] = routeRelay
 	}
 	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, fileStoreLimit: l, system: system, interest: map[int]*heldInterest{}}
-	t.Cleanup(cluster.dropInterest)
 	for i := range n {
 		server := newServerIn(t, parent, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+system.config()+config, []string{"-js"}, nil)
 		server.name = memberName(i)
 		cluster.Servers[i] = server
 	}
+	t.Cleanup(cluster.dropInterest)
 	launches := make([]*launching, n)
 	defer func() {
+		for i, launch := range launches {
+			if launch != nil && !launch.abandon() {
+				launches[i] = nil
+			}
+		}
 		for _, launch := range launches {
 			if launch != nil {
-				launch.abandon(t)
+				go launch.retire()
 			}
 		}
 	}()
@@ -681,13 +686,19 @@ func (p *routeProbe) dial(t testing.TB, c *Cluster, i int, srv *natsserver.Serve
 	if err != nil {
 		return fmt.Errorf("member %s's route probe: connect as the probe user: %w", c.Name(i), err)
 	}
+	returned := false
+	defer func() {
+		if !returned {
+			user.Close()
+		}
+	}()
 	id := srv.ID()
 	if _, err := user.Subscribe(routeProbeSubject+c.Name(i), func(msg *natsgo.Msg) { _ = msg.Respond([]byte(id)) }); err != nil {
-		user.Close()
 		return fmt.Errorf("member %s's route probe: answer at %s: %w", c.Name(i), routeProbeSubject+c.Name(i), err)
 	}
 	system := c.system.dial(t, c.Servers[i].URL())
 	p.members[i] = &probedMember{srv: srv, user: user, system: system}
+	returned = true
 	return nil
 }
 
