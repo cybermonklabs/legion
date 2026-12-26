@@ -849,34 +849,18 @@ type raisedItem struct {
 	id   string
 }
 
-// queueReplyListsRaise names the comment or ask itemID for the mark of each reply that names one
-// of its blocks (comment_list_mark, migration 20261213074229), which raises the watermark of the
-// reply's comment list and marks the reply with it. A reply carries the text of the block it
-// answers, and whether it is removed, read from these rows (ReplyBlocks): a block of the comment
-// it answers, or a part of the ask it was asked under. The list's validator stands on that
-// watermark (api's readCommentListBasis), and the triggers that mark a comment watch comments,
-// comment_mentions and comment_deliveries, none of which an index of an item's blocks writes. The
-// block-index reconciliation (IndexOwedItemBlocks), a re-index under this build's grammar
-// (ReindexOwed, ReindexScopeSource) and the restoration of a decided ask's wording (docs'
-// restoreWordings) write an item's blocks with no event and no row of those tables, so without
-// this mark a reader of the list kept the old text, or was answered 304 for it, until the list's
-// next write (INFRA-4345 R22). The mark names the reply, as a write of the reply's own row would,
-// so a list kept at the old watermark is read again from the marked rows (api's
-// commentList.continuedBy refuses a raise that marks no comment). A message's blocks are named by
-// message replies alone, and no message list answers under this watermark, so a message marks
-// nothing.
-//
-// The mark holds each list's watermark row until the transaction commits, and a writer of a
-// comment marks under the same row at its own commit, while it may hold a row this batch takes
-// later: the state row of the next item the batch indexes, an item of another owner where no one
-// owner lock covers the batch, as at the boot's restoration, which holds the copy locks alone. So
-// the batch marks every reply once, in one statement sent after every other statement of the
-// batch (store.WriteBatch.QueueLast), in the order of the replies' lists.
+// A reply list's validator must change when the text it quotes changes, even without a write to
+// a comment row. Hidden replies need the same invalidation, and comment_list_mark is private
+// maintenance, so this runs under the text index's owner rule. Watermark rows stay locked until
+// commit; taking them before another item's state lock can deadlock with a comment writer.
+// Every item therefore contributes to one sorted statement after the batch's other writes.
 func queueReplyListsRaise(b *store.WriteBatch, kind ItemKind, itemID string) {
 	if kind != ItemComment && kind != ItemAsk {
 		return
 	}
-	b.QueueLast(replyListsRaise, raisedItem{kind: kind, id: itemID}, replyListsRaiseStatement)
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+		b.QueueLast(replyListsRaise, raisedItem{kind: kind, id: itemID}, replyListsRaiseStatement)
+	})
 }
 
 // replyListsRaiseStatement is the one statement of the batch's mark over the items its indexes

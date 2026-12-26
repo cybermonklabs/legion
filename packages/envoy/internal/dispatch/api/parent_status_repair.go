@@ -22,7 +22,7 @@ func runParentStatusRepairAtBoot(ctx context.Context, deps Deps) (*server, error
 	if !deps.ParentStatusRule.On() {
 		return nil, nil
 	}
-	s := &server{deps: deps}
+	s := &server{deps: deps.systemWork()}
 	return s, s.repairParentStatuses(ctx)
 }
 

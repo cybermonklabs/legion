@@ -312,7 +312,7 @@ func reachStatement(commandOutcomes bool) string {
 	where ` + readablePost("$9", false) + `
 	union all
 	select 'comment', x.id from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", false) + `
-	where c.author->>'kind' = 'user' and ` + readablePost("$9", false) + `
+	where c.author->>'kind' = 'user' and ` + readableComment("$9", false) + `
 	union all
 	select 'message', x.id
 	from (

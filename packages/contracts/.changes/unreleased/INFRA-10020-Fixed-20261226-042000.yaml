@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch's generated API descriptions reflect protected reference, priority,
+  delivery and session-group reads, including missing answers for inaccessible
+  groups and omitted pull-request identities in merge reports.
+time: 2026-12-26T04:20:00Z
+custom:
+  Issue: INFRA-10020

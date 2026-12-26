@@ -894,11 +894,11 @@ func (s *server) persistSuggestions(ctx context.Context, source suggestionSource
 		batch.Queue(`
 			insert into write_suggestions
 				(source_kind, source_issue_key, source_artifact_id, source_ask_id, actor_kind, actor_id,
-				 role, rank, suggested_kind, suggested_id, suggested_issue_key)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+				 role, rank, suggested_kind, suggested_id, suggested_issue_key, suggested_project_key)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		`,
 			source.kind, nullableText(source.issueKey), nullableText(source.artifactID), nullableText(source.askID),
-			source.actor.Kind, source.actor.ID, r.role, r.rank, r.item.Kind, r.item.ID, suggestedIssueKey(r.item),
+			source.actor.Kind, source.actor.ID, r.role, r.rank, r.item.Kind, r.item.ID, suggestedIssueKey(r.item), nullableText(r.item.Owner.Project),
 		)
 	}
 	results := s.deps.Store.Pool.SendBatch(ctx, batch)

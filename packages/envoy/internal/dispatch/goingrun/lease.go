@@ -171,6 +171,10 @@ func savedHistory(ctx context.Context, tx pgx.Tx, id string) ([]SavedStep, bool,
 			select step, kind, note, case when step >= coalesce((select step from tail), 0) then body end as body,
 			  case when kind = 'tool' then body->'call' end as source
 			from going_run_steps where run_id = $1::uuid
+			union all
+			select distinct l.step, 'plan-row', 'Processed an approved change', null::jsonb, null::jsonb
+			from going_plan_landings l where l.run_id = $1::uuid
+			and not exists (select from going_run_steps s where s.run_id = l.run_id and s.step = l.step)
 		), sized as (
 			select coalesce(sum(octet_length(note) + coalesce(octet_length(body::text), 0) +
 			  coalesce(octet_length(source::text), 0)), 0) > $3 as too_large
@@ -235,10 +239,18 @@ func Renew(ctx context.Context, pool *store.Pool, id, instance, token string) (t
 	return until, tx.Commit(ctx)
 }
 
+type workerAdmissionKey struct{}
+
+// WithWorkerAdmission checks the worker's current source authority under the live lease's row
+// lock before storing a step, frame batch or terminal result.
+func WithWorkerAdmission(ctx context.Context, admit func(context.Context, pgx.Tx) error) context.Context {
+	return context.WithValue(ctx, workerAdmissionKey{}, admit)
+}
+
 // Acquire the row before checking the deadline so lock waits do not let an expired worker write.
 func lockLease(ctx context.Context, tx pgx.Tx, id, token string) error {
 	var held int
-	return tx.QueryRow(ctx, `
+	err := tx.QueryRow(ctx, `
 		with lease as materialized (
 			select lease_ends_at from going_runs
 			where id = $1::uuid and lease_token = $2::uuid and state = 'working'
@@ -246,6 +258,13 @@ func lockLease(ctx context.Context, tx pgx.Tx, id, token string) error {
 		)
 		select 1 from lease where lease_ends_at > clock_timestamp()
 	`, id, token).Scan(&held)
+	if err != nil {
+		return err
+	}
+	if admit, ok := ctx.Value(workerAdmissionKey{}).(func(context.Context, pgx.Tx) error); ok {
+		return admit(ctx, tx)
+	}
+	return nil
 }
 
 // WithLeasedPlan saves a proposal and publishes its event in the same transaction.

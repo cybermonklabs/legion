@@ -330,3 +330,15 @@ revoke execute on function delivery_mirror_deploy(), delivery_mirror_attribution
     delivery_pull_requests_changed(), delivery_runs_changed(), delivery_run_jobs_changed(),
     delivery_session_groups_changed(), delivery_settings_changed()
 from public;
+
+do $$
+begin
+    if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+        grant select (deploy_id, deploy_merge_sha, deploy_attributed_at)
+            on public.delivery_pull_requests to dispatch_reader;
+        grant select (repo, kind, judgement, claimed_at, half_cursor_at, half_cursor_id, half_cursor_ordinal)
+            on public.merge_bot_marks to dispatch_reader;
+        grant select (entries) on public.merge_bot_queue_reads to dispatch_reader;
+    end if;
+end
+$$;

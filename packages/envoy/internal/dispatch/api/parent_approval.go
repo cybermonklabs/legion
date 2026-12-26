@@ -125,7 +125,7 @@ func (s *server) recordParentApproval(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.ParentApproverRequired, "Only the child's parent architect can approve it. Use that session's proven credential.")
 		return
 	}
-	recorded, err := bearerSessionActor(r, actor, nil)
+	recorded, err := s.bearerSessionActor(r, actor, nil)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return

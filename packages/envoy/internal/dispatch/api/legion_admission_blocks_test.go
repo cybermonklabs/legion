@@ -68,3 +68,32 @@ func TestLegionAdmissionBlocksRouteReadsConfiguredProjects(t *testing.T) {
 	assertRankRouteRefusal(t, rig.send(t, scopedToken, http.MethodGet, path, nil), http.StatusForbidden, "PROJECT_SCOPE")
 	assertRankRouteRefusal(t, rig.serve(brokerRequest(t, http.MethodGet, path, nil, "", "")), http.StatusUnauthorized, "NO_IDENTITY")
 }
+
+func TestLegionAdmissionBlocksFilterProjectsAndIssueReferences(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedSnapshotReader(t, rig.database)
+	visible := rig.issue(t, brokerTestProject, "Visible admission issue", nil)
+	hidden := rig.issue(t, privateTestProject, "Hidden admission issue", nil)
+	for _, project := range []string{brokerTestProject, privateTestProject} {
+		requireTaken(t, "name the admission daemon", rig.asPerson(t, http.MethodPut,
+			"/api/v1/projects/"+project+"/legion/daemon",
+			map[string]any{"state_url": "http://legion-" + strings.ToLower(project) + ".internal:13370"}), http.StatusOK)
+		seedLegionObservation(t, rig.database, project, legion.AdmissionKey, legion.FieldAdmission,
+			fmt.Sprintf(`{"cap":2,"active":[%[1]q],"waiting":[%[1]q,%[2]q],"rank":{"order":[%[1]q,%[2]q]}}`, hidden, visible),
+			time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC))
+	}
+	rig.makePrivate(t)
+	const path = "/api/v2/legion/admission-blocks"
+	inside := rig.asPerson(t, http.MethodGet, path, nil)
+	requireTaken(t, "owner reads both admission blocks", inside, http.StatusOK)
+	if !strings.Contains(inside.Body.String(), hidden) {
+		t.Fatalf("owner admission control lacks %s: %s", hidden, inside.Body)
+	}
+	outside := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, snapshotReader)
+	requireTaken(t, "read visible admission blocks", outside, http.StatusOK)
+	if !strings.Contains(outside.Body.String(), visible) || strings.Contains(outside.Body.String(), hidden) ||
+		strings.Contains(outside.Body.String(), `"project":"`+privateTestProject+`"`) {
+		t.Errorf("admission blocks expose a hidden project or lose visible work: %s", outside.Body)
+	}
+}

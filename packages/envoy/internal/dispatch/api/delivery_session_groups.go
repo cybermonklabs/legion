@@ -188,6 +188,10 @@ func (s *server) writeSessionGroupError(w http.ResponseWriter, r *http.Request, 
 	var titled *delivery.SessionGroupNameIsTitleError
 	switch {
 	case errors.Is(err, delivery.ErrSessionGroupNotFound):
+		if requestAPIVersion(r) == apiV2 && (r.Method == http.MethodPatch || r.Method == http.MethodDelete) {
+			s.writeHandlerError(w, r, errorf(apicode.SessionGroupNotFound, "no session group %s", r.PathValue("id")))
+			return
+		}
 		writeError(w, r, apicode.SessionGroupNotFound, err.Error())
 	case errors.Is(err, delivery.ErrSessionGroupEmpty):
 		writeError(w, r, apicode.SessionGroupInput, err.Error())

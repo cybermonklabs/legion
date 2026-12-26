@@ -42,11 +42,11 @@ const (
 	documentSearchReleasePass = iota
 	sessionTitlesReleasePass
 	versionCountsReleasePass
+	taskRunStartsReleasePass
 	issueSessionsReleasePass
 	decisionsReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
-	repositoryOwnersReleasePass
 	deliveryRelationshipsReleasePass
 	dashboardReleasePass
 )
@@ -83,6 +83,19 @@ var releasePasses = [...]releasePass{
 				slog.Info("dispatch: filled artifact_version_counts for the artifacts stored before this release", "rows", filled)
 			}
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassVersionCountsFill, env.Build)
+		},
+	},
+	taskRunStartsReleasePass: {
+		Name: readiness.PassTaskRunStartsFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			filled, err := store.FillReadableTaskRunStarts(poolguard.WithTransactionTracking(ctx), env.Database.Pool)
+			if err != nil {
+				return err
+			}
+			if filled > 0 {
+				slog.Info("dispatch: filled task run starts for stored document versions", "rows", filled)
+			}
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassTaskRunStartsFill, env.Build)
 		},
 	},
 	issueSessionsReleasePass: {
@@ -123,15 +136,6 @@ var releasePasses = [...]releasePass{
 		Name: readiness.PassProjectOwners,
 		Run: func(ctx context.Context, env releasePassEnv) error {
 			return projectowners.EnsureProjectOwners(poolguard.WithTransactionTracking(ctx), env.Database.Pool, env.ProjectOwnerFallback, giveOwnerlessProject)
-		},
-	},
-	repositoryOwnersReleasePass: {
-		Name: readiness.PassRepositoryOwners,
-		Run: func(ctx context.Context, env releasePassEnv) error {
-			if err := env.Database.FillRepositoryOwners(ctx); err != nil {
-				return err
-			}
-			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassRepositoryOwners, env.Build)
 		},
 	},
 	deliveryRelationshipsReleasePass: {

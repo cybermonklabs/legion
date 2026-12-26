@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const childReopenRuleText = "In a listed project or below an issue of a listed project, only a person " +
@@ -86,7 +87,8 @@ func (call issueWriteCall) acceptancePreviousStatus(before, after model.Issue, c
 }
 
 func (call issueWriteCall) canUndoAcceptanceClose(ctx context.Context, q queryer, before model.Issue, chain []string) (undo, kept bool, err error) {
-	err = q.QueryRow(ctx, `
+	err = store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
 		with child_close as (
 			select id, payload->>'acceptance_previous_status' = $2 and actor->>'id' = $3
 				and (payload->>'closed_at')::timestamptz = $4 as matches
@@ -105,6 +107,7 @@ func (call issueWriteCall) canUndoAcceptanceClose(ctx context.Context, q queryer
 					and (closer.actor->>'kind' = 'user' or (closer.payload->>'closed_by_person')::boolean is true)
 			)
 	`, before.Key, *call.fields.Status, call.writer.actor.ID, before.ClosedAt, chain).Scan(&undo, &kept)
+	})
 	if err != nil {
 		return false, false, fmt.Errorf("read the current acceptance close of %s: %w", before.Key, err)
 	}

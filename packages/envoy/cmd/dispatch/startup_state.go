@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -66,7 +67,7 @@ type startupState struct {
 	agentStream    agentstream.Source
 	agentPublisher api.AgentPublisher
 
-	database                  *store.Store
+	database, requests        *store.Store
 	mergeWindow               []string
 	approvalCheck             mergewindow.ApprovalCheck
 	mergeableReadSince        time.Time
@@ -112,6 +113,7 @@ type startupState struct {
 	gitHubReadCopy         *githubreads.Copy
 	sweeper                *redeliver.Sweeper
 	ciReconcileInterval    time.Duration
+	ciRecordClock          clock.Clock
 	ciInstance             *registeredInstance
 	ciPollingAvailable     bool
 	ciPollingActive        atomic.Bool
@@ -162,7 +164,6 @@ type startupLeases struct {
 	checkStates             duty.Leases
 	bootRepairs             duty.Leases
 	legionFacts             duty.Leases
-	repositoryRekeys        duty.Leases
 	intake                  delivery.IntakeLeases
 	legionIntake            delivery.DurableLeases
 	ciIntake                delivery.DurableLeases
@@ -190,5 +191,4 @@ type startupWakes struct {
 	announcerMembership, announcerAnnounced           <-chan struct{}
 	privateProjects, eventStore                       <-chan struct{}
 	keptCounts                                        <-chan struct{}
-	repositoryRekeys                                  <-chan struct{}
 }

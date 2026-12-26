@@ -27,7 +27,6 @@ var proxyResponses = newResponseCache()
 type responseKey struct {
 	client *githubapp.Client
 	path   string
-	held   bool
 }
 
 type proxyResponse struct {

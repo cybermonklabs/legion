@@ -25,7 +25,7 @@ var keptSourceTriggerSpecs = []keptSourceTriggerSpec{
 	{table: "ask_blocks", events: []string{"update"}},
 	{table: "comment_blocks", events: []string{"update"}},
 	{table: "message_blocks", events: []string{"update"}},
-	{table: "graph_nodes", events: []string{"insert", "update"}},
+	{table: "graph_nodes", events: []string{"insert", "update", "delete"}},
 	{table: "refs", events: []string{"update"}},
 	{table: "graph_tuples", events: []string{"update"}},
 	{table: "block_refs", events: []string{"update"}},
@@ -97,6 +97,8 @@ func keptSourceVisibility(kind, id, parties string) string {
 	return strings.ReplaceAll(visible, "current_user <> 'dispatch_app'", "false")
 }
 
+// Author and credential deltas are counted apart, so neither holds a link whose source needs one and
+// whose target needs the other: an ask or a part reserved for its author is counted live.
 var keptSourceRestrictedSQL = func() string {
 	type linked struct {
 		table, kind, id, join string
@@ -130,7 +132,10 @@ var keptSourceRestrictedSQL = func() string {
 			and not (` + keptSourcePolicy("graph_nodes", "n", "s.parties") + `))
 		or (not ` + projectionKind("s.kind") + ` and not exists (select 1 from graph_nodes n where n.kind = s.kind and n.id = s.id)))
 		or exists (select 1 from ask_blocks target_part where target_part.ask_id::text = $1
-			and not (` + keptSourcePolicy("ask_blocks", "target_part", "'{}'::text[]") + `))`
+			and not (` + keptSourcePolicy("ask_blocks", "target_part", "'{}'::text[]") + `))
+		or exists (select 1 from targets t join graph_nodes target_node on target_node.kind = t.kind and target_node.id = t.id
+			where target_node.visibility = '` + graphstore.VisibilityAuthor + `'
+				or not (` + keptSourcePolicy("graph_nodes", "target_node", "'{}'::text[]") + `))`
 }()
 
 func keptSourceInvalidationSQL() string {
@@ -179,9 +184,15 @@ begin
   elsif tg_table_name = 'graph_nodes' then
     if tg_op <> 'INSERT' then
       perform public.backlink_mark_pending('graph_node', array[old.kind || ':' || old.id]);
+      if old.kind in ('ask', 'ask_block') then
+        perform public.backlink_mark_links(array[old.kind], array[old.id]);
+      end if;
     end if;
     if tg_op <> 'DELETE' then
       perform public.backlink_mark_pending('graph_node', array[new.kind || ':' || new.id]);
+      if new.kind in ('ask', 'ask_block') then
+        perform public.backlink_mark_links(array[new.kind], array[new.id]);
+      end if;
     end if;
   end if;
   return null;
@@ -206,43 +217,47 @@ revoke all on function public.dispatch_kept_count_source_changed() from public, 
 }
 
 func keptSourceTriggerWhen(name, event string, table store.RowSecurityTable, trackedKinds string) string {
-	switch event {
-	case "insert":
-		var restricted []string
-		if table.Reader {
-			restricted = append(restricted, "new.reader_person is not null")
-		}
-		if table.HasTargets() {
-			restricted = append(restricted, "coalesce(new.copied_owner_required, false)")
-		}
-		return "new.kind in (" + trackedKinds + ") and (" + strings.Join(restricted, " or ") + ")"
-	case "update":
-		var changes []string
-		if table.Reader {
-			changes = append(changes, "old.reader_person is distinct from new.reader_person")
-		}
-		if table.HasTargets() {
-			changes = append(changes, "old.copied_owner_required is distinct from new.copied_owner_required")
-		}
-		if name == "graph_nodes" {
-			var restricted []string
-			if table.Reader {
-				restricted = append(restricted, "old.reader_person is not null", "new.reader_person is not null")
-			}
-			if table.HasTargets() {
-				restricted = append(restricted, "coalesce(old.copied_owner_required, false)", "coalesce(new.copied_owner_required, false)")
-			}
-			return "(old.kind in (" + trackedKinds + ") or new.kind in (" + trackedKinds + ")) and (" +
-				strings.Join(changes, " or ") +
-				" or ((old.kind is distinct from new.kind or old.id is distinct from new.id) and (" +
-				strings.Join(restricted, " or ") + ")))"
-		}
-		if name == "refs" || name == "graph_tuples" || name == "block_refs" ||
-			name == "ask_block_refs" || name == "comment_block_refs" || name == "message_block_refs" {
-			return "(old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (" + strings.Join(changes, " or ") + ")"
-		}
-		return strings.Join(changes, " or ")
-	default:
+	if name == "graph_nodes" {
+		return keptNodeTriggerWhen(event, trackedKinds)
+	}
+	if event != "update" {
 		return ""
 	}
+	var changes []string
+	if table.Reader {
+		changes = append(changes, "old.reader_person is distinct from new.reader_person")
+	}
+	if table.HasTargets() {
+		changes = append(changes, "old.copied_owner_required is distinct from new.copied_owner_required")
+	}
+	if name == "refs" || name == "graph_tuples" || name == "block_refs" ||
+		name == "ask_block_refs" || name == "comment_block_refs" || name == "message_block_refs" {
+		return "(old.to_kind in ('ask', 'ask_block') or new.to_kind in ('ask', 'ask_block')) and (" + strings.Join(changes, " or ") + ")"
+	}
+	return strings.Join(changes, " or ")
+}
+
+// The fill of a node's empty protection columns changes no count, so only a protected row marks one.
+func keptNodeTriggerWhen(event, trackedKinds string) string {
+	protected := func(row string) string {
+		return "(" + row + ".kind in (" + trackedKinds + ") and (" + row + ".reader_person is not null" +
+			" or coalesce(" + row + ".copied_owner_required, false)" +
+			" or coalesce(cardinality(" + row + ".target_project_keys), 0) > 0" +
+			" or (" + row + ".kind in ('ask', 'ask_block') and " + row + ".visibility = '" + graphstore.VisibilityAuthor + "')))"
+	}
+	switch event {
+	case "insert":
+		return protected("new")
+	case "delete":
+		return protected("old")
+	}
+	return "(old.kind in (" + trackedKinds + ") or new.kind in (" + trackedKinds + ")) and (" +
+		"old.reader_person is distinct from new.reader_person" +
+		" or coalesce(old.copied_owner_required, false) is distinct from coalesce(new.copied_owner_required, false)" +
+		" or coalesce(old.target_project_keys, '{}') is distinct from coalesce(new.target_project_keys, '{}')" +
+		" or ((old.kind is distinct from new.kind or old.id is distinct from new.id) and (" +
+		protected("old") + " or " + protected("new") + "))" +
+		" or ((old.kind in ('ask', 'ask_block') or new.kind in ('ask', 'ask_block'))" +
+		" and (old.visibility = '" + graphstore.VisibilityAuthor + "' or new.visibility = '" + graphstore.VisibilityAuthor + "')" +
+		" and (old.visibility is distinct from new.visibility or old.made_by is distinct from new.made_by)))"
 }

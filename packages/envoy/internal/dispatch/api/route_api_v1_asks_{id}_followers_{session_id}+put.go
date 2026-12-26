@@ -4,12 +4,12 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodPut,
-	Pattern:     "/api/v1/asks/{id}/followers/{session_id}",
-	Auth:        authAny,
+	OwnerRules: []store.OwnerRule{store.OwnerStatesDerivedGraph},
+	Method:     http.MethodPut, Pattern: "/api/v1/asks/{id}/followers/{session_id}", Auth: authAny,
 	Sight:       sightPath,
 	Description: "Follow an ask (a credential holding the person scope for any session; every other for its own session alone).",
 	Handler:     (*server).followAsk,

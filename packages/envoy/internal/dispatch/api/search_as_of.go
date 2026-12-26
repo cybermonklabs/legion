@@ -205,11 +205,12 @@ const (
 
 var searchAsOfPostArms = [...]string{
 	"\n" + searchAsOfCommentArm + `, q
-   where c.kind = 'comment' and ` + searchOneProject.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") +
+   where c.kind = 'comment' and ` + searchOneProject.of("coalesce(i.project_key, p.key)") + ` and ` +
+		searchAsOfOwnedReadable("(coalesce(i.project_key, p.key) is not null)", "coalesce(i.project_key, p.key)", searchAsOfSourceReadable("comments", "c")) +
 		searchAsOfPostRowFilters("i.status", "c", searchAsOfEditedAt("comments", "c.id")),
 	"\n" + searchAsOfAskArm + `, q
    where k.kind = 'ask' and ($2 = '' or ` + searchAsOfAskProject + ` = $2) and ` +
-		searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskDocumentProject+" is not null)", searchAsOfAskProject, searchAsOfAskDocumentSession) +
+		searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskDocumentProject+" is not null)", searchAsOfAskProject, searchAsOfSourceReadable("asks", "k")) +
 		searchAsOfPostRowFilters("i.status", "k", searchAsOfEditedAt("asks", "k.id")),
 	"\n" + searchAsOfMessageArm + `, q
    where m.kind = 'message' and ` + searchOneProject.ofReadable("i.project_key") +
@@ -248,10 +249,6 @@ var searchAsOfAskProject = `coalesce(i.project_key, ` + searchAsOfAskDocumentPro
 
 const searchAsOfAskDocumentProject = `(
            select p.key from artifacts a join projects p on p.key = a.project_key
-            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id)))`
-
-const searchAsOfAskDocumentSession = `(
-           select a.session_id from artifacts a
             where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id)))`
 
 func searchAsOfDocumentLegs(cut string) string {
@@ -388,7 +385,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                 from public.asks k
                 join `+searchAsOfVersionThen("ask", "k", cut)+`
                   on v.body = k.question || ' ' || ask_search_suffix(k.options, k.answer), q
-               where `+searchAsOfVisibleItem("ask", "k.id::text", seen)+askProject+" and "+searchAsOfOwnedReadable("(v.project_key is not null)", "v.project_key", searchAsOfAskSessionNow)+searchAuthorFilter("k.author"),
+               where `+searchAsOfVisibleItem("ask", "k.id::text", seen)+askProject+" and "+searchAsOfOwnedReadable("(v.project_key is not null)", "v.project_key", searchStoredReadable("asks", "k"))+searchAuthorFilter("k.author"),
 			searchAsOfAskWindowProject(cut, scope)+searchAsOfPostFilters("asks", cut), searchWindowLimit)) + `,
 ` + searchMeaningAskProjection
 	message := searchAsOfKeptIssues("message", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers`,
@@ -482,19 +479,22 @@ func searchAsOfIssueProject(key string) string {
 	return "(select present_issue.project_key from public.issues present_issue where present_issue.key = " + key + ")"
 }
 
-var searchSeesEveryProject = `(select ` + access.EveryProjectClause(searchViewer) + `)`
+var searchSeesEveryProject = `(select ` + access.ViewerFlag(searchViewer, "all") + ` or
+  public.dispatch_projects_cover_all(array(
+    select jsonb_array_elements_text(coalesce(` + searchViewer + `::jsonb->'sees', '[]'::jsonb)))))`
 
 func searchAsOfReadable(project string) string {
 	return searchPlanNeutral(`(case when ` + searchSeesEveryProject + ` then true else ` + searchReadable(project) + ` end)`)
 }
 
-func searchAsOfOwnedReadable(owned, project, session string) string {
-	return searchPlanNeutral(`(case when ` + owned + ` then ` + searchAsOfReadable(project) +
-		` else ` + access.OwnedRowClause("null::text", session, searchViewer) + ` end)`)
+func searchAsOfOwnedReadable(owned, project, source string) string {
+	return searchPlanNeutral(`(` + source + ` and (case when ` + owned + ` then ` + searchAsOfReadable(project) + ` else true end))`)
 }
 
-const searchAsOfAskSessionNow = `(select owned_document.session_id from public.artifacts owned_document
-                   where owned_document.id = coalesce(k.artifact_id, k.block_artifact_id))`
+func searchAsOfSourceReadable(table, post string) string {
+	return `exists (select from public.` + table + ` present_post where present_post.id = ` + post + `.id and ` +
+		searchStoredReadable(table, "present_post") + `)`
+}
 
 const searchAsOfProjectIssues = `(select present_issue.key from public.issues present_issue where present_issue.project_key = $2)`
 

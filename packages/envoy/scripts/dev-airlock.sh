@@ -6,6 +6,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib/rig-banner.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
 . "$SCRIPT_DIR/lib/pg-url.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/await.sh
+. "$SCRIPT_DIR/lib/await.sh"
+await_as dev-airlock ' (see %s)'
 
 usage() {
   cat <<'EOF'
@@ -69,6 +72,7 @@ WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agent-secrets-airlock.XXXXXX")"
 STANDS_DIR="$WORK_DIR/stands"
 STANDS_JSON="$WORK_DIR/stands.json"
 STANDS_LOG="$WORK_DIR/stands.log"
+DEV_BROKER_OUT="$WORK_DIR/dev-broker.out"
 DEV_BROKER_LOG="$WORK_DIR/dev-broker.log"
 PROFILES_FILE="$WORK_DIR/profiles.json"
 MEMORY_SECRETS_FILE="$WORK_DIR/memory-secrets.json"
@@ -191,21 +195,25 @@ else
 fi
 
 DEV_BROKER_PID=""
+DEV_BROKER_COPIER=""
 RENEW_PID=""
 STANDS_PID=""
 API_FRONT_PID=""
 PROXY_FRONT_PID=""
+FRONT_PID=""
 BROKER_PIDS=()
 CREATED_DB=false
 
 cleanup() {
   local pid
-  for pid in "$RENEW_PID" "${BROKER_PIDS[@]+"${BROKER_PIDS[@]}"}" "$API_FRONT_PID" "$PROXY_FRONT_PID" "$STANDS_PID" "$DEV_BROKER_PID"; do
+  await_stop_line
+  for pid in "$RENEW_PID" "${BROKER_PIDS[@]+"${BROKER_PIDS[@]}"}" "$API_FRONT_PID" "$PROXY_FRONT_PID" "$FRONT_PID" "$STANDS_PID" "$DEV_BROKER_PID"; do
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
       kill "$pid" 2>/dev/null || true
       wait "$pid" 2>/dev/null || true
     fi
   done
+  [ -z "$DEV_BROKER_COPIER" ] || wait "$DEV_BROKER_COPIER" 2>/dev/null || true
   if [ "$CREATED_DB" = true ]; then
     if admin_psql -c "drop database if exists ${DB_NAME};" 2>/dev/null; then
       echo "dev-airlock: dropped this instance's database $DB_NAME in $POSTGRES_WHERE" >&2
@@ -220,31 +228,19 @@ trap cleanup EXIT
 echo "dev-airlock: workdir $WORK_DIR" >&2
 
 echo "dev-airlock: starting dev-broker.sh (Postgres, dev-oidc-issuer, its broker)..." >&2
+: >"$DEV_BROKER_OUT"
 : >"$DEV_BROKER_LOG"
-bash "$SCRIPT_DIR/dev-broker.sh" > >(trap '' TERM INT; exec tee -a "$DEV_BROKER_LOG" >&2) 2>&1 &
+bash "$SCRIPT_DIR/dev-broker.sh" >>"$DEV_BROKER_OUT" 2>&1 &
 DEV_BROKER_PID=$!
+(trap '' TERM INT; while kill -0 "$DEV_BROKER_PID" 2>/dev/null; do cat; sleep 0.2; done; cat) <"$DEV_BROKER_OUT" |
+  (trap '' TERM INT; exec tee -a "$DEV_BROKER_LOG" >&2) &
+DEV_BROKER_COPIER=$!
 
-await() {
-  local what="$1" seconds="$2" file="$3" pattern="$4" watch="${5:-}" waited=0
-  while [ "$waited" -lt "$((seconds * 2))" ]; do
-    if grep -qE "$pattern" "$file" 2>/dev/null; then
-      return 0
-    fi
-    if [ -n "$watch" ] && ! kill -0 "$watch" 2>/dev/null; then
-      echo "dev-airlock: $what exited during startup (see $file)" >&2
-      exit 1
-    fi
-    sleep 0.5
-    waited=$((waited + 1))
-  done
-  echo "dev-airlock: $what did not happen within ${seconds}s (see $file)" >&2
-  exit 1
-}
-
-await "dev-broker.sh" 300 "$DEV_BROKER_LOG" "^${DEV_BROKER_BANNER[1]//./\\.}\$" "$DEV_BROKER_PID"
+await_until "dev-broker.sh" "dev-broker.sh" "$DEV_BROKER_PID" "$DEV_BROKER_LOG" \
+  "the copier of dev-broker.sh's output" "$DEV_BROKER_COPIER" "$DEV_BROKER_OUT" \
+  -- grep -qsE "^${DEV_BROKER_BANNER[1]//./\\.}\$" "$DEV_BROKER_LOG"
 
 first_match() { grep -oEm1 "$1" "$2" 2>/dev/null | head -n1 || true; }
-logged_addr() { jq -Rnr --arg message "$1" '[inputs | fromjson? | select(.message == $message) | .addr][0] // empty' "$2" 2>/dev/null || true; }
 
 BASE_DIR="$(rig_banner_value "$DEV_BROKER_LOG" "${DEV_BROKER_BANNER[@]}" DEV_BROKER_DIR)"
 if [ -z "$BASE_DIR" ] || [ ! -d "$BASE_DIR" ]; then
@@ -336,7 +332,7 @@ fi
 "$STANDS_BIN" "${STANDS_ARGS[@]}" \
   >"$STANDS_JSON" 2> >(trap '' TERM INT; exec tee -a "$STANDS_LOG" >&2) &
 STANDS_PID=$!
-await "dev-airlock-stands" 60 "$STANDS_LOG" 'stands listening records=' "$STANDS_PID"
+await "dev-airlock-stands" "$STANDS_LOG" 'stands listening records=' "$STANDS_PID"
 
 stand() { jq -r "$1" "$STANDS_JSON"; }
 CA_CERT_FILE="$(stand .ca_cert_file)"
@@ -501,7 +497,6 @@ chmod 600 "$MEMORY_SECRETS_FILE"
 printf '%s' "$AZURE_FEDERATED_TOKEN" >"$AZURE_TOKEN_FILE"
 chmod 600 "$AZURE_TOKEN_FILE"
 
-FRONT_PID=""
 start_front() {
   local name="$1" listen_json="$2" log="$3" backends="$4"
   : >"$log"
@@ -509,7 +504,7 @@ start_front() {
   "$STANDS_BIN" front --listen 127.0.0.1:0 --backends-file "$backends" \
     >"$listen_json" 2> >(trap '' TERM INT; exec tee -a "$log" >&2) &
   FRONT_PID=$!
-  await "the $name front" 30 "$log" 'front listening addr=' "$FRONT_PID"
+  await "the $name front" "$log" 'front listening addr=' "$FRONT_PID"
 }
 echo "dev-airlock: starting the API and proxy fronts..." >&2
 start_front "API" "$API_FRONT_JSON" "$API_FRONT_LOG" "$API_BACKENDS"
@@ -585,8 +580,11 @@ for n in $(seq 1 "$BROKER_COUNT"); do
   start_broker "$n" "$log"
 done
 for n in $(seq 1 "$BROKER_COUNT"); do
-  await "broker $n" 120 "${BROKER_LOGS[n]}" '"message":"airlock proxy listening"' "${BROKER_PIDS[n]}"
-  await "broker $n's intermediate" 60 "${BROKER_LOGS[n]}" '"message":"proxy intermediate"' "${BROKER_PIDS[n]}"
+  await_message "broker $n" "${BROKER_LOGS[n]}" 'airlock proxy listening' "${BROKER_PIDS[n]}"
+  await_until "broker $n's intermediate from dev-airlock-stands' CA stand" \
+    "broker $n" "${BROKER_PIDS[n]}" "${BROKER_LOGS[n]}" \
+    dev-airlock-stands "$STANDS_PID" "$STANDS_LOG" \
+    -- log_record "${BROKER_LOGS[n]}" message 'proxy intermediate'
   BROKER_API_ADDRS[n]="$(logged_addr 'broker listening' "${BROKER_LOGS[n]}")"
   BROKER_PROXY_ADDRS[n]="$(logged_addr 'airlock proxy listening' "${BROKER_LOGS[n]}")"
   if [ -z "${BROKER_API_ADDRS[n]}" ] || [ -z "${BROKER_PROXY_ADDRS[n]}" ]; then
@@ -598,18 +596,11 @@ done
 printf '%s\n' "${BROKER_API_ADDRS[@]}" >"$API_BACKENDS"
 printf '%s\n' "${BROKER_PROXY_ADDRS[@]}" >"$PROXY_BACKENDS"
 
-ready=false
-for _ in $(seq 1 60); do
-  if curl -sf "${API_FRONT_URL}/healthz" >/dev/null 2>&1; then
-    ready=true
-    break
-  fi
-  sleep 0.5
+HEALTHZ_WATCHED=("the API front" "$API_FRONT_PID" "$API_FRONT_LOG")
+for n in "${!BROKER_PIDS[@]}"; do
+  HEALTHZ_WATCHED+=("broker $n" "${BROKER_PIDS[n]}" "${BROKER_LOGS[n]}")
 done
-if [ "$ready" != true ]; then
-  echo "dev-airlock: the API front never answered /healthz within 30s" >&2
-  exit 1
-fi
+await_until "the API front to answer /healthz" "${HEALTHZ_WATCHED[@]}" -- answers_healthz "$API_FRONT_URL" "$API_FRONT_PID" "${BROKER_PIDS[@]}"
 
 echo "dev-airlock: enrolling a pod session..." >&2
 mkdir -p "$KEY_DIR"
@@ -643,6 +634,7 @@ for n in $(seq 1 "$BROKER_COUNT"); do
   BROKER_BANNER+="  broker $n:            api ${BROKER_API_ADDRS[n]}, proxy ${BROKER_PROXY_ADDRS[n]}, pid ${BROKER_PIDS[n]}, log ${BROKER_LOGS[n]}"
 done
 BROKER_BANNER+=$'\n'"  session renewer:     pid $RENEW_PID, agent-secrets renew --pod-token-file $POD_TOKEN_FILE, log $RENEW_LOG"
+BROKER_BANNER+=$'\n'"  dev-airlock-stands:  pid $STANDS_PID, log $STANDS_LOG"
 
 cat <<EOF
 

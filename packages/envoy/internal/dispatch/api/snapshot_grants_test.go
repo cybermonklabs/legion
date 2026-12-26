@@ -119,17 +119,17 @@ func TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 		} {
 			t.Run(version+"/"+route.name, func(t *testing.T) {
 				t.Parallel()
-				hook := &relationshipSnapshotTrace{}
+				hook := &relationshipSnapshotTrace{t: t}
 				rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
 				seedSnapshotReader(t, rig.database)
 				blocked := rig.issue(t, brokerTestProject, "Blocked by a later lender", nil)
 				setBoardRank(t, rig.database, blocked, "t")
 				relations := relationshipSnapshotFixtures(t, rig)
-				hook.beforeRead = func(ctx context.Context, conn *pgx.Conn) {
+				hook.beforeRead = func(t *testing.T, ctx context.Context, conn *pgx.Conn) {
 					assertRelationshipSnapshot(t, ctx, conn, snapshotReader, "", "", true, false, relations)
 				}
 				var lender string
-				hook.act = func() {
+				hook.afterViewer = func(t *testing.T) {
 					takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
 					lender = rig.issue(t, privateTestProject, lenderTitle, map[string]any{"blocked_by": []string{blocked}})
 					setBoardRank(t, rig.database, lender, "a")
@@ -184,12 +184,12 @@ func TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T)
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			t.Parallel()
-			hook := &afterTheViewerRead{}
+			hook := &relationshipSnapshotTrace{t: t}
 			rig := newControllerAPIRig(t, testServerOptions{tracer: hook})
 			seedSnapshotReader(t, rig.database)
 			rig.publishRevision(t, brokerTestProject, nil, 0)
 			rig.publishRevision(t, brokerTestProject, new(before), 1)
-			hook.act = func() {
+			hook.afterViewer = func(t *testing.T) {
 				takeProjectFromTheReader(t, rig.database, rig.deps.Events, brokerTestProject)
 				seedExec(t, rig.database, "a binding written after the revoke",
 					`update project_controllers set session = $2, status_session = $2 where project_key = $1`, brokerTestProject, after)
@@ -212,7 +212,7 @@ func TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T)
 			if owner := rig.readController(t, brokerTestProject); owner.Session == nil || *owner.Session != after {
 				t.Fatalf("control: %s's read of the controller answers %+v, want the binding %s", brokerTestPerson, owner, after)
 			}
-			requireTwoViewerReads(t, rig.served, hook, path+" as "+brokerTestPerson, func() int {
+			requireTwoViewerReads(t, rig.served, &hook.afterTheViewerRead, path+" as "+brokerTestPerson, func() int {
 				return rig.asPerson(t, http.MethodGet, path, nil).Code
 			})
 		})
@@ -225,7 +225,7 @@ func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 	seedSnapshotReader(t, rig.database)
 	takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
 	reader := model.BrowserActor(snapshotReader)
-	read := func(hold bool) (model.Viewer, model.Viewer) {
+	read := func(hold, transaction bool) (model.Viewer, model.Viewer) {
 		t.Helper()
 		ctx := withRequestViewer(context.Background(), reader)
 		gate, err := rig.served.requestViewer(ctx)
@@ -235,12 +235,16 @@ func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 		if hold {
 			holdListedProject(ctx, gate, privateTestProject)
 		}
-		tx, err := rig.database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-		if err != nil {
-			t.Fatal(err)
+		var q store.Queryer = rig.database.Pool
+		if transaction {
+			tx, err := rig.database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.WithoutCancel(ctx))
+			q = tx
 		}
-		defer tx.Rollback(context.WithoutCancel(ctx))
-		ctx, own, err := snapshotViewerOf(ctx, tx)
+		ctx, own, err := snapshotViewerOf(ctx, q)
 		if err != nil {
 			t.Fatalf("the snapshot's read of %s: %v", snapshotReader, err)
 		}
@@ -250,15 +254,17 @@ func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 		}
 		return own, held
 	}
-	own, held := read(true)
-	if slices.Contains(own.Sees, privateTestProject) || !slices.Contains(own.Sees, brokerTestProject) {
-		t.Errorf("the snapshot's read answers %v, want %s's own read: %s and not %s", own.Sees, snapshotReader, brokerTestProject, privateTestProject)
-	}
-	if slices.Contains(held.Sees, privateTestProject) || !slices.Equal(held.Sees, own.Sees) {
-		t.Errorf("the snapshot context kept a write-only listed hold: %v, want raw %v", held.Sees, own.Sees)
-	}
-	if _, unheld := read(false); slices.Contains(unheld.Sees, privateTestProject) {
-		t.Errorf("control: a request that holds no project reads %v after the snapshot's read, want no %s", unheld.Sees, privateTestProject)
+	for _, transaction := range []bool{true, false} {
+		own, held := read(true, transaction)
+		if slices.Contains(own.Sees, privateTestProject) || !slices.Contains(own.Sees, brokerTestProject) {
+			t.Errorf("transaction %t: the snapshot's read answers %v, want %s's own read: %s and not %s", transaction, own.Sees, snapshotReader, brokerTestProject, privateTestProject)
+		}
+		if slices.Contains(held.Sees, privateTestProject) || !slices.Equal(held.Sees, own.Sees) {
+			t.Errorf("transaction %t: the snapshot context kept a write-only listed hold: %v, want raw %v", transaction, held.Sees, own.Sees)
+		}
+		if _, unheld := read(false, transaction); slices.Contains(unheld.Sees, privateTestProject) {
+			t.Errorf("control, transaction %t: a request that holds no project reads %v after the snapshot's read, want no %s", transaction, unheld.Sees, privateTestProject)
+		}
 	}
 	stands := model.Viewer{Sees: []string{brokerTestProject}, AnyPrivate: true}
 	if _, viewer, err := snapshotViewerOf(withHeldViewer(context.Background(), stands), nil); err != nil || !slices.Equal(viewer.Sees, stands.Sees) {

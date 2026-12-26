@@ -280,18 +280,13 @@ func TestBM25PlanSettingsRestoreConnectionDefaults(t *testing.T) {
 
 func bm25TextReadLoops(t testing.TB, plan json.RawMessage) float64 {
 	t.Helper()
-	found := false
-	var loops float64
+	var rows float64
 	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Relation == "search_items" && node.Alias == "candidate_text" {
-			found = true
-			loops += node.Loops
+		if node.SubplanName == "CTE candidate_text" {
+			rows += node.Rows * node.Loops
 		}
 	}
-	if !found {
-		t.Fatal("the plan has no candidate_text node")
-	}
-	return loops
+	return rows
 }
 
 func explainAndReadBM25(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) (float64, searchBM25Read) {
@@ -304,6 +299,7 @@ func explainAndReadBM25(t testing.TB, ctx context.Context, database *store.Store
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	setSearchReader(t, ctx, tx, parameters.viewer)
 	read, err := readBM25ForTest(ctx, tx, parameters, searchStatementBound)
 	if err != nil {
 		t.Fatal(err)

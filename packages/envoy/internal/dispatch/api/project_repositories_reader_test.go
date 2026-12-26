@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -173,4 +174,62 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 			t.Errorf("GET /ws/live answered %d %s, want the token past its credential check", live.Code, firstLine(live.Body.String()))
 		}
 	})
+}
+
+// TestAListedReaderReadsAPrivateProjectsRepositoriesUnderRowSecurity verifies that a listed
+// repository reader receives a private project's complete repository list when row security hides
+// that project, while missing projects stay generic and unlisted callers remain refused.
+func TestAListedReaderReadsAPrivateProjectsRepositoriesUnderRowSecurity(t *testing.T) {
+	t.Parallel()
+	issuer := newServiceTokenIssuer(t)
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
+		oidc:                     issuer.verifier(t),
+		projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
+	})
+	seedPrivateProjectIssues(t, handler, database)
+	seedExec(t, database, "the private project's pull request head", `
+		insert into pull_request_heads (repo, number, head_sha, state, issue_key)
+		values ('Acme/Heads', 1, '1111111111111111111111111111111111111111', 'open', 'PRIV-1')`)
+	seedExec(t, database, "the private project's merged pull request", `
+		insert into delivery_pull_requests (repo, number, title, url, author, merged_at, issue_key)
+		values ('acme/merged', 4, 'Merged', 'https://example.test/pull/4', 'alice', now(), 'PRIV-1')`)
+	seedExec(t, database, "the private project's pull request link", `
+		insert into issue_external_links (issue_key, url, kind)
+		values ('PRIV-1', 'https://GitHub.com/Acme/Linked/pull/7', 'url')`)
+	holdToProjects(t, database, map[string]string{
+		"projects":               "key",
+		"issues":                 "project_key",
+		"pull_request_heads":     projectOfKey("issue_key"),
+		"delivery_pull_requests": projectOfKey("issue_key"),
+		"issue_external_links":   projectOfKey("issue_key"),
+	})
+
+	const target = "/api/v2/access/projects/PRIV/repositories"
+	const wantBody = `{"project":"PRIV","repositories":["acme/gadgets","acme/heads","acme/linked","acme/merged","acme/widgets","other/thing"]}` + "\n"
+	listed := issuer.mintAs(t, projectRepositoryReader)
+	read := agentRequest(t, handler, http.MethodGet, target, nil, listed)
+	if read.Code != http.StatusOK || read.Body.String() != wantBody {
+		t.Fatalf("GET %s as listed reader answered %d %q, want 200 %q", target, read.Code, read.Body.String(), wantBody)
+	}
+
+	missing := agentRequest(t, handler, http.MethodGet, "/api/v2/access/projects/GONE/repositories", nil, listed)
+	if code, _ := refusalOf(t, missing); missing.Code != http.StatusNotFound || code != apicode.ProjectNotFound.Name() {
+		t.Errorf("GET missing project as listed reader answered %d %s, want 404 PROJECT_NOT_FOUND", missing.Code, missing.Body.String())
+	}
+
+	unlisted := agentRequest(t, handler, http.MethodGet, target, nil, issuer.mint(t, serviceTokenAudience))
+	if code, _ := refusalOf(t, unlisted); unlisted.Code != http.StatusUnauthorized || code != apicode.Unauthorized.Name() {
+		t.Errorf("GET %s as unlisted service token answered %d %s, want 401 UNAUTHORIZED", target, unlisted.Code, unlisted.Body.String())
+	}
+	if body := unlisted.Body.String(); strings.Contains(body, "acme/") || strings.Contains(body, "other/thing") {
+		t.Errorf("unlisted refusal disclosed repositories: %s", body)
+	}
+
+	person := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	if code, _ := refusalOf(t, person); person.Code != http.StatusForbidden || code != apicode.ProjectRepositoryReaderRequired.Name() {
+		t.Errorf("GET %s as signed-in person answered %d %s, want 403 PROJECT_REPOSITORY_READER_REQUIRED", target, person.Code, person.Body.String())
+	}
+	if body := person.Body.String(); strings.Contains(body, "acme/") || strings.Contains(body, "other/thing") {
+		t.Errorf("person refusal disclosed repositories: %s", body)
+	}
 }

@@ -123,6 +123,5 @@ func (state *startupState) configureWakes() {
 		privateProjects:        privateProjectsWake,
 		eventStore:             eventStoreWake,
 		keptCounts:             keptCountsWake,
-		repositoryRekeys:       listenerHub.Wake(store.RepositoryRekeysChannel),
 	}
 }

@@ -14,8 +14,12 @@ paths:
   - packages/envoy/internal/cistore/verify_watch_test.go
   - packages/envoy/internal/cistore/verify_watch_listing_test.go
   - packages/envoy/internal/cistore/verify_watch_stall_test.go
+  - packages/envoy/internal/cistore/verify_window_test.go
   - packages/envoy/internal/cistore/marks.go
   - packages/envoy/internal/cistore/marks_test.go
   - packages/envoy/dispatchwire/checks
   - packages/envoy/dispatchwire/events/checks.go
 ---
+
+A carried result keeps the selected source result's project and party restrictions with its copied run, surface and negative control.
+Check-obligation triggers read all affected evidence as their owner without granting requests direct access to server work.

@@ -23,6 +23,20 @@ func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) error {
 	return p.pool.QueryRow(ctx, sql, args...)
 }
 
+func (p *Pool) query(ctx context.Context, owner bool, sql string, args []any) error {
+	if owner {
+		return p.startViewed(ctx, sql, args)
+	}
+	return p.pool.Query(ctx, sql, args...)
+}
+
+func (p *Pool) queryRow(ctx context.Context, owner bool, sql string, args []any) error {
+	if owner {
+		return p.startViewed(ctx, sql, args)
+	}
+	return p.pool.QueryRow(ctx, sql, args...)
+}
+
 func (p *Pool) SendBatch(ctx context.Context, batch any) error { return p.pool.SendBatch(ctx, batch) }
 
 func (p *Pool) CopyFrom(ctx context.Context, table string) error { return p.pool.CopyFrom(ctx, table) }

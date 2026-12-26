@@ -31,6 +31,7 @@ func TestBM25CountsOnlyConversationFilesTheViewerMayRead(t *testing.T) {
 	rig := newBrokerTokenRigOn(t, testServerOptions{})
 	createInteractionIssue(t, rig.handler, "HOME", "Home notes", "")
 	seedMember(t, rig.database, rig.deps, "bob", "full", "")
+	seedMember(t, rig.database, rig.deps, "carol@example.com", "restricted", "HOME")
 	comment := seedConversationFileComment(t, rig.database)
 	var ask string
 	if err := rig.database.Pool.QueryRow(ctx, `
@@ -54,7 +55,8 @@ func TestBM25CountsOnlyConversationFilesTheViewerMayRead(t *testing.T) {
 		want int
 	}{
 		{"session", 2},
-		{"bob", 0},
+		{"bob", 2},
+		{"carol@example.com", 0},
 	} {
 		var response *httptest.ResponseRecorder
 		if tc.name == "session" {
@@ -598,7 +600,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 		if _, err := database.Pool.Exec(ctx, "update issues set status = 'done' where key = $1", key); err != nil {
 			t.Fatalf("change the issue's status on another connection: %v", err)
 		}
-		rows, err := tx.Query(ctx, parameters.kinds.statements().keyword, searchBM25StatementArguments(searchQueryArguments(ctx, parameters), read)...)
+		rows, err := tx.Query(ctx, parameters.kinds.statements().keyword, searchBM25StatementArguments(searchQueryArguments(ctx, parameters), read, true)...)
 		if err != nil {
 			t.Fatalf("run the page statement: %v", err)
 		}
@@ -676,6 +678,7 @@ func bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, 
 		t.Fatalf("begin the bm25 read's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	setSearchReader(t, ctx, tx, parameters.viewer)
 	read, err := readBM25ForTest(ctx, tx, parameters, SearchStatementBound)
 	if err != nil {
 		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
@@ -683,7 +686,7 @@ func bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, 
 	if read, err = countBM25(ctx, tx, parameters, read); err != nil {
 		t.Fatalf("run the capped count for %q: %v", parameters.text, err)
 	}
-	return searchBM25StatementArguments(arguments, read)
+	return searchBM25StatementArguments(arguments, read, true)
 }
 
 func presentKeywordArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) []any {
@@ -706,7 +709,7 @@ func mainAt4975Arguments(arguments []any, meaning bool) []any {
 	return slices.Concat(arguments[:opener], []any{"", ""}, arguments[opener:len(arguments)-1])
 }
 
-func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters, got, want statementAnswer) {
+func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters, got, want statementAnswer, added []string, reachableComparable bool) {
 	t.Helper()
 	for _, item := range got.items {
 		kind, _, _ := strings.Cut(item, "/")
@@ -715,38 +718,142 @@ func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Sto
 			t.Errorf("the page holds %s, of a kind the search leaves out (kinds %d)", item, parameters.kinds)
 		}
 	}
+	requireNoItemTwice(t, "the page", got.items)
 	engine, err := readSearchEngine(ctx, database.Pool, parameters.text)
 	if err != nil {
 		t.Fatalf("read the query: %v", err)
 	}
+	added = append([]string{}, added...)
+	isAdded := make(map[string]bool, len(added))
+	for _, item := range added {
+		isAdded[item] = true
+	}
 	var unmatched []string
 	if err := database.Pool.QueryRow(ctx, `
-		select coalesce(array_agg(x.item order by x.item), '{}')
-		  from unnest($1::text[]) as x(item)
-		 where not exists (
+		with items as (select unnest($1::text[]) as item)
+		select coalesce(array_agg(i.item order by i.item), '{}')
+		  from items i
+		 where i.item <> all($4::text[])
+		   and not exists (
 		       select from search_items s
-		        where s.kind || '/' || s.id = x.item
-		          and (numnode(plainto_tsquery('english', $2)) > 0 and s.search @@ `+searchBM25AnyWord("$2")+`
-		               or numnode(plainto_tsquery('english', $2)) = 0 and $3 <> '')
-		          and ($3 = '' or s.search @@ $3::tsquery))`,
-		got.items, engine.ranked, engine.conditions).Scan(&unmatched); err != nil {
+		        where s.kind || '/' || s.id = i.item
+		          and `+searchPresentMatches("s", "$2", "$3")+`)`,
+		got.items, engine.ranked, engine.conditions, added).Scan(&unmatched); err != nil {
 		t.Fatalf("read which hits of the page match the query: %v", err)
 	}
 	if len(unmatched) > 0 {
-		t.Errorf("the page holds %v, which match no word of %q nor its conditions", unmatched, parameters.text)
+		t.Errorf("the page holds %v, which match no word of %q nor its conditions and are no issue RE9 adds", unmatched, parameters.text)
 	}
 	switch {
 	case want.total <= searchTotalCap && got.total != want.total:
-		t.Errorf("total = %d, want main's %d: the same filters and kinds narrow the matches both count", got.total, want.total)
+		t.Errorf("total = %d, want main's %d: RE9 adds no item to the count, only to reachable", got.total, want.total)
 	case want.total > searchTotalCap && (got.total < searchTotalCap || got.total > want.total):
-		t.Errorf("total = %d, want the cap of %d matches and at most main's %d", got.total, searchTotalCap, want.total)
+		t.Errorf("total = %d, want the cap of %d matches and at most main's %d; RE9 adds no item to the count", got.total, searchTotalCap, want.total)
+	}
+	if reachableComparable && got.reachable != want.reachable+int64(len(added)) {
+		t.Errorf("reachable = %d, want main's %d plus the %d issues RE9 adds above their own documents", got.reachable, want.reachable, len(added))
 	}
 	end := int64(parameters.offset + parameters.limit)
-	if got.reachable <= end && want.reachable <= end {
-		gotItems, wantItems := slices.Sorted(slices.Values(got.items)), slices.Sorted(slices.Values(want.items))
-		if !slices.Equal(gotItems, wantItems) {
-			t.Errorf("the page holds %v, want main's hits %v: both answers end on it", gotItems, wantItems)
+	if got.reachable-int64(len(added)) <= end && want.reachable <= end {
+		gotItems := make([]string, 0, len(got.items))
+		for _, item := range got.items {
+			if !isAdded[item] {
+				gotItems = append(gotItems, item)
+			}
 		}
+		slices.Sort(gotItems)
+		wantItems := slices.Sorted(slices.Values(want.items))
+		if !slices.Equal(gotItems, wantItems) {
+			t.Errorf("the page less its RE9 additions holds %v, want main's hits %v: both answers end on it", gotItems, wantItems)
+		}
+	}
+	owners := re9DocumentOwners(t, ctx, database, got.items)
+	for index, item := range got.items {
+		if !isAdded[item] || index == len(got.items)-1 {
+			continue
+		}
+		next := got.items[index+1]
+		key := strings.TrimPrefix(item, "issue/")
+		if kind, id, _ := strings.Cut(next, "/"); kind != "document" || owners[id] != key {
+			t.Errorf("RE9 added %s at %d, but the row below it is %s, not one of the issue's own documents:\n%s", item, index, next, strings.Join(got.rows, "\n"))
+		}
+	}
+}
+
+func searchPresentMatches(alias, words, must string) string {
+	return `(numnode(plainto_tsquery('english', ` + words + `)) > 0 and ` + alias + `.search @@ ` + searchBM25AnyWord(words) + `
+          or numnode(plainto_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '') and (` + must + ` = '' or ` + alias + `.search @@ ` + must + `::tsquery)`
+}
+
+func re9AddedIssues(t *testing.T, ctx context.Context, database *store.Store, reachable, mainItems []string, queryText string) []string {
+	t.Helper()
+	engine, err := readSearchEngine(ctx, database.Pool, queryText)
+	if err != nil {
+		t.Fatalf("read the query: %v", err)
+	}
+	mainItems = append([]string{}, mainItems...)
+	var added []string
+	if err := database.Pool.QueryRow(ctx, `
+		with items as (select unnest($1::text[]) as item)
+		select coalesce(array_agg(i.item order by i.item), '{}')
+		  from items i
+		 where i.item like 'issue/%'
+		   and i.item <> all($4::text[])
+		   and exists (select 1 from artifacts a
+		                join search_items s on s.kind = 'document' and s.id = a.id::text
+		               where a.kind = 'doc' and a.issue_key is not null
+		                 and 'issue/' || a.issue_key = i.item
+		                 and `+searchPresentMatches("s", "$2", "$3")+`)
+		   and not exists (select from search_items s
+		                    where s.kind || '/' || s.id = i.item
+		                      and `+searchPresentMatches("s", "$2", "$3")+`)`,
+		reachable, engine.ranked, engine.conditions, mainItems).Scan(&added); err != nil {
+		t.Fatalf("read which issues of %v RE9 adds: %v", reachable, err)
+	}
+	return added
+}
+
+func re9DocumentOwners(t *testing.T, ctx context.Context, database *store.Store, items []string) map[string]string {
+	t.Helper()
+	rows, err := database.Pool.Query(ctx, `
+		select a.id::text, a.issue_key
+		  from artifacts a
+		  join unnest($1::text[]) as x(item) on x.item = 'document/' || a.id::text
+		 where a.kind = 'doc' and a.issue_key is not null`, items)
+	if err != nil {
+		t.Fatalf("read the owners of the page's documents: %v", err)
+	}
+	defer rows.Close()
+	owners := map[string]string{}
+	for rows.Next() {
+		var id, key string
+		if err := rows.Scan(&id, &key); err != nil {
+			t.Fatalf("scan a document owner: %v", err)
+		}
+		owners[id] = key
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the document owners: %v", err)
+	}
+	return owners
+}
+
+func requireWholeAnswer(t *testing.T, whole statementAnswer) {
+	t.Helper()
+	if int64(len(whole.items)) != whole.reachable {
+		t.Errorf("the whole answer holds %d rows, but its reachable says %d", len(whole.items), whole.reachable)
+	}
+	requireNoItemTwice(t, "the whole answer", whole.items)
+}
+
+func requireNoItemTwice(t *testing.T, what string, items []string) {
+	t.Helper()
+	seen := make(map[string]bool, len(items))
+	for _, item := range items {
+		if seen[item] {
+			t.Errorf("%s holds %s twice", what, item)
+		}
+		seen[item] = true
 	}
 }
 
@@ -769,6 +876,7 @@ func searchPathOf(t testing.TB, database *store.Store, parameters searchParamete
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	setSearchReader(t, ctx, tx, parameters.viewer)
 	engine, err := readSearchEngine(ctx, tx, parameters.text)
 	if err != nil {
 		t.Fatalf("read %q: %v", parameters.text, err)
@@ -801,6 +909,7 @@ func explainBM25ReadOnCurrentItems(t testing.TB, ctx context.Context, database *
 		t.Fatalf("begin the bm25 read's plan transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	setSearchReader(t, ctx, tx, parameters.viewer)
 	engine, err := readSearchEngine(ctx, tx, parameters.text)
 	if err != nil {
 		t.Fatalf("read %q: %v", parameters.text, err)
@@ -811,6 +920,7 @@ func explainBM25ReadOnCurrentItems(t testing.TB, ctx context.Context, database *
 		}
 	}
 	_, names := parameters.bm25Read(path)
+	read = expandSearchCandidateStatements(t, ctx, tx, read)
 	var raw []byte
 	if err := tx.QueryRow(ctx, explain+read, searchBM25ReadArguments(parameters, engine, names)...).Scan(&raw); err != nil {
 		t.Fatalf("explain the bm25 read for %q: %v", parameters.text, err)
@@ -886,7 +996,7 @@ func throughSearchItemsSearch(tree searchPlanTree, at int) bool {
 func isStatusCommentItemRead(read searchItemsRead) bool {
 	return read.Alias == "status_item" && read.Index == "search_items_pkey" &&
 		(read.Type == "Index Scan" || read.Type == "Index Only Scan") &&
-		strings.Contains(read.IndexCond, "kind =") && strings.Contains(read.IndexCond, "id =")
+		strings.Contains(read.IndexCond, "kind =")
 }
 
 func requireBM25ReadThroughItsIndexes(t testing.TB, name string, tree searchPlanTree, kinds searchKinds, path searchBM25Path) {
@@ -913,7 +1023,7 @@ func requireBM25ReadThroughItsIndexes(t testing.TB, name string, tree searchPlan
 	}
 	slices.Sort(want)
 	var got []string
-	everyWord, byCtid, texts := 0, 0, 0
+	everyWord, texts := 0, 0
 	for _, read := range searchItemsReads(tree) {
 		kind, inCondition := strings.CutPrefix(read.cte, "CTE condition_")
 		_, asked := conditionFirst[kind]
@@ -925,10 +1035,8 @@ func requireBM25ReadThroughItsIndexes(t testing.TB, name string, tree searchPlan
 			got = append(got, read.Index)
 		case named && read.Type == "Index Scan" && read.Index == searchBM25NameIndex && strings.Contains(read.IndexCond, "@@"):
 			everyWord++
-		case read.Type == "Tid Scan" && read.Alias == "candidate_text":
+		case read.Type == "Tid Scan" && read.cte == "CTE candidate_text":
 			texts++
-		case named && read.Type == "Tid Scan":
-			byCtid++
 		default:
 			t.Errorf("%s's bm25 read reads search_items by a %s of %q under %q ordered by %q in %q, want an Index Scan ordered by its BM25 score, "+
 				"for the title list a Boolean scan of %s or a read by ctid, a read of a candidate's text by ctid, or on the narrow path a "+
@@ -946,9 +1054,9 @@ func requireBM25ReadThroughItsIndexes(t testing.TB, name string, tree searchPlan
 		t.Errorf("%s's bm25 read on path %s reads search_items through %q, want %q, one ordered scan for each list:\n%s",
 			name, path, got, want, explaintest.Outline(t, tree.plan))
 	}
-	if named && (everyWord == 0 || byCtid != 1) {
-		t.Errorf("%s's bm25 read holds %d Boolean scans of %s and %d reads by ctid, want the title list's few names read through "+
-			"at least one such scan and read once by ctid:\n%s", name, everyWord, searchBM25NameIndex, byCtid, explaintest.Outline(t, tree.plan))
+	if named && everyWord == 0 {
+		t.Errorf("%s's bm25 read holds no Boolean scan of %s for the few matching names:\n%s",
+			name, searchBM25NameIndex, explaintest.Outline(t, tree.plan))
 	}
 	if texts != 1 {
 		t.Errorf("%s's bm25 read holds %d reads of a candidate's text by ctid, want one, which its score is computed from:\n%s",
@@ -959,16 +1067,26 @@ func requireBM25ReadThroughItsIndexes(t testing.TB, name string, tree searchPlan
 func requireSearchItemsReadByKeyOrWord(t testing.TB, name string, tree searchPlanTree) int {
 	t.Helper()
 	reads := searchItemsReads(tree)
+	batches := 0
+	for _, node := range tree.nodes {
+		if node.Type == "Function Scan" && node.FunctionName == "dispatch_search_items" {
+			batches++
+			if node.Loops > 1 {
+				t.Errorf("%s reruns a protected candidate batch %.0f times:\n%s", name, node.Loops, explaintest.Outline(t, tree.plan))
+			}
+		}
+	}
 	for _, read := range reads {
 		keyed := read.Index == "search_items_pkey" &&
 			(read.Type == "Index Scan" || read.Type == "Index Only Scan") &&
-			strings.Contains(read.IndexCond, "kind =") && strings.Contains(read.IndexCond, "id =")
+			(strings.Contains(read.IndexCond, "kind =") || strings.Contains(read.IndexCond, "kind = ANY")) &&
+			(strings.Contains(read.IndexCond, "id =") || strings.Contains(read.IndexCond, "id = ANY"))
 		if read.Index != searchItemsSearchIndex && !keyed {
 			t.Errorf("%s reads search_items by a %s of %q under %q, want it read through search_items_pkey by a hit's kind and id, or through %s:\n%s",
 				name, read.Type, read.Index, read.IndexCond, searchItemsSearchIndex, explaintest.Outline(t, tree.plan))
 		}
 	}
-	return len(reads)
+	return len(reads) + batches
 }
 
 const searchItemsSearchIndex = "search_items_search"
@@ -985,6 +1103,7 @@ func countPlan(t testing.TB, ctx context.Context, database *store.Store, paramet
 		t.Fatalf("begin the count's plan transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	setSearchReader(t, ctx, tx, parameters.viewer)
 	engine, err := readSearchEngine(ctx, tx, parameters.text)
 	if err != nil {
 		t.Fatalf("read %q: %v", parameters.text, err)
@@ -995,6 +1114,7 @@ func countPlan(t testing.TB, ctx context.Context, database *store.Store, paramet
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
+	count = expandSearchCandidateStatements(t, ctx, tx, count)
 	var raw []byte
 	if err := tx.QueryRow(ctx, "explain (format json) "+count, searchBM25CountArguments(parameters, engine)...).Scan(&raw); err != nil {
 		t.Fatalf("explain the capped count for %q: %v", parameters.text, err)

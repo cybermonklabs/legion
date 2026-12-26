@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/events/pages", Auth: authAny, Versions: onlyV2,
-		Sight: sightUntilPrivate,
+		Sight: sightFiltered,
 		Read:  readNoHistory,
 		Description: "Read independent event pages for the repeated issue parameter, 1 to 50 distinct issue keys, " +
 			"in the request's order. issue_before=<key>:<seq>, repeatable once per requested issue, keeps that issue's " +
@@ -17,8 +17,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"from 1 to 200 (default 200), applied to each issue. Each page equals GET /api/v2/issues/{key}/events " +
 			"with sort=-seq, the same before and limit, projected to only seq, type, created_at and actor, in descending " +
 			"seq order. actor is rendered as on that route, including its proven mark. {pages, events_limit}, each " +
-			"page {issue_key, events, error}; error is null on success, and an absent issue gets empty events and " +
-			"{code: ISSUE_NOT_FOUND, error: no issue <key>} without changing its peers. A page shorter than " +
+			"page {issue_key, events, error}; error is null on success, and an absent or hidden issue gets empty events and " +
+			"{code: ISSUE_NOT_FOUND, error: no issue <key>} without changing its peers. Only visible events count toward the limit. A page shorter than " +
 			"events_limit is its issue's last page. Payloads, trees and totals are not returned. No issues, " +
 			"more than 50, a repeated or empty key, an invalid events_limit, or a cursor naming an unrequested issue " +
 			"or naming one twice is 400 INVALID_QUERY before any event read. A malformed issue_before or a seq " +

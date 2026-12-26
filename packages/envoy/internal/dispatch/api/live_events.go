@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -41,6 +43,7 @@ func (s *server) startEventsSubscription(ctx context.Context, stream liveStreame
 }
 
 func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string, since *int64) {
+	ctx = store.WithSystemWork(ctx)
 	replacedFrom := int64(-1)
 	var subscription relaySubscription
 	var subscribed bool
@@ -201,7 +204,7 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 }
 
 func liveEventNeedsProjection(kind string) bool {
-	return contracts.IsDispatchChildEvent(kind) || contracts.ProjectableDispatchEvent(kind).Needed()
+	return contracts.IsDispatchChildEvent(kind) || contracts.ProjectableDispatchEvent(kind).Needed() || slices.Contains(model.RecordEventTypes, kind)
 }
 
 func (d *socketEventDelivery) eventProjection() (model.Viewer, func() bool, error) {

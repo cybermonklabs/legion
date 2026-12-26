@@ -1550,10 +1550,16 @@ func TestABumpReadsAndWritesABoundedNumberOfRows(t *testing.T) {
 		}
 	}
 
-	key := uuid.NewString()
+	seedProject(t, ctx, pool, "BOUND")
+	seedIssue(t, ctx, pool, "BOUND-1", "BOUND", 1)
+	key, _ := seedArtifact(t, ctx, pool, "BOUND-1", "BOUND", "first", true)
+	execSQL(t, ctx, pool, "reset the first document's fixture revision", `delete from question_document_revisions where artifact_id = $1::uuid`, key)
 	seedUnfoldedDocRows(t, ctx, db, key, 20)
 	if rows := docRows(t, ctx, pool, key); rows != 20 {
 		t.Fatalf("the burst left %d rows, want 20", rows)
+	}
+	if sum := docRev(t, ctx, pool, key); sum != 20 {
+		t.Fatalf("the burst left revision %d, want 20", sum)
 	}
 	holder, err := pool.Begin(ctx)
 	if err != nil {
@@ -1641,8 +1647,12 @@ func TestABumpReadsAndWritesABoundedNumberOfRows(t *testing.T) {
 	}
 	execSQL(t, ctx, pool, "restore autovacuum", `alter table question_document_revisions reset (autovacuum_enabled)`)
 
-	second := uuid.NewString()
+	second, _ := seedArtifact(t, ctx, pool, "BOUND-1", "BOUND", "second", false)
+	execSQL(t, ctx, pool, "reset the second document's fixture revision", `delete from question_document_revisions where artifact_id = $1::uuid`, second)
 	seedUnfoldedDocRows(t, ctx, db, second, 20)
+	if sum := docRev(t, ctx, pool, second); sum != 20 {
+		t.Fatalf("the second burst left revision %d, want 20", sum)
+	}
 	firstSixteen, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the holder of the first sixteen: %v", err)

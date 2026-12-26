@@ -233,6 +233,70 @@ func TestKeptCountRequestReaderRejectsHiddenTargetsBeforeHits(t *testing.T) {
 	}
 }
 
+// The ask stays visible while the graph's copy of one of its parts is restricted, so only the stored
+// count's own eligibility keeps the part's citation from a reader that copy refuses.
+func TestKeptCountRequestReaderExcludesRestrictedTargetParts(t *testing.T) {
+	for _, row := range []struct {
+		name, protect string
+		alice, bob    int
+	}{
+		{"reader", `reader_person = 'alice'`, 2, 1},
+		{"copied project", `target_project_keys = '{UNSEEN}', copied_project_keys = '{UNSEEN}'`, 1, 1},
+		{"copied party", `target_owner_required = true, target_parties = '{person:alice}', copied_owner_required = true, copied_parties = '{person:alice}'`, 2, 2},
+		{"author", `visibility = 'author'`, 2, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := newKeptRequestFixture(t)
+			part := "ask/" + f.ask + "#p1"
+			for _, step := range []struct {
+				sql  string
+				args []any
+			}{
+				{`insert into ask_blocks (ask_id,block_id,node_id,position,type,text_sha256,excerpt,changed_revision,changed_at)
+					values ($1::uuid,'p1',$2,1,'question','s','e',1,now())`, []any{f.ask, part}},
+				{`insert into refs (from_kind,from_id,to_kind,to_id,kind) values ('comment',$1,'ask_block',$2,'mentions')`, []any{f.comment, part}},
+				{`insert into graph_nodes (kind,id,supertag,visibility,state,attributes,made_at,made_by,source_event)
+					values ('ask_block',$1,'block','project','live','{}',now(),'{"kind":"user","id":"alice"}',0)`, []any{part}},
+			} {
+				if _, err := f.database.Pool.Exec(f.ctx, step.sql, step.args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.settle()
+			read := func(when string, alice, bob int, writes ...string) {
+				t.Helper()
+				tx := f.begin()
+				for _, write := range writes {
+					if _, err := tx.Exec(f.ctx, write); err != nil {
+						t.Fatalf("%s: %v", when, err)
+					}
+				}
+				f.poison(tx, 99)
+				for _, reader := range []struct {
+					who  model.Actor
+					want int
+				}{{keptAlice, alice}, {keptBob, bob}} {
+					f.viewer(tx, reader.who.ID, "KR", "true")
+					if got := f.read(tx, reader.who, []string{f.ask}); got[f.ask] != reader.want {
+						t.Errorf("%s: %s counted %v, want %d", when, reader.who.ID, got, reader.want)
+					}
+				}
+				if err := tx.Commit(f.ctx); err != nil {
+					t.Fatal(err)
+				}
+				f.settle()
+			}
+			node := ` where kind = 'ask_block' and id = ` + store.QuoteLiteral(part)
+			read("an unrestricted part, stored", 99, 99)
+			read("a restricted part, before its recount", row.alice, row.bob,
+				`set local session_replication_role = replica`, `update graph_nodes set `+row.protect+node)
+			read("a restricted part, after its recount", row.alice, row.bob)
+			read("a part whose restricted copy went, before its recount", 2, 2, `delete from graph_nodes`+node)
+			read("a part whose restricted copy went, stored again", 99, 99)
+		})
+	}
+}
+
 func TestKeptCountRequestReaderDistinguishesMissingViewerFromOwner(t *testing.T) {
 	f := newKeptRequestFixture(t)
 	tx := f.begin()

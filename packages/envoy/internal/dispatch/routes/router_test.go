@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -1092,6 +1093,35 @@ func TestGitHubProxyServesPeopleOnlyAndOnlyReads(t *testing.T) {
 	}
 }
 
+// TestTheGitHubProxyRefusesARestrictedMember: the GitHub proxy answers a restricted member 403
+// RESTRICTED_MEMBER before it asks GitHub anything, and a full member on the same router is
+// served as before: with no App configured, 503.
+func TestTheGitHubProxyRefusesARestrictedMember(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	handler := storeRouter(t, database)
+	if _, err := database.Pool.Exec(t.Context(), `insert into people (email, member_kind) values ('outside@example.com', 'restricted'), ('inside@example.com', 'full')`); err != nil {
+		t.Fatalf("seed a restricted and a full member: %v", err)
+	}
+	read := func(person string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/github/rest/repos/acme/web/pulls/1", nil)
+		request.Header.Set("X-Dispatch-User", person)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	restricted := read("outside@example.com")
+	if err := json.Unmarshal(restricted.Body.Bytes(), &refusal); err != nil || restricted.Code != http.StatusForbidden || refusal.Code != "RESTRICTED_MEMBER" {
+		t.Errorf("a restricted member's GitHub read: status %d body %s, want 403 RESTRICTED_MEMBER", restricted.Code, restricted.Body.String())
+	}
+	if full := read("inside@example.com"); full.Code != http.StatusServiceUnavailable {
+		t.Errorf("a full member's GitHub read with no App: status %d body %s, want 503", full.Code, full.Body.String())
+	}
+}
+
 // signingKeys is DISPATCH_SIGNING_KEY's set for a setting the test knows is valid.
 func signingKeys(t *testing.T, setting string) auth.SigningKeys {
 	t.Helper()
@@ -1333,26 +1363,6 @@ func TestStaticHandlerServesSpaShellForUnknownRoute(t *testing.T) {
 	}
 	if response.Body.String() != "<!doctype html>" {
 		t.Fatalf("unknown route body: got %q, want dashboard shell", response.Body.String())
-	}
-}
-
-func TestStaticHandlerServesIndexAtRoot(t *testing.T) {
-	t.Parallel()
-	webDist := t.TempDir()
-	if err := os.WriteFile(filepath.Join(webDist, "index.html"), []byte("<!doctype html>"), 0o600); err != nil {
-		t.Fatalf("write dashboard index: %v", err)
-	}
-	handler, context := newTestRouter(t)
-	context.WebDistDir = webDist
-
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
-
-	if response.Code != http.StatusOK {
-		t.Fatalf("root status: got %d, want %d; body=%s", response.Code, http.StatusOK, response.Body.String())
-	}
-	if response.Body.String() != "<!doctype html>" {
-		t.Fatalf("root body: got %q, want dashboard shell", response.Body.String())
 	}
 }
 

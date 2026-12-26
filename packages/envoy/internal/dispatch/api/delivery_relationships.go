@@ -1,54 +1,51 @@
 package api
 
-import "context"
+import (
+	"context"
+	"slices"
 
-func (s *server) projectDeliveryPopulationText(ctx context.Context, pop *deliveryPopulation) error {
-	var texts []*string
-	for i := range pop.prs {
-		texts = append(texts, &pop.prs[i].Title)
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+)
+
+func (s *server) projectDeliveryRows(ctx context.Context, pop *deliveryPopulation) error {
+	viewer, held := viewerFrom(ctx)
+	if !held || viewerSeesEveryRow(viewer) {
+		return nil
 	}
-	for i := range pop.waiting {
-		texts = append(texts, &pop.waiting[i].Title)
-	}
-	for i := range pop.groups {
-		texts = append(texts, &pop.groups[i].Name)
-	}
-	for i := range pop.unownedP0 {
-		texts = append(texts, &pop.unownedP0[i].Title)
-	}
-	for _, jobs := range pop.jobsByRun {
-		for i := range jobs {
-			texts = append(texts, &jobs[i].Name)
+	var issues, sessions []string
+	for _, rows := range [][]delivery.DeliveryPullRequest{pop.prs, pop.waiting} {
+		for _, row := range rows {
+			if row.IssueKey != nil {
+				issues = append(issues, *row.IssueKey)
+			}
+			sessions = append(sessions, row.Sessions...)
 		}
 	}
-	for _, jobs := range pop.windowJobs {
-		for i := range jobs {
-			texts = append(texts, &jobs[i].Name)
-		}
-	}
-	titles := make(map[string]*string, len(pop.titles))
-	for key, title := range pop.titles {
-		value := title
-		titles[key] = &value
-		texts = append(texts, &value)
-	}
-	issues := make(map[string]*deliveryIssue, len(pop.issues))
-	for key, issue := range pop.issues {
-		value := issue
-		issues[key] = &value
-		texts = append(texts, &value.title, value.priorityFrom)
-	}
-	if err := projectRelationshipText(ctx, s.deps.Store.Pool, texts...); err != nil {
+	hidden, err := hiddenIssueKeys(ctx, s.deps.Store.Pool, issues)
+	if err != nil {
 		return err
 	}
-	for key, title := range titles {
-		pop.titles[key] = *title
+	visibleSessions, err := s.projectVisibleSessions(ctx, sessions, viewer)
+	if err != nil {
+		return err
 	}
-	for key, issue := range issues {
-		if issue.priorityFrom != nil && *issue.priorityFrom == "" {
-			issue.priorityFrom = nil
+	project := func(rows []delivery.DeliveryPullRequest) []delivery.DeliveryPullRequest {
+		rows = slices.DeleteFunc(rows, func(row delivery.DeliveryPullRequest) bool {
+			return row.IssueKey != nil && hidden[*row.IssueKey]
+		})
+		for i := range rows {
+			if len(rows[i].Sessions) > 0 && !visibleSessions[rows[i].Sessions[0]] {
+				if pop.hiddenParent == nil {
+					pop.hiddenParent = make(map[delivery.PullRequestKey]bool)
+				}
+				pop.hiddenParent[delivery.PullRequestKey{Repo: rows[i].Repo, Number: rows[i].Number}] = true
+			}
+			if slices.ContainsFunc(rows[i].Sessions, func(id string) bool { return !visibleSessions[id] }) {
+				rows[i].Sessions = slices.DeleteFunc(slices.Clone(rows[i].Sessions), func(id string) bool { return !visibleSessions[id] })
+			}
 		}
-		pop.issues[key] = *issue
+		return rows
 	}
+	pop.prs, pop.waiting = project(pop.prs), project(pop.waiting)
 	return nil
 }

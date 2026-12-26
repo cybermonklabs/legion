@@ -16,6 +16,47 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// OwnerManagesSessionGroups reads complete shared membership before applying the caller's
+// canonical session visibility, and changes only groups whose complete membership it admits.
+const OwnerManagesSessionGroups store.OwnerRule = "read complete session groups and change only admitted groups"
+
+func sessionGroupContext(ctx context.Context) context.Context {
+	if reader, socket := model.SocketReader(ctx); socket {
+		viewer := store.Viewer{}
+		if reader.Viewer != nil {
+			viewer = store.Viewer{
+				Person: reader.Viewer.Person, Session: reader.Viewer.Session, Sees: reader.Viewer.Sees,
+				HeldTo: reader.Viewer.HeldTo, Open: reader.Viewer.Open,
+			}
+		}
+		return store.WithViewer(ctx, viewer)
+	}
+	return ctx
+}
+
+var sessionGroupSessionPolicy = func() string {
+	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, "agent_sessions", "group_session", store.RowSecurityViewer{
+		Projects: `(select public.dispatch_viewer_projects())`,
+		Open:     `(select public.dispatch_viewer_open())`,
+		Parties:  `(select public.dispatch_viewer_parties())`,
+	})
+	if err != nil {
+		panic(err)
+	}
+	return predicate
+}()
+
+func sessionGroupSessionVisible(session string) string {
+	return `(nullif(current_setting('dispatch.viewer_open', true), '') is null or coalesce((
+		select ` + sessionGroupSessionPolicy + ` from public.agent_sessions group_session
+		where group_session.id = ` + session + `), (select public.dispatch_viewer_open())))`
+}
+
+func sessionGroupVisible(group string) string {
+	return `not exists (select from public.delivery_session_group_members group_member
+		where group_member.group_id = ` + group + ` and not ` + sessionGroupSessionVisible("group_member.session_id") + `)`
+}
+
 type SessionGroup struct {
 	ID        string      `json:"id"`
 	Name      string      `json:"name"`
@@ -86,31 +127,66 @@ func scanSessionGroup(row pgx.Row) (SessionGroup, error) {
 }
 
 func ListSessionGroups(ctx context.Context, q store.Queryer) ([]SessionGroup, error) {
-	rows, err := q.Query(ctx, `select `+sessionGroupColumns+` `+sessionGroupFrom+`
-		group by g.id order by lower(g.name), g.id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+	ctx = sessionGroupContext(ctx)
 	groups := []SessionGroup{}
-	for rows.Next() {
-		group, err := scanSessionGroup(rows)
+	err := store.AsOwnerIn(ctx, q, OwnerManagesSessionGroups, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `select `+sessionGroupColumns+` `+sessionGroupFrom+`
+			where `+sessionGroupVisible("g.id")+`
+			group by g.id order by lower(g.name), g.id`)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		groups = append(groups, group)
-	}
-	return groups, rows.Err()
+		defer rows.Close()
+		for rows.Next() {
+			group, err := scanSessionGroup(rows)
+			if err != nil {
+				return err
+			}
+			groups = append(groups, group)
+		}
+		return rows.Err()
+	})
+	return groups, err
 }
 
-const sessionGroupByID = `select ` + sessionGroupColumns + ` ` + sessionGroupFrom + ` where g.id = $1::uuid group by g.id`
+var sessionGroupByID = `select ` + sessionGroupColumns + ` ` + sessionGroupFrom +
+	` where g.id = $1::uuid and ` + sessionGroupVisible("g.id") + ` group by g.id`
 
 func getSessionGroup(ctx context.Context, q store.Queryer, id string) (SessionGroup, error) {
-	group, err := scanSessionGroup(q.QueryRow(ctx, sessionGroupByID, id))
+	var group SessionGroup
+	err := store.AsOwnerIn(ctx, q, OwnerManagesSessionGroups, func(q store.Queryer) error {
+		var err error
+		group, err = scanSessionGroup(q.QueryRow(ctx, sessionGroupByID, id))
+		return err
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SessionGroup{}, ErrSessionGroupNotFound
 	}
 	return group, err
+}
+
+// SessionGroupExists reports only a group whose complete membership the caller can read.
+func SessionGroupExists(ctx context.Context, q store.Queryer, id string) (bool, error) {
+	_, err := getSessionGroup(sessionGroupContext(ctx), q, id)
+	if errors.Is(err, ErrSessionGroupNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func refuseUnseenGroupSessions(ctx context.Context, tx pgx.Tx, sessions []string) error {
+	var hidden bool
+	err := store.AsOwnerIn(ctx, tx, OwnerManagesSessionGroups, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select exists (select from unnest($1::text[]) named(id)
+			where not `+sessionGroupSessionVisible("named.id")+`)`, sessions).Scan(&hidden)
+	})
+	if err != nil {
+		return err
+	}
+	if hidden {
+		return ErrSessionGroupNotFound
+	}
+	return nil
 }
 
 func lockSessionGroups(ctx context.Context, tx pgx.Tx) error {
@@ -130,7 +206,9 @@ func writeSessionGroup(ctx context.Context, tx pgx.Tx, id string, queue func(*pg
 		group, err = scanSessionGroup(row)
 		return err
 	})
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := store.AsOwner(ctx, tx, OwnerManagesSessionGroups, func(tx pgx.Tx) error {
+		return tx.SendBatch(ctx, batch).Close()
+	}); err != nil {
 		return SessionGroup{}, err
 	}
 	return group, nil
@@ -141,40 +219,62 @@ func refuseHeldSessions(ctx context.Context, tx pgx.Tx, groupID *string, session
 		return nil
 	}
 	var held SessionInGroupError
-	err := tx.QueryRow(ctx, `
-		select m.session_id, g.id::text, g.name
-		from delivery_session_group_members m
-		join delivery_session_groups g on g.id = m.group_id
-		where m.session_id = any($1) and g.id is distinct from $2::uuid
-		order by m.session_id
-		limit 1
-	`, sessions, groupID).Scan(&held.Session, &held.GroupID, &held.GroupName)
+	var visible bool
+	err := store.AsOwnerIn(ctx, tx, OwnerManagesSessionGroups, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select m.session_id, g.id::text, g.name, `+sessionGroupVisible("g.id")+`
+			from delivery_session_group_members m
+			join delivery_session_groups g on g.id = m.group_id
+			where m.session_id = any($1) and g.id is distinct from $2::uuid
+			order by m.session_id
+			limit 1
+		`, sessions, groupID).Scan(&held.Session, &held.GroupID, &held.GroupName, &visible)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if !visible {
+		return ErrSessionGroupNotFound
 	}
 	return &held
 }
 
 func refuseTakenName(ctx context.Context, tx pgx.Tx, groupID *string, name string) error {
 	var taken string
-	err := tx.QueryRow(ctx, `
-		select name from delivery_session_groups
-		where lower(name) = lower($1) and id is distinct from $2::uuid
-	`, name, groupID).Scan(&taken)
+	var visible bool
+	err := store.AsOwnerIn(ctx, tx, OwnerManagesSessionGroups, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select g.name, `+sessionGroupVisible("g.id")+` from delivery_session_groups g
+			where lower(g.name) = lower($1) and g.id is distinct from $2::uuid
+		`, name, groupID).Scan(&taken, &visible)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	if !visible {
+		return ErrSessionGroupNotFound
+	}
 	return &SessionGroupNameTakenError{Name: taken}
 }
 
 func sessionsTitled(ctx context.Context, tx pgx.Tx, name string, members []string) ([]string, error) {
-	sessionIDs, err := ListPopulationSessionIDs(ctx, tx)
+	var sessionIDs []string
+	err := store.AsOwnerIn(ctx, tx, OwnerManagesSessionGroups, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `select distinct named.id
+			from delivery_pull_requests pr cross join lateral unnest(pr.sessions) named(id)
+			where `+sessionGroupSessionVisible("named.id")+` order by named.id`)
+		if err != nil {
+			return err
+		}
+		sessionIDs, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -210,6 +310,9 @@ func CreateSessionGroup(ctx context.Context, tx pgx.Tx, name string, sessions []
 		return SessionGroup{}, ErrSessionGroupEmpty
 	}
 	if err := lockSessionGroups(ctx, tx); err != nil {
+		return SessionGroup{}, err
+	}
+	if err := refuseUnseenGroupSessions(ctx, tx, sessions); err != nil {
 		return SessionGroup{}, err
 	}
 	if err := refuseHeldSessions(ctx, tx, nil, sessions); err != nil {
@@ -249,6 +352,9 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 	}
 	current, err := getSessionGroup(ctx, tx, id)
 	if err != nil {
+		return SessionGroup{}, err
+	}
+	if err := refuseUnseenGroupSessions(ctx, tx, slices.Concat(update.Add, update.Remove)); err != nil {
 		return SessionGroup{}, err
 	}
 	name := current.Name
@@ -318,6 +424,9 @@ func DeleteSessionGroup(ctx context.Context, tx pgx.Tx, id string) error {
 	if err := lockSessionGroups(ctx, tx); err != nil {
 		return err
 	}
+	if _, err := getSessionGroup(ctx, tx, id); err != nil {
+		return err
+	}
 	batch := &pgx.Batch{}
 	queueLockChanges(batch)
 	batch.Queue(`delete from delivery_session_groups g where id = $1::uuid
@@ -329,5 +438,7 @@ func DeleteSessionGroup(ctx context.Context, tx pgx.Tx, id string) error {
 		}
 		return err
 	})
-	return tx.SendBatch(ctx, batch).Close()
+	return store.AsOwner(ctx, tx, OwnerManagesSessionGroups, func(tx pgx.Tx) error {
+		return tx.SendBatch(ctx, batch).Close()
+	})
 }

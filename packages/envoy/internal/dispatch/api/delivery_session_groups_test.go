@@ -9,8 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func recordSessionTitles(t *testing.T, database *store.Store, at time.Time, titles map[string]string) {
@@ -379,4 +382,180 @@ func TestAGroupGoneMidRequestIsAMissingGroup(t *testing.T) {
 	expectRefusal(t, "a v1 delete of a group its delete finds gone",
 		dispatchRequest(t, handler, http.MethodDelete, "/api/v1/delivery/session-groups/"+v1.ID, nil, "alice"),
 		http.StatusNotFound, "NOT_FOUND")
+}
+
+func TestSessionGroupsRequireCompleteVisibleMembership(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	for _, row := range []struct{ id, project string }{
+		{"group-visible-session", brokerTestProject},
+		{"group-visible-spare", brokerTestProject},
+		{"group-hidden-session", privateTestProject},
+	} {
+		seedExec(t, rig.database, "a group's canonical session", `
+			insert into agent_sessions (id, project_key, placed_by_broker, person)
+			values ($1, $2, true, 'alice')`, row.id, row.project)
+	}
+	shared := createSessionGroup(t, rig.handler, "Hidden shared crew", "group-visible-session", "group-hidden-session")
+	rig.makePrivate(t)
+	seedMember(t, rig.database, rig.deps, "bob", "full", "")
+	seedMember(t, rig.database, rig.deps, "limited-groups@example.com", "restricted", brokerTestProject)
+	requests := storetest.Request(t, rig.database)
+	for _, reader := range []struct {
+		person string
+		open   bool
+	}{{"bob", true}, {"limited-groups@example.com", false}} {
+		ctx := store.WithViewer(t.Context(), store.Viewer{
+			Person: reader.person, Open: reader.open, Sees: []string{brokerTestProject},
+		})
+		groups, err := delivery.ListSessionGroups(ctx, requests.Pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(groups) != 0 {
+			t.Fatalf("%s reads incomplete groups %+v; want none", reader.person, groups)
+		}
+		for _, prefix := range []string{"/api/v1/delivery/session-groups/", "/api/v2/session-groups/"} {
+			for _, method := range []string{http.MethodPatch, http.MethodDelete} {
+				var answers []apiErrorBody
+				for _, id := range []string{shared.ID, missingResult} {
+					response := dispatchRequest(t, rig.handler, method, prefix+id, map[string]any{"actor": map[string]string{"kind": "user", "id": reader.person}}, reader.person)
+					if response.Code != http.StatusNotFound {
+						t.Fatalf("%s %s as %s: %d %s; want 404", method, prefix+id, reader.person, response.Code, response.Body)
+					}
+					body := decodeBody[apiErrorBody](t, response)
+					body.Error = strings.ReplaceAll(body.Error, id, "<group>")
+					answers = append(answers, body)
+				}
+				if answers[0] != answers[1] {
+					t.Errorf("%s %s as %s: hidden=%+v missing=%+v", method, prefix, reader.person, answers[0], answers[1])
+				}
+			}
+		}
+	}
+	var name string
+	var members []string
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select g.name, array_agg(m.session_id order by m.session_id)
+		from delivery_session_groups g join delivery_session_group_members m on m.group_id = g.id
+		where g.id = $1::uuid group by g.id`, shared.ID).Scan(&name, &members); err != nil {
+		t.Fatal(err)
+	}
+	if name != "Hidden shared crew" || !slices.Equal(members, []string{"group-hidden-session", "group-visible-session"}) {
+		t.Fatalf("refused writes changed the complete group to %q %v", name, members)
+	}
+	ctx := store.WithViewer(t.Context(), store.Viewer{
+		Person: "alice", Open: true, Sees: []string{brokerTestProject, privateTestProject},
+	})
+	groups, err := delivery.ListSessionGroups(ctx, requests.Pool)
+	if err != nil || len(groups) != 1 || len(groups[0].Sessions) != 2 {
+		t.Fatalf("authorized group reader gets %+v, %v; want the complete group", groups, err)
+	}
+}
+
+func TestSessionGroupWritesAdmitVisibleLimitedMembers(t *testing.T) {
+	t.Parallel()
+	for _, prefix := range []string{"/api/v1/delivery/session-groups", "/api/v2/session-groups"} {
+		t.Run(prefix, func(t *testing.T) {
+			rig := newPrivateProjectRig(t, testServerOptions{})
+			seedMember(t, rig.database, rig.deps, "limited-groups@example.com", "restricted", brokerTestProject)
+			for _, id := range []string{"limited-group-first", "limited-group-second"} {
+				seedExec(t, rig.database, "a limited member's visible session", `
+					insert into agent_sessions (id, project_key, placed_by_broker, person)
+					values ($1, $2, true, 'alice')`, id, brokerTestProject)
+			}
+			rig.makePrivate(t)
+			created := dispatchRequest(t, rig.handler, http.MethodPost, prefix, map[string]any{
+				"name": "Visible crew", "sessions": []string{"limited-group-first"},
+			}, "limited-groups@example.com")
+			requireTaken(t, "create a visible group as a limited member", created, http.StatusCreated)
+			group := decodeBody[sessionGroupBody](t, created)
+			patched := dispatchRequest(t, rig.handler, http.MethodPatch, prefix+"/"+group.ID, map[string]any{
+				"name": "Visible renamed crew", "add": []string{"limited-group-second"},
+			}, "limited-groups@example.com")
+			requireTaken(t, "edit a visible group as a limited member", patched, http.StatusOK)
+			edited := decodeBody[sessionGroupBody](t, patched)
+			if edited.Name != "Visible renamed crew" || !slices.Equal(edited.Sessions, []string{"limited-group-first", "limited-group-second"}) {
+				t.Fatalf("limited edit = %+v", edited)
+			}
+			requireTaken(t, "delete a visible group as a limited member",
+				dispatchRequest(t, rig.handler, http.MethodDelete, prefix+"/"+group.ID, nil, "limited-groups@example.com"), http.StatusNoContent)
+		})
+	}
+}
+
+func TestSessionGroupConflictsWithholdHiddenMembers(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	for _, row := range []struct{ id, project string }{
+		{"conflict-visible", brokerTestProject},
+		{"conflict-spare", brokerTestProject},
+		{"conflict-hidden", privateTestProject},
+	} {
+		seedExec(t, rig.database, "a conflict's session", `
+			insert into agent_sessions (id, project_key, placed_by_broker, person)
+			values ($1, $2, true, 'alice')`, row.id, row.project)
+	}
+	secret := createSessionGroup(t, rig.handler, "Secret Mixed Name", "conflict-visible", "conflict-hidden")
+	rig.makePrivate(t)
+	seedMember(t, rig.database, rig.deps, "bob", "full", "")
+	seedMember(t, rig.database, rig.deps, "limited-groups@example.com", "restricted", brokerTestProject)
+	open := createSessionGroup(t, rig.handler, "Open crew", "conflict-spare")
+	for _, prefix := range []string{"/api/v1/delivery/session-groups", "/api/v2/session-groups"} {
+		for _, person := range []string{"bob", "limited-groups@example.com"} {
+			for _, write := range []struct {
+				method, path string
+				body         map[string]any
+				status       int
+			}{
+				{http.MethodPost, prefix, map[string]any{"name": "Another crew", "sessions": []string{"conflict-visible"}}, http.StatusNotFound},
+				{http.MethodPost, prefix, map[string]any{"name": "Another crew", "sessions": []string{"conflict-hidden"}}, http.StatusNotFound},
+				{http.MethodPatch, prefix + "/" + open.ID, map[string]any{"add": []string{"conflict-visible"}}, http.StatusNotFound},
+				{http.MethodPatch, prefix + "/" + open.ID, map[string]any{"add": []string{"conflict-hidden"}}, http.StatusNotFound},
+				{http.MethodPatch, prefix + "/" + open.ID, map[string]any{"remove": []string{"conflict-hidden"}}, http.StatusNotFound},
+				{http.MethodPatch, prefix + "/" + open.ID, map[string]any{"name": "secret mixed name"}, http.StatusNotFound},
+			} {
+				label := write.method + " " + write.path + " as " + person
+				response := dispatchRequest(t, rig.handler, write.method, write.path, write.body, person)
+				if response.Code != write.status {
+					t.Errorf("%s %v: %d %s; want %d", label, write.body, response.Code, response.Body, write.status)
+				}
+				for _, hidden := range []string{"Secret Mixed Name", secret.ID, "conflict-hidden", "alice"} {
+					if strings.Contains(response.Body.String(), hidden) {
+						t.Errorf("%s discloses %q: %s", label, hidden, response.Body)
+					}
+				}
+			}
+		}
+	}
+	expectRefusal(t, "a visible group is still named", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/session-groups",
+		map[string]any{"name": "Another crew", "sessions": []string{"conflict-spare"}}, "bob"), http.StatusConflict, "SESSION_IN_GROUP", "Open crew")
+	rows, err := rig.database.Pool.Query(t.Context(), `select g.name || ':' || m.session_id
+		from delivery_session_groups g join delivery_session_group_members m on m.group_id = g.id order by 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || !slices.Equal(held, []string{"Open crew:conflict-spare", "Secret Mixed Name:conflict-hidden", "Secret Mixed Name:conflict-visible"}) {
+		t.Fatalf("refused writes left memberships %v, %v", held, err)
+	}
+}
+
+func TestSessionGroupTitleClashesIgnoreHiddenSessionIdentities(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedExec(t, rig.database, "a hidden title's session", `
+		insert into agent_sessions (id, project_key, placed_by_broker, person)
+		values ('title-hidden-session', $1, true, 'alice')`, privateTestProject)
+	seedExec(t, rig.database, "a visible group member", `
+		insert into agent_sessions (id, project_key, placed_by_broker, person)
+		values ('title-visible-session', $1, true, 'alice')`, brokerTestProject)
+	seedSessionTitles(t, rig.database, time.Now().Add(-time.Hour), map[string]string{
+		"title-hidden-session": "Unstated hidden session title",
+	})
+	rig.makePrivate(t)
+	response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/session-groups", map[string]any{
+		"name": "Unstated hidden session title", "sessions": []string{"title-visible-session"},
+	}, "bob")
+	requireTaken(t, "a hidden session cannot create a title-clash diagnostic", response, http.StatusCreated)
 }

@@ -44,7 +44,10 @@ func (startup *startupState) startStoreLoops() {
 			documentService.CloseDocumentSockets()
 		},
 	}).Run(poolguard.WithTransactionTracking(ctx))
-	go api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
+	go func() {
+		api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
+		api.RunKeyFill(ctx, database, embeddingProjectKeyFillLeases)
+	}()
 	go api.RunMeaningVectorsFill(ctx, database, meaningVectorsFillLeases, boot.MeaningVectorsFillPacing)
 	if !boot.MigrateStep {
 		startup.startMeaningVectorIndexBuild()
@@ -62,7 +65,6 @@ func (startup *startupState) startStoreLoops() {
 	go api.RunPriorityMembersFieldsFill(ctx, database)
 	go api.RunPriorityMembersOrderFill(ctx, database)
 	go mergewindow.RunJournalPrune(ctx, database.Pool, slog.Default())
-	go startup.runRepositoryRekeys()
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)
 	runRoomSync := documentService.RegisterRoomSync(listenerHub)
 	go runRoomSync(ctx)

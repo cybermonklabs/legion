@@ -225,6 +225,7 @@ type Timing struct {
 	poolWait    atomic.Int64
 	rosterWait  atomic.Int64
 	githubCalls atomic.Int64
+	accessCheck atomic.Int64
 }
 
 // TimingOf is the Timing of the request whose line ctx carries, or nil for a context that carries
@@ -262,6 +263,13 @@ func (t *Timing) AddRosterWait(waited time.Duration) {
 	}
 }
 
+// AddAccessCheck adds one authoritative grant read to the request's access-check time.
+func (t *Timing) AddAccessCheck(spent time.Duration) {
+	if t != nil {
+		t.accessCheck.Add(int64(spent))
+	}
+}
+
 type gitHubCallsKey struct{}
 
 // CountGitHubCalls counts the requests a background operation sends through GitHubTransport.
@@ -273,15 +281,18 @@ func CountGitHubCalls(ctx context.Context) (context.Context, *atomic.Int64) {
 
 // GitHubTransport is base, http.DefaultTransport where base is nil, adding each request it hands
 // to base to the github_calls of the request whose line the request's context carries (TimingOf),
-// whatever GitHub answers. Each of Dispatch's clients of GitHub sends through it (githubapp.New,
-// githuboauth.New), so an answer a client serves from its cache, and a request a rate limit holds
-// before it is sent, add nothing, and a revalidation GitHub answers 304 adds one. A shared fetch
-// keeps the values of the context of the request that started it (githubapp's ttlCache.get,
-// githubapi's responseCache.read), so its requests count on that request's line alone, and on
-// none of those that wait on it, while that request still waits on it: the fetch runs on after
-// that request stops waiting, and a request it sends once that request's line is written counts
-// on no line. A request githubrate.WithoutCounting marks is no request to GitHub (githubapp's
-// download of an artifact from the storage GitHub redirects to), and adds nothing.
+// whatever GitHub answers. The App's client (githubapp.New) sends through it its REST and GraphQL
+// calls, its installation lookups and token mints and the web app's GitHub reads
+// (/api/github/rest/), and the account link's client (githuboauth.New) its code exchange,
+// refresh, /user read and revocation, so an answer a client serves from its cache, and a request
+// a rate limit holds before it is sent, add nothing, a revalidation GitHub answers 304 adds one,
+// and a redirect a client follows is two requests. A shared fetch keeps the values of the context
+// of the request that started it (githubapp's ttlCache.get, githubapi's responseCache.read), so
+// its requests count on that request's line alone, and on none of those that wait on it, while
+// that request still waits on it: the fetch runs on after that request stops waiting, and a
+// request it sends once that request's line is written counts on no line. A request
+// githubrate.WithoutCounting marks is no request to GitHub (githubapp's download of an artifact
+// from the storage GitHub redirects to), and adds nothing.
 func GitHubTransport(base http.RoundTripper) http.RoundTripper {
 	return gitHubTransport{base: cmp.Or(base, http.DefaultTransport)}
 }
@@ -1134,6 +1145,10 @@ const (
 
 	fieldGitHubCalls = "github_calls"
 
+	fieldAccessCheckMS = "access_check_ms"
+
+	fieldAccessCheckNS = "access_check_ns"
+
 	fieldReadShape = "read_shape"
 
 	fieldCredential = "credential"
@@ -1243,6 +1258,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		fieldDatabaseWaitMS, time.Duration(rec.timing.poolWait.Load()).Milliseconds(),
 		fieldRosterWaitMS, time.Duration(rec.timing.rosterWait.Load()).Milliseconds(),
 		fieldGitHubCalls, rec.timing.githubCalls.Load(),
+	}
+	if spent := rec.timing.accessCheck.Load(); spent > 0 {
+		attrs = append(attrs, fieldAccessCheckMS, time.Duration(spent).Milliseconds(), fieldAccessCheckNS, spent)
 	}
 	if readShape != "" {
 		attrs = append(attrs, fieldReadShape, readShape)

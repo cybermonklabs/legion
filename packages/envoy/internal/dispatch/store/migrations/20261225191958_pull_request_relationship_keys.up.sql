@@ -21,3 +21,20 @@ begin
     return new;
 end;
 $$;
+
+do $$
+begin
+    if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+        grant select (project_key, owner, parties, target_project_keys) on public.pull_request_attribution_moves to dispatch_reader;
+        grant select (project_key, owner, parties, target_project_key) on public.pull_request_event_window_checks to dispatch_reader;
+        grant select (project_key, owner, parties, target_project_key) on public.pull_request_former_heads to dispatch_reader;
+        grant select (project_key, owner, parties, target_project_key) on public.pull_request_heads to dispatch_reader;
+        grant select (project_key, owner, parties, target_project_key) on public.pull_request_link_reads to dispatch_reader;
+        grant select (project_key, owner, parties, target_project_key) on public.pull_request_reads_owed to dispatch_reader;
+        grant select (project_key, owner, parties, target_project_key) on public.pull_request_reviews to dispatch_reader;
+        grant select (project_key, owner, parties, target_project_key) on public.pull_request_window_checks to dispatch_reader;
+        grant select (project_key, owner, parties, target_project_key) on public.pull_request_window_facts to dispatch_reader;
+        grant select (project_key, owner, parties, target_project_key) on public.pull_request_window_files to dispatch_reader;
+    end if;
+end
+$$;

@@ -27,7 +27,6 @@ type FileAtRef struct {
 type Repository struct {
 	ID         int64
 	Visibility string
-	Name       string
 }
 
 type MissingFile struct {
@@ -70,7 +69,7 @@ func fileAtRefsQuery(count int) string {
 	for index := range count {
 		fmt.Fprintf(&query, ", $e%[1]d: String!, $p%[1]d: String!", index)
 	}
-	query.WriteString(") { repository(owner: $owner, name: $name) { databaseId visibility nameWithOwner")
+	query.WriteString(") { repository(owner: $owner, name: $name) { databaseId visibility")
 	for index := range count {
 		query.WriteString(" ")
 		fmt.Fprintf(&query, fileAtRefsField, index)
@@ -127,17 +126,6 @@ func (c *Client) FileAtRefs(ctx context.Context, as Credential, owner, repo stri
 		return FileAtRef{}, fmt.Errorf("decode the files of %s/%s: %w", owner, repo, ShownErr(err))
 	}
 	absent := answer.Data.Repository == nil
-	var repositoryName string
-	if !absent {
-		if raw := answer.Data.Repository["nameWithOwner"]; raw != nil {
-			if err := json.Unmarshal(raw, &repositoryName); err != nil {
-				return FileAtRef{}, fmt.Errorf("decode repository name: %w", ShownErr(err))
-			}
-		}
-		if !RepositoryNameAllowed(ctx, repositoryName) {
-			return FileAtRef{}, fmt.Errorf("%w: %w", ErrRedirectedOffRepository, ErrNoInstallation)
-		}
-	}
 	for _, entry := range answer.Errors {
 		if entry.Type == "NOT_FOUND" && len(entry.Path) > 0 && entry.Path[0] == "repository" &&
 			((absent && len(entry.Path) == 1) || (!absent && len(entry.Path) == 3 && entry.Path[2] == "file")) {
@@ -163,7 +151,7 @@ func (c *Client) FileAtRefs(ctx context.Context, as Credential, owner, repo stri
 			return FileAtRef{}, fmt.Errorf("decode repository visibility: %w", ShownErr(err))
 		}
 	}
-	repoAnswer := Repository{ID: repository.ID, Visibility: repository.Visibility, Name: repositoryName}
+	repoAnswer := Repository{ID: repository.ID, Visibility: repository.Visibility}
 	var missing []MissingFile
 	for index, candidate := range candidates {
 		var named *fileAtRefsCandidate

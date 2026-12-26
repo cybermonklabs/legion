@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -22,12 +23,12 @@ func consumersCreated(t *testing.T, conn *natsgo.Conn, stream string) (read func
 		t.Fatalf("subscribe to %s's consumer-created advisories: %v", stream, err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the advisory subscription: %v", err)
 	}
 	return func() int64 {
 		t.Helper()
-		if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush before reading the advisories: %v", err)
 		}
 		return created.Load()
@@ -99,6 +100,7 @@ func TestTheNewestEntryFromTheLeaderIsTheHistorysLastUnderConcurrentWrites(t *te
 		}
 	}
 	settled, markers, raced := 0, 0, 0
+	quietMarkers := 0
 	for round := range 600 {
 		burst := round % 4
 		done := make(chan error, 1)
@@ -118,6 +120,9 @@ func TestTheNewestEntryFromTheLeaderIsTheHistorysLastUnderConcurrentWrites(t *te
 			t.Fatalf("round %d: the writer: %v", round, err)
 		}
 		if errors.Is(firstErr, natsgo.ErrKeyNotFound) || errors.Is(secondErr, natsgo.ErrKeyNotFound) {
+			if burst == 0 {
+				t.Fatalf("round %d made no write, and a read of the history answered %v, %v", round, firstErr, secondErr)
+			}
 			raced++
 			continue
 		}
@@ -131,6 +136,9 @@ func TestTheNewestEntryFromTheLeaderIsTheHistorysLastUnderConcurrentWrites(t *te
 		}
 		last, again := kvwatch.JetStreamEntry(first[len(first)-1]), kvwatch.JetStreamEntry(second[len(second)-1])
 		if last.Revision != again.Revision {
+			if burst == 0 {
+				t.Fatalf("round %d made no write, and its two reads of the history end at revisions %d and %d", round, last.Revision, again.Revision)
+			}
 			raced++
 			continue
 		}
@@ -145,10 +153,13 @@ func TestTheNewestEntryFromTheLeaderIsTheHistorysLastUnderConcurrentWrites(t *te
 		}
 		if read.Op != kvwatch.OpPut {
 			markers++
+			if burst == 0 {
+				quietMarkers++
+			}
 		}
 	}
 	t.Logf("%d of 600 rounds settled (%d over a marker), %d raced a write", settled, markers, raced)
-	if settled < 200 || markers < 20 || raced < 20 {
-		t.Fatalf("%d rounds settled (%d over a marker) and %d raced a write, want at least 200, 20 and 20", settled, markers, raced)
+	if quietMarkers != 60 {
+		t.Fatalf("%d of the 150 rounds that made no write read a delete or purge marker as the newest entry, want 60", quietMarkers)
 	}
 }

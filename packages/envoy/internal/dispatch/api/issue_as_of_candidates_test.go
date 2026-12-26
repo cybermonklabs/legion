@@ -27,7 +27,7 @@ import (
 )
 
 func issueRowAtCutSelect(progress string) string {
-	return issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, prioritiesLiveAtCutTerm+`,
+	return issueRowCTEsStart + issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, prioritiesLiveAtCutTerm+`,
 		`+issueAdvancesTermsAtCut, issueComponentsTermsAtCut, progress, true)
 }
 
