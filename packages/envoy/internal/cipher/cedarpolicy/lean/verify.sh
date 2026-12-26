@@ -60,6 +60,37 @@ wrote() {
   if [ -s "$path" ]; then record "$what" "present"; else failed "$what" "missing  <- $path"; fi
 }
 
+# A step that must not pass. A control that comes back as the run wanted is evidence; a control
+# that passes where it must fail says the instrument cannot see the fault it is there to catch.
+must_fail() {
+  local name=$1 want=$2 rc
+  shift 2
+  "$@" >"$L/$name.txt" 2>&1
+  rc=$?
+  if [ "$rc" = "$want" ]; then record "$name" "rc=$rc, as it must"; else failed "$name" "rc=$rc, wanted $want  <- the instrument did not fire"; fi
+}
+
+# The tree by content: a listing of every file with its digest, and the git tree id a reader
+# compares with `git rev-parse COMMIT:PATH` without this run. Every step is checked, because each
+# one fails quietly: find writes nothing for an empty directory, a pipeline reports the last
+# command, and an unchecked `write-tree` puts a blank in a line that reads like a measurement.
+# The index and the object store are this run's own, outside the tree, so no repository config
+# travels with the inputs and nothing here deletes a .git it did not make.
+tree_identity() {
+  local from=$1 listing=$2 idfile=$3 store=$W/tree-index.git id
+  rm -rf "$store" "$idfile" || return 1
+  [ -d "$from" ] || return 1
+  find "$from" -type f -exec sha256sum {} + | sed "s#$from/##" | sort -k2 >"$listing" || return 1
+  [ -s "$listing" ] || { echo "nothing was enumerated under $from"; return 1; }
+  env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git init -q --bare "$store" || return 1
+  ( cd "$from" && env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_INDEX_FILE="$store/index" \
+      git --git-dir="$store" --work-tree="$from" -c core.excludesFile=/dev/null add -A -f -- . ) || return 1
+  id=$(env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_INDEX_FILE="$store/index" \
+      git --git-dir="$store" --work-tree="$from" write-tree) || return 1
+  [[ $id =~ ^[0-9a-f]{40}$ ]] || { echo "write-tree gave [$id], which is not a tree id"; return 1; }
+  printf '%s\n' "$id" >"$idfile" || return 1
+}
+
 publish() {
   local rc=$?
   record failures "$failures"
@@ -74,12 +105,15 @@ trap publish EXIT
 gcloud storage cp "$IN/tree.tar.gz" "$W/tree.tar.gz" >"$L/inputs.txt" 2>&1 || { failed inputs "tree.tar.gz missing"; exit 5; }
 tar -xzf "$W/tree.tar.gz" -C "$P" || { failed inputs "tree.tar.gz did not unpack"; exit 5; }
 record tree-archive "$(sha256sum "$W/tree.tar.gz" | cut -d' ' -f1)"
-# The tree by content, three ways. The git tree id is the number a reader compares with
-# `git rev-parse COMMIT:PATH` without this run; the listing names every file and its digest.
-find "$P" -type f -exec sha256sum {} + | sed "s#$P/##" | sort -k2 >"$L/tree-listing.txt"
-record tree-files "$(wc -l <"$L/tree-listing.txt")"
-record tree-listing "$(sha256sum "$L/tree-listing.txt" | cut -d' ' -f1)"
-record git-tree "$(git -C "$P" init -q && git -C "$P" -c core.excludesFile=/dev/null add -A -f && git -C "$P" write-tree && rm -rf "$P/.git")"
+phase tree-identity tree_identity "$P" "$L/tree-listing.txt" "$W/tree-id.txt"
+wrote tree-listing "$L/tree-listing.txt"
+wrote tree-id "$W/tree-id.txt"
+record tree-files "$(wc -l <"$L/tree-listing.txt" 2>/dev/null || echo unknown)"
+record git-tree "$(cat "$W/tree-id.txt" 2>/dev/null || echo unknown)"
+# The same instrument over a directory with nothing in it, which must fail rather than report a
+# clean empty tree: that is the reading the checked steps above exist to prevent.
+mkdir -p "$W/empty-tree"
+must_fail tree-identity-control 1 tree_identity "$W/empty-tree" "$W/control-listing.txt" "$W/control-id.txt"
 
 curl -fsSL "https://go.dev/dl/go${GO_VER}.linux-amd64.tar.gz" -o "$W/go.tgz" >"$L/go.txt" 2>&1
 [ "$(sha256sum "$W/go.tgz" | cut -d' ' -f1)" = "$GO_SHA" ] || { failed go-digest mismatch; exit 4; }
@@ -146,7 +180,20 @@ phase controls run_controls
 wrote controls-log "$L/controls.txt"
 
 # Through axioms-gate.sh, not `lake env lean`: the wrapper builds what the checker imports and
-# turns an answer that never came into exit 2 instead of a clean exit code.
+# turns an answer that never came into exit 2 instead of a clean exit code. Each gate reads its
+# own committed list; the second argument is the control entry point and is never used below for
+# the authoritative run.
+#
+# The controls come first, because a gate that has never failed may be sound or may be unable to
+# fail, and reading it cannot tell which. There are two
+# ways its input can be wrong: a list that is not there, and a list naming something the
+# environment does not hold. Both must answer unknown, whatever either environment happens to
+# carry, which is why neither control uses the other half's list.
+printf 'CipherProof.ThisNameIsNotInAnyEnvironment\n' >"$W/control-claims.txt"
+must_fail gate-cedar-control-no-list 2 bash "$P/axioms-gate.sh" AxiomCheck.lean "$W/there-is-no-list.txt"
+must_fail gate-go-control-no-list 2 bash "$P/axioms-gate.sh" AxiomCheckBridge.lean "$W/there-is-no-list.txt"
+must_fail gate-cedar-control-absent-name 2 bash "$P/axioms-gate.sh" AxiomCheck.lean "$W/control-claims.txt"
+must_fail gate-go-control-absent-name 2 bash "$P/axioms-gate.sh" AxiomCheckBridge.lean "$W/control-claims.txt"
 phase gate-cedar bash "$P/axioms-gate.sh" AxiomCheck.lean
 phase gate-go bash "$P/axioms-gate.sh" AxiomCheckBridge.lean
 
