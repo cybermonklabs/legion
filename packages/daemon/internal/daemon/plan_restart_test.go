@@ -157,7 +157,8 @@ func (r *ownerStepsRig) restartBetweenStartAndCompletion(between func()) error {
 		return nil
 	})
 	var keyed int
-	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from processed_events where source = 'api' and event_id like $1`,
+	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from processed_events where source = 'api'
+		and (event_id like $1 or event_id like 'run-report:%')`,
 		"handoff:"+r.key+":%:implementing:a:0:%").Scan(&keyed); err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +180,7 @@ func (r *ownerStepsRig) restartBetweenStartAndCompletion(between func()) error {
 		if err := rows.Err(); err != nil {
 			t.Fatal(err)
 		}
-		return fmt.Errorf("the record holds %d completions of %s's implementing keyed with task a and pass 0, want 1; the api keyed %v", keyed, r.key, wrote)
+		return fmt.Errorf("the record holds %d completions of %s's implementing, keyed handoff:…:implementing:a:0 or forwarded to Dispatch as a run-report, want exactly one: the restart keeps the step's report binding and must neither lose nor repeat its completion; the api keyed %v", keyed, r.key, wrote)
 	}
 	return nil
 }
