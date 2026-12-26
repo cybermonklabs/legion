@@ -111,6 +111,7 @@ test("an HTML file cannot read Dispatch or act as the reader @firefox @webkit", 
       await expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
       const frame = page.frameLocator('iframe[title="probe.html"]');
       await expect(frame.locator("#done")).toHaveText("checked");
+      expect(await frame.locator("body").evaluate(() => window.origin)).toBe("null");
       await expect(frame.locator("#parent")).toHaveText("blocked");
       await expect(frame.locator("#cookie")).toHaveText(/^(blocked|absent)$/);
       await expect(frame.locator("#storage")).toHaveText(/^(blocked|absent)$/);
@@ -169,10 +170,24 @@ test("an HTML file cannot read Dispatch or act as the reader @firefox @webkit", 
       // Only this local second version has its response sandbox and iframe sandbox relaxed.
       const pageAddress = `/api/v2/artifacts/${encodeURIComponent(first.artifact.id)}/versions/2/page`;
       await page.route(`**${pageAddress}`, async (route) => {
-        const response = await route.fetch();
+        const intercepted = route.request();
+        expect(intercepted.resourceType()).toBe("document");
+        expect(intercepted.frame().parentFrame()).toBe(page.mainFrame());
+        const originalHeaders = await intercepted.allHeaders();
+        const destination = originalHeaders["sec-fetch-dest"];
+        if (destination !== undefined) expect(destination).toBe("iframe");
+        // Chromium's intercepted request omits this browser-generated header from the replay.
+        // The request is an observed child-frame document navigation, so replay it as an iframe.
+        const replayHeaders: Record<string, string> = {
+          ...originalHeaders,
+          "sec-fetch-dest": destination ?? "iframe",
+        };
+        delete replayHeaders["if-none-match"];
+        delete replayHeaders["if-modified-since"];
+        const response = await route.fetch({ headers: replayHeaders });
         const headers = response.headers();
         console.log(
-          `permissive-control[${testInfo.project.name}] upstreamStatus=${response.status()} type=${headers["content-type"] ?? "absent"} disposition=${headers["content-disposition"] ?? "absent"} destination=${route.request().headers()["sec-fetch-dest"] ?? "absent"}`
+          `permissive-control[${testInfo.project.name}] upstreamStatus=${response.status()} type=${headers["content-type"] ?? "absent"} disposition=${headers["content-disposition"] ?? "absent"} destination=${destination ?? "iframe (replayed from observed child-frame navigation)"}`
         );
         expect(headers["content-type"]).toMatch(/^text\/html(?:;|$)/);
         expect(headers["content-disposition"]).toMatch(/^inline(?:;|$)/);
@@ -210,6 +225,7 @@ test("an HTML file cannot read Dispatch or act as the reader @firefox @webkit", 
           { cause: error }
         );
       }
+      expect(await frame.locator("body").evaluate(() => window.origin)).toBe(dispatch.origin);
       for (const id of ["parent", "cookie", "storage", "indexeddb", "whoami", "write"]) {
         await expect(frame.locator(`#${id}`)).toHaveText("readable");
       }
