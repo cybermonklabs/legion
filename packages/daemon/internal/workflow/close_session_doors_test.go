@@ -9,44 +9,63 @@ import (
 )
 
 type sessionDoorCase struct {
-	name   string
-	child  func(*testing.T) *waitRig
-	back   string
-	stands func(*testing.T, *waitRig)
+	name  string
+	child func(*testing.T) *waitRig
+	back  string
 }
 
 var sessionDoorCases = []sessionDoorCase{
-	{name: "in verifying", child: mergedChildWithPassingChecks, back: "testing",
-		stands: func(t *testing.T, rig *waitRig) { closedOnChecks(t, rig, waitChild) }},
-	{name: "on its next change", child: childOnItsNextChange, back: "todo",
-		stands: func(_ *testing.T, rig *waitRig) { rig.started(waitChild, changeGeneration, 1) }},
+	{name: "in verifying", child: mergedChildWithPassingChecks, back: "testing"},
+	{name: "on its next change", child: childOnItsNextChange, back: "todo"},
 }
 
-func TestASessionsBacklogIceboxOrTriageOfAMergedChildIsSetBackAndJudged(t *testing.T) {
+// These are #14007's two scenarios, kept as the record that the enforcement moved rather than
+// vanished (INFRA-3570, R47: Dispatch holds the only issue status). The daemon writes no
+// corrective status of its own any more, so what these assert here is the daemon half: Dispatch's
+// status stands and the daemon queues no write to set it back and tells nobody it did.
+//
+// The refusal itself is Dispatch's and is proved at the real write boundary, not here, by
+// TestOnlyAPersonOrTheControllerTakesAStartedChildsWorkAway in
+// packages/envoy/internal/dispatch/api/child_work_removal_test.go: the same two writers on all
+// six status-write routes are refused 403 STATUS_WRITE_NOT_PERMITTED with the prior status
+// unchanged, and a person doing the same write succeeds, so "no daemon write" cannot pass
+// because nobody can write at all.
+func TestASessionsBacklogIceboxOrTriageOfAMergedChildLeavesTheDaemonNoSetBack(t *testing.T) {
 	t.Parallel()
 	for _, at := range sessionDoorCases {
 		for _, status := range []string{"backlog", "icebox", "triage"} {
 			t.Run(at.name+", "+status, func(t *testing.T) {
 				rig := at.child(t)
+				before := rig.issue(waitChild).Status
 				rig.fact(sessionStatusOfChild(rig, status, "session-architect"))
-				setBackOver(t, rig, at.back, status)
-				at.stands(t, rig)
-				toldOnce(t, rig, waitRoot, "The daemon set your "+status+" on "+waitChild+" back.")
+				noDaemonSetBackOver(t, rig, at.back, status)
+				keptItsOwnStatus(t, rig, before)
+				notToldOfSetBack(t, rig, waitRoot, "The daemon set your "+status+" on "+waitChild+" back.")
 			})
 		}
 	}
 }
 
-func TestTheDoneOfASessionWithNoClaimOfTheTreeIsSetBackAndJudged(t *testing.T) {
+func TestTheDoneOfASessionWithNoClaimOfTheTreeLeavesTheDaemonNoSetBack(t *testing.T) {
 	t.Parallel()
 	for _, at := range sessionDoorCases {
 		t.Run(at.name, func(t *testing.T) {
 			rig := at.child(t)
+			before := rig.issue(waitChild).Status
 			rig.fact(sessionStatusOfChild(rig, "done", "session-stranger"))
-			setBackOver(t, rig, at.back, "done")
-			at.stands(t, rig)
-			toldOnce(t, rig, waitChild, "Session session-stranger set "+waitChild+" to done, and the daemon set it back.")
+			noDaemonSetBackOver(t, rig, at.back, "done")
+			keptItsOwnStatus(t, rig, before)
+			notToldOfSetBack(t, rig, waitChild, "Session session-stranger set "+waitChild+" to done, and the daemon set it back.")
 		})
+	}
+}
+
+// The prior status unchanged: Dispatch refuses the session's write at its own boundary, so the
+// daemon's record still holds the status it knew and wrote nothing to restore it.
+func keptItsOwnStatus(t *testing.T, rig *waitRig, before string) {
+	t.Helper()
+	if got := rig.issue(waitChild).Status; got != before {
+		t.Fatalf("%s stands at %q after the refused write, want the %q it held: the daemon writes no status of its own", waitChild, got, before)
 	}
 }
 
@@ -82,27 +101,23 @@ func sessionStatusOfChild(rig *waitRig, status, session string) intake.DispatchI
 		Rank: "V", ResolvedRepo: waitRepo, ActorSession: session, StatusChanged: true}
 }
 
-func setBackOver(t *testing.T, rig *waitRig, back, status string) {
+func noDaemonSetBackOver(t *testing.T, rig *waitRig, back, status string) {
 	t.Helper()
 	var writes int
 	if err := rig.pool.QueryRow(t.Context(), `select count(*) from outbox where kind = 'dispatch_status' and issue = $1
 		and payload->>'status' = $2 and payload->>'observedStatus' = $3`, waitChild, back, status).Scan(&writes); err != nil {
 		t.Fatalf("count %s's %s writes over %s: %v", waitChild, back, status, err)
 	}
-	if writes != 1 {
-		t.Fatalf("%s's %s writes over the session's %s = %d, want the one that sets it back", waitChild, back, status, writes)
+	if writes != 0 {
+		t.Fatalf("%s's %s writes over the session's %s = %d, want none: Dispatch holds the only status, so the daemon sets nothing back", waitChild, back, status, writes)
 	}
 }
 
-func toldOnce(t *testing.T, rig *waitRig, issue, want string) {
+func notToldOfSetBack(t *testing.T, rig *waitRig, issue, unwanted string) {
 	t.Helper()
-	var told int
 	for _, notice := range noticesOfKind(t, rig.pool, issue, "close-waits") {
-		if strings.HasPrefix(notice.Reason, want) {
-			told++
+		if strings.HasPrefix(notice.Reason, unwanted) {
+			t.Fatalf("%s was told %q, but the daemon sets no status back any more; Dispatch refuses the write instead", issue, unwanted)
 		}
-	}
-	if told != 1 {
-		t.Fatalf("%s's close-waits notices that say %q = %d, want one", issue, want, told)
 	}
 }
