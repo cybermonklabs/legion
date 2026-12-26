@@ -150,7 +150,7 @@ func TestAClientWithoutTheRetentionDurableLeavesALowerInterestStreamAsItIs(t *te
 			t.Fatal(err)
 		}
 	}
-	if err := sniffer.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := sniffer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	client.HoldRetention()
@@ -163,7 +163,7 @@ func TestAClientWithoutTheRetentionDurableLeavesALowerInterestStreamAsItIs(t *te
 	if _, err := js.ConsumerInfo(Stream, RetentionDurable); err != nil {
 		t.Fatalf("the retention durable after the raise: %v", err)
 	}
-	if err := sniffer.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := sniffer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	var order []string

@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/buckets",
+        "//packages/envoy/infra/fanoutcmd",
         "//packages/envoy/infra/render",
         "//packages/envoy/infra/roles",
         "//packages/envoy/infra/routes",
