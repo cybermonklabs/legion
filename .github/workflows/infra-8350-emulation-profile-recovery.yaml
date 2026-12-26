@@ -1,0 +1,277 @@
+name: INFRA-8350 original emulation profile recovery
+'on':
+  push:
+    branches:
+      - scratch/INFRA-8350-profile-recovery-51891337032-525e52751493
+permissions:
+  contents: read
+jobs:
+  recover:
+    if: github.repository == 'cybermonklabs/legion' && github.actor != 'dependabot[bot]' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    cache-mode: none
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: .github/workflows/infra-8350-emulation-profile-recovery.yaml
+      - name: Require the single workflow carrier on H
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == push ]]
+          [[ "$GITHUB_REF" == refs/heads/scratch/INFRA-8350-profile-recovery-51891337032-525e52751493 ]]
+          [[ $(git show -s --format=%P HEAD) == 525e5275149394f122de06027e904ebe464da8f2 ]]
+          [[ $(git diff --name-status HEAD^ HEAD) == $'A\t.github/workflows/infra-8350-emulation-profile-recovery.yaml' ]]
+      - name: GET and validate only the two original profiles
+        shell: bash
+        env:
+          LEGION_CACHE_R2_ENDPOINT: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          LEGION_CACHE_R2_BUCKET: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          LEGION_CACHE_R2_ACCESS_KEY_ID: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          LEGION_CACHE_R2_SECRET_ACCESS_KEY: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          cat > "$RUNNER_TEMP/recover-emulation-profiles.py" <<'PROFILE_RECOVERY_PY'
+          import ctypes
+          from datetime import datetime, timezone
+          import gzip
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import struct
+          import subprocess
+          import sys
+          from urllib.parse import quote
+          
+          SOURCE = "525e5275149394f122de06027e904ebe464da8f2"
+          BRANCH = "refs/heads/scratch/INFRA-8350-profile-recovery-51891337032-525e52751493"
+          TARGETS = (
+              {"command": "build", "sha256": "3c229b21bede11e052027132ac89f47e37f4fb72b239488bf02b369cc9e3ce84", "bytes": 527361,
+               "invocation": "f697171b-288d-4695-b7d0-d6e7f4cf0dc4", "start_ms": 1798258674844, "start": "2026-12-26T04:17:54.844Z"},
+              {"command": "test", "sha256": "56c1cf830a8a2c17d978fd062dc16f168a0e93da44ada03f67f887d85b41c61e", "bytes": 107161,
+               "invocation": "526a3ce1-3c53-4a53-8052-cd15933ea556", "start_ms": 1798259458338, "start": "2026-12-26T04:30:58.338Z"},
+          )
+          SECRET_NAMES = (
+              "LEGION_CACHE_R2_ENDPOINT", "LEGION_CACHE_R2_BUCKET",
+              "LEGION_CACHE_R2_ACCESS_KEY_ID", "LEGION_CACHE_R2_SECRET_ACCESS_KEY",
+          )
+          
+          
+          class Refusal(ValueError):
+              def __init__(self, code):
+                  self.code = code
+                  super().__init__(code)
+          
+          
+          def require(condition, code):
+              if not condition:
+                  raise Refusal(code)
+          
+          
+          def sha256(data):
+              return hashlib.sha256(data).hexdigest()
+          
+          
+          def save_json(path, value):
+              path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
+          
+          
+          class Zstd:
+              def __init__(self):
+                  try:
+                      self.lib = ctypes.CDLL("libzstd.so.1")
+                  except OSError:
+                      raise Refusal("missing-libzstd") from None
+                  self.lib.ZSTD_decompress.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
+                  self.lib.ZSTD_decompress.restype = ctypes.c_size_t
+                  self.lib.ZSTD_isError.argtypes = [ctypes.c_size_t]
+                  self.lib.ZSTD_isError.restype = ctypes.c_uint
+                  self.lib.ZSTD_getErrorName.argtypes = [ctypes.c_size_t]
+                  self.lib.ZSTD_getErrorName.restype = ctypes.c_char_p
+                  self.lib.ZSTD_findFrameCompressedSize.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+                  self.lib.ZSTD_findFrameCompressedSize.restype = ctypes.c_size_t
+                  self.lib.ZSTD_versionString.restype = ctypes.c_char_p
+                  self.version = self.lib.ZSTD_versionString().decode("ascii")
+          
+              def decode(self, frame, expected_size):
+                  source = ctypes.create_string_buffer(frame)
+                  frame_size = self.lib.ZSTD_findFrameCompressedSize(source, len(frame))
+                  require(not self.lib.ZSTD_isError(frame_size) and frame_size == len(frame), "zstd-frame-size")
+                  destination = ctypes.create_string_buffer(expected_size)
+                  actual = self.lib.ZSTD_decompress(destination, expected_size, source, len(frame))
+                  if self.lib.ZSTD_isError(actual):
+                      error_name = self.lib.ZSTD_getErrorName(actual).decode("ascii")
+                      raise Refusal("zstd-decode: " + error_name)
+                  require(actual == expected_size, "zstd-chunk-length")
+                  return destination.raw[:actual]
+          
+          
+          def decode_cas_v2(transport, expected_size, zstd):
+              require(len(transport) > 45, "cas-v2-short-header")
+              magic, frame_size, logical_size, compression, chunk_size, num_offsets = struct.unpack_from("<IIqBIq", transport)
+              require(magic == 0x184D2A50, "cas-v2-magic")
+              require(logical_size == expected_size, "cas-v2-logical-length")
+              require(compression == 1, "cas-v2-compression")
+              require(chunk_size == 1048576, "cas-v2-chunk-size")
+              require(num_offsets == (expected_size + chunk_size - 1) // chunk_size + 1, "cas-v2-offset-count")
+              require(frame_size == 21 + 8 * num_offsets, "cas-v2-frame-size")
+              header_size = 8 + frame_size
+              require(header_size < len(transport), "cas-v2-header-length")
+              offsets = struct.unpack_from("<" + "q" * num_offsets, transport, 29)
+              require(offsets[0] == header_size and offsets[-1] == len(transport), "cas-v2-offset-boundaries")
+              require(all(a < b for a, b in zip(offsets, offsets[1:])), "cas-v2-offset-order")
+              chunks = []
+              for index, (start, end) in enumerate(zip(offsets, offsets[1:])):
+                  size = min(chunk_size, expected_size - index * chunk_size)
+                  chunks.append(zstd.decode(transport[start:end], size))
+              return b"".join(chunks), {
+                  "format": "bazel-remote 2.6.4 cas.v2", "upstream_commit": "7586516bfab045373eeece55048e441976fc8a27",
+                  "skippable_magic": "0x184d2a50", "compression": compression, "logical_size": logical_size,
+                  "chunk_size": chunk_size, "chunk_offsets": list(offsets), "libzstd_version": zstd.version,
+              }
+          
+          
+          def validate_profile(blob, target):
+              require(len(blob) == target["bytes"], "blob-length")
+              require(sha256(blob) == target["sha256"], "blob-digest")
+              try:
+                  profile = json.loads(gzip.decompress(blob))
+              except (OSError, EOFError, ValueError, UnicodeError):
+                  raise Refusal("profile-gzip-json") from None
+              require(isinstance(profile, dict) and isinstance(profile.get("otherData"), dict), "profile-metadata")
+              metadata = profile["otherData"]
+              require(metadata.get("build_id") == target["invocation"], "profile-invocation")
+              require(isinstance(profile.get("traceEvents"), list), "profile-events")
+              return {"bytes": len(blob), "sha256": sha256(blob), "build_id": metadata["build_id"], "profile_start_ts": metadata.get("profile_start_ts")}
+          
+          
+          def check_get_result(http_status, curl_exit):
+              require(curl_exit == 0, "transport-exit")
+              require(http_status == 200, "http-status")
+          
+          
+          def redact(data, secrets):
+              text = data.decode("utf-8", errors="replace")
+              for value in sorted(secrets, key=len, reverse=True):
+                  if value:
+                      text = text.replace(value, "[REDACTED]").replace(quote(value, safe=""), "[REDACTED]")
+              return text
+          
+          
+          def curl_quote(value):
+              require(not any(ord(c) < 32 or ord(c) == 127 for c in value), "credential-control-character")
+              return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+          
+          
+          def recover(output):
+              output.mkdir(mode=0o700, parents=True, exist_ok=False)
+              receipt = {"original_run": 51891337032, "original_attempt": 1, "source": SOURCE,
+                         "recovery_run": os.environ.get("GITHUB_RUN_ID"), "reads": [], "state": "started", "acceptance": "unqualified"}
+              receipt_path = output / "receipts.json"
+              save_json(receipt_path, receipt)
+              try:
+                  require(os.environ.get("GITHUB_ACTIONS") == "true", "github-only")
+                  require(os.environ.get("GITHUB_REPOSITORY") == "cybermonklabs/legion", "repository")
+                  require(os.environ.get("GITHUB_EVENT_NAME") == "push" and os.environ.get("GITHUB_REF") == BRANCH, "scratch-push-only")
+                  require(os.environ.get("GITHUB_ACTOR") != "dependabot[bot]", "actor")
+                  require(os.environ.get("GITHUB_RUN_ATTEMPT") == "1", "first-attempt-only")
+                  require(len(sys.argv) == 2, "output-argument")
+                  values = [os.environ.get(name, "") for name in SECRET_NAMES]
+                  require(all(values), "missing-existing-repository-secret")
+                  endpoint, bucket, access, secret = values
+                  require(re.fullmatch(r"[A-Za-z0-9.-]+", endpoint) is not None, "endpoint-shape")
+                  require(re.fullmatch(r"[A-Za-z0-9._-]+", bucket) is not None, "bucket-shape")
+                  credentials = curl_quote(access + ":" + secret)
+                  zstd = Zstd()
+                  tool = subprocess.run(["curl", "--disable", "--version"], capture_output=True, check=False)
+                  require(tool.returncode == 0, "missing-curl")
+                  receipt["curl_version"] = tool.stdout.decode("utf-8").splitlines()[0]
+                  for target in TARGETS:
+                      name = "build-and-test-" + target["command"]
+                      key = "cas.v2/" + target["sha256"][:2] + "/" + target["sha256"]
+                      transport_path = output / (name + ".cas.v2.transport")
+                      row = {"command": target["command"], "object_key": key, "expected": target, "state": "request-started",
+                             "started_at": datetime.now(timezone.utc).isoformat()}
+                      receipt["reads"].append(row)
+                      save_json(receipt_path, receipt)
+                      url = "https://" + endpoint + "/" + quote(bucket, safe="") + "/" + key
+                      config = "url = " + curl_quote(url) + "\nuser = " + credentials + '\naws-sigv4 = "aws:amz:auto:s3"\nnoproxy = "*"\n'
+                      result = subprocess.run([
+                          "curl", "--disable", "--silent", "--show-error", "--proto", "=https", "--tlsv1.2",
+                          "--request", "GET", "--retry", "0", "--max-redirs", "0", "--connect-timeout", "15", "--max-time", "90",
+                          "--output", str(transport_path), "--write-out", "%{http_code}", "--config", "-",
+                      ], input=config.encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          env={name: value for name, value in os.environ.items() if name not in SECRET_NAMES})
+                      row["curl_exit"] = result.returncode
+                      row["http_status_text"] = result.stdout.decode("ascii", errors="replace")
+                      status = int(result.stdout) if re.fullmatch(rb"[0-9]{3}", result.stdout) else 0
+                      row["http_status"] = status
+                      row["stderr"] = redact(result.stderr, values)
+                      row["stderr_sha256_before_redaction"] = sha256(result.stderr)
+                      row["finished_at"] = datetime.now(timezone.utc).isoformat()
+                      if transport_path.exists():
+                          transport = transport_path.read_bytes()
+                          row["transport"] = {"file": transport_path.name, "bytes": len(transport), "sha256": sha256(transport)}
+                      else:
+                          transport = b""
+                      if status != 200:
+                          error_path = output / (name + ".http-error.redacted.txt")
+                          error_path.write_text(redact(transport, values))
+                          transport_path.unlink(missing_ok=True)
+                          row["response_body"] = error_path.name
+                      save_json(receipt_path, receipt)
+                      check_get_result(status, result.returncode)
+                      blob, decoding = decode_cas_v2(transport, target["bytes"], zstd)
+                      decoded_path = output / (name + ".decoded.profile.gz")
+                      decoded_path.write_bytes(blob)
+                      row["decoded"] = {"file": decoded_path.name, "bytes": len(blob), "sha256": sha256(blob)}
+                      row["decoder"] = decoding
+                      save_json(receipt_path, receipt)
+                      row["validation"] = validate_profile(blob, target)
+                      profile_path = output / (name + ".profile.gz")
+                      profile_path.write_bytes(blob)
+                      row["profile"] = profile_path.name
+                      row["state"] = "validated-original"
+                      save_json(receipt_path, receipt)
+                  receipt["state"] = "two-original-profiles-validated"
+                  save_json(receipt_path, receipt)
+                  print("Recovered and validated two original profiles; retained-run acceptance remains unqualified.")
+                  return 0
+              except Refusal as error:
+                  receipt["state"] = "refused"
+                  receipt["refusal"] = error.code
+                  save_json(receipt_path, receipt)
+                  print("Profile recovery refused: " + error.code, file=sys.stderr)
+                  return 1
+              except Exception as error:
+                  receipt["state"] = "refused"
+                  receipt["refusal"] = "local-" + type(error).__name__
+                  save_json(receipt_path, receipt)
+                  print("Profile recovery refused: " + receipt["refusal"], file=sys.stderr)
+                  return 1
+          
+          
+          if __name__ == "__main__":
+              if len(sys.argv) != 2:
+                  print("usage: recover.py NEW_OUTPUT_DIRECTORY", file=sys.stderr)
+                  sys.exit(2)
+              sys.exit(recover(Path(sys.argv[1])))
+          PROFILE_RECOVERY_PY
+          python3 -B "$RUNNER_TEMP/recover-emulation-profiles.py" "$RUNNER_TEMP/emulation-profile-recovery"
+      - name: Retain GET receipts, transport and validated originals
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: emulation-original-profiles-51891337032-1
+          path: ${{ runner.temp }}/emulation-profile-recovery/
+          retention-days: 14
+          if-no-files-found: error
