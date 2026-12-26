@@ -571,77 +571,88 @@ test("the review's case: a lookup from a cancelled press never releases a later 
   }
 });
 
-// A write is told twice: by the event stream and by the upload's own answer. The skip must be
-// decided by the write, not by a clock: the first read is let COMPLETE before the other signal
-// arrives, which is exactly the order a lock on an in-flight read gets wrong.
-for (const [order, first, second] of [
-  ["the event before the upload's answer", "event", "upload"],
-  ["the upload's answer before the event", "upload", "event"],
-] as const) {
-  test(`the review's case: ${order}, the first read completed, reads page one once`, async () => {
-    const standing = document({ id: "artifact-0", name: "Standing", slug: "standing" });
-    const live: Artifact[] = [standing];
-    const listProjectArtifacts = spyOn(api, "get").mockImplementation((async (
-      path: string,
-      _params: unknown,
-      query?: PageQuery
-    ) => {
-      if (path === "/api/v2/projects/{key}/artifacts") return pageOf(live, query ?? {});
-      throw new Error(`the test answers no read of ${path}`);
-    }) as never);
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
-      <MemoryRouter>
-        <QueryClientProvider client={queryClient}>
-          <DocumentList project="CORE" />
-          <Location />
-        </QueryClientProvider>
-      </MemoryRouter>
-    );
-    await screen.findByRole("link", { name: /Standing/ });
-    const pageOneReads = () =>
-      listProjectArtifacts.mock.calls.filter(
-        (call) =>
-          call[0] === "/api/v2/projects/{key}/artifacts" &&
-          (call[2] as PageQuery | undefined)?.after === undefined &&
-          (call[2] as PageQuery | undefined)?.limit !== 1
-      ).length;
-    // The write lands on the server before either signal: the list the reader holds lacks it.
-    live.push(document({ id: "artifact-1", name: "Design", slug: "design-notes" }));
-    const write = { artifact: "artifact-1", version: 1 } as const;
-    const ask = (which: "event" | "upload") =>
-      which === "event"
-        ? refreshProjectDocuments(queryClient, "CORE", write)
-        : refreshOwnerArtifacts(queryClient, { project: "CORE" }, write);
-    const before = pageOneReads();
-    await act(async () => {
-      await ask(first);
-      await afterFrameAndTasks();
-    });
-    const afterFirst = pageOneReads();
-    expect(afterFirst - before, `${order}: the first signal did not read page one`).toBe(1);
-    // The first read has COMPLETED. The lagging signal names a write the page now shows.
-    await act(async () => {
-      await ask(second);
-      await afterFrameAndTasks();
-    });
-    expect(
-      pageOneReads() - afterFirst,
-      `${order}: the second signal read page one again after the first read had finished`
-    ).toBe(0);
-  });
+// A write is told twice: by the event stream and by the upload's own answer. These cases drive
+// the REAL event path (eventRefreshTargets with the producer's wire payload) and keep more than
+// one page of older documents, so the uploaded row is NOT on page one: this list is oldest first.
+const OLDER_THAN_A_PAGE = PROJECT_DOCUMENT_PAGE_ROWS + 5;
+
+function olderDocuments(): Artifact[] {
+  return Array.from({ length: OLDER_THAN_A_PAGE }, (_, index) =>
+    document({
+      created_at: `2026-01-01T00:${String(index).padStart(2, "0")}:00Z`,
+      id: `older-${index}`,
+      name: `Older ${index}`,
+      slug: `older-${index}`,
+    })
+  );
 }
 
-test("the review's case: two writes that overlap each stay visible", async () => {
-  const one = document({ id: "artifact-1", name: "Design" });
-  const two = document({ id: "artifact-2", name: "Plan" });
-  const live: Artifact[] = [one];
+// The wire payload the server really sends: ArtifactVersionEventPayload puts the new version at
+// payload.version.number, never at payload.artifact.version.
+function versionEventOf(artifactId: string, versionNumber: number) {
+  return {
+    actor: { id: "alice", kind: "user" },
+    artifact_id: artifactId,
+    created_at: "2026-02-01T00:00:00Z",
+    id: 2,
+    issue_key: null,
+    notify: false,
+    payload: {
+      artifact_id: artifactId,
+      name: "Uploaded",
+      version: { created_at: "2026-02-01T00:00:00Z", number: versionNumber },
+    },
+    project: "CORE",
+    seq: 2,
+    type: "artifact.version",
+  };
+}
+
+function renameEventOf(artifactId: string) {
+  return {
+    actor: { id: "alice", kind: "user" },
+    artifact_id: artifactId,
+    created_at: "2026-02-01T00:01:00Z",
+    id: 3,
+    issue_key: null,
+    notify: false,
+    payload: { artifact: { id: artifactId, slug: "renamed" } },
+    project: "CORE",
+    seq: 3,
+    type: "artifact.renamed",
+  };
+}
+
+// What the reader's cache really holds for page one, and what the window really mounts. A row
+// past page one of an oldest-first list is NOT mounted; it is reachable, and the page's own
+// total is the server's word that it exists.
+function heldFirstPage(queryClient: QueryClient) {
+  const held = queryClient.getQueryData<{ readonly pages: readonly ArtifactPageShape[] }>([
+    "project-documents",
+    "CORE",
+  ]);
+  return held?.pages[0];
+}
+
+interface ArtifactPageShape {
+  readonly items?: readonly { readonly id: string; readonly name?: string }[];
+  readonly total?: number;
+}
+
+function mountedDocumentRows() {
+  return screen.queryAllByRole("link", { name: /Older |Uploaded|write/ }).length;
+}
+
+function mountList(live: Artifact[], onRead?: () => void) {
   const listProjectArtifacts = spyOn(api, "get").mockImplementation((async (
     path: string,
     _params: unknown,
     query?: PageQuery
   ) => {
-    if (path === "/api/v2/projects/{key}/artifacts") return pageOf(live, query ?? {});
+    if (path === "/api/v2/projects/{key}/artifacts") {
+      onRead?.();
+      return pageOf(live, query ?? {});
+    }
     throw new Error(`the test answers no read of ${path}`);
   }) as never);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -653,25 +664,175 @@ test("the review's case: two writes that overlap each stay visible", async () =>
       </QueryClientProvider>
     </MemoryRouter>
   );
-  await screen.findByRole("link", { name: /Design/ });
-  // The second document is written while the first write's refresh is still being asked for. A
-  // lock on the first read would let the second write's signal join it, and the row never appears.
+  const pageOneReads = () =>
+    listProjectArtifacts.mock.calls.filter(
+      (call) =>
+        call[0] === "/api/v2/projects/{key}/artifacts" &&
+        (call[2] as PageQuery | undefined)?.after === undefined &&
+        (call[2] as PageQuery | undefined)?.limit !== 1
+    ).length;
+  return { listProjectArtifacts, pageOneReads, queryClient };
+}
+
+for (const [order, eventFirst] of [
+  ["the event before the upload's answer", true],
+  ["the upload's answer before the event", false],
+] as const) {
+  test(`the review's case: ${order}, the upload beyond page one, reads page one once`, async () => {
+    const live = olderDocuments();
+    const { pageOneReads, queryClient } = mountList(live);
+    await screen.findAllByRole("link", { name: /Older / });
+    // The upload lands after every older document, so it is on the LAST page, not page one.
+    live.push(document({ id: "uploaded", name: "Uploaded", slug: "uploaded" }));
+    const write = { artifact: "uploaded", version: 1 } as const;
+    const tellByEvent = () =>
+      act(async () => {
+        refreshQueries(
+          queryClient,
+          eventRefreshTargets(versionEventOf("uploaded", 1) as never, "alice")
+        );
+        await afterFrameAndTasks();
+      });
+    const tellByUpload = () =>
+      act(async () => {
+        await refreshOwnerArtifacts(queryClient, { project: "CORE" }, write);
+        await afterFrameAndTasks();
+      });
+    const before = pageOneReads();
+    await (eventFirst ? tellByEvent() : tellByUpload());
+    const afterFirst = pageOneReads();
+    expect(afterFirst - before, `${order}: the first telling did not read page one`).toBe(1);
+    await (eventFirst ? tellByUpload() : tellByEvent());
+    expect(
+      pageOneReads() - afterFirst,
+      `${order}: the second telling read page one again, though the first read had carried the write`
+    ).toBe(0);
+  });
+}
+
+test("the review's case: a rename from another client is never skipped", async () => {
+  const live = olderDocuments();
+  const { pageOneReads, queryClient } = mountList(live);
+  await screen.findAllByRole("link", { name: /Older / });
+  const before = pageOneReads();
+  // A rename carries no version. Nothing on any page can show that it happened, so it must read.
+  for (let told = 0; told < 2; told += 1) {
+    await act(async () => {
+      refreshQueries(queryClient, eventRefreshTargets(renameEventOf("older-0") as never, "alice"));
+      await afterFrameAndTasks();
+    });
+  }
+  expect(
+    pageOneReads() - before,
+    "a rename was skipped: no page can show a rename, so each telling must read"
+  ).toBe(2);
+});
+
+test("the review's case: a read that failed is never remembered as carrying its write", async () => {
+  const live = olderDocuments();
+  let refuse = true;
+  const listProjectArtifacts = spyOn(api, "get").mockImplementation((async (
+    path: string,
+    _params: unknown,
+    query?: PageQuery
+  ) => {
+    if (path === "/api/v2/projects/{key}/artifacts") {
+      if (
+        refuse &&
+        (query as PageQuery | undefined)?.after === undefined &&
+        live.length > OLDER_THAN_A_PAGE
+      ) {
+        throw new NetworkError("the read was refused");
+      }
+      return pageOf(live, query ?? {});
+    }
+    throw new Error(`the test answers no read of ${path}`);
+  }) as never);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <DocumentList project="CORE" />
+        <Location />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  await screen.findAllByRole("link", { name: /Older / });
+  live.push(document({ id: "uploaded", name: "Uploaded", slug: "uploaded" }));
+  const write = { artifact: "uploaded", version: 1 } as const;
+  const pageOneReads = () =>
+    listProjectArtifacts.mock.calls.filter(
+      (call) =>
+        call[0] === "/api/v2/projects/{key}/artifacts" &&
+        (call[2] as PageQuery | undefined)?.after === undefined &&
+        (call[2] as PageQuery | undefined)?.limit !== 1
+    ).length;
+  const before = pageOneReads();
+  // The event's read is refused. It carried nothing, so it must not be remembered.
   await act(async () => {
-    const firstWrite = refreshProjectDocuments(queryClient, "CORE", {
-      artifact: "artifact-1",
-      version: 1,
-    });
-    live.push(two);
-    const secondWrite = refreshProjectDocuments(queryClient, "CORE", {
-      artifact: "artifact-2",
-      version: 1,
-    });
-    await Promise.all([firstWrite, secondWrite]);
+    refreshQueries(
+      queryClient,
+      eventRefreshTargets(versionEventOf("uploaded", 1) as never, "alice")
+    );
+    await afterFrameAndTasks();
+  });
+  refuse = false;
+  await act(async () => {
+    await refreshOwnerArtifacts(queryClient, { project: "CORE" }, write);
     await afterFrameAndTasks();
   });
   expect(
-    await screen.findByRole("link", { name: /Plan/ }),
-    "the second write's document never reached the list"
-  ).toBeTruthy();
-  expect(listProjectArtifacts.mock.calls.length).toBeGreaterThan(0);
+    pageOneReads() - before,
+    "the upload's answer did not read after the event's read had failed"
+  ).toBeGreaterThanOrEqual(2);
+  // The response the reader now holds is the real one: the server counts the uploaded row, so
+  // the write reached the reader even though the row sits past page one and is never mounted.
+  const page = heldFirstPage(queryClient);
+  expect(page?.total, "the read that followed the failure did not carry the uploaded row").toBe(
+    OLDER_THAN_A_PAGE + 1
+  );
+  expect(
+    page?.items?.some((item) => item.id === "uploaded"),
+    "the uploaded row is on the last page of an oldest-first list, so page one must not hold it"
+  ).toBe(false);
+  expect(
+    mountedDocumentRows(),
+    "the window mounted more rows than one page holds"
+  ).toBeLessThanOrEqual(PROJECT_DOCUMENT_PAGE_ROWS);
+});
+
+test("the review's case: two writes that overlap each stay visible", async () => {
+  const live = olderDocuments();
+  const { pageOneReads, queryClient } = mountList(live);
+  await screen.findAllByRole("link", { name: /Older / });
+  const before = pageOneReads();
+  // The first write is NOT in the cache when its refresh is asked for.
+  live.push(document({ id: "first-write", name: "First write", slug: "first-write" }));
+  await act(async () => {
+    const one = refreshProjectDocuments(queryClient, "CORE", {
+      artifact: "first-write",
+      version: 1,
+    });
+    live.push(document({ id: "second-write", name: "Second write", slug: "second-write" }));
+    const two = refreshProjectDocuments(queryClient, "CORE", {
+      artifact: "second-write",
+      version: 1,
+    });
+    await Promise.all([one, two]);
+    await afterFrameAndTasks();
+  });
+  expect(
+    pageOneReads() - before,
+    "the second, distinct write never caused a read of its own"
+  ).toBeGreaterThanOrEqual(2);
+  // Both writes are past page one, so the proof they are not lost is the server's own count in
+  // the response the reader holds: a lock on the first read would leave this at one more, not two.
+  const page = heldFirstPage(queryClient);
+  expect(page?.total, "a distinct write was lost: the reader's page does not count both").toBe(
+    OLDER_THAN_A_PAGE + 2
+  );
+  expect(
+    mountedDocumentRows(),
+    "the window mounted more rows than one page holds"
+  ).toBeLessThanOrEqual(PROJECT_DOCUMENT_PAGE_ROWS);
 });

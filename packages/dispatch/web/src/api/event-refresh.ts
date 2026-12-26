@@ -1126,15 +1126,16 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
       queryKey: projectDocumentsKey(event.project),
       when: (_data, _query, client) => {
         if (client !== undefined) {
-          // Only some document events carry the artifact they announce. Without a version the
-          // write names none and the list reads, which is the safe direction.
-          const announced = "artifact" in event.payload ? event.payload.artifact : undefined;
+          // The producer puts the new version at payload.version.number
+          // (ArtifactVersionEventPayload). An event that names no version -- a rename, a
+          // removal, a restore, a membership change -- is never skipped: the list reads.
+          const announced = "version" in event.payload ? event.payload.version : undefined;
           const version =
             announced !== null &&
             typeof announced === "object" &&
-            "version" in announced &&
-            typeof announced.version === "number"
-              ? announced.version
+            "number" in announced &&
+            typeof announced.number === "number"
+              ? announced.number
               : undefined;
           void refreshProjectDocuments(client, event.project ?? "", { artifact: id, version });
         }

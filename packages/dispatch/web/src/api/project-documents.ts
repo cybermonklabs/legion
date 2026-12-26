@@ -41,34 +41,48 @@ export function projectDocumentsQuery(project: string) {
 }
 
 // A write is told twice: by the event stream, which can arrive before the upload's own answer,
-// and by that answer. Both ask for the list's first page, so the reader can pay twice for one
-// change. A clock cannot tell the two apart from two real writes, so the skip is decided by the
-// write itself: each caller names the write it heard about, and a refresh is skipped only when
-// the page the reader holds ALREADY SHOWS that write. A second, newer version of the same
-// document is a different write and is never skipped, and a signal that lags the first page's
-// read still reads again unless that page carries its write.
+// and by that answer. Neither a clock nor the page the reader holds can tell one write told
+// twice from two real writes: this list is OLDEST FIRST, so a new document is on the last page,
+// never page one. The skip is decided by the write's own identity, which both tellers carry --
+// the artifact and the version number -- and only a read that COMPLETED SUCCESSFULLY records it.
 export interface DocumentWrite {
   readonly artifact: string;
   readonly version?: number;
 }
 
-function pageShowsWrite(
-  queryClient: QueryClient,
-  project: string,
-  write: DocumentWrite | undefined
-): boolean {
-  if (write === undefined) return false;
-  const held = queryClient.getQueryData<{ readonly pages: readonly ArtifactPage[] }>(
-    projectDocumentsKey(project)
-  );
-  const first = held?.pages[0];
-  if (first === undefined) return false;
-  const row = first.items?.find((item) => item.id === write.artifact);
-  if (row === undefined) return false;
-  // The row names the version the list holds. A newer version is a later write and reads again.
-  if (write.version === undefined) return true;
-  const shown = row.latest_version ?? row.version ?? 0;
-  return shown >= write.version;
+// A write with no version is a rename, a removal, a restore or a membership change. Those never
+// arrive as a duplicate pair, and no page can show that one happened, so they are never skipped.
+function writeMark(write: DocumentWrite | undefined): string | undefined {
+  return write === undefined || write.version === undefined
+    ? undefined
+    : `${write.artifact}#v${write.version}`;
+}
+
+const REMEMBERED_WRITES = 32;
+
+interface RefreshRecord {
+  /** Writes a read has already carried to the reader, newest last. */
+  readonly done: string[];
+  /** A read asked for and not yet settled, by the write that asked for it. */
+  readonly running: Map<string, Promise<void>>;
+}
+
+// The record belongs to the cache that holds the rows, so it dies with that cache: a different
+// account, or a cache thrown away and rebuilt, remembers nothing of this one's reads.
+const refreshRecords = new WeakMap<QueryClient, Map<string, RefreshRecord>>();
+
+function recordOf(queryClient: QueryClient, project: string): RefreshRecord {
+  let perProject = refreshRecords.get(queryClient);
+  if (perProject === undefined) {
+    perProject = new Map();
+    refreshRecords.set(queryClient, perProject);
+  }
+  let record = perProject.get(project);
+  if (record === undefined) {
+    record = { done: [], running: new Map() };
+    perProject.set(project, record);
+  }
+  return record;
 }
 
 export function refreshProjectDocuments(
@@ -76,7 +90,16 @@ export function refreshProjectDocuments(
   project: string,
   write?: DocumentWrite
 ): Promise<void> {
-  if (pageShowsWrite(queryClient, project, write)) return Promise.resolve();
+  const mark = writeMark(write);
+  const record = recordOf(queryClient, project);
+  if (mark !== undefined) {
+    // A read that already carried this write to the reader answers this teller too.
+    if (record.done.includes(mark)) return Promise.resolve();
+    // The same write asked for twice before its read settles waits for that read, rather than
+    // asking again. A DIFFERENT write never waits here: its own read is queued below.
+    const running = record.running.get(mark);
+    if (running !== undefined) return running;
+  }
   const key = projectDocumentsKey(project);
   queryClient.setQueryData(
     key,
@@ -85,9 +108,23 @@ export function refreshProjectDocuments(
         ? kept
         : { pageParams: kept.pageParams.slice(0, 1), pages: kept.pages.slice(0, 1) }
   );
-  // Two callers that name the same write race only until one read starts: react-query holds one
-  // fetch per key, so the second joins it rather than asking the server again.
-  return queryClient.invalidateQueries({ queryKey: key });
+  const done = queryClient
+    .invalidateQueries({ queryKey: key })
+    .then(() => {
+      // Only a read that finished, and finished without error, has carried the write. A refused,
+      // cancelled or skipped read records nothing, so the next teller of this write reads again.
+      const state = queryClient.getQueryState(key);
+      const carried = state?.status === "success" && state.fetchStatus === "idle";
+      if (mark !== undefined && carried && !record.done.includes(mark)) {
+        record.done.push(mark);
+        if (record.done.length > REMEMBERED_WRITES) record.done.shift();
+      }
+    })
+    .finally(() => {
+      if (mark !== undefined) record.running.delete(mark);
+    });
+  if (mark !== undefined) record.running.set(mark, done);
+  return done;
 }
 
 export async function projectArtifactHolding(
