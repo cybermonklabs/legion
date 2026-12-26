@@ -807,17 +807,26 @@ func processesEnded(s State, e ProcessesEnded) (State, []Effect) {
 // settled inputs waiting, and the driver retries it with RetryStops once it has fed the events the
 // refusal was about.
 func completeRefused(s State, request int64) (State, []Effect) {
-	for _, stop := range s.Stops {
+	stops := slices.Clone(s.Stops)
+	var back []int64
+	matched := false
+	for i, stop := range stops {
 		if stop.Seq != request || !stop.Completing {
 			continue
 		}
-		s.Waiting = union(s.Waiting, stop.Settled)
-		slices.Sort(s.Waiting)
-		s.Stops = mapStop(s.Stops, request, func(stop Stop) Stop {
-			stop.Completing = false
-			stop.Settled = nil
-			return stop
-		})
+		matched = true
+		back = append(back, stop.Settled...)
+		stops[i].Completing = false
+		stops[i].Settled = nil
+	}
+	if !matched {
+		return s, nil
+	}
+	s.Stops = stops
+	s.Waiting = slices.Concat(s.Waiting, back)
+	slices.Sort(s.Waiting)
+	if len(s.Waiting) == 0 {
+		s.Waiting = nil
 	}
 	return s, nil
 }
