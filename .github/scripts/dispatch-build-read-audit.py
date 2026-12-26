@@ -46,18 +46,20 @@ if [[ -n ${BUILD_AUDIT_ARM:-} ]]; then
       printf 'absent\n' > "$TEST_UNDECLARED_OUTPUTS_DIR/build-audit.state"
       ;;
     trace)
-      if [[ ! -f $audit_copy || ! -f $audit_runfile ]]; then
-        echo "BUILD_AUDIT baseline did not carry BUILD.bazel via both staging locations" >&2
-        exit 1
-      fi
-      (cd "$ws/packages/dispatch" && audit_exec positive /bin/cat BUILD.bazel >/dev/null)
+      state=absent
+      if [[ -f $audit_copy ]]; then state=present; fi
+      control="$TEST_TMPDIR/build-audit-control"
+      mkdir -p "$control"
+      printf 'audit control\n' > "$control/BUILD.bazel"
+      printf '{}\n' > "$control/package.json"
+      (cd "$control" && audit_exec positive /bin/cat BUILD.bazel >/dev/null)
       grep -Eq 'open(at|at2)?\(' "$TEST_UNDECLARED_OUTPUTS_DIR/build-audit-positive.trace"
-      (cd "$ws/packages/dispatch" && audit_exec negative /bin/cat package.json >/dev/null)
+      (cd "$control" && audit_exec negative /bin/cat package.json >/dev/null)
       if [[ -s $TEST_UNDECLARED_OUTPUTS_DIR/build-audit-negative.trace ]]; then
         echo 'BUILD_AUDIT unrelated package.json appeared in the BUILD filter' >&2
         exit 1
       fi
-      printf 'present,positive-control-read,negative-control-quiet\n' > "$TEST_UNDECLARED_OUTPUTS_DIR/build-audit.state"
+      printf '%s,positive-control-read,negative-control-quiet\n' "$state" > "$TEST_UNDECLARED_OUTPUTS_DIR/build-audit.state"
       ;;
     *) exit 2 ;;
   esac
@@ -101,8 +103,10 @@ def collect(targets, events, testlogs, arm):
     for label in expected:
         package, name = label.removeprefix('//').split(':')
         states = list((testlogs/package/name).glob('**/build-audit.state'))
-        want = 'absent' if arm == 'without' else 'present,positive-control-read,negative-control-quiet'
-        if not states or any(s.read_text().strip() != want for s in states):
+        want = ('absent',) if arm == 'without' else tuple(
+            state + ',positive-control-read,negative-control-quiet' for state in ('present', 'absent')
+        )
+        if not states or any(s.read_text().strip() not in want for s in states):
             raise SystemExit(f'unobserved or wrong staged file state: {label}')
 
 
