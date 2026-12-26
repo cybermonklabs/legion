@@ -14,8 +14,8 @@ import { dispatchToolSpecs } from "@legion/contracts"
 import {
   COMMANDS_OUTSIDE_THE_SPECS,
   commandFlags,
-  commandFlagTable,
   commandName,
+  parseCommand,
   toolForCommand,
 } from "@legion/envoy-client/dispatch-command"
 import { SESSION_VARIABLES } from "@legion/envoy-client/dispatch-session-directory"
@@ -261,9 +261,7 @@ describe("Codex dispatch tool subcommand classification", () => {
     ).toContain("prints this machine's live Envoy credential")
   })
 
-  // If this test fails because it is brittle, delete it.
   test("no allowed spec command exposes a flag that writes to a caller-named host path", () => {
-    const fileReaderHelp = /^--[a-z0-9-]+ read from a file; - reads stdin\./
     const hostWriteFlagPattern =
       /^--(output|out|save|download|dest|destination|write|export|target-file|to-file)(?:-|$)/
     for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
@@ -272,13 +270,19 @@ describe("Codex dispatch tool subcommand classification", () => {
       expect(tool).toBeDefined()
       if (tool === undefined) continue
       const refused = new Set(Object.keys(entry.refusedOptions ?? {}))
-      const suspicious = commandFlagTable(tool)
-        .map((row) => ({ flag: row.flag.split(" ", 1)[0] ?? row.flag, text: row.text }))
-        .filter(
-          ({ flag, text }) =>
-            !fileReaderHelp.test(text) && hostWriteFlagPattern.test(flag) && !refused.has(flag),
-        )
-        .map(({ flag }) => flag)
+      const suspicious = commandFlags(tool)
+        .filter((flag) => hostWriteFlagPattern.test(flag) && !refused.has(flag))
+        .filter((flag) => {
+          const input = "/test-only/dispatch-input"
+          const paths: string[] = []
+          parseCommand([...name.split(" "), flag, input], {
+            readText(path) {
+              paths.push(path)
+              return "input"
+            },
+          })
+          return paths.length !== 1 || paths[0] !== input
+        })
       expect({ command: name, suspicious }).toEqual({ command: name, suspicious: [] })
     }
   })

@@ -258,7 +258,7 @@ function priorityLines(stdout: string): string[] {
 
 const MOVES = /\bmov(?:e|es|ing)\b/i;
 const CLEARS = /\bclear(?:s|ing|ed)?\b/i;
-const NEEDS_P0 = /\bneeds? (?:the )?p0\b/i;
+const NEEDS_P0 = /\b(?:needs?|requires?) (?:the )?p0\b/i;
 const NEW_CHILD = [/\bparent\b/i, /\bP0\b|\b[Pp]riority (?:of )?0\b/, NEEDS_P0, /\barchitect\b/i];
 
 function expectHelpSays(
