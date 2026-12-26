@@ -299,7 +299,7 @@ class TestTargetProof(unittest.TestCase):
                 self.assertEqual(json.loads((self.output / "request.json").read_text())["evidence"], mode)
 
     def test_go_cases_bind_passing_events_to_native_xml_and_result(self):
-        events, _, _ = self.go_fixture()
+        events, report, _ = self.go_fixture()
         for kind, native in (("sh_test", "//example:native"), ("service_test", "//example:native"),
                              ("timed_service_test", "//example:native"), ("go_test", LABEL)):
             with self.subTest(kind=kind):
@@ -328,6 +328,29 @@ class TestTargetProof(unittest.TestCase):
                 converted = self.output / record["events"]
                 self.assertEqual({row["Test"] for row in map(json.loads, converted.read_text().splitlines())
                                   if row["Action"] == "pass" and row.get("Test")}, {"TestAlpha", "TestBeta"})
+        log = GO_LOG.replace(
+            "\x16=== RUN   TestAlpha\n\x16--- PASS: TestAlpha (0.25s)\n",
+            "\x16=== RUN   TestAlpha\n\x16=== RUN   TestAlpha/child\n"
+            "\x16--- PASS: TestAlpha (0.25s)\n\x16    --- PASS: TestAlpha/child (0.10s)\n",
+        )
+        xml = GO_XML.replace('tests="1"', 'tests="2"', 1).replace(
+            '<testcase classname="example" name="TestAlpha" time="0.25"/>',
+            '<testcase classname="example" name="TestAlpha" time="0.25"/>'
+            '<testcase classname="example" name="TestAlpha/child" time="0.10"/>',
+        )
+        (report / "test.log").write_text(log)
+        (report / "test.xml").write_text(xml)
+        self.collect()
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["errors"], [])
+        self.assertEqual(proof["cases"], {LABEL: 3})
+        record = proof["report_evidence"][LABEL][0]
+        self.assertEqual(record["provenance"], "go_test2json_and_xml")
+        self.assertEqual(record["nested_case_completeness"], "verified")
+        converted = self.output / record["events"]
+        self.assertEqual({row["Test"] for row in map(json.loads, converted.read_text().splitlines())
+                          if row["Action"] == "pass" and row.get("Test")},
+                         {"TestAlpha", "TestAlpha/child", "TestBeta"})
 
     def test_go_cases_printed_cached_text_does_not_imply_bep_reuse(self):
         _, report, _ = self.go_fixture()
@@ -523,6 +546,29 @@ class TestTargetProof(unittest.TestCase):
                 result = self.collect(succeeds=False)
                 self.assertIn(error, result.stderr)
                 self.assert_refusal({LABEL: [report / "test.xml", report / "test.log"]})
+        labels = (LABEL, "//example:second_test")
+        _, files = self.request_fixture("go-cases", labels=labels)
+        report = next(path for path in files[labels[1]] if path.suffix == ".xml")
+        alpha = (
+            f'<testsuite name="{GO_PACKAGE}.TestAlpha" tests="1" failures="0" errors="0">'
+            '<testcase classname="example" name="TestAlpha" time="0.25"/></testsuite>'
+        )
+        beta = '<testcase classname="example" name="TestBeta" time="0.50"/>'
+        wrapped = f'<reports><testsuite name="{GO_PACKAGE}.TestBeta" tests="1">{beta}</testsuite></reports>'
+        for name, uncovered in (
+            ("orphan-classname", beta.replace('classname="example"', 'classname="wrong"')),
+            ("orphan", beta),
+            ("wrapped-suite", wrapped),
+        ):
+            with self.subTest(name=name):
+                report.write_text(f"<testsuites>{alpha}{uncovered}</testsuites>")
+                result = self.collect(succeeds=False)
+                self.assertIn("outside the bound producer suites", result.stderr)
+                proof = self.assert_refusal(files)
+                self.assertEqual(proof["labels"], list(labels))
+                for label in labels:
+                    self.assertEqual(len(proof["report_evidence"][label]), 1)
+                self.assertTrue((self.output / "test-reports/example/proof_test/run-1-shard-1-attempt-1/go-events.jsonl").is_file())
 
     def test_go_cases_refuse_unbound_reused_and_changed_outputs(self):
         events, report, graph = self.go_fixture()

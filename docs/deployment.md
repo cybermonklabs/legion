@@ -1112,6 +1112,7 @@ A Bazel-generated wrapper report counts no native cases and leaves nested case c
 Single-shell targets remain supported.
 For Go case-level proof, add `-f evidence=go-cases` to the dispatch.
 That level requires each attempt's BEP-bound Go test events and native XML to agree, with no missing, skipped, failed or unfinished case and no reused result.
+Every XML testcase must belong to a suite whose producer, top-level test identity and classname match the bound Go producer.
 The tested rule must be a direct `go_test`, or a shell or service test with one direct data dependency on a `ci-inner` Go test producer.
 A configured provider query selects that producer's internal `GoArchive.direct` entry by exact target label and name, and uses its effective importpath.
 Choosing `go-cases` does not establish provenance by itself.

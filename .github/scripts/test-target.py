@@ -295,6 +295,7 @@ def bind_go_cases(checkout, label, destination, identity, result, producer, conf
     package = producer["importpath"]
     suites = root.findall("testsuite") if root.tag == "testsuites" else []
     tops = []
+    bound_cases = 0
     for suite in suites:
         name = suite.get("name", "")
         top = name[len(package) + 1:] if name.startswith(package + ".") else ""
@@ -306,8 +307,11 @@ def bind_go_cases(checkout, label, destination, identity, result, producer, conf
         if any(case.get("classname") != package.rsplit("/", 1)[-1] for case in suite.iter("testcase")):
             raise ValueError("native Go XML classname does not match the bound producer")
         tops.append(top)
+        bound_cases += len(cases)
     if not suites or len(set(tops)) != len(tops):
         raise ValueError("native Go XML has no per-test suite of the bound producer")
+    if bound_cases != len(names):
+        raise ValueError("native Go XML has cases outside the bound producer suites")
     duration = result.get("testAttemptDurationMillis")
     duration = float(duration) / 1000 if duration is not None else float(result.get("testAttemptDuration", "").removesuffix("s"))
     if not math.isfinite(duration) or duration <= 0:
