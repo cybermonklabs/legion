@@ -76,7 +76,7 @@ func schedulingSplitCase(t *testing.T) {
 	seedWorkflowTree(r.t, r.cfg.PostgresDSN, r.project, record.Issue{Key: spare, Project: r.cfg.Project, Tree: spare,
 		Repo: schedulingRepository.String(), GitHubRepo: schedulingRepository.String(), DefaultBranch: "master",
 		Title: spare, Phase: phase.Implementing, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U"})
-	r.d.spawn(api.SpawnRequest{Tree: spare, Issue: spare, Role: schedulingRoles.B, Prompt: "Wait for the fixture."})
+	r.d.spawn(api.SpawnRequest{Tree: spare, Issue: spare, Role: schedulingRoles.B})
 	if !r.ready(spareToken, time.Now().Add(12*time.Minute)) {
 		r.t.Fatal("setup: second real split pod never ready")
 	}

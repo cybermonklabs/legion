@@ -360,6 +360,23 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_pod_update_scheduling_receipts",
+    size = "small",
+    srcs = ["e2e/pod-update-scheduling-receipts.test.ts"],
+    bun_args = ["scripts/e2e/pod-update-scheduling-receipts.test.ts"],
+    data = [
+        "e2e/pod-update-scheduling-kind.sh",
+        "e2e/pod-update-scheduling-receipts.ts",
+        "e2e/pod-update-scheduling-report.ts",
+        "//scripts/e2e/lib:reads_live_daemon_proof",
+    ],
+    deadline = 60,
+    directory = "",
+    install = False,
+    script = None,
+)
+
+bun_test(
     name = "bun_test_single_node_project_key",
     size = "small",
     srcs = ["e2e/single-node-project-key.test.ts"],

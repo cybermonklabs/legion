@@ -1,7 +1,7 @@
 # lib/kind-sandbox.sh
 
 A throwaway kind cluster running Agent Sandbox's controller under gVisor, for a live proof of the Sandbox runtime on an amd64 Linux host.
-`burstable-kind.sh`, `controller-sweep-kind.sh`, `pod-update-scheduling-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `shared-review-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh`, `first-message-pod-kind.sh`, `issue-create-production-kind.sh` and `round-read-full-checkout-kind.sh` source it.
+`burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `shared-review-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh`, `first-message-pod-kind.sh`, `issue-create-production-kind.sh` and `round-read-full-checkout-kind.sh` source it.
 
 ```sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"     # sourced, never run
@@ -67,7 +67,7 @@ Each item below names a function, then what it does.
   It looks up `test-<full commit SHA>` first, then the production tag `sha-<first 12 hex>`.
   The anonymous pull token reaches `curl` on standard input, not the command line.
   If neither tag resolves, the command returns 1 and prints nothing.
-  `shared-clone-kind.sh`, `shared-review-kind.sh`, `cache-remake-kind.sh`, `pod-update-scheduling-kind.sh`, `role-profile-kind.sh` and `automatic-upgrade-kind.sh` ask it for `HEAD` where `LEGION_E2E_IMAGE` is unset, `issue-pod-start-kind.sh` for each arm's commit, and `pod-update-scheduling-kind.sh` also for its two control revisions.
+  `shared-clone-kind.sh`, `shared-review-kind.sh` and `cache-remake-kind.sh` ask it for `HEAD` where `LEGION_E2E_IMAGE` is unset, and `issue-pod-start-kind.sh` for each arm's commit.
   `claude-plugin-layout-kind.sh` always asks it for `HEAD` and accepts no image override.
 
 - `kind_sandbox_teardown STATUS EVIDENCE`

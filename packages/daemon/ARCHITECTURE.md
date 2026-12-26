@@ -242,6 +242,13 @@ A fact passes through one pipeline:
   The worker lane's tick deletes ids a week old, longer than a machine keeps any owed result, so no id is forgotten while its result can still be written.
   Like an owed claim write, an owed result lives in the daemon's process, so a daemon that restarts before the store takes it loses it.
 
+- A terminal prompt result received while a refused claim write is being recovered stays with its claim's machine, separately from worker-lane audit events.
+  Its accounting and terminal-send mark share one claim-and-delivery checkpoint; an owed write keeps the applied state, while a refused write rebuilds from the stored checkpoint before applying anything again.
+  Retry timing, completion and notices remain unfinished continuations until they complete, so a committed accounting mark does not imply that the result's work is finished.
+  An accepted operator stop, suspension or close takes precedence over those continuations and carries received accounting in its own write.
+  Recovery checks the original generation, session, process and delivery; the operator's intentional removal of that process does not discard accounting it accepted.
+  These retained results survive machine rebuilds within the daemon process, not a daemon restart before their checkpoint is stored.
+
 - Before an update round suspends a pod, each member's claim durably records the replacement, its old incarnation and the pod's UID, because shutdown can report a turn's end before the runtime sees the pod displaced, and that end must not retire the task the resumed session still needs.
   The claim's state machine restores the record when it is built, before a timer or event can settle the task, even after a refused write; claim writes within the daemon's process keep it, and letting the held process go clears it.
   The sweep reconciles it apart from the replacement notices, which a success may already have deleted.

@@ -17,6 +17,70 @@ Otherwise the script installs the pinned kind used by `lib/kind-sandbox.sh` into
 `POD_UPDATE_SCHEDULING_EVIDENCE_DIR` optionally names the retained evidence directory.
 The default is a fresh directory under `TMPDIR`.
 
+## Grouped execution
+
+No argument runs all fifteen cases in their fixed order and prints the complete-proof verdict.
+`--group NAME` runs only that group's cases and prints `pod update scheduling kind group NAME: PASS in <seconds>s (evidence: <directory>)` on success.
+That verdict is not a complete-proof pass.
+Each group can run on a separate execution-route runner with the same tested commit and head image digest.
+No case, assertion or wall-clock window changes with selection.
+
+```sh
+bash scripts/e2e/pod-update-scheduling-kind.sh --list-groups
+LEGION_E2E_IMAGE=<worker-image>@sha256:<digest> bash scripts/e2e/pod-update-scheduling-kind.sh --group head-main-holding
+bash scripts/e2e/pod-update-scheduling-kind.sh --build-only
+bash scripts/e2e/pod-update-scheduling-kind.sh --group partial-main --build-only
+bash scripts/e2e/pod-update-scheduling-kind.sh --verify-receipts <full-tested-SHA> <receipt.json>...
+```
+
+| Group | Cases, in group order |
+| --- | --- |
+| `head-main-holding` | `head-main`, `head-holding`, then their combined report and all four report controls |
+| `head-records` | `head-records` |
+| `head-gone` | `head-gone` |
+| `head-fallback` | `head-fallback` |
+| `head-restart` | `head-restart` |
+| `head-nearbound` | `head-nearbound` |
+| `head-noprocess` | `head-noprocess` |
+| `head-unread` | `head-unread` |
+| `head-split` | `head-split` |
+| `head-pause` | `head-pause` |
+| `base-main` | `base-main` |
+| `partial-main` | `partial-main` |
+| `holdgate-holding` | `holdgate-holding` |
+| `standing-records` | `standing-records` |
+
+The [receipt command](pod-update-scheduling-receipts.md) owns the group-to-case inventory, selector parsing, case validator and receipt verification.
+`--list-groups` needs Bash and Bun alone and writes no evidence.
+An unknown, empty, repeated or wrongly combined selector exits two before prerequisite checks, scratch creation or network access.
+`--build-only` accepts either no group or one `--group NAME`, in either option order.
+It builds only the selected arms' drivers, then exits before worker-image resolution, Docker, kind or kubectl setup.
+It writes no receipt and prints no PASS verdict.
+It still needs the driver build route's amd64 Linux host, Go, Git, Bun, tar and scratch space.
+No driver build belongs in a shared issue pod.
+
+## Receipts
+
+A successful group writes `<evidence-directory>/<group>/receipt.json` only after its cases and required report checks pass.
+A complete run writes all fourteen receipts.
+A failed or interrupted run leaves no receipt for its selection.
+An evidence directory containing a selected group's receipt is refused rather than reused.
+Retain each evidence tree's relative layout when collecting receipts from different runners.
+
+Each schema-one receipt records its group, full tested SHA, pinned base and standing SHAs, and exactly that group's cases.
+Each case records its test, arm revision, driver and arm image digests, executable SHA-256, original driver exit status, and relative paths plus SHA-256 hashes for its driver log, status file, executable-hash file, daemon log, pod log and cohort.
+The receipt also binds every selected image's revision, digest and captured version file.
+`head-main-holding` additionally binds both captured cohorts, their combined cohort, the report output and all four controls' output.
+The receipt stores no trusted pass flag.
+
+`--verify-receipts` is offline and needs only Bash and Bun; it reads the supplied full Git commit SHA without querying a registry or service.
+It requires every listed group exactly once with exactly its prescribed cases.
+It rejects mixed tested SHAs, changed control pins, mixed image digests for any revision, mismatched version files, absent or edited artifacts, changed statuses, and logs that fail the same validator used during execution.
+In particular, a head driver needs its own anchored Go test PASS line, and a setup-only negative control cannot pass.
+Verification recombines the two captured cohorts, compares the combined cohort exactly, requires the report evaluator to pass, reruns all four controls and compares their retained output.
+Only successful verification of all fourteen groups prints `pod update scheduling kind e2e: PASS (verified complete proof receipts)`.
+Receipts bind retained evidence; they are not signatures or a substitute for requiring every selected runner job to succeed.
+
 ## Execution route
 
 Kind's node container requires privilege.
@@ -28,7 +92,9 @@ Where it is unset, the script resolves the checkout's worker image by digest, fr
 The image's own `legion version` is checked against that head before the builds, and its output is retained as `worker-image-version.txt`.
 An older compatible image or a merge-ref image is not accepted.
 Each arm's daemon launches its pods on the worker image of its own revision, since a launcher speaks the daemon it was built with: the head and holdgate arms on the head's image, the base and partial controls on `b7563a82`'s, and the standing control on `9b6ba5cb`'s.
-The script resolves those two by digest the same way, failing naming the commit if neither tag resolves, checks each image's `legion version` against its revision, retains it as `worker-image-version-<12 hex>.txt`, and loads all three images into the cluster.
+For selected base or partial cases, the script resolves the base image by digest the same way; for a selected standing case, it resolves the standing image.
+Each resolution fails naming the commit if neither tag resolves.
+The script checks each selected control image's `legion version` against its revision, retains it as `worker-image-version-<12 hex>.txt`, and loads the head image plus those selected control images into the cluster.
 The base and partial controls share one image, so they still differ only in the scheduler.
 The driver container runs the head's image, which only hosts the arm's test binary, and so does the fake broker, which only the head and holdgate trees configure their pods for: the script lays the broker fixture over neither control tree.
 Before each case deletes its Sandboxes, the script keeps that case's pod and launcher logs as `<arm>-<case>/pods.log`; the cluster's tokens are the run's placeholders.
@@ -169,7 +235,10 @@ A let-out is written apart from its launch, so the case reads the final effectiv
 
 ## Driver controls
 
-The script builds five static e2e-tagged test binaries, one at a time.
+The complete proof builds five static e2e-tagged test binaries, one at a time.
+A grouped proof builds only the selected arms' binaries.
+The partial arm needs the base archive and both its boot-seam and scheduling mutations, but not a base binary.
+The holdgate arm needs only a checkout copy.
 The cases run head-main and head-records first, then the other head cases shortest first, then the base, partial, holdgate and standing controls, so a setup fault every case shares shows in the first case's log.
 
 - `head`: the checkout's working source.
@@ -280,9 +349,10 @@ bun scripts/e2e/pod-update-scheduling-report.ts controls <evidence-directory>/co
 ```
 
 The syntax, ShellCheck and compile commands should exit zero with no diagnostic.
-A successful runtime proof ends with `pod update scheduling kind e2e: PASS in <seconds>s (evidence: <directory>)` and exits zero.
+A successful complete runtime proof ends with `pod update scheduling kind e2e: PASS in <seconds>s (evidence: <directory>)` and exits zero.
 It prints that line through `lib/run-verdict.sh`, only for a run that reached its last check, so a run a signal ends reads FAIL.
-A head case holds only when its driver exits zero and prints its test's own `--- PASS` line, which `lib/go-tests-passed.sh` reads: a driver that skipped, or whose `-test.run` matched no test, exits zero too.
+A head case holds only when its driver exits zero and prints its test's own `--- PASS` line at line start, optionally preceded by the Go output marker `\x16`: a driver that skipped, or whose `-test.run` matched no test, exits zero too.
+The receipt command applies that same case validator during live execution and offline verification.
 A failed control must still print its named missing-ask, decision or hold-crossing failures, not a setup or timeout failure.
 `OBSERVATIONS-COMPLETE` distinguishes completed deadline collection from setup failure.
 Each case's driver log carries `IMAGE-PROBE-STAND-IN runtime=*sandbox.Runtime`, which the image-probe stand-in prints when boot hands it the Sandbox runtime.

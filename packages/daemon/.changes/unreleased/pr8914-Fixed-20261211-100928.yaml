@@ -50,6 +50,10 @@ body: |-
   in an open round's pod is sent the round's open by the next pass, a walk that holds the round
   included, and asked by the pass after it; a round's end reaches every claim of the issue under
   the lock that guards those opens.
+  Terminal prompt results received during a refused claim-write recovery retain their original
+  process and send identity. Their accounting is checkpointed once, with remaining retry and
+  completion work retried separately, so a received answer ends the silent-failure run without
+  spending it twice or overriding an operator's stop or suspension.
   Structured enqueue, decision, completed-pass step, replacement-operation and standing-records
   finish logs distinguish the two-minute enqueue and effective-bound decision deadlines from later
   replacement completion; a replacement that ends in a keep, and a probe, log their duration too.

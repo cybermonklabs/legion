@@ -419,30 +419,17 @@ type taskAnswer struct {
 }
 
 func (m *Machine) settleAnswer(ctx context.Context, a taskAnswer) error {
-	if a.failed && m.answersOutstanding(a) {
-		m.disarm(TimerTurn)
-	}
-	ended := m.endSilentRun()
-	i := -1
-	if a.issued {
-		i = m.issuedAt(a.delivery, a.request)
-	}
-	if i >= 0 {
-		m.issued[i].Answered = true
-	}
 	p := m.claim.Pending
+	var kept Delivery
+	if p != nil {
+		kept = *p
+	}
+	ended, i := m.applyAnswer(a)
 	if i < 0 || p == nil || p.ID != a.delivery {
 		if ended {
 			return m.persist(ctx)
 		}
 		return nil
-	}
-	kept := *p
-	if a.failed {
-		if a.why != "" {
-			p.failedSend(m.deps.Clock.Now(), storetext.FarSideError(a.why))
-		}
-		p.AnsweredFailures++
 	}
 	if err := m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx))); err != nil {
 		if j := m.issuedAt(a.delivery, a.request); j >= 0 {
@@ -456,6 +443,26 @@ func (m *Machine) settleAnswer(ctx context.Context, a taskAnswer) error {
 		m.tellAnsweredFailures(ctx)
 	}
 	return nil
+}
+
+func (m *Machine) applyAnswer(a taskAnswer) (ended bool, i int) {
+	if a.failed && m.answersOutstanding(a) {
+		m.disarm(TimerTurn)
+	}
+	ended, i = m.endSilentRun(), -1
+	if a.issued {
+		i = m.issuedAt(a.delivery, a.request)
+	}
+	if i >= 0 {
+		m.issued[i].Answered = true
+	}
+	if p := m.claim.Pending; i >= 0 && p != nil && p.ID == a.delivery && a.failed {
+		if a.why != "" {
+			p.failedSend(m.deps.Clock.Now(), storetext.FarSideError(a.why))
+		}
+		p.AnsweredFailures++
+	}
+	return ended, i
 }
 
 func (m *Machine) answersOutstanding(a taskAnswer) bool {

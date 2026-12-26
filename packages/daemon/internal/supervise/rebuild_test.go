@@ -296,7 +296,7 @@ func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 			refuse()
 			return h.handleQuiet(StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true})
 		}},
-		{"MarkDeliveryRan", func(h *harness, _ *pauseFlag, refuse func()) error {
+		{"PutClaimAndDelivery", func(h *harness, _ *pauseFlag, refuse func()) error {
 			h.reach(StateWorking)
 			ran := h.promptInTurn()
 			h.mustQuiet(StreamTurnEnd{Claim: h.token})
@@ -396,6 +396,8 @@ var rebuildFields = map[string]string{
 	"rereadOwed":            "set by the rebuild: the state of the rule itself, the refused store call while no read of the row has landed (D5)",
 	"rereadDropped":         "set by the rebuild: the events a read owed dropped, named when the read lands (D5)",
 	"writesWaitUntil":       "set by the rebuild: the state of the rule itself, the end of the window after a read that lands (D5)",
+	"resultReceipts":        "kept: terminal receipts fenced against the raw rebuilt row before live issued sends merge, with accounting and continuation cursors retained",
+	"resultWorking":         "kept: the current continuation's settlement guard, cleared by its caller after the decision returns",
 	"registeredPods":        built + ": the row's joined with memory's, and no fake process registers in a pod",
 	"claim":                 built,
 	"timers":                built + ": the rebuild disarms every timer, the window's end (TimerWindowEnd) among them, and the build arms none of that kind",

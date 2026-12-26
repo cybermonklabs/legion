@@ -35,6 +35,7 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 		return &RefusedError{State: m.claim.State, Request: "suspend",
 			Reason: "the claim's agent is in a turn, and this suspension is not one that is held for the turn's end"}
 	}
+	m.acceptPromptResults(ctx)
 	deadline := ev.(RequestSuspend).Deadline
 	if ev.(RequestSuspend).By.Holds() {
 		deadline = m.deps.Clock.Now().Add(m.deps.Timeouts.Stop)
@@ -61,6 +62,7 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 			m.log.Info("supervise: the held suspension stops the agent at its deadline if its turn has not ended", "deadline", deadline, "by", m.held.By)
 		}
 	}
+	m.keepPromptResultSuspension()
 	return ErrSuspendHeld
 }
 
@@ -77,6 +79,7 @@ func holdSuspendUntilReady(m *Machine, ctx context.Context, ev Event) error {
 		return &RefusedError{State: m.claim.State, Request: "suspend",
 			Reason: "the claim's launch has not registered, and this suspension is not one that is held for it"}
 	}
+	m.acceptPromptResults(ctx)
 	if m.wake != nil && m.claim.Locator == nil {
 		if m.wake.park == nil {
 			m.log.Info("supervise: a suspension reached a claim whose paced wake waits over no process; deciding it here",
@@ -105,6 +108,7 @@ func holdSuspendUntilReady(m *Machine, ctx context.Context, ev Event) error {
 		m.held, m.heldLaunch = &request, true
 		m.log.Info("supervise: the suspension waits for the rule-resuming agent to become ready", "reason", request.Reason, "by", request.By)
 	}
+	m.keepPromptResultSuspension()
 	return ErrSuspendHeld
 }
 
@@ -113,6 +117,7 @@ func suspendedAgain(m *Machine, ctx context.Context, ev Event) error {
 	if err != nil {
 		return err
 	}
+	m.acceptPromptResults(ctx)
 	changed := false
 	if suspensionRank(request.By) > suspensionRank(m.claim.SuspendedBy) {
 		m.log.Info("supervise: a suspension takes the suspended claim over", "reason", request.Reason,
@@ -244,6 +249,7 @@ func (m *Machine) suspendedFor(ctx context.Context, request RequestSuspend, laun
 }
 
 func (m *Machine) suspended(ctx context.Context, by SuspendSource, stop *PauseStop, stops suspensionStops) error {
+	m.acceptPromptResults(ctx)
 	loc, session, file := cloneLocator(m.claim.Locator), m.claim.Session, m.claim.SessionFile
 	if stop != nil {
 		stop.PodUID, stop.At = m.pauseStopPod(loc), m.deps.Clock.Now()
@@ -333,6 +339,7 @@ func (r RequestSuspend) owes(stops suspensionStops) suspensionStops {
 }
 
 func (m *Machine) suspendOverADeadProcess(ctx context.Context, request RequestSuspend) error {
+	m.acceptPromptResults(ctx)
 	cause, at := m.claim.LastDeathCause, m.claim.LastDeathAt
 	m.claim.LastDeathCause, m.claim.LastDeathAt = deathCause(m.goneDeath), m.deps.Clock.Now()
 	if method, err := m.takeBackInterrupted(ctx, "the process the task's turn ran on is gone", m.goneDeath.OutOfMemory); err != nil {

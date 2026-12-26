@@ -303,6 +303,38 @@ func TestADeliverysSendErrorWithANULRoundTripsWithAReplacementCharacter(t *testi
 	}
 }
 
+func TestADeliverysTerminalResultMarkRoundTripsIndependentlyOfItsAnswer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-209-implementer")
+	d := supervise.Delivery{ID: "terminal-result", Task: "implement the plan", QueuedAt: at(1),
+		IssuedSends: []supervise.IssuedSend{
+			{Request: "terminal-result.send-1", Generation: 4, ResultApplied: true},
+			{Request: "terminal-result.send-2", Generation: 4, Answered: true},
+			{Request: "terminal-result.send-3", Generation: 4, Answered: true, ResultApplied: true},
+			{Request: "terminal-result.send-4", Generation: 4},
+		}}
+	if err := s.PutClaimAndDelivery(ctx, c, d); err != nil {
+		t.Fatal(err)
+	}
+	if got := onlyClaim(t, s).Pending.IssuedSends; !reflect.DeepEqual(got, d.IssuedSends) {
+		t.Fatalf("issued sends = %+v, want independent terminal and answer marks %+v", got, d.IssuedSends)
+	}
+	column, err := answeredFailuresColumn(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Count(column, []byte(`"resultApplied":true`)) != 2 ||
+		bytes.Contains(column, []byte(`"resultApplied":false`)) {
+		t.Fatalf("terminal mark is not optional JSON: %s", column)
+	}
+	legacy, err := answeredFailuresOf([]byte(`{"delivery":"terminal-result","failures":0,"sends":[{"request":"old","generation":4,"answered":true}]}`), d.ID)
+	if err != nil || len(legacy.Sends) != 1 || legacy.issuedSends()[0].ResultApplied {
+		t.Fatalf("legacy issued send = %+v, %v; want no terminal mark", legacy, err)
+	}
+}
+
 func TestADeliverysAnsweredFailuresRoundTripAndItsNoticeIsMarkedOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

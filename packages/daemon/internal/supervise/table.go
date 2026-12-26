@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -1210,11 +1209,18 @@ func acked(m *Machine, ctx context.Context, ev Event) (err error) {
 }
 
 func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded bool, err error) {
-	if m.claim.SessionAgent != "" || p.Agent == "" {
+	if !m.recordSessionAgentMemory(p) {
 		return false, nil
 	}
-	m.claim.SessionAgent = p.Agent
 	return true, m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
+}
+
+func (m *Machine) recordSessionAgentMemory(p *Delivery) bool {
+	if m.claim.SessionAgent != "" || p.Agent == "" {
+		return false
+	}
+	m.claim.SessionAgent = p.Agent
+	return true
 }
 
 func (m *Machine) takeAck(ev Event) *Delivery {
@@ -1631,6 +1637,10 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	}
 	m.askFirst, m.busyTurn = false, false
 	m.lostCompaction = nil
+	if !m.resultWorking && m.hasPromptResults() {
+		m.claim.State = StateIdle
+		return m.persist(ctx)
+	}
 	if m.held != nil && !m.stopWaitsForResult() {
 		if err := m.suspendHeldAtEnd(ctx, StateIdle); err != nil {
 			if m.held == nil {
@@ -1686,105 +1696,9 @@ func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
 
 func projectReleaseCleared(m *Machine, ctx context.Context, _ Event) error { return m.sendPending(ctx) }
 
-func (m *Machine) noTurnResulted(ctx context.Context, r StreamPromptResult) error {
-	a, repeat := m.answerOf(r.DeliveryID, r.SendID)
-	if repeat {
-		return nil
-	}
-	outcome := m.agentRefusalOutcome(ctx, r.Outcome)
-	a.failed = outcome != runtime.OutcomeAgentBusy
-	m.noteSendAnswered(a, false)
-	if m.unansweredPrompt.delivery == r.DeliveryID {
-		m.unansweredPrompt = unansweredSend{}
-	}
-	m.completedTask = ""
-	if m.waitedOutOf(r.DeliveryID) {
-		why := "acknowledged, and Oh My Pi ran no turn for it"
-		if r.Error != "" {
-			why += ": " + r.Error
-		}
-		return m.waitedOutAnswer(ctx, a, a.failed, outcome, why)
-	}
-	m.answered(r.DeliveryID)
-	if a.failed {
-		m.log.Warn("supervise: acknowledged, and Oh My Pi ran no turn for the prompt",
-			"delivery", r.DeliveryID, "outcome", string(outcome), "error", r.Error)
-		return m.promptAnswered(ctx, taskRead, r.Error, a)
-	}
-	m.log.Warn("supervise: Oh My Pi ran no turn for the prompt; it is in a turn of its own, whose end sends the task again",
-		"delivery", r.DeliveryID, "error", r.Error)
-	return m.promptAnsweredBusy(ctx, a)
-}
-
-func promptResulted(m *Machine, ctx context.Context, ev Event) error {
-	r := ev.(StreamPromptResult)
-	if !r.AgentInvoked {
-		return m.noTurnResulted(ctx, r)
-	}
-	m.noteSendAnswered(taskAnswer{delivery: r.DeliveryID, request: r.SendID}, false)
-	if m.unansweredPrompt.delivery == r.DeliveryID {
-		m.unansweredPrompt = unansweredSend{}
-	}
-	ran, acknowledged := m.promptNews(r.DeliveryID)
-	m.forgetOutstanding()
-	m.waitedOut = waitedOut{}
-	if _, err := m.recordSessionAgent(ctx, m.claim.Pending); err != nil {
-		return err
-	}
-	m.completedTask = ""
-	if r.Status == shimwire.PromptStatusCompleted && r.Error == "" {
-		m.completedTask = m.claim.Pending.ID
-	}
-	if r.Error != "" {
-		if err := m.providerErrored(ctx, r); err != nil {
-			return err
-		}
-		return m.stopAtResult(ctx)
-	}
-	m.ranTask = m.claim.Pending.ID
-	again := m.claim.EndedWork.SentAgain == m.ranTask
-	if again {
-		m.claim.EndedWork.SentAgain = ""
-	}
-	ended := false
-	if !m.refusedTurnAfter(r.TurnSequence) {
-		ended = m.providerErrorRunOver("supervise: a turn of this task ended with no provider error; the run of provider errors is over",
-			"delivery", r.DeliveryID)
-	}
-	if ended || again {
-		if err := m.persist(ctx); err != nil {
-			return err
-		}
-	}
-	if p := m.claim.Pending; p.ConfirmedAt.IsZero() {
-		m.log.Info("supervise: the task's prompt ran a turn the daemon never matched to it; confirming it from the result",
-			"delivery", r.DeliveryID)
-		if !acknowledged {
-			ran = m.acknowledgedNews(p)
-		}
-		if err := m.confirmCarrying(ctx, ran); err != nil {
-			return err
-		}
-	}
-	var unsaved error
-	if p := m.claim.Pending; !p.Ran {
-		p.Ran = true
-		if unsaved = m.markDeliveryRan(ctx); unsaved != nil && m.refusal != nil {
-			return unsaved
-		}
-	}
-	var err error
-	switch {
-	case m.claim.State == StateWorking:
-		err = m.sendPending(ctx)
-	case m.pauseHoldAtResult():
-		err = m.suspendHeld(ctx)
-	default:
-		if err = m.settle(ctx); err == nil {
-			err = m.afterTurn(ctx)
-		}
-	}
-	return errors.Join(unsaved, err)
+func promptResulted(m *Machine, ctx context.Context, _ Event) error {
+	_, err := m.settlePromptResults(ctx, false)
+	return err
 }
 
 type waitedOut struct {
@@ -1839,6 +1753,9 @@ func (m *Machine) waitedOutTask(ctx context.Context, id string, read bool, o run
 }
 
 func (m *Machine) resultPending() bool {
+	if !m.resultWorking && m.hasPromptResults() {
+		return true
+	}
 	p := m.claim.Pending
 	if p == nil {
 		return false
@@ -2214,6 +2131,9 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 		return &RefusedError{State: m.claim.State, Request: "stop", Err: err}
 	}
 	if !m.claim.treeRoot() {
+		if request.Asked {
+			m.acceptPromptResults(ctx)
+		}
 		mark := request.retirementMark
 		if !request.markAttempted {
 			mark = m.reserveStopMark(ctx, request.Claim)
@@ -2331,6 +2251,7 @@ func operatorClose(m *Machine, ctx context.Context, _ Event) error {
 	if err := m.closeRefusal(ctx); err != nil {
 		return err
 	}
+	m.acceptPromptResults(ctx)
 	return m.end(ctx, noEnd, 0)
 }
 

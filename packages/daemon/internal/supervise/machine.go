@@ -640,6 +640,8 @@ type Machine struct {
 	rereadOwed            string
 	rereadDropped         map[eventKind]int
 	writesWaitUntil       time.Time
+	resultReceipts        []*promptResultReceipt
+	resultWorking         bool
 	askDelivered          string
 	awaitingRecord        afterRecord
 	sentThrough           uint64
@@ -1011,6 +1013,9 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if token := claimOf(ev); token != m.claim.Token {
 		return fmt.Errorf("supervise: %T for claim %s reached the machine of %s", ev, token, m.claim.Token)
 	}
+	if result, ok := ev.(StreamPromptResult); ok {
+		m.receivePromptResult(result, m.Published())
+	}
 	m.decideOwedResult(ev)
 	defer m.writeOwedWorkerEventsAlone(ctx)
 	switch fact := ev.(type) {
@@ -1027,17 +1032,38 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
 		return err
 	}
-	m.repair(ctx)
+	if timer, ok := ev.(Timer); ok && timer.Kind == TimerWindowEnd {
+		if pass, err := m.fence(ctx, ev); !pass {
+			return err
+		}
+	}
+	operator := asksAnEnd(ev) && m.hasPromptResults()
+	_, terminalResult := ev.(StreamPromptResult)
+	if !operator {
+		if !terminalResult {
+			if held, err := m.settlePromptResults(ctx, false); held || err != nil {
+				_, turnEnded := ev.(StreamTurnEnd)
+				if !turnEnded || m.refusal != nil {
+					m.deferPromptResultTimer(ev)
+					return err
+				}
+			}
+		}
+		if !terminalResult {
+			m.repair(ctx)
+		}
+	}
 	if m.refusal != nil {
 		return m.refusal.err
 	}
 	if timer, ok := ev.(Timer); ok && timer.Kind == TimerWindowEnd {
-		m.windowEnded(timer)
 		return nil
 	}
 	m.dropEndedPauseHold()
-	if err := m.settle(ctx); err != nil {
-		return err
+	if !operator && !terminalResult {
+		if err := m.settle(ctx); err != nil {
+			return err
+		}
 	}
 	if pass, err := m.fence(ctx, ev); !pass {
 		return err
@@ -1081,7 +1107,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	from, held := m.claim.State, m.held != nil
 	err = r.act(m, ctx, ev)
-	if m.refusal == nil {
+	if m.refusal == nil && !operator && !m.hasPromptResults() {
 		err = errors.Join(err, m.settle(ctx))
 	}
 	if m.refusal != nil {
@@ -1224,7 +1250,7 @@ func (m *Machine) markRound(ctx context.Context, round string, mark **time.Time)
 	if err := m.askHeld(); err != nil {
 		return false, err
 	}
-	if m.owedWrite != nil {
+	if m.owedWrite != nil || m.hasPromptResults() {
 		return false, fmt.Errorf("%w: a claim write is owed, whose settlement waits on the workflow", ErrMachineBusy)
 	}
 	if m.claim.UpdateRound != round || *mark != nil {
@@ -1563,7 +1589,7 @@ func (m *Machine) unlock() {
 }
 
 func (m *Machine) evictableLocked() bool {
-	return m.claim.State == StateRetired && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0
+	return m.claim.State == StateRetired && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && !m.hasPromptResults() && m.goroutines == 0
 }
 
 func (m *Machine) quiescentLocked() func(*Machine) {
@@ -3108,6 +3134,7 @@ const (
 )
 
 func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
+	m.promptResultsLetGo()
 	if keepsWakePlace(cause) {
 		m.keepWakePlace()
 	}
@@ -3533,6 +3560,7 @@ func (m *Machine) putClaim(ctx context.Context) error {
 	if err == nil {
 		m.confirmWork(c.WorkAdvance)
 		m.rowState = c.State
+		m.promptResultCheckpointed(c, nil)
 		m.settleOwedWrite(ctx, "PutClaim")
 	}
 	m.recorded(ctx, err)
@@ -3546,7 +3574,7 @@ func (m *Machine) publishAnswered(err error) {
 }
 
 func (m *Machine) carriesPending() bool {
-	return m.carryPending && m.claim.Pending != nil
+	return m.claim.Pending != nil && (m.carryPending || m.resultCheckpointOwed(m.claim.Pending.ID))
 }
 
 func (m *Machine) wroteCarried() {
@@ -3566,20 +3594,11 @@ func (m *Machine) forStore(d Delivery) Delivery {
 }
 
 func (m *Machine) putDelivery(ctx context.Context, d Delivery) error {
+	if m.resultCheckpointOwed(d.ID) {
+		return m.putClaimAndDelivery(ctx, m.stored(), d)
+	}
 	d = m.forStore(d)
 	return m.writeClaim(ctx, m.withOwedEvents(func(ctx context.Context) error { return m.deps.Store.PutDelivery(ctx, m.claim.Token, d) }))
-}
-
-func (m *Machine) markDeliveryRan(ctx context.Context) error {
-	if m.unsaved {
-		return nil
-	}
-	token, id := m.claim.Token, m.claim.Pending.ID
-	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.MarkDeliveryRan(ctx, token, id) })
-	if err == nil || errors.Is(err, ErrNoSuchDelivery) || errors.Is(err, ErrOtherDelivery) {
-		return nil
-	}
-	return m.saved(m.writeFailed("MarkDeliveryRan", err))
 }
 
 func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {
@@ -3589,6 +3608,7 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 	}
 	m.confirmWork(c.WorkAdvance)
 	m.rowState = c.State
+	m.promptResultCheckpointed(c, &d)
 	return nil
 }
 

@@ -76,23 +76,20 @@ func (m *Machine) writesWait() (time.Time, bool) {
 }
 
 func (m *Machine) armWindowEnd() {
-	if m.owedWrite == nil {
+	if m.owedWrite == nil && !m.hasPromptResults() {
 		return
 	}
 	until, waits := m.writesWait()
 	if !waits {
-		return
+		if !m.hasPromptResults() {
+			return
+		}
+		until = m.deps.Clock.Now().Add(m.deps.Timeouts.Probe)
 	}
 	if _, armed := m.timers[TimerWindowEnd]; armed {
 		return
 	}
 	m.armAt(TimerWindowEnd, until, "")
-}
-
-func (m *Machine) windowEnded(timer Timer) {
-	if a, armed := m.timers[TimerWindowEnd]; armed && a.seq == timer.Seq {
-		delete(m.timers, TimerWindowEnd)
-	}
 }
 
 func (m *Machine) settleRefusal(ctx context.Context) {
@@ -132,6 +129,7 @@ func (m *Machine) reread(ctx context.Context, store string) {
 	advance := m.rereadWork(&row)
 	m.rebuild(ctx, row)
 	m.writesWaitUntil = m.deps.Clock.Now().Add(probe)
+	m.restorePromptResultSuspension()
 	m.workAdvance = advance
 	if len(advance.IDs) > 0 {
 		m.oweWrite("WorkRevision", errWorkRevisionPending)
@@ -154,6 +152,13 @@ func (m *Machine) awaitRead(ctx context.Context, ev Event) error {
 			return err
 		}
 		m.reread(ctx, m.rereadOwed)
+		if m.rereadOwed == "" {
+			_, err := m.settlePromptResults(ctx, true)
+			return err
+		}
+		return nil
+	}
+	if _, result := ev.(StreamPromptResult); result {
 		return nil
 	}
 	_, request := requestName(ev)
@@ -193,6 +198,7 @@ func (m *Machine) giveBackHeld() {
 
 func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	process, enrollment := m.claim.Locator, m.claim.Enrollment
+	m.rebuildPromptResults(row)
 	m.keepRowsProcess(row)
 	if enrollment != nil && (row.Enrollment == nil || *row.Enrollment != *enrollment) {
 		m.revoke(*enrollment)

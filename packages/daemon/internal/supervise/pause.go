@@ -222,6 +222,7 @@ func (m *Machine) putStop(ctx context.Context, c Claim, stop PauseStop) error {
 	}
 	m.confirmWork(c.WorkAdvance)
 	m.rowState = c.State
+	m.promptResultCheckpointed(c, c.Pending)
 	m.log.Info(PauseRoleStoppedMessage, "pause", stop.Pause, "launch_owed", stop.LaunchOwed)
 	return nil
 }
