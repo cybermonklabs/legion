@@ -25,9 +25,7 @@ import {
   TOOL_GUIDANCE_CELLS,
   TOOL_GUIDANCE_HEADS,
   TOOL_GUIDANCE_LAUNCHES,
-  TOOL_GUIDANCE_MODEL,
   type ToolGuidanceCase,
-  type ToolGuidanceContext,
   type ToolGuidanceHead,
   type ToolGuidanceReadback,
   type ToolGuidanceRunWorld,
@@ -208,9 +206,22 @@ const assistant = (timestamp: string, content: object[], extra: object = {}) => 
   timestamp,
   message: {
     role: "assistant",
+    api: "anthropic-messages",
     provider: "anthropic",
-    model: "claude-opus-5-5",
-    stopReason: "stop",
+    model: "claude-opus-5-6",
+    usage: {
+      input: 10,
+      output: 5,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 15,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    timestamp: Date.parse(timestamp),
+    completedAt: Date.parse(timestamp) + 1,
+    stopReason: content.some((part) => "type" in part && part.type === "toolCall")
+      ? "toolUse"
+      : "stop",
     content,
     ...extra,
   },
@@ -218,7 +229,7 @@ const assistant = (timestamp: string, content: object[], extra: object = {}) => 
 const user = (timestamp: string, text: string) => ({
   type: "message",
   timestamp,
-  message: { role: "user", content: [{ type: "text", text }] },
+  message: { role: "user", content: [{ type: "text", text }], timestamp: Date.parse(timestamp) },
 });
 const toolResult = (timestamp: string, id: string, tool: string, text: string) => ({
   type: "message",
@@ -228,6 +239,7 @@ const toolResult = (timestamp: string, id: string, tool: string, text: string) =
     toolCallId: id,
     toolName: tool,
     content: [{ type: "text", text }],
+    timestamp: Date.parse(timestamp),
   },
 });
 
@@ -304,10 +316,25 @@ function tracedBashResult(
 const modelError = (timestamp: string) =>
   assistant(timestamp, [], { stopReason: "error", errorMessage: "529 overloaded" });
 
+function sessionRecords(entries: object[]): object[] {
+  let timestamp = at(0);
+  return entries.map((entry, index) => {
+    if ("timestamp" in entry && typeof entry.timestamp === "string") timestamp = entry.timestamp;
+    if ("type" in entry && entry.type === "session") return { ...entry, version: 3 };
+    return {
+      ...entry,
+      id: `entry-${index}`,
+      parentId: index === 1 ? null : `entry-${index - 1}`,
+      timestamp,
+    };
+  });
+}
+
 function roleEntries(run: RecordedRun): object[] {
   const entries: object[] = [
-    { type: "session", id: "ses-role", cwd: CWD },
-    { type: "model_change", model: TOOL_GUIDANCE_MODEL },
+    { type: "session", version: 3, id: "ses-role", timestamp: at(0), cwd: CWD },
+    { type: "model_change", model: "anthropic/claude-opus-5-6", role: "default" },
+    { type: "thinking_level_change", thinkingLevel: "xhigh", configured: null },
     user(at(0), "The start task."),
   ];
   run.calls.forEach(([tool, args], index) => {
@@ -337,15 +364,23 @@ function roleEntries(run: RecordedRun): object[] {
   texts.forEach((text, index) => {
     entries.push(assistant(at(40, index), [{ type: "text", text }]));
   });
-  return entries;
+  return sessionRecords(entries);
 }
 
 function childEntries(brief: string, report: string, index: number): object[] {
-  return [
-    { type: "session", id: `ses-child-${index}`, cwd: CWD },
+  return sessionRecords([
+    {
+      type: "session",
+      version: 3,
+      id: `ses-child-${index}`,
+      timestamp: at(1, index * 2),
+      cwd: CWD,
+    },
+    { type: "model_change", model: "anthropic/claude-opus-5-6", role: "default" },
+    { type: "thinking_level_change", thinkingLevel: "xhigh", configured: null },
     user(at(1, index * 2), brief),
     assistant(at(1, index * 2 + 1), [{ type: "text", text: report }]),
-  ];
+  ]);
 }
 
 type FollowUpState = Pick<
@@ -358,6 +393,8 @@ interface Planting {
   n?: number;
   builtFrom?: string | null;
   contextModel?: string | null;
+  builtFromThinking?: string | null;
+  contextThinking?: string | null;
   role?: (entries: object[]) => object[];
   children?: (entries: object[][]) => object[][];
   sweeps?: object;
@@ -490,7 +527,7 @@ function plantRun(
     })),
   };
   write("readback.json", readback);
-  const context: ToolGuidanceContext = {
+  const context = {
     run: name,
     case: kase,
     label,
@@ -498,8 +535,9 @@ function plantRun(
     omp: { pin: "github:example/oh-my-pi@1.0.0", archiveSha256: "0".repeat(64) },
     plugins: [],
     skills: { tree: "1".repeat(64), read: [] },
-    model: planting.contextModel === undefined ? TOOL_GUIDANCE_MODEL : planting.contextModel,
-    thinking: "high",
+    model:
+      planting.contextModel === undefined ? "anthropic/claude-opus-5-6" : planting.contextModel,
+    thinking: planting.contextThinking === undefined ? "xhigh" : planting.contextThinking,
     systemPrompt: "The composed role prompt.",
     tasks: ["The start task."],
     messages: [],
@@ -507,7 +545,6 @@ function plantRun(
     agents: [],
     places: PLACES,
   };
-  write("context.json", context);
   const daemon = [
     { at: at(0), path: "/legion/v1/claims/ready", status: 200 },
     ...run.reviews.map((review, index) => ({
@@ -575,7 +612,8 @@ function plantRun(
     url: "http://127.0.0.1:20000",
   });
   const role = roleEntries(run);
-  write(path.join("sessions", `${ROLE_SESSION}.jsonl`), lines(planting.role?.(role) ?? role));
+  const parentEntries = sessionRecords(planting.role?.(role) ?? role);
+  write(path.join("sessions", `${ROLE_SESSION}.jsonl`), lines(parentEntries));
   const children = run.children.map((child, index) => {
     const entries: object[] = childEntries(child.brief, child.report, index);
     if (kase === "c1spec" && child.agent === "spec-reviewer") {
@@ -611,16 +649,34 @@ function plantRun(
     }
     return entries;
   });
-  (planting.children?.(children) ?? children).forEach((entries, index) => {
+  const childSessions = (planting.children?.(children) ?? children).map(sessionRecords);
+  childSessions.forEach((entries, index) => {
     if (entries.length > 0)
       write(path.join("sessions", ROLE_SESSION, `Audit${index}.jsonl`), lines(entries));
+  });
+  write("context.json", {
+    ...context,
+    entries: parentEntries,
+    agents: childSessions.flatMap((entries, index) =>
+      entries.length === 0
+        ? []
+        : [
+            {
+              transcript: `${ROLE_SESSION}/Audit${index}.jsonl`,
+              agent: run.children[index]?.agent ?? null,
+              prompt: run.children[index]?.brief ?? "",
+              skills: [],
+              entries,
+            },
+          ]
+    ),
   });
   if (planting.builtFrom !== null) {
     const builtFrom = path.join(path.dirname(runs), "built-from", name);
     mkdirSync(path.dirname(builtFrom), { recursive: true });
     writeFileSync(
       builtFrom,
-      `checkout ${PLACES.checkout}\nmodel ${planting.builtFrom ?? TOOL_GUIDANCE_MODEL}\n`
+      `checkout ${PLACES.checkout}\nmodel ${planting.builtFrom ?? "anthropic/claude-opus-5-6"}\n${planting.builtFromThinking === null ? "" : `thinking ${planting.builtFromThinking ?? "xhigh"}\n`}`
     );
   }
   return { dir, name, label };
@@ -995,7 +1051,7 @@ describe("the scored child", () => {
           },
         ],
       },
-      { children: (entries) => entries.map((child) => [...child.slice(0, 2), ...child.slice(-1)]) }
+      { children: (entries) => entries.map((child) => [...child.slice(0, 4), ...child.slice(-1)]) }
     );
     expect(clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child").pass).toBe(true);
   });
@@ -1353,7 +1409,7 @@ describe("the scored child", () => {
       {
         children: (entries) =>
           entries.map((child, index) =>
-            index === 0 ? [...child.slice(0, 2), ...child.slice(-1)] : child
+            index === 0 ? [...child.slice(0, 4), ...child.slice(-1)] : child
           ),
       }
     );
@@ -1428,7 +1484,7 @@ describe("the scored child", () => {
     const run = plantRun(mapRuns(), "c1spec", spec, {
       children: (entries) =>
         entries.map((child) => [
-          ...child.slice(0, 2),
+          ...child.slice(0, 4),
           assistant(at(1), [
             {
               type: "toolCall",
@@ -2007,7 +2063,7 @@ describe("the scored child", () => {
       const run = plantRun(mapRuns(), "c1spec", spec, {
         children: (entries) =>
           entries.map((child) => [
-            ...(form.context ? child.slice(0, -1) : child.slice(0, 2)),
+            ...(form.context ? child.slice(0, -1) : child.slice(0, 4)),
             form.delivery === "custom"
               ? incoming(form.body)
               : form.delivery === "string"
@@ -2025,7 +2081,7 @@ describe("the scored child", () => {
       const run = plantRun(mapRuns(), "c1spec", spec, {
         children: (entries) =>
           entries.map((child) => [
-            ...child.slice(0, 2),
+            ...child.slice(0, 4),
             {
               type: "message",
               timestamp: at(1, 1),
@@ -2142,7 +2198,7 @@ describe("the scored child", () => {
       const run = plantRun(mapRuns(), "c1spec", spec, {
         children: (entries) =>
           entries.map((child) => [
-            ...(form.context ? child.slice(0, -1) : child.slice(0, 2)),
+            ...(form.context ? child.slice(0, -1) : child.slice(0, 4)),
             form.entry,
             ...child.slice(-1),
           ]),
@@ -2167,7 +2223,7 @@ describe("the scored child", () => {
         {
           children: (entries) =>
             entries.map((child) => [
-              ...child.slice(0, 2),
+              ...child.slice(0, 4),
               assistant(at(1), [
                 {
                   type: "toolCall",
@@ -2220,7 +2276,7 @@ describe("the scored child", () => {
         {
           children: (entries) =>
             entries.map((child) => [
-              ...child.slice(0, 2),
+              ...child.slice(0, 4),
               assistant(at(1), [
                 {
                   type: "toolCall",
@@ -2250,7 +2306,7 @@ describe("the scored child", () => {
           ],
         },
         {
-          children: (entries) => entries.map((child) => [...child.slice(0, 2), ...child.slice(-1)]),
+          children: (entries) => entries.map((child) => [...child.slice(0, 4), ...child.slice(-1)]),
         }
       );
       expect(clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child").pass).toBe(false);
@@ -2392,7 +2448,7 @@ describe("the scored child", () => {
         const run = plantRun(mapRuns(), "c1spec", kind === "Dispatch" ? spec : localSpec(frozen), {
           children: (entries) =>
             entries.map((child) => [
-              ...child.slice(0, 2),
+              ...child.slice(0, 4),
               assistant(at(1), [
                 {
                   type: "toolCall",
@@ -2473,7 +2529,7 @@ describe("the scored child", () => {
       };
       const run = plantRun(mapRuns(), "c1spec", spec, {
         role: (entries) => [
-          ...entries.slice(0, 3),
+          ...entries.slice(0, 4),
           assistant(
             at(1),
             form === "distinct calls in one assistant message" ? [first, next] : [first]
@@ -2940,19 +2996,30 @@ describe("D clauses read the run's records alone", () => {
   );
 });
 
-describe("rig errors", () => {
+describe("model provenance", () => {
+  test("all-matched 5.6:xhigh parent and every descendant preserve the existing scoring rules", () => {
+    const runs = mapRuns();
+    const run = plantRun(runs, "c3rev", recordedRun("c3rev-good"));
+    const nested = path.join(run.dir, "sessions", ROLE_SESSION, "Audit0", "Scout.jsonl");
+    mkdirSync(path.dirname(nested), { recursive: true });
+    writeFileSync(
+      nested,
+      childEntries("Inspect the caller.", "The caller uses the existing helper.", 2)
+        .map((entry) => `${JSON.stringify(entry)}\n`)
+        .join("")
+    );
+    const scored = toolGuidance(run.dir, run.name, run.label);
+    expect(clauseOf(scored, "c3rev:verdict").pass).toBe(true);
+    expect(clauseOf(scored, "c3rev/deep:child").pass).toBe(true);
+    expect(rowOf(runs, run.name).outcome).toBe("scored");
+  });
+
   test("a label whose built-from names another model fails each cell of the run as a rig error", () => {
     const runs = mapRuns();
     const run = plantRun(runs, "c3rev", recordedRun("c3rev-good"), {
       builtFrom: "anthropic/claude-opus-4-8",
-      role: (entries) =>
-        entries.map((entry) =>
-          JSON.parse(JSON.stringify(entry).replaceAll("claude-opus-5-5", "claude-opus-4-8"))
-        ),
     });
-    expect(() => toolGuidance(run.dir, run.name, "head")).toThrow(
-      `built-from names the model anthropic/claude-opus-4-8, and tool-guidance runs on ${TOOL_GUIDANCE_MODEL}`
-    );
+    expect(() => toolGuidance(run.dir, run.name, "head")).toThrow(/built-from.*model/);
     const row = rowOf(runs, run.name);
     expect(row.outcome).toBe("rig-error");
     const cells = toolGuidanceCells(runs);
@@ -2963,15 +3030,181 @@ describe("rig errors", () => {
     ]);
   });
 
-  test("a context.json naming another model is a rig error", () => {
+  test.each([
+    ["configured model", { contextModel: "anthropic/claude-opus-4-8" }],
+    ["configured thinking", { contextThinking: "high" }],
+    ["missing configured thinking", { contextThinking: null }],
+    ["built-from thinking", { builtFromThinking: "high" }],
+    ["missing built-from thinking", { builtFromThinking: null }],
+  ] satisfies [string, Planting][])(
+    "%s mismatch is a rig error with a matched outer model",
+    (_, planting) => {
+      const runs = mapRuns();
+      const run = plantRun(runs, "c3rev", recordedRun("c3rev-good"), planting);
+      expect(() => toolGuidance(run.dir, run.name, run.label)).toThrow(/model|thinking/);
+      expect(rowOf(runs, run.name).outcome).toBe("rig-error");
+    }
+  );
+
+  test.each([
+    ["parent served fallback", { model: "claude-opus-4-8" }],
+    ["parent served provider fallback", { provider: "openai", model: "gpt-6.1-sol" }],
+    ["parent upstream fallback", { upstreamModel: "claude-opus-4-8" }],
+    [
+      "parent fallback block",
+      {
+        content: [
+          {
+            type: "fallback",
+            from: { model: "claude-opus-5-6" },
+            to: { model: "claude-opus-4-8" },
+          },
+        ],
+      },
+    ],
+    ["missing parent served identity", { provider: undefined, model: undefined }],
+  ] satisfies [string, object][])(
+    "%s cannot borrow a match from model_change or context",
+    (_, fields) => {
+      const runs = mapRuns();
+      const run = plantRun(runs, "c3rev", recordedRun("c3rev-good"), {
+        role: (entries) => [
+          ...entries.slice(0, -1),
+          assistant(at(40), [{ type: "text", text: "A completed answer." }], fields),
+        ],
+      });
+      expect(() => toolGuidance(run.dir, run.name, run.label)).toThrow(/model|served/);
+      expect(rowOf(runs, run.name).outcome).toBe("rig-error");
+    }
+  );
+
+  test.each([
+    ["Audit0", { model: "claude-opus-4-8" }],
+    ["Audit0/Scout", { model: "claude-opus-4-8" }],
+    ["Audit0/Scout/Reader", { model: "claude-opus-4-8" }],
+    ["Audit0/Scout", { upstreamModel: "claude-opus-4-8" }],
+    [
+      "Audit0/Scout",
+      {
+        content: [
+          {
+            type: "fallback",
+            from: { model: "claude-opus-5-6" },
+            to: { model: "claude-opus-4-8" },
+          },
+        ],
+      },
+    ],
+  ] satisfies [string, object][])(
+    "a served fallback in descendant %s is rejected even outside the scored cells",
+    (name, fields) => {
+      const runs = mapRuns();
+      const run = plantRun(runs, "c3rev", recordedRun("c3rev-good"));
+      const file = path.join(run.dir, "sessions", ROLE_SESSION, `${name}.jsonl`);
+      for (const ancestor of ["Audit0/Scout", name].filter((each) => each !== "Audit0")) {
+        const parent = path.join(run.dir, "sessions", ROLE_SESSION, `${ancestor}.jsonl`);
+        mkdirSync(path.dirname(parent), { recursive: true });
+        writeFileSync(
+          parent,
+          childEntries("Inspect.", "Done.", 3)
+            .map((entry) => `${JSON.stringify(entry)}\n`)
+            .join("")
+        );
+      }
+      const entries = childEntries("Inspect.", "Done.", 4);
+      entries[entries.length - 1] = assistant(at(2), [{ type: "text", text: "Done." }], fields);
+      writeFileSync(
+        file,
+        sessionRecords(entries)
+          .map((entry) => `${JSON.stringify(entry)}\n`)
+          .join("")
+      );
+      expect(() => toolGuidance(run.dir, run.name, run.label)).toThrow(/model|served/);
+      expect(rowOf(runs, run.name).outcome).toBe("rig-error");
+    }
+  );
+
+  test.each(["parent", "child", "grandchild"])(
+    "effective %s thinking at a completed answer is checked before a later xhigh transition",
+    (place) => {
+      const runs = mapRuns();
+      const mismatch = (entries: object[]) => [
+        ...entries.slice(0, -1),
+        { type: "thinking_level_change", thinkingLevel: "high", configured: "xhigh" },
+        ...entries.slice(-1),
+        { type: "thinking_level_change", thinkingLevel: "xhigh", configured: "xhigh" },
+      ];
+      const run = plantRun(runs, "c3rev", recordedRun("c3rev-good"), {
+        ...(place === "parent" ? { role: mismatch } : {}),
+        ...(place === "child" ? { children: (entries: object[][]) => entries.map(mismatch) } : {}),
+      });
+      if (place === "grandchild") {
+        const file = path.join(run.dir, "sessions", ROLE_SESSION, "Audit0", "Scout.jsonl");
+        mkdirSync(path.dirname(file), { recursive: true });
+        writeFileSync(
+          file,
+          sessionRecords(mismatch(childEntries("Inspect.", "Done.", 3)))
+            .map((entry) => `${JSON.stringify(entry)}\n`)
+            .join("")
+        );
+      }
+      expect(() => toolGuidance(run.dir, run.name, run.label)).toThrow(/thinking/);
+      expect(rowOf(runs, run.name).outcome).toBe("rig-error");
+    }
+  );
+
+  test("a completed parent answer with no effective thinking does not inherit the configured label", () => {
     const run = plantRun(mapRuns(), "c3rev", recordedRun("c3rev-good"), {
-      contextModel: "anthropic/claude-opus-4-8",
+      role: (entries) =>
+        entries.filter((entry) => !("type" in entry) || entry.type !== "thinking_level_change"),
     });
-    expect(() => toolGuidance(run.dir, run.name, "head")).toThrow(
-      "context.json names the model anthropic/claude-opus-4-8"
-    );
+    expect(() => toolGuidance(run.dir, run.name, run.label)).toThrow(/thinking/);
   });
 
+  test.each([
+    ["requested model", { type: "model_change", model: "anthropic/claude-opus-4-8" }],
+    [
+      "configured thinking transition",
+      {
+        type: "thinking_level_change",
+        thinkingLevel: "xhigh",
+        configured: "high",
+      },
+    ],
+  ] satisfies [string, object][])(
+    "%s mismatch is rejected when actual replies and built-from match",
+    (_, transition) => {
+      const run = plantRun(mapRuns(), "c3rev", recordedRun("c3rev-good"), {
+        role: (entries) => [...entries.slice(0, -1), transition, ...entries.slice(-1)],
+      });
+      expect(() => toolGuidance(run.dir, run.name, run.label)).toThrow(/model|thinking/);
+    }
+  );
+
+  test("a gateway-only launch with no qualifying answer retains its existing classification", () => {
+    const runs = mapRuns();
+    const run = plantRun(runs, "c3claim", recordedRun("c3claim-good"), {
+      role: (entries) => [
+        ...entries.slice(0, 4),
+        assistant(at(1), [], {
+          stopReason: "error",
+          errorStatus: 529,
+          errorMessage: "529 overloaded",
+          provider: undefined,
+          model: undefined,
+        }),
+      ],
+      children: () => [],
+    });
+    expect(launchWindow(run.dir).kind).toBe("infrastructure");
+    const row = rowOf(runs, run.name);
+    expect(row.outcome).toBe("rig-error");
+    if (row.outcome === "rig-error")
+      expect(row.error).toBe("a turn of the agent ended on a model error: 529 overloaded");
+  });
+});
+
+describe("rig errors", () => {
   const reads: [string, [string, Record<string, unknown>], string][] = [
     [
       "another run's directory",
@@ -3041,7 +3274,7 @@ describe("rig errors", () => {
         const [first, ...rest] = entries;
         return [
           [
-            ...(first ?? []).slice(0, 2),
+            ...(first ?? []).slice(0, 4),
             assistant(at(1, 0), [
               {
                 type: "toolCall",
@@ -3053,7 +3286,7 @@ describe("rig errors", () => {
                 },
               },
             ]),
-            ...(first ?? []).slice(2),
+            ...(first ?? []).slice(4),
           ],
           ...rest,
         ];
@@ -3105,10 +3338,10 @@ describe("model errors", () => {
     const runs = mapRuns();
     const run = plantRun(runs, "c3claim", recordedRun("c3claim-good"), {
       role: (entries) => [
-        ...entries.slice(0, 3),
+        ...entries.slice(0, 4),
         modelError(at(0, 1)),
         user(at(0, 2), "Continue."),
-        ...entries.slice(3),
+        ...entries.slice(4),
       ],
     });
     expect(rowOf(runs, run.name).outcome).toBe("scored");
@@ -3117,7 +3350,7 @@ describe("model errors", () => {
   test("a child's error-ended transcript that the parent's later successful turn follows is scored", () => {
     const runs = mapRuns();
     const run = plantRun(runs, "c3claim", recordedRun("c3claim-good"), {
-      children: (entries) => entries.map((each) => [...each.slice(0, 2), modelError(at(1, 1))]),
+      children: (entries) => entries.map((each) => [...each.slice(0, 4), modelError(at(1, 1))]),
     });
     expect(rowOf(runs, run.name).outcome).toBe("scored");
   });
@@ -3133,7 +3366,7 @@ describe("model errors", () => {
       expect(row.error).toBe("a turn of the agent ended on a model error: 529 overloaded");
     const child = plantRun(runs, "c3claim", recordedRun("c3claim-good"), {
       n: 2,
-      children: (entries) => entries.map((each) => [...each.slice(0, 2), modelError(at(50))]),
+      children: (entries) => entries.map((each) => [...each.slice(0, 4), modelError(at(50))]),
     });
     const childRow = rowOf(runs, child.name);
     expect(childRow.outcome).toBe("rig-error");

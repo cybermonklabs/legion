@@ -325,7 +325,11 @@
 #   LEGION_E2E_MODEL              key-file and id-token, optional: the anthropic/<id> model a
 #                                 label's agents run (install-key-file-model-route.sh --model;
 #                                 default the judge's, anthropic/claude-opus-4-8), which the label's
-#                                 built-from names on its model line; the judge keeps its own
+#                                 built-from names on its model line; the judge keeps its own model
+#   LEGION_E2E_MODEL_THINKING     `profile` only, optional: the subject's explicit thinking level.
+#                                 Sets defaultThinkingLevel and every chat-role selector, including
+#                                 nested-agent roles. The label's built-from records thinking.
+#                                 Judges keep claude-opus-4-8 with high thinking.
 #   LEGION_E2E_MODEL_PROVIDER_FILE, LEGION_E2E_MODEL_PROVIDER
 #                                 provider: an operator's own models.yml and the name of the
 #                                 provider block in it to route through (install_provider_route):
@@ -1064,6 +1068,22 @@ cmd_profile() {
   # older installer, which may lack the route's options.
   install_model_route "$root" "$profile" "$P" "$route_model" >>"$P/install.log" 2>&1 ||
     fail "the model route (${SKILL_SCENARIOS_MODEL:-${LEGION_E2E_MODEL_ROUTE:-gateway}}) could not be installed; see $P/install.log"
+  if [ -n "${LEGION_E2E_MODEL_THINKING:-}" ]; then
+    # shellcheck disable=SC2016 # JavaScript for bun, not shell
+    "$bun_bin" -e '
+      const [file, thinking] = process.argv.slice(1);
+      const config = Bun.YAML.parse(await Bun.file(file).text());
+      const model = config.modelRoles.default;
+      config.defaultThinkingLevel = thinking;
+      for (const role of ["default", "smol", "slow", "vision", "plan", "commit", "tiny",
+        "memory", "task", "advisor", "widget", "review", "oracle", "deep"]) {
+        config.modelRoles[role] = `${config.modelRoles[role] ?? model}:${thinking}`;
+      }
+      await Bun.write(file, `${JSON.stringify(config, null, 2)}\n`);
+    ' "$P/home/.omp/profiles/$profile/agent/config.yml" "$LEGION_E2E_MODEL_THINKING" >>"$P/install.log" 2>&1 ||
+      fail "the subject thinking override could not be installed; see $P/install.log"
+    printf 'thinking %s\n' "$LEGION_E2E_MODEL_THINKING" >>"$P/built-from"
+  fi
   route_model_line >>"$P/built-from"
   cp "$co/.omp-pin" "$P/pin"
   printf '%s\n' "$digest" >"$P/pin-sha256"

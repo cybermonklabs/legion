@@ -392,7 +392,11 @@ const profileFunctions = [
 ];
 
 describe("a setup that fails after install_model_route", () => {
-  const RoutedConfig = z.object({ modelRoles: z.object({ default: z.string() }) });
+  const RoutedConfig = z.object({
+    enabledModels: z.array(z.string()),
+    defaultThinkingLevel: z.string().optional(),
+    modelRoles: z.record(z.string(), z.string()),
+  });
   const defaultRole = (dir: string, profile: string) =>
     RoutedConfig.parse(
       Bun.YAML.parse(
@@ -454,17 +458,49 @@ describe("a setup that fails after install_model_route", () => {
       const modelled = bash(
         script.replace("fail 'the superpowers probe failed'", ":"),
         [named, labelCheckout(), root],
-        { ...env(), LEGION_E2E_MODEL: "anthropic/claude-opus-5-5" }
+        {
+          ...env(),
+          LEGION_E2E_MODEL: "anthropic/claude-opus-5-6",
+          LEGION_E2E_MODEL_THINKING: "xhigh",
+        }
       );
       expect({ code: modelled.code, stderr: modelled.stderr }).toEqual({ code: 0, stderr: "" });
       const namedProfile = realpathSync(path.join(named, "maps/profiles/probe"));
-      expect({
-        role: defaultRole(namedProfile, "skills"),
-        lines: modelLines(namedProfile),
-      }).toEqual({
-        role: "anthropic/claude-opus-5-5",
-        lines: ["model anthropic/claude-opus-5-5"],
-      });
+      const config = RoutedConfig.parse(
+        Bun.YAML.parse(
+          readFileSync(
+            path.join(namedProfile, "home/.omp/profiles/skills/agent/config.yml"),
+            "utf8"
+          )
+        )
+      );
+      expect(config.enabledModels).toEqual(["anthropic/claude-opus-5-6"]);
+      expect(config.defaultThinkingLevel).toBe("xhigh");
+      expect(Object.keys(config.modelRoles)).toEqual(
+        expect.arrayContaining([
+          "default",
+          "smol",
+          "slow",
+          "vision",
+          "plan",
+          "commit",
+          "tiny",
+          "memory",
+          "task",
+          "advisor",
+          "widget",
+          "review",
+          "oracle",
+          "deep",
+        ])
+      );
+      expect([...new Set(Object.values(config.modelRoles))]).toEqual([
+        "anthropic/claude-opus-5-6:xhigh",
+      ]);
+      expect(modelLines(namedProfile)).toEqual(["model anthropic/claude-opus-5-6"]);
+      expect(readFileSync(path.join(namedProfile, "built-from"), "utf8").split("\n")).toContain(
+        "thinking xhigh"
+      );
     }
   );
 
@@ -474,9 +510,8 @@ describe("a setup that fails after install_model_route", () => {
     "checkout_commit() { printf 'fixture parents=base\\n'; }",
     "root=$1; work=$2; judge_model=fixture; judge_thinking=high; judge_profiles",
   ].join("\n");
-
   test.each(keyRoutes)(
-    "%s: judge_profiles removes both profiles' model-key and marks nothing ready, and a judge keeps claude-opus-4-8 when LEGION_E2E_MODEL is set",
+    "%s: judge_profiles removes both profiles' model-key and marks nothing ready, and subject model and thinking overrides leave the judge unchanged",
     (route, env) => {
       const work = freshDir("judge-route-work");
       const script = [
@@ -486,7 +521,8 @@ describe("a setup that fails after install_model_route", () => {
       ].join("\n");
       const failed = bash(script, [profileCheckout(), work], {
         ...env(),
-        LEGION_E2E_MODEL: "anthropic/claude-opus-5-5",
+        LEGION_E2E_MODEL: "anthropic/claude-opus-5-6",
+        LEGION_E2E_MODEL_THINKING: "xhigh",
       });
       expect(failed.code).toBe(1);
       expect(failed.stderr).toContain(`the judge's model route (${route}) could not be installed`);
@@ -496,6 +532,13 @@ describe("a setup that fails after install_model_route", () => {
         true
       );
       expect(defaultRole(path.join(dir, "ste"), "judge-ste")).toBe("anthropic/claude-opus-4-8");
+      const config = RoutedConfig.parse(
+        Bun.YAML.parse(
+          readFileSync(path.join(dir, "ste/home/.omp/profiles/judge-ste/agent/config.yml"), "utf8")
+        )
+      );
+      expect(Object.values(config.modelRoles)).not.toContain("anthropic/claude-opus-5-6:xhigh");
+      expect(config.defaultThinkingLevel).not.toBe("xhigh");
       expect(existsSync(path.join(dir, "ste/model-key"))).toBe(false);
       expect(existsSync(path.join(dir, "bare/model-key"))).toBe(false);
       expect(existsSync(path.join(dir, "ready"))).toBe(false);

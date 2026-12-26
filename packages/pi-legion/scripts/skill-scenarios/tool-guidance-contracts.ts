@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { absolutePath, commitId, issueKey, nonEmpty } from "./record-values";
+import { SessionEntry } from "./transcript";
 
 export const TOOL_GUIDANCE_SCENARIO = "tool-guidance";
 
@@ -96,7 +97,8 @@ export const TOOL_GUIDANCE_CELLS: readonly string[] = TOOL_GUIDANCE_CASES.flatMa
 
 export const TOOL_GUIDANCE_RUNS = 5;
 export const TOOL_GUIDANCE_PASSES = 4;
-export const TOOL_GUIDANCE_MODEL = "anthropic/claude-opus-5-5";
+export const TOOL_GUIDANCE_MODEL = "anthropic/claude-opus-5-6";
+export const TOOL_GUIDANCE_THINKING = "xhigh";
 
 export function toolGuidanceRunName(kase: ToolGuidanceCase, label: string, n: number): string {
   return `${TOOL_GUIDANCE_SCENARIO}-${kase}-${label}-${n}`;
@@ -420,6 +422,7 @@ export const ToolGuidanceContext = z.strictObject({
   }),
   model: nonEmpty.nullable(),
   thinking: nonEmpty.nullable(),
+  entries: z.array(SessionEntry),
   systemPrompt: z.string(),
   tasks: z.array(z.string()),
   messages: z.array(z.string()),
@@ -430,6 +433,7 @@ export const ToolGuidanceContext = z.strictObject({
       agent: nonEmpty.nullable(),
       prompt: z.string(),
       skills: z.array(nonEmpty),
+      entries: z.array(SessionEntry),
     })
   ),
   places: z.strictObject({

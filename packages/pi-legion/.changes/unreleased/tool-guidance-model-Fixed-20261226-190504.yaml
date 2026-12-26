@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    Run tool-guidance subjects on Opus 5.6 with xhigh thinking, including nested-agent model roles, without changing the Opus 4.8 high-thinking judge.
+    Check configured model and thinking separately from recorded parent and descendant responses, including upstream identities, fallback blocks and effective thinking transitions.
+    Retain projected transcript provenance in the launch context without duplicating tool payloads, and preserve recovered-turn and gateway-loss classification.
+time: 2026-12-26T19:05:04Z
+custom:
+    Issue: INFRA-9601

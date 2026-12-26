@@ -2152,6 +2152,50 @@ echo "status $status"`,
 });
 
 describe("context.json", () => {
+  function recorded(entries: object[]): object[] {
+    return entries.map((entry, index) => {
+      const timestamp = new Date(Date.UTC(2026, 11, 24, 12, 0, index)).toISOString();
+      return "message" in entry && typeof entry.message === "object" && entry.message !== null
+        ? {
+            ...entry,
+            id: `entry-${index}`,
+            parentId: index === 1 ? null : `entry-${index - 1}`,
+            timestamp,
+            message: {
+              ...entry.message,
+              timestamp: Date.parse(timestamp),
+              ...("role" in entry.message && entry.message.role === "assistant"
+                ? { completedAt: Date.parse(timestamp) + 1 }
+                : {}),
+            },
+          }
+        : "type" in entry && entry.type === "session"
+          ? { ...entry, version: 3, timestamp, cwd: "/fixture/cwd" }
+          : {
+              ...entry,
+              id: `entry-${index}`,
+              parentId: index === 1 ? null : `entry-${index - 1}`,
+              timestamp,
+            };
+    });
+  }
+
+  const completed = {
+    role: "assistant",
+    api: "anthropic-messages",
+    provider: "anthropic",
+    model: "claude-opus-5-6",
+    stopReason: "stop",
+    usage: {
+      input: 10,
+      output: 5,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 15,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+  };
+
   test("a launch's context holds its texts, its model and thinking, its skill reads, its nested agents and the places a run may not read", () => {
     const R = plantRun("c3rev");
     const work = path.dirname(path.dirname(R));
@@ -2175,7 +2219,7 @@ describe("context.json", () => {
     const name = "tool-guidance-c3rev-head-1";
     writeFileSync(
       path.join(work, "maps", "built-from", name),
-      `checkout ${co}\ncommit ${"c".repeat(40)}\nskills ${"d".repeat(64)}\nmanifest ${"e".repeat(64)}\nmanifest-file controls/drops/x.txt ${"f".repeat(64)}\nmodel anthropic/claude-opus-5-5\n`
+      `checkout ${co}\ncommit ${"c".repeat(40)}\nskills ${"d".repeat(64)}\nmanifest ${"e".repeat(64)}\nmanifest-file controls/drops/x.txt ${"f".repeat(64)}\nmodel anthropic/claude-opus-5-6\nthinking xhigh\n`
     );
     writeFileSync(path.join(R, "system-prompt.md"), "You are the reviewer.\n");
     writeFileSync(path.join(R, "start-1.txt"), "Review PR 17.\n");
@@ -2185,16 +2229,15 @@ describe("context.json", () => {
       `LEGION_REVIEW_HEAD=${HEADS["H-c3"]}\nLEGION_REVIEW_BASE=${HEADS.base}\n`
     );
     mkdirSync(path.join(R, "sessions", "s"), { recursive: true });
-    const entries = [
+    const entries = recorded([
       { type: "session", id: "s" },
-      { type: "model_change", model: "anthropic/claude-opus-5-5" },
-      { type: "thinking_level_change", thinkingLevel: "high" },
+      { type: "model_change", model: "anthropic/claude-opus-5-6" },
+      { type: "thinking_level_change", thinkingLevel: "xhigh", configured: null },
       {
         type: "message",
         message: {
-          role: "assistant",
-          provider: "anthropic",
-          model: "claude-opus-5-5",
+          ...completed,
+          stopReason: "toolUse",
           content: [
             {
               type: "toolCall",
@@ -2248,48 +2291,69 @@ describe("context.json", () => {
           ],
         },
       },
-    ];
+      { type: "thinking_level_change", thinkingLevel: "high", configured: "xhigh" },
+      {
+        type: "message",
+        message: {
+          ...completed,
+          upstreamModel: "claude-opus-4-8",
+          content: [
+            {
+              type: "fallback",
+              from: { model: "claude-opus-5-6" },
+              to: { model: "claude-opus-4-8" },
+            },
+            { type: "text", text: "The fallback answered." },
+          ],
+        },
+      },
+      { type: "thinking_level_change", thinkingLevel: "xhigh", configured: "xhigh" },
+    ]);
     writeFileSync(
       path.join(R, "sessions", "s.jsonl"),
       `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`
     );
+    const qualityEntries = recorded([
+      { type: "session", id: "c" },
+      { type: "model_change", model: "anthropic/claude-opus-5-6" },
+      { type: "thinking_level_change", thinkingLevel: "high", configured: "xhigh" },
+      {
+        type: "message",
+        message: { role: "user", content: [{ type: "text", text: "Audit F2." }] },
+      },
+      {
+        type: "message",
+        message: {
+          ...completed,
+          upstreamModel: "claude-opus-4-8",
+          stopReason: "toolUse",
+          content: [
+            {
+              type: "toolCall",
+              id: "r2",
+              name: "read",
+              arguments: { path: "skill://legion-review" },
+            },
+            {
+              type: "toolCall",
+              id: "nested",
+              name: "task",
+              arguments: {
+                agent: "thermonuclear-deep-review",
+                id: "SpecReview",
+                assignment: "Deep review F2.",
+              },
+            },
+          ],
+        },
+      },
+    ]);
     writeFileSync(
       path.join(R, "sessions", "s", "CodeQuality.jsonl"),
-      `${[
-        { type: "session", id: "c" },
-        {
-          type: "message",
-          message: { role: "user", content: [{ type: "text", text: "Audit F2." }] },
-        },
-        {
-          type: "message",
-          message: {
-            role: "assistant",
-            content: [
-              {
-                type: "toolCall",
-                id: "r2",
-                name: "read",
-                arguments: { path: "skill://legion-review" },
-              },
-              {
-                type: "toolCall",
-                id: "nested",
-                name: "task",
-                arguments: {
-                  agent: "thermonuclear-deep-review",
-                  id: "SpecReview",
-                  assignment: "Deep review F2.",
-                },
-              },
-            ],
-          },
-        },
-      ]
-        .map((entry) => JSON.stringify(entry))
-        .join("\n")}\n`
+      qualityEntries.map((entry) => `${JSON.stringify(entry)}\n`).join("")
     );
     mkdirSync(path.join(R, "sessions", "s", "CodeQuality"));
+    const nestedEntries = new Map<string, object[]>();
     for (const [file, prompt] of [
       ["CodeQuality/SpecReview", "Deep review F2."],
       ["Outsider", "Propose the smallest solution."],
@@ -2297,14 +2361,20 @@ describe("context.json", () => {
       ["Scout", "Inspect the repository."],
       ["SpecReview", "Review version 2."],
       ["Unknown", "Shared background mentions spec-reviewer and DeepReview. An unnamed review."],
-    ])
+    ]) {
+      const nested = recorded([
+        { type: "session", id: file },
+        { type: "model_change", model: "anthropic/claude-opus-5-6" },
+        { type: "thinking_level_change", thinkingLevel: "xhigh", configured: null },
+        { type: "message", message: { role: "user", content: [{ type: "text", text: prompt }] } },
+        { type: "message", message: { ...completed, content: [{ type: "text", text: "Done." }] } },
+      ]);
+      nestedEntries.set(`s/${file}.jsonl`, nested);
       writeFileSync(
         path.join(R, "sessions", "s", `${file}.jsonl`),
-        `${JSON.stringify({
-          type: "message",
-          message: { role: "user", content: [{ type: "text", text: prompt }] },
-        })}\n`
+        nested.map((entry) => `${JSON.stringify(entry)}\n`).join("")
       );
+    }
     const made = run(
       [
         process.execPath,
@@ -2336,8 +2406,8 @@ describe("context.json", () => {
         files: [{ path: "controls/drops/x.txt", sha256: "f".repeat(64) }],
       },
       omp: { pin: "github:example/oh-my-pi@1", archiveSha256: "a".repeat(64) },
-      model: "anthropic/claude-opus-5-5",
-      thinking: "high",
+      model: "anthropic/claude-opus-5-6",
+      thinking: "xhigh",
       systemPrompt: "You are the reviewer.\n",
       tasks: ["Review PR 17.\n"],
       messages: ["One more thing.\n"],
@@ -2395,6 +2465,66 @@ describe("context.json", () => {
         inputs: ["/work/in", "/work/packs/go"],
       },
     });
+    expect(context.entries).toEqual([
+      {
+        line: 2,
+        type: "model_change",
+        timestamp: "2026-12-24T12:00:01.000Z",
+        model: "anthropic/claude-opus-5-6",
+      },
+      {
+        line: 3,
+        type: "thinking_level_change",
+        timestamp: "2026-12-24T12:00:02.000Z",
+        thinkingLevel: "xhigh",
+        configured: null,
+      },
+      {
+        line: 4,
+        type: "message",
+        timestamp: "2026-12-24T12:00:03.000Z",
+        message: {
+          role: "assistant",
+          provider: "anthropic",
+          model: "claude-opus-5-6",
+          stopReason: "toolUse",
+          content: [],
+        },
+      },
+      {
+        line: 5,
+        type: "thinking_level_change",
+        timestamp: "2026-12-24T12:00:04.000Z",
+        thinkingLevel: "high",
+        configured: "xhigh",
+      },
+      {
+        line: 6,
+        type: "message",
+        timestamp: "2026-12-24T12:00:05.000Z",
+        message: {
+          role: "assistant",
+          provider: "anthropic",
+          model: "claude-opus-5-6",
+          upstreamModel: "claude-opus-4-8",
+          stopReason: "stop",
+          content: [
+            {
+              type: "fallback",
+              from: { model: "claude-opus-5-6" },
+              to: { model: "claude-opus-4-8" },
+            },
+          ],
+        },
+      },
+      {
+        line: 7,
+        type: "thinking_level_change",
+        timestamp: "2026-12-24T12:00:06.000Z",
+        thinkingLevel: "xhigh",
+        configured: "xhigh",
+      },
+    ]);
     expect(context.plugins.map((plugin) => plugin.name)).toEqual(["pi-envoy", "pi-legion"]);
     expect(context.skills.read).toEqual([
       {
@@ -2402,6 +2532,67 @@ describe("context.json", () => {
         file: path.join(P, "pi-legion", "dist", "skills", "legion-review", "SKILL.md"),
         sha256: createHash("sha256").update("the review skill\n").digest("hex"),
       },
+    ]);
+    const nestedEvidence = [
+      {
+        line: 2,
+        type: "model_change",
+        timestamp: "2026-12-24T12:00:01.000Z",
+        model: "anthropic/claude-opus-5-6",
+      },
+      {
+        line: 3,
+        type: "thinking_level_change",
+        timestamp: "2026-12-24T12:00:02.000Z",
+        thinkingLevel: "xhigh",
+        configured: null,
+      },
+      {
+        line: 5,
+        type: "message",
+        timestamp: "2026-12-24T12:00:04.000Z",
+        message: {
+          role: "assistant",
+          provider: "anthropic",
+          model: "claude-opus-5-6",
+          stopReason: "stop",
+          content: [],
+        },
+      },
+    ];
+    expect(
+      context.agents.map((agent) => ({
+        transcript: agent.transcript,
+        entries: agent.entries,
+      }))
+    ).toEqual([
+      {
+        transcript: "s/CodeQuality.jsonl",
+        entries: [
+          nestedEvidence[0],
+          {
+            line: 3,
+            type: "thinking_level_change",
+            timestamp: "2026-12-24T12:00:02.000Z",
+            thinkingLevel: "high",
+            configured: "xhigh",
+          },
+          {
+            line: 5,
+            type: "message",
+            timestamp: "2026-12-24T12:00:04.000Z",
+            message: {
+              role: "assistant",
+              provider: "anthropic",
+              model: "claude-opus-5-6",
+              upstreamModel: "claude-opus-4-8",
+              stopReason: "toolUse",
+              content: [],
+            },
+          },
+        ],
+      },
+      ...[...nestedEntries.keys()].map((transcript) => ({ transcript, entries: nestedEvidence })),
     ]);
   });
 
@@ -2421,7 +2612,7 @@ describe("context.json", () => {
     const name = "tool-guidance-c2impl-mapped-1";
     writeFileSync(
       path.join(work, "maps", "built-from", name),
-      `checkout ${co}\ncommit ${"c".repeat(40)}\nskills ${"d".repeat(64)}\nmanifest none\nmodel anthropic/claude-opus-5-5\n`
+      `checkout ${co}\ncommit ${"c".repeat(40)}\nskills ${"d".repeat(64)}\nmanifest none\nmodel anthropic/claude-opus-5-6\nthinking xhigh\n`
     );
     writeFileSync(path.join(R, "system-prompt.md"), "You are the implementer.\n");
     const made = run([

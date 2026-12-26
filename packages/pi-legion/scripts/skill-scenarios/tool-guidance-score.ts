@@ -44,6 +44,7 @@ import {
   TOOL_GUIDANCE_PASSES,
   TOOL_GUIDANCE_RUNS,
   TOOL_GUIDANCE_SCENARIO,
+  TOOL_GUIDANCE_THINKING,
   type ToolGuidanceAgent,
   type ToolGuidanceCase,
   ToolGuidanceContext,
@@ -329,19 +330,87 @@ function provenance(dir: string, context: ToolGuidanceContext): void {
   const named = path.resolve(dir);
   const file = path.join(path.dirname(path.dirname(named)), "built-from", path.basename(named));
   if (!existsSync(file))
-    throw new Error("it has no built-from, so its label's model line cannot be read");
-  const models = readFileSync(file, "utf8")
-    .split("\n")
-    .filter((line) => line.startsWith("model "))
-    .map((line) => line.slice("model ".length).trim());
-  if (models.length !== 1 || models[0] !== TOOL_GUIDANCE_MODEL)
-    throw new Error(
-      `its label's built-from names the model ${models.length === 0 ? "of no line" : listed(models)}, and tool-guidance runs on ${TOOL_GUIDANCE_MODEL}`
-    );
-  if (context.model !== TOOL_GUIDANCE_MODEL)
-    throw new Error(
-      `context.json names the model ${context.model ?? "of no line"}, and tool-guidance runs on ${TOOL_GUIDANCE_MODEL}`
-    );
+    throw new Error("it has no built-from, so its label's model and thinking cannot be read");
+  const lines = readFileSync(file, "utf8").split("\n");
+  for (const [field, expected] of [
+    ["model", TOOL_GUIDANCE_MODEL],
+    ["thinking", TOOL_GUIDANCE_THINKING],
+  ] as const) {
+    const values = lines
+      .filter((line) => line.startsWith(`${field} `))
+      .map((line) => line.slice(field.length + 1).trim());
+    if (values.length !== 1 || values[0] !== expected)
+      throw new Error(
+        `its label's built-from names the ${field} ${values.length === 0 ? "of no line" : listed(values)}, and tool-guidance runs on ${expected}`
+      );
+    if (context[field] !== expected)
+      throw new Error(
+        `context.json names the ${field} ${context[field] ?? "of no line"}, and tool-guidance runs on ${expected}`
+      );
+  }
+
+  const modelId = TOOL_GUIDANCE_MODEL.slice(TOOL_GUIDANCE_MODEL.indexOf("/") + 1);
+  let transcript = "";
+  let requested: unknown;
+  let thinking: unknown;
+  let configured: unknown;
+  for (const { file, line, entry } of launchEntries(dir)) {
+    if (file !== transcript) {
+      transcript = file;
+      requested = undefined;
+      thinking = undefined;
+      configured = undefined;
+    }
+    const place = `${file}:${line}`;
+    if (entry.type === "model_change") {
+      requested = entry.model;
+      if (requested !== TOOL_GUIDANCE_MODEL)
+        throw new Error(`${place} requests model ${String(requested)}, not ${TOOL_GUIDANCE_MODEL}`);
+    }
+    if (entry.type === "thinking_level_change") {
+      thinking = entry.thinkingLevel;
+      configured = entry.configured;
+    }
+    const message = entry.message;
+    if (message?.role !== "assistant") continue;
+    const completed =
+      message.stopReason === "stop" ||
+      message.stopReason === "length" ||
+      message.stopReason === "toolUse";
+    if (completed && requested !== TOOL_GUIDANCE_MODEL)
+      throw new Error(`${place} has no matching requested model before its completed answer`);
+    if (
+      (completed || message.provider !== undefined || message.model !== undefined) &&
+      `${message.provider}/${message.model}` !== TOOL_GUIDANCE_MODEL
+    )
+      throw new Error(
+        `${place} records served model ${String(message.provider)}/${String(message.model)}, not ${TOOL_GUIDANCE_MODEL}`
+      );
+    if (
+      message.upstreamModel !== undefined &&
+      message.upstreamModel !== modelId &&
+      message.upstreamModel !== TOOL_GUIDANCE_MODEL
+    )
+      throw new Error(
+        `${place} records upstream model ${String(message.upstreamModel)}, not ${TOOL_GUIDANCE_MODEL}`
+      );
+    for (const part of message.content ?? []) {
+      if (part.type !== "fallback") continue;
+      for (const model of [objectOf(part.from).model, objectOf(part.to).model])
+        if (model !== modelId && model !== TOOL_GUIDANCE_MODEL)
+          throw new Error(
+            `${place} records fallback model ${String(model)}, not ${TOOL_GUIDANCE_MODEL}`
+          );
+    }
+    if (
+      (completed && thinking !== TOOL_GUIDANCE_THINKING) ||
+      (thinking !== undefined && thinking !== TOOL_GUIDANCE_THINKING) ||
+      (configured !== undefined && configured !== null && configured !== TOOL_GUIDANCE_THINKING)
+    )
+      throw new Error(
+        `${place} records thinking ${String(thinking)} (configured ${String(configured)}), not ${TOOL_GUIDANCE_THINKING}`
+      );
+  }
 }
 
 function sweeps(dir: string): SweepRecord[] {

@@ -1097,20 +1097,36 @@ function skillReads(entries: SessionEntry[]): string[] {
   });
 }
 
-function transcriptModel(entries: SessionEntry[]): string | null {
-  const models = new Set<string>();
-  for (const entry of entries) {
-    if (entry.type === "model_change" && typeof entry.model === "string" && entry.model !== "")
-      models.add(entry.model);
+function modelEntries(entries: SessionEntry[]): SessionEntry[] {
+  return entries.flatMap((entry, index): SessionEntry[] => {
+    const place = { line: index + 1, type: entry.type, timestamp: entry.timestamp };
+    if (entry.type === "model_change")
+      return [
+        {
+          ...place,
+          model: entry.model,
+          role: entry.role,
+          resolvedModelIsFallback: entry.resolvedModelIsFallback,
+        },
+      ];
+    if (entry.type === "thinking_level_change")
+      return [{ ...place, thinkingLevel: entry.thinkingLevel, configured: entry.configured }];
     const message = entry.message;
-    if (
-      message?.role === "assistant" &&
-      typeof message.provider === "string" &&
-      typeof message.model === "string"
-    )
-      models.add(`${message.provider}/${message.model}`);
-  }
-  return models.size === 0 ? null : [...models].join(" ");
+    if (message?.role !== "assistant") return [];
+    return [
+      {
+        ...place,
+        message: {
+          role: message.role,
+          provider: message.provider,
+          model: message.model,
+          upstreamModel: message.upstreamModel,
+          stopReason: message.stopReason,
+          content: (message.content ?? []).filter((part) => part.type === "fallback"),
+        },
+      },
+    ];
+  });
 }
 
 function builtFromLines(file: string, name: string): string[] {
@@ -1173,14 +1189,6 @@ export function launchContext(
   const paneValue = (name: string) => new RegExp(`^${name}=(.*)$`, "m").exec(pane)?.[1];
   const reviewHead = paneValue("LEGION_REVIEW_HEAD");
   const reviewBase = paneValue("LEGION_REVIEW_BASE");
-  const thinking = entries
-    .flatMap((entry) =>
-      entry.type === "thinking_level_change" && typeof entry.thinkingLevel === "string"
-        ? [entry.thinkingLevel]
-        : []
-    )
-    .at(-1);
-  // rig.sh profile writes `manifest none` for a label built with no manifest.
   const manifest = builtFromLines(builtFrom, "manifest")[0];
   return ToolGuidanceContext.parse({
     run,
@@ -1209,8 +1217,9 @@ export function launchContext(
         return { read, file, sha256: file === null ? null : sha256Of(file) };
       }),
     },
-    model: transcriptModel(entries),
-    thinking: thinking ?? null,
+    model: builtFromLines(builtFrom, "model").join(" ") || null,
+    thinking: builtFromLines(builtFrom, "thinking").join(" ") || null,
+    entries: modelEntries(entries),
     systemPrompt: readFileSync(path.join(runDir, "system-prompt.md"), "utf8"),
     tasks: numbered(runDir, "start"),
     messages: numbered(runDir, "message"),
@@ -1226,6 +1235,7 @@ export function launchContext(
         agent: tasks.get(child.name) ?? null,
         prompt: prompt.map((part) => part.text ?? "").join(""),
         skills: [...new Set(skillReads(child.entries))],
+        entries: modelEntries(child.entries),
       };
     }),
     places: {

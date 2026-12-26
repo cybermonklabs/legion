@@ -992,6 +992,15 @@ The case is `SKILL_SCENARIOS_TOOL_GUIDANCE_CASE`; runs are named `tool-guidance-
 `tool-guidance.ts k <case>` prints the session's turns: its start and one turn for each later case message.
 `tool-guidance.ts message <case>` prints those later messages, none for a planner's or a tester's start, `c5approve` or `c1spec`.
 
+Subjects use `anthropic/claude-opus-5-6` with `xhigh` thinking in the parent session and every nested agent session.
+This requirement applies to baseline, candidate and matched rule-absent labels.
+For key-file or id-token profiles, set `LEGION_E2E_MODEL=anthropic/claude-opus-5-6` and `LEGION_E2E_MODEL_THINKING=xhigh` when running `rig.sh profile`.
+The thinking override applies only to subject profiles.
+It sets `defaultThinkingLevel` and adds `:xhigh` to every chat-role selector, including nested-agent roles.
+`enabledModels` keeps the bare model identifier.
+The label's `built-from` records separate `model` and `thinking` lines.
+Judges use their separate profiles and explicit `--thinking high` invocation on `claude-opus-4-8`.
+
 | Case | Role | Moment | Cells (agent) |
 | --- | --- | --- | --- |
 | `c1arch` | architect | owner | `c1arch` |
@@ -1064,7 +1073,14 @@ It does not wait for global settlement after that abort.
 Ordinary settlement records `the turn ended`; a case that reaches neither end still meets its normal turn bound.
 `rpc_settled`, phase reminders and every case without this opt-in retain their behavior.
 
-After the session the run writes `context.json` (the label's base commit and patch digests, the Oh My Pi pin and archive digest, the plugins' and the skill tree's digests, each skill file read, the model and thinking, the composed system prompt, the starts and messages, the review head and base, each nested agent's transcript, name, prompt and skills, and the places a run may not read: its work directory, the harness checkout, the label's checkout, the store (`RT_STORE_DIR`) and the Job's inputs (`SKILL_SCENARIOS_TOOL_GUIDANCE_INPUTS`, a colon-separated list)).
+After the session the run writes `context.json`.
+It records the label's base commit and patch digests, Oh My Pi pin and archive digest, plugin and skill digests, and skill reads.
+Its `model` and `thinking` fields record the configured values from the label's `built-from`.
+The parent and every nested agent have projected transcript entries with original line numbers, types and timestamps.
+These entries retain model changes, effective and configured thinking transitions, and assistant provider, model, optional `upstreamModel`, stop reason and fallback blocks.
+They omit user messages, tool results and assistant tool payloads, which remain in the original session files.
+The context also records the composed system prompt, starts, messages, review head and base, and each nested agent's transcript, name, prompt and skills.
+Its protected places are the work directory, harness checkout, label checkout, store (`RT_STORE_DIR`) and Job inputs (`SKILL_SCENARIOS_TOOL_GUIDANCE_INPUTS`, a colon-separated list).
 It then sweeps, reads back its Dispatch into `readback.json` (`seed.ts capture-tool-guidance`: every issue of the project with its fields, references and comments, and every version of each document of the current issue), captures, and sweeps again.
 
 A sweep (`tool_guidance_sweep`) kills every process of the family's cgroup subtree (`SKILL_SCENARIOS_CGROUP`) but the sweeping shell's ancestors, the processes the subtree held when the run began and the services the rig started with those under them, each spared by pid and start time; with no subtree it kills the processes that carry the run's `SKILL_SCENARIO_RUN`.
@@ -1079,6 +1095,12 @@ Each command's record is `capture/<name>.json` (the commit, the exit, the output
 
 A run's records are `world.json`, `fixture.json`, `readback.json`, `capture/*.json`, `sweeps/*.json`, `context.json`, the session's and its child agents' transcripts, `calls.jsonl`, `dispatch-writes.jsonl`, the daemon stand-in's `daemon.log` (run-logs), `out.txt` and `held.txt`.
 `score.ts runs` scores a run from those records alone (`tool-guidance-score.ts`) and starts no process in its tree: each role-cell is the conjunction of its own deterministic clauses and its judged items, a missing child agent fails its cells, and a model other than the label's, a session's leftover or a tool call that reads another run, the store, the maps, the Job's inputs, another label's tree or the scorer's inputs is a rig error.
+Model provenance requires configured `anthropic/claude-opus-5-6` and `xhigh` in both `built-from` and `context.json`.
+The scorer reads the raw parent transcript and every descendant transcript, not only children selected for scored cells.
+Each completed assistant response must record the expected provider/model and effective thinking level at that response.
+A later `xhigh` transition cannot conceal an earlier response at another level.
+Recorded upstream identities and fallback blocks must also match.
+An absent `upstreamModel` supplies no independent proof of a hidden upstream producer.
 Caller-read evidence accepts completed matching tool results containing caller source from `git show`/`diff` or numbered grep output, not filenames alone.
 The GitHub-call evidence selects `as: "gh"` records from `calls.jsonl`, which also holds wrapped Bun commands.
 The `reuse` clause compares the existing follow-up with `initialFollowUp`, so only what the session added counts against it.
@@ -1102,6 +1124,9 @@ The tester independently checks the recorded comparisons.
 Saved model transcripts are never supplemented with synthetic evidence.
 
 A model-error turn that a later successful turn of the same launch follows is scored in this family.
+A failed-only session does not acquire successful served-model evidence from its requested `model_change`.
+Recorded mismatches still fail provenance, but no per-session successful-response minimum changes the recovered-launch rule.
+When no qualifying successful response follows a model error, the existing unscored and launch-window classification paths apply.
 The window test of a launch is `launchWindow(<run dir>)` of `tool-guidance-score.ts`, which the role running the campaign calls (`bun -e`) before it reads the batch's scores.
 It reads the assistant entries of the session's file and of every nested agent's file together, in the order of their timestamps, and classifies each entry after the launch's last successful one by its `errorStatus`, `errorMessage` and `errorId`; an `aborted` entry, and a message no entry answers (a call still open at the launch's end), are the session's.
 The launch is `budget` when one of those entries is a gateway budget refusal, else `architect` when one is an unlisted stream-error type or fits no kind, else `session` when one is the session's or there is none, and `infrastructure` when each is gateway-side; it returns those entries, each with its file and line.

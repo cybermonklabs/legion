@@ -466,6 +466,7 @@ filegroup(
         "scripts/skill-scenarios/test-limit.ts",
         "scripts/skill-scenarios/testdata/owner-cases.json",
         "scripts/skill-scenarios/tool-guidance-contracts.ts",
+        "scripts/skill-scenarios/transcript.ts",
         "test-timeout-preload.ts",
         "test/omp-logs.ts",
         "tsconfig.json",
