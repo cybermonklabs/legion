@@ -146,12 +146,13 @@ type createdTake struct {
 	key string
 }
 
-// CreatedOwner returns ctx marking lockKey (an owner's LockKey, such as "issue:ACME-7") as the key of
-// an owner that the transaction run under ctx creates, which no other transaction can hold: the
-// recorder gives a take of it the created class, and the graph adds no edge into that class
-// (NewGraph). Mark only a key that no other transaction can know before the commit: one that
-// neither a client supplied nor an answer gave out before the commit, or the mark hides a real
-// edge. It is ctx itself when nothing records.
+// CreatedOwner returns ctx marking lockKey (an owner's LockKey, such as "issue:ACME-7") as the key
+// of an owner that the transaction run under ctx creates: the recorder gives a take of it the
+// created class, and the graph adds no edge into that class (NewGraph). Mark only a key whose lock
+// no other transaction takes before the commit, or the mark hides a real edge. A key another
+// transaction could guess, such as an issue's key, may still be marked, because every writer reads
+// that the issue exists before it locks it, and the issue exists for another transaction only once
+// its create committed. It is ctx itself when nothing records.
 func CreatedOwner(ctx context.Context, lockKey string) context.Context {
 	return created(ctx, ownerOf(lockKey), lockKey)
 }

@@ -56,6 +56,7 @@ Postgres sorts and deduplicates each kind's keys by the `hashtext` of each lock 
 So two writers of this build never take two owners in opposite orders.
 The Inbox's mark, which takes a document and then an issue, never meets a call of this build over both in the other order.
 A write that takes one owner after another takes the project whose event it appends last, as `putThreadRead` takes its thread's owner and then the project's.
+A project document's upload, rename and removal take `project-artifacts` before `owner-lock/artifact` (`docs.LockProjectArtifacts`, then the document's owner lock), so no taker makes the reverse edge that would let two writes wait on each other.
 A document write takes its owner lock, then the document service's in-memory writer slot (`docs.JoinWrite`), then `project-copies` and `document-room`.
 Most writers take their row locks and row writes, the owner row's among them, only in their write phase, after every advisory lock; some do not, such as `markInboxReadThreads`, `delivery.UpsertPullRequestHead` and the delivery-attempt routes.
 
@@ -338,13 +339,13 @@ A PATCH that moves an issue's rank reads the caller's viewer (`viewerAt` in `wri
 ## Timing a take in a batch
 
 The registry times each take it sends (`timers.go`): `envoy_dispatch_advisory_lock_wait_seconds{lock}` and `envoy_dispatch_advisory_lock_hold_seconds{lock}`, labelled by the row's name alone.
-A take that goes out alone, a try or a statement that embeds a take, is timed by the client, from its send to its answer.
+A take sent on its own, including a standalone try or a statement that embeds a take, is timed by the client, from its send to its answer.
 A select that embeds a try of `backlink-counts-ask` for each of its rows times, holds and records the key of each ask it answers.
 Each such select, the recount's and the fill's (`refs/kept_counts_worker.go`), applies its try after its other conditions, so it holds only the keys of the rows it answers.
 In each, the try is the only condition of an outer select over a subquery that holds the other conditions, and the subquery's `limit` (the recount's) or `offset 0` (the fill's) keeps Postgres from pulling the subquery up or moving the try down into it.
 
 pgx sends a batch as one pipeline, and Postgres sends its answers only at the batch's end, so no client clock can time one statement of a batch.
-A take in a batch, where every take that waits goes, is timed on the server's clock instead (`Batch.Send`).
+A take in a batch, including a queued try, is timed on the server's clock instead (`Batch.Send`); every take that waits goes through a batch.
 Each part of a batch that holds a take starts with `select clock_timestamp()`, the server's time T0, against S, the client's clock at the start of the write carrying that statement, and a server time T is the client time S + (T - T0).
 S comes from the write clock that `TraceConn` installs with the tracer (`TracePool` through it), never from the time pgx was handed the part.
 The opening query's `pgx.QueryRewriter` arms the clock for this part after any deallocation round trip, without changing its SQL or server arguments, even on a connection without the tracer.

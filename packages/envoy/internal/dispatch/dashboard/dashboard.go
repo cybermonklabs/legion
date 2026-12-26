@@ -102,7 +102,11 @@ type asset struct {
 // the chunk's code does not; both keep the stored bytes with no log. A file over
 // routes.MaxRetainedAssetSize refuses the whole publish, naming it, since that is the most memory
 // the router reserves for one store read. Every time is the database's clock. A dist with no
-// index.html is ErrNoBuild and stores nothing.
+// index.html is ErrNoBuild and stores nothing. The build's row names this build's owner lock
+// protocol (store.OwnerLockProtocol), the only server fact a publish writes. The column refuses
+// the default 0, so a publish must name a supported protocol. A publish of a build already stored
+// moves only that row's last_started_at, so the row keeps the protocol of the publish that first
+// stored it.
 func Publish(ctx context.Context, pool *store.Pool, distDir string) (Published, error) {
 	build, entry, err := BuildID(distDir)
 	if err != nil {
@@ -134,9 +138,6 @@ func Publish(ctx context.Context, pool *store.Pool, distDir string) (Published, 
 	}); err != nil {
 		return Published{}, fmt.Errorf("read build %s's assets: %w", build, err)
 	}
-	// The protocol is the only server fact written here: a publish must name a supported owner lock
-	// protocol, and the column's default 0 is refused. A publish of a build already stored moves
-	// only its last_started_at, so the row keeps the protocol of the publish that first stored it.
 	if _, err := tx.Exec(ctx, `
 		insert into dashboard_builds (build, entry, owner_lock_protocol) values ($1, $2, $3)
 		on conflict (build) do update set last_started_at = now()`, build, entry, store.OwnerLockProtocol); err != nil {

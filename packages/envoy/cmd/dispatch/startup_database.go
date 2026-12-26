@@ -46,10 +46,11 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 	return database, nil
 }
 
+// openDatabase registers the advisory lock timers (advisorystore.Instrument) on the registry served
+// by /metrics before store.Open opens Postgres, so the boot's locks, including migration locks,
+// are timed there too.
 func (startup *startupState) openDatabase() {
 	ctx, boot, appCfg := startup.ctx, startup.boot, startup.appCfg
-	// Register the lock timers on the registry /metrics serves before Postgres opens, so it holds
-	// the boot's locks.
 	advisorystore.Instrument(startup.met)
 	webDistDir, err := defaultWebDistDir(boot.WebDist)
 	if err != nil {

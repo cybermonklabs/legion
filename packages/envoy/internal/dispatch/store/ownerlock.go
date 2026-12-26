@@ -22,8 +22,8 @@ const OwnerLockNamespace = advisorystore.OwnerLockNamespace
 // advisory lock, so its writers and this build's would not exclude each other's reads, and both
 // inserts refuse 0 (migration 20261221082654). A build at 0 that publishes no dashboard (one
 // before 0136_dashboard_assets, or with no index.html) is first refused at its registration, after
-// its boot has begun writing, and its subcommands, which neither publish nor register, are never
-// refused.
+// its boot has begun writing. A subcommand of a build at 0 is never refused, whatever that build
+// publishes, since a subcommand neither publishes nor registers.
 const OwnerLockProtocol = 1
 
 const OwnerLockLegacyWindow = 10 * time.Minute
@@ -221,9 +221,10 @@ func (read *guardedRead) scan(results pgx.BatchResults) error {
 }
 
 // QueueLockOwner queues owner's lock on b, a write phase's batch, as the registry's take tracked on
-// it (advisorystore.OwnerWrite). Where the read phase took the lock it returns at once; otherwise
-// it waits past the role's default statement_timeout and keeps any bound the transaction set of its
-// own, as every registry take that waits does (advisorystore's lockwait.go).
+// it (advisorystore.OwnerWrite), one pg_advisory_xact_lock that reads no fleet and takes no gate
+// (advisorystore.OwnerLockGate). Where the read phase took the lock it returns at once; otherwise
+// it waits past the role's default statement_timeout and keeps any bound the transaction set of
+// its own, as every registry take that waits does (advisorystore's lockwait.go).
 func QueueLockOwner(b *WriteBatch, owner Owner) {
 	b.queueAdvisory(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), advisorystore.OwnerWrite(owner.LockKey()))
 }

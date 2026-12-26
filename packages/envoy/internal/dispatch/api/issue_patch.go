@@ -168,6 +168,11 @@ type issueWriteResult struct {
 	reopenedAbove   reopenedIssues
 }
 
+// writeIssueAttempt makes one attempt at an issue PATCH's write. It reads the issue's project in a
+// plain read, then takes the dependency locks (lockIssueDependencyWrite) before its owner locks
+// when its body sends parent, priority, a non-null needs or blocked_by, needs_add or needs_remove,
+// or refuse_open_foreign_children as true, or when it closes the issue while the parent-status rule
+// holds for its project.
 func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	input, actor := call.fields, call.writer.actor
 	mutation := goingMutation(ctx)
@@ -350,10 +355,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 
-	// The patch reads the issue's project and then takes the dependency locks
-	// (lockIssueDependencyWrite) where its body sends parent, priority, a non-null needs or
-	// blocked_by, needs_add or needs_remove, or refuse_open_foreign_children as true, or where it
-	// closes the issue while the parent-status rule holds for its project.
 	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
 	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
 	var checkStatusRights bool

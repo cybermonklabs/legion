@@ -441,9 +441,10 @@ type pendingMessageDelivery struct {
 // recordPendingMessageDelivery is a delivery-attempt route, as are claimCommentDeliveryAttempt and
 // the message and comment reply routes (answerMessageDelivery, answerCommentDelivery): each takes
 // its owner lock where its message or comment has one, then locks its message, mention or attempt
-// row before its first write, so it holds a transaction id from that row lock through the reads
-// that decide its write. After its row locks, it and claimCommentDeliveryAttempt take no owner
-// lock that they do not hold already.
+// row before its first write, the message row `for no key update` and the mention and attempt rows
+// `for update`, so it holds a transaction id from that row lock through the reads that decide its
+// write. After its row locks, it and claimCommentDeliveryAttempt take no owner lock that they do
+// not hold already.
 func (s *server) recordPendingMessageDelivery(
 	ctx context.Context,
 	message model.Message,

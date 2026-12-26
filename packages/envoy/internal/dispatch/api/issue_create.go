@@ -101,6 +101,11 @@ type outageCreate struct {
 
 // createIssueFrom is the create both versions of POST issues make of the body each has read, with
 // outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
+// A create with blockers can close a wait cycle, and a create with a parent adds a link the depth
+// cap counts (refuseParentTooDeep). Both take the dependency locks (lockIssueDependencyWrite)
+// before the project's owner lock, the number and the rank; a create with neither takes none. The
+// blockers and the parent may each be an issue of another project, whose dependency lock the write
+// takes too.
 func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput, outage *outageCreate) {
 	r = s.withDocumentWriter(r)
 	// The caller's credential rides with the actor the create records, which carries none
@@ -383,11 +388,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	defer tx.Rollback(r.Context())
-	// A create with blockers can close a wait cycle, and a create with a parent adds a link the
-	// depth cap counts (refuseParentTooDeep): both take the dependency locks before the project's
-	// owner lock, the number and the rank (lockIssueDependencyWrite). A new issue with neither
-	// takes none. The blockers and the parent may each be an issue of another project, whose
-	// dependency lock the write takes too.
 	if len(blockers) > 0 || parentKey != "" {
 		if err := lockIssueDependencyWrite(r.Context(), tx, input.Project, callerProject, waits, parentKey); err != nil {
 			s.writeHandlerError(w, r, err)
