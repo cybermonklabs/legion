@@ -10,9 +10,21 @@ body: |-
   Undelivered role summaries retain the source events' project and party restrictions when
   written or retried, rather than disclosing their counts and references through a visible issue.
   Late summary markers are repaired in bounded per-message batches without blocking unrelated
-  messages or events. Listener reports announce changes to recorded credential use at commit;
-  they do not establish direct-NATS pre-frame ordering, unchanged behavior on recording failure
-  or complete session-use history.
+  messages or events. Listener use reports no longer delay or refuse registration and role claims;
+  the current receiving credential remains available to delivery authorization when a report fails.
+  A later registration or claim retries unsettled use. These reports do not establish direct-NATS
+  pre-frame ordering or complete session-use history.
+  First-use session records and owner ties use bounded lock waits; public requests retry an
+  unsettled tie later, and every session-use transaction has a server-enforced time limit.
+  Unread role-recipient authorization now keeps the item under a distinct reason and logs its cause.
+  Listeners read a durable privacy answer without requiring a running Dispatch for public delivery.
+  Every listener mode gets its leader-read grant before rollout; only Dispatch can write the answer.
+  Restricting writes publish a new restricted answer and wait for prior public answers to expire.
+  A conditional reconciler opens it only after a fresh database read under the same transaction lock.
+  Listener answers expire on wall or monotonic time, including when a host wakes from sleep.
+  Transient hub outages preserve a valid answer until that deadline; refused reads or invalid
+  records retire it immediately. Listener warnings and the unknown-answer gauge expose held delivery.
+  Rollbacks inspect the stored answer and take listeners back before Dispatch.
   Kept comment lists rebuild when retained-source capture is unavailable. The task-run-start
   rollback holds its table lock and column change in one transaction.
   Live schema additions preserve the reader's named-column access without granting later columns,
@@ -36,6 +48,9 @@ body: |-
   transaction; state replays retain write-recipient metadata under the caller's current access.
   Reference graph issue nodes omit a parent the receiving viewer cannot read while retaining
   the visible child and an authorized parent's link.
+  Background rewrites and recovered definitions omit comments, messages and vocabulary that
+  another reader of their subject may not see, while first-attempt definitions retain the caller's
+  access and all-public model input stays unchanged.
 time: 2026-12-25T19:00:00Z
 custom:
   Issue: INFRA-10021

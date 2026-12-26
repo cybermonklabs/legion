@@ -1,11 +1,16 @@
 package ownerlocks
 
 import (
+	"fmt"
 	"go/ast"
 	"go/constant"
+	"go/token"
 	"go/types"
+	"maps"
+	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	pg_query "github.com/pganalyze/pg_query_go/v6"
@@ -16,170 +21,52 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
+	"github.com/sjawhar/envoy/internal/lint/lockwaits"
 )
 
-var Analyzer = &analysis.Analyzer{
-	Name:     "ownerlocks",
-	Doc:      "reports a statement of a non-test file that locks a row of issues, artifacts, projects or asks at the update level, or takes any row lock on issues, artifacts or projects outside OwnerRowLockSites",
-	Requires: []*analysis.Analyzer{sqltext.Analyzer},
-	Run:      run,
+var Analyzer = newAnalyzer(TriggerLocks)
+
+func newAnalyzer(triggerLocks map[string]map[string][]string) *analysis.Analyzer {
+	return &analysis.Analyzer{
+		Name: "ownerlocks",
+		Doc: "reports a statement of a non-test file that locks a row of issues, artifacts, projects or asks at the update level, or takes any row lock on issues, artifacts or projects outside OwnerRowLockSites, " +
+			"but a lock of a trigger function that a migration installs that TriggerLocks names, and an entry of TriggerLocks that names no lock",
+		Requires: []*analysis.Analyzer{sqltext.Analyzer, lockwaits.TriggerTexts},
+		Run:      func(pass *analysis.Pass) (any, error) { run(pass, triggerLocks); return nil, nil },
+	}
+}
+
+// TriggerLocks names each lock of an owner's row in the text of a trigger function that Go writes
+// for a migration to install, keyed by module-relative file and then by the function or
+// package-level value that spells it. An entry names one lock, by a fragment of the SQL function's
+// definition, or of the statement where the text is spliced into a function. A text whose table is
+// a %s that its generator fills in counts as one of an owner's row.
+//
+// The rule refuses an entry whose text Go can send. It allows for key share, which a foreign key's
+// check of the same parent takes too, and in a generated text only where the row is inserted, a
+// column that names its source changed, it is replaced or it holds no keys yet. It allows for update
+// only as the generated trigger's lock on the row that fired it (lockwaits.TriggerLock.UpgradeFault),
+// after a test that a column of KeyColumns, or one that a join reads, changed.
+var TriggerLocks = map[string]map[string][]string{
+	"internal/dispatch/store/row_security_document_revisions.go": {
+		"RowSecurityDocumentRevisionsSQL": {"function public.artifacts_question_revisions("},
+		"documentRevisionBumpSQL": {
+			"perform 1 from public.artifacts source where source.id = $1 for key share",
+			"perform 1 from public.issues source where source.key = $1 for key share",
+			"perform 1 from public.artifacts source where source.id = $2 for key share"},
+		"documentRevisionMaintenanceSQL":       {"perform 1 from public.issues source where source.key = old.issue_key for key share"},
+		"retainedArtifactQuestionRevisionsSQL": {"function public.artifacts_question_revisions("}},
+	"internal/dispatch/store/row_security_issue_sessions.go": {
+		"RowSecurityIssueSessionsSQL":     {"function public.recompute_issue_session(", "function public.events_issue_sessions_inserted("},
+		"issueSessionsParentFunctionsSQL": {"function public.recompute_issue_session(", "function public.events_issue_sessions_inserted("}},
+	"internal/dispatch/store/row_security_stamp.go": {
+		"RowSecurityList.propagateSQL": {"function public.%s_row_security_propagate("},
+		"RowSecurityList.stampLocks":   {"perform 1 from public.%s p where %s for key share"}},
 }
 
 var OwnerRowLockSites = map[string][]string{
 	"internal/dispatch/events/broker.go": {"lockEventOwner"},
 }
-
-var parentPresenceProbes = [...]struct{ path, name, text string }{
-	{"internal/dispatch/store/issue_sessions_fill.go", "Store.tryFillIssueSessionsBatch", parentPresenceFillFirst},
-	{"internal/dispatch/store/issue_sessions_fill.go", "Store.tryFillIssueSessionsBatch", parentPresenceFillNext},
-	{"internal/dispatch/store/issue_sessions_fill.go", "fillIssueSessionsFirstBatchQuery", parentPresenceFillFirst},
-	{"internal/dispatch/store/issue_sessions_fill.go", "fillIssueSessionsNextBatchQuery", parentPresenceFillNext},
-	{"internal/dispatch/store/issue_sessions_fill.go", "fillIssueSessionsBatchTail", parentPresenceFillTail},
-	{"internal/dispatch/store/row_security_document_revisions.go", "documentRevisionBumpSQL", "  perform 1 from public.artifacts source where source.id = $1 for key share;\n  -- bump:probe"},
-	{"internal/dispatch/store/row_security_document_revisions.go", "documentRevisionBumpSQL", "    perform 1 from public.issues source where source.key = $1 for key share;\n    if not found then\n      raise exception 'the named parent of question_owner_revisions is missing' using errcode = 'foreign_key_violation';\n    end if;\n    -- bump:issue-probe"},
-	{"internal/dispatch/store/row_security_document_revisions.go", "documentRevisionBumpSQL", "    perform 1 from public.artifacts source where source.id = $2 for key share;\n    -- bump:artifact-probe"},
-	{"internal/dispatch/store/row_security_document_revisions.go", "documentRevisionMaintenanceSQL", "  if tg_op <> 'DELETE' or old.issue_key is null then\n      \n  else\n    perform 1 from public.issues source where source.key = old.issue_key for key share;\n    if found then\n        \n    end if;\n  end if;"},
-	{"internal/dispatch/store/row_security_document_revisions.go", "RowSecurityDocumentRevisionsSQL", parentPresenceRetainedArtifact},
-	{"internal/dispatch/store/row_security_document_revisions.go", "retainedArtifactQuestionRevisionsSQL", parentPresenceRetainedArtifact},
-	{"internal/dispatch/store/row_security_issue_sessions.go", "RowSecurityIssueSessionsSQL", "-- Deferred event maintenance cannot create a pair after its live issue has disappeared.\n" + parentPresenceIssueSessions + "  "},
-	{"internal/dispatch/store/row_security_issue_sessions.go", "issueSessionsParentFunctionsSQL", parentPresenceIssueSessions},
-}
-
-const parentPresenceFillFirst = `
-	with batch as materialized (
-		select issue_key, seq, actor, created_at
-		  from events
-		 where issue_key is not null
-		 order by issue_key, seq
-		 limit $1
-	), ` + parentPresenceFillTail
-
-const parentPresenceFillNext = `
-	with batch as materialized (
-		select issue_key, seq, actor, created_at
-		  from events
-		 where (issue_key, seq) > ($1, $2)
-		 order by issue_key, seq
-		 limit $3
-	), ` + parentPresenceFillTail
-
-const parentPresenceFillTail = `pairs as (
-		select issue_key, actor->>'id' as session_id, min(created_at) as first_at
-		  from batch
-		 where actor->>'kind' = 'session' and actor->>'id' is not null
-		 group by issue_key, actor->>'id'
-	), parents as materialized (
-		select issue.key
-		  from public.issues issue
-		 where issue.key in (select issue_key from pairs)
-		 order by issue.key
-		   for key share of issue nowait
-	), filled as (
-		insert into issue_sessions (issue_key, session_id, first_at)
-		select pairs.issue_key, pairs.session_id, pairs.first_at
-		  from pairs join parents on parents.key = pairs.issue_key
-		on conflict (issue_key, session_id) do update
-		   set first_at = excluded.first_at
-		 where excluded.first_at < issue_sessions.first_at
-		returning 1
-	), last_row as (
-		select issue_key, seq
-		  from batch
-		 order by issue_key desc, seq desc
-		 limit 1
-	)
-	select (select count(*) from filled),
-	       (select issue_key from last_row),
-	       (select seq from last_row)
-`
-
-const parentPresenceRetainedArtifact = `create or replace function public.artifacts_question_revisions() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-begin
-  if tg_op = 'INSERT' then
-    perform question_owner_bump(new.issue_key, null);
-    return null;
-  end if;
-  if tg_op = 'DELETE' then
-    insert into public.question_document_removals (artifact_id) values (old.id) on conflict (artifact_id) do nothing;
-    update public.question_document_revisions set project_key = project_key where artifact_id = old.id;
-    update public.question_version_revisions set project_key = project_key where artifact_id = old.id;
-    update public.question_owner_revisions set project_key = project_key where artifact_id = old.id;
-  end if;
-  perform question_document_bump(old.id);
-  if tg_op = 'DELETE' then
-    if old.is_primary then
-      perform 1 from public.issues source where source.key = old.issue_key for key share;
-      if found then
-        perform question_owner_bump(old.issue_key, null);
-      end if;
-    end if;
-    return null;
-  end if;
-  perform question_document_bump(new.id);
-  if old.is_primary is distinct from new.is_primary or old.issue_key is distinct from new.issue_key then
-    if old.is_primary then
-      perform question_owner_bump(old.issue_key, null);
-    end if;
-    if new.is_primary then
-      perform question_owner_bump(new.issue_key, null);
-    end if;
-  end if;
-  return null;
-end $$;
-revoke all on function public.artifacts_question_revisions() from public;
-`
-
-const parentPresenceIssueSessions = `create or replace function public.recompute_issue_session(p_issue_key text, p_session_id text) returns void
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-declare
-  earliest timestamptz;
-begin
-  insert into public.issue_sessions (issue_key, session_id, first_at)
-  select issue.key, p_session_id, 'infinity'::timestamptz
-    from public.issues issue
-   where issue.key = p_issue_key
-     for key share of issue
-  on conflict (issue_key, session_id) do update
-     set first_at = public.issue_sessions.first_at;
-
-  select min(e.created_at)
-    into earliest
-    from public.events e
-   where e.issue_key = p_issue_key
-     and e.actor->>'kind' = 'session'
-     and e.actor->>'id' = p_session_id;
-
-  if earliest is null then
-    delete from public.issue_sessions s
-     where s.issue_key = p_issue_key
-       and s.session_id = p_session_id;
-  else
-    update public.issue_sessions s
-       set first_at = earliest
-     where s.issue_key = p_issue_key
-       and s.session_id = p_session_id;
-  end if;
-end;
-$$;
-revoke all on function public.recompute_issue_session(text, text) from public;
-create or replace function public.events_issue_sessions_inserted() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-begin
-  insert into public.issue_sessions (issue_key, session_id, first_at)
-  select new.issue_key, new.actor->>'id', new.created_at
-    from public.issues issue
-   where issue.key = new.issue_key
-     and exists (select from public.events event where event.id = new.id)
-     for key share of issue
-  on conflict (issue_key, session_id) do update
-     set first_at = excluded.first_at
-   where excluded.first_at < public.issue_sessions.first_at;
-  return null;
-end;
-$$;
-revoke all on function public.events_issue_sessions_inserted() from public;
-`
 
 var ownerLockTables = []string{"issues", "artifacts", "projects", "asks"}
 
@@ -208,55 +95,168 @@ func excluded(path string) bool {
 	return false
 }
 
-func run(pass *analysis.Pass) (any, error) {
+type rule struct {
+	pass     *analysis.Pass
+	listed   map[string]map[string][]string
+	folded   *sqltext.Result
+	triggers *lockwaits.Triggers
+	files    map[string]*ast.File
+	named    map[entry]map[string]bool
+	assigned map[types.Object]values
+	declared map[*types.Func]*ast.FuncDecl
+}
+
+type entry struct {
+	file, location, fragment string
+}
+
+func run(pass *analysis.Pass, listed map[string]map[string][]string) {
 	if excluded(strings.TrimSuffix(pass.Pkg.Path(), "_test")) {
-		return nil, nil
+		return
 	}
-	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
-	for _, file := range folded.Files {
+	r := &rule{
+		pass: pass, listed: listed, folded: pass.ResultOf[sqltext.Analyzer].(*sqltext.Result),
+		triggers: pass.ResultOf[lockwaits.TriggerTexts].(*lockwaits.Triggers),
+		files:    map[string]*ast.File{}, named: map[entry]map[string]bool{},
+	}
+	statements := map[string][]sqltext.Statement{}
+	for _, file := range r.folded.Files {
 		if file.Test {
 			continue
 		}
-		site, ok := report.SiteOf(pass, file.Syntax.Package)
-		if !ok {
-			continue
+		if site, ok := report.SiteOf(pass, file.Syntax.Package); ok {
+			r.files[site.Path], statements[site.Path] = file.Syntax, file.Statements()
 		}
+	}
+	for _, file := range slices.Sorted(maps.Keys(r.files)) {
 		seen := map[string]bool{}
-		for _, statement := range file.Statements() {
+		for _, statement := range statements[file] {
 			if !strings.Contains(statement.Text, "for ") {
 				continue
 			}
-			offence := where(statement) + ": " + statement.Text
-			if seen[offence] {
-				continue
+			text, _ := r.folded.Text(statement.Expr)
+			locks := lockwaits.TriggerLocks(text)
+			if len(locks) == 0 {
+				locks = []lockwaits.TriggerLock{{Statement: statement.Text}}
 			}
-			update := updateClause.MatchString(statement.Text) && ownerLockTable.MatchString(statement.Text)
-			row := rowLockClause.MatchString(statement.Text) && ownerRowTable.MatchString(statement.Text)
-			if !update && !row {
-				continue
-			}
-			if parsedUpdate, parsedRow, known := statementOwnerLocks(pass, statement); known {
-				update, row = parsedUpdate, parsedRow
-			}
-			if update {
-				seen[offence] = true
-				report.Reportf(pass, statement.Expr.Pos(), "%s locks a row of %s at the update level, which the room lock's rule refuses: %q. "+
-					"Take a weaker level, unless the transaction deletes the row or changes a key column, which the weaker levels do not cover: then revisit the rule at lockDocumentRoom",
-					place(statement), strings.Join(ownerLockTables, ", "), statement.Text)
-				continue
-			}
-			if row && !ownerRowLockSite(site.Path, statement) {
-				if parentPresenceProbe(site.Path, statement, folded) {
-					continue
+			for _, lock := range locks {
+				offence := where(statement) + ": " + lock.Statement
+				if refusal := r.refusal(file, statement, lock); refusal != "" && !seen[offence] {
+					seen[offence] = true
+					report.Reportf(pass, statement.Expr.Pos(), "%s", refusal)
 				}
-				seen[offence] = true
-				report.Reportf(pass, statement.Expr.Pos(), "%s takes a row lock on %s outside the owner lock's own owner-row locks (ownerlocks.OwnerRowLockSites: events.lockEventOwner): %q. "+
-					"Take the owner's advisory lock (store.LockOwner, LockOwners, LockOwnersShared or TryLockOwners) and read the row plainly in the statement after it",
-					place(statement), strings.Join(ownerRowTables, ", "), statement.Text)
 			}
 		}
 	}
-	return nil, nil
+	for _, sent := range r.triggers.Sent {
+		if at, ok := report.SiteOf(pass, sent.At); ok {
+			report.Reportf(pass, sent.At, "%s holds the trigger function's text of %s, which only a migration may install, and Go can send it: %s", at.Path, sent.Site, sent.How)
+		}
+	}
+	r.reportStale()
+}
+
+func (r *rule) refusal(file string, statement sqltext.Statement, lock lockwaits.TriggerLock) string {
+	update, row := r.locksAnOwnerRow(statement, lock)
+	var refused string
+	switch {
+	case update:
+		refused = fmt.Sprintf("%s locks a row of %s at the update level, which the room lock's rule refuses: %q. "+
+			"Take a weaker level, unless the transaction deletes the row or changes a key column, which the weaker levels do not cover: then revisit the rule at lockDocumentRoom",
+			place(statement), strings.Join(ownerLockTables, ", "), lock.Statement)
+	case row && !ownerRowLockSite(file, statement):
+		refused = fmt.Sprintf("%s takes a row lock on %s outside the owner lock's own owner-row locks (ownerlocks.OwnerRowLockSites: events.lockEventOwner): %q. "+
+			"Take the owner's advisory lock (store.LockOwner, LockOwners, LockOwnersShared or TryLockOwners) and read the row plainly in the statement after it",
+			place(statement), strings.Join(ownerRowTables, ", "), lock.Statement)
+	default:
+		return ""
+	}
+	var names []string
+	for _, fragment := range r.listed[file][where(statement)] {
+		if !strings.Contains(lock.Statement, fragment) {
+			continue
+		}
+		names = append(names, strconv.Quote(fragment))
+		at := entry{file: file, location: where(statement), fragment: fragment}
+		if r.named[at] == nil {
+			r.named[at] = map[string]bool{}
+		}
+		r.named[at][lock.Statement] = true
+	}
+	switch {
+	case len(names) > 1:
+		return fmt.Sprintf("%s, and %d entries of ownerlocks.TriggerLocks name it (%s): make each name one lock", refused, len(names), strings.Join(names, ", "))
+	case len(names) == 1:
+		if fault := r.fault(statement, lock, update); fault != "" {
+			return refused + ", and its entry of ownerlocks.TriggerLocks does not hold: " + fault
+		}
+		return ""
+	case lock.InATriggerFunction():
+		return refused + ", and no entry of ownerlocks.TriggerLocks names it"
+	}
+	return refused
+}
+
+func (r *rule) locksAnOwnerRow(statement sqltext.Statement, lock lockwaits.TriggerLock) (update, row bool) {
+	if generated := generatedRowLock.FindStringSubmatch(lock.Statement); generated != nil && lock.InATriggerFunction() {
+		return generated[1] == "update", true
+	}
+	update = updateClause.MatchString(lock.Statement) && ownerLockTable.MatchString(lock.Statement)
+	row = rowLockClause.MatchString(lock.Statement) && ownerRowTable.MatchString(lock.Statement)
+	if !update && !row {
+		return false, false
+	}
+	if text, complete := constantStatement(r.pass, statement); complete {
+		if parsedUpdate, parsedRow, known := selectOwnerLocks(text); known {
+			return parsedUpdate, parsedRow
+		}
+	}
+	return update, row
+}
+
+func (r *rule) fault(statement sqltext.Statement, lock lockwaits.TriggerLock, update bool) string {
+	fault := lock.KeyShareFault()
+	if update {
+		fault = lock.UpgradeFault()
+	}
+	if fault == "" && (update || generatedRowLock.MatchString(lock.Statement)) {
+		fault = r.guardFault(statement, update)
+	}
+	if fault != "" {
+		return fault
+	}
+	if use := r.triggers.SentBy(statement.Expr); use != "" {
+		return "Go can send it: " + use
+	}
+	return ""
+}
+
+func (r *rule) reportStale() {
+	for _, file := range slices.Sorted(maps.Keys(r.listed)) {
+		if report.ModulePath+"/"+path.Dir(file) != r.pass.Pkg.Path() {
+			continue
+		}
+		for _, location := range slices.Sorted(maps.Keys(r.listed[file])) {
+			at := r.declarationOf(file, location)
+			for _, fragment := range r.listed[file][location] {
+				switch locks := len(r.named[entry{file: file, location: location, fragment: fragment}]); locks {
+				case 0:
+					report.Absence(r.pass, at, "%s %s is in ownerlocks.TriggerLocks, but the rule finds no lock of an owner's row there that its entry %q names: drop the entry, or name the text the lock moved to",
+						file, location, fragment)
+				case 1:
+				default:
+					report.Absence(r.pass, at, "%s %s's entry %q in ownerlocks.TriggerLocks names %d locks: make it name one", file, location, fragment, locks)
+				}
+			}
+		}
+	}
+}
+
+func (r *rule) declarationOf(file, location string) token.Pos {
+	if object := r.pass.Pkg.Scope().Lookup(location); object != nil {
+		return object.Pos()
+	}
+	return astread.DeclarationOf(r.files[file], location[strings.LastIndex(location, ".")+1:])
 }
 
 func constantStatement(pass *analysis.Pass, statement sqltext.Statement) (string, bool) {
@@ -404,19 +404,6 @@ func ownerRowLockSite(path string, statement sqltext.Statement) bool {
 		}
 		if statement.Function != "" && slices.Contains(sites, statement.Function) ||
 			statement.Value != "" && slices.Contains(sites, statement.Value) {
-			return true
-		}
-	}
-	return false
-}
-
-func parentPresenceProbe(path string, statement sqltext.Statement, folded *sqltext.Result) bool {
-	for _, probe := range parentPresenceProbes {
-		if probe.path != path || probe.name != where(statement) {
-			continue
-		}
-		text, known := folded.Text(statement.Expr)
-		if known && text == probe.text {
 			return true
 		}
 	}

@@ -114,17 +114,25 @@ Publishing a Dispatch item to an agent subject does not authorize its final deli
 The outbox checks the receiving registration's credential against the stored item's canonical protection and current grants.
 The listener repeats that check at the final relay and when releasing a kept role copy, and rejects a verdict if the receiving registration changed during the check.
 An absent or unreadable authorization verdict leaves the durable delivery pending.
+The role lane keeps an item under `recipient_withheld` when its current recipient does not qualify, or under `recipient_unread` when the check fails.
+An unread check logs a WARN with its error, event, topic, role and receiving session.
 
-The listener shares one five-second authoritative status read across recipients.
-Only fresh positive evidence of no private or closing projects and no limited members skips item-specific authorization.
-Access and connection notices invalidate that evidence without extending its lifetime.
-Status reads, session-use reports and item checks have separate bounded service capacity.
+Every listener reads the stored privacy answer from the hub's stream leader every two seconds, including edge and static-user listeners.
+A fresh `open` answer, or one never stored, preserves public delivery without a running Dispatch.
+A stored `restricted` answer requires item-specific authorization; an unknown answer holds Dispatch items for retry.
+Each answer expires 30 seconds after the read starts on either the monotonic or wall clock, so neither a slow read nor a host suspension extends public permission.
+The answer has its own provisioned bucket: only Dispatch writes it, and an older private-projects sync cannot erase it.
+Every restricting write stores a new `restricted` answer under one transaction lock and waits 35 seconds before changing the database.
+The reconciler opens it only under that lock after a fresh database read on its own connection and a conditional hub write at the revision it read.
+Use reports and item checks retain separate bounded service capacity.
 
-Registration and role-claim paths report a new receiving credential to Dispatch's canonical session-use writer before storing that credential as the receiver.
-Changes to the recorded person or held projects announce `events.SessionAccessChannel` in the committing transaction.
+Registration and role claims store the receiving credential independently of their report to Dispatch's canonical session-use writer.
+The report runs with its own deadline and never delays or refuses the operation.
+A failed report leaves the use unsettled, so a later registration or role claim reports it again.
+Changes to recorded person or held-project facts announce `events.SessionAccessChannel` in the committing transaction.
 Agent-stream readers that cannot see every row recheck committed cumulative session use before a batch, since PostgreSQL notifications are not a barrier with NATS.
-This registration ordering does not fence producers that publish directly to NATS or reconstruct unreported credential uses.
-It does not establish unchanged all-public behavior during a reporting failure or standalone operation.
+Reports neither fence direct-NATS producers nor reconstruct unreported credential uses.
+A use can remain unrecorded indefinitely when no later operation records it.
 
 ## Listener API
 
@@ -2265,6 +2273,8 @@ does not subscribe directly to its role subject.
 The forward is stored on the holder's agent subject (one copy per message and holder, by its
 `Nats-Msg-Id`), so a holder on consumer delivery that was away gets it from its session consumer
 when it is back.
+
+A recipient that does not qualify keeps the message under `recipient_withheld`; an unread recipient check keeps it under `recipient_unread` and logs its error at WARN.
 
 Dispatch's outbox forwards its own role-routed events to the holder itself: it resolves the
 holder through the one resolution the listener's routes and its lane use (`roles.ResolveHolder`,

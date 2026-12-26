@@ -55,6 +55,13 @@ func SlackHandler(secret string, publisher Publisher, bodies *bodybudget.BodyBud
 			_ = json.NewEncoder(w).Encode(map[string]any{"challenge": payload["challenge"]})
 			return
 		}
+		if typeName(payload["type"]) == "event_callback" && waits.slackEventGate != nil {
+			if err := waits.slackEventGate(); err != nil {
+				w.Header().Set("Retry-After", "1")
+				http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+				return
+			}
+		}
 		if typeName(payload["type"]) == "event_callback" && stringValue(payload["event_id"]) != "" {
 			inner, _ := payload["event"].(map[string]any)
 			items := contracts.SlackEnvelopes(contracts.SlackEnvelopeInput{Body: payload, EventID: id.New(), TraceID: id.New()})

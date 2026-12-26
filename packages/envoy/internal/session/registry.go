@@ -823,9 +823,6 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 				return 0, 0, err
 			}
 		}
-		if !receivingRegistrationHolds(ctx, cur, found) {
-			return 0, 0, ErrWriteConflict
-		}
 		entry := merge(cur, found, r.now().UnixMilli())
 		entry.SessionID = sessionID
 		if entry.MachineID == "" {
@@ -1129,9 +1126,6 @@ func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machine
 		if err != nil {
 			return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("read session %s from the bucket's stream leader before writing it: %w", sessionID, err)
 		}
-		if !receivingRegistrationHolds(ctx, stored, found) {
-			return SessionEntry{}, false, ClaimRegistration{}, ErrWriteConflict
-		}
 		// Every record but the two the switch keeps - none at all, a marker, one the server wrote -
 		// is written bare: the machine, the self-subscription and the time stamped below, and no
 		// credential and no delivery set. Until the session's next heartbeat
@@ -1246,7 +1240,7 @@ func (r *SessionRegistry) NarrowCredentialWithin(ctx context.Context, sessionID 
 		if read == nil {
 			first := *entry
 			read = &first
-		} else if entry.AdmissionToken != read.AdmissionToken || entry.BrokerToken != read.BrokerToken || !slices.Equal(entry.Projects, read.Projects) || !sameReceiving(entry.Receiving, read.Receiving) {
+		} else if entry.AdmissionToken != read.AdmissionToken || entry.BrokerToken != read.BrokerToken || !slices.Equal(entry.Projects, read.Projects) || !sameReceivingCredential(entry.Receiving, read.Receiving) {
 			return false
 		}
 		narrowed := slices.DeleteFunc(slices.Clone(entry.Projects), func(project string) bool { return !slices.Contains(projects, project) })

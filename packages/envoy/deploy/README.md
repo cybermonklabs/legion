@@ -428,8 +428,43 @@ To see a hub enforce:
 No Pulumi program here deploys the provisioner, Dispatch, auth service and listeners together.
 If the auth service does not yet grant a listener's read, the listener fails closed until it does, even before the first synced listing.
 Once the bucket exists, a rolling update of a listener reads it at once, and listener releases keep the order "Contract discipline" in `docs/kubernetes/contract-discipline.md` sets for envelope changes.
-A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) reads no bucket, treats no project as private, and needs none of the steps.
-A Dispatch that connects as one writes no bucket and logs `dispatch: the private-projects bucket is not written` once at start.
+A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) reads no private-projects list and treats no project as private through that list.
+A Dispatch that connects as one writes no private-projects list and logs `dispatch: the private-projects bucket is not written` once at start.
+Both still use the separate stored privacy answer below.
+
+### Stored privacy answer rollout
+
+Every listener mode reads `envoy_privacy_answer` from its stream leader, including static-user, edge and webhook listeners.
+Its one `answer` key is `open` when no project is private or closing and no person is limited, and `restricted` otherwise.
+The bucket has no expiry and only Dispatch writes its key.
+An older private-projects sync cannot erase it.
+
+1. Update every hub configuration and NATS auth callout to admit each deployed listener's read and Dispatch's exact-key write.
+   Read and record every deployed listener's actual grant before starting a listener of this build.
+   A refused read holds Dispatch items and causes retryable unknown-privacy refusals even when everything is public.
+
+2. Run `envoy-infra topology apply` to provision the bucket, then deploy Dispatch.
+   Dispatch checks the database before serving and every five seconds; a held restriction lock or unavailable hub does not hold up startup.
+   Confirm that `nats kv get envoy_privacy_answer answer` agrees with the database's private projects, latest closing preparations and limited members.
+   Each restriction route still answers `409` in this release.
+
+3. Reconnect broker-authenticated connections for the updated grants, then roll the listeners.
+   Each reads every two seconds and expires an answer 30 seconds after its read starts on either the monotonic or wall clock.
+   An invalid, server-written, refused or expired answer is unknown.
+   A never-stored answer is `open`; once a listener has read a stored one, a missing answer is unknown.
+
+A fresh `open` answer delivers Dispatch items as on `main` without a running Dispatch.
+With `restricted`, Dispatch must authorize each item and copies wait while it cannot.
+Unknown answers hold Dispatch items and apply the existing unknown-privacy request rules, including retryable refusals for affected acts.
+An item to a session lasts up to the notification stream's 72-hour age.
+A comment or message kept for a role lasts one hour by default; an event lasts up to three one-hour windows.
+Expiry is not delivery.
+If no Dispatch of this build runs after a restriction is lifted or refused, a stored `restricted` answer can keep public items waiting until Dispatch reconciles it.
+
+A listener rolled before Dispatch cannot report uses to an older build.
+Such uses add to incomplete session-use history; later registration or requests can record them, but the report alone proves no complete history or ordering before the first frame.
+The [rollback guide](../../../docs/rollbacks/sections/rolling-back-dispatch-session-access.md) gives the reverse order and the effect of each stored state.
+
 
 ### Listener settings
 

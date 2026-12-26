@@ -69,7 +69,7 @@ func sightFixtureOn(t *testing.T, rig *brokerTokenRig, seed func(*sightFixture))
 		if _, _, err := access.SetOwner(ctx, tx, rig.deps.Events, sightHidden, "alice", by); err != nil {
 			return err
 		}
-		_, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, sightHidden, model.ProjectPrivate, by)
+		_, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, sightHidden, model.ProjectPrivate, by, noWaitRestriction)
 		return err
 	})
 	seedMember(t, rig.database, rig.deps, sightControl, "full", sightHidden)
@@ -78,7 +78,7 @@ func sightFixtureOn(t *testing.T, rig *brokerTokenRig, seed func(*sightFixture))
 	fixture.hiddenNoLonger = func(t *testing.T) {
 		t.Helper()
 		accessWrite(t, rig.database, "make HIDDEN public", func(tx pgx.Tx) error {
-			_, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, sightHidden, model.ProjectPublic, by)
+			_, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, sightHidden, model.ProjectPublic, by, nil)
 			return err
 		})
 	}

@@ -35,7 +35,8 @@ func shapes(query func(string, ...any)) {
 	query("select key from issues " + strings.Repeat("for up", 1) + "date")            // allowed: a keyword split mid-word inside an unresolved operand never forms
 	query("select id from artifacts where id = $1 for update")                         // want `^ownerlocks: the statement in shapes locks a row of`
 	query("select d.id from message_deliveries d join issues i on true for share of d")
-	query("select id from " + pick("issues", "notes") + " where id = $1 for share") // want `^ownerlocks: the statement in shapes takes a row lock on`
+	query("select d.id from message_deliveries d join issues i on true for share of i") // want `^ownerlocks: the statement in shapes takes a row lock on`
+	query("select id from " + pick("issues", "notes") + " where id = $1 for share")     // want `^ownerlocks: the statement in shapes takes a row lock on`
 }
 
 // pick is an operand the fold cannot resolve: the literals within it fill its gap.

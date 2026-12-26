@@ -17,7 +17,7 @@ func (l RowSecurityList) ownerGuardRows(name string, copied bool) (string, error
 		if !found {
 			return "", fmt.Errorf("%s has unknown target %s", name, parent.Table)
 		}
-		if above.Unkeyed {
+		if !l.gives(parent) {
 			continue
 		}
 		if parent.Column != "" {
@@ -65,9 +65,9 @@ func (l RowSecurityList) ownerGuard(name string, copying bool) (required, partie
 
 func (l RowSecurityList) readerRows(name string, copied bool) string {
 	var readers []string
-	for _, parent := range slices.Concat(l[name].Parents, l[name].Targets) {
+	for _, parent := range l[name].edges() {
 		above := l[parent.Table]
-		if parent.Copy == copied && parent.Column == "" && above.Reader && !above.Unkeyed {
+		if parent.Copy == copied && parent.Column == "" && above.Reader && l.gives(parent) {
 			readers = append(readers, "select p.reader_person as person from public."+parent.Table+" p where "+parent.On+" and p.reader_person is not null")
 		}
 	}
@@ -98,7 +98,10 @@ func (l RowSecurityList) readerOfRow(name string, copying bool) string {
 }
 
 func (l RowSecurityList) copiedSourcesReady(name string) string {
-	ready := l.sourcesReady(slices.Concat(l[name].Parents, l[name].Targets), true)
+	ready := l.sourcesReady(l[name].edges(), true)
+	if name == "going_request_sources" || name == "going_events" || name == "going_request_posts" {
+		ready = "(" + ready + ") and (" + goingEvidenceSourcePresent(l, name) + ")"
+	}
 	if known := liveRowSecuritySourcesKnown(name, l[name], "t"); known != "" {
 		ready = known + " and (" + ready + ")"
 	}
@@ -113,17 +116,10 @@ func (l RowSecurityList) sourcesReady(parents []RowSecurityParent, copied bool) 
 	var ready []string
 	for _, parent := range parents {
 		above := l[parent.Table]
-		if parent.Copy != copied || parent.Column != "" || above.Unkeyed || !above.Keyed() || len(above.CustomKeyColumns) != 0 {
+		if parent.Copy != copied || parent.Column != "" || !l.gives(parent) || !above.Keyed() || len(above.CustomKeyColumns) != 0 {
 			continue
 		}
-		unfilled := "p." + above.KeyColumn() + " is null"
-		if l.HoldsOwner(parent.Table) {
-			unfilled += " and p.owner is null"
-		}
-		if above.HasTargets() {
-			unfilled = "(" + unfilled + ") or p." + above.TargetColumn() + " is null"
-		}
-		ready = append(ready, "not exists (select from public."+parent.Table+" p where ("+parent.On+") and ("+unfilled+"))")
+		ready = append(ready, "not exists (select from public."+parent.Table+" p where ("+parent.On+") and ("+l.unfilledRow(parent.Table, "p")+"))")
 	}
 	if len(ready) == 0 {
 		return "true"
@@ -156,6 +152,43 @@ func (l RowSecurityList) semanticChange(name string) string {
 func (l RowSecurityList) commentWatermarkSQL(tables []string) string {
 	var sql strings.Builder
 	if slices.Contains(tables, "comments") {
+		sql.WriteString(`create or replace function public.comment_watermarks_guard() returns trigger
+language plpgsql set search_path = pg_catalog, public, pg_temp as $$
+begin
+    if tg_op = 'DELETE' then
+        raise exception 'a comment list''s watermark is never deleted';
+    end if;
+    if new.seq = old.seq and new.issue_key is not distinct from old.issue_key and new.artifact_id is not distinct from old.artifact_id
+        and (to_jsonb(new) is distinct from to_jsonb(old) or pg_trigger_depth() > 1) then
+        return new;
+    end if;
+    if new.seq <= old.seq or new.issue_key is distinct from old.issue_key or new.artifact_id is distinct from old.artifact_id then
+        raise exception 'a comment list''s watermark only rises, and keeps its list';
+    end if;
+    return new;
+end
+$$;
+revoke all on function public.comment_watermarks_guard() from public;
+
+create or replace function public.comment_list_marks_guard() returns trigger
+language plpgsql set search_path = pg_catalog, public, pg_temp as $$
+begin
+    if tg_op = 'DELETE' then
+        raise exception 'a comment''s mark is never deleted';
+    end if;
+    if new.seq = old.seq and new.issue_key is not distinct from old.issue_key and new.artifact_id is not distinct from old.artifact_id
+        and new.comment_id = old.comment_id and (to_jsonb(new) is distinct from to_jsonb(old) or pg_trigger_depth() > 1) then
+        return new;
+    end if;
+    if new.seq <= old.seq or new.issue_key is distinct from old.issue_key or new.artifact_id is distinct from old.artifact_id
+        or new.comment_id <> old.comment_id then
+        raise exception 'a comment''s mark only rises, and keeps its list and its comment';
+    end if;
+    return new;
+end
+$$;
+revoke all on function public.comment_list_marks_guard() from public;
+`)
 		fmt.Fprintf(&sql, `create or replace function public.comments_watermark() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin

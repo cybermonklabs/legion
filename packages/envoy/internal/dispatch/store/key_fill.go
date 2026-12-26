@@ -24,29 +24,29 @@ type keyFill struct {
 	statement string
 	progress  string
 	run       func(context.Context, pgx.Tx, string, string) (int64, error)
+	firstUses string
 }
 
+var errKeyFillFirstUseHeld = errors.New("a session's first use holds a key needed by the fill, or another batch moved its progress")
+
 func rowSecurityKeyFills() []keyFill {
-	fills := []keyFill{{table: "agent_sessions", over: "events", statement: sessionsOfEvents}}
+	fills := []keyFill{{table: "agent_sessions", over: "events", statement: sessionsOfEvents, firstUses: newSessionsOfEvents}}
 	fills = append(fills, keyFill{table: "agent_sessions", progress: "agent_sessions_keys"})
 	fills = append(fills, keyFill{table: "session_titles", progress: "session_titles_writer", statement: sessionTitleWritersOfEvents})
 	seen := map[string]bool{"agent_sessions": true}
 	var add func(string)
 	add = func(name string) {
 		table, found := RowSecurityClasses[name]
-		if !found || seen[name] || table.Unkeyed || !table.Keyed() || table.View || table.PartitionOf != "" {
-			return
-		}
-		if table.Surface != "" && !table.Activated {
+		if !found || seen[name] || !table.installed() {
 			return
 		}
 		seen[name] = true
-		for _, parent := range slices.Concat(table.Parents, table.Targets) {
+		for _, parent := range table.edges() {
 			if parent.Copy {
 				add(parent.Table)
 			}
 		}
-		for _, parent := range slices.Concat(table.Parents, table.Targets) {
+		for _, parent := range table.edges() {
 			add(parent.Table)
 		}
 		if name == "search_opened_hits" {
@@ -75,10 +75,12 @@ func rowSecurityKeyFills() []keyFill {
 }
 
 const (
-	keyFillBlocks        = int64(64)
-	keyFillPause         = time.Second
-	keyFillProgressEvery = time.Minute
-	keyFillSettings      = `set local lock_timeout = '500ms'; set local statement_timeout = '5s'; set local plan_cache_mode = force_custom_plan`
+	keyFillBlocks             = int64(64)
+	keyFillPause              = time.Second
+	keyFillProgressEvery      = time.Minute
+	keyFillSettings           = `set local lock_timeout = '500ms'; set local statement_timeout = '5s'; set local plan_cache_mode = force_custom_plan`
+	keyFillTransactionSetting = `select set_config('transaction_timeout',
+		(greatest(1, floor(extract(epoch from current_setting('deadlock_timeout')::interval) * 500))::bigint)::text, true)`
 )
 
 // FillKeys gives the rows that were stored before their table had its key columns what they belong
@@ -135,8 +137,30 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 	}
 	var filled int64
 	said := s.clk().Now()
+	var prepare func(context.Context, pgx.Tx, int64) (int64, error)
+	if fill.firstUses != "" {
+		prepare = func(ctx context.Context, tx pgx.Tx, size int64) (int64, error) {
+			var next int64
+			if err := tx.QueryRow(ctx, `select next_block from key_fills where table_name = $1`, progress).Scan(&next); err != nil {
+				return 0, progressRowGone(ErrKeyFillsGone, err)
+			}
+			var sessions []string
+			if err := tx.QueryRow(ctx, fill.firstUses, fmt.Sprintf("(%d,0)", next), fmt.Sprintf("(%d,0)", next+size)).Scan(&sessions); err != nil {
+				return 0, err
+			}
+			held, err := tryLockFirstUses(ctx, tx, sessions)
+			if err != nil {
+				return 0, err
+			}
+			if !held {
+				return 0, errKeyFillFirstUseHeld
+			}
+			return next, nil
+		}
+	}
 	return s.walkBlocks(ctx, blockWalk{
-		over: fill.over,
+		over:    fill.over,
+		prepare: prepare,
 		load: func(ctx context.Context, tx pgx.Tx) (place blockPlace, err error) {
 			err = tx.QueryRow(ctx, `select next_block, stale, done_at is not null, filled from key_fills where table_name = $1 for update`, progress).
 				Scan(&place.next, &place.stale, &place.done, &filled)
@@ -174,6 +198,7 @@ type blockPlace struct {
 
 type blockWalk struct {
 	over      string
+	prepare   func(context.Context, pgx.Tx, int64) (int64, error)
 	load      func(context.Context, pgx.Tx) (blockPlace, error)
 	run       func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error)
 	save      func(context.Context, pgx.Tx, blockPlace) error
@@ -190,7 +215,17 @@ func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
 		case err == nil:
 		case ctx.Err() != nil:
 			return ctx.Err()
-		case size > 1 && ReadSQLState(err).Is(pgerrcode.QueryCanceled, pgerrcode.LockNotAvailable):
+		case errors.Is(err, errKeyFillFirstUseHeld):
+			if err := s.clk().Sleep(ctx, keyFillPause); err != nil {
+				return err
+			}
+		case ReadSQLState(err).Is(pgerrcode.QueryCanceled, pgerrcode.LockNotAvailable, "25P04"):
+			if size == 1 {
+				if ReadSQLState(err).Is("25P04") {
+					return fmt.Errorf("one block of %s could not finish within half the server's deadlock_timeout: %w", walk.over, err)
+				}
+				return err
+			}
 			size = max(size/2, 1)
 			if err := s.clk().Sleep(ctx, keyFillPause); err != nil {
 				return err
@@ -211,9 +246,25 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, size int64) (bool
 	if _, err := tx.Exec(ctx, keyFillSettings); err != nil {
 		return false, err
 	}
+	if _, err := tx.Exec(ctx, `set local transaction_timeout = 0`); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, keyFillTransactionSetting); err != nil {
+		return false, err
+	}
+	var preparedNext int64
+	if walk.prepare != nil {
+		preparedNext, err = walk.prepare(ctx, tx, size)
+		if err != nil {
+			return false, err
+		}
+	}
 	place, err := walk.load(ctx, tx)
 	if err != nil || place.done {
 		return place.done, err
+	}
+	if walk.prepare != nil && place.next != preparedNext {
+		return false, errKeyFillFirstUseHeld
 	}
 	var blocks int64
 	var leaf bool

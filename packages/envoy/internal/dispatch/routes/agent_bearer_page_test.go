@@ -15,6 +15,7 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
@@ -854,7 +855,7 @@ func (rig *agentBearerRig) makePrivate(t *testing.T, project, owner string) {
 	if _, _, err := access.SetOwner(ctx, tx, rig.events, project, owner, by); err != nil {
 		t.Fatalf("give %s to %s: %v", project, owner, err)
 	}
-	if _, _, err := access.SetVisibility(ctx, tx, rig.events, project, model.ProjectPrivate, by); err != nil {
+	if _, _, err := access.SetVisibility(ctx, tx, rig.events, project, model.ProjectPrivate, by, func(context.Context, pgx.Tx) error { return nil }); err != nil {
 		t.Fatalf("make %s private: %v", project, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

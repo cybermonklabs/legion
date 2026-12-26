@@ -86,7 +86,7 @@ func takeProjectFromTheReader(t *testing.T, database *store.Store, broker *event
 	if _, _, err := access.SetOwner(ctx, tx, broker, project, brokerTestPerson, by); err != nil {
 		t.Fatalf("give %s to %s: %v", project, brokerTestPerson, err)
 	}
-	if _, _, err := access.SetVisibility(ctx, tx, broker, project, model.ProjectPrivate, by); err != nil {
+	if _, _, err := access.SetVisibility(ctx, tx, broker, project, model.ProjectPrivate, by, noWaitRestriction); err != nil {
 		t.Fatalf("make %s private: %v", project, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -1,10 +1,6 @@
 package session
 
-import (
-	"context"
-
-	"github.com/sjawhar/envoy/listenerwire"
-)
+import "github.com/sjawhar/envoy/listenerwire"
 
 // ReceivingCredential is the credential a registration receives under. RecordedAt is the
 // registration time of the write that recorded it: a listener that does not know the field keeps
@@ -39,6 +35,13 @@ func sameReceiving(a, b *ReceivingCredential) bool {
 	return a.Settled == b.Settled && a.Credential.Equal(b.Credential)
 }
 
+func sameReceivingCredential(a, b *ReceivingCredential) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Credential.Equal(b.Credential)
+}
+
 // SameReceivingRegistration reports whether other is the same registration under the same
 // receiving credential. A heartbeat's new registration time alone does not change a recorded one.
 func (e SessionEntry) SameReceivingRegistration(other SessionEntry) bool {
@@ -63,20 +66,3 @@ func sameScopeCredential(a, b *listenerwire.SessionCredential) bool {
 	return a.Equal(*b)
 }
 
-type receivingRegistrationKey struct{}
-
-type receivingRegistrationFence struct {
-	entry SessionEntry
-	found bool
-}
-
-// WithReceivingRegistration binds writes made with ctx to the registration that was read before
-// its credential use was reported, so a newer registration is not overwritten.
-func WithReceivingRegistration(ctx context.Context, entry SessionEntry, found bool) context.Context {
-	return context.WithValue(ctx, receivingRegistrationKey{}, receivingRegistrationFence{entry: entry, found: found})
-}
-
-func receivingRegistrationHolds(ctx context.Context, entry SessionEntry, found bool) bool {
-	fence, bound := ctx.Value(receivingRegistrationKey{}).(receivingRegistrationFence)
-	return !bound || fence.found == found && (!found || fence.entry.SameReceivingRegistration(entry))
-}

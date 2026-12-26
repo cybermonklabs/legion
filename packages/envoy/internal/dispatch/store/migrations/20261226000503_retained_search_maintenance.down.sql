@@ -84,26 +84,36 @@ alter function public.document_search_term_queue() reset all;
 grant execute on function public.document_search_term_queue() to public;
 
 create or replace function public.search_term_queue_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare t public.search_term_queue; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.project_key is null and old.owner is null; end if;
 t := new;
-perform 1 from public.comments p where t.kind = 'comment' and p.id = t.item_id for key share;
-perform 1 from public.asks p where t.kind = 'ask' and p.id = t.item_id for key share;
-perform 1 from public.messages p where t.kind = 'message' and p.id = t.item_id for key share;
-perform 1 from public.issues p where p.key = t.issue_key for key share;
-perform 1 from public.artifacts p where p.id = t.artifact_id for key share;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.item_id is distinct from old.item_id or new.kind is distinct from old.kind) then
+  perform 1 from public.comments p where t.kind = 'comment' and p.id = t.item_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.item_id is distinct from old.item_id or new.kind is distinct from old.kind) then
+  perform 1 from public.asks p where t.kind = 'ask' and p.id = t.item_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.item_id is distinct from old.item_id or new.kind is distinct from old.kind) then
+  perform 1 from public.messages p where t.kind = 'message' and p.id = t.item_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.issue_key is distinct from old.issue_key) then
+  perform 1 from public.issues p where p.key = t.issue_key for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id) then
+  perform 1 from public.artifacts p where p.id = t.artifact_id for key share;
+end if;
 if tg_op = 'INSERT' or new.copied_reader_people is null or was_unfilled or copy_replacing then
   new.copied_reader_people := array(select distinct person from (select unnest(new.copied_reader_people) as person union all select null::text as person where false) readers where person is not null order by person);
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
-select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, (select case when count(distinct person) > 1 then '' else min(person) end from (select p.reader_person as person from public.comments p where t.kind = 'comment' and p.id = t.item_id and p.reader_person is not null union all select p.reader_person as person from public.asks p where t.kind = 'ask' and p.id = t.item_id and p.reader_person is not null union all select unnest(t.copied_reader_people) as person union all select person from (select null::text as person where false) source where t.copied_reader_people is null) readers) as key_reader_person from (values (0)) one left join lateral (
+select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, (select case when count(distinct person) > 1 then '' else min(person) end from (select p.reader_person as person from public.comments p where t.kind = 'comment' and p.id = t.item_id and p.reader_person is not null union all select p.reader_person as person from public.asks p where t.kind = 'ask' and p.id = t.item_id and p.reader_person is not null union all select p.reader_person as person from public.messages p where t.kind = 'message' and p.id = t.item_id and p.reader_person is not null union all select unnest(t.copied_reader_people) as person union all select person from (select null::text as person where false) source where t.copied_reader_people is null) readers) as key_reader_person from (values (0)) one left join lateral (
 		select * from (select 0 as place, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.comments p where t.kind = 'comment' and p.id = t.item_id union all select 1 as place, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.asks p where t.kind = 'ask' and p.id = t.item_id union all select 2 as place, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.messages p where t.kind = 'message' and p.id = t.item_id union all select 3 as place, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from public.issues p where p.key = t.issue_key union all select 4 as place, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.artifacts p where p.id = t.artifact_id) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
 else
-select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, (select case when count(distinct person) > 1 then '' else min(person) end from (select p.reader_person as person from public.comments p where t.kind = 'comment' and p.id = t.item_id and p.reader_person is not null union all select p.reader_person as person from public.asks p where t.kind = 'ask' and p.id = t.item_id and p.reader_person is not null union all select unnest(t.copied_reader_people) as person) readers) as key_reader_person from (values (0)) one left join lateral (
+select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, (select case when count(distinct person) > 1 then '' else min(person) end from (select p.reader_person as person from public.comments p where t.kind = 'comment' and p.id = t.item_id and p.reader_person is not null union all select p.reader_person as person from public.asks p where t.kind = 'ask' and p.id = t.item_id and p.reader_person is not null union all select p.reader_person as person from public.messages p where t.kind = 'message' and p.id = t.item_id and p.reader_person is not null union all select unnest(t.copied_reader_people) as person) readers) as key_reader_person from (values (0)) one left join lateral (
 		select * from (select 0 as place, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.comments p where t.kind = 'comment' and p.id = t.item_id union all select 1 as place, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.asks p where t.kind = 'ask' and p.id = t.item_id union all select 2 as place, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.messages p where t.kind = 'message' and p.id = t.item_id union all select 3 as place, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from public.issues p where p.key = t.issue_key union all select 4 as place, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.artifacts p where p.id = t.artifact_id) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
 end if;
@@ -115,7 +125,8 @@ return new;
 end
 $$;
 revoke all on function public.search_term_queue_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update on public.search_term_queue for each row execute function public.search_term_queue_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "copied_reader_people", "issue_key", "item_id", "kind", "owner", "parties", "project_key", "reader_person" on public.search_term_queue for each row execute function public.search_term_queue_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.search_term_queue for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.search_term_queue_row_security_stamp();
 alter table public.search_term_queue enable trigger zz_row_security_stamp;
 drop policy dispatch_row_security on public.search_term_queue;
 create policy dispatch_row_security on public.search_term_queue to dispatch_app using ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[])))) with check ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))));
@@ -197,12 +208,14 @@ alter function public.search_coverage_issue_refresh(text) reset all;
 grant execute on function public.search_coverage_issue_refresh(text) to public;
 
 create or replace function public.search_coverage_issues_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare t public.search_coverage_issues; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := (new.key is distinct from old.key); copy_replacing := false; was_unfilled := old.project_key is null; end if;
 t := new;
-perform 1 from public.issues p where p.key = t.key;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.key is distinct from old.key) then
+  perform 1 from public.issues p where p.key = t.key;
+end if;
 if tg_op = 'INSERT' or was_unfilled or replacing then
 select * into k from (select home.project as key_project_key from (values (0)) one left join lateral (
 		select * from (select 0 as place, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from public.issues p where p.key = t.key) homes
@@ -217,4 +230,5 @@ return new;
 end
 $$;
 revoke all on function public.search_coverage_issues_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update on public.search_coverage_issues for each row execute function public.search_coverage_issues_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "key", "project_key" on public.search_coverage_issues for each row execute function public.search_coverage_issues_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.search_coverage_issues for each row when ((old.project_key is null) and (new.project_key is null)) execute function public.search_coverage_issues_row_security_stamp();

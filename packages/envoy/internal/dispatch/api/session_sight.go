@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const unreadDeliverySight = "could not read the receiving registration's access: "
@@ -40,6 +42,20 @@ func (s *server) receivingActor(ctx context.Context, sessionID string) (model.Ac
 	return access.RecipientActor(sessionID, credential.Person, credential.Projects, credential.Broker, credential.HeldTo), nil
 }
 
+func (s *server) callerSeesSession(ctx context.Context, sessionID string) (bool, error) {
+	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); !carried {
+		return true, nil
+	}
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return false, err
+	}
+	var visible bool
+	err = s.deps.Store.Pool.QueryRow(ctx, `select `+access.SessionClause("$1::text", "$2"),
+		sessionID, access.VisibilityArgument(viewer)).Scan(&visible)
+	return visible, err
+}
+
 func (s *server) prepareRecipientCheck(ctx context.Context, targets []string) (context.Context, error) {
 	if len(targets) == 0 {
 		return ctx, nil
@@ -58,42 +74,33 @@ func (s *server) prepareRecipientCheck(ctx context.Context, targets []string) (c
 		if _, held := prepared[target]; held {
 			continue
 		}
-		route, err := model.ParseRoute(target)
-		if err != nil {
-			return ctx, err
-		}
-		sessionID := route.ID
-		if route.Kind == "role" {
-			resolved := s.resolveMentionTarget(ctx, target, "btw")
-			sessionID = resolved.attemptSessionID
-		}
-		unknown := model.Actor{Kind: "session", ID: sessionID}
-		prepared[target] = unknown
-		if sessionID == "" {
-			continue
-		}
-		clause := "true"
-		args := []any{sessionID}
-		if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried {
-			viewer, err := s.requestViewer(ctx)
+		sessionID, literalSession := strings.CutPrefix(target, "session:")
+		if !literalSession || !native.ValidSubjectToken(sessionID) {
+			route, err := model.ParseRoute(target)
 			if err != nil {
 				return ctx, err
 			}
-			clause = access.SessionClause("id", "$2")
-			args = append(args, access.VisibilityArgument(viewer))
+			sessionID = route.ID
+			if route.Kind == "role" {
+				resolved := s.resolveMentionTarget(ctx, target, "btw")
+				sessionID = resolved.attemptSessionID
+			}
 		}
-		var visible bool
-		if err := s.deps.Store.Pool.QueryRow(ctx, `select exists(select from agent_sessions where id = $1 and `+clause+`)`, args...).Scan(&visible); err != nil {
-			return ctx, err
-		}
-		if !visible {
+		prepared[target] = model.Actor{Kind: "session", ID: sessionID}
+		if sessionID == "" {
 			continue
 		}
 		actor, err := s.receivingActor(ctx, sessionID)
 		if err != nil {
 			return ctx, errorf(apicode.EnvoyUnavailable, "%s%s", unreadDeliverySight, err)
 		}
-		prepared[target] = actor
+		visible, err := s.callerSeesSession(ctx, sessionID)
+		if err != nil {
+			return ctx, err
+		}
+		if visible {
+			prepared[target] = actor
+		}
 	}
 	return context.WithValue(ctx, recipientCheckKey{}, prepared), nil
 }

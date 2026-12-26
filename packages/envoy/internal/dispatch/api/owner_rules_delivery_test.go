@@ -28,7 +28,7 @@ func hideOwnerDeliveryProject(t *testing.T, database *store.Store, deps Deps, hi
 		if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, "PRIV", "alice", actor); err != nil {
 			return err
 		}
-		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "PRIV", model.ProjectPrivate, actor)
+		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "PRIV", model.ProjectPrivate, actor, noWaitRestriction)
 		return err
 	})
 }

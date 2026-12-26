@@ -112,7 +112,8 @@ func (e *MemberOwns) Message(sees func(project string) bool) string {
 // Every change announces itself (store.AnnounceAccessChange), so each open socket resolves what its
 // caller sees again. Its errors name the read or the write that failed and never the person
 // (TestNoAccessErrorNamesAPerson).
-func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.MemberKind) (model.Member, error) {
+// A restricted write requires restrict before any mutation lock so no listener retains an open answer at commit.
+func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.MemberKind, restrict func(context.Context, pgx.Tx) error) (model.Member, error) {
 	login, err := PersonPrincipal(email)
 	if err != nil {
 		return model.Member{}, err
@@ -122,6 +123,12 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 	}
 	var seen []string
 	if kind == model.MemberRestricted {
+		if restrict == nil {
+			return model.Member{}, errors.New("making a member restricted requires a privacy answer guard")
+		}
+		if err := restrict(ctx, tx); err != nil {
+			return model.Member{}, err
+		}
 		if err := store.LockMachineLoginApprovals(ctx, tx, login); err != nil {
 			return model.Member{}, err
 		}

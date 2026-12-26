@@ -133,7 +133,17 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 			continue
 		}
 		missing := slices.DeleteFunc(RowSecurityClasses.KeyColumns(name), func(column string) bool { return slices.Contains(relation.Columns, column) })
-		if table.Unkeyed != (len(missing) > 0) {
+		if table.TargetOnly {
+			if !table.Unkeyed {
+				t.Errorf("%s: TargetOnly requires Unkeyed=true", name)
+			}
+			if len(missing) != 0 {
+				t.Errorf("%s: RowSecurityClasses says TargetOnly=true, and the table lacks target columns %v", name, missing)
+			}
+			if slices.Contains(relation.Columns, table.KeyColumn()) {
+				t.Errorf("%s: RowSecurityClasses says TargetOnly=true, and the table already holds source column %s", name, table.KeyColumn())
+			}
+		} else if table.Unkeyed != (len(missing) > 0) {
 			t.Errorf("%s: RowSecurityClasses says unkeyed=%t, and the table lacks the columns %v", name, table.Unkeyed, missing)
 		}
 		for _, parent := range slices.Concat(table.Parents, table.Targets) {

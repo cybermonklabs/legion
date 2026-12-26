@@ -20,7 +20,7 @@ func (state *startupState) startListenerSessionAccess() (stopService func()) {
 		slog.Error("dispatch: connect listener session access", "error", err)
 		state.exitBoot()
 	}
-	stop, err := api.ServeListenerSessionAccess(state.ctx, client, state.database, state.roleHolderDeps(state.database).RecipientMayReadEnvelope, state.listenerHub)
+	stop, err := api.ServeListenerSessionAccess(state.ctx, client, state.database, state.roleHolderDeps(state.database).RecipientMayReadEnvelope)
 	if err != nil {
 		slog.Error("dispatch: serve listener session access", "error", err)
 		state.exitBoot()

@@ -340,7 +340,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, "VAULT", "alice", by); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
+		if _, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "VAULT", model.ProjectPrivate, by, noWaitRestriction); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(t.Context()); err != nil {
@@ -430,7 +430,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, "ACME", "alice", by); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "ACME", model.ProjectPrivate, by); err != nil {
+		if _, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "ACME", model.ProjectPrivate, by, noWaitRestriction); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(t.Context()); err != nil {

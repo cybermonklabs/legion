@@ -70,6 +70,7 @@ go_test(
         "pace_claim_test.go",
         "queue_backoff_test.go",
         "queue_test.go",
+        "row_security_lock_test.go",
         "sqlstate_sites_test.go",
         "statement_bounds_test.go",
         "write_counts_test.go",

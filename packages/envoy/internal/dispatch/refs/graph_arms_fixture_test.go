@@ -16,14 +16,14 @@ type graphArmFixture struct {
 func seedGraphArms(t *testing.T, seeded backlinkFixture) []graphArmFixture {
 	t.Helper()
 	ctx := context.Background()
+	if _, err := store.RecordSessionUse(ctx, seeded.database.Pool, store.SessionUse{Session: "session-backlink", Person: "alice"}); err != nil {
+		t.Fatalf("record graph follower session use: %v", err)
+	}
 	tx, err := seeded.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin graph arm endpoints: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := store.RecordSessionUse(ctx, tx, store.SessionUse{Session: "session-backlink", Person: "alice"}); err != nil {
-		t.Fatalf("record graph follower session use: %v", err)
-	}
 	comment := func(body string) string {
 		return scanFixture(t, tx, "read comment "+body, `select id::text from comments where body = $1 order by created_at, id limit 1`, body)
 	}

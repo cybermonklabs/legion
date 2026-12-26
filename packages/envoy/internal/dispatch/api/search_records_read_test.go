@@ -393,7 +393,7 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	if _, _, err := access.SetOwner(ctx, tx, deps.Events, "HIDDEN", "alice", by); err != nil {
 		t.Fatalf("give HIDDEN to alice: %v", err)
 	}
-	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "HIDDEN", model.ProjectPrivate, by); err != nil {
+	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "HIDDEN", model.ProjectPrivate, by, noWaitRestriction); err != nil {
 		t.Fatalf("make HIDDEN private: %v", err)
 	}
 	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
@@ -525,7 +525,7 @@ func TestASearchRecordIsListedOnlyToAReaderWhoMaySeeIt(t *testing.T) {
 	if _, _, err := access.SetOwner(ctx, tx, deps.Events, "HIDDEN", "alice", by); err != nil {
 		t.Fatalf("give HIDDEN to alice: %v", err)
 	}
-	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "HIDDEN", model.ProjectPrivate, by); err != nil {
+	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "HIDDEN", model.ProjectPrivate, by, noWaitRestriction); err != nil {
 		t.Fatalf("make HIDDEN private: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -604,7 +604,7 @@ func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *te
 	if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
 		t.Fatalf("give VAULT to alice: %v", err)
 	}
-	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
+	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by, noWaitRestriction); err != nil {
 		t.Fatalf("make VAULT private: %v", err)
 	}
 	for _, key := range rosters {

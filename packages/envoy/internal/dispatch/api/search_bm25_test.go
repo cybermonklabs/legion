@@ -40,7 +40,7 @@ func TestBM25CountsOnlyConversationFilesTheViewerMayRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	accessWrite(t, rig.database, "make HOME private", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, "HOME", model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
+		_, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, "HOME", model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"}, noWaitRestriction)
 		return err
 	})
 	caller := newBrokerCaller(t)

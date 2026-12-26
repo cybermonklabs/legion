@@ -25,6 +25,10 @@ const (
 	RowSecurityNone RowSecurityClass = "none"
 )
 
+// EveryProjectTarget is the reserved target marker that grants readability only to viewers who can
+// see every project.
+const EveryProjectTarget = "*"
+
 // RowSecurityParent is a table a row takes its project from, and how the row names its row there.
 type RowSecurityParent struct {
 	Table string
@@ -65,6 +69,9 @@ type RowSecurityTable struct {
 	// target_project_keys, and not of the first, in target_project_key. A project that a row holds
 	// there stays, so a writer can add one that no other row gives.
 	EachTarget bool
+	// EveryProjectWhen is an optional SQL Boolean expression over row t that adds the reserved '*'
+	// target when true. The marker does not replace known project targets.
+	EveryProjectWhen string
 	// Holds says what a row of the server's own work names or quotes.
 	Holds string
 	// Requests says that a request reads or writes a relation of the server's own work, by name,
@@ -79,6 +86,9 @@ type RowSecurityTable struct {
 	View bool
 	// Unkeyed says that no migration has added the columns of the table's class yet.
 	Unkeyed bool
+	// TargetOnly says that an Unkeyed link keeps its target columns current while its source is not settled. No source
+	// is derived for it or from it, and it takes no request policy.
+	TargetOnly bool
 	// Source keeps stored source protection on a server index without exposing its rows directly.
 	Source bool
 	// WriterActor is the recorded actor expression used when a writer has no request settings.
@@ -116,7 +126,7 @@ func (t RowSecurityTable) Keyed() bool {
 
 // HasTargets says whether stored target protection is part of this relation's rule.
 func (t RowSecurityTable) HasTargets() bool {
-	return t.Class == RowSecurityLink || t.Source || t.EachTarget || len(t.Targets) != 0
+	return t.Class == RowSecurityLink || t.Source || t.EachTarget || len(t.Targets) != 0 || t.EveryProjectWhen != ""
 }
 
 // KeyColumn is the column that holds the project of a row of the table.
@@ -144,8 +154,28 @@ func (t RowSecurityTable) TargetColumn() string {
 	return "target_project_key"
 }
 
+// installed says whether the table has the columns that stamps, fills and propagation keep: its keys, or the targets
+// alone of a TargetOnly table.
+func (t RowSecurityTable) installed() bool {
+	return t.Keyed() && !t.View && t.PartitionOf == "" && (t.TargetOnly || !t.Unkeyed && (t.Surface == "" || t.Activated))
+}
+
+// edges are the rows that a row of the table takes its stored keys from.
+func (t RowSecurityTable) edges() []RowSecurityParent {
+	if t.TargetOnly {
+		return slices.Clone(t.Targets)
+	}
+	return slices.Concat(t.Parents, t.Targets)
+}
+
 // RowSecurityList is the class of each relation, by its name.
 type RowSecurityList map[string]RowSecurityTable
+
+// gives says whether an edge's parent holds the key that the edge takes. A TargetOnly parent holds only its targets.
+func (l RowSecurityList) gives(edge RowSecurityParent) bool {
+	above := l[edge.Table]
+	return !above.Unkeyed || above.TargetOnly && edge.Second
+}
 
 // HoldsOwner says whether a row of the table can be no project's and have an owner in its place.
 func (l RowSecurityList) HoldsOwner(name string) bool {
@@ -163,7 +193,7 @@ func (l RowSecurityList) HoldsOwner(name string) bool {
 
 // KeyColumns are the columns that hold what a row of the table belongs to, by its class: its
 // project; then its owner and the persons who may read it, where it can be no project's; then its
-// second project, where it is a link.
+// second project, where it is a link. A TargetOnly table holds the last alone.
 func (l RowSecurityList) KeyColumns(name string) []string {
 	table := l[name]
 	if len(table.CustomKeyColumns) != 0 {
@@ -176,9 +206,12 @@ func (l RowSecurityList) KeyColumns(name string) []string {
 	if !table.Keyed() {
 		return nil
 	}
-	columns := []string{table.KeyColumn()}
-	if l.HoldsOwner(name) {
-		columns = append(columns, "owner", table.PartiesColumn())
+	var columns []string
+	if !table.TargetOnly {
+		columns = append(columns, table.KeyColumn())
+		if l.HoldsOwner(name) {
+			columns = append(columns, "owner", table.PartiesColumn())
+		}
 	}
 	if table.HasTargets() {
 		columns = append(columns, table.TargetColumn())
@@ -401,11 +434,11 @@ var RowSecurityClasses = RowSecurityList{
 	"branch_commits":                 {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
 	"ci_check_map_heads":             {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
 	"ci_check_maps":                  {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
-	"ci_check_runs":                  {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{headPullRequestsOf}, EachTarget: true, Unkeyed: true},
-	"ci_check_suites":                {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{headPullRequestsOf}, EachTarget: true, Unkeyed: true},
-	"ci_commit_statuses":             {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{headPullRequestsOf}, EachTarget: true, Unkeyed: true},
-	"ci_workflow_jobs":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{headPullRequestsOf}, EachTarget: true, Unkeyed: true},
-	"ci_workflow_runs":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{headPullRequestsOf}, EachTarget: true, Unkeyed: true},
+	"ci_check_runs":                  {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{headPullRequestsOf}, EachTarget: true, Unkeyed: true, TargetOnly: true},
+	"ci_check_suites":                {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{headPullRequestsOf}, EachTarget: true, Unkeyed: true, TargetOnly: true},
+	"ci_commit_statuses":             {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{headPullRequestsOf}, EachTarget: true, Unkeyed: true, TargetOnly: true},
+	"ci_workflow_jobs":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{headPullRequestsOf}, EachTarget: true, Unkeyed: true, TargetOnly: true},
+	"ci_workflow_runs":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{headPullRequestsOf}, EachTarget: true, Unkeyed: true, TargetOnly: true},
 	"comment_block_state":            {Class: RowSecurityOwned, Parents: from{commentOf("comment_id")}, Unkeyed: true},
 	"comment_block_texts":            {Class: RowSecurityOwned, Parents: from{commentOf("comment_id")}, Unkeyed: true},
 	"comment_blocks":                 {Class: RowSecurityOwned, Parents: from{commentOf("comment_id")}, Unkeyed: true},
@@ -418,9 +451,9 @@ var RowSecurityClasses = RowSecurityList{
 	"commit_pull_reads":              {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
 	"decision_keeps":                 {Class: RowSecurityOwned, Parents: from{projectDocumentOf("artifact_id")}, Owner: `'person:' || t.kept_by`, Writer: true, Unkeyed: true},
 	"definitions":                    {Class: RowSecurityOwned, Key: "project", Parents: from{askOf("ask_id"), projectDocumentOf("artifact_id")}, Owner: `'person:' || t.person`, Writer: true, WriterActor: "jsonb_build_object('kind', 'user', 'id', t.person)"},
-	"delivery_changes":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_pull_requests", `t.kind = 'pull_request' and lower(p.repo) = lower(t.repo) and p.number::text = t.ref`)), secondProjectOf(rowOf("delivery_runs", `t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and p.run_id::text = t.ref`))}, Unkeyed: true},
-	"delivery_session_group_members": {Class: RowSecurityOwned, Parents: from{sessionOf("session_id")}, Owner: `'session:' || t.session_id`, Unkeyed: true},
-	"deploys":                        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_runs", `t.source = 'delivery_run' and lower(p.repo) = lower(t.repo) and p.run_id = t.run_id`))}, Unkeyed: true},
+	"delivery_changes":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_pull_requests", `t.kind = 'pull_request' and lower(p.repo) = lower(t.repo) and p.number::text = t.ref`)), secondProjectOf(rowOf("delivery_runs", `t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and p.run_id::text = t.ref`)), rowOf("issues", `t.kind in ('issue_facts', 'issue_filings') and p.key = t.ref`), rowOf("projects", `t.kind in ('issue_facts', 'issue_filings') and p.key = t.repo`)}, EachTarget: true, Unkeyed: true, TargetOnly: true},
+	"delivery_session_group_members": {Class: RowSecurityServer, Holds: "a session of any project and the group that holds it", Requests: true},
+	"deploys":                        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_runs", `t.source = 'delivery_run' and lower(p.repo) = lower(t.repo) and p.run_id = t.run_id`))}, EachTarget: true, Unkeyed: true, TargetOnly: true},
 	"doc_ask_block_authors":          {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"doc_checkpoints":                {Class: RowSecurityOwned, Parents: from{copiedRowOf(documentOf("artifact_id"))}, Unkeyed: true},
 	"doc_closed_edit_sources":        {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
@@ -466,7 +499,6 @@ var RowSecurityClasses = RowSecurityList{
 	"message_blocks":                 {Class: RowSecurityOwned, Parents: from{messageOf("message_id")}, Unkeyed: true},
 	"message_send_request_keys":      {Class: RowSecurityOwned, Parents: from{messageOf("message_id")}, Unkeyed: true},
 	"outbox_role_copy_expiries":      {Class: RowSecurityOwned, Parents: from{rowOf("events", `p.id = t.event_id`)}, Unkeyed: true},
-	"podview_metric_cache":           {Class: RowSecurityOwned, Parents: from{sessionOf("session_id")}, Owner: `'session:' || t.session_id`, Unkeyed: true},
 	"post_body_history":              {Class: RowSecurityOwned, Parents: from{copiedRowOf(commentOf("comment_id")), copiedRowOf(messageOf("message_id"))}, Unkeyed: true},
 	"priority_nodes":                 {Class: RowSecurityOwned, Owner: deploymentOwned, Unkeyed: true},
 	"push_waits":                     {Class: RowSecurityOwned, Parents: from{askOf("ask_id")}, Unkeyed: true},
@@ -496,40 +528,40 @@ var RowSecurityClasses = RowSecurityList{
 	"broadcasts":                       {Class: RowSecurityLink, Owner: actorOwner("author"), Writer: true, WriterActor: "t.author", Targets: copiedRowsOf(from{rowOf("messages", `p.broadcast_id = t.id`), secondProjectOf(rowOf("messages", `p.broadcast_id = t.id`))}), EachTarget: true},
 	"check_result_retractions":         {Class: RowSecurityLink, Parents: from{requiredRowOf("check_results", `p.id = t.result_id`, "true")}, Targets: from{secondProjectOf(rowOf("check_results", `p.id = t.result_id`))}, EachTarget: true},
 	"check_results":                    {Class: RowSecurityLink, Parents: from{issueOf("issue_key")}, Targets: from{issueOf("check_issue_key"), documentOf("check_artifact_id")}, EachTarget: true},
-	"ci_merged_head_runs":              {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("pull_request")}, Unkeyed: true},
+	"ci_merged_head_runs":              {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("pull_request")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
 	"comment_block_refs":               {Class: RowSecurityLink, Parents: from{commentOf("comment_id")}, Targets: itemNamed("to_kind", "to_id"), Unkeyed: true},
 	"comment_deliveries":               {Class: RowSecurityLink, Parents: from{copiedRowOf(commentOf("comment_id"))}, Targets: from{copiedRowOf(secondProjectOf(commentOf("comment_id")))}, EachTarget: true},
 	"comments":                         {Class: RowSecurityLink, Parents: from{issueOf("issue_key"), projectDocumentOf("artifact_id")}, Owner: actorOwner("author"), Writer: true, WriterActor: "t.author", Targets: copiedRowsOf(from{rowOf("comments", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = coalesce(t.answers, t.reply_to)`), secondProjectOf(rowOf("comments", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = coalesce(t.answers, t.reply_to)`)), rowOf("asks", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = t.ask_id`)}), EachTarget: true},
 	"delivery_intents":                 {Class: RowSecurityLink, Parents: copiedRowsOf(postOf), Targets: copiedRowsOf(secondProjectsOf(postOf)), EachTarget: true},
-	"delivery_pull_requests":           {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{issueOf("issue_key")}, Unkeyed: true},
-	"delivery_run_jobs":                {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_runs", `p.repo = t.repo and p.run_id = t.run_id`))}, Unkeyed: true},
-	"delivery_run_warnings":            {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_runs", `p.repo = t.repo and p.run_id = t.run_id`))}, Unkeyed: true},
-	"delivery_runs":                    {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("pr_number")}, Unkeyed: true},
+	"delivery_pull_requests":           {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{issueOf("issue_key")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
+	"delivery_run_jobs":                {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_runs", `p.repo = t.repo and p.run_id = t.run_id`))}, EachTarget: true, Unkeyed: true, TargetOnly: true},
+	"delivery_run_warnings":            {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_runs", `p.repo = t.repo and p.run_id = t.run_id`))}, EachTarget: true, Unkeyed: true, TargetOnly: true},
+	"delivery_runs":                    {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("pr_number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
 	"events":                           {Class: RowSecurityLink, Key: "subject_project", Parents: copiedRowsOf(from{rowOf("issues", `t.type in ('child.added', 'child.status', 'child.removed') and p.key = t.payload ->> 'child_key'`), rowOf("projects", `p.key = t.project_key`), issueOf("issue_key"), projectDocumentOf("artifact_id"), rowOf("artifact_versions", `t.type = 'references.published' and p.artifact_id::text = t.payload ->> 'artifact_id' and p.number::text = t.payload ->> 'version'`), rowOf("messages", `t.type like 'message.%' and p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id')`)}), Owner: actorOwner("actor"), Writer: true, Targets: copiedRowsOf(from{secondProjectOf(rowOf("comments", `t.type like 'comment.%' and p.id::text = t.payload ->> 'id'`)), secondProjectOf(rowOf("messages", `t.type like 'message.%' and p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id')`))}), Unkeyed: true},
-	"graph_tuples":                     {Class: RowSecurityLink, Parents: from{rowOf("graph_nodes", `t.to_kind <> 'value' and p.kind = t.from_kind and p.id = t.from_id`), copiedRowOf(rowOf("graph_nodes", `t.to_kind = 'value' and p.kind = t.from_kind and p.id = t.from_id`))}, Owner: actorOwner("who"), Targets: append(itemNamed("to_kind", "to_id"), copiedRowOf(secondProjectOf(rowOf("graph_nodes", `p.kind = t.from_kind and p.id = t.from_id`)))), EachTarget: true, Unkeyed: true},
+	"graph_tuples":                     {Class: RowSecurityLink, Parents: from{rowOf("graph_nodes", `t.to_kind <> 'value' and p.kind = t.from_kind and p.id = t.from_id`), rowOf("agent_sessions", `t.to_kind <> 'value' and t.from_kind = 'session' and p.id = t.from_id and not exists (select from public.graph_nodes node where node.kind = 'session' and node.id = t.from_id)`), copiedRowOf(rowOf("graph_nodes", `t.to_kind = 'value' and p.kind = t.from_kind and p.id = t.from_id`))}, Owner: actorOwner("who"), Targets: append(itemNamed("to_kind", "to_id"), copiedRowOf(secondProjectOf(rowOf("graph_nodes", `p.kind = t.from_kind and p.id = t.from_id`)))), EachTarget: true, Unkeyed: true},
 	"issue_links":                      {Class: RowSecurityLink, Parents: from{issueOf("issue_key")}, Targets: from{issueOf("target_key")}, Unkeyed: true, Surface: "content"},
-	"merge_bot_outcomes":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
-	"merge_bot_pull_request_claims":    {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
-	"merge_bot_staging_left":           {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
-	"merge_bot_tells":                  {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
-	"merge_bot_tree_checks":            {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{headPullRequestsOf, secondProjectOf(rowOf("pull_request_heads", `lower(p.repo) = lower(t.repo) and exists (select 1 from jsonb_array_elements(coalesce(t.members, '[]'::jsonb)) member where (member ->> 'number')::int = p.number)`))}, EachTarget: true, Unkeyed: true},
-	"merge_window_events":              {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
-	"merge_window_label_writes":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
-	"merge_window_stack_lending":       {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{rowOf("issues", `p.key in (t.lower_issue, t.lender_issue)`)}, EachTarget: true, Unkeyed: true},
+	"merge_bot_outcomes":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
+	"merge_bot_pull_request_claims":    {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number"), rowOf("issues", `p.key = t.body_issue_key`)}, EachTarget: true, Unkeyed: true, TargetOnly: true},
+	"merge_bot_staging_left":           {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number"), rowOf("issues", `p.key = t.issue_key`)}, EachTarget: true, Unkeyed: true, TargetOnly: true},
+	"merge_bot_tells":                  {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
+	"merge_bot_tree_checks":            {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{headPullRequestsOf, secondProjectOf(rowOf("pull_request_heads", `lower(p.repo) = lower(t.repo) and exists (select 1 from jsonb_array_elements(coalesce(t.members, '[]'::jsonb)) member where (member ->> 'number')::int = p.number)`)), pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
+	"merge_window_events":              {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
+	"merge_window_label_writes":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
+	"merge_window_stack_lending":       {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{rowOf("issues", `p.key in (t.lower_issue, t.lender_issue)`)}, EachTarget: true, Unkeyed: true, TargetOnly: true},
 	"message_block_refs":               {Class: RowSecurityLink, Parents: from{messageOf("message_id")}, Targets: itemNamed("to_kind", "to_id"), Unkeyed: true},
 	"message_deliveries":               {Class: RowSecurityLink, Parents: from{copiedRowOf(messageOf("message_id"))}, Targets: from{copiedRowOf(secondProjectOf(messageOf("message_id")))}, EachTarget: true},
 	"messages":                         {Class: RowSecurityLink, Parents: from{issueOf("issue_key")}, Owner: actorOwner("author"), Writer: true, WriterActor: "t.author", Recipient: "t.target", Targets: copiedRowsOf(from{rowOf("messages", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = t.in_reply_to`), secondProjectOf(rowOf("messages", `(t.replies_to_quote is not null or t.replies_to_block is not null) and p.id = t.in_reply_to`))}), EachTarget: true, Changes: from{rowOf("broadcasts", `p.id = t.broadcast_id`)}},
 	"priority_tuples":                  {Class: RowSecurityLink, Parents: from{rowOf("issues", `t.from_kind = 'issue' and p.key = t.from_id`), rowOf("priority_nodes", `p.kind = t.from_kind and p.id = t.from_id`)}, Owner: deploymentOwned, Targets: from{rowOf("issues", `t.to_kind = 'issue' and p.key = t.to_id`), rowOf("priority_nodes", `p.kind = t.to_kind and p.id = t.to_id`)}, EachTarget: true, Unkeyed: true},
-	"pull_request_attribution_moves":   {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{rowOf("issues", `p.key in (t.from_key, t.to_key)`)}, EachTarget: true, Unkeyed: true},
-	"pull_request_event_window_checks": {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
-	"pull_request_former_heads":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
-	"pull_request_heads":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{issueOf("issue_key")}, Unkeyed: true},
-	"pull_request_link_reads":          {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
-	"pull_request_reads_owed":          {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
-	"pull_request_reviews":             {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
-	"pull_request_window_checks":       {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
-	"pull_request_window_facts":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
-	"pull_request_window_files":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+	"pull_request_attribution_moves":   {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{rowOf("issues", `p.key in (t.from_key, t.to_key)`)}, EachTarget: true, Unkeyed: true, TargetOnly: true},
+	"pull_request_event_window_checks": {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
+	"pull_request_former_heads":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
+	"pull_request_heads":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{issueOf("issue_key")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
+	"pull_request_link_reads":          {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
+	"pull_request_reads_owed":          {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
+	"pull_request_reviews":             {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
+	"pull_request_window_checks":       {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
+	"pull_request_window_facts":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
+	"pull_request_window_files":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
 	"refs":                             {Class: RowSecurityLink, Parents: itemNamed("from_kind", "from_id"), Owner: deploymentOwned, Targets: itemNamed("to_kind", "to_id"), EachTarget: true, Unkeyed: true},
 	"search_opened_hits":               {Class: RowSecurityLink, CustomKeyColumns: searchRecordKeyColumns},
 	"search_records":                   {Class: RowSecurityLink, CustomKeyColumns: searchRecordKeyColumns},
@@ -609,6 +641,7 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_window_repairs":                 {Class: RowSecurityServer, Holds: "a repository and a pull request"},
 	"merge_window_verdicts":                {Class: RowSecurityServer, Holds: "a repository, a commit and a check's title"},
 	"new_issue_settings":                   {Class: RowSecurityServer, Holds: "a session", Requests: true},
+	"podview_metric_cache":                 {Class: RowSecurityServer, Holds: "session metric snapshots and the sessions whose metrics readers requested", Requests: true},
 	"priority_members_fields_fill":         {Class: RowSecurityServer, Holds: "the issue that a fill reached", Requests: true},
 	"priority_members_fill":                {Class: RowSecurityServer, Holds: "the issue that a fill reached", Requests: true},
 	"priority_members_order_fill":          {Class: RowSecurityServer, Holds: "the issue that a fill reached", Requests: true},
@@ -639,6 +672,7 @@ var RowSecurityClasses = RowSecurityList{
 	"search_items_bm25_terms_fill":         {Class: RowSecurityServer, Holds: "the item that a fill reached"},
 	"search_items_fill":                    {Class: RowSecurityServer, Holds: "the item that a fill reached", Requests: true},
 	"search_items_queue":                   {Class: RowSecurityServer, Holds: "an item that the search index owes a read", Requests: true},
+	"session_history_complete":             {Class: RowSecurityServer, Holds: "from when the record of every session's use is complete", Requests: true, Surface: "content", Activated: true},
 	"session_moves":                        {Class: RowSecurityServer, Holds: "a session, its person and its Sandbox", Requests: true},
 	"session_projects":                     {Class: RowSecurityServer, Holds: "a session and a project it wrote in, until the table is dropped", Requests: true},
 	"session_reached_projects":             {Class: RowSecurityServer, Holds: "a session and a project it read, until the table is dropped", Requests: true},

@@ -17,23 +17,29 @@ var updateLiveRowSecurity = flag.String("update-live-row-security", "", "Write f
 var livePrefixControlMigration = flag.String("live-prefix-control-migration", "", "Use this live migration file for the committed-prefix control")
 
 func TestLiveRowSecurityMigrationRenders(t *testing.T) {
-	rendered, err := RowSecurityLiveSQL()
+	migrations, err := RowSecurityLiveMigrations()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if *updateLiveRowSecurity != "" {
+		rendered, err := RowSecurityLiveSQL()
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(*updateLiveRowSecurity, []byte(rendered), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		return
 	}
-	const path = "migrations/20261225225000_live_undelivered_source_protection.up.sql"
-	held, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(held) != rendered {
-		t.Fatal("fixed live row-security migration differs from the canonical renderer")
+	for _, migration := range migrations {
+		path := "migrations/" + migration.Name + ".up.sql"
+		held, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(held) != migration.Up {
+			t.Fatalf("%s differs from the canonical live renderer", path)
+		}
 	}
 }
 
@@ -380,7 +386,7 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 		changeRow(t, database, `update comments set reader_person = $1 where id = $2`, reader, comment)
 	}
 	previous := 20261225210000
-	for index, version := range []int{20261225210000, 20261225225000, 20261226000501, 20261226000502} {
+	for index, version := range []int{20261225210000, 20261225225141, 20261226000501, 20261226000502} {
 		if !t.Run(fmt.Sprint(version), func(t *testing.T) {
 			files, err := fs.Glob(migrationFiles, fmt.Sprintf("migrations/%d_*.up.sql", version))
 			if err != nil || len(files) != 1 {
@@ -390,12 +396,12 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 				set := migrationSubset(t, migrationFiles, func(candidate int) bool {
 					return candidate > previous && candidate <= version
 				})
-				if version == 20261225225000 && *livePrefixControlMigration != "" {
+				if version == 20261225225141 && *livePrefixControlMigration != "" {
 					old, err := os.ReadFile(*livePrefixControlMigration)
 					if err != nil {
 						t.Fatal(err)
 					}
-					set[files[0]] = &fstest.MapFile{Data: old}
+					set["migrations/20261225225000_live_undelivered_source_protection.up.sql"] = &fstest.MapFile{Data: old}
 				}
 				if err := database.migrate(ctx, set); err != nil {
 					t.Fatal(err)
@@ -459,7 +465,6 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 		project, reader string
 	}{
 		{20261226000503, "PREFIXB", "carol"},
-		{20261226062633, "PREFIXC", "dave"},
 	} {
 		if !t.Run(fmt.Sprint(stage.version), func(t *testing.T) {
 			files, err := fs.Glob(migrationFiles, fmt.Sprintf("migrations/%d_*.up.sql", stage.version))

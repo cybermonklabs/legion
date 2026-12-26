@@ -74,8 +74,13 @@ The three share one module, which pins their dependency versions, and one image;
 
 - An agent session belongs to the project of the first credential held to one that used it, and `agent_sessions` keeps that project for good.
   A limited member's personal token can place an unplaced session only while that person alone has used it.
-  Dispatch records each use before the request that it comes with writes anything, and a use it cannot record refuses the request, so no write of a session comes before the record of who made it.
-  Listener registration and role-claim paths report a new receiving credential through the same canonical writer before storing it as the receiver.
+  Dispatch attempts to record a proven or writer-named credential's use before the request writes content.
+  A failed record refuses the request unless authoritative status shows only public projects and full members; that case logs the failure and retries on a later request.
+  A session-owner tie first waits at most 200 milliseconds for a lock; only that limit permits an uncached public request to continue without the tie, while other tie failures keep their existing refusal.
+  A restricted or unread deployment retries under the API's five-second transaction bound and returns a retryable refusal at that bound.
+  Each session-use transaction also has a PostgreSQL transaction limit of at most five seconds, preserving a stricter active limit, so a hung caller cannot retain its first-use lock indefinitely.
+  Listener registration and role claims store the receiving credential and report its use independently, without delaying or refusing the operation for the report.
+  A failed report leaves the use unsettled, so a later registration or claim reports it again.
   Changes to the recorded person or held-project facts announce `events.SessionAccessChannel` in that transaction.
   Stream readers must see every recorded held project, and a limited reader must also be the session's sole recorded person.
   Registration reports neither fence direct-NATS producers nor reconstruct unreported uses.
@@ -86,6 +91,11 @@ The three share one module, which pins their dependency versions, and one image;
   Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
   Independent repeatable-read transport snapshots must resolve authoritative grants within that snapshot, restore `dispatch_app` and replace all five transaction-local viewer settings before protected reads.
   No write-only listed-project hold may widen those reads.
+
+- Background rewrites and recovered definitions build model context through the request pool, even though their leases and completion writes are server work.
+  While access is restricted, the context admits only its recorded project with no person or session exception; a subject with no project fails before the model call.
+  Reader vocabulary is limited to that subject's recorded project before aggregation; unplaced vocabulary is omitted.
+  A definition's first attempt retains the caller's own access, and all-public background context retains the system reader.
 
 - A table derived from other rows is kept from a change source that already carries each change - an owed table its writers' triggers fill in their own transactions, a NOTIFY, a cursor - by a loop that source wakes, which also runs a pass at boot and after each LISTEN of the process's listener hub, since Postgres replays no notification sent while nothing listened.
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
@@ -116,8 +126,17 @@ The three share one module, which pins their dependency versions, and one image;
   A delivery is judged by the receiving registration's authenticated credential, not by a session's authors or its earlier project use.
   The outbox and listener read the stored item's canonical protection again at their final send boundaries; an unread verdict keeps the durable delivery pending.
   A role's kept copy stays private until a current eligible holder can take it.
-  Listeners share a five-second, database-dated public-status read across deliveries; only fresh positive evidence skips item authorization.
-  Access and connection notices invalidate that evidence without extending its lifetime, and status, use reports and item checks have separate bounded service capacity.
+  Every listener reads Dispatch's stored privacy answer from the stream leader every two seconds, including edge and static-user listeners.
+  A fresh `open` answer, or a never-stored answer, preserves delivery without a running Dispatch; `restricted` requires an item verdict, and unknown answers hold Dispatch items for retry.
+  A transient hub failure keeps the last valid answer until 30 seconds after its read started, on either the monotonic or wall clock; a reconnection neither ends nor extends it.
+  A refused read, an invalid or server-written record, and a missing answer after a stored one was seen make the answer unknown at once.
+  Only Dispatch writes the answer, in its own provisioned bucket, which an older private-projects writer cannot erase.
+  Every restricting write takes one transaction lock before other locks, stores `restricted` anew and waits 35 seconds before changing the database.
+  Later code that starts closing a project uses that same guard.
+  An enabled restricting route must outlive the caller's request, the 30-second shutdown grace and the API's five-second transaction bound; none may end its write before the guard finishes.
+  A reconciler opens the answer only under that lock, after reading its revision and the database on the lock's own connection in a new snapshot, and only over the unchanged revision.
+  The reconciler never waits for the lock at startup or during a periodic check.
+  Use reports and item checks retain separate bounded service capacity.
 
 - Undelivered-role notes and their summary messages retain every source's projects, required parties and author-only readers, so a visible destination issue cannot disclose protected counts or references.
   Retries attach only verified source identities and retain protection already copied.

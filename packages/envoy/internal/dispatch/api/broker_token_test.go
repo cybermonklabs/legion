@@ -2180,6 +2180,8 @@ func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T
 			t.Parallel()
 			fake := clocktest.New(time.Now())
 			rig := newBrokerTokenRig(t, func(options *ciphertoken.Options) { options.Now = fake.Now })
+			seedExec(t, rig.database, "restrict the deployment so the request waits for its tie",
+				`insert into projects (key, name, default_assignee, owner, visibility) values ('PRIVATE', 'Private', 'alice', 'alice', 'private')`)
 			caller := newBrokerCaller(t)
 			const token = "a-token-whose-first-tie-waits"
 			answer := liveNamedTokenAt(caller.jkt, fake.Now())

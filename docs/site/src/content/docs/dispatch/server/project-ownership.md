@@ -37,12 +37,14 @@ or give each one an owner with the command above.
 ### The person a session acts for
 
 The session content rule (`access.SessionContentClause`) reads the person a session acts for (`session_owners`).
-Each request under a broker-issued token ties its session to the token's person before the request does anything else (`api`'s `recordSessionToken`, `access.TieSession`), a read and a refused request as much as a write.
+Each request under a broker-issued token attempts to tie its session to the token's person before the request does anything else (`api`'s `recordSessionToken`, `access.TieSession`), a read and a refused request as much as a write.
 A token that names a service and no person ties its session to nobody.
 Neither does a results token: its entry takes the runs of every ref its `RefPattern` matches, so the person the entry names is not the one whose code the run executes.
 A token of another entry that fixes one session for every token it mints, a Kubernetes account's, a GitHub workflow's or a Google machine's, acts for the person it names and ties its session to that person.
 Each process remembers, for the 4096 sessions it saw last, the person it tied each to, so a session's later requests with the same person send no write; another person, or a session the memory dropped, costs the next request the write again.
-A write that fails answers the request 500.
+A lock wait that reaches 200 milliseconds permits the request to continue without its tie only while authoritative status shows public projects and full members; the process remembers no tie, so a later request tries again.
+While access is restricted or unreadable, the tie retries under a five-second transaction bound and returns a retryable 503 if that bound ends it.
+Other tie failures answer the request 500.
 
 ### The records of a project's issues, for a reader outside Dispatch
 

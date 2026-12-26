@@ -1,35 +1,72 @@
--- Graph, workflow, priority and backlink rows retain their endpoint protection.
-alter table "public"."ask_block_refs" add column if not exists "project_key" text;
-alter table "public"."ask_block_refs" add column if not exists "owner" text;
-alter table "public"."ask_block_refs" add column if not exists "parties" text[];
-alter table "public"."ask_block_refs" add column if not exists "target_project_key" text;
-alter table "public"."ask_block_refs" add column if not exists "target_owner_required" boolean;
-alter table "public"."ask_block_refs" add column if not exists "target_parties" text[];
-alter table "public"."ask_block_refs" add column if not exists "reader_person" text;
-alter table "public"."ask_block_refs" add column if not exists copied_project_keys text[], add column if not exists copied_owner_required boolean, add column if not exists copied_parties text[];
-alter table "public"."ask_block_refs" add column if not exists copied_reader_people text[];
+-- Graph, workflow, priority and backlink rows retain their endpoint protection, and repository rows their targets.
+set local lock_timeout = '500ms';
 create or replace function public.ask_block_refs_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.ask_block_refs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.project_key is null and old.owner is null) or old.target_project_key is null; end if;
 t := new;
-perform 1 from public.asks p where p.id = t.ask_id for key share;
-perform 1 from public.issues p where t.to_kind = 'issue' and p.key = t.to_id for key share;
-perform 1 from public.artifacts p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id) for key share;
-perform 1 from public.artifacts p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1) for key share;
-perform 1 from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id for key share;
-perform 1 from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
-perform 1 from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id for key share;
-perform 1 from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
-perform 1 from public.messages p where t.to_kind = 'message' and p.id::text = t.to_id for key share;
-perform 1 from public.messages p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
-perform 1 from public.check_results p where t.to_kind = 'result' and p.id::text = t.to_id for key share;
-perform 1 from public.components p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id for key share;
-perform 1 from public.handoffs p where t.to_kind = 'handoff' and p.id::text = t.to_id for key share;
-perform 1 from public.projects p where t.to_kind = 'project' and p.key = t.to_id for key share;
-perform 1 from public.agent_sessions p where t.to_kind = 'session' and p.id = t.to_id for key share;
-perform 1 from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id for key share;
+if (tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind)) and (t.to_kind = 'session' and t.to_id is not null) then
+  perform 1 from public.agent_sessions named where named.id = t.to_id for key share;
+  if not found then
+    perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.to_id));
+  end if;
+end if;
+if (tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind)) and ('session' = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and t.to_id is not null) then
+  perform 1 from public.agent_sessions named where named.id = t.to_id for key share;
+  if not found then
+    perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.to_id));
+  end if;
+end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.ask_id is distinct from old.ask_id) then
+  perform 1 from public.asks p where p.id = t.ask_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.issues p where t.to_kind = 'issue' and p.key = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.artifacts p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.artifacts p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.messages p where t.to_kind = 'message' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.messages p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.check_results p where t.to_kind = 'result' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.components p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.handoffs p where t.to_kind = 'handoff' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.projects p where t.to_kind = 'project' and p.key = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.agent_sessions p where t.to_kind = 'session' and p.id = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id for key share;
+end if;
 if tg_op = 'INSERT' or new.copied_reader_people is null or was_unfilled or copy_replacing then
   new.copied_reader_people := array(select distinct person from (select unnest(new.copied_reader_people) as person union all select null::text as person where false) readers where person is not null order by person);
 end if;
@@ -66,53 +103,73 @@ return new;
 end
 $$;
 revoke all on function public.ask_block_refs_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update on public.ask_block_refs for each row execute function public.ask_block_refs_row_security_stamp();
-alter table only "public"."ask_block_refs" enable row level security;
-create policy dispatch_row_security on "public"."ask_block_refs" to dispatch_app using ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("target_project_key" = '' or "target_project_key" = any(((select public.dispatch_viewer_projects()))::text[])) or ("target_project_key" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open()))))) with check ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("target_project_key" = '' or "target_project_key" = any(((select public.dispatch_viewer_projects()))::text[])) or ("target_project_key" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open())))));
-create policy dispatch_other_roles on "public"."ask_block_refs" using (not (select public.dispatch_request_role()));
-alter table only "public"."backlink_count_epochs" enable row level security;
-create policy dispatch_row_security on "public"."backlink_count_epochs" to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on "public"."backlink_count_epochs" using (not (select public.dispatch_request_role()));
-alter table only "public"."backlink_counts" enable row level security;
-create policy dispatch_row_security on "public"."backlink_counts" to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on "public"."backlink_counts" using (not (select public.dispatch_request_role()));
-alter table only "public"."backlink_marks" enable row level security;
-create policy dispatch_row_security on "public"."backlink_marks" to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on "public"."backlink_marks" using (not (select public.dispatch_request_role()));
-alter table only "public"."backlink_pending" enable row level security;
-create policy dispatch_row_security on "public"."backlink_pending" to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on "public"."backlink_pending" using (not (select public.dispatch_request_role()));
-alter table "public"."block_refs" add column if not exists "project_key" text;
-alter table "public"."block_refs" add column if not exists "owner" text;
-alter table "public"."block_refs" add column if not exists "parties" text[];
-alter table "public"."block_refs" add column if not exists "target_project_key" text;
-alter table "public"."block_refs" add column if not exists "target_owner_required" boolean;
-alter table "public"."block_refs" add column if not exists "target_parties" text[];
-alter table "public"."block_refs" add column if not exists "reader_person" text;
-alter table "public"."block_refs" add column if not exists copied_project_keys text[], add column if not exists copied_owner_required boolean, add column if not exists copied_parties text[];
-alter table "public"."block_refs" add column if not exists copied_reader_people text[];
 create or replace function public.block_refs_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.block_refs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.project_key is null and old.owner is null) or old.target_project_key is null; end if;
 t := new;
-perform 1 from public.artifacts p where p.id = t.artifact_id for key share;
-perform 1 from public.issues p where t.to_kind = 'issue' and p.key = t.to_id for key share;
-perform 1 from public.artifacts p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id) for key share;
-perform 1 from public.artifacts p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1) for key share;
-perform 1 from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id for key share;
-perform 1 from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
-perform 1 from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id for key share;
-perform 1 from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
-perform 1 from public.messages p where t.to_kind = 'message' and p.id::text = t.to_id for key share;
-perform 1 from public.messages p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
-perform 1 from public.check_results p where t.to_kind = 'result' and p.id::text = t.to_id for key share;
-perform 1 from public.components p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id for key share;
-perform 1 from public.handoffs p where t.to_kind = 'handoff' and p.id::text = t.to_id for key share;
-perform 1 from public.projects p where t.to_kind = 'project' and p.key = t.to_id for key share;
-perform 1 from public.agent_sessions p where t.to_kind = 'session' and p.id = t.to_id for key share;
-perform 1 from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id for key share;
+if (tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind)) and (t.to_kind = 'session' and t.to_id is not null) then
+  perform 1 from public.agent_sessions named where named.id = t.to_id for key share;
+  if not found then
+    perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.to_id));
+  end if;
+end if;
+if (tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind)) and ('session' = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and t.to_id is not null) then
+  perform 1 from public.agent_sessions named where named.id = t.to_id for key share;
+  if not found then
+    perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.to_id));
+  end if;
+end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id) then
+  perform 1 from public.artifacts p where p.id = t.artifact_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.issues p where t.to_kind = 'issue' and p.key = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.artifacts p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.artifacts p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.messages p where t.to_kind = 'message' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.messages p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.check_results p where t.to_kind = 'result' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.components p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.handoffs p where t.to_kind = 'handoff' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.projects p where t.to_kind = 'project' and p.key = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.agent_sessions p where t.to_kind = 'session' and p.id = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id for key share;
+end if;
 if tg_op = 'INSERT' or new.copied_reader_people is null or was_unfilled or copy_replacing then
   new.copied_reader_people := array(select distinct person from (select unnest(new.copied_reader_people) as person union all select null::text as person where false) readers where person is not null order by person);
 end if;
@@ -149,41 +206,326 @@ return new;
 end
 $$;
 revoke all on function public.block_refs_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update on public.block_refs for each row execute function public.block_refs_row_security_stamp();
-alter table only "public"."block_refs" enable row level security;
-create policy dispatch_row_security on "public"."block_refs" to dispatch_app using ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("target_project_key" = '' or "target_project_key" = any(((select public.dispatch_viewer_projects()))::text[])) or ("target_project_key" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open()))))) with check ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("target_project_key" = '' or "target_project_key" = any(((select public.dispatch_viewer_projects()))::text[])) or ("target_project_key" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open())))));
-create policy dispatch_other_roles on "public"."block_refs" using (not (select public.dispatch_request_role()));
-alter table "public"."comment_block_refs" add column if not exists "project_key" text;
-alter table "public"."comment_block_refs" add column if not exists "owner" text;
-alter table "public"."comment_block_refs" add column if not exists "parties" text[];
-alter table "public"."comment_block_refs" add column if not exists "target_project_key" text;
-alter table "public"."comment_block_refs" add column if not exists "target_owner_required" boolean;
-alter table "public"."comment_block_refs" add column if not exists "target_parties" text[];
-alter table "public"."comment_block_refs" add column if not exists "reader_person" text;
-alter table "public"."comment_block_refs" add column if not exists copied_project_keys text[], add column if not exists copied_owner_required boolean, add column if not exists copied_parties text[];
-alter table "public"."comment_block_refs" add column if not exists copied_reader_people text[];
+create or replace function public.ci_check_runs_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.ci_check_runs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
+  perform 1 from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha))) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha))) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.ci_check_runs_row_security_stamp() from public;
+create or replace function public.ci_check_suites_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.ci_check_suites; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
+  perform 1 from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha))) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha))) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.ci_check_suites_row_security_stamp() from public;
+create or replace function public.ci_commit_statuses_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.ci_commit_statuses; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
+  perform 1 from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha))) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha))) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.ci_commit_statuses_row_security_stamp() from public;
+create or replace function public.ci_merged_head_runs_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.ci_merged_head_runs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.pull_request is distinct from old.pull_request or new.repo is distinct from old.repo) then
+  perform 1 from public.pull_request_heads p where p.number = t.pull_request and lower(p.repo) = lower(t.repo) for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.pull_request and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.pull_request and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.pull_request and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.pull_request and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.pull_request and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.pull_request and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.pull_request and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.pull_request and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.pull_request and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.pull_request and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.ci_merged_head_runs_row_security_stamp() from public;
+create or replace function public.ci_workflow_jobs_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.ci_workflow_jobs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
+  perform 1 from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha))) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha))) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.ci_workflow_jobs_row_security_stamp() from public;
+create or replace function public.ci_workflow_runs_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.ci_workflow_runs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
+  perform 1 from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha))) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha))) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.ci_workflow_runs_row_security_stamp() from public;
 create or replace function public.comment_block_refs_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.comment_block_refs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.project_key is null and old.owner is null) or old.target_project_key is null; end if;
 t := new;
-perform 1 from public.comments p where p.id = t.comment_id for key share;
-perform 1 from public.issues p where t.to_kind = 'issue' and p.key = t.to_id for key share;
-perform 1 from public.artifacts p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id) for key share;
-perform 1 from public.artifacts p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1) for key share;
-perform 1 from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id for key share;
-perform 1 from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
-perform 1 from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id for key share;
-perform 1 from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
-perform 1 from public.messages p where t.to_kind = 'message' and p.id::text = t.to_id for key share;
-perform 1 from public.messages p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
-perform 1 from public.check_results p where t.to_kind = 'result' and p.id::text = t.to_id for key share;
-perform 1 from public.components p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id for key share;
-perform 1 from public.handoffs p where t.to_kind = 'handoff' and p.id::text = t.to_id for key share;
-perform 1 from public.projects p where t.to_kind = 'project' and p.key = t.to_id for key share;
-perform 1 from public.agent_sessions p where t.to_kind = 'session' and p.id = t.to_id for key share;
-perform 1 from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id for key share;
+if (tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind)) and (t.to_kind = 'session' and t.to_id is not null) then
+  perform 1 from public.agent_sessions named where named.id = t.to_id for key share;
+  if not found then
+    perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.to_id));
+  end if;
+end if;
+if (tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind)) and ('session' = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and t.to_id is not null) then
+  perform 1 from public.agent_sessions named where named.id = t.to_id for key share;
+  if not found then
+    perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.to_id));
+  end if;
+end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.comment_id is distinct from old.comment_id) then
+  perform 1 from public.comments p where p.id = t.comment_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.issues p where t.to_kind = 'issue' and p.key = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.artifacts p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.artifacts p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.messages p where t.to_kind = 'message' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.messages p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.check_results p where t.to_kind = 'result' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.components p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.handoffs p where t.to_kind = 'handoff' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.projects p where t.to_kind = 'project' and p.key = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.agent_sessions p where t.to_kind = 'session' and p.id = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id for key share;
+end if;
 if tg_op = 'INSERT' or new.copied_reader_people is null or was_unfilled or copy_replacing then
   new.copied_reader_people := array(select distinct person from (select unnest(new.copied_reader_people) as person union all select null::text as person where false) readers where person is not null order by person);
 end if;
@@ -220,58 +562,274 @@ return new;
 end
 $$;
 revoke all on function public.comment_block_refs_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update on public.comment_block_refs for each row execute function public.comment_block_refs_row_security_stamp();
-alter table only "public"."comment_block_refs" enable row level security;
-create policy dispatch_row_security on "public"."comment_block_refs" to dispatch_app using ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("target_project_key" = '' or "target_project_key" = any(((select public.dispatch_viewer_projects()))::text[])) or ("target_project_key" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open()))))) with check ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("target_project_key" = '' or "target_project_key" = any(((select public.dispatch_viewer_projects()))::text[])) or ("target_project_key" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open())))));
-create policy dispatch_other_roles on "public"."comment_block_refs" using (not (select public.dispatch_request_role()));
-alter view "public"."graph_edges" set (security_invoker = true);
-alter table "public"."graph_nodes" add column if not exists "subject_project" text;
-alter table "public"."graph_nodes" add column if not exists "owner" text;
-alter table "public"."graph_nodes" add column if not exists "subject_parties" text[];
-alter table "public"."graph_nodes" add column if not exists "target_project_keys" text[];
-alter table "public"."graph_nodes" add column if not exists "target_owner_required" boolean;
-alter table "public"."graph_nodes" add column if not exists "target_parties" text[];
-alter table "public"."graph_nodes" add column if not exists "reader_person" text;
-alter table "public"."graph_nodes" add column if not exists copied_project_keys text[], add column if not exists copied_owner_required boolean, add column if not exists copied_parties text[];
-alter table "public"."graph_nodes" add column if not exists copied_reader_people text[];
+create or replace function public.delivery_changes_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.delivery_changes; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.kind is distinct from old.kind or new.ref is distinct from old.ref or new.repo is distinct from old.repo) then
+  perform 1 from public.delivery_pull_requests p where t.kind = 'pull_request' and lower(p.repo) = lower(t.repo) and p.number::text = t.ref for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.kind is distinct from old.kind or new.ref is distinct from old.ref or new.repo is distinct from old.repo) then
+  perform 1 from public.delivery_runs p where t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and p.run_id::text = t.ref for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.kind is distinct from old.kind or new.ref is distinct from old.ref) then
+  perform 1 from public.issues p where t.kind in ('issue_facts', 'issue_filings') and p.key = t.ref for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.kind is distinct from old.kind or new.repo is distinct from old.repo) then
+  perform 1 from public.projects p where t.kind in ('issue_facts', 'issue_filings') and p.key = t.repo for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.delivery_pull_requests p where (t.kind = 'pull_request' and lower(p.repo) = lower(t.repo) and p.number::text = t.ref) and (p.target_project_keys is null)) and not exists (select from public.delivery_runs p where (t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and p.run_id::text = t.ref) and (p.target_project_keys is null)) and not exists (select from public.issues p where (t.kind in ('issue_facts', 'issue_filings') and p.key = t.ref) and (p.project_key is null)) and not exists (select from public.projects p where (t.kind in ('issue_facts', 'issue_filings') and p.key = t.repo) and (p.key is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.delivery_pull_requests p where t.kind = 'pull_request' and lower(p.repo) = lower(t.repo) and p.number::text = t.ref union all select unnest(p.target_project_keys) as project from public.delivery_runs p where t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and p.run_id::text = t.ref union all select p.project_key as project from public.issues p where t.kind in ('issue_facts', 'issue_filings') and p.key = t.ref union all select p.key as project from public.projects p where t.kind in ('issue_facts', 'issue_filings') and p.key = t.repo union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.delivery_pull_requests p where t.kind = 'pull_request' and lower(p.repo) = lower(t.repo) and p.number::text = t.ref and p.target_owner_required union all select p.target_parties as parties from public.delivery_runs p where t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and p.run_id::text = t.ref and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.delivery_pull_requests p where t.kind = 'pull_request' and lower(p.repo) = lower(t.repo) and p.number::text = t.ref and p.target_owner_required union all select p.target_parties as parties from public.delivery_runs p where t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and p.run_id::text = t.ref and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.delivery_pull_requests p where t.kind = 'pull_request' and lower(p.repo) = lower(t.repo) and p.number::text = t.ref and p.target_owner_required union all select p.target_parties as parties from public.delivery_runs p where t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and p.run_id::text = t.ref and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.delivery_pull_requests p where (t.kind = 'pull_request' and lower(p.repo) = lower(t.repo) and p.number::text = t.ref) and (p.target_project_keys is null)) and not exists (select from public.delivery_runs p where (t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and p.run_id::text = t.ref) and (p.target_project_keys is null)) and not exists (select from public.issues p where (t.kind in ('issue_facts', 'issue_filings') and p.key = t.ref) and (p.project_key is null)) and not exists (select from public.projects p where (t.kind in ('issue_facts', 'issue_filings') and p.key = t.repo) and (p.key is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.delivery_pull_requests p where t.kind = 'pull_request' and lower(p.repo) = lower(t.repo) and p.number::text = t.ref union all select unnest(p.target_project_keys) as project from public.delivery_runs p where t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and p.run_id::text = t.ref union all select p.project_key as project from public.issues p where t.kind in ('issue_facts', 'issue_filings') and p.key = t.ref union all select p.key as project from public.projects p where t.kind in ('issue_facts', 'issue_filings') and p.key = t.repo union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.delivery_pull_requests p where t.kind = 'pull_request' and lower(p.repo) = lower(t.repo) and p.number::text = t.ref and p.target_owner_required union all select p.target_parties as parties from public.delivery_runs p where t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and p.run_id::text = t.ref and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.delivery_pull_requests p where t.kind = 'pull_request' and lower(p.repo) = lower(t.repo) and p.number::text = t.ref and p.target_owner_required union all select p.target_parties as parties from public.delivery_runs p where t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and p.run_id::text = t.ref and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.delivery_pull_requests p where t.kind = 'pull_request' and lower(p.repo) = lower(t.repo) and p.number::text = t.ref and p.target_owner_required union all select p.target_parties as parties from public.delivery_runs p where t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and p.run_id::text = t.ref and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.delivery_changes_row_security_stamp() from public;
+create or replace function public.delivery_pull_requests_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.delivery_pull_requests; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.issue_key is distinct from old.issue_key) then
+  perform 1 from public.issues p where p.key = t.issue_key for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.issues p where (p.key = t.issue_key) and (p.project_key is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select p.project_key as project from public.issues p where p.key = t.issue_key union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.issues p where (p.key = t.issue_key) and (p.project_key is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select p.project_key as project from public.issues p where p.key = t.issue_key union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.delivery_pull_requests_row_security_stamp() from public;
+create or replace function public.delivery_run_jobs_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.delivery_run_jobs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.repo is distinct from old.repo or new.run_id is distinct from old.run_id) then
+  perform 1 from public.delivery_runs p where p.repo = t.repo and p.run_id = t.run_id for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.delivery_runs p where (p.repo = t.repo and p.run_id = t.run_id) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.delivery_runs p where p.repo = t.repo and p.run_id = t.run_id union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.delivery_runs p where p.repo = t.repo and p.run_id = t.run_id and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.delivery_runs p where p.repo = t.repo and p.run_id = t.run_id and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.delivery_runs p where p.repo = t.repo and p.run_id = t.run_id and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.delivery_runs p where (p.repo = t.repo and p.run_id = t.run_id) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.delivery_runs p where p.repo = t.repo and p.run_id = t.run_id union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.delivery_runs p where p.repo = t.repo and p.run_id = t.run_id and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.delivery_runs p where p.repo = t.repo and p.run_id = t.run_id and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.delivery_runs p where p.repo = t.repo and p.run_id = t.run_id and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.delivery_run_jobs_row_security_stamp() from public;
+create or replace function public.delivery_run_warnings_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.delivery_run_warnings; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.repo is distinct from old.repo or new.run_id is distinct from old.run_id) then
+  perform 1 from public.delivery_runs p where p.repo = t.repo and p.run_id = t.run_id for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.delivery_runs p where (p.repo = t.repo and p.run_id = t.run_id) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.delivery_runs p where p.repo = t.repo and p.run_id = t.run_id union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.delivery_runs p where p.repo = t.repo and p.run_id = t.run_id and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.delivery_runs p where p.repo = t.repo and p.run_id = t.run_id and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.delivery_runs p where p.repo = t.repo and p.run_id = t.run_id and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.delivery_runs p where (p.repo = t.repo and p.run_id = t.run_id) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.delivery_runs p where p.repo = t.repo and p.run_id = t.run_id union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.delivery_runs p where p.repo = t.repo and p.run_id = t.run_id and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.delivery_runs p where p.repo = t.repo and p.run_id = t.run_id and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.delivery_runs p where p.repo = t.repo and p.run_id = t.run_id and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.delivery_run_warnings_row_security_stamp() from public;
+create or replace function public.delivery_runs_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.delivery_runs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.pr_number is distinct from old.pr_number or new.repo is distinct from old.repo) then
+  perform 1 from public.pull_request_heads p where p.number = t.pr_number and lower(p.repo) = lower(t.repo) for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.pr_number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.pr_number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.pr_number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.pr_number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.pr_number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.pr_number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.pr_number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.pr_number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.pr_number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.pr_number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.delivery_runs_row_security_stamp() from public;
+create or replace function public.deploys_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.deploys; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.repo is distinct from old.repo or new.run_id is distinct from old.run_id or new.source is distinct from old.source) then
+  perform 1 from public.delivery_runs p where t.source = 'delivery_run' and lower(p.repo) = lower(t.repo) and p.run_id = t.run_id for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.delivery_runs p where (t.source = 'delivery_run' and lower(p.repo) = lower(t.repo) and p.run_id = t.run_id) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.delivery_runs p where t.source = 'delivery_run' and lower(p.repo) = lower(t.repo) and p.run_id = t.run_id union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.delivery_runs p where t.source = 'delivery_run' and lower(p.repo) = lower(t.repo) and p.run_id = t.run_id and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.delivery_runs p where t.source = 'delivery_run' and lower(p.repo) = lower(t.repo) and p.run_id = t.run_id and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.delivery_runs p where t.source = 'delivery_run' and lower(p.repo) = lower(t.repo) and p.run_id = t.run_id and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.delivery_runs p where (t.source = 'delivery_run' and lower(p.repo) = lower(t.repo) and p.run_id = t.run_id) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.delivery_runs p where t.source = 'delivery_run' and lower(p.repo) = lower(t.repo) and p.run_id = t.run_id union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.delivery_runs p where t.source = 'delivery_run' and lower(p.repo) = lower(t.repo) and p.run_id = t.run_id and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.delivery_runs p where t.source = 'delivery_run' and lower(p.repo) = lower(t.repo) and p.run_id = t.run_id and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.delivery_runs p where t.source = 'delivery_run' and lower(p.repo) = lower(t.repo) and p.run_id = t.run_id and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.deploys_row_security_stamp() from public;
 create or replace function public.graph_nodes_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.graph_nodes; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.subject_project is null and old.owner is null) or old.target_project_keys is null; end if;
 t := new;
-perform 1 from public.issues p where t.kind = 'issue' and p.key = t.id for key share;
-perform 1 from public.artifacts p where t.kind in ('artifact', 'document') and (p.ref_key = t.id or p.id::text = t.id) for key share;
-perform 1 from public.artifacts p where t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.id, '#', 1) for key share;
-perform 1 from public.comments p where t.kind = 'comment' and p.id::text = t.id for key share;
-perform 1 from public.comments p where t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'comment/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) for key share;
-perform 1 from public.asks p where t.kind = 'ask' and p.id::text = t.id for key share;
-perform 1 from public.asks p where t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'ask/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) for key share;
-perform 1 from public.messages p where t.kind = 'message' and p.id::text = t.id for key share;
-perform 1 from public.messages p where t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'message/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) for key share;
-perform 1 from public.check_results p where t.kind = 'result' and p.id::text = t.id for key share;
-perform 1 from public.components p where t.kind = 'component' and p.project_key || '/' || p.id = t.id for key share;
-perform 1 from public.handoffs p where t.kind = 'handoff' and p.id::text = t.id for key share;
-perform 1 from public.projects p where t.kind = 'project' and p.key = t.id for key share;
-perform 1 from public.agent_sessions p where t.kind = 'session' and p.id = t.id for key share;
-perform 1 from public.projects p where p.key = t.project_key for key share;
-perform 1 from public.projects p where t.kind = 'role' and p.key = upper(substring(t.id from '^legion-([a-z][a-z0-9]{1,9})-.')) for key share;
-perform 1 from public.issues p where t.kind = 'issue' and p.key = t.id for key share;
-perform 1 from public.artifacts p where t.kind in ('artifact', 'document') and (p.ref_key = t.id or p.id::text = t.id) for key share;
-perform 1 from public.artifacts p where t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.id, '#', 1) for key share;
-perform 1 from public.comments p where t.kind = 'comment' and p.id::text = t.id for key share;
-perform 1 from public.comments p where t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'comment/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) for key share;
-perform 1 from public.asks p where t.kind = 'ask' and p.id::text = t.id for key share;
-perform 1 from public.asks p where t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'ask/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) for key share;
-perform 1 from public.messages p where t.kind = 'message' and p.id::text = t.id for key share;
-perform 1 from public.messages p where t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'message/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) for key share;
-perform 1 from public.check_results p where t.kind = 'result' and p.id::text = t.id for key share;
-perform 1 from public.components p where t.kind = 'component' and p.project_key || '/' || p.id = t.id for key share;
-perform 1 from public.handoffs p where t.kind = 'handoff' and p.id::text = t.id for key share;
-perform 1 from public.projects p where t.kind = 'project' and p.key = t.id for key share;
-perform 1 from public.agent_sessions p where t.kind = 'session' and p.id = t.id for key share;
-perform 1 from public.projects p where p.key = t.project_key for key share;
-perform 1 from public.projects p where t.kind = 'role' and p.key = upper(substring(t.id from '^legion-([a-z][a-z0-9]{1,9})-.')) for key share;
+if (tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id or new.kind is distinct from old.kind)) and (t.kind = 'session' and t.id is not null) then
+  perform 1 from public.agent_sessions named where named.id = t.id for key share;
+  if not found then
+    perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.id));
+  end if;
+end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id or new.kind is distinct from old.kind) then
+  perform 1 from public.issues p where t.kind = 'issue' and p.key = t.id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id or new.kind is distinct from old.kind) then
+  perform 1 from public.artifacts p where t.kind in ('artifact', 'document') and (p.ref_key = t.id or p.id::text = t.id) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id or new.kind is distinct from old.kind) then
+  perform 1 from public.artifacts p where t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.id, '#', 1) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id or new.kind is distinct from old.kind) then
+  perform 1 from public.comments p where t.kind = 'comment' and p.id::text = t.id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id or new.kind is distinct from old.kind) then
+  perform 1 from public.comments p where t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'comment/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id or new.kind is distinct from old.kind) then
+  perform 1 from public.asks p where t.kind = 'ask' and p.id::text = t.id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id or new.kind is distinct from old.kind) then
+  perform 1 from public.asks p where t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'ask/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id or new.kind is distinct from old.kind) then
+  perform 1 from public.messages p where t.kind = 'message' and p.id::text = t.id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id or new.kind is distinct from old.kind) then
+  perform 1 from public.messages p where t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'message/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id or new.kind is distinct from old.kind) then
+  perform 1 from public.check_results p where t.kind = 'result' and p.id::text = t.id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id or new.kind is distinct from old.kind) then
+  perform 1 from public.components p where t.kind = 'component' and p.project_key || '/' || p.id = t.id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id or new.kind is distinct from old.kind) then
+  perform 1 from public.handoffs p where t.kind = 'handoff' and p.id::text = t.id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id or new.kind is distinct from old.kind) then
+  perform 1 from public.projects p where t.kind = 'project' and p.key = t.id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id or new.kind is distinct from old.kind) then
+  perform 1 from public.agent_sessions p where t.kind = 'session' and p.id = t.id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.project_key is distinct from old.project_key) then
+  perform 1 from public.projects p where p.key = t.project_key for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id or new.kind is distinct from old.kind) then
+  perform 1 from public.projects p where t.kind = 'role' and p.key = upper(substring(t.id from '^legion-([a-z][a-z0-9]{1,9})-.')) for key share;
+end if;
 if tg_op = 'INSERT' or new.copied_reader_people is null or was_unfilled or copy_replacing then
   new.copied_reader_people := array(select distinct person from (select unnest(new.copied_reader_people) as person union all select null::text as person where false) readers where person is not null order by person);
 end if;
@@ -308,43 +866,94 @@ return new;
 end
 $$;
 revoke all on function public.graph_nodes_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update on public.graph_nodes for each row execute function public.graph_nodes_row_security_stamp();
-alter table only "public"."graph_nodes" enable row level security;
-create policy dispatch_row_security on "public"."graph_nodes" to dispatch_app using ((("subject_project" = any(((select public.dispatch_viewer_projects()))::text[]) or ("subject_project" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "subject_parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open()))))) with check ((("subject_project" = any(((select public.dispatch_viewer_projects()))::text[]) or ("subject_project" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "subject_parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open())))));
-create policy dispatch_other_roles on "public"."graph_nodes" using (not (select public.dispatch_request_role()));
-alter table "public"."graph_tuples" add column if not exists "project_key" text;
-alter table "public"."graph_tuples" add column if not exists "owner" text;
-alter table "public"."graph_tuples" add column if not exists "parties" text[];
-alter table "public"."graph_tuples" add column if not exists "target_project_keys" text[];
-alter table "public"."graph_tuples" add column if not exists "target_owner_required" boolean;
-alter table "public"."graph_tuples" add column if not exists "target_parties" text[];
-alter table "public"."graph_tuples" add column if not exists "reader_person" text;
-alter table "public"."graph_tuples" add column if not exists copied_project_keys text[], add column if not exists copied_owner_required boolean, add column if not exists copied_parties text[];
-alter table "public"."graph_tuples" add column if not exists copied_reader_people text[];
 create or replace function public.graph_tuples_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.graph_tuples; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := (new.from_kind is distinct from old.from_kind or new.from_id is distinct from old.from_id or new.to_kind is distinct from old.to_kind or new.to_id is distinct from old.to_id or new.who is distinct from old.who); copy_replacing := false; was_unfilled := (old.project_key is null and old.owner is null) or old.target_project_keys is null; end if;
 t := new;
-perform 1 from public.graph_nodes p where t.to_kind <> 'value' and p.kind = t.from_kind and p.id = t.from_id for key share;
-perform 1 from public.graph_nodes p where t.to_kind = 'value' and p.kind = t.from_kind and p.id = t.from_id for key share;
-perform 1 from public.issues p where t.to_kind = 'issue' and p.key = t.to_id for key share;
-perform 1 from public.artifacts p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id) for key share;
-perform 1 from public.artifacts p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1) for key share;
-perform 1 from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id for key share;
-perform 1 from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
-perform 1 from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id for key share;
-perform 1 from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
-perform 1 from public.messages p where t.to_kind = 'message' and p.id::text = t.to_id for key share;
-perform 1 from public.messages p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
-perform 1 from public.check_results p where t.to_kind = 'result' and p.id::text = t.to_id for key share;
-perform 1 from public.components p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id for key share;
-perform 1 from public.handoffs p where t.to_kind = 'handoff' and p.id::text = t.to_id for key share;
-perform 1 from public.projects p where t.to_kind = 'project' and p.key = t.to_id for key share;
-perform 1 from public.agent_sessions p where t.to_kind = 'session' and p.id = t.to_id for key share;
-perform 1 from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id for key share;
-perform 1 from public.graph_nodes p where p.kind = t.from_kind and p.id = t.from_id for key share;
+if (tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind or new.to_kind is distinct from old.to_kind)) and (t.to_kind <> 'value' and 'session' = t.from_kind and t.from_id is not null) then
+  perform 1 from public.agent_sessions named where named.id = t.from_id for key share;
+  if not found then
+    perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.from_id));
+  end if;
+end if;
+if (tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind or new.to_kind is distinct from old.to_kind)) and (t.to_kind <> 'value' and t.from_kind = 'session' and t.from_id is not null and not exists (select from public.graph_nodes node where node.kind = 'session' and node.id = t.from_id)) then
+  perform 1 from public.agent_sessions named where named.id = t.from_id for key share;
+  if not found then
+    perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.from_id));
+  end if;
+end if;
+if (tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind)) and (t.to_kind = 'session' and t.to_id is not null) then
+  perform 1 from public.agent_sessions named where named.id = t.to_id for key share;
+  if not found then
+    perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.to_id));
+  end if;
+end if;
+if (tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind)) and ('session' = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and t.to_id is not null) then
+  perform 1 from public.agent_sessions named where named.id = t.to_id for key share;
+  if not found then
+    perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.to_id));
+  end if;
+end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.graph_nodes p where t.to_kind <> 'value' and p.kind = t.from_kind and p.id = t.from_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.agent_sessions p where t.to_kind <> 'value' and t.from_kind = 'session' and p.id = t.from_id and not exists (select from public.graph_nodes node where node.kind = 'session' and node.id = t.from_id) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind or new.to_kind is distinct from old.to_kind) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or new.copied_reader_people is null then
+  perform 1 from public.graph_nodes p where t.to_kind = 'value' and p.kind = t.from_kind and p.id = t.from_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.issues p where t.to_kind = 'issue' and p.key = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.artifacts p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.artifacts p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.messages p where t.to_kind = 'message' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.messages p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.check_results p where t.to_kind = 'result' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.components p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.handoffs p where t.to_kind = 'handoff' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.projects p where t.to_kind = 'project' and p.key = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.agent_sessions p where t.to_kind = 'session' and p.id = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or new.copied_reader_people is null then
+  perform 1 from public.graph_nodes p where p.kind = t.from_kind and p.id = t.from_id for key share;
+end if;
 if tg_op = 'INSERT' or new.copied_reader_people is null or was_unfilled or copy_replacing then
   new.copied_reader_people := array(select distinct person from (select unnest(new.copied_reader_people) as person union all select p.reader_person as person from public.graph_nodes p where t.to_kind = 'value' and p.kind = t.from_kind and p.id = t.from_id and p.reader_person is not null union all select p.reader_person as person from public.graph_nodes p where p.kind = t.from_kind and p.id = t.from_id and p.reader_person is not null) readers where person is not null order by person);
 end if;
@@ -362,12 +971,15 @@ t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
 select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, case when not (not exists (select from public.issues p where (t.to_kind = 'issue' and p.key = t.to_id) and (p.project_key is null)) and not exists (select from public.artifacts p where (t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id)) and (p.subject_project is null and p.owner is null)) and not exists (select from public.artifacts p where (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1)) and (p.subject_project is null and p.owner is null)) and not exists (select from public.comments p where (t.to_kind = 'comment' and p.id::text = t.to_id) and ((p.project_key is null and p.owner is null) or p.target_project_keys is null)) and not exists (select from public.comments p where (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) and ((p.project_key is null and p.owner is null) or p.target_project_keys is null)) and not exists (select from public.asks p where (t.to_kind = 'ask' and p.id::text = t.to_id) and (p.project_key is null and p.owner is null)) and not exists (select from public.asks p where (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) and (p.project_key is null and p.owner is null)) and not exists (select from public.messages p where (t.to_kind = 'message' and p.id::text = t.to_id) and ((p.project_key is null and p.owner is null) or p.target_project_keys is null)) and not exists (select from public.messages p where (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) and ((p.project_key is null and p.owner is null) or p.target_project_keys is null)) and not exists (select from public.check_results p where (t.to_kind = 'result' and p.id::text = t.to_id) and ((p.project_key is null) or p.target_project_keys is null)) and not exists (select from public.components p where (t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id) and (p.project_key is null)) and not exists (select from public.handoffs p where (t.to_kind = 'handoff' and p.id::text = t.to_id) and (p.project_key is null)) and not exists (select from public.projects p where (t.to_kind = 'project' and p.key = t.to_id) and (p.key is null)) and not exists (select from public.agent_sessions p where (t.to_kind = 'session' and p.id = t.to_id) and (p.project_key is null and p.owner is null)) and not exists (select from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id) and ((p.subject_project is null and p.owner is null) or p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (not exists (select from public.graph_nodes p where (t.to_kind = 'value' and p.kind = t.from_kind and p.id = t.from_id) and ((p.subject_project is null and p.owner is null) or p.target_project_keys is null)) and not exists (select from public.graph_nodes p where (p.kind = t.from_kind and p.id = t.from_id) and ((p.subject_project is null and p.owner is null) or p.target_project_keys is null)))) then null::text[] else array(select distinct targets.project from (select p.project_key as project from public.issues p where t.to_kind = 'issue' and p.key = t.to_id union all select p.subject_project as project from public.artifacts p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id) union all select p.subject_project as project from public.artifacts p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1) union all select p.project_key as project from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id union all select p.project_key as project from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) union all select p.project_key as project from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id union all select p.project_key as project from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) union all select p.project_key as project from public.messages p where t.to_kind = 'message' and p.id::text = t.to_id union all select p.project_key as project from public.messages p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) union all select p.project_key as project from public.check_results p where t.to_kind = 'result' and p.id::text = t.to_id union all select p.project_key as project from public.components p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id union all select p.project_key as project from public.handoffs p where t.to_kind = 'handoff' and p.id::text = t.to_id union all select p.key as project from public.projects p where t.to_kind = 'project' and p.key = t.to_id union all select p.project_key as project from public.agent_sessions p where t.to_kind = 'session' and p.id = t.to_id union all select p.subject_project as project from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id union all select unnest(t.copied_project_keys) as project union all select project from (select unnest(p.target_project_keys) as project from public.graph_nodes p where p.kind = t.from_kind and p.id = t.from_id) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.parties as parties from public.artifacts p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id) and p.subject_project is null and p.owner is not null union all select p.parties as parties from public.artifacts p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1) and p.subject_project is null and p.owner is not null union all select p.parties as parties from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id and p.project_key is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id and p.reader_person is not null union all select p.parties as parties from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.project_key is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.reader_person is not null union all select p.parties as parties from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id and p.project_key is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id and p.reader_person is not null union all select p.parties as parties from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.project_key is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.reader_person is not null union all select p.parties as parties from public.messages p where t.to_kind = 'message' and p.id::text = t.to_id and p.project_key is null and p.owner is not null union all select p.parties as parties from public.messages p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.project_key is null and p.owner is not null union all select p.parties as parties from public.agent_sessions p where t.to_kind = 'session' and p.id = t.to_id and p.project_key is null and p.owner is not null union all select p.subject_parties as parties from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id and p.subject_project is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id and p.reader_person is not null union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select p.target_parties as parties from public.graph_nodes p where p.kind = t.from_kind and p.id = t.from_id and p.target_owner_required union all select array['person:' || p.reader_person] as parties from public.graph_nodes p where p.kind = t.from_kind and p.id = t.from_id and p.reader_person is not null) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from public.artifacts p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id) and p.subject_project is null and p.owner is not null union all select p.parties as parties from public.artifacts p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1) and p.subject_project is null and p.owner is not null union all select p.parties as parties from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id and p.project_key is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id and p.reader_person is not null union all select p.parties as parties from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.project_key is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.reader_person is not null union all select p.parties as parties from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id and p.project_key is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id and p.reader_person is not null union all select p.parties as parties from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.project_key is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.reader_person is not null union all select p.parties as parties from public.messages p where t.to_kind = 'message' and p.id::text = t.to_id and p.project_key is null and p.owner is not null union all select p.parties as parties from public.messages p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.project_key is null and p.owner is not null union all select p.parties as parties from public.agent_sessions p where t.to_kind = 'session' and p.id = t.to_id and p.project_key is null and p.owner is not null union all select p.subject_parties as parties from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id and p.subject_project is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id and p.reader_person is not null union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select p.target_parties as parties from public.graph_nodes p where p.kind = t.from_kind and p.id = t.from_id and p.target_owner_required union all select array['person:' || p.reader_person] as parties from public.graph_nodes p where p.kind = t.from_kind and p.id = t.from_id and p.reader_person is not null) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
 		where not exists (select from (select p.parties as parties from public.artifacts p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id) and p.subject_project is null and p.owner is not null union all select p.parties as parties from public.artifacts p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1) and p.subject_project is null and p.owner is not null union all select p.parties as parties from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id and p.project_key is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id and p.reader_person is not null union all select p.parties as parties from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.project_key is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.reader_person is not null union all select p.parties as parties from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id and p.project_key is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id and p.reader_person is not null union all select p.parties as parties from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.project_key is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.reader_person is not null union all select p.parties as parties from public.messages p where t.to_kind = 'message' and p.id::text = t.to_id and p.project_key is null and p.owner is not null union all select p.parties as parties from public.messages p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.project_key is null and p.owner is not null union all select p.parties as parties from public.agent_sessions p where t.to_kind = 'session' and p.id = t.to_id and p.project_key is null and p.owner is not null union all select p.subject_parties as parties from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id and p.subject_project is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id and p.reader_person is not null union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select p.target_parties as parties from public.graph_nodes p where p.kind = t.from_kind and p.id = t.from_id and p.target_owner_required union all select array['person:' || p.reader_person] as parties from public.graph_nodes p where p.kind = t.from_kind and p.id = t.from_id and p.reader_person is not null) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, (select case when count(distinct person) > 1 then '' else min(person) end from (select p.reader_person as person from public.graph_nodes p where t.to_kind <> 'value' and p.kind = t.from_kind and p.id = t.from_id and p.reader_person is not null union all select p.reader_person as person from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id and p.reader_person is not null union all select p.reader_person as person from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.reader_person is not null union all select p.reader_person as person from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id and p.reader_person is not null union all select p.reader_person as person from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.reader_person is not null union all select p.reader_person as person from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id and p.reader_person is not null union all select unnest(t.copied_reader_people) as person union all select person from (select p.reader_person as person from public.graph_nodes p where t.to_kind = 'value' and p.kind = t.from_kind and p.id = t.from_id and p.reader_person is not null union all select p.reader_person as person from public.graph_nodes p where p.kind = t.from_kind and p.id = t.from_id and p.reader_person is not null) source where t.copied_reader_people is null or array_position(t.copied_project_keys, null) is not null) readers) as key_reader_person from (values (0)) one left join lateral (
-		select * from (select 0 as place, (p.subject_project)::text as project, (p.owner)::text as owner, (p.subject_parties)::text[] as parties from public.graph_nodes p where t.to_kind <> 'value' and p.kind = t.from_kind and p.id = t.from_id union all select 1 as place, (p.subject_project)::text as project, (p.owner)::text as owner, (p.subject_parties)::text[] as parties from public.graph_nodes p where t.to_kind = 'value' and p.kind = t.from_kind and p.id = t.from_id union all select 2 as place, (null::text)::text as project, (case t.who ->> 'kind' when 'session' then 'session:' || (t.who ->> 'id') when 'user' then 'person:' || (t.who ->> 'id') else 'deployment' end)::text as owner, (array(select distinct person from unnest(array[(case t.who ->> 'kind' when 'session' then 'session:' || (t.who ->> 'id') when 'user' then 'person:' || (t.who ->> 'id') else 'deployment' end)::text]) person where person like 'person:%'))::text[] as parties ) homes
+		select * from (select 0 as place, (p.subject_project)::text as project, (p.owner)::text as owner, (p.subject_parties)::text[] as parties from public.graph_nodes p where t.to_kind <> 'value' and p.kind = t.from_kind and p.id = t.from_id union all select 1 as place, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.agent_sessions p where t.to_kind <> 'value' and t.from_kind = 'session' and p.id = t.from_id and not exists (select from public.graph_nodes node where node.kind = 'session' and node.id = t.from_id) union all select 2 as place, (p.subject_project)::text as project, (p.owner)::text as owner, (p.subject_parties)::text[] as parties from public.graph_nodes p where t.to_kind = 'value' and p.kind = t.from_kind and p.id = t.from_id union all select 3 as place, (null::text)::text as project, (case t.who ->> 'kind' when 'session' then 'session:' || (t.who ->> 'id') when 'user' then 'person:' || (t.who ->> 'id') else 'deployment' end)::text as owner, (array(select distinct person from unnest(array[(case t.who ->> 'kind' when 'session' then 'session:' || (t.who ->> 'id') when 'user' then 'person:' || (t.who ->> 'id') else 'deployment' end)::text]) person where person like 'person:%'))::text[] as parties ) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
 else
+t.project_key := old.project_key;
+t.owner := old.owner;
+t.parties := old.parties;
 select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, case when not (not exists (select from public.issues p where (t.to_kind = 'issue' and p.key = t.to_id) and (p.project_key is null)) and not exists (select from public.artifacts p where (t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id)) and (p.subject_project is null and p.owner is null)) and not exists (select from public.artifacts p where (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1)) and (p.subject_project is null and p.owner is null)) and not exists (select from public.comments p where (t.to_kind = 'comment' and p.id::text = t.to_id) and ((p.project_key is null and p.owner is null) or p.target_project_keys is null)) and not exists (select from public.comments p where (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) and ((p.project_key is null and p.owner is null) or p.target_project_keys is null)) and not exists (select from public.asks p where (t.to_kind = 'ask' and p.id::text = t.to_id) and (p.project_key is null and p.owner is null)) and not exists (select from public.asks p where (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) and (p.project_key is null and p.owner is null)) and not exists (select from public.messages p where (t.to_kind = 'message' and p.id::text = t.to_id) and ((p.project_key is null and p.owner is null) or p.target_project_keys is null)) and not exists (select from public.messages p where (t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)) and ((p.project_key is null and p.owner is null) or p.target_project_keys is null)) and not exists (select from public.check_results p where (t.to_kind = 'result' and p.id::text = t.to_id) and ((p.project_key is null) or p.target_project_keys is null)) and not exists (select from public.components p where (t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id) and (p.project_key is null)) and not exists (select from public.handoffs p where (t.to_kind = 'handoff' and p.id::text = t.to_id) and (p.project_key is null)) and not exists (select from public.projects p where (t.to_kind = 'project' and p.key = t.to_id) and (p.key is null)) and not exists (select from public.agent_sessions p where (t.to_kind = 'session' and p.id = t.to_id) and (p.project_key is null and p.owner is null)) and not exists (select from public.graph_nodes p where (p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id) and ((p.subject_project is null and p.owner is null) or p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (not exists (select from public.graph_nodes p where (t.to_kind = 'value' and p.kind = t.from_kind and p.id = t.from_id) and ((p.subject_project is null and p.owner is null) or p.target_project_keys is null)) and not exists (select from public.graph_nodes p where (p.kind = t.from_kind and p.id = t.from_id) and ((p.subject_project is null and p.owner is null) or p.target_project_keys is null)))) then null::text[] else array(select distinct targets.project from (select p.project_key as project from public.issues p where t.to_kind = 'issue' and p.key = t.to_id union all select p.subject_project as project from public.artifacts p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id) union all select p.subject_project as project from public.artifacts p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1) union all select p.project_key as project from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id union all select p.project_key as project from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) union all select p.project_key as project from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id union all select p.project_key as project from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) union all select p.project_key as project from public.messages p where t.to_kind = 'message' and p.id::text = t.to_id union all select p.project_key as project from public.messages p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) union all select p.project_key as project from public.check_results p where t.to_kind = 'result' and p.id::text = t.to_id union all select p.project_key as project from public.components p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id union all select p.project_key as project from public.handoffs p where t.to_kind = 'handoff' and p.id::text = t.to_id union all select p.key as project from public.projects p where t.to_kind = 'project' and p.key = t.to_id union all select p.project_key as project from public.agent_sessions p where t.to_kind = 'session' and p.id = t.to_id union all select p.subject_project as project from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.parties as parties from public.artifacts p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id) and p.subject_project is null and p.owner is not null union all select p.parties as parties from public.artifacts p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1) and p.subject_project is null and p.owner is not null union all select p.parties as parties from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id and p.project_key is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id and p.reader_person is not null union all select p.parties as parties from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.project_key is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.reader_person is not null union all select p.parties as parties from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id and p.project_key is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id and p.reader_person is not null union all select p.parties as parties from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.project_key is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.reader_person is not null union all select p.parties as parties from public.messages p where t.to_kind = 'message' and p.id::text = t.to_id and p.project_key is null and p.owner is not null union all select p.parties as parties from public.messages p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.project_key is null and p.owner is not null union all select p.parties as parties from public.agent_sessions p where t.to_kind = 'session' and p.id = t.to_id and p.project_key is null and p.owner is not null union all select p.subject_parties as parties from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id and p.subject_project is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id and p.reader_person is not null union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.parties as parties from public.artifacts p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id) and p.subject_project is null and p.owner is not null union all select p.parties as parties from public.artifacts p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1) and p.subject_project is null and p.owner is not null union all select p.parties as parties from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id and p.project_key is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id and p.reader_person is not null union all select p.parties as parties from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.project_key is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.reader_person is not null union all select p.parties as parties from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id and p.project_key is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id and p.reader_person is not null union all select p.parties as parties from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.project_key is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.reader_person is not null union all select p.parties as parties from public.messages p where t.to_kind = 'message' and p.id::text = t.to_id and p.project_key is null and p.owner is not null union all select p.parties as parties from public.messages p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.project_key is null and p.owner is not null union all select p.parties as parties from public.agent_sessions p where t.to_kind = 'session' and p.id = t.to_id and p.project_key is null and p.owner is not null union all select p.subject_parties as parties from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id and p.subject_project is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id and p.reader_person is not null union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
 		where not exists (select from (select p.parties as parties from public.artifacts p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id) and p.subject_project is null and p.owner is not null union all select p.parties as parties from public.artifacts p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1) and p.subject_project is null and p.owner is not null union all select p.parties as parties from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id and p.project_key is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id and p.reader_person is not null union all select p.parties as parties from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.project_key is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.reader_person is not null union all select p.parties as parties from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id and p.project_key is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id and p.reader_person is not null union all select p.parties as parties from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.project_key is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.reader_person is not null union all select p.parties as parties from public.messages p where t.to_kind = 'message' and p.id::text = t.to_id and p.project_key is null and p.owner is not null union all select p.parties as parties from public.messages p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.project_key is null and p.owner is not null union all select p.parties as parties from public.agent_sessions p where t.to_kind = 'session' and p.id = t.to_id and p.project_key is null and p.owner is not null union all select p.subject_parties as parties from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id and p.subject_project is null and p.owner is not null union all select array['person:' || p.reader_person] as parties from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id and p.reader_person is not null union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, (select case when count(distinct person) > 1 then '' else min(person) end from (select p.reader_person as person from public.graph_nodes p where t.to_kind <> 'value' and p.kind = t.from_kind and p.id = t.from_id and p.reader_person is not null union all select p.reader_person as person from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id and p.reader_person is not null union all select p.reader_person as person from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.reader_person is not null union all select p.reader_person as person from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id and p.reader_person is not null union all select p.reader_person as person from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) and p.reader_person is not null union all select p.reader_person as person from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id and p.reader_person is not null union all select unnest(t.copied_reader_people) as person) readers) as key_reader_person from (values (0)) one left join lateral (
-		select * from (select 0 as place, (p.subject_project)::text as project, (p.owner)::text as owner, (p.subject_parties)::text[] as parties from public.graph_nodes p where t.to_kind <> 'value' and p.kind = t.from_kind and p.id = t.from_id union all select 1 as place, (t.project_key)::text as project, (t.owner)::text as owner, (t.parties)::text[] as parties  union all select 2 as place, (null::text)::text as project, (case t.who ->> 'kind' when 'session' then 'session:' || (t.who ->> 'id') when 'user' then 'person:' || (t.who ->> 'id') else 'deployment' end)::text as owner, (array(select distinct person from unnest(array[(case t.who ->> 'kind' when 'session' then 'session:' || (t.who ->> 'id') when 'user' then 'person:' || (t.who ->> 'id') else 'deployment' end)::text]) person where person like 'person:%'))::text[] as parties ) homes
+		select * from (select 0 as place, (p.subject_project)::text as project, (p.owner)::text as owner, (p.subject_parties)::text[] as parties from public.graph_nodes p where t.to_kind <> 'value' and p.kind = t.from_kind and p.id = t.from_id union all select 1 as place, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.agent_sessions p where t.to_kind <> 'value' and t.from_kind = 'session' and p.id = t.from_id and not exists (select from public.graph_nodes node where node.kind = 'session' and node.id = t.from_id) union all select 2 as place, (t.project_key)::text as project, (t.owner)::text as owner, (t.parties)::text[] as parties  union all select 3 as place, (null::text)::text as project, (case t.who ->> 'kind' when 'session' then 'session:' || (t.who ->> 'id') when 'user' then 'person:' || (t.who ->> 'id') else 'deployment' end)::text as owner, (array(select distinct person from unnest(array[(case t.who ->> 'kind' when 'session' then 'session:' || (t.who ->> 'id') when 'user' then 'person:' || (t.who ->> 'id') else 'deployment' end)::text]) person where person like 'person:%'))::text[] as parties ) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
 end if;
 new.project_key := k.key_project_key;
@@ -381,18 +993,15 @@ return new;
 end
 $$;
 revoke all on function public.graph_tuples_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update on public.graph_tuples for each row execute function public.graph_tuples_row_security_stamp();
-alter table only "public"."graph_tuples" enable row level security;
-create policy dispatch_row_security on "public"."graph_tuples" to dispatch_app using ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open()))))) with check ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open())))));
-create policy dispatch_other_roles on "public"."graph_tuples" using (not (select public.dispatch_request_role()));
-alter table "public"."issue_resolved" add column if not exists "project_key" text;
 create or replace function public.issue_resolved_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.issue_resolved; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.project_key is null; end if;
 t := new;
-perform 1 from public.issues p where p.key = t.issue_key for key share;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.issue_key is distinct from old.issue_key) then
+  perform 1 from public.issues p where p.key = t.issue_key for key share;
+end if;
 if tg_op = 'INSERT' or was_unfilled or replacing then
 select * into k from (select home.project as key_project_key from (values (0)) one left join lateral (
 		select * from (select 0 as place, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from public.issues p where p.key = t.issue_key) homes
@@ -407,41 +1016,360 @@ return new;
 end
 $$;
 revoke all on function public.issue_resolved_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update on public.issue_resolved for each row execute function public.issue_resolved_row_security_stamp();
-alter table only "public"."issue_resolved" enable row level security;
-create policy dispatch_row_security on "public"."issue_resolved" to dispatch_app using (("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and ((select public.dispatch_viewer_open()))))) with check (("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and ((select public.dispatch_viewer_open())))));
-create policy dispatch_other_roles on "public"."issue_resolved" using (not (select public.dispatch_request_role()));
-alter table "public"."message_block_refs" add column if not exists "project_key" text;
-alter table "public"."message_block_refs" add column if not exists "owner" text;
-alter table "public"."message_block_refs" add column if not exists "parties" text[];
-alter table "public"."message_block_refs" add column if not exists "target_project_key" text;
-alter table "public"."message_block_refs" add column if not exists "target_owner_required" boolean;
-alter table "public"."message_block_refs" add column if not exists "target_parties" text[];
-alter table "public"."message_block_refs" add column if not exists "reader_person" text;
-alter table "public"."message_block_refs" add column if not exists copied_project_keys text[], add column if not exists copied_owner_required boolean, add column if not exists copied_parties text[];
-alter table "public"."message_block_refs" add column if not exists copied_reader_people text[];
+create or replace function public.merge_bot_outcomes_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.merge_bot_outcomes; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+  perform 1 from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.merge_bot_outcomes_row_security_stamp() from public;
+create or replace function public.merge_bot_pull_request_claims_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.merge_bot_pull_request_claims; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+  perform 1 from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.body_issue_key is distinct from old.body_issue_key) then
+  perform 1 from public.issues p where p.key = t.body_issue_key for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null)) and not exists (select from public.issues p where (p.key = t.body_issue_key) and (p.project_key is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select p.project_key as project from public.issues p where p.key = t.body_issue_key union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null)) and not exists (select from public.issues p where (p.key = t.body_issue_key) and (p.project_key is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select p.project_key as project from public.issues p where p.key = t.body_issue_key union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.merge_bot_pull_request_claims_row_security_stamp() from public;
+create or replace function public.merge_bot_staging_left_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.merge_bot_staging_left; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+  perform 1 from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.issue_key is distinct from old.issue_key) then
+  perform 1 from public.issues p where p.key = t.issue_key for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null)) and not exists (select from public.issues p where (p.key = t.issue_key) and (p.project_key is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select p.project_key as project from public.issues p where p.key = t.issue_key union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null)) and not exists (select from public.issues p where (p.key = t.issue_key) and (p.project_key is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select p.project_key as project from public.issues p where p.key = t.issue_key union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.merge_bot_staging_left_row_security_stamp() from public;
+create or replace function public.merge_bot_tells_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.merge_bot_tells; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+  perform 1 from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.merge_bot_tells_row_security_stamp() from public;
+create or replace function public.merge_bot_tree_checks_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.merge_bot_tree_checks; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.head_sha is distinct from old.head_sha or new.repo is distinct from old.repo) then
+  perform 1 from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.members is distinct from old.members or new.repo is distinct from old.repo) then
+  perform 1 from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and exists (select 1 from jsonb_array_elements(coalesce(t.members, '[]'::jsonb)) member where (member ->> 'number')::int = p.number) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+  perform 1 from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha))) and (p.target_project_keys is null)) and not exists (select from public.pull_request_heads p where (lower(p.repo) = lower(t.repo) and exists (select 1 from jsonb_array_elements(coalesce(t.members, '[]'::jsonb)) member where (member ->> 'number')::int = p.number)) and (p.target_project_keys is null)) and not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) union all select unnest(p.target_project_keys) as project from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and exists (select 1 from jsonb_array_elements(coalesce(t.members, '[]'::jsonb)) member where (member ->> 'number')::int = p.number) union all select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and exists (select 1 from jsonb_array_elements(coalesce(t.members, '[]'::jsonb)) member where (member ->> 'number')::int = p.number) and p.target_owner_required union all select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and exists (select 1 from jsonb_array_elements(coalesce(t.members, '[]'::jsonb)) member where (member ->> 'number')::int = p.number) and p.target_owner_required union all select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and exists (select 1 from jsonb_array_elements(coalesce(t.members, '[]'::jsonb)) member where (member ->> 'number')::int = p.number) and p.target_owner_required union all select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha))) and (p.target_project_keys is null)) and not exists (select from public.pull_request_heads p where (lower(p.repo) = lower(t.repo) and exists (select 1 from jsonb_array_elements(coalesce(t.members, '[]'::jsonb)) member where (member ->> 'number')::int = p.number)) and (p.target_project_keys is null)) and not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) union all select unnest(p.target_project_keys) as project from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and exists (select 1 from jsonb_array_elements(coalesce(t.members, '[]'::jsonb)) member where (member ->> 'number')::int = p.number) union all select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and exists (select 1 from jsonb_array_elements(coalesce(t.members, '[]'::jsonb)) member where (member ->> 'number')::int = p.number) and p.target_owner_required union all select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and exists (select 1 from jsonb_array_elements(coalesce(t.members, '[]'::jsonb)) member where (member ->> 'number')::int = p.number) and p.target_owner_required union all select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha)) and p.target_owner_required union all select p.target_parties as parties from public.pull_request_heads p where lower(p.repo) = lower(t.repo) and exists (select 1 from jsonb_array_elements(coalesce(t.members, '[]'::jsonb)) member where (member ->> 'number')::int = p.number) and p.target_owner_required union all select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.merge_bot_tree_checks_row_security_stamp() from public;
+create or replace function public.merge_window_events_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.merge_window_events; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+  perform 1 from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.merge_window_events_row_security_stamp() from public;
+create or replace function public.merge_window_label_writes_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.merge_window_label_writes; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+  perform 1 from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.merge_window_label_writes_row_security_stamp() from public;
+create or replace function public.merge_window_stack_lending_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.merge_window_stack_lending; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.lender_issue is distinct from old.lender_issue or new.lower_issue is distinct from old.lower_issue) then
+  perform 1 from public.issues p where p.key in (t.lower_issue, t.lender_issue) for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.issues p where (p.key in (t.lower_issue, t.lender_issue)) and (p.project_key is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select p.project_key as project from public.issues p where p.key in (t.lower_issue, t.lender_issue) union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.issues p where (p.key in (t.lower_issue, t.lender_issue)) and (p.project_key is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select p.project_key as project from public.issues p where p.key in (t.lower_issue, t.lender_issue) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.merge_window_stack_lending_row_security_stamp() from public;
 create or replace function public.message_block_refs_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.message_block_refs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.project_key is null and old.owner is null) or old.target_project_key is null; end if;
 t := new;
-perform 1 from public.messages p where p.id = t.message_id for key share;
-perform 1 from public.issues p where t.to_kind = 'issue' and p.key = t.to_id for key share;
-perform 1 from public.artifacts p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id) for key share;
-perform 1 from public.artifacts p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1) for key share;
-perform 1 from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id for key share;
-perform 1 from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
-perform 1 from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id for key share;
-perform 1 from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
-perform 1 from public.messages p where t.to_kind = 'message' and p.id::text = t.to_id for key share;
-perform 1 from public.messages p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
-perform 1 from public.check_results p where t.to_kind = 'result' and p.id::text = t.to_id for key share;
-perform 1 from public.components p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id for key share;
-perform 1 from public.handoffs p where t.to_kind = 'handoff' and p.id::text = t.to_id for key share;
-perform 1 from public.projects p where t.to_kind = 'project' and p.key = t.to_id for key share;
-perform 1 from public.agent_sessions p where t.to_kind = 'session' and p.id = t.to_id for key share;
-perform 1 from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id for key share;
+if (tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind)) and (t.to_kind = 'session' and t.to_id is not null) then
+  perform 1 from public.agent_sessions named where named.id = t.to_id for key share;
+  if not found then
+    perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.to_id));
+  end if;
+end if;
+if (tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind)) and ('session' = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and t.to_id is not null) then
+  perform 1 from public.agent_sessions named where named.id = t.to_id for key share;
+  if not found then
+    perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.to_id));
+  end if;
+end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.message_id is distinct from old.message_id) then
+  perform 1 from public.messages p where p.id = t.message_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.issues p where t.to_kind = 'issue' and p.key = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.artifacts p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.artifacts p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.messages p where t.to_kind = 'message' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.messages p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.check_results p where t.to_kind = 'result' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.components p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.handoffs p where t.to_kind = 'handoff' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.projects p where t.to_kind = 'project' and p.key = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.agent_sessions p where t.to_kind = 'session' and p.id = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id for key share;
+end if;
 if tg_op = 'INSERT' or new.copied_reader_people is null or was_unfilled or copy_replacing then
   new.copied_reader_people := array(select distinct person from (select unnest(new.copied_reader_people) as person union all select null::text as person where false) readers where person is not null order by person);
 end if;
@@ -478,18 +1406,15 @@ return new;
 end
 $$;
 revoke all on function public.message_block_refs_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update on public.message_block_refs for each row execute function public.message_block_refs_row_security_stamp();
-alter table only "public"."message_block_refs" enable row level security;
-create policy dispatch_row_security on "public"."message_block_refs" to dispatch_app using ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("target_project_key" = '' or "target_project_key" = any(((select public.dispatch_viewer_projects()))::text[])) or ("target_project_key" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open()))))) with check ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("target_project_key" = '' or "target_project_key" = any(((select public.dispatch_viewer_projects()))::text[])) or ("target_project_key" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open())))));
-create policy dispatch_other_roles on "public"."message_block_refs" using (not (select public.dispatch_request_role()));
-alter table "public"."priority_members" add column if not exists "project_key" text;
 create or replace function public.priority_members_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.priority_members; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.project_key is null; end if;
 t := new;
-perform 1 from public.issues p where p.key = t.issue_key for key share;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.issue_key is distinct from old.issue_key) then
+  perform 1 from public.issues p where p.key = t.issue_key for key share;
+end if;
 if tg_op = 'INSERT' or was_unfilled or replacing then
 select * into k from (select home.project as key_project_key from (values (0)) one left join lateral (
 		select * from (select 0 as place, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from public.issues p where p.key = t.issue_key) homes
@@ -504,15 +1429,8 @@ return new;
 end
 $$;
 revoke all on function public.priority_members_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update on public.priority_members for each row execute function public.priority_members_row_security_stamp();
-alter table only "public"."priority_members" enable row level security;
-create policy dispatch_row_security on "public"."priority_members" to dispatch_app using (("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and ((select public.dispatch_viewer_open()))))) with check (("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and ((select public.dispatch_viewer_open())))));
-create policy dispatch_other_roles on "public"."priority_members" using (not (select public.dispatch_request_role()));
-alter table "public"."priority_nodes" add column if not exists "project_key" text;
-alter table "public"."priority_nodes" add column if not exists "owner" text;
-alter table "public"."priority_nodes" add column if not exists "parties" text[];
 create or replace function public.priority_nodes_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.priority_nodes; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.project_key is null and old.owner is null; end if;
@@ -533,27 +1451,24 @@ return new;
 end
 $$;
 revoke all on function public.priority_nodes_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update on public.priority_nodes for each row execute function public.priority_nodes_row_security_stamp();
-alter table only "public"."priority_nodes" enable row level security;
-create policy dispatch_row_security on "public"."priority_nodes" to dispatch_app using (("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[]))))) with check (("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))));
-create policy dispatch_other_roles on "public"."priority_nodes" using (not (select public.dispatch_request_role()));
-alter table "public"."priority_tuples" add column if not exists "project_key" text;
-alter table "public"."priority_tuples" add column if not exists "owner" text;
-alter table "public"."priority_tuples" add column if not exists "parties" text[];
-alter table "public"."priority_tuples" add column if not exists "target_project_keys" text[];
-alter table "public"."priority_tuples" add column if not exists "target_owner_required" boolean;
-alter table "public"."priority_tuples" add column if not exists "target_parties" text[];
-alter table "public"."priority_tuples" add column if not exists copied_project_keys text[], add column if not exists copied_owner_required boolean, add column if not exists copied_parties text[];
 create or replace function public.priority_tuples_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.priority_tuples; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.project_key is null and old.owner is null) or old.target_project_keys is null; end if;
 t := new;
-perform 1 from public.issues p where t.from_kind = 'issue' and p.key = t.from_id for key share;
-perform 1 from public.priority_nodes p where p.kind = t.from_kind and p.id = t.from_id for key share;
-perform 1 from public.issues p where t.to_kind = 'issue' and p.key = t.to_id for key share;
-perform 1 from public.priority_nodes p where p.kind = t.to_kind and p.id = t.to_id for key share;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind) then
+  perform 1 from public.issues p where t.from_kind = 'issue' and p.key = t.from_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind) then
+  perform 1 from public.priority_nodes p where p.kind = t.from_kind and p.id = t.from_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.issues p where t.to_kind = 'issue' and p.key = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.priority_nodes p where p.kind = t.to_kind and p.id = t.to_id for key share;
+end if;
 if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
   new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
   if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
@@ -585,55 +1500,457 @@ return new;
 end
 $$;
 revoke all on function public.priority_tuples_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update on public.priority_tuples for each row execute function public.priority_tuples_row_security_stamp();
-alter table only "public"."priority_tuples" enable row level security;
-create policy dispatch_row_security on "public"."priority_tuples" to dispatch_app using (("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and (("target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open()))))) with check (("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and (("target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open())))));
-create policy dispatch_other_roles on "public"."priority_tuples" using (not (select public.dispatch_request_role()));
-alter table "public"."refs" add column if not exists "project_key" text;
-alter table "public"."refs" add column if not exists "owner" text;
-alter table "public"."refs" add column if not exists "parties" text[];
-alter table "public"."refs" add column if not exists "target_project_keys" text[];
-alter table "public"."refs" add column if not exists "target_owner_required" boolean;
-alter table "public"."refs" add column if not exists "target_parties" text[];
-alter table "public"."refs" add column if not exists "reader_person" text;
-alter table "public"."refs" add column if not exists copied_project_keys text[], add column if not exists copied_owner_required boolean, add column if not exists copied_parties text[];
-alter table "public"."refs" add column if not exists copied_reader_people text[];
+create or replace function public.pull_request_attribution_moves_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.pull_request_attribution_moves; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.from_key is distinct from old.from_key or new.to_key is distinct from old.to_key) then
+  perform 1 from public.issues p where p.key in (t.from_key, t.to_key) for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.issues p where (p.key in (t.from_key, t.to_key)) and (p.project_key is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select p.project_key as project from public.issues p where p.key in (t.from_key, t.to_key) union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.issues p where (p.key in (t.from_key, t.to_key)) and (p.project_key is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select p.project_key as project from public.issues p where p.key in (t.from_key, t.to_key) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.pull_request_attribution_moves_row_security_stamp() from public;
+create or replace function public.pull_request_event_window_checks_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.pull_request_event_window_checks; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+  perform 1 from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.pull_request_event_window_checks_row_security_stamp() from public;
+create or replace function public.pull_request_former_heads_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.pull_request_former_heads; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+  perform 1 from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.pull_request_former_heads_row_security_stamp() from public;
+create or replace function public.pull_request_heads_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.pull_request_heads; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.issue_key is distinct from old.issue_key) then
+  perform 1 from public.issues p where p.key = t.issue_key for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.issues p where (p.key = t.issue_key) and (p.project_key is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select p.project_key as project from public.issues p where p.key = t.issue_key union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.issues p where (p.key = t.issue_key) and (p.project_key is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select p.project_key as project from public.issues p where p.key = t.issue_key union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.pull_request_heads_row_security_stamp() from public;
+create or replace function public.pull_request_link_reads_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.pull_request_link_reads; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+  perform 1 from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.pull_request_link_reads_row_security_stamp() from public;
+create or replace function public.pull_request_reads_owed_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.pull_request_reads_owed; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+  perform 1 from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.pull_request_reads_owed_row_security_stamp() from public;
+create or replace function public.pull_request_reviews_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.pull_request_reviews; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+  perform 1 from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.pull_request_reviews_row_security_stamp() from public;
+create or replace function public.pull_request_window_checks_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.pull_request_window_checks; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+  perform 1 from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.pull_request_window_checks_row_security_stamp() from public;
+create or replace function public.pull_request_window_facts_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.pull_request_window_facts; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+  perform 1 from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.pull_request_window_facts_row_security_stamp() from public;
+create or replace function public.pull_request_window_files_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare t public.pull_request_window_files; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.target_project_keys is null; end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+  perform 1 from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) for key share;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+  new.copied_owner_required := exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied);
+end if;
+t := new;
+if tg_op = 'INSERT' or was_unfilled or replacing then
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project union all select project from (select null::text as project where false) source where t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required union all select parties from (select null::text[] as parties where false) source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+else
+select * into k from (select case when not (not exists (select from public.pull_request_heads p where (p.number = t.number and lower(p.repo) = lower(t.repo)) and (p.target_project_keys is null))) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(p.target_project_keys) as project from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from public.pull_request_heads p where p.number = t.number and lower(p.repo) = lower(t.repo) and p.target_owner_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one) expected;
+end if;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.pull_request_window_files_row_security_stamp() from public;
 create or replace function public.refs_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.refs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.project_key is null and old.owner is null) or old.target_project_keys is null; end if;
 t := new;
-perform 1 from public.issues p where t.from_kind = 'issue' and p.key = t.from_id for key share;
-perform 1 from public.artifacts p where t.from_kind in ('artifact', 'document') and (p.ref_key = t.from_id or p.id::text = t.from_id) for key share;
-perform 1 from public.artifacts p where t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.from_id, '#', 1) for key share;
-perform 1 from public.comments p where t.from_kind = 'comment' and p.id::text = t.from_id for key share;
-perform 1 from public.comments p where t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.from_id like 'comment/%' and p.id::text = split_part(split_part(t.from_id, '#', 1), '/', 2) for key share;
-perform 1 from public.asks p where t.from_kind = 'ask' and p.id::text = t.from_id for key share;
-perform 1 from public.asks p where t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.from_id like 'ask/%' and p.id::text = split_part(split_part(t.from_id, '#', 1), '/', 2) for key share;
-perform 1 from public.messages p where t.from_kind = 'message' and p.id::text = t.from_id for key share;
-perform 1 from public.messages p where t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.from_id like 'message/%' and p.id::text = split_part(split_part(t.from_id, '#', 1), '/', 2) for key share;
-perform 1 from public.check_results p where t.from_kind = 'result' and p.id::text = t.from_id for key share;
-perform 1 from public.components p where t.from_kind = 'component' and p.project_key || '/' || p.id = t.from_id for key share;
-perform 1 from public.handoffs p where t.from_kind = 'handoff' and p.id::text = t.from_id for key share;
-perform 1 from public.projects p where t.from_kind = 'project' and p.key = t.from_id for key share;
-perform 1 from public.agent_sessions p where t.from_kind = 'session' and p.id = t.from_id for key share;
-perform 1 from public.graph_nodes p where p.kind = case t.from_kind when 'lens_block' then 'block' else t.from_kind end and p.id = t.from_id for key share;
-perform 1 from public.issues p where t.to_kind = 'issue' and p.key = t.to_id for key share;
-perform 1 from public.artifacts p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id) for key share;
-perform 1 from public.artifacts p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1) for key share;
-perform 1 from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id for key share;
-perform 1 from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
-perform 1 from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id for key share;
-perform 1 from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
-perform 1 from public.messages p where t.to_kind = 'message' and p.id::text = t.to_id for key share;
-perform 1 from public.messages p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
-perform 1 from public.check_results p where t.to_kind = 'result' and p.id::text = t.to_id for key share;
-perform 1 from public.components p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id for key share;
-perform 1 from public.handoffs p where t.to_kind = 'handoff' and p.id::text = t.to_id for key share;
-perform 1 from public.projects p where t.to_kind = 'project' and p.key = t.to_id for key share;
-perform 1 from public.agent_sessions p where t.to_kind = 'session' and p.id = t.to_id for key share;
-perform 1 from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id for key share;
+if (tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind)) and (t.from_kind = 'session' and t.from_id is not null) then
+  perform 1 from public.agent_sessions named where named.id = t.from_id for key share;
+  if not found then
+    perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.from_id));
+  end if;
+end if;
+if (tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind)) and ('session' = case t.from_kind when 'lens_block' then 'block' else t.from_kind end and t.from_id is not null) then
+  perform 1 from public.agent_sessions named where named.id = t.from_id for key share;
+  if not found then
+    perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.from_id));
+  end if;
+end if;
+if (tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind)) and (t.to_kind = 'session' and t.to_id is not null) then
+  perform 1 from public.agent_sessions named where named.id = t.to_id for key share;
+  if not found then
+    perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.to_id));
+  end if;
+end if;
+if (tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind)) and ('session' = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and t.to_id is not null) then
+  perform 1 from public.agent_sessions named where named.id = t.to_id for key share;
+  if not found then
+    perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.to_id));
+  end if;
+end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind) then
+  perform 1 from public.issues p where t.from_kind = 'issue' and p.key = t.from_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind) then
+  perform 1 from public.artifacts p where t.from_kind in ('artifact', 'document') and (p.ref_key = t.from_id or p.id::text = t.from_id) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind) then
+  perform 1 from public.artifacts p where t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.from_id, '#', 1) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind) then
+  perform 1 from public.comments p where t.from_kind = 'comment' and p.id::text = t.from_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind) then
+  perform 1 from public.comments p where t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.from_id like 'comment/%' and p.id::text = split_part(split_part(t.from_id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind) then
+  perform 1 from public.asks p where t.from_kind = 'ask' and p.id::text = t.from_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind) then
+  perform 1 from public.asks p where t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.from_id like 'ask/%' and p.id::text = split_part(split_part(t.from_id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind) then
+  perform 1 from public.messages p where t.from_kind = 'message' and p.id::text = t.from_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind) then
+  perform 1 from public.messages p where t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.from_id like 'message/%' and p.id::text = split_part(split_part(t.from_id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind) then
+  perform 1 from public.check_results p where t.from_kind = 'result' and p.id::text = t.from_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind) then
+  perform 1 from public.components p where t.from_kind = 'component' and p.project_key || '/' || p.id = t.from_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind) then
+  perform 1 from public.handoffs p where t.from_kind = 'handoff' and p.id::text = t.from_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind) then
+  perform 1 from public.projects p where t.from_kind = 'project' and p.key = t.from_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind) then
+  perform 1 from public.agent_sessions p where t.from_kind = 'session' and p.id = t.from_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind) then
+  perform 1 from public.graph_nodes p where p.kind = case t.from_kind when 'lens_block' then 'block' else t.from_kind end and p.id = t.from_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.issues p where t.to_kind = 'issue' and p.key = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.artifacts p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.artifacts p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.messages p where t.to_kind = 'message' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.messages p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.check_results p where t.to_kind = 'result' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.components p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.handoffs p where t.to_kind = 'handoff' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.projects p where t.to_kind = 'project' and p.key = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.agent_sessions p where t.to_kind = 'session' and p.id = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id for key share;
+end if;
 if tg_op = 'INSERT' or new.copied_reader_people is null or was_unfilled or copy_replacing then
   new.copied_reader_people := array(select distinct person from (select unnest(new.copied_reader_people) as person union all select null::text as person where false) readers where person is not null order by person);
 end if;
@@ -670,19 +1987,11 @@ return new;
 end
 $$;
 revoke all on function public.refs_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update on public.refs for each row execute function public.refs_row_security_stamp();
-alter table only "public"."refs" enable row level security;
-create policy dispatch_row_security on "public"."refs" to dispatch_app using ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open()))))) with check ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open())))));
-create policy dispatch_other_roles on "public"."refs" using (not (select public.dispatch_request_role()));
-alter table "public"."workflow_nodes" add column if not exists "project_key" text;
-alter table "public"."workflow_nodes" add column if not exists "owner" text;
-alter table "public"."workflow_nodes" add column if not exists "parties" text[];
-alter table "public"."workflow_nodes" add column if not exists writer_project text, add column if not exists writer_person text, add column if not exists writer_recorded boolean, add column if not exists writer_decides boolean, add column if not exists writer_project_known boolean, add column if not exists writer_origin text, add column if not exists recipient_project text;
 create or replace function public.workflow_nodes_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.workflow_nodes; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
-if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.project_key is null and old.owner is null; end if;
+if tg_op = 'UPDATE' then replacing := (new.id is distinct from old.id or new.kind is distinct from old.kind or new.made_by is distinct from old.made_by or new.writer_person is distinct from old.writer_person or new.writer_project is distinct from old.writer_project or new.writer_recorded is distinct from old.writer_recorded); copy_replacing := false; was_unfilled := old.project_key is null and old.owner is null; end if;
 t := new;
 if tg_op = 'INSERT' or replacing then
   if nullif(current_setting('dispatch.viewer_open', true), '') is not null then
@@ -703,12 +2012,19 @@ if tg_op = 'INSERT' or replacing or new.writer_project_known is null then
   new.recipient_project := recorded_writer.recipient_project;
 end if;
 t := new;
-perform 1 from public.issues p where p.key = (select newest.to_id from public.workflow_tuples newest where newest.from_kind = t.kind and newest.from_id = t.id and newest.kind = 'part_of' and newest.to_kind = 'issue' order by newest.seq desc limit 1) for key share;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.id is distinct from old.id or new.kind is distinct from old.kind) then
+  perform 1 from public.issues p where p.key = (select newest.to_id from public.workflow_tuples newest where newest.from_kind = t.kind and newest.from_id = t.id and newest.kind = 'part_of' and newest.to_kind = 'issue' order by newest.seq desc limit 1) for key share;
+end if;
 if tg_op = 'INSERT' or was_unfilled or replacing then
 select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, home.writer_decides as key_writer_decides, home.writer_origin as key_writer_origin from (values (0)) one left join lateral (
 		select * from (select 0 as place, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties, (case when p.project_key is null and null::text is null then null::boolean else false end)::boolean as writer_decides, (case when p.project_key is null and null::text is null then 'unknown' else 'parent' end)::text as writer_origin from public.issues p where p.key = (select newest.to_id from public.workflow_tuples newest where newest.from_kind = t.kind and newest.from_id = t.id and newest.kind = 'part_of' and newest.to_kind = 'issue' order by newest.seq desc limit 1) union all select 1 as place, (writer.project_key)::text as project, (writer.owner)::text as owner, (writer.parties)::text[] as parties, (true)::boolean as writer_decides, (writer.writer_origin)::text as writer_origin from public.dispatch_writer_keys((t.made_by)::jsonb, t.writer_project, t.writer_person, coalesce(t.writer_recorded, false), (case t.made_by ->> 'kind' when 'session' then 'session:' || (t.made_by ->> 'id') when 'user' then 'person:' || (t.made_by ->> 'id') else 'deployment' end)::text, (null::text)::text) writer union all select 2 as place, (null::text)::text as project, (case t.made_by ->> 'kind' when 'session' then 'session:' || (t.made_by ->> 'id') when 'user' then 'person:' || (t.made_by ->> 'id') else 'deployment' end)::text as owner, (array(select distinct person from unnest(array[(case t.made_by ->> 'kind' when 'session' then 'session:' || (t.made_by ->> 'id') when 'user' then 'person:' || (t.made_by ->> 'id') else 'deployment' end)::text]) person where person like 'person:%'))::text[] as parties, (false)::boolean as writer_decides, ('owner')::text as writer_origin ) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
 else
+t.project_key := old.project_key;
+t.owner := old.owner;
+t.parties := old.parties;
+t.writer_decides := old.writer_decides;
+t.writer_origin := old.writer_origin;
 select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, home.writer_decides as key_writer_decides, home.writer_origin as key_writer_origin from (values (0)) one left join lateral (
 		select * from (select 0 as place, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties, (case when p.project_key is null and null::text is null then null::boolean else false end)::boolean as writer_decides, (case when p.project_key is null and null::text is null then 'unknown' else 'parent' end)::text as writer_origin from public.issues p where p.key = (select newest.to_id from public.workflow_tuples newest where newest.from_kind = t.kind and newest.from_id = t.id and newest.kind = 'part_of' and newest.to_kind = 'issue' order by newest.seq desc limit 1) union all select 1 as place, (t.project_key)::text as project, (t.owner)::text as owner, (t.parties)::text[] as parties, (t.writer_decides)::boolean as writer_decides, (t.writer_origin)::text as writer_origin  union all select 2 as place, (null::text)::text as project, (case t.made_by ->> 'kind' when 'session' then 'session:' || (t.made_by ->> 'id') when 'user' then 'person:' || (t.made_by ->> 'id') else 'deployment' end)::text as owner, (array(select distinct person from unnest(array[(case t.made_by ->> 'kind' when 'session' then 'session:' || (t.made_by ->> 'id') when 'user' then 'person:' || (t.made_by ->> 'id') else 'deployment' end)::text]) person where person like 'person:%'))::text[] as parties, (false)::boolean as writer_decides, ('owner')::text as writer_origin ) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
@@ -722,43 +2038,76 @@ return new;
 end
 $$;
 revoke all on function public.workflow_nodes_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update on public.workflow_nodes for each row execute function public.workflow_nodes_row_security_stamp();
-alter table only "public"."workflow_nodes" enable row level security;
-create policy dispatch_row_security on "public"."workflow_nodes" to dispatch_app using (("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[]))))) with check (("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))));
-create policy dispatch_other_roles on "public"."workflow_nodes" using (not (select public.dispatch_request_role()));
-alter table "public"."workflow_tuples" add column if not exists "project_key" text;
-alter table "public"."workflow_tuples" add column if not exists "owner" text;
-alter table "public"."workflow_tuples" add column if not exists "parties" text[];
-alter table "public"."workflow_tuples" add column if not exists "target_project_keys" text[];
-alter table "public"."workflow_tuples" add column if not exists "target_owner_required" boolean;
-alter table "public"."workflow_tuples" add column if not exists "target_parties" text[];
-alter table "public"."workflow_tuples" add column if not exists "reader_person" text;
-alter table "public"."workflow_tuples" add column if not exists copied_project_keys text[], add column if not exists copied_owner_required boolean, add column if not exists copied_parties text[];
-alter table "public"."workflow_tuples" add column if not exists copied_reader_people text[];
 create or replace function public.workflow_tuples_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.workflow_tuples; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.project_key is null and old.owner is null) or old.target_project_keys is null; end if;
 t := new;
-perform 1 from public.workflow_nodes p where p.kind = t.from_kind and p.id = t.from_id for key share;
-perform 1 from public.workflow_nodes p where p.kind = t.to_kind and p.id = t.to_id for key share;
-perform 1 from public.handoffs p where t.to_kind = 'handoff' and p.id::text = t.to_id for key share;
-perform 1 from public.issues p where t.to_kind = 'issue' and p.key = t.to_id for key share;
-perform 1 from public.artifacts p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id) for key share;
-perform 1 from public.artifacts p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1) for key share;
-perform 1 from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id for key share;
-perform 1 from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
-perform 1 from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id for key share;
-perform 1 from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
-perform 1 from public.messages p where t.to_kind = 'message' and p.id::text = t.to_id for key share;
-perform 1 from public.messages p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
-perform 1 from public.check_results p where t.to_kind = 'result' and p.id::text = t.to_id for key share;
-perform 1 from public.components p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id for key share;
-perform 1 from public.handoffs p where t.to_kind = 'handoff' and p.id::text = t.to_id for key share;
-perform 1 from public.projects p where t.to_kind = 'project' and p.key = t.to_id for key share;
-perform 1 from public.agent_sessions p where t.to_kind = 'session' and p.id = t.to_id for key share;
-perform 1 from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id for key share;
+if (tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind)) and (t.to_kind = 'session' and t.to_id is not null) then
+  perform 1 from public.agent_sessions named where named.id = t.to_id for key share;
+  if not found then
+    perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.to_id));
+  end if;
+end if;
+if (tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind)) and ('session' = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and t.to_id is not null) then
+  perform 1 from public.agent_sessions named where named.id = t.to_id for key share;
+  if not found then
+    perform pg_advisory_xact_lock_shared(1397052243, hashtext(t.to_id));
+  end if;
+end if;
+t := new;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind) then
+  perform 1 from public.workflow_nodes p where p.kind = t.from_kind and p.id = t.from_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.workflow_nodes p where p.kind = t.to_kind and p.id = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.handoffs p where t.to_kind = 'handoff' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.issues p where t.to_kind = 'issue' and p.key = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.artifacts p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.artifacts p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.comments p where t.to_kind = 'comment' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.comments p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.asks p where t.to_kind = 'ask' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.asks p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.messages p where t.to_kind = 'message' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.messages p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2) for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.check_results p where t.to_kind = 'result' and p.id::text = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.components p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.projects p where t.to_kind = 'project' and p.key = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.agent_sessions p where t.to_kind = 'session' and p.id = t.to_id for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.to_id is distinct from old.to_id or new.to_kind is distinct from old.to_kind) then
+  perform 1 from public.graph_nodes p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id for key share;
+end if;
 if tg_op = 'INSERT' or new.copied_reader_people is null or was_unfilled or copy_replacing then
   new.copied_reader_people := array(select distinct person from (select unnest(new.copied_reader_people) as person union all select null::text as person where false) readers where person is not null order by person);
 end if;
@@ -795,62 +2144,84 @@ return new;
 end
 $$;
 revoke all on function public.workflow_tuples_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update on public.workflow_tuples for each row execute function public.workflow_tuples_row_security_stamp();
-alter table only "public"."workflow_tuples" enable row level security;
-create policy dispatch_row_security on "public"."workflow_tuples" to dispatch_app using ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open()))))) with check ((("project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ("reader_person" is null or ('person:' || "reader_person") = any(((select public.dispatch_viewer_parties()))::text[]))) and (("target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "target_owner_required" or ((select public.dispatch_viewer_open())) or "target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("target_owner_required" is null and ((select public.dispatch_viewer_open())))));
-create policy dispatch_other_roles on "public"."workflow_tuples" using (not (select public.dispatch_request_role()));
 create or replace function public.agent_sessions_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
 if tg_op = 'INSERT' then
-
-else
-  if not (old.project_key is distinct from new.project_key or old.owner is distinct from new.owner or old.parties is distinct from new.parties) then return null; end if;
-  perform 1 from public.agent_sessions held where held.ctid = new.ctid for update;
 update public.ask_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'session' and p.id = t.to_id;
 update public.block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'session' and p.id = t.to_id;
 update public.comment_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'session' and p.id = t.to_id;
 update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'session' and p.id = t.id;
-update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'session' and p.id = t.id;
+update public.graph_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind <> 'value' and t.from_kind = 'session' and p.id = t.from_id and not exists (select from public.graph_nodes node where node.kind = 'session' and node.id = t.from_id);
 update public.graph_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'session' and p.id = t.to_id;
 update public.message_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'session' and p.id = t.to_id;
-update public.podview_metric_cache t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.session_id;
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where t.from_kind = 'session' and p.id = t.from_id;
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'session' and p.id = t.to_id;
 update public.session_owners t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.session_id;
 update public.workflow_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'session' and p.id = t.to_id;
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where t.suggested_kind = 'session' and p.id = t.suggested_id;
+else
+  if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) then return null; end if;
+  perform 1 from public.agent_sessions held where held.ctid = new.ctid for update;
+update public.ask_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'session' and p.id = t.to_id;
+update public.block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'session' and p.id = t.to_id;
+update public.comment_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'session' and p.id = t.to_id;
+update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'session' and p.id = t.id;
+update public.graph_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind <> 'value' and t.from_kind = 'session' and p.id = t.from_id and not exists (select from public.graph_nodes node where node.kind = 'session' and node.id = t.from_id);
+update public.graph_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'session' and p.id = t.to_id;
+update public.message_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'session' and p.id = t.to_id;
+update public.refs t set "project_key" = t."project_key" from (select (new).*) p where t.from_kind = 'session' and p.id = t.from_id;
+update public.refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'session' and p.id = t.to_id;
+update public.session_owners t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.session_id;
+update public.workflow_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'session' and p.id = t.to_id;
+update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where t.suggested_kind = 'session' and p.id = t.suggested_id;
+  if (new.id is distinct from old.id) then
+update public.ask_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'session' and p.id = t.to_id;
+update public.block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'session' and p.id = t.to_id;
+update public.comment_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'session' and p.id = t.to_id;
+update public.graph_nodes t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'session' and p.id = t.id;
+update public.graph_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind <> 'value' and t.from_kind = 'session' and p.id = t.from_id and not exists (select from public.graph_nodes node where node.kind = 'session' and node.id = t.from_id);
+update public.graph_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'session' and p.id = t.to_id;
+update public.message_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'session' and p.id = t.to_id;
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.from_kind = 'session' and p.id = t.from_id;
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'session' and p.id = t.to_id;
+update public.session_owners t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.session_id;
+update public.workflow_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'session' and p.id = t.to_id;
+update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where t.suggested_kind = 'session' and p.id = t.suggested_id;
+  end if;
 end if;
 
 return null;
 end
 $$;
 revoke all on function public.agent_sessions_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.agent_sessions for each row execute function public.agent_sessions_row_security_propagate();
 create or replace function public.artifact_versions_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
 if tg_op = 'INSERT' then
 update public.artifacts t set "subject_project" = t."subject_project" from (select (new).*) p where p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id);
 else
-  if not (old.project_key is distinct from new.project_key or old.owner is distinct from new.owner or old.parties is distinct from new.parties) then return null; end if;
+  if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.artifact_id is distinct from old.artifact_id or new.id is distinct from old.id or new.number is distinct from old.number) then return null; end if;
   perform 1 from public.artifact_versions held where held.ctid = new.ctid for update;
 update public.artifact_version_forms t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.version_id;
 update public.artifacts t set "subject_project" = t."subject_project" from (select (new).*) p where p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id);
+  if (new.artifact_id is distinct from old.artifact_id or new.id is distinct from old.id or new.number is distinct from old.number) then
+update public.artifact_version_forms t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.version_id;
+update public.artifacts t set "subject_project" = t."subject_project" from (select (old).*) p where p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id);
+  end if;
 end if;
 
 return null;
 end
 $$;
 revoke all on function public.artifact_versions_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.artifact_versions for each row execute function public.artifact_versions_row_security_propagate();
 create or replace function public.artifacts_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
 if tg_op = 'INSERT' then
 
 else
-  if not (old.subject_project is distinct from new.subject_project or old.owner is distinct from new.owner or old.parties is distinct from new.parties) then return null; end if;
+  if not (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.ref_key is distinct from old.ref_key or new.session_id is distinct from old.session_id) then return null; end if;
   perform 1 from public.artifacts held where held.ctid = new.ctid for update;
 update public.artifact_deletions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
 update public.artifact_retirements t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
@@ -884,12 +2255,10 @@ update public.document_blocks t set "project_key" = t."project_key" from (select
 update public.document_edit_notices t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
 update public.document_search t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
 update public.embedding_window_states t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'document_block' and p.id::text = split_part(t.owner_key, '#', 1);
-update public.embedding_window_states t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'document_block' and p.id::text = split_part(t.owner_key, '#', 1);
-update public.embeddings t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'document_block' and p.id::text = split_part(t.id, '#', 1);
 update public.embeddings t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'document_block' and p.id::text = split_part(t.id, '#', 1);
 update public.file_text t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
-update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind in ('artifact', 'document') and (p.ref_key = t.id or p.id::text = t.id);
-update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.id, '#', 1);
+update public.going_events t set "project_key" = t."project_key" from (select (new).*) p where t.name = 'item' and (t.data ->> 'kind') = 'document' and p.id::text = (t.data ->> 'id');
+update public.going_request_sources t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'document' and p.id::text = t.item_id;
 update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind in ('artifact', 'document') and (p.ref_key = t.id or p.id::text = t.id);
 update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.id, '#', 1);
 update public.graph_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id);
@@ -906,7 +2275,6 @@ update public.refs t set "project_key" = t."project_key" from (select (new).*) p
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id);
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1);
 update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'document' and p.id::text = t.id;
-update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'document' and p.id::text = t.id;
 update public.search_term_queue t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
 update public.user_document_reads t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null;
 update public.workflow_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id);
@@ -914,20 +2282,80 @@ update public.workflow_tuples t set "project_key" = t."project_key" from (select
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.source_artifact_id;
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where t.suggested_kind in ('artifact', 'document') and (p.ref_key = t.suggested_id or p.id::text = t.suggested_id);
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.suggested_id, '#', 1);
+  if (new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.ref_key is distinct from old.ref_key or new.session_id is distinct from old.session_id) then
+update public.artifact_deletions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+update public.artifact_retirements t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+update public.artifact_reviews t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null;
+update public.artifact_version_counts t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+update public.artifact_versions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null;
+update public.ask_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id);
+update public.ask_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1);
+update public.asks t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null;
+update public.block_refs t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+update public.block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id);
+update public.block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1);
+update public.check_results t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.check_artifact_id;
+update public.check_state_sets t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.check_artifact_id;
+update public.check_states t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.check_artifact_id;
+update public.comment_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id);
+update public.comment_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1);
+update public.comment_watermarks t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+update public.comments t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null;
+update public.decision_keeps t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null;
+update public.definitions t set "project" = t."project" from (select (old).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null;
+update public.doc_ask_block_authors t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+update public.doc_closed_edit_sources t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+update public.doc_conditional_edit_queue t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+update public.doc_guarded_ranges t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+update public.doc_pending_authors t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+update public.doc_refused_clients t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+update public.doc_retired_clients t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+update public.document_block_versions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+update public.document_blocks t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+update public.document_edit_notices t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+update public.document_search t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+update public.embedding_window_states t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'document_block' and p.id::text = split_part(t.owner_key, '#', 1);
+update public.embeddings t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'document_block' and p.id::text = split_part(t.id, '#', 1);
+update public.file_text t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+update public.going_events t set "project_key" = t."project_key" from (select (old).*) p where t.name = 'item' and (t.data ->> 'kind') = 'document' and p.id::text = (t.data ->> 'id');
+update public.going_request_sources t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'document' and p.id::text = t.item_id;
+update public.graph_nodes t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind in ('artifact', 'document') and (p.ref_key = t.id or p.id::text = t.id);
+update public.graph_nodes t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.id, '#', 1);
+update public.graph_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id);
+update public.graph_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1);
+update public.message_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id);
+update public.message_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1);
+update public.question_document_revisions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+update public.question_owner_revisions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+update public.question_version_revisions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+update public.reference_excerpt_freshness t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+update public.reference_excerpt_owed t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.from_kind in ('artifact', 'document') and (p.ref_key = t.from_id or p.id::text = t.from_id);
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.from_id, '#', 1);
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id);
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1);
+update public.search_items t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'document' and p.id::text = t.id;
+update public.search_term_queue t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+update public.user_document_reads t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null;
+update public.workflow_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('artifact', 'document') and (p.ref_key = t.to_id or p.id::text = t.to_id);
+update public.workflow_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.to_id, '#', 1);
+update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.source_artifact_id;
+update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where t.suggested_kind in ('artifact', 'document') and (p.ref_key = t.suggested_id or p.id::text = t.suggested_id);
+update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and p.ref_key = split_part(t.suggested_id, '#', 1);
+  end if;
 end if;
 
 return null;
 end
 $$;
 revoke all on function public.artifacts_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.artifacts for each row execute function public.artifacts_row_security_propagate();
 create or replace function public.asks_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
 if tg_op = 'INSERT' then
 
 else
-  if not (old.project_key is distinct from new.project_key or old.owner is distinct from new.owner or old.parties is distinct from new.parties or old.reader_person is distinct from new.reader_person or to_jsonb(old) is distinct from to_jsonb(new)) then return null; end if;
+  if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id) then return null; end if;
   perform 1 from public.asks held where held.ctid = new.ctid for update;
 update public.answer_agreements t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.ask_id;
 update public.ask_block_refs t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.ask_id;
@@ -944,16 +2372,13 @@ update public.comment_block_refs t set "project_key" = t."project_key" from (sel
 update public.comment_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
 update public.definitions t set "project" = t."project" from (select (new).*) p where p.id = t.ask_id;
 update public.embedding_window_states t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'ask_part' and p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2);
-update public.embedding_window_states t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'ask_part' and p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2);
 update public.embeddings t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'ask_part' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
-update public.embeddings t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'ask_part' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
-update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'ask' and p.id::text = t.id;
-update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'ask/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
+update public.going_events t set "project_key" = t."project_key" from (select (new).*) p where t.name = 'item' and (t.data ->> 'kind') = 'ask' and p.id::text = (t.data ->> 'id');
+update public.going_request_sources t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'ask' and p.id::text = t.item_id;
 update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'ask' and p.id::text = t.id;
 update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'ask/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
 update public.graph_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'ask' and p.id::text = t.to_id;
 update public.graph_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
-update public.item_person_mentions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.ask_id;
 update public.item_person_mentions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.ask_id;
 update public.message_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'ask' and p.id::text = t.to_id;
 update public.message_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
@@ -963,9 +2388,7 @@ update public.refs t set "project_key" = t."project_key" from (select (new).*) p
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'ask' and p.id::text = t.to_id;
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
 update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'ask' and p.id::text = t.id;
-update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'ask' and p.id::text = t.id;
 update public.search_term_queue t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'ask' and p.id = t.item_id;
-update public.user_ask_snooze t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.ask_id;
 update public.user_ask_snooze t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.ask_id;
 update public.user_threads t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'ask' and p.id = t.thread_id;
 update public.workflow_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'ask' and p.id::text = t.to_id;
@@ -973,27 +2396,66 @@ update public.workflow_tuples t set "project_key" = t."project_key" from (select
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.source_ask_id;
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where t.suggested_kind = 'ask' and p.id::text = t.suggested_id;
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.suggested_id like 'ask/%' and p.id::text = split_part(split_part(t.suggested_id, '#', 1), '/', 2);
+  if (new.id is distinct from old.id) then
+update public.answer_agreements t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.ask_id;
+update public.ask_block_refs t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.ask_id;
+update public.ask_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'ask' and p.id::text = t.to_id;
+update public.ask_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
+update public.ask_block_state t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.ask_id;
+update public.ask_block_texts t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.ask_id;
+update public.ask_blocks t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.ask_id;
+update public.ask_followers t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.ask_id;
+update public.ask_rewrites t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.ask_id;
+update public.block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'ask' and p.id::text = t.to_id;
+update public.block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
+update public.comment_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'ask' and p.id::text = t.to_id;
+update public.comment_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
+update public.definitions t set "project" = t."project" from (select (old).*) p where p.id = t.ask_id;
+update public.embedding_window_states t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'ask_part' and p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2);
+update public.embeddings t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'ask_part' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
+update public.going_events t set "project_key" = t."project_key" from (select (old).*) p where t.name = 'item' and (t.data ->> 'kind') = 'ask' and p.id::text = (t.data ->> 'id');
+update public.going_request_sources t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'ask' and p.id::text = t.item_id;
+update public.graph_nodes t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'ask' and p.id::text = t.id;
+update public.graph_nodes t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'ask/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
+update public.graph_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'ask' and p.id::text = t.to_id;
+update public.graph_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
+update public.item_person_mentions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.ask_id;
+update public.message_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'ask' and p.id::text = t.to_id;
+update public.message_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
+update public.push_waits t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.ask_id;
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.from_kind = 'ask' and p.id::text = t.from_id;
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.from_id like 'ask/%' and p.id::text = split_part(split_part(t.from_id, '#', 1), '/', 2);
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'ask' and p.id::text = t.to_id;
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
+update public.search_items t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'ask' and p.id::text = t.id;
+update public.search_term_queue t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'ask' and p.id = t.item_id;
+update public.user_ask_snooze t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.ask_id;
+update public.user_threads t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'ask' and p.id = t.thread_id;
+update public.workflow_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'ask' and p.id::text = t.to_id;
+update public.workflow_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'ask/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
+update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.source_ask_id;
+update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where t.suggested_kind = 'ask' and p.id::text = t.suggested_id;
+update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.suggested_id like 'ask/%' and p.id::text = split_part(split_part(t.suggested_id, '#', 1), '/', 2);
+update public.comments p set "project_key" = p."project_key" from (select (old).*) t where p.ask_id = t.id and exists (select from public.artifacts file where file.id = p.artifact_id and file.session_id is not null);
+  end if;
 end if;
 update public.comments p set "project_key" = p."project_key" from (select (new).*) t where p.ask_id = t.id and exists (select from public.artifacts file where file.id = p.artifact_id and file.session_id is not null);
 return null;
 end
 $$;
 revoke all on function public.asks_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.asks for each row execute function public.asks_row_security_propagate();
 create or replace function public.check_results_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
 if tg_op = 'INSERT' then
 
 else
-  if not (old.project_key is distinct from new.project_key or old.target_project_keys is distinct from new.target_project_keys or old.target_owner_required is distinct from new.target_owner_required or old.target_parties is distinct from new.target_parties) then return null; end if;
+  if not (new.project_key is distinct from old.project_key or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) then return null; end if;
   perform 1 from public.check_results held where held.ctid = new.ctid for update;
 update public.ask_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'result' and p.id::text = t.to_id;
 update public.block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'result' and p.id::text = t.to_id;
 update public.check_result_retractions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.result_id;
-update public.check_result_retractions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.result_id;
 update public.comment_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'result' and p.id::text = t.to_id;
-update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'result' and p.id::text = t.id;
 update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'result' and p.id::text = t.id;
 update public.graph_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'result' and p.id::text = t.to_id;
 update public.message_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'result' and p.id::text = t.to_id;
@@ -1001,20 +2463,32 @@ update public.refs t set "project_key" = t."project_key" from (select (new).*) p
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'result' and p.id::text = t.to_id;
 update public.workflow_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'result' and p.id::text = t.to_id;
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where t.suggested_kind = 'result' and p.id::text = t.suggested_id;
+  if (new.id is distinct from old.id) then
+update public.ask_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'result' and p.id::text = t.to_id;
+update public.block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'result' and p.id::text = t.to_id;
+update public.check_result_retractions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.result_id;
+update public.comment_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'result' and p.id::text = t.to_id;
+update public.graph_nodes t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'result' and p.id::text = t.id;
+update public.graph_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'result' and p.id::text = t.to_id;
+update public.message_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'result' and p.id::text = t.to_id;
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.from_kind = 'result' and p.id::text = t.from_id;
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'result' and p.id::text = t.to_id;
+update public.workflow_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'result' and p.id::text = t.to_id;
+update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where t.suggested_kind = 'result' and p.id::text = t.suggested_id;
+  end if;
 end if;
 
 return null;
 end
 $$;
 revoke all on function public.check_results_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.check_results for each row execute function public.check_results_row_security_propagate();
 create or replace function public.comments_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 begin
 if tg_op = 'INSERT' then
 
 else
-  if not (old.project_key is distinct from new.project_key or old.owner is distinct from new.owner or old.parties is distinct from new.parties or old.target_project_keys is distinct from new.target_project_keys or old.target_owner_required is distinct from new.target_owner_required or old.target_parties is distinct from new.target_parties or old.reader_person is distinct from new.reader_person or to_jsonb(old) is distinct from to_jsonb(new)) then return null; end if;
+  if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id) then return null; end if;
   perform 1 from public.comments held where held.ctid = new.ctid for update;
 update public.ask_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'comment' and p.id::text = t.to_id;
 update public.ask_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
@@ -1024,32 +2498,22 @@ update public.comment_block_refs t set "project_key" = t."project_key" from (sel
 update public.comment_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'comment' and p.id::text = t.to_id;
 update public.comment_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
 update public.comment_block_state t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
-update public.comment_block_state t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
-update public.comment_block_texts t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
 update public.comment_block_texts t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
 update public.comment_blocks t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
-update public.comment_blocks t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
-update public.comment_fallback_copies t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
 update public.comment_fallback_copies t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
 update public.comment_list_marks t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
-update public.comment_list_marks t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
-update public.comment_mentions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
 update public.comment_mentions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
 update public.comment_thread_follows t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
-update public.comment_thread_follows t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
-update public.embedding_window_states t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'comment_block' and p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2);
 update public.embedding_window_states t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'comment_block' and p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2);
 update public.embeddings t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'comment_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
-update public.embeddings t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'comment_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
-update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'comment' and p.id::text = t.id;
-update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'comment/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
+update public.going_events t set "project_key" = t."project_key" from (select (new).*) p where t.name = 'item' and (t.data ->> 'kind') = 'comment' and p.id::text = (t.data ->> 'id');
+update public.going_request_posts t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
+update public.going_request_sources t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'comment' and p.id::text = t.item_id;
 update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'comment' and p.id::text = t.id;
 update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'comment/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
 update public.graph_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'comment' and p.id::text = t.to_id;
 update public.graph_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
 update public.item_person_mentions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
-update public.item_person_mentions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
-update public.kept_delivery_expiries t set "project_key" = t."project_key" from (select (new).*) p where t.post_kind = 'comment' and p.id = t.post_id;
 update public.kept_delivery_expiries t set "project_key" = t."project_key" from (select (new).*) p where t.post_kind = 'comment' and p.id = t.post_id;
 update public.message_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'comment' and p.id::text = t.to_id;
 update public.message_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
@@ -1058,32 +2522,70 @@ update public.refs t set "project_key" = t."project_key" from (select (new).*) p
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'comment' and p.id::text = t.to_id;
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
 update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'comment' and p.id::text = t.id;
-update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'comment' and p.id::text = t.id;
 update public.search_term_queue t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'comment' and p.id = t.item_id;
 update public.user_threads t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'comment' and p.id = t.thread_id;
 update public.workflow_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'comment' and p.id::text = t.to_id;
 update public.workflow_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where t.suggested_kind = 'comment' and p.id::text = t.suggested_id;
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.suggested_id like 'comment/%' and p.id::text = split_part(split_part(t.suggested_id, '#', 1), '/', 2);
+  if (new.id is distinct from old.id) then
+update public.ask_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'comment' and p.id::text = t.to_id;
+update public.ask_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
+update public.block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'comment' and p.id::text = t.to_id;
+update public.block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
+update public.comment_block_refs t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+update public.comment_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'comment' and p.id::text = t.to_id;
+update public.comment_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
+update public.comment_block_state t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+update public.comment_block_texts t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+update public.comment_blocks t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+update public.comment_fallback_copies t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+update public.comment_list_marks t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+update public.comment_mentions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+update public.comment_thread_follows t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+update public.embedding_window_states t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'comment_block' and p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2);
+update public.embeddings t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'comment_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
+update public.going_events t set "project_key" = t."project_key" from (select (old).*) p where t.name = 'item' and (t.data ->> 'kind') = 'comment' and p.id::text = (t.data ->> 'id');
+update public.going_request_posts t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+update public.going_request_sources t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'comment' and p.id::text = t.item_id;
+update public.graph_nodes t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'comment' and p.id::text = t.id;
+update public.graph_nodes t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'comment/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
+update public.graph_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'comment' and p.id::text = t.to_id;
+update public.graph_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
+update public.item_person_mentions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+update public.kept_delivery_expiries t set "project_key" = t."project_key" from (select (old).*) p where t.post_kind = 'comment' and p.id = t.post_id;
+update public.message_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'comment' and p.id::text = t.to_id;
+update public.message_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.from_kind = 'comment' and p.id::text = t.from_id;
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.from_id like 'comment/%' and p.id::text = split_part(split_part(t.from_id, '#', 1), '/', 2);
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'comment' and p.id::text = t.to_id;
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
+update public.search_items t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'comment' and p.id::text = t.id;
+update public.search_term_queue t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'comment' and p.id = t.item_id;
+update public.user_threads t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'comment' and p.id = t.thread_id;
+update public.workflow_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'comment' and p.id::text = t.to_id;
+update public.workflow_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
+update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where t.suggested_kind = 'comment' and p.id::text = t.suggested_id;
+update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.suggested_id like 'comment/%' and p.id::text = split_part(split_part(t.suggested_id, '#', 1), '/', 2);
+update public.comments p set "project_key" = p."project_key" from (select (old).*) t where p.reply_to = t.id and exists (select from public.artifacts file where file.id = p.artifact_id and file.session_id is not null);
+  end if;
 end if;
 update public.comments p set "project_key" = p."project_key" from (select (new).*) t where p.reply_to = t.id and exists (select from public.artifacts file where file.id = p.artifact_id and file.session_id is not null);
 return null;
 end
 $$;
 revoke all on function public.comments_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.comments for each row execute function public.comments_row_security_propagate();
 create or replace function public.components_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
 if tg_op = 'INSERT' then
 
 else
-  if not (old.project_key is distinct from new.project_key) then return null; end if;
+  if not (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then return null; end if;
   perform 1 from public.components held where held.ctid = new.ctid for update;
 update public.ask_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id;
 update public.block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id;
 update public.comment_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id;
-update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'component' and p.project_key || '/' || p.id = t.id;
 update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'component' and p.project_key || '/' || p.id = t.id;
 update public.graph_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id;
 update public.message_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id;
@@ -1091,146 +2593,211 @@ update public.refs t set "project_key" = t."project_key" from (select (new).*) p
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id;
 update public.workflow_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id;
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where t.suggested_kind = 'component' and p.project_key || '/' || p.id = t.suggested_id;
+  if (new.id is distinct from old.id or new.project_key is distinct from old.project_key) then
+update public.ask_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id;
+update public.block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id;
+update public.comment_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id;
+update public.graph_nodes t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'component' and p.project_key || '/' || p.id = t.id;
+update public.graph_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id;
+update public.message_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id;
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.from_kind = 'component' and p.project_key || '/' || p.id = t.from_id;
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id;
+update public.workflow_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'component' and p.project_key || '/' || p.id = t.to_id;
+update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where t.suggested_kind = 'component' and p.project_key || '/' || p.id = t.suggested_id;
+  end if;
 end if;
 
 return null;
 end
 $$;
 revoke all on function public.components_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.components for each row execute function public.components_row_security_propagate();
 create or replace function public.definitions_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
 if tg_op = 'INSERT' then
 
 else
-  if not (old.project is distinct from new.project or old.owner is distinct from new.owner or old.parties is distinct from new.parties or old.reader_person is distinct from new.reader_person) then return null; end if;
+  if not (new.project is distinct from old.project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id) then return null; end if;
   perform 1 from public.definitions held where held.ctid = new.ctid for update;
 update public.word_questions t set "project" = t."project" from (select (new).*) p where t.source = 'define' and 'define:' || p.id::text = t.text_key;
+  if (new.id is distinct from old.id) then
+update public.word_questions t set "project" = t."project" from (select (old).*) p where t.source = 'define' and 'define:' || p.id::text = t.text_key;
+  end if;
 end if;
 
 return null;
 end
 $$;
 revoke all on function public.definitions_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.definitions for each row execute function public.definitions_row_security_propagate();
-create or replace function public.events_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+create or replace function public.delivery_pull_requests_row_security_propagate() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
 if tg_op = 'INSERT' then
 
 else
-  if not (old.subject_project is distinct from new.subject_project or old.owner is distinct from new.owner or old.parties is distinct from new.parties or old.target_project_keys is distinct from new.target_project_keys or old.target_owner_required is distinct from new.target_owner_required or old.target_parties is distinct from new.target_parties or old.reader_person is distinct from new.reader_person) then return null; end if;
+  if not (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.number is distinct from old.number or new.repo is distinct from old.repo) then return null; end if;
+  perform 1 from public.delivery_pull_requests held where held.ctid = new.ctid for update;
+update public.delivery_changes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.kind = 'pull_request' and lower(p.repo) = lower(t.repo) and p.number::text = t.ref;
+  if (new.number is distinct from old.number or new.repo is distinct from old.repo) then
+update public.delivery_changes t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where t.kind = 'pull_request' and lower(p.repo) = lower(t.repo) and p.number::text = t.ref;
+  end if;
+end if;
+
+return null;
+end
+$$;
+revoke all on function public.delivery_pull_requests_row_security_propagate() from public;
+create or replace function public.delivery_runs_row_security_propagate() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+begin
+if tg_op = 'INSERT' then
+
+else
+  if not (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.repo is distinct from old.repo or new.run_id is distinct from old.run_id) then return null; end if;
+  perform 1 from public.delivery_runs held where held.ctid = new.ctid for update;
+update public.delivery_changes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and p.run_id::text = t.ref;
+update public.delivery_run_jobs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.repo = t.repo and p.run_id = t.run_id;
+update public.delivery_run_warnings t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.repo = t.repo and p.run_id = t.run_id;
+update public.deploys t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.source = 'delivery_run' and lower(p.repo) = lower(t.repo) and p.run_id = t.run_id;
+  if (new.repo is distinct from old.repo or new.run_id is distinct from old.run_id) then
+update public.delivery_changes t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and p.run_id::text = t.ref;
+update public.delivery_run_jobs t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.repo = t.repo and p.run_id = t.run_id;
+update public.delivery_run_warnings t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.repo = t.repo and p.run_id = t.run_id;
+update public.deploys t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where t.source = 'delivery_run' and lower(p.repo) = lower(t.repo) and p.run_id = t.run_id;
+  end if;
+end if;
+
+return null;
+end
+$$;
+revoke all on function public.delivery_runs_row_security_propagate() from public;
+create or replace function public.events_row_security_propagate() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+begin
+if tg_op = 'INSERT' then
+
+else
+  if not (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id) then return null; end if;
   perform 1 from public.events held where held.ctid = new.ctid for update;
-update public.outbox_role_copy_expiries t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.event_id;
 update public.outbox_role_copy_expiries t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.event_id;
 update public.project_access_changes t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.event_id;
 update public.word_questions t set "project" = t."project" from (select (new).*) p where t.source = 'event' and p.id = t.event_id;
+  if (new.id is distinct from old.id) then
+update public.outbox_role_copy_expiries t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.event_id;
+update public.project_access_changes t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.event_id;
+update public.word_questions t set "project" = t."project" from (select (old).*) p where t.source = 'event' and p.id = t.event_id;
+  end if;
 end if;
 
 return null;
 end
 $$;
 revoke all on function public.events_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.events for each row execute function public.events_row_security_propagate();
 create or replace function public.going_plan_rows_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
 if tg_op = 'INSERT' then
 
 else
-  if not (old.project_key is distinct from new.project_key or old.owner is distinct from new.owner or old.parties is distinct from new.parties or old.target_project_keys is distinct from new.target_project_keys or old.target_owner_required is distinct from new.target_owner_required or old.target_parties is distinct from new.target_parties) then return null; end if;
+  if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.plan is distinct from old.plan or new.row is distinct from old.row or new.run_id is distinct from old.run_id) then return null; end if;
   perform 1 from public.going_plan_rows held where held.ctid = new.ctid for update;
 update public.going_plan_landings t set "project_key" = t."project_key" from (select (new).*) p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row;
-update public.going_plan_landings t set "project_key" = t."project_key" from (select (new).*) p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row;
+  if (new.plan is distinct from old.plan or new.row is distinct from old.row or new.run_id is distinct from old.run_id) then
+update public.going_plan_landings t set "project_key" = t."project_key" from (select (old).*) p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row;
+  end if;
 end if;
 
 return null;
 end
 $$;
 revoke all on function public.going_plan_rows_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.going_plan_rows for each row execute function public.going_plan_rows_row_security_propagate();
 create or replace function public.going_plans_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
 if tg_op = 'INSERT' then
 
 else
-  if not (old.project_key is distinct from new.project_key or old.owner is distinct from new.owner or old.parties is distinct from new.parties or old.target_project_keys is distinct from new.target_project_keys or old.target_owner_required is distinct from new.target_owner_required or old.target_parties is distinct from new.target_parties) then return null; end if;
+  if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.plan is distinct from old.plan or new.run_id is distinct from old.run_id) then return null; end if;
   perform 1 from public.going_plans held where held.ctid = new.ctid for update;
 update public.going_plan_rows t set "project_key" = t."project_key" from (select (new).*) p where p.run_id = t.run_id and p.plan = t.plan;
-update public.going_plan_rows t set "project_key" = t."project_key" from (select (new).*) p where p.run_id = t.run_id and p.plan = t.plan;
+  if (new.plan is distinct from old.plan or new.run_id is distinct from old.run_id) then
+update public.going_plan_rows t set "project_key" = t."project_key" from (select (old).*) p where p.run_id = t.run_id and p.plan = t.plan;
+  end if;
 end if;
 
 return null;
 end
 $$;
 revoke all on function public.going_plans_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.going_plans for each row execute function public.going_plans_row_security_propagate();
 create or replace function public.going_request_posts_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
 if tg_op = 'INSERT' then
 
 else
-  if not (old.project_key is distinct from new.project_key or old.owner is distinct from new.owner or old.parties is distinct from new.parties or old.target_project_keys is distinct from new.target_project_keys or old.target_owner_required is distinct from new.target_owner_required or old.target_parties is distinct from new.target_parties or old.reader_person is distinct from new.reader_person or to_jsonb(old) is distinct from to_jsonb(new)) then return null; end if;
+  if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.reader_person is distinct from old.reader_person or new.request_id is distinct from old.request_id) then return null; end if;
   perform 1 from public.going_request_posts held where held.ctid = new.ctid for update;
 
+  if (new.request_id is distinct from old.request_id) then
+update public.going_requests p set "project_key" = p."project_key" from (select (old).*) t where p.id = t.request_id;
+  end if;
 end if;
 update public.going_requests p set "project_key" = p."project_key" from (select (new).*) t where p.id = t.request_id;
 return null;
 end
 $$;
 revoke all on function public.going_request_posts_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.going_request_posts for each row execute function public.going_request_posts_row_security_propagate();
 create or replace function public.going_requests_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
 if tg_op = 'INSERT' then
 
 else
-  if not (old.project_key is distinct from new.project_key or old.owner is distinct from new.owner or old.parties is distinct from new.parties or old.target_project_keys is distinct from new.target_project_keys or old.target_owner_required is distinct from new.target_owner_required or old.target_parties is distinct from new.target_parties or old.reader_person is distinct from new.reader_person) then return null; end if;
+  if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id) then return null; end if;
   perform 1 from public.going_requests held where held.ctid = new.ctid for update;
-update public.going_events t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.request_id;
 update public.going_events t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.request_id;
 update public.going_request_posts t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.request_id;
 update public.going_request_sources t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.request_id;
-update public.going_request_sources t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.request_id;
+  if (new.id is distinct from old.id) then
+update public.going_events t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.request_id;
+update public.going_request_posts t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.request_id;
+update public.going_request_sources t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.request_id;
+  end if;
 end if;
 
 return null;
 end
 $$;
 revoke all on function public.going_requests_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.going_requests for each row execute function public.going_requests_row_security_propagate();
 create or replace function public.going_runs_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
 if tg_op = 'INSERT' then
 
 else
-  if not (old.project_key is distinct from new.project_key or old.owner is distinct from new.owner or old.parties is distinct from new.parties or old.target_project_keys is distinct from new.target_project_keys or old.target_owner_required is distinct from new.target_owner_required or old.target_parties is distinct from new.target_parties) then return null; end if;
+  if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) then return null; end if;
   perform 1 from public.going_runs held where held.ctid = new.ctid for update;
 update public.going_plans t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.run_id;
-update public.going_plans t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.run_id;
-update public.going_run_events t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.run_id;
 update public.going_run_events t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.run_id;
 update public.going_run_steps t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.run_id;
-update public.going_run_steps t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.run_id;
+  if (new.id is distinct from old.id) then
+update public.going_plans t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.run_id;
+update public.going_run_events t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.run_id;
+update public.going_run_steps t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.run_id;
+  end if;
 end if;
 
 return null;
 end
 $$;
 revoke all on function public.going_runs_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.going_runs for each row execute function public.going_runs_row_security_propagate();
 create or replace function public.graph_nodes_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 begin
 if tg_op = 'INSERT' then
 
 else
-  if not (old.subject_project is distinct from new.subject_project or old.owner is distinct from new.owner or old.subject_parties is distinct from new.subject_parties or old.target_project_keys is distinct from new.target_project_keys or old.target_owner_required is distinct from new.target_owner_required or old.target_parties is distinct from new.target_parties or old.reader_person is distinct from new.reader_person) then return null; end if;
+  if not (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.subject_parties is distinct from old.subject_parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id or new.kind is distinct from old.kind) then return null; end if;
   perform 1 from public.graph_nodes held where held.ctid = new.ctid for update;
 update public.ask_block_refs t set "project_key" = t."project_key" from (select (new).*) p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id;
 update public.block_refs t set "project_key" = t."project_key" from (select (new).*) p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id;
@@ -1242,47 +2809,67 @@ update public.refs t set "project_key" = t."project_key" from (select (new).*) p
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id;
 update public.workflow_tuples t set "project_key" = t."project_key" from (select (new).*) p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id;
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where p.kind = case t.suggested_kind when 'lens_block' then 'block' else t.suggested_kind end and p.id = t.suggested_id;
+  if (new.id is distinct from old.id or new.kind is distinct from old.kind) then
+update public.ask_block_refs t set "project_key" = t."project_key" from (select (old).*) p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id;
+update public.block_refs t set "project_key" = t."project_key" from (select (old).*) p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id;
+update public.comment_block_refs t set "project_key" = t."project_key" from (select (old).*) p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id;
+update public.graph_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind <> 'value' and p.kind = t.from_kind and p.id = t.from_id;
+update public.graph_tuples t set "project_key" = t."project_key" from (select (old).*) p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id;
+update public.message_block_refs t set "project_key" = t."project_key" from (select (old).*) p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id;
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where p.kind = case t.from_kind when 'lens_block' then 'block' else t.from_kind end and p.id = t.from_id;
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id;
+update public.workflow_tuples t set "project_key" = t."project_key" from (select (old).*) p where p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id;
+update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where p.kind = case t.suggested_kind when 'lens_block' then 'block' else t.suggested_kind end and p.id = t.suggested_id;
+  end if;
 end if;
 
 return null;
 end
 $$;
 revoke all on function public.graph_nodes_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.graph_nodes for each row execute function public.graph_nodes_row_security_propagate();
 create or replace function public.handoffs_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
 if tg_op = 'INSERT' then
 
 else
-  if not (old.project_key is distinct from new.project_key) then return null; end if;
+  if not (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then return null; end if;
   perform 1 from public.handoffs held where held.ctid = new.ctid for update;
 update public.ask_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'handoff' and p.id::text = t.to_id;
 update public.block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'handoff' and p.id::text = t.to_id;
 update public.comment_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'handoff' and p.id::text = t.to_id;
-update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'handoff' and p.id::text = t.id;
 update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'handoff' and p.id::text = t.id;
 update public.graph_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'handoff' and p.id::text = t.to_id;
 update public.message_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'handoff' and p.id::text = t.to_id;
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where t.from_kind = 'handoff' and p.id::text = t.from_id;
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'handoff' and p.id::text = t.to_id;
 update public.workflow_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'handoff' and p.id::text = t.to_id;
-update public.workflow_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'handoff' and p.id::text = t.to_id;
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where t.suggested_kind = 'handoff' and p.id::text = t.suggested_id;
+  if (new.id is distinct from old.id) then
+update public.ask_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'handoff' and p.id::text = t.to_id;
+update public.block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'handoff' and p.id::text = t.to_id;
+update public.comment_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'handoff' and p.id::text = t.to_id;
+update public.graph_nodes t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'handoff' and p.id::text = t.id;
+update public.graph_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'handoff' and p.id::text = t.to_id;
+update public.message_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'handoff' and p.id::text = t.to_id;
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.from_kind = 'handoff' and p.id::text = t.from_id;
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'handoff' and p.id::text = t.to_id;
+update public.workflow_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'handoff' and p.id::text = t.to_id;
+update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where t.suggested_kind = 'handoff' and p.id::text = t.suggested_id;
+  end if;
 end if;
 
 return null;
 end
 $$;
 revoke all on function public.handoffs_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.handoffs for each row execute function public.handoffs_row_security_propagate();
 create or replace function public.issues_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
 if tg_op = 'INSERT' then
 
 else
-  if not (old.project_key is distinct from new.project_key) then return null; end if;
+  if not (new.project_key is distinct from old.project_key or new.key is distinct from old.key) then return null; end if;
   perform 1 from public.issues held where held.ctid = new.ctid for update;
 update public.ask_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'issue' and p.key = t.to_id;
 update public.asks t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
@@ -1295,17 +2882,18 @@ update public.check_states t set "project_key" = t."project_key" from (select (n
 update public.comment_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'issue' and p.key = t.to_id;
 update public.comment_watermarks t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
 update public.comments t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
+update public.delivery_changes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.kind in ('issue_facts', 'issue_filings') and p.key = t.ref;
+update public.delivery_pull_requests t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.key = t.issue_key;
 update public.design_gate_changes t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue;
 update public.design_gate_publications t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue;
 update public.design_gates t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue;
 update public.embedding_issue_sources t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.key;
 update public.embedding_window_states t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'issue' and p.key = t.owner_key;
-update public.embedding_window_states t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'issue' and p.key = t.owner_key;
-update public.embeddings t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'issue' and p.key = t.id;
 update public.embeddings t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'issue' and p.key = t.id;
 update public.event_write_ids t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
+update public.going_events t set "project_key" = t."project_key" from (select (new).*) p where t.name = 'item' and (t.data ->> 'kind') = 'issue' and p.key = (t.data ->> 'id');
+update public.going_request_sources t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'issue' and p.key = t.item_id;
 update public.going_runs t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.context ->> 'issue' and (nullif(current_setting('dispatch.viewer_open', true), '') is null or p.project_key = any(public.dispatch_viewer_projects()));
-update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'issue' and p.key = t.id;
 update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'issue' and p.key = t.id;
 update public.graph_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'issue' and p.key = t.to_id;
 update public.handoffs t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
@@ -1324,16 +2912,20 @@ update public.issue_role_holders t set "project_key" = t."project_key" from (sel
 update public.issue_role_session_holders t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
 update public.issue_sessions t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
 update public.issue_task_progress_rules t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
+update public.merge_bot_pull_request_claims t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.key = t.body_issue_key;
+update public.merge_bot_staging_left t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.key = t.issue_key;
+update public.merge_window_stack_lending t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.key in (t.lower_issue, t.lender_issue);
 update public.message_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'issue' and p.key = t.to_id;
 update public.messages t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
 update public.priority_members t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
 update public.priority_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.from_kind = 'issue' and p.key = t.from_id;
 update public.priority_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'issue' and p.key = t.to_id;
+update public.pull_request_attribution_moves t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.key in (t.from_key, t.to_key);
+update public.pull_request_heads t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.key = t.issue_key;
 update public.question_owner_revisions t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where t.from_kind = 'issue' and p.key = t.from_id;
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'issue' and p.key = t.to_id;
 update public.search_coverage_issues t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.key;
-update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'issue' and p.key = t.id;
 update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'issue' and p.key = t.id;
 update public.search_term_queue t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
 update public.user_issue_state t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
@@ -1342,20 +2934,84 @@ update public.workflow_tuples t set "project_key" = t."project_key" from (select
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.source_issue_key;
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.suggested_issue_key;
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where t.suggested_kind = 'issue' and p.key = t.suggested_id;
+  if (new.key is distinct from old.key or new.project_key is distinct from old.project_key) then
+update public.ask_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'issue' and p.key = t.to_id;
+update public.asks t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue_key;
+update public.block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'issue' and p.key = t.to_id;
+update public.check_results t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue_key;
+update public.check_results t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.check_issue_key;
+update public.check_state_serials t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue_key;
+update public.check_state_sets t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue_key;
+update public.check_states t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue_key;
+update public.comment_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'issue' and p.key = t.to_id;
+update public.comment_watermarks t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue_key;
+update public.comments t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue_key;
+update public.delivery_changes t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where t.kind in ('issue_facts', 'issue_filings') and p.key = t.ref;
+update public.delivery_pull_requests t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.key = t.issue_key;
+update public.design_gate_changes t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue;
+update public.design_gate_publications t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue;
+update public.design_gates t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue;
+update public.embedding_issue_sources t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.key;
+update public.embedding_window_states t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'issue' and p.key = t.owner_key;
+update public.embeddings t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'issue' and p.key = t.id;
+update public.event_write_ids t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue_key;
+update public.going_events t set "project_key" = t."project_key" from (select (old).*) p where t.name = 'item' and (t.data ->> 'kind') = 'issue' and p.key = (t.data ->> 'id');
+update public.going_request_sources t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'issue' and p.key = t.item_id;
+update public.going_runs t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.context ->> 'issue' and (nullif(current_setting('dispatch.viewer_open', true), '') is null or p.project_key = any(public.dispatch_viewer_projects()));
+update public.graph_nodes t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'issue' and p.key = t.id;
+update public.graph_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'issue' and p.key = t.to_id;
+update public.handoffs t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue_key;
+update public.issue_component_members t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue_key;
+update public.issue_components t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue_key;
+update public.issue_external_links t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue_key;
+update public.issue_facts t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue_key;
+update public.issue_facts t set "project_key" = t."project_key" from (select (old).*) p where p.key = nullif(t.root_key, '');
+update public.issue_filings t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue_key;
+update public.issue_filings t set "project_key" = t."project_key" from (select (old).*) p where p.key = nullif(t.filer_issue, '');
+update public.issue_filings t set "project_key" = t."project_key" from (select (old).*) p where p.key = nullif(t.root_key, '');
+update public.issue_links t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue_key;
+update public.issue_links t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.target_key;
+update public.issue_resolved t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue_key;
+update public.issue_role_holders t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue_key;
+update public.issue_role_session_holders t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue_key;
+update public.issue_sessions t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue_key;
+update public.issue_task_progress_rules t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue_key;
+update public.merge_bot_pull_request_claims t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.key = t.body_issue_key;
+update public.merge_bot_staging_left t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.key = t.issue_key;
+update public.merge_window_stack_lending t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.key in (t.lower_issue, t.lender_issue);
+update public.message_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'issue' and p.key = t.to_id;
+update public.messages t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue_key;
+update public.priority_members t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue_key;
+update public.priority_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.from_kind = 'issue' and p.key = t.from_id;
+update public.priority_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'issue' and p.key = t.to_id;
+update public.pull_request_attribution_moves t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.key in (t.from_key, t.to_key);
+update public.pull_request_heads t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.key = t.issue_key;
+update public.question_owner_revisions t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue_key;
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.from_kind = 'issue' and p.key = t.from_id;
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'issue' and p.key = t.to_id;
+update public.search_coverage_issues t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.key;
+update public.search_items t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'issue' and p.key = t.id;
+update public.search_term_queue t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue_key;
+update public.user_issue_state t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.issue_key;
+update public.workflow_nodes t set "project_key" = t."project_key" from (select (old).*) p where p.key = (select newest.to_id from public.workflow_tuples newest where newest.from_kind = t.kind and newest.from_id = t.id and newest.kind = 'part_of' and newest.to_kind = 'issue' order by newest.seq desc limit 1);
+update public.workflow_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'issue' and p.key = t.to_id;
+update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.source_issue_key;
+update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.suggested_issue_key;
+update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where t.suggested_kind = 'issue' and p.key = t.suggested_id;
+  end if;
 end if;
 
 return null;
 end
 $$;
 revoke all on function public.issues_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.issues for each row execute function public.issues_row_security_propagate();
 create or replace function public.messages_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
 if tg_op = 'INSERT' then
 
 else
-  if not (old.project_key is distinct from new.project_key or old.owner is distinct from new.owner or old.parties is distinct from new.parties or old.target_project_keys is distinct from new.target_project_keys or old.target_owner_required is distinct from new.target_owner_required or old.target_parties is distinct from new.target_parties or to_jsonb(old) is distinct from to_jsonb(new)) then return null; end if;
+  if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.broadcast_id is distinct from old.broadcast_id or new.id is distinct from old.id) then return null; end if;
   perform 1 from public.messages held where held.ctid = new.ctid for update;
 update public.ask_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'message' and p.id::text = t.to_id;
 update public.ask_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
@@ -1364,42 +3020,73 @@ update public.block_refs t set "project_key" = t."project_key" from (select (new
 update public.comment_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'message' and p.id::text = t.to_id;
 update public.comment_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
 update public.embedding_window_states t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'message_block' and p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2);
-update public.embedding_window_states t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'message_block' and p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2);
 update public.embeddings t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'message_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
-update public.embeddings t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'message_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
-update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'message' and p.id::text = t.id;
-update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'message/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
+update public.going_events t set "project_key" = t."project_key" from (select (new).*) p where t.name = 'item' and (t.data ->> 'kind') = 'message' and p.id::text = (t.data ->> 'id');
+update public.going_request_posts t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
+update public.going_request_sources t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'message' and p.id::text = t.item_id;
 update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'message' and p.id::text = t.id;
 update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'message/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
 update public.graph_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'message' and p.id::text = t.to_id;
 update public.graph_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
 update public.item_person_mentions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
-update public.item_person_mentions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
-update public.kept_delivery_expiries t set "project_key" = t."project_key" from (select (new).*) p where t.post_kind in ('message', 'broadcast') and p.id = t.post_id;
 update public.kept_delivery_expiries t set "project_key" = t."project_key" from (select (new).*) p where t.post_kind in ('message', 'broadcast') and p.id = t.post_id;
 update public.message_block_refs t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
 update public.message_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'message' and p.id::text = t.to_id;
 update public.message_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
 update public.message_block_state t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
-update public.message_block_state t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
 update public.message_blocks t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
-update public.message_blocks t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
-update public.message_send_request_keys t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
 update public.message_send_request_keys t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where t.from_kind = 'message' and p.id::text = t.from_id;
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.from_id like 'message/%' and p.id::text = split_part(split_part(t.from_id, '#', 1), '/', 2);
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'message' and p.id::text = t.to_id;
 update public.refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
 update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'message' and p.id::text = t.id;
-update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'message' and p.id::text = t.id;
 update public.search_term_queue t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'message' and p.id = t.item_id;
-update public.user_agent_thread_dismissed t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
 update public.user_agent_thread_dismissed t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.message_id;
 update public.user_threads t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'message' and p.id = t.thread_id;
 update public.workflow_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'message' and p.id::text = t.to_id;
 update public.workflow_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where t.suggested_kind = 'message' and p.id::text = t.suggested_id;
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.suggested_id like 'message/%' and p.id::text = split_part(split_part(t.suggested_id, '#', 1), '/', 2);
+  if (new.broadcast_id is distinct from old.broadcast_id or new.id is distinct from old.id) then
+update public.ask_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'message' and p.id::text = t.to_id;
+update public.ask_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
+update public.block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'message' and p.id::text = t.to_id;
+update public.block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
+update public.comment_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'message' and p.id::text = t.to_id;
+update public.comment_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
+update public.embedding_window_states t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'message_block' and p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2);
+update public.embeddings t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'message_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
+update public.going_events t set "project_key" = t."project_key" from (select (old).*) p where t.name = 'item' and (t.data ->> 'kind') = 'message' and p.id::text = (t.data ->> 'id');
+update public.going_request_posts t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.message_id;
+update public.going_request_sources t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'message' and p.id::text = t.item_id;
+update public.graph_nodes t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'message' and p.id::text = t.id;
+update public.graph_nodes t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'message/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2);
+update public.graph_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'message' and p.id::text = t.to_id;
+update public.graph_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
+update public.item_person_mentions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.message_id;
+update public.kept_delivery_expiries t set "project_key" = t."project_key" from (select (old).*) p where t.post_kind in ('message', 'broadcast') and p.id = t.post_id;
+update public.message_block_refs t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.message_id;
+update public.message_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'message' and p.id::text = t.to_id;
+update public.message_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
+update public.message_block_state t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.message_id;
+update public.message_blocks t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.message_id;
+update public.message_send_request_keys t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.message_id;
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.from_kind = 'message' and p.id::text = t.from_id;
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.from_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.from_id like 'message/%' and p.id::text = split_part(split_part(t.from_id, '#', 1), '/', 2);
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'message' and p.id::text = t.to_id;
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
+update public.search_items t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'message' and p.id::text = t.id;
+update public.search_term_queue t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'message' and p.id = t.item_id;
+update public.user_agent_thread_dismissed t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.message_id;
+update public.user_threads t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'message' and p.id = t.thread_id;
+update public.workflow_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'message' and p.id::text = t.to_id;
+update public.workflow_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.to_id like 'message/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2);
+update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where t.suggested_kind = 'message' and p.id::text = t.suggested_id;
+update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.suggested_id like 'message/%' and p.id::text = split_part(split_part(t.suggested_id, '#', 1), '/', 2);
+update public.broadcasts p set "project_key" = p."project_key" from (select (old).*) t where p.id = t.broadcast_id;
+update public.messages p set "project_key" = p."project_key" from (select (old).*) t where p.in_reply_to = t.id;
+  end if;
 end if;
 update public.broadcasts p set "project_key" = p."project_key" from (select (new).*) t where p.id = t.broadcast_id;
 update public.messages p set "project_key" = p."project_key" from (select (new).*) t where p.in_reply_to = t.id;
@@ -1407,41 +3094,41 @@ return null;
 end
 $$;
 revoke all on function public.messages_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.messages for each row execute function public.messages_row_security_propagate();
 create or replace function public.priority_nodes_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 begin
 if tg_op = 'INSERT' then
 
 else
-  if not (old.project_key is distinct from new.project_key or old.owner is distinct from new.owner or old.parties is distinct from new.parties) then return null; end if;
+  if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.kind is distinct from old.kind) then return null; end if;
   perform 1 from public.priority_nodes held where held.ctid = new.ctid for update;
 update public.priority_tuples t set "project_key" = t."project_key" from (select (new).*) p where p.kind = t.from_kind and p.id = t.from_id;
 update public.priority_tuples t set "project_key" = t."project_key" from (select (new).*) p where p.kind = t.to_kind and p.id = t.to_id;
+  if (new.id is distinct from old.id or new.kind is distinct from old.kind) then
+update public.priority_tuples t set "project_key" = t."project_key" from (select (old).*) p where p.kind = t.from_kind and p.id = t.from_id;
+update public.priority_tuples t set "project_key" = t."project_key" from (select (old).*) p where p.kind = t.to_kind and p.id = t.to_id;
+  end if;
 end if;
 
 return null;
 end
 $$;
 revoke all on function public.priority_nodes_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.priority_nodes for each row execute function public.priority_nodes_row_security_propagate();
 create or replace function public.projects_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
 if tg_op = 'INSERT' then
 
 else
-  if not (old.key is distinct from new.key) then return null; end if;
+  if not (new.key is distinct from old.key) then return null; end if;
   perform 1 from public.projects held where held.ctid = new.ctid for update;
 update public.artifacts t set "subject_project" = t."subject_project" from (select (new).*) p where p.key = t.project_key;
 update public.ask_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'project' and p.key = t.to_id;
 update public.block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'project' and p.key = t.to_id;
 update public.comment_block_refs t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'project' and p.key = t.to_id;
+update public.delivery_changes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.kind in ('issue_facts', 'issue_filings') and p.key = t.repo;
 update public.going_requests t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.project and (nullif(current_setting('dispatch.viewer_open', true), '') is null or p.key = any(public.dispatch_viewer_projects()));
 update public.going_runs t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.context ->> 'project' and (nullif(current_setting('dispatch.viewer_open', true), '') is null or p.key = any(public.dispatch_viewer_projects()));
-update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'project' and p.key = t.id;
-update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where p.key = t.project_key;
-update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'role' and p.key = upper(substring(t.id from '^legion-([a-z][a-z0-9]{1,9})-.'));
 update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'project' and p.key = t.id;
 update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where p.key = t.project_key;
 update public.graph_nodes t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'role' and p.key = upper(substring(t.id from '^legion-([a-z][a-z0-9]{1,9})-.'));
@@ -1454,94 +3141,294 @@ update public.word_questions t set "project" = t."project" from (select (new).*)
 update public.workflow_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'project' and p.key = t.to_id;
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.suggested_project_key;
 update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where t.suggested_kind = 'project' and p.key = t.suggested_id;
+  if (new.key is distinct from old.key) then
+update public.artifacts t set "subject_project" = t."subject_project" from (select (old).*) p where p.key = t.project_key;
+update public.ask_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'project' and p.key = t.to_id;
+update public.block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'project' and p.key = t.to_id;
+update public.comment_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'project' and p.key = t.to_id;
+update public.delivery_changes t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where t.kind in ('issue_facts', 'issue_filings') and p.key = t.repo;
+update public.going_requests t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.project and (nullif(current_setting('dispatch.viewer_open', true), '') is null or p.key = any(public.dispatch_viewer_projects()));
+update public.going_runs t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.context ->> 'project' and (nullif(current_setting('dispatch.viewer_open', true), '') is null or p.key = any(public.dispatch_viewer_projects()));
+update public.graph_nodes t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'project' and p.key = t.id;
+update public.graph_nodes t set "subject_project" = t."subject_project" from (select (old).*) p where p.key = t.project_key;
+update public.graph_nodes t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'role' and p.key = upper(substring(t.id from '^legion-([a-z][a-z0-9]{1,9})-.'));
+update public.graph_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'project' and p.key = t.to_id;
+update public.message_block_refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'project' and p.key = t.to_id;
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.from_kind = 'project' and p.key = t.from_id;
+update public.refs t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'project' and p.key = t.to_id;
+update public.user_threads t set "subject_project" = t."subject_project" from (select (old).*) p where p.key = t.project_key;
+update public.word_questions t set "project" = t."project" from (select (old).*) p where p.key = t.project;
+update public.workflow_tuples t set "project_key" = t."project_key" from (select (old).*) p where t.to_kind = 'project' and p.key = t.to_id;
+update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where p.key = t.suggested_project_key;
+update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where t.suggested_kind = 'project' and p.key = t.suggested_id;
+  end if;
 end if;
 
 return null;
 end
 $$;
 revoke all on function public.projects_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.projects for each row execute function public.projects_row_security_propagate();
-create or replace function public.request_key_steps_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+create or replace function public.pull_request_heads_row_security_propagate() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
 if tg_op = 'INSERT' then
 
 else
-  if not (old.project_key is distinct from new.project_key or old.owner is distinct from new.owner or old.parties is distinct from new.parties or old.target_project_keys is distinct from new.target_project_keys or old.target_owner_required is distinct from new.target_owner_required or old.target_parties is distinct from new.target_parties or to_jsonb(old) is distinct from to_jsonb(new)) then return null; end if;
+  if not (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.head_sha is distinct from old.head_sha or new.number is distinct from old.number or new.repo is distinct from old.repo) then return null; end if;
+  perform 1 from public.pull_request_heads held where held.ctid = new.ctid for update;
+update public.ci_check_runs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha));
+update public.ci_check_suites t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha));
+update public.ci_commit_statuses t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha));
+update public.ci_merged_head_runs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.pull_request and lower(p.repo) = lower(t.repo);
+update public.ci_workflow_jobs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha));
+update public.ci_workflow_runs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha));
+update public.delivery_runs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.pr_number and lower(p.repo) = lower(t.repo);
+update public.merge_bot_outcomes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.merge_bot_pull_request_claims t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.merge_bot_staging_left t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.merge_bot_tells t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.merge_bot_tree_checks t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha));
+update public.merge_bot_tree_checks t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where lower(p.repo) = lower(t.repo) and exists (select 1 from jsonb_array_elements(coalesce(t.members, '[]'::jsonb)) member where (member ->> 'number')::int = p.number);
+update public.merge_bot_tree_checks t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.merge_window_events t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.merge_window_label_writes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.pull_request_event_window_checks t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.pull_request_former_heads t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.pull_request_link_reads t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.pull_request_reads_owed t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.pull_request_reviews t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.pull_request_window_checks t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.pull_request_window_facts t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.pull_request_window_files t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+  if (new.head_sha is distinct from old.head_sha or new.number is distinct from old.number or new.repo is distinct from old.repo) then
+update public.ci_check_runs t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha));
+update public.ci_check_suites t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha));
+update public.ci_commit_statuses t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha));
+update public.ci_merged_head_runs t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.pull_request and lower(p.repo) = lower(t.repo);
+update public.ci_workflow_jobs t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha));
+update public.ci_workflow_runs t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha));
+update public.delivery_runs t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.pr_number and lower(p.repo) = lower(t.repo);
+update public.merge_bot_outcomes t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.merge_bot_pull_request_claims t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.merge_bot_staging_left t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.merge_bot_tells t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.merge_bot_tree_checks t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
+	or exists (select 1 from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.number = p.number and former.head_sha = t.head_sha));
+update public.merge_bot_tree_checks t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where lower(p.repo) = lower(t.repo) and exists (select 1 from jsonb_array_elements(coalesce(t.members, '[]'::jsonb)) member where (member ->> 'number')::int = p.number);
+update public.merge_bot_tree_checks t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.merge_window_events t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.merge_window_label_writes t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.pull_request_event_window_checks t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.pull_request_former_heads t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.pull_request_link_reads t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.pull_request_reads_owed t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.pull_request_reviews t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.pull_request_window_checks t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.pull_request_window_facts t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+update public.pull_request_window_files t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
+  end if;
+end if;
+
+return null;
+end
+$$;
+revoke all on function public.pull_request_heads_row_security_propagate() from public;
+create or replace function public.request_key_steps_row_security_propagate() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+begin
+if tg_op = 'INSERT' then
+
+else
+  if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.idempotency_key is distinct from old.idempotency_key or new.login is distinct from old.login) then return null; end if;
   perform 1 from public.request_key_steps held where held.ctid = new.ctid for update;
 update public.request_keys t set "subject_project" = t."subject_project" from (select (new).*) p where p.login = t.login and p.idempotency_key = t.idempotency_key;
+  if (new.idempotency_key is distinct from old.idempotency_key or new.login is distinct from old.login) then
+update public.request_keys t set "subject_project" = t."subject_project" from (select (old).*) p where p.login = t.login and p.idempotency_key = t.idempotency_key;
+update public.request_keys p set "subject_project" = p."subject_project" from (select (old).*) t where p.login = t.login and p.idempotency_key = t.idempotency_key;
+  end if;
 end if;
 update public.request_keys p set "subject_project" = p."subject_project" from (select (new).*) t where p.login = t.login and p.idempotency_key = t.idempotency_key;
 return null;
 end
 $$;
 revoke all on function public.request_key_steps_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.request_key_steps for each row execute function public.request_key_steps_row_security_propagate();
 create or replace function public.search_text_versions_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
 if tg_op = 'INSERT' then
 
 else
-  if not (old.project_key is distinct from new.project_key) then return null; end if;
+  if not (new.project_key is distinct from old.project_key or new.event_seq is distinct from old.event_seq or new.id is distinct from old.id or new.kind is distinct from old.kind) then return null; end if;
   perform 1 from public.search_text_versions held where held.ctid = new.ctid for update;
 update public.search_text_versions_spec t set "project_key" = t."project_key" from (select (new).*) p where p.kind = 'issue' and p.id = t.id and p.event_seq = t.event_seq;
+  if (new.event_seq is distinct from old.event_seq or new.id is distinct from old.id or new.kind is distinct from old.kind) then
+update public.search_text_versions_spec t set "project_key" = t."project_key" from (select (old).*) p where p.kind = 'issue' and p.id = t.id and p.event_seq = t.event_seq;
+  end if;
 end if;
 
 return null;
 end
 $$;
 revoke all on function public.search_text_versions_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.search_text_versions for each row execute function public.search_text_versions_row_security_propagate();
 create or replace function public.workflow_nodes_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 begin
 if tg_op = 'INSERT' then
 
 else
-  if not (old.project_key is distinct from new.project_key or old.owner is distinct from new.owner or old.parties is distinct from new.parties) then return null; end if;
+  if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.kind is distinct from old.kind) then return null; end if;
   perform 1 from public.workflow_nodes held where held.ctid = new.ctid for update;
 update public.workflow_tuples t set "project_key" = t."project_key" from (select (new).*) p where p.kind = t.from_kind and p.id = t.from_id;
 update public.workflow_tuples t set "project_key" = t."project_key" from (select (new).*) p where p.kind = t.to_kind and p.id = t.to_id;
+  if (new.id is distinct from old.id or new.kind is distinct from old.kind) then
+update public.workflow_tuples t set "project_key" = t."project_key" from (select (old).*) p where p.kind = t.from_kind and p.id = t.from_id;
+update public.workflow_tuples t set "project_key" = t."project_key" from (select (old).*) p where p.kind = t.to_kind and p.id = t.to_id;
+  end if;
 end if;
 
 return null;
 end
 $$;
 revoke all on function public.workflow_nodes_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.workflow_nodes for each row execute function public.workflow_nodes_row_security_propagate();
 create or replace function public.workflow_tuples_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 begin
 if tg_op = 'INSERT' then
 
 else
-  if not (old.project_key is distinct from new.project_key or old.owner is distinct from new.owner or old.parties is distinct from new.parties or old.target_project_keys is distinct from new.target_project_keys or old.target_owner_required is distinct from new.target_owner_required or old.target_parties is distinct from new.target_parties or old.reader_person is distinct from new.reader_person or to_jsonb(old) is distinct from to_jsonb(new)) then return null; end if;
+  if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.reader_person is distinct from old.reader_person or new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind or new.kind is distinct from old.kind or new.to_kind is distinct from old.to_kind) then return null; end if;
   perform 1 from public.workflow_tuples held where held.ctid = new.ctid for update;
 
+  if (new.from_id is distinct from old.from_id or new.from_kind is distinct from old.from_kind or new.kind is distinct from old.kind or new.to_kind is distinct from old.to_kind) then
+update public.workflow_nodes p set "project_key" = p."project_key" from (select (old).*) t where p.kind = t.from_kind and p.id = t.from_id and t.kind = 'part_of' and t.to_kind = 'issue';
+  end if;
 end if;
 update public.workflow_nodes p set "project_key" = p."project_key" from (select (new).*) t where p.kind = t.from_kind and p.id = t.from_id and t.kind = 'part_of' and t.to_kind = 'issue';
 return null;
 end
 $$;
 revoke all on function public.workflow_tuples_row_security_propagate() from public;
+create or replace trigger zz_row_security_stamp before insert or update of "ask_id", "copied_owner_required", "copied_parties", "copied_project_keys", "copied_reader_people", "owner", "parties", "project_key", "reader_person", "target_owner_required", "target_parties", "target_project_key", "to_id", "to_kind" on public.ask_block_refs for each row execute function public.ask_block_refs_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.ask_block_refs for each row when (((old.project_key is null and old.owner is null) or old.target_project_key is null) and ((new.project_key is null and new.owner is null) or new.target_project_key is null)) execute function public.ask_block_refs_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "copied_owner_required", "copied_parties", "copied_project_keys", "copied_reader_people", "owner", "parties", "project_key", "reader_person", "target_owner_required", "target_parties", "target_project_key", "to_id", "to_kind" on public.block_refs for each row execute function public.block_refs_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.block_refs for each row when (((old.project_key is null and old.owner is null) or old.target_project_key is null) and ((new.project_key is null and new.owner is null) or new.target_project_key is null)) execute function public.block_refs_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "head_sha", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.ci_check_runs for each row execute function public.ci_check_runs_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.ci_check_runs for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.ci_check_runs_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "head_sha", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.ci_check_suites for each row execute function public.ci_check_suites_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.ci_check_suites for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.ci_check_suites_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "head_sha", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.ci_commit_statuses for each row execute function public.ci_commit_statuses_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.ci_commit_statuses for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.ci_commit_statuses_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "pull_request", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.ci_merged_head_runs for each row execute function public.ci_merged_head_runs_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.ci_merged_head_runs for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.ci_merged_head_runs_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "head_sha", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.ci_workflow_jobs for each row execute function public.ci_workflow_jobs_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.ci_workflow_jobs for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.ci_workflow_jobs_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "head_sha", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.ci_workflow_runs for each row execute function public.ci_workflow_runs_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.ci_workflow_runs for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.ci_workflow_runs_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "comment_id", "copied_owner_required", "copied_parties", "copied_project_keys", "copied_reader_people", "owner", "parties", "project_key", "reader_person", "target_owner_required", "target_parties", "target_project_key", "to_id", "to_kind" on public.comment_block_refs for each row execute function public.comment_block_refs_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.comment_block_refs for each row when (((old.project_key is null and old.owner is null) or old.target_project_key is null) and ((new.project_key is null and new.owner is null) or new.target_project_key is null)) execute function public.comment_block_refs_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "kind", "ref", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.delivery_changes for each row execute function public.delivery_changes_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.delivery_changes for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.delivery_changes_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "issue_key", "target_owner_required", "target_parties", "target_project_keys" on public.delivery_pull_requests for each row execute function public.delivery_pull_requests_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.delivery_pull_requests for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.delivery_pull_requests_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "repo", "run_id", "target_owner_required", "target_parties", "target_project_keys" on public.delivery_run_jobs for each row execute function public.delivery_run_jobs_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.delivery_run_jobs for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.delivery_run_jobs_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "repo", "run_id", "target_owner_required", "target_parties", "target_project_keys" on public.delivery_run_warnings for each row execute function public.delivery_run_warnings_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.delivery_run_warnings for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.delivery_run_warnings_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "pr_number", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.delivery_runs for each row execute function public.delivery_runs_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.delivery_runs for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.delivery_runs_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "repo", "run_id", "source", "target_owner_required", "target_parties", "target_project_keys" on public.deploys for each row execute function public.deploys_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.deploys for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.deploys_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "copied_reader_people", "id", "kind", "made_by", "owner", "project_key", "reader_person", "subject_parties", "subject_project", "target_owner_required", "target_parties", "target_project_keys" on public.graph_nodes for each row execute function public.graph_nodes_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.graph_nodes for each row when (((old.subject_project is null and old.owner is null) or old.target_project_keys is null) and ((new.subject_project is null and new.owner is null) or new.target_project_keys is null)) execute function public.graph_nodes_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "copied_reader_people", "from_id", "from_kind", "owner", "parties", "project_key", "reader_person", "target_owner_required", "target_parties", "target_project_keys", "to_id", "to_kind", "who" on public.graph_tuples for each row execute function public.graph_tuples_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.graph_tuples for each row when (((old.project_key is null and old.owner is null) or old.target_project_keys is null) and ((new.project_key is null and new.owner is null) or new.target_project_keys is null)) execute function public.graph_tuples_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "issue_key", "project_key" on public.issue_resolved for each row execute function public.issue_resolved_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.issue_resolved for each row when ((old.project_key is null) and (new.project_key is null)) execute function public.issue_resolved_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "number", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.merge_bot_outcomes for each row execute function public.merge_bot_outcomes_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.merge_bot_outcomes for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.merge_bot_outcomes_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "body_issue_key", "copied_owner_required", "copied_parties", "copied_project_keys", "number", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.merge_bot_pull_request_claims for each row execute function public.merge_bot_pull_request_claims_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.merge_bot_pull_request_claims for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.merge_bot_pull_request_claims_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "issue_key", "number", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.merge_bot_staging_left for each row execute function public.merge_bot_staging_left_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.merge_bot_staging_left for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.merge_bot_staging_left_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "number", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.merge_bot_tells for each row execute function public.merge_bot_tells_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.merge_bot_tells for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.merge_bot_tells_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "head_sha", "members", "number", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.merge_bot_tree_checks for each row execute function public.merge_bot_tree_checks_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.merge_bot_tree_checks for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.merge_bot_tree_checks_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "number", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.merge_window_events for each row execute function public.merge_window_events_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.merge_window_events for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.merge_window_events_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "number", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.merge_window_label_writes for each row execute function public.merge_window_label_writes_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.merge_window_label_writes for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.merge_window_label_writes_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "lender_issue", "lower_issue", "target_owner_required", "target_parties", "target_project_keys" on public.merge_window_stack_lending for each row execute function public.merge_window_stack_lending_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.merge_window_stack_lending for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.merge_window_stack_lending_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "copied_reader_people", "message_id", "owner", "parties", "project_key", "reader_person", "target_owner_required", "target_parties", "target_project_key", "to_id", "to_kind" on public.message_block_refs for each row execute function public.message_block_refs_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.message_block_refs for each row when (((old.project_key is null and old.owner is null) or old.target_project_key is null) and ((new.project_key is null and new.owner is null) or new.target_project_key is null)) execute function public.message_block_refs_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "issue_key", "project_key" on public.priority_members for each row execute function public.priority_members_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.priority_members for each row when ((old.project_key is null) and (new.project_key is null)) execute function public.priority_members_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "owner", "parties", "project_key" on public.priority_nodes for each row execute function public.priority_nodes_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.priority_nodes for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.priority_nodes_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "from_id", "from_kind", "owner", "parties", "project_key", "target_owner_required", "target_parties", "target_project_keys", "to_id", "to_kind" on public.priority_tuples for each row execute function public.priority_tuples_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.priority_tuples for each row when (((old.project_key is null and old.owner is null) or old.target_project_keys is null) and ((new.project_key is null and new.owner is null) or new.target_project_keys is null)) execute function public.priority_tuples_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "from_key", "target_owner_required", "target_parties", "target_project_keys", "to_key" on public.pull_request_attribution_moves for each row execute function public.pull_request_attribution_moves_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.pull_request_attribution_moves for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.pull_request_attribution_moves_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "number", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.pull_request_event_window_checks for each row execute function public.pull_request_event_window_checks_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.pull_request_event_window_checks for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.pull_request_event_window_checks_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "number", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.pull_request_former_heads for each row execute function public.pull_request_former_heads_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.pull_request_former_heads for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.pull_request_former_heads_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "issue_key", "target_owner_required", "target_parties", "target_project_keys" on public.pull_request_heads for each row execute function public.pull_request_heads_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.pull_request_heads for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.pull_request_heads_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "number", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.pull_request_link_reads for each row execute function public.pull_request_link_reads_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.pull_request_link_reads for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.pull_request_link_reads_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "number", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.pull_request_reads_owed for each row execute function public.pull_request_reads_owed_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.pull_request_reads_owed for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.pull_request_reads_owed_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "number", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.pull_request_reviews for each row execute function public.pull_request_reviews_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.pull_request_reviews for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.pull_request_reviews_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "number", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.pull_request_window_checks for each row execute function public.pull_request_window_checks_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.pull_request_window_checks for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.pull_request_window_checks_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "number", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.pull_request_window_facts for each row execute function public.pull_request_window_facts_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.pull_request_window_facts for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.pull_request_window_facts_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "number", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.pull_request_window_files for each row execute function public.pull_request_window_files_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.pull_request_window_files for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.pull_request_window_files_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "copied_reader_people", "from_id", "from_kind", "owner", "parties", "project_key", "reader_person", "target_owner_required", "target_parties", "target_project_keys", "to_id", "to_kind" on public.refs for each row execute function public.refs_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.refs for each row when (((old.project_key is null and old.owner is null) or old.target_project_keys is null) and ((new.project_key is null and new.owner is null) or new.target_project_keys is null)) execute function public.refs_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "id", "kind", "made_by", "owner", "parties", "project_key", "recipient_project", "writer_decides", "writer_origin", "writer_person", "writer_project", "writer_project_known", "writer_recorded" on public.workflow_nodes for each row execute function public.workflow_nodes_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.workflow_nodes for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.workflow_nodes_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "copied_reader_people", "from_id", "from_kind", "owner", "parties", "project_key", "reader_person", "target_owner_required", "target_parties", "target_project_keys", "to_id", "to_kind", "who" on public.workflow_tuples for each row execute function public.workflow_tuples_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.workflow_tuples for each row when (((old.project_key is null and old.owner is null) or old.target_project_keys is null) and ((new.project_key is null and new.owner is null) or new.target_project_keys is null)) execute function public.workflow_tuples_row_security_stamp();
+create or replace trigger zz_row_security_propagate after insert or update on public.agent_sessions for each row execute function public.agent_sessions_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.artifact_versions for each row execute function public.artifact_versions_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.artifacts for each row execute function public.artifacts_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.asks for each row execute function public.asks_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.check_results for each row execute function public.check_results_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.comments for each row execute function public.comments_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.components for each row execute function public.components_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.definitions for each row execute function public.definitions_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.delivery_pull_requests for each row execute function public.delivery_pull_requests_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.delivery_runs for each row execute function public.delivery_runs_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.events for each row execute function public.events_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.going_plan_rows for each row execute function public.going_plan_rows_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.going_plans for each row execute function public.going_plans_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.going_request_posts for each row execute function public.going_request_posts_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.going_requests for each row execute function public.going_requests_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.going_runs for each row execute function public.going_runs_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.graph_nodes for each row execute function public.graph_nodes_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.handoffs for each row execute function public.handoffs_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.issues for each row execute function public.issues_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.messages for each row execute function public.messages_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.priority_nodes for each row execute function public.priority_nodes_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.projects for each row execute function public.projects_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.pull_request_heads for each row execute function public.pull_request_heads_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.request_key_steps for each row execute function public.request_key_steps_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.search_text_versions for each row execute function public.search_text_versions_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.workflow_nodes for each row execute function public.workflow_nodes_row_security_propagate();
 create or replace trigger zz_row_security_propagate after insert or update on public.workflow_tuples for each row execute function public.workflow_tuples_row_security_propagate();
-do $$
-begin
-  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-    grant select ("project_key", "owner", "parties", "target_project_key", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."ask_block_refs" to dispatch_reader;
-    grant select ("project_key", "owner", "parties", "target_project_key", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."block_refs" to dispatch_reader;
-    grant select ("project_key", "owner", "parties", "target_project_key", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."comment_block_refs" to dispatch_reader;
-    grant select ("subject_project", "owner", "subject_parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."graph_nodes" to dispatch_reader;
-    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."graph_tuples" to dispatch_reader;
-    grant select ("project_key") on "public"."issue_resolved" to dispatch_reader;
-    grant select ("project_key", "owner", "parties", "target_project_key", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."message_block_refs" to dispatch_reader;
-    grant select ("project_key") on "public"."priority_members" to dispatch_reader;
-    grant select ("project_key", "owner", "parties") on "public"."priority_nodes" to dispatch_reader;
-    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", copied_project_keys, copied_owner_required, copied_parties) on "public"."priority_tuples" to dispatch_reader;
-    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."refs" to dispatch_reader;
-    grant select ("project_key", "owner", "parties", writer_project, writer_person, writer_recorded, writer_decides, writer_project_known, writer_origin, recipient_project) on "public"."workflow_nodes" to dispatch_reader;
-    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."workflow_tuples" to dispatch_reader;
-  end if;
-end
-$$;

@@ -320,9 +320,18 @@ var errOwnerNotAllowed = fmt.Errorf("%w: the new owner is not one", ErrOwnerNotA
 // session whose stored listener list names it reached, at the transaction's commit, through the
 // projects table's trigger (projectMadePrivateFunctionBody), so a switch made by an SQL statement
 // alone records them too; it does not withdraw what sessions read while the project was public.
-func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
+// A private write requires restrict before any mutation lock so no listener retains an open answer at commit.
+func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor, restrict func(context.Context, pgx.Tx) error) (model.ProjectAccess, model.Event, error) {
 	if !slices.Contains(model.ProjectVisibilities, visibility) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
+	}
+	if visibility == model.ProjectPrivate {
+		if restrict == nil {
+			return model.ProjectAccess{}, model.Event{}, errors.New("making a project private requires a privacy answer guard")
+		}
+		if err := restrict(ctx, tx); err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
 	}
 	if err := updateProject(ctx, tx, key, `update projects set visibility = $2 where key = $1`, visibility); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
@@ -709,9 +718,9 @@ end
 // canonical login (model.CanonicalLogin) of a broker-issued token that proved the session
 // (session_owners): the tie the live agent view reads (SessionContentClause). A pair a row holds
 // already is not written again; a statement that writes one announces it on
-// events.SessionAccessChannel. It takes login's accessrule.SessionOwnerLock shared for the statement,
-// so it is ordered with a change that takes a project from that person
-// (accessrule.RecordReachedProjects).
+// events.SessionAccessChannel. It takes login's accessrule.SessionOwnerLock shared until its
+// transaction ends, which is the statement's own where q is a pool, so it is ordered with a change
+// that takes a project from that person (accessrule.RecordReachedProjects).
 func TieSession(ctx context.Context, q store.Queryer, session, login string) error {
 	var written int
 	if err := q.QueryRow(ctx, `

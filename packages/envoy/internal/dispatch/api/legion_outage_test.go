@@ -230,7 +230,7 @@ func TestAPrivateProjectsDaemonOpensItsOutageByItsList(t *testing.T) {
 	if _, _, err := access.SetOwner(t.Context(), tx, r.deps.Events, brokerTestProject, owner, by); err != nil {
 		t.Fatalf("give %s to %s: %v", brokerTestProject, owner, err)
 	}
-	if _, _, err := access.SetVisibility(t.Context(), tx, r.deps.Events, brokerTestProject, model.ProjectPrivate, by); err != nil {
+	if _, _, err := access.SetVisibility(t.Context(), tx, r.deps.Events, brokerTestProject, model.ProjectPrivate, by, noWaitRestriction); err != nil {
 		t.Fatalf("make %s private: %v", brokerTestProject, err)
 	}
 	if err := tx.Commit(t.Context()); err != nil {

@@ -117,7 +117,7 @@ func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) pr
 		if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
 			t.Fatalf("give VAULT to alice: %v", err)
 		}
-		if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
+		if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by, noWaitRestriction); err != nil {
 			t.Fatalf("make VAULT private: %v", err)
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -254,8 +254,12 @@ func namesVault(names []string) bool {
 
 func setVaultVisibility(t *testing.T, f projectAccessFixture, visibility string) {
 	t.Helper()
+	var restrict func(context.Context, pgx.Tx) error
+	if visibility == model.ProjectPrivate {
+		restrict = noWaitRestriction
+	}
 	accessWrite(t, f.database, "change VAULT's visibility", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(context.Background(), tx, f.served.deps.Events, "VAULT", visibility, model.Actor{Kind: "user", ID: "alice"})
+		_, _, err := access.SetVisibility(context.Background(), tx, f.served.deps.Events, "VAULT", visibility, model.Actor{Kind: "user", ID: "alice"}, restrict)
 		return err
 	})
 }
@@ -758,7 +762,7 @@ func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
 		want   bool
 	}{{"the session", true}, {"bob", true}, {carol, false}})
 	accessWrite(t, database, "make HOME private", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "HOME", model.ProjectPrivate, by)
+		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "HOME", model.ProjectPrivate, by, noWaitRestriction)
 		return err
 	})
 	check("once HOME is private", []struct {

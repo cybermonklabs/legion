@@ -503,6 +503,18 @@ A load balancer that takes longer than 5 seconds to stop sending requests to a s
 A release rolls: while build N serves, build N+1 starts beside it on the same Postgres and NATS, and a page or a `dispatch` command of either build can reach a process of either build.
 So for each surface the two builds share, this is what build N+1 may change while build N serves:
 
+- **Stored listener privacy answer.**
+  Apply the answer bucket and read grants to every hub configuration and NATS auth callout before any listener of this build starts, and read and record each deployed listener's actual grant first.
+  Then deploy Dispatch, followed by the listeners.
+  A fresh `open` answer or one never stored delivers Dispatch items without a running Dispatch.
+  A `restricted` answer needs Dispatch's current item verdict, and unknown answers hold items and cause affected requests to answer retryable `503`.
+  A use-report failure alone never delays or refuses registration or role claims.
+  For rollback, [inspect the stored answer and roll the listeners back before Dispatch](https://github.com/cybermonklabs/legion/blob/main/docs/rollbacks/sections/rolling-back-dispatch-session-access.md#rollback).
+  If no Dispatch of this build runs after a restriction is lifted or refused, a stored `restricted` answer keeps public items waiting.
+  An item to a session lasts up to the notification stream's 72 hours; a comment or message kept for a role fails after its default one-hour keep, and an event has up to three one-hour windows.
+  An item that expires is undelivered, not a successful wait.
+  The linked procedure gives the grant, recovery and expiry checks.
+
 - **Request bodies.**
   A new member is additive and ignorable.
   A route decodes a body into the members it declares and ignores every other one (`api/server.go`, `decodeJSON`;

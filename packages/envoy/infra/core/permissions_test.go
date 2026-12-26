@@ -101,6 +101,8 @@ var listenerBasePublish = []string{
 	"$JS.API.CONSUMER.CREATE.KV_envoy_dpop_proofs.>",
 	"$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.>",
 	"$JS.FC.KV_envoy_dpop_proofs.>",
+	"$JS.API.STREAM.INFO.KV_envoy_privacy_answer",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_privacy_answer",
 	"$JS.API.STREAM.INFO.KV_envoy_listener",
 	"$JS.API.STREAM.CREATE.KV_envoy_listener",
 	"$JS.API.STREAM.UPDATE.KV_envoy_listener",
@@ -155,7 +157,7 @@ var consumerRepairsPublish = []string{
 var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"}, sessionConsumerPublish, []string{namesRead}, selectionBucketPublish, consumerRepairsPublish),
 	"envoy.private.direct_send.origin.*.*.*", "envoy.private.direct_send.handled.*.*.*.*.*.*", "dispatch.session-access.v1")
 
-var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles", "dispatch.session-access.status.v1", "_INBOX_envoy_session_access.>"}
+var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles", "_INBOX_envoy._session_access.>"}
 
 var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}
 
@@ -321,11 +323,9 @@ func TestRenderedSessionAccessPermissionsKeepRequestsAndRepliesOnServiceAccounts
 				want      bool
 			}{
 				{"publish requests", publish, "dispatch.session-access.v1", requesters[name]},
-				{"publish replies", publish, "_INBOX_envoy_session_access.test", name == "dispatch"},
+				{"publish replies", publish, "_INBOX_envoy._session_access.test", name == "dispatch"},
 				{"subscribe requests", subscribe, "dispatch.session-access.v1", name == "dispatch"},
-				{"subscribe replies", subscribe, "_INBOX_envoy_session_access.test", requesters[name]},
-				{"publish status", publish, "dispatch.session-access.status.v1", name == "dispatch"},
-				{"subscribe status", subscribe, "dispatch.session-access.status.v1", requesters[name] || name == "host"},
+				{"subscribe replies", subscribe, "_INBOX_envoy._session_access.test", requesters[name]},
 			} {
 				require.Equal(t, row.want, slices.ContainsFunc(row.entries, func(entry string) bool {
 					return subjectAdmits(entry, row.subject)

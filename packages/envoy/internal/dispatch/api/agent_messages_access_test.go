@@ -100,7 +100,7 @@ func makeMessageProjectPrivate(t *testing.T, deps Deps) {
 		if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, "VAULT", by.ID, by); err != nil {
 			return err
 		}
-		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "VAULT", model.ProjectPrivate, by)
+		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "VAULT", model.ProjectPrivate, by, noWaitRestriction)
 		return err
 	})
 }

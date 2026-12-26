@@ -1,9 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -32,15 +34,18 @@ func listenerAccessService(t *testing.T, rig *privateRig, handle func(context.Co
 	rig.deps.sessionAccess = access
 	rig.deps.delivery.sessionAccess = access
 	rig.relays.cfg.sessionAccess = access
+	rigPrivacyAnswer(t, rig, bus.PrivacyAnswerRestricted)
 	if err := service.Connection().Flush(); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestARegistrationWaitsForCommittedSessionUseBeforeItsFirstFrame(t *testing.T) {
+func TestARegistrationAnswersWhileItsSessionUseReportIsPending(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
 	arrived, release := make(chan struct{}, 1), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
 	var reports atomic.Int32
 	listenerAccessService(t, rig, func(ctx context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
 		if request.Item == nil {
@@ -58,56 +63,140 @@ func TestARegistrationWaitsForCommittedSessionUseBeforeItsFirstFrame(t *testing.
 	token := rig.namedToken(privIntruder, "INFRA")
 	answer := make(chan int, 1)
 	go func() { answer <- rig.subscribe(t, token, privIntruder, infraEvent).Code }()
-	testwait.Receive(t, "the synchronous session-use request", arrived)
-	if _, state := rig.deps.sessions.Lookup(privIntruder); state == session.Live {
-		t.Fatal("the registration became live before the use report committed")
-	}
-	select {
-	case frame := <-receiver.frames:
-		t.Fatalf("a frame preceded the use report: %s", frame.item.EventID)
-	default:
-	}
-	close(release)
-	if got := testwait.Receive(t, "the registration answer", answer); got != http.StatusOK {
+	testwait.Receive(t, "the background session-use request", arrived)
+	if got := testwait.Receive(t, "the registration answer before the report finishes", answer); got != http.StatusOK {
 		t.Fatalf("registration status = %d, want 200", got)
+	}
+	entry, revision, found := rig.deps.sessions.CachedWithRevision(privIntruder)
+	if !found || entry.Receiving == nil || entry.Receiving.Settled {
+		t.Fatalf("pending report lost or settled the receiving credential: %+v", entry)
 	}
 	marker, _ := rig.storeEvent(t, infraEvent)
 	if got := receiveFrames(t, receiver, 1)[0].item.EventID; got != marker.EventID {
 		t.Fatalf("first frame = %s, want %s", got, marker.EventID)
 	}
-	requireStatus(t, rig.subscribe(t, token, privIntruder, infraEvent), http.StatusOK, "the identical heartbeat")
+	unblock()
+	awaitReceivingReports(t, rig)
+	if current, currentRevision, found := rig.deps.sessions.CachedWithRevision(privIntruder); !found || currentRevision != revision || current.Receiving == nil || current.Receiving.Settled || entry.Receiving.Settled {
+		t.Fatalf("background completion rewrote or mutated the registration: %+v revision=%d want=%d", current, currentRevision, revision)
+	}
+	for range 2 {
+		requireStatus(t, rig.subscribe(t, token, privIntruder, infraEvent), http.StatusOK, "the identical heartbeat")
+	}
+	current, _, found := rig.deps.sessions.CachedWithRevision(privIntruder)
+	if !found || current.Receiving == nil || !current.Receiving.Settled {
+		t.Fatalf("the next heartbeat did not store the completed report: %+v", current)
+	}
 	if got := reports.Load(); got != 1 {
 		t.Fatalf("identical settled credential reported %d uses, want one", got)
 	}
 }
 
-func TestAFailedSessionUseReportPublishesNoReceivingRegistration(t *testing.T) {
+func TestAFailedSessionUseReportKeepsItsCredentialAndRetries(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateRig(t)
-	listenerAccessService(t, rig, func(context.Context, bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
-		return bus.DispatchSessionAccessAnswer{}, errors.New("database unavailable")
-	})
-	response := rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder, infraEvent)
-	if response.Code != http.StatusServiceUnavailable {
-		t.Fatalf("failed report status = %d body=%s, want 503", response.Code, response.Body.String())
-	}
-	if entry, state := rig.deps.sessions.Lookup(privIntruder); state == session.Live {
-		t.Fatalf("failed report published live entry %+v", entry)
+	for _, outcome := range []string{"failed", "refused", "unsettled", "settled"} {
+		t.Run(outcome, func(t *testing.T) {
+			rig := newPrivateRig(t)
+			var reports atomic.Int32
+			listenerAccessService(t, rig, func(context.Context, bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+				reports.Add(1)
+				switch outcome {
+				case "failed":
+					return bus.DispatchSessionAccessAnswer{}, errors.New("database unavailable")
+				case "refused":
+					return bus.DispatchSessionAccessAnswer{Settled: true}, nil
+				case "unsettled":
+					return bus.DispatchSessionAccessAnswer{Allowed: true}, nil
+				default:
+					return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
+				}
+			})
+			token := rig.namedToken(privIntruder, "INFRA")
+			requireStatus(t, rig.subscribe(t, token, privIntruder, infraEvent), http.StatusOK, "the first registration")
+			awaitReceivingReports(t, rig)
+			requireStatus(t, rig.subscribe(t, token, privIntruder, infraEvent), http.StatusOK, "the identical heartbeat")
+			awaitReceivingReports(t, rig)
+			wantReports := int32(2)
+			if outcome == "settled" {
+				wantReports = 1
+			}
+			if got := reports.Load(); got != wantReports {
+				t.Errorf("reports = %d, want %d", got, wantReports)
+			}
+			entry, state := rig.deps.sessions.Lookup(privIntruder)
+			credential, known := entry.ReceivingCredential()
+			if state != session.Live || !known || !credential.Equal(listenerwire.SessionCredential{Person: "outside@example.com", Projects: []string{"INFRA"}, Broker: true, HeldTo: "INFRA"}) {
+				t.Fatalf("the report outcome lost the live receiving credential: %+v state=%s", entry, state)
+			}
+			if entry.Receiving.Settled != (outcome == "settled") {
+				t.Errorf("stored settled = %t after %s", entry.Receiving.Settled, outcome)
+			}
+		})
 	}
 }
 
-func TestAReceivingUseReportPrecedesRegistrationSideEffects(t *testing.T) {
+func TestReceivingReportsReadOnlyTheCachedPriorCredential(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	token := rig.namedToken(privIntruder, "INFRA")
+	requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the receiving registration")
+	entry, state := rig.deps.sessions.Lookup(privIntruder)
+	held, known := entry.ReceivingCredential()
+	if state != session.Live || !known {
+		t.Fatalf("the registration supplied no receiving credential: %+v state=%s", entry, state)
+	}
+	arrived := make(chan listenerwire.SessionCredential, 2)
+	listenerAccessService(t, rig, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		arrived <- request.Credential.Clone()
+		return bus.DispatchSessionAccessAnswer{Allowed: true}, nil
+	})
+	var reads atomic.Int32
+	faultSessionReads(t, rig.deps.consumers, rig.deps.sessions, func(string) error {
+		reads.Add(1)
+		return errors.New("the session store cannot answer")
+	})
+	same := rig.deps.reportReceiving(t.Context(), privIntruder, *held)
+	if receivingChanged(same) {
+		t.Fatal("an unchanged cached credential was treated as a credential change")
+	}
+	awaitReceivingReports(t, rig)
+	testwait.Receive(t, "the cached credential's use report", arrived)
+	next := held.Clone()
+	next.HeldTo = "PRIV"
+	changed := rig.deps.reportReceiving(t.Context(), privIntruder, next)
+	if !receivingChanged(changed) {
+		t.Fatal("a changed credential did not trigger receiving-change handling")
+	}
+	awaitReceivingReports(t, rig)
+	testwait.Receive(t, "the changed credential's use report", arrived)
+	if got := reads.Load(); got != 0 {
+		t.Fatalf("use reporting read the session bucket %d times, want none", got)
+	}
+}
+
+func awaitReceivingReports(t *testing.T, rig *privateRig) {
+	t.Helper()
+	testwait.Eventually(t, "the receiving reports to finish", func() bool {
+		reports := rig.deps.receivingReports
+		reports.mu.Lock()
+		defer reports.mu.Unlock()
+		return len(reports.pending) == 0
+	})
+}
+
+func TestAReceivingUseReportDoesNotDelayRegistrationSideEffects(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, person, proof string
 		status              int
+		failed              bool
 	}{
-		{"same principal/committed", "outside@example.com", "", http.StatusOK},
-		{"same principal/failed", "outside@example.com", "", http.StatusServiceUnavailable},
-		{"proven principal change/committed", "next@example.com", "current", http.StatusOK},
-		{"proven principal change/failed", "next@example.com", "current", http.StatusServiceUnavailable},
-		{"unproven principal change/missing proof", "next@example.com", "", http.StatusForbidden},
-		{"unproven principal change/wrong proof", "next@example.com", "not-the-current-proof", http.StatusForbidden},
+		{"same principal/committed", "outside@example.com", "", http.StatusOK, false},
+		{"same principal/failed", "outside@example.com", "", http.StatusOK, true},
+		{"proven principal change/committed", "next@example.com", "current", http.StatusOK, false},
+		{"proven principal change/failed", "next@example.com", "current", http.StatusOK, true},
+		{"unproven principal change/missing proof", "next@example.com", "", http.StatusForbidden, false},
+		{"unproven principal change/wrong proof", "next@example.com", "not-the-current-proof", http.StatusForbidden, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newPrivateRig(t)
@@ -130,7 +219,7 @@ func TestAReceivingUseReportPrecedesRegistrationSideEffects(t *testing.T) {
 						case <-ctx.Done():
 							return bus.DispatchSessionAccessAnswer{}, ctx.Err()
 						}
-						if row.status == http.StatusServiceUnavailable {
+						if row.failed {
 							return bus.DispatchSessionAccessAnswer{}, errors.New("database unavailable")
 						}
 					}
@@ -146,6 +235,7 @@ func TestAReceivingUseReportPrecedesRegistrationSideEffects(t *testing.T) {
 				t.Fatalf("the original registration supplied no continuity proof: %s (%v)", initial.Body.String(), err)
 			}
 			requireStatus(t, rig.claimAs(t, first, privIntruder, privRole), http.StatusOK, "the original role claim")
+			awaitReceivingReports(t, rig)
 			ctx := testwait.Context(t)
 			beforeKnown, found, err := rig.deps.known.Read(ctx, privIntruder)
 			if err != nil || !found || !beforeKnown.PrincipalRecorded || beforeKnown.Principal != "person:outside@example.com" {
@@ -235,11 +325,13 @@ func TestAReceivingUseReportPrecedesRegistrationSideEffects(t *testing.T) {
 				if !reported.Equal(want) {
 					t.Fatalf("the replacement use report = %+v, want %+v", reported, want)
 				}
-				requireUnchanged("while the use report is delayed")
-				unblock()
 			}
 			response := testwait.Receive(t, "the replacement registration's answer", answer)
 			requireStatus(t, response, row.status, "the replacement registration")
+			if row.status == http.StatusOK {
+				unblock()
+				awaitReceivingReports(t, rig)
+			}
 			wantReports := int32(1)
 			if row.status == http.StatusForbidden {
 				wantReports = 0
@@ -279,6 +371,220 @@ func TestAReceivingUseReportPrecedesRegistrationSideEffects(t *testing.T) {
 			marker, _ := rig.storeEvent(t, infraEvent)
 			if frame := receiveFrames(t, receiver, 1)[0]; frame.item.EventID != marker.EventID {
 				t.Errorf("the committed registration received %s, want %s", frame.item.EventID, marker.EventID)
+			}
+		})
+	}
+}
+
+func TestReceivingReportsKeepCredentialOrderWithoutTheOperationDeadline(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	arrived := make(chan listenerwire.SessionCredential, 8)
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	var attempts atomic.Int32
+	listenerAccessService(t, rig, func(ctx context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		arrived <- request.Credential.Clone()
+		if attempts.Add(1) == 1 {
+			select {
+			case <-release:
+				return bus.DispatchSessionAccessAnswer{}, errors.New("the first report failed")
+			case <-ctx.Done():
+				return bus.DispatchSessionAccessAnswer{}, ctx.Err()
+			}
+		}
+		return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	first := listenerwire.SessionCredential{Person: "first@example.com", Projects: []string{"INFRA"}}
+	second := listenerwire.SessionCredential{Person: "second@example.com", Projects: []string{"PRIV"}}
+	third := listenerwire.SessionCredential{Person: "third@example.com", Projects: []string{"NEXT"}}
+	reported := rig.deps.reportReceiving(ctx, privIntruder, first)
+	if got := testwait.Receive(t, "the first report despite the canceled operation", arrived); !got.Equal(first) {
+		t.Fatalf("first report = %+v, want %+v", got, first)
+	}
+	for _, credential := range []listenerwire.SessionCredential{first, second, second, first, third} {
+		rig.deps.reportReceiving(ctx, privIntruder, credential)
+	}
+	select {
+	case got := <-arrived:
+		t.Fatalf("later credential overtook the first report: %+v", got)
+	default:
+	}
+	unblock()
+	for _, want := range []listenerwire.SessionCredential{second, first, third} {
+		if got := testwait.Receive(t, "the next ordered report", arrived); !got.Equal(want) {
+			t.Errorf("report = %+v, want %+v", got, want)
+		}
+	}
+	awaitReceivingReports(t, rig)
+	if receivingFromContext(reported).Settled {
+		t.Fatal("background completion mutated the operation's credential")
+	}
+	next := rig.deps.reportReceiving(t.Context(), privIntruder, third)
+	if !receivingFromContext(next).Settled {
+		t.Fatal("the next matching use did not consume its successful report")
+	}
+	select {
+	case got := <-arrived:
+		t.Fatalf("a duplicate queued or settled credential was reported: %+v", got)
+	default:
+	}
+}
+
+func TestAStaleReportSuccessDoesNotSettleALaterFailedCredential(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	first := listenerwire.SessionCredential{Person: "first@example.com", Projects: []string{"INFRA"}}
+	second := listenerwire.SessionCredential{Person: "second@example.com", Projects: []string{"PRIV"}}
+	arrived, release := make(chan listenerwire.SessionCredential, 4), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	listenerAccessService(t, rig, func(ctx context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		arrived <- request.Credential.Clone()
+		if request.Credential.Equal(first) {
+			select {
+			case <-release:
+				return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
+			case <-ctx.Done():
+				return bus.DispatchSessionAccessAnswer{}, ctx.Err()
+			}
+		}
+		return bus.DispatchSessionAccessAnswer{}, errors.New("the later credential report failed")
+	})
+	rig.deps.reportReceiving(t.Context(), privIntruder, first)
+	testwait.Receive(t, "the delayed first credential report", arrived)
+	pending := rig.deps.reportReceiving(t.Context(), privIntruder, second)
+	unblock()
+	if got := testwait.Receive(t, "the later credential's failed report", arrived); !got.Equal(second) {
+		t.Fatalf("later report = %+v, want %+v", got, second)
+	}
+	awaitReceivingReports(t, rig)
+	retry := rig.deps.reportReceiving(t.Context(), privIntruder, second)
+	if receivingFromContext(pending).Settled || receivingFromContext(retry).Settled {
+		t.Fatal("the first credential's success settled the later failed credential")
+	}
+	if got := testwait.Receive(t, "the later credential's next use report", arrived); !got.Equal(second) {
+		t.Fatalf("retry = %+v, want %+v", got, second)
+	}
+	awaitReceivingReports(t, rig)
+}
+
+func TestReceivingReportsBoundPendingWorkAndStopWithTheListener(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	arrived := make(chan struct{}, receivingReportWorkers)
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	listenerAccessService(t, rig, func(ctx context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		arrived <- struct{}{}
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return bus.DispatchSessionAccessAnswer{}, ctx.Err()
+		}
+		return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
+	})
+	for index := range receivingReportWorkers {
+		rig.deps.reportReceiving(t.Context(), fmt.Sprintf("bounded-%d", index), listenerwire.SessionCredential{Person: "alice"})
+	}
+	for range receivingReportWorkers {
+		testwait.Receive(t, "an occupied listener report worker", arrived)
+	}
+	for index := range receivingReportLimit + 1 {
+		ctx := rig.deps.reportReceiving(t.Context(), "bounded-0", listenerwire.SessionCredential{Person: fmt.Sprintf("queued-%d", index)})
+		if receivingFromContext(ctx).Settled {
+			t.Fatal("queued work was marked settled")
+		}
+	}
+	overflow := rig.deps.reportReceiving(t.Context(), "overflow", listenerwire.SessionCredential{Person: "overflow"})
+	if receivingFromContext(overflow).Settled {
+		t.Fatal("work refused by the listener bound was marked settled")
+	}
+	reports := rig.deps.receivingReports
+	reports.mu.Lock()
+	workers, queued := len(reports.pending), reports.queued
+	reports.mu.Unlock()
+	if workers != receivingReportWorkers || queued != receivingReportLimit {
+		t.Fatalf("report work = %d workers and %d queued, want %d and %d", workers, queued, receivingReportWorkers, receivingReportLimit)
+	}
+	reports.stop()
+	awaitReceivingReports(t, rig)
+	unblock()
+	rig.deps.reportReceiving(t.Context(), "after-stop", listenerwire.SessionCredential{Person: "after-stop"})
+	reports.mu.Lock()
+	defer reports.mu.Unlock()
+	if len(reports.pending) != 0 || reports.queued != 0 {
+		t.Fatalf("stopped listener accepted report work: %+v", reports.pending)
+	}
+}
+
+func TestReceivingRegistrationKeepsCredentialWithoutDispatch(t *testing.T) {
+	t.Parallel()
+	for _, configured := range []bool{false, true} {
+		t.Run(fmt.Sprintf("configured=%t", configured), func(t *testing.T) {
+			rig := newPrivateRig(t)
+			if configured {
+				rig.deps.sessionAccess = bus.NewDispatchSessionAccess(rig.harness.client)
+			}
+			token := rig.namedToken(privIntruder, "INFRA")
+			requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the standalone registration")
+			entry, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), privIntruder)
+			credential, known := entry.ReceivingCredential()
+			if err != nil || !found || !known || credential.Person != "outside@example.com" || entry.Receiving.Settled {
+				t.Fatalf("standalone registration lost or settled its credential: %+v found=%t err=%v", entry, found, err)
+			}
+		})
+	}
+}
+
+func TestOnlyKnownPublicClaimsIgnoreNewReceivingStorageFailures(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, mode string
+		broker     bool
+		want       int
+	}{
+		{"public service", bus.PrivacyAnswerOpen, false, http.StatusOK},
+		{"restricted service", bus.PrivacyAnswerRestricted, false, http.StatusServiceUnavailable},
+		{"unknown service", "", false, http.StatusServiceUnavailable},
+		{"public broker", bus.PrivacyAnswerOpen, true, http.StatusServiceUnavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newPrivateRig(t)
+			listenerAccessService(t, rig, func(context.Context, bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+				return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
+			})
+			answer := listenerPrivacyAnswer(t, rig.harness.client, cmp.Or(row.mode, bus.PrivacyAnswerOpen))
+			attachPrivacyAnswer(rig, answer)
+			requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder), http.StatusOK, "the receiving registration")
+			awaitReceivingReports(t, rig)
+			if row.mode == "" {
+				losePrivacyAnswer(t, answer)
+			}
+			const role = "receiving-store-failure"
+			var failures atomic.Int32
+			faultSessionReads(t, rig.deps.consumers, rig.deps.sessions, func(key string) error {
+				claim, err := rig.deps.registry.RoleClaimFromLeader(t.Context(), role)
+				if err == nil && key == privIntruder && claim.HolderSessionID == privIntruder {
+					failures.Add(1)
+					return errors.New("receiving storage unavailable after the claim")
+				}
+				return nil
+			})
+			var response *httptest.ResponseRecorder
+			if row.broker {
+				response = rig.claimAs(t, rig.namedToken(privIntruder, "INFRA"), privIntruder, role)
+			} else {
+				response = rig.callShared(t, http.MethodPost, "/v1/roles/set",
+					fmt.Sprintf(`{"session_id":%q,"role":%q}`, privIntruder, role))
+			}
+			requireStatus(t, response, row.want, "the claim with failed receiving storage")
+			if failures.Load() == 0 {
+				t.Fatal("the claim did not reach the receiving storage failure")
 			}
 		})
 	}

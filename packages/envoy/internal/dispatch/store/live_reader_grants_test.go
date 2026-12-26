@@ -20,13 +20,18 @@ func TestLiveSchemaProducersGrantOnlyNamedReaderColumns(t *testing.T) {
 	if err := database.Pool.QueryRow(t.Context(), `select to_regrole('dispatch_reader') is not null`).Scan(&readerPresent); err != nil || readerPresent {
 		t.Fatalf("private-cluster reader present before prerequisites = %t, error %v; want false", readerPresent, err)
 	}
-	migrateSubset(t, t.Context(), database, migrationFiles, func(version int) bool {
-		return version >= 20261225163050 && version < 20261225225000
-	})
-	producers := []string{
-		"20261225225000_live_undelivered_source_protection.up.sql",
-		"20261225233021_live_undelivered_marks_owed.up.sql",
+	stages, err := RowSecurityLiveMigrations()
+	if err != nil {
+		t.Fatal(err)
 	}
+	var producers []string
+	for _, stage := range stages {
+		producers = append(producers, stage.Name+".up.sql")
+	}
+	producers = append(producers, "20261225233021_live_undelivered_marks_owed.up.sql")
+	migrateSubset(t, t.Context(), database, migrationFiles, func(version int) bool {
+		return version >= 20261225163050 && version < 20261225224901
+	})
 	alterTable := regexp.MustCompile(`(?m)^alter table (?:"public"\."([a-z_][a-z_0-9]*)"|public\.([a-z_][a-z_0-9]*)) ([^;\n]+);`)
 	addColumn := regexp.MustCompile(`add column if not exists "?([a-z_][a-z_0-9]*)"? `)
 	for _, present := range []bool{false, true} {

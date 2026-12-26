@@ -17,15 +17,39 @@ alter table public.question_document_removals enable row level security;
 create policy dispatch_row_security on public.question_document_removals to dispatch_app using (false) with check (false);
 create policy dispatch_other_roles on public.question_document_removals using (not (select public.dispatch_request_role()));
 
-create or replace function public.question_document_revisions_row_security_stamp() returns trigger
+create function public.question_document_removal_proof() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+begin
+  if tg_level = 'STATEMENT' then
+    if tg_when = 'BEFORE' then
+      set constraints public.artifacts_question_document_removal_proof deferred;
+    else
+      set constraints public.artifacts_question_document_removal_proof immediate;
+    end if;
+  else
+    insert into public.question_document_removals (artifact_id) values (old.id) on conflict (artifact_id) do nothing;
+  end if;
+  return null;
+end $$;
+revoke all on function public.question_document_removal_proof() from public;
+create trigger artifacts_question_document_removal_begin before delete on public.artifacts
+  for each statement execute function public.question_document_removal_proof();
+create constraint trigger artifacts_question_document_removal_proof after delete on public.artifacts
+  deferrable initially immediate for each row execute function public.question_document_removal_proof();
+create trigger artifacts_question_document_removal_finish after delete on public.artifacts
+  for each statement execute function public.question_document_removal_proof();
+
+create or replace function public.question_document_revisions_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare t public.question_document_revisions; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := (new.artifact_id is distinct from old.artifact_id); copy_replacing := false; was_unfilled := old.project_key is null and old.owner is null; end if;
 t := new;
-perform 1 from public.artifacts p where p.id = t.artifact_id for key share;
-if (tg_op = 'INSERT' or replacing) and (t.artifact_id is not null and not (exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id))) and not found then
-  raise exception 'the named parent of question_document_revisions is missing' using errcode = 'foreign_key_violation';
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id) then
+  perform 1 from public.artifacts p where p.id = t.artifact_id for key share;
+  if (tg_op = 'INSERT' or replacing) and (t.artifact_id is not null and not (exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id))) and not found then
+    raise exception 'the named parent of question_document_revisions is missing' using errcode = 'foreign_key_violation';
+  end if;
 end if;
 if tg_op = 'INSERT' or was_unfilled or replacing then
 select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
@@ -43,16 +67,19 @@ return new;
 end
 $$;
 revoke all on function public.question_document_revisions_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update on public.question_document_revisions for each row execute function public.question_document_revisions_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "owner", "parties", "project_key" on public.question_document_revisions for each row execute function public.question_document_revisions_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.question_document_revisions for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.question_document_revisions_row_security_stamp();
 create or replace function public.question_version_revisions_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare t public.question_version_revisions; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := (new.artifact_id is distinct from old.artifact_id); copy_replacing := false; was_unfilled := old.project_key is null and old.owner is null; end if;
 t := new;
-perform 1 from public.artifacts p where p.id = t.artifact_id for key share;
-if (tg_op = 'INSERT' or replacing) and (t.artifact_id is not null and not (exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id))) and not found then
-  raise exception 'the named parent of question_version_revisions is missing' using errcode = 'foreign_key_violation';
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id) then
+  perform 1 from public.artifacts p where p.id = t.artifact_id for key share;
+  if (tg_op = 'INSERT' or replacing) and (t.artifact_id is not null and not (exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id))) and not found then
+    raise exception 'the named parent of question_version_revisions is missing' using errcode = 'foreign_key_violation';
+  end if;
 end if;
 if tg_op = 'INSERT' or was_unfilled or replacing then
 select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
@@ -70,20 +97,25 @@ return new;
 end
 $$;
 revoke all on function public.question_version_revisions_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update on public.question_version_revisions for each row execute function public.question_version_revisions_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "owner", "parties", "project_key" on public.question_version_revisions for each row execute function public.question_version_revisions_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.question_version_revisions for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.question_version_revisions_row_security_stamp();
 create or replace function public.question_owner_revisions_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare t public.question_owner_revisions; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := (new.issue_key is distinct from old.issue_key or new.artifact_id is distinct from old.artifact_id); copy_replacing := false; was_unfilled := old.project_key is null and old.owner is null; end if;
 t := new;
-perform 1 from public.issues p where p.key = t.issue_key for key share;
-if (tg_op = 'INSERT' or replacing) and (t.issue_key is not null) and not found then
-  raise exception 'the named parent of question_owner_revisions is missing' using errcode = 'foreign_key_violation';
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.issue_key is distinct from old.issue_key) then
+  perform 1 from public.issues p where p.key = t.issue_key for key share;
+  if (tg_op = 'INSERT' or replacing) and (t.issue_key is not null) and not found then
+    raise exception 'the named parent of question_owner_revisions is missing' using errcode = 'foreign_key_violation';
+  end if;
 end if;
-perform 1 from public.artifacts p where p.id = t.artifact_id for key share;
-if (tg_op = 'INSERT' or replacing) and (t.artifact_id is not null and not (exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id))) and not found then
-  raise exception 'the named parent of question_owner_revisions is missing' using errcode = 'foreign_key_violation';
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id) then
+  perform 1 from public.artifacts p where p.id = t.artifact_id for key share;
+  if (tg_op = 'INSERT' or replacing) and (t.artifact_id is not null and not (exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id))) and not found then
+    raise exception 'the named parent of question_owner_revisions is missing' using errcode = 'foreign_key_violation';
+  end if;
 end if;
 if tg_op = 'INSERT' or was_unfilled or replacing then
 select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
@@ -101,7 +133,8 @@ return new;
 end
 $$;
 revoke all on function public.question_owner_revisions_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update on public.question_owner_revisions for each row execute function public.question_owner_revisions_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "issue_key", "owner", "parties", "project_key" on public.question_owner_revisions for each row execute function public.question_owner_revisions_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.question_owner_revisions for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.question_owner_revisions_row_security_stamp();
 create or replace function question_document_bump(bump_artifact_id uuid) returns void language plpgsql
   set enable_seqscan = off set enable_bitmapscan = off as $$
 begin
@@ -109,6 +142,9 @@ begin
     return;
   end if;
   perform 1 from public.artifacts source where source.id = $1 for key share;
+  if not found then
+    set constraints public.artifacts_question_document_removal_proof immediate;
+  end if;
   -- bump:probe
   perform 1 from question_document_revisions r where r.artifact_id = $1 and r.xid = pg_current_xact_id();
   -- end:probe
@@ -136,6 +172,9 @@ begin
     return;
   end if;
   perform 1 from public.artifacts source where source.id = $1 for key share;
+  if not found then
+    set constraints public.artifacts_question_document_removal_proof immediate;
+  end if;
   -- bump:probe
   perform 1 from question_version_revisions r where r.artifact_id = $1 and r.number = $2 and r.xid = pg_current_xact_id();
   -- end:probe
@@ -185,6 +224,9 @@ begin
     -- end:issue-fold
   elsif bump_artifact_id is not null then
     perform 1 from public.artifacts source where source.id = $2 for key share;
+    if not found then
+      set constraints public.artifacts_question_document_removal_proof immediate;
+    end if;
     -- bump:artifact-probe
     perform 1 from question_owner_revisions r where r.artifact_id = $2 and r.xid = pg_current_xact_id();
     -- end:artifact-probe
@@ -214,7 +256,7 @@ begin
     return null;
   end if;
   if tg_op = 'DELETE' then
-    insert into public.question_document_removals (artifact_id) values (old.id) on conflict (artifact_id) do nothing;
+    set constraints public.artifacts_question_document_removal_proof immediate;
     update public.question_document_revisions set project_key = project_key where artifact_id = old.id;
     update public.question_version_revisions set project_key = project_key where artifact_id = old.id;
     update public.question_owner_revisions set project_key = project_key where artifact_id = old.id;

@@ -42,9 +42,6 @@ func relationshipKeyCases(t *testing.T, _ *Store) []rowSecurityKeyCase {
 			Verify:            relationshipVerifyImmovableKeys,
 		},
 	}
-	if RowSecurityClasses["delivery_session_group_members"].Activated {
-		cases = append(cases, relationshipSessionMemberKeyCase())
-	}
 	if RowSecurityClasses["repo_projects"].Activated {
 		cases = append(cases, relationshipRepositoryMappingKeyCase())
 	}

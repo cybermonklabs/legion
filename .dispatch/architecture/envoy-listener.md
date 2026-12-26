@@ -7,9 +7,14 @@ paths: [packages/envoy/cmd/listener, packages/envoy/cmd/natstail, packages/envoy
 
 Dispatch item delivery uses the current receiving registration's authenticated credential, not the sender or the session's earlier authors.
 The final relay and kept-role release use current canonical item authorization and withhold a copy when its verdict is unreadable.
-Only fresh authoritative all-public status skips the item check.
+The listener reads Dispatch's stored privacy answer from the stream leader every two seconds, independently of use reports and item verdicts.
+Only a fresh `open` or never-stored answer skips the item check.
+The answer expires 30 seconds after the read starts on either the monotonic or wall clock, and a lost or reconnected hub does not end it sooner.
+A refused read, an invalid or server-written record, or a stored answer that is now missing makes it unknown at once.
+Every listener mode holds its read grant; only Dispatch writes the answer.
 
-Registration and role claims report new receiving-credential facts to Dispatch's canonical session-use writer.
-Changes announce `events.SessionAccessChannel` in the committing transaction.
-Registration replies are not a pre-frame barrier for direct-NATS producers, and reports do not reconstruct unreported uses.
-Recording-failure compatibility, standalone operation and complete historical session-use protection remain unresolved.
+Registration and role claims store the receiving credential independently of their report to Dispatch's canonical session-use writer.
+A report never delays or refuses the operation, and an unsettled use is reported again on a later registration or claim.
+Changes to committed session-use facts announce `events.SessionAccessChannel` in that transaction.
+A failed report can leave a use unrecorded indefinitely if no later operation records it.
+These reports neither fence direct-NATS producers nor establish complete historical session use.

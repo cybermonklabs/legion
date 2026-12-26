@@ -133,32 +133,114 @@ func liveRowSecurityTables() []string {
 	})
 }
 
-// RowSecurityLiveSQL renders the additive stored-source contract for undelivered role notes.
+// RowSecurityLiveSQL renders every live-source stage in migration order.
 func RowSecurityLiveSQL() (string, error) {
-	tables := liveRowSecurityTables()
-	var sql strings.Builder
-	sql.WriteString("-- Undelivered role notices retain every copied source's project, owner and reader protection.\n-- Existing rows are repaired by the bounded key fills without rewriting content in this migration.\n")
-	sql.WriteString("alter table public.messages add column if not exists undelivered_role text, add column if not exists undelivered_event_ids bigint[];\n")
-	sql.WriteString("do $$\nbegin\n  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then\n    grant select (undelivered_role, undelivered_event_ids) on public.messages to dispatch_reader;\n  end if;\nend\n$$;\n")
-	for _, name := range tables {
-		relation := pgx.Identifier{"public", name}.Sanitize()
-		fmt.Fprintf(&sql, "drop policy if exists %s on %s;\ndrop policy if exists dispatch_other_roles on %s;\n", RowSecurityPolicyName, relation, relation)
-	}
-	rendered, err := RowSecuritySQL(liveMigrationRegistry, tables)
+	migrations, err := RowSecurityLiveMigrations()
 	if err != nil {
 		return "", err
 	}
-	sql.WriteString(rendered)
+	var sql strings.Builder
+	for _, migration := range migrations {
+		sql.WriteString(migration.Up)
+	}
+	return sql.String(), nil
+}
+
+var liveIsolatedTables = []string{
+	"artifact_versions", "artifacts", "ask_block_refs", "ask_block_texts", "ask_blocks", "asks",
+	"block_refs", "comment_block_refs", "comment_block_texts", "comment_blocks", "comments",
+	"components", "document_block_texts", "document_blocks", "document_search", "embeddings",
+	"events", "graph_nodes", "graph_tuples", "issue_component_members", "issue_components",
+	"issue_links", "issues", "message_block_refs", "message_blocks", "messages", "projects", "refs",
+}
+
+func liveColumnMigrationName(index int, table string) string {
+	return fmt.Sprintf("202612252249%02d_live_columns_%s", index+1, table)
+}
+
+func livePolicyMigrationName(index int, table string) string {
+	return fmt.Sprintf("202612252251%02d_live_policy_%s", index+1, table)
+}
+
+// RowSecurityLiveMigrations installs all source columns before stampers and isolates held-table locks.
+func RowSecurityLiveMigrations() ([]RowSecurityMigration, error) {
+	statements, err := rowSecuritySQL(liveMigrationRegistry, liveRowSecurityTables())
+	if err != nil {
+		return nil, err
+	}
+	statements.Columns["messages"] += "alter table public.messages add column if not exists undelivered_role text, add column if not exists undelivered_event_ids bigint[];\n"
+	for name, policy := range statements.Policies {
+		if policy == "" {
+			continue
+		}
+		relation := pgx.Identifier{"public", name}.Sanitize()
+		var sql strings.Builder
+		fmt.Fprintf(&sql, "drop policy if exists %s on %s;\ndrop policy if exists dispatch_other_roles on %s;\n", RowSecurityPolicyName, relation, relation)
+		if evidence, found := goingEvidenceReadPolicy(name); found {
+			fmt.Fprintf(&sql, "drop policy if exists %s on %s;\n", evidence.Name, relation)
+			fmt.Fprintf(&sql, "drop policy if exists %s on %s;\n", goingEvidenceReaderPolicy(name).Name, relation)
+		}
+		sql.WriteString(policy)
+		statements.Policies[name] = sql.String()
+	}
 	for _, name := range []string{"messages", "message_blocks"} {
+		var sql strings.Builder
 		trigger := pgx.Identifier{"dispatch_kept_source_" + name + "_update"}.Sanitize()
 		relation := pgx.Identifier{"public", name}.Sanitize()
 		fmt.Fprintf(&sql, "drop trigger if exists %s on %s;\n", trigger, relation)
 		fmt.Fprintf(&sql, "create trigger %s after update on %s for each row when (%s) execute function public.dispatch_kept_count_source_changed();\n",
 			trigger, relation, RowSecurityReadRestrictionChanged(liveMigrationRegistry[name]))
 		fmt.Fprintf(&sql, "alter table %s enable always trigger %s;\n", relation, trigger)
+		statements.Policies[name] += sql.String()
 	}
-	sql.WriteString("insert into public.backlink_pending (kind, key) values ('everything', '');\n")
-	return sql.String(), nil
+	var migrations []RowSecurityMigration
+	add := func(name, description, table, sql string) {
+		if sql == "" {
+			return
+		}
+		var up strings.Builder
+		fmt.Fprintf(&up, "-- %s\nset local lock_timeout = '500ms';\n", description)
+		if table != "" {
+			fmt.Fprintf(&up, "lock table only %s in access exclusive mode nowait;\n", pgx.Identifier{"public", table}.Sanitize())
+		}
+		up.WriteString(sql)
+		migrations = append(migrations, RowSecurityMigration{Name: name, Up: up.String()})
+	}
+	isolate := func(parts map[string]string, columns bool) {
+		for index, table := range liveIsolatedTables {
+			sql, found := parts[table]
+			if !found {
+				continue
+			}
+			name := livePolicyMigrationName(index, table)
+			description := "Live-source policies and reader-change triggers lock only " + table + "."
+			if columns {
+				name = liveColumnMigrationName(index, table)
+				description = "Nullable live-source columns on " + table + " precede every dependent stamper."
+			}
+			add(name, description, table, sql)
+			delete(parts, table)
+		}
+	}
+	isolate(statements.Columns, true)
+	var remaining strings.Builder
+	for _, table := range slices.Sorted(maps.Keys(statements.Columns)) {
+		remaining.WriteString(statements.Columns[table])
+	}
+	add("20261225224940_live_columns_other", "Nullable live-source columns precede every dependent stamper.", "", remaining.String())
+	add("20261225225000_live_undelivered_source_protection", "Undelivered role notices retain every copied source's project, owner and reader protection.", "",
+		statements.Stamps)
+	isolate(statements.Policies, false)
+	remaining.Reset()
+	for _, table := range slices.Sorted(maps.Keys(statements.Policies)) {
+		remaining.WriteString(statements.Policies[table])
+	}
+	add("20261225225140_live_policy_other", "Live-source policies preserve every copied-source restriction.", "", remaining.String())
+	add("20261225225141_live_reader_columns", "Named operator grants follow the policies that protect their rows.", "",
+		statements.Grants+readerColumnGrantsSQL("    grant select (undelivered_role, undelivered_event_ids) on public.messages to dispatch_reader;\n")+
+			"insert into public.backlink_pending (kind, key) values ('everything', '');\n")
+	slices.SortFunc(migrations, func(left, right RowSecurityMigration) int { return strings.Compare(left.Name, right.Name) })
+	return migrations, nil
 }
 
 func liveRowSecuritySourcesKnown(name string, table RowSecurityTable, alias string) string {
@@ -193,7 +275,9 @@ end if;
 `
 	}
 	if name == "outbox_role_undelivered_notes" && table.Activated {
-		return `perform 1 from public.events p where p.id = new.event_id for key share;
+		return `if tg_op = 'INSERT' or copy_replacing then
+  perform 1 from public.events p where p.id = new.event_id for key share;
+end if;
 if (tg_op = 'INSERT' or copy_replacing) and not exists (select from public.events p where p.id = new.event_id and
   (p.issue_key = new.issue_key or (p.issue_key is null and exists (select from public.artifacts a where a.id = p.artifact_id and a.issue_key = new.issue_key)))) then
   raise exception 'the undelivered note source is missing or belongs to another issue' using errcode = 'foreign_key_violation';

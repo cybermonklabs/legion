@@ -400,7 +400,7 @@ func TestLiveDeliveryFreshnessRechecksAccessBeforeWriting(t *testing.T) {
 	testwait.Receive(t, "the recipient-local issue projection before writing", blocked)
 	epoch = rig.served.socketAccess.Epoch()
 	accessWrite(t, database, "make the project public during the projection", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(t.Context(), tx, rig.served.deps.Events, "VAULT", model.ProjectPublic, model.BrowserActor("alice"))
+		_, _, err := access.SetVisibility(t.Context(), tx, rig.served.deps.Events, "VAULT", model.ProjectPublic, model.BrowserActor("alice"), nil)
 		return err
 	})
 	testwait.Receive(t, "the projection's access epoch to end", epoch)

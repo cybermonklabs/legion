@@ -147,7 +147,7 @@ func testDocumentSocketProjectLoss(t *testing.T, write, reissue bool) {
 		return err
 	})
 	accessWrite(t, rig.database, "make the public project private", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(context.Background(), tx, rig.deps.Events, brokerTestProject, model.ProjectPrivate, by)
+		_, _, err := access.SetVisibility(context.Background(), tx, rig.deps.Events, brokerTestProject, model.ProjectPrivate, by, noWaitRestriction)
 		return err
 	})
 	if write {

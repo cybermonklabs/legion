@@ -43,6 +43,7 @@ go_test(
         "project_lock_test.go",
         "project_made_private_test.go",
         "recipient_test.go",
+        "restriction_guard_test.go",
         "session_access_notify_test.go",
         "session_content_function_test.go",
         "session_projects_filled_test.go",
@@ -65,5 +66,6 @@ go_test(
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_stretchr_testify//require",
     ],
 )

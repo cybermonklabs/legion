@@ -41,6 +41,7 @@
 # TYPE envoy_listener_wakes_without_project_total counter
 # TYPE envoy_messages_naked_total counter
 # TYPE envoy_messages_received_total counter
+# TYPE envoy_privacy_answer_unknown gauge
 # TYPE envoy_private_frames_withheld_total counter
 # TYPE envoy_private_projects_absent gauge
 # TYPE envoy_private_projects_unknown gauge

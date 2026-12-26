@@ -15,8 +15,6 @@ import (
 
 var updateGraphRowSecurity = flag.Bool("update-graph-row-security", false, "Write fixed graph row-security migration SQL")
 
-const graphRowSecurityMigration = "migrations/20261225204500_graph_row_security.up.sql"
-
 var graphRowSecurityDevelopmentCases = []string{"visible-project", "hidden-source", "hidden-target", "unset-viewer", "unfilled-limited"}
 
 func TestGraphRowSecurityRenderingIgnoresLaterActivation(t *testing.T) {
@@ -53,24 +51,27 @@ func TestGraphRowSecurityRenderingIgnoresLaterActivation(t *testing.T) {
 
 func TestGraphRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	t.Parallel()
-	rendered, err := RowSecurityGraphSQL()
+	migrations, err := RowSecurityGraphMigrations()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var held []byte
-	if *updateGraphRowSecurity {
-		if err := os.WriteFile(graphRowSecurityMigration, []byte(rendered), 0o644); err != nil {
+	for _, migration := range migrations {
+		path := "migrations/" + migration.Name + ".up.sql"
+		var held []byte
+		if *updateGraphRowSecurity {
+			if err := os.WriteFile(path, []byte(migration.Up), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			held, err = os.ReadFile(path)
+		} else {
+			held, err = fs.ReadFile(Migrations(), path)
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
-		held, err = os.ReadFile(graphRowSecurityMigration)
-	} else {
-		held, err = fs.ReadFile(Migrations(), graphRowSecurityMigration)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(held) != rendered {
-		t.Fatal("the fixed graph row-security migration differs from the canonical renderer; render it with -update-graph-row-security")
+		if string(held) != migration.Up {
+			t.Fatalf("%s differs from its canonical graph renderer", path)
+		}
 	}
 }
 
@@ -198,7 +199,7 @@ func TestGraphRowSecurityServerTablesRefuseTheRequestRole(t *testing.T) {
 
 func TestGraphRowSecurityInstalledStageMatchesCanonicalPolicies(t *testing.T) {
 	t.Parallel()
-	database := openMigratedTestStore(t, 20261225204500)
+	database := openMigratedTestStore(t, 20261225204641)
 	classes := contentSQLRegistry()
 	activateGraphRowSecurity(classes)
 	for _, name := range graphRowSecurityRelations {
@@ -260,7 +261,7 @@ func TestGraphForwardReaderGrantsMatchCanonicalHelper(t *testing.T) {
 func TestRelationshipMigrationPrefixesPreserveInstalledGoingSources(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	database := openMigratedTestStore(t, 20261225193612)
+	database := openMigratedTestStore(t, 20261225193641)
 	graphRelationshipExec(t, database.Pool, `
 		insert into people (email) values ('going-prefix@example.com') on conflict do nothing;
 		insert into projects (key, name, default_assignee) values
@@ -270,18 +271,16 @@ func TestRelationshipMigrationPrefixesPreserveInstalledGoingSources(t *testing.T
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('GOINGA-1', 'GOINGA', 1, 'Recorded source', '{"kind":"user","id":"going-prefix@example.com"}', 'a')
 	`)
-	previous := 20261225193612
+	previous := 20261225193641
 	type goingRows struct {
 		requestID, runID string
 	}
 	var retained []goingRows
 	for index, version := range []int{
-		20261225193612,
-		20261225204500,
-		20261225204501,
+		20261225193641,
+		20261225204641,
 		20261225210000,
-		20261225225000,
-		20261226062633,
+		20261225225141,
 		20261226065701,
 		20261226065702,
 		20261226074005,

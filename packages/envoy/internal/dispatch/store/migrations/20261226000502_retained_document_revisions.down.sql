@@ -1,3 +1,7 @@
+drop trigger artifacts_question_document_removal_begin on public.artifacts;
+drop trigger artifacts_question_document_removal_proof on public.artifacts;
+drop trigger artifacts_question_document_removal_finish on public.artifacts;
+drop function public.question_document_removal_proof();
 create or replace function artifacts_question_revisions() returns trigger language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
@@ -113,12 +117,14 @@ $function$;
   end if;
 end $legacy$;
 create or replace function public.question_document_revisions_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare t public.question_document_revisions; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := (new.artifact_id is distinct from old.artifact_id); copy_replacing := false; was_unfilled := old.project_key is null and old.owner is null; end if;
 t := new;
-perform 1 from public.artifacts p where p.id = t.artifact_id for key share;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id) then
+  perform 1 from public.artifacts p where p.id = t.artifact_id for key share;
+end if;
 if tg_op = 'INSERT' or was_unfilled or replacing then
 select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
 		select * from (select 0 as place, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.artifacts p where p.id = t.artifact_id) homes
@@ -135,14 +141,17 @@ return new;
 end
 $$;
 revoke all on function public.question_document_revisions_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update on public.question_document_revisions for each row execute function public.question_document_revisions_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "owner", "parties", "project_key" on public.question_document_revisions for each row execute function public.question_document_revisions_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.question_document_revisions for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.question_document_revisions_row_security_stamp();
 create or replace function public.question_version_revisions_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare t public.question_version_revisions; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := (new.artifact_id is distinct from old.artifact_id); copy_replacing := false; was_unfilled := old.project_key is null and old.owner is null; end if;
 t := new;
-perform 1 from public.artifacts p where p.id = t.artifact_id for key share;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id) then
+  perform 1 from public.artifacts p where p.id = t.artifact_id for key share;
+end if;
 if tg_op = 'INSERT' or was_unfilled or replacing then
 select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
 		select * from (select 0 as place, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.artifacts p where p.id = t.artifact_id) homes
@@ -159,15 +168,20 @@ return new;
 end
 $$;
 revoke all on function public.question_version_revisions_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update on public.question_version_revisions for each row execute function public.question_version_revisions_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "owner", "parties", "project_key" on public.question_version_revisions for each row execute function public.question_version_revisions_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.question_version_revisions for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.question_version_revisions_row_security_stamp();
 create or replace function public.question_owner_revisions_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare t public.question_owner_revisions; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := (new.issue_key is distinct from old.issue_key or new.artifact_id is distinct from old.artifact_id); copy_replacing := false; was_unfilled := old.project_key is null and old.owner is null; end if;
 t := new;
-perform 1 from public.issues p where p.key = t.issue_key for key share;
-perform 1 from public.artifacts p where p.id = t.artifact_id for key share;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.issue_key is distinct from old.issue_key) then
+  perform 1 from public.issues p where p.key = t.issue_key for key share;
+end if;
+if tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id) then
+  perform 1 from public.artifacts p where p.id = t.artifact_id for key share;
+end if;
 if tg_op = 'INSERT' or was_unfilled or replacing then
 select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
 		select * from (select 0 as place, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from public.issues p where p.key = t.issue_key union all select 1 as place, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from public.artifacts p where p.id = t.artifact_id) homes
@@ -184,7 +198,8 @@ return new;
 end
 $$;
 revoke all on function public.question_owner_revisions_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update on public.question_owner_revisions for each row execute function public.question_owner_revisions_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "issue_key", "owner", "parties", "project_key" on public.question_owner_revisions for each row execute function public.question_owner_revisions_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.question_owner_revisions for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.question_owner_revisions_row_security_stamp();
 do $restore$
 begin
   execute $function$create or replace function question_document_bump(bump_artifact_id uuid) returns void language plpgsql

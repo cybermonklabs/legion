@@ -249,7 +249,7 @@ func TestTransportSnapshotsUseCurrentGrants(t *testing.T) {
 					if _, _, err := access.SetOwner(t.Context(), tx, rig.served.deps.Events, "SEALED", "alice", by); err != nil {
 						return err
 					}
-					_, _, err := access.SetVisibility(t.Context(), tx, rig.served.deps.Events, "SEALED", model.ProjectPrivate, by)
+					_, _, err := access.SetVisibility(t.Context(), tx, rig.served.deps.Events, "SEALED", model.ProjectPrivate, by, noWaitRestriction)
 					return err
 				})
 				nameLegionDaemon(t, rig.handler, "OPEN", "http://legion-snapshot.internal:13370")
@@ -289,7 +289,7 @@ func TestTransportSnapshotsUseCurrentGrants(t *testing.T) {
 				}
 				if change == "membership" {
 					accessWrite(t, system, "restrict the socket reader before snapshot admission", func(tx pgx.Tx) error {
-						_, err := access.SetMemberKind(t.Context(), tx, snapshotReader, model.MemberRestricted)
+						_, err := access.SetMemberKind(t.Context(), tx, snapshotReader, model.MemberRestricted, noWaitRestriction)
 						return err
 					})
 				} else {

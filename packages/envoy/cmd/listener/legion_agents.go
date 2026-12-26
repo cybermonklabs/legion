@@ -272,6 +272,7 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 			ctx, cancel := legionAgentReadContext(r)
 			defer cancel()
 			agent, err := registry.Get(ctx, sessionID)
+			hold := d.privateProjects.holdOf(r)
 			if err == nil {
 				var shown bool
 				var confErr error
@@ -279,8 +280,11 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 					err = confErr
 				} else if !shown {
 					err = legionagents.ErrNotFound
-				} else if refusal := d.privateProjects.holdOf(r).agentRefusal(agent.LegionAgentEntry); errors.Is(refusal, errHiddenAgent) {
+				} else if refusal := hold.agentRefusal(agent.LegionAgentEntry); errors.Is(refusal, errHiddenAgent) {
 					err = legionagents.ErrNotFound
+				} else if hold.identifiersOnly(refusal) {
+					writeJSON(w, http.StatusOK, listenerwire.LegionAgentAnswer{LegionAgent: legionagents.Agent{LegionAgentEntry: legionagents.Entry{SessionID: agent.SessionID}}})
+					return
 				} else if refusal != nil {
 					privateProjectsUnknownRefusal().write(w)
 					return
@@ -300,6 +304,10 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 			}
 			writeJSON(w, http.StatusOK, answerLegionAgent(d.sessions, agent, answering))
 		case http.MethodPut:
+			if refusal := d.privacy.personRefusal(r); refusal != nil {
+				refusal.write(w)
+				return
+			}
 			project, refused := refuseRegistryWrite(w, r, logger)
 			if refused {
 				return
@@ -365,7 +373,8 @@ func legionAgentRoleHandler(d *listenerDeps) http.HandlerFunc {
 		}
 		project, issue := legionagents.RoleTokenParts(token)
 		issueRefusal := hold.agentRefusal(legionagents.Entry{Issue: issue, RoleToken: token})
-		if agents, err = hold.shownAgents(agents); err != nil || (issueRefusal != nil && !errors.Is(issueRefusal, errHiddenAgent)) {
+		var unplaced []string
+		if agents, unplaced, err = hold.shownAgents(agents); err != nil || issueRefusal != nil && !errors.Is(issueRefusal, errHiddenAgent) && !hold.identifiersOnly(issueRefusal) {
 			privateProjectsUnknownRefusal().write(w)
 			return
 		}
@@ -381,6 +390,9 @@ func legionAgentRoleHandler(d *listenerDeps) http.HandlerFunc {
 		if err != nil {
 			writeLegionAgentError(w, err)
 			return
+		}
+		for _, id := range unplaced {
+			list.Entries = append(list.Entries, listenerwire.LegionAgentAnswer{LegionAgent: legionagents.Agent{LegionAgentEntry: legionagents.Entry{SessionID: id}}})
 		}
 		writeJSON(w, http.StatusOK, listenerwire.LegionRoleAgentList{LegionAgentList: list, Answering: answering})
 	}
@@ -411,7 +423,8 @@ func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFu
 				writeLegionAgentError(w, err)
 				return
 			}
-			if agents, err = d.privateProjects.holdOf(r).shownAgents(agents); err != nil {
+			var unplaced []string
+			if agents, unplaced, err = d.privateProjects.holdOf(r).shownAgents(agents); err != nil {
 				privateProjectsUnknownRefusal().write(w)
 				return
 			}
@@ -420,8 +433,15 @@ func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFu
 				writeLegionAgentError(w, err)
 				return
 			}
+			for _, id := range unplaced {
+				list.Entries = append(list.Entries, listenerwire.LegionAgentAnswer{LegionAgent: legionagents.Agent{LegionAgentEntry: legionagents.Entry{SessionID: id}}})
+			}
 			writeJSON(w, http.StatusOK, list)
 		case http.MethodPut:
+			if refusal := d.privacy.personRefusal(r); refusal != nil {
+				refusal.write(w)
+				return
+			}
 			project, refused := refuseRegistryWrite(w, r, logger)
 			if refused {
 				return
@@ -459,6 +479,10 @@ func legionProjectHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPut {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		if refusal := d.privacy.personRefusal(r); refusal != nil {
+			refusal.write(w)
 			return
 		}
 		writable, refused := refuseRegistryWrite(w, r, logger)
