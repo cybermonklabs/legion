@@ -74,26 +74,6 @@ exports_files(
 envoy_images()
 
 # keep
-filegroup(
-    name = "release_envoy_image_inputs",
-    srcs = [
-        "docker/Dockerfile",
-        "docker/Dockerfile.dockerignore",
-        ":tree",
-        "//:bun_install_inputs",
-        "//packages/contracts:all_files",
-        "//packages/design:all_files",
-        "//packages/dispatch:all_files",
-        "//packages/proof-editor:tree",
-        "//scripts:assemble-third-party-notices.sh",
-        "//scripts:go-third-party-notices.sh",
-        "//scripts:third-party-notices.ts",
-        "//tools:pinned_go_licenses",
-    ],
-    visibility = ["//:__pkg__"],
-)
-
-# keep
 built_image_loader(
     name = "smoke_image",
     image = ":smoke_image",
@@ -191,8 +171,8 @@ _CIPHER_VET_INPUTS = [
 _VET_TAG_SOURCES = vet_tag_sources(PACKAGES)
 
 _VET_TAG_SETS = [
-    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,envoy_observation_test,failover,farm,hubruletest,intake_image,memory,moto,multiprocess,natslive,onepasswordlive,recordproofs,serverchange,smoke,taskprogressroll,testhooks,twobuild",
-    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,envoy_observation_test,failover,farm,hubruletest,intake_image,memory,moto,multiprocess,natslive,recordproofs,serverchange,smoke,taskprogressroll,twobuild",
+    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,envoy_observation_test,failover,farm,harnesslive,hubruletest,intake_image,memory,modellive,moto,multiprocess,natslive,onepasswordlive,recordproofs,serverchange,smoke,taskprogressroll,testhooks,twobuild",
+    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,envoy_observation_test,failover,farm,harnesslive,hubruletest,intake_image,memory,modellive,moto,multiprocess,natslive,recordproofs,serverchange,smoke,taskprogressroll,twobuild",
 ]
 
 # keep
