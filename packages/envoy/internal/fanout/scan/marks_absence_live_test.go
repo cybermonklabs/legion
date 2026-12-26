@@ -3,6 +3,7 @@
 package scan_test
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -56,6 +58,17 @@ func (w *marksWorld) endB(binding uint64, at time.Time) native.MarkPriorEnd {
 	}
 }
 
+func (w *marksWorld) putEntryEnd(t *testing.T, sid string, rec native.MarkRecord) uint64 {
+	t.Helper()
+	var seq uint64
+	for _, e := range rec.PriorEnds {
+		if e.Case == native.MarkEndCaseB && e.Owner == nativeaccounts.RigOwner {
+			seq = w.putOwnerEnd(t, sid, e.Case, e.BindingGeneration, e.N)
+		}
+	}
+	return seq
+}
+
 // retirementsOf is the contexts of sid whose retirement the owners requested, by context id, each
 // with the revision each request names.
 func (w *marksWorld) retirementsOf(t *testing.T, sid string) map[string][]uint64 {
@@ -89,24 +102,32 @@ func (w *marksWorld) headRevision(t *testing.T, sid, ctx string) uint64 {
 }
 
 // absenceWorld is a marks world whose owner runs on a fake clock, started at start, that checks
-// absence each 100 ms of it, with sid's record planted standing before the activation and each
-// context in contexts, of binding at its index, registered and decided by the core before the test
-// goes on.
+// absence each 100 ms of it, with sid's record planted standing before the activation, the owner's
+// end key naming its retained end (b) put beside it (endKey, its sequence), and each context in
+// contexts, of binding at its index, registered and decided by the core before the test goes on.
 type absenceWorld struct {
 	*marksWorld
-	fake  *clocktest.Fake
-	proxy *testnats.Proxy
-	sid   string
-	ctxs  []*fanouttest.HeadContext
+	fake   *clocktest.Fake
+	proxy  *testnats.Proxy
+	sid    string
+	ctxs   []*fanouttest.HeadContext
+	endKey uint64
 }
 
 func startAbsence(t *testing.T, prefix string, start time.Time, rec func(*marksWorld, time.Time) native.MarkRecord, bindings ...uint64) *absenceWorld {
 	t.Helper()
+	return startAbsenceWith(t, prefix, start, rec, marksOn(), bindings...)
+}
+
+func startAbsenceWith(t *testing.T, prefix string, start time.Time, rec func(*marksWorld, time.Time) native.MarkRecord, loop *scan.MarksLoopConfig, bindings ...uint64) *absenceWorld {
+	t.Helper()
 	w := startMarksWorld(t, fanouttest.Options{})
 	a := &absenceWorld{marksWorld: w, fake: clocktest.New(start), sid: w.sessionIn(t, prefix, 0)}
-	w.plantRecord(t, a.sid, rec(w, a.fake.Now()))
+	planted := rec(w, a.fake.Now())
+	w.plantRecord(t, a.sid, planted)
+	a.endKey = w.putEntryEnd(t, a.sid, planted)
 	var decided atomic.Uint64
-	cfg := w.marksConfig("fanout-a", marksOn())
+	cfg := w.marksConfig("fanout-a", loop)
 	cfg.Clock, cfg.CheckpointEvery = a.fake, 100*time.Millisecond
 	cfg.OnDecided = func(d scan.Decision) {
 		if strings.HasPrefix(d.Subject, native.ContextPrefix+a.sid+".") && d.Seq > decided.Load() {
@@ -272,7 +293,9 @@ func TestAnAbsenceCheckReadsTheAuthorityBeforeReleasingAMarkedContext(t *testing
 		w := startMarksWorld(t, fanouttest.Options{})
 		sid := w.sessionIn(t, "ses_present", 0)
 		start := time.Now()
-		w.plantRecord(t, sid, w.standingOf(2, w.endB(1, start.Add(-24*time.Hour))))
+		planted := w.standingOf(2, w.endB(1, start.Add(-24*time.Hour)))
+		w.plantRecord(t, sid, planted)
+		w.putEntryEnd(t, sid, planted)
 		c := w.heads.ContextOf(sid, native.NewContextAuthority(native.ProjectScopePerson, false, contextProjects(t, ctxN(1)), nativeaccounts.RigOwner, 1))
 		landed := c.Register()
 		key := protocol.ContextKey{Session: sid, Context: c.Ctx}
@@ -397,6 +420,155 @@ func TestAnAbsenceCheckReadsTheAuthorityBeforeReleasingAMarkedContext(t *testing
 			t.Fatalf("the owner requested %v past three bounds, want the released context and the one whose read answered late held", got)
 		}
 	})
+}
+
+func keptEndKeys() *scan.MarksLoopConfig {
+	loop := marksOn()
+	loop.EndKeyKeep = 30 * 24 * time.Hour
+	return loop
+}
+
+func endKeyRead(t *testing.T, sid string) (subject, contains string) {
+	return "$JS.API.STREAM.MSG.GET." + endsStream, `"last_by_subj":"$KV.` + native.EndsBucket + `.` + ownerEndKey(t, sid)
+}
+
+func (a *absenceWorld) requireHeld(t *testing.T, what string) {
+	t.Helper()
+	a.advance(3*protocol.AbsenceLimit, 12*time.Hour)
+	a.advance(time.Hour, 20*time.Minute)
+	if got := a.retirementsOf(t, a.sid); len(got) != 0 {
+		t.Fatalf("%s: the owner requested %v past three bounds, want every context held", what, got)
+	}
+}
+
+// Beside a newer standing mark, a retained end (b) releases its binding's contexts only while an
+// end key of its owner, read at envoy_session_ends' leader, still names that end: a late context of
+// the ended binding, registered after fan-out deleted that end key at its keep with no record write
+// since, stays held past three bounds.
+func TestAnAbsenceCheckReadsTheAuthorityBeforeReleasingAMarkedContextWithItsEndKeyGone(t *testing.T) {
+	t.Parallel()
+	loop := marksOn()
+	loop.EndKeyKeep = time.Hour
+	a := startAbsenceWith(t, "ses_key_gone", time.Now(), func(w *marksWorld, now time.Time) native.MarkRecord {
+		return w.standingOf(2, w.endB(1, now))
+	}, loop)
+	testwait.Until(t, "the end key's delete at its keep", func() (bool, bool) {
+		a.advance(time.Hour, time.Hour)
+		stands := a.endKeyStands(t, a.endKey)
+		return stands, !stands
+	})
+	late := a.heads.ContextOf(a.sid, native.NewContextAuthority(native.ProjectScopePerson, false, contextProjects(t, ctxN(1)), nativeaccounts.RigOwner, 1))
+	late.Register()
+	a.awaitRegistered(t, late)
+	a.requireHeld(t, "a late context of the binding whose end key went")
+	if rec, _, _ := a.record(t, a.sid); len(rec.PriorEnds) != 1 {
+		t.Errorf("the record is %+v, want it unwritten since the end key's delete, still keeping the end (b)'s entry", rec)
+	}
+}
+
+// A read of the retained end (b)'s end key that decides nothing releases nothing; once the core
+// asks for the read again and it answers naming the end, the context is released and retires.
+func TestAnAbsenceCheckReadsTheAuthorityBeforeReleasingAMarkedContextWhoseEndKeyReadFails(t *testing.T) {
+	t.Parallel()
+	a := startAbsenceWith(t, "ses_key_read_fails", time.Now(), func(w *marksWorld, now time.Time) native.MarkRecord {
+		return w.standingOf(2, w.endB(1, now))
+	}, keptEndKeys(), 1)
+	refused := a.proxy.RefuseRequests(endKeyRead(t, a.sid))
+	t.Cleanup(refused.Release)
+	a.requireHeld(t, "while the end key's read fails")
+	if refused.Requests() == 0 {
+		t.Fatalf("the absence check sent no read of %s's end key", a.sid)
+	}
+	refused.Release()
+	testwait.Until(t, "the context's retirement request once the end key's read answers", func() ([]uint64, bool) {
+		a.advance(time.Hour, time.Hour)
+		revs := a.retirementsOf(t, a.sid)[a.ctxs[0].Ctx]
+		return revs, len(revs) > 0
+	})
+}
+
+// A retained end (b) whose end key now names a later end of the same owner, which writes no record,
+// counts for nothing: its binding's context stays held past three bounds.
+func TestAnAbsenceCheckReadsTheAuthorityBeforeReleasingAMarkedContextWhoseEndKeyNamesALaterEnd(t *testing.T) {
+	t.Parallel()
+	a := startAbsenceWith(t, "ses_key_later", time.Now(), func(w *marksWorld, now time.Time) native.MarkRecord {
+		return w.standingOf(2, w.endB(1, now))
+	}, keptEndKeys(), 1)
+	a.putOwnerEnd(t, a.sid, native.MarkEndCaseA, 1, 1)
+	testwait.Until(t, "fan-out's answer to the later end on the same key", func() (int, bool) {
+		n := len(a.endAnswersTo(t, a.sid, ownerEndKey(t, a.sid)))
+		return n, n >= 2
+	})
+	if rec, _, _ := a.record(t, a.sid); len(rec.PriorEnds) != 1 || rec.PriorEnds[0].Case != native.MarkEndCaseB {
+		t.Fatalf("the record is %+v, want it unwritten by the later end, still keeping the end (b)'s entry", rec)
+	}
+	a.requireHeld(t, "a context of the binding whose end key names a later end")
+}
+
+// After a new identity of envoy_session_ends that holds no end key, a retained end (b) releases
+// nothing: its binding's context stays held past three bounds.
+func TestAnAbsenceCheckReadsTheAuthorityBeforeReleasingAMarkedContextUnderANewIdentityOfTheEnds(t *testing.T) {
+	t.Parallel()
+	w := startMarksWorld(t, fanouttest.Options{})
+	sid := w.sessionIn(t, "ses_new_ends", 0)
+	start := time.Now()
+	empty := fanouttest.SnapshotBucket(t, w.ops, native.EndsBucket)
+	planted := w.standingOf(2, w.endB(1, start))
+	w.plantRecord(t, sid, planted)
+	w.putEntryEnd(t, sid, planted)
+	c := w.owned(t, sid, ctxN(1), 1)
+	first := w.activate(t, 0, w.marksConfig("fanout-a", marksOn()), 0)
+	awaitGate(t, first.Partition)
+	w.awaitEndAnswer(t, sid, ownerEndKey(t, sid))
+	w.awaitRegistered(t, c)
+	first.stop()
+	identity := id.New()
+	fanouttest.RestoreBucket(t, w.ops, native.EndsBucket, empty, 1, identity, "restore-ends-"+identity)
+	a := &absenceWorld{marksWorld: w, fake: clocktest.New(start), sid: sid, ctxs: []*fanouttest.HeadContext{c}}
+	cfg := w.marksConfig("fanout-b", marksOn())
+	cfg.Clock, cfg.CheckpointEvery = a.fake, 100*time.Millisecond
+	p, proxy := w.startVia(t, cfg, nil)
+	a.proxy = proxy
+	awaitGate(t, p)
+	a.requireHeld(t, "a context of the binding whose end key the new identity of envoy_session_ends lacks")
+}
+
+// The release's read of the end key runs off the partition's goroutine: while it stalls, the
+// partition registers another session's context and copies that session's mail, and releases
+// nothing.
+func TestAnAbsenceCheckReadsTheAuthorityBeforeReleasingAMarkedContextWhileItsEndKeyReadStalls(t *testing.T) {
+	t.Parallel()
+	a := startAbsence(t, "ses_key_stalls", time.Now(), func(w *marksWorld, now time.Time) native.MarkRecord {
+		return w.standingOf(2, w.endB(1, now))
+	}, 1)
+	held := a.proxy.Withhold(endKeyRead(t, a.sid))
+	t.Cleanup(held.Release)
+	for moved := time.Duration(0); ; moved += 12 * time.Hour {
+		select {
+		case <-held.Held():
+		default:
+			if moved > 3*protocol.AbsenceLimit {
+				t.Fatalf("the absence check sent no read of %s's end key in three bounds", a.sid)
+			}
+			a.advance(12*time.Hour, 12*time.Hour)
+			continue
+		}
+		break
+	}
+	other := a.sessionIn(t, "ses_key_stalls_other", 0)
+	c := a.owned(t, other, ctxN(1), 1)
+	a.awaitRegistered(t, c)
+	sent := []uint64{a.directMail(t, other), a.directMail(t, other)}
+	var got []uint64
+	for _, m := range a.awaitMailboxCopies(t, c, 2) {
+		got = append(got, sourceSeq(t, m.Header))
+	}
+	if !slices.Equal(got, sent) {
+		t.Errorf("while the end key's read stalls the other session's mailbox holds copies of %v, want %v", got, sent)
+	}
+	if got := a.retirementsOf(t, a.sid); len(got) != 0 {
+		t.Errorf("while the end key's read stalls the owner requested %v, want nothing released", got)
+	}
 }
 
 // fullAnswer is a stream's refusal of a publish for room, as a full ENVOY_NOTIFICATIONS answers a

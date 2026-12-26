@@ -1,0 +1,15 @@
+Control mm-vproduction-skip-planted-check of marks-v-production (2): a read that skips the first turn-on's planted-key check.
+It must fail TestJudgeFailsEachFault, its planted-key rows:
+  go -C packages/envoy test -count=1 -parallel 1 -run '^TestJudgeFailsEachFault$' ./internal/fanout/turnon/
+
+--- a/packages/envoy/internal/fanout/turnon/judge.go
++++ b/packages/envoy/internal/fanout/turnon/judge.go
+@@ -588,7 +588,7 @@
+ 			planted = append(planted, fmt.Sprintf("%s holds %s", bucket, strings.TrimPrefix(subject, "$KV."+bucket+".")))
+ 		}
+ 	}
+-	j.check("planted_keys", planted)
++	j.check("planted_keys", nil)
+ }
+ 
+ // plantedListings are the listings of a first turn-on's planted-key check: mark.* records of

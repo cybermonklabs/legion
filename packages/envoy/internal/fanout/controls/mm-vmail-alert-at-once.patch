@@ -1,0 +1,29 @@
+Control mm-vmail-alert-at-once of marks-v-mail (6): fan-out's rules raise the unhandled-copy alert at
+once, envoy_marks_copy_unhandled_hour's threshold 0 seconds, so a copy that a running owner's wake
+has not yet resumed fires it.
+It must fail the rule tests of envoy_marks_copy_unhandled_hour, under promtool 3.16.0 from
+packages/envoy/alerts, then TestMarksVMail6:
+  (cd packages/envoy/alerts && promtool test rules --run '^envoy_marks_copy_unhandled_hour: ' delivery.rules.test.yaml)
+
+--- a/packages/envoy/alerts/delivery.rules.yaml
++++ b/packages/envoy/alerts/delivery.rules.yaml
+@@ -57,7 +57,7 @@
+     owner: marks
+     params:
+       seconds:
+-        value: 3600
++        value: 0
+         reason: Fan-out wakes a marked session's owner when a copy waits and again each re-wake interval, and a running owner resumes the agent that handles it, so a copy unhandled for an hour, or a copy age read still pending an hour after its partition's activation, is an owner that is stopped or that reads its wakes and does not resume its agent (spec component 7, the unhandled-copy alert at one hour).
+ 
+   - name: envoy_marks_restored_untouched
+--- a/packages/envoy/alerts/delivery.rules.rendered.yaml
++++ b/packages/envoy/alerts/delivery.rules.rendered.yaml
+@@ -27,7 +27,7 @@
+         annotations:
+           summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
+       - alert: envoy_marks_copy_unhandled_hour
+-        expr: max(envoy_marks_copy_unhandled_age_seconds) > 3600 or max(absent_over_time(envoy_marks_copy_unhandled_age_seconds[10m]) and on () count_over_time(envoy_marks_copy_unhandled_age_seconds[20h]))
++        expr: max(envoy_marks_copy_unhandled_age_seconds) > 0 or max(absent_over_time(envoy_marks_copy_unhandled_age_seconds[10m]) and on () count_over_time(envoy_marks_copy_unhandled_age_seconds[20h]))
+         for: 0s
+         annotations:
+           owner: marks

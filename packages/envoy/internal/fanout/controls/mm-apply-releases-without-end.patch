@@ -5,7 +5,7 @@ go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run
 
 --- a/packages/envoy/internal/fanout/scan/marks_absence.go
 +++ b/packages/envoy/internal/fanout/scan/marks_absence.go
-@@ -101,6 +101,10 @@
+@@ -172,6 +172,10 @@
  	if !ok || standing.Record.Version != c.released.record.Version || standing.Record.N != c.released.record.N {
  		return
  	}
@@ -13,6 +13,6 @@ go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run
 +		p.core.Release(c.key, standing.Record.MarkedAt)
 +		return
 +	}
- 	if from, released := marks.ReleasedBy(standing.Record, c.released.auth); released {
+ 	if from, released := marks.ReleasedBy(c.released.record, c.released.auth); released {
  		p.core.Release(c.key, from)
  	}

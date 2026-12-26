@@ -12,8 +12,6 @@ import {
   FANOUT_NONCE_MAX_BYTES,
   FANOUT_OWNER_MAX_BYTES,
   FANOUT_SHAPES,
-  FANOUT_STANDING_MARK_OLDEST_AGE_SERIES,
-  FANOUT_STANDING_MARKS_SERIES,
   FANOUT_WAKE_MAX_BYTES,
   FANOUT_WIRE_TYPES,
   type FanoutClosedListName,
@@ -317,14 +315,6 @@ const (
 // fanoutread.CopiedThrough reads beside fan-out: 1, the first that ships, and each later change of
 // the codec raises it by one. Generated from FANOUT_CHECKPOINT_CODEC_VERSION.
 const FanoutCheckpointCodecVersion = ${FANOUT_CHECKPOINT_CODEC_VERSION}
-
-// The standing-mark series each replica exports from its standing-mark reader: the count of
-// standing marks, and now less the oldest marked_at. Generated from FANOUT_STANDING_MARKS_SERIES and
-// FANOUT_STANDING_MARK_OLDEST_AGE_SERIES.
-const (
-	FanoutStandingMarksSeries         = ${JSON.stringify(FANOUT_STANDING_MARKS_SERIES)}
-	FanoutStandingMarkOldestAgeSeries = ${JSON.stringify(FANOUT_STANDING_MARK_OLDEST_AGE_SERIES)}
-)
 
 ${renderWakeReport()}
 
