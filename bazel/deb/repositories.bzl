@@ -76,6 +76,11 @@ def _deb_package_impl(rctx):
         "package(default_visibility = [\"//visibility:public\"])",
         "filegroup(name = \"files\", srcs = [\"host-runtime.json\"] + glob([\"bin/**\", \"root/**\"], exclude_directories = 1))",
     ]
+    for name, path in rctx.attr.executables.items():
+        if not rctx.path("root/" + path).exists:
+            fail("deb_package: no %s in %s" % (path, rctx.attr.lock))
+        rctx.file("bin/" + name, _RUNNER.format(triplet = _TRIPLET[machine], path = path), executable = True)
+        build.append("filegroup(name = %s, srcs = [%s], data = [\":files\"])" % (json.encode(name), json.encode("bin/" + name)))
     if "libpq5" in [deb["name"] for deb in entry]:
         libdir = "usr/lib/%s" % _TRIPLET[machine]
         library = rctx.path("root/" + libdir + "/libpq.so.5")
@@ -84,11 +89,6 @@ def _deb_package_impl(rctx):
         libpq = libdir + "/" + library.realpath.basename
         _host_runtime(rctx, machine, [libpq], "libpq-runtime.json")
         build.append("filegroup(name = \"libpq\", srcs = [%s], data = [\"libpq-runtime.json\"])" % json.encode("root/" + libpq))
-    for name, path in rctx.attr.executables.items():
-        if not rctx.path("root/" + path).exists:
-            fail("deb_package: no %s in %s" % (path, rctx.attr.lock))
-        rctx.file("bin/" + name, _RUNNER.format(triplet = _TRIPLET[machine], path = path), executable = True)
-        build.append("filegroup(name = %s, srcs = [%s], data = [\":files\"])" % (json.encode(name), json.encode("bin/" + name)))
     rctx.file("BUILD.bazel", "\n".join(build) + "\n")
 
 deb_package = repository_rule(
