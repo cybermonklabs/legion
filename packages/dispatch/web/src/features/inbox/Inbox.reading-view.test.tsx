@@ -360,6 +360,7 @@ test("below the split width the browser's Back and Escape leave the reading view
     const view = await screen.findByTestId("inbox-reading-view");
     expect(address()).toBe("/?item=ask-b");
     expect(within(view).getByTestId("ask-ask-b")).toBeTruthy();
+    act(() => screen.getByTestId("inbox-pane-scroller").focus());
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(address()).toBe("/");
@@ -610,7 +611,9 @@ test("below the split width Request changes on the last approval leaves focus on
     await waitFor(() => expect(rowIds()).toEqual([only.id]));
     await user.click(shortRow(only.id));
     const view = await screen.findByTestId("inbox-reading-view");
-    const opener = await within(view).findByRole("button", { name: "Request changes" });
+    const opener = await (await viewMore(user, view)).findByRole("button", {
+      name: "Request changes",
+    });
     act(() => opener.focus());
     await user.keyboard("{Enter}");
     const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
@@ -2644,8 +2647,8 @@ test("below the split width `h` on a snoozed row opens nothing, and leaves no Sn
 
     await user.keyboard("k");
     await user.keyboard("{Enter}");
-    await screen.findByTestId("inbox-reading-view");
-    await waitFor(() => expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus());
+    const opened = await screen.findByTestId("inbox-reading-view");
+    await waitFor(() => expect(opened.querySelector("[data-ask-answer]")).toHaveFocus());
     expect(document.activeElement?.matches("[data-inbox-snooze]")).toBe(false);
   } finally {
     unmount();

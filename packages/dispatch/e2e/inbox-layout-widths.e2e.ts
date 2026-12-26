@@ -78,27 +78,31 @@ test("crossing the split width keeps the open item", async ({ browser }) => {
       await page.setViewportSize({ height: HEIGHT, width: SPLIT_WIDTH });
       await page.goto("/?priority=P0,P1,P2,P3,none&type=question,decision,approval,reply");
       const box = page.getByRole("searchbox", { name: "Search asks" });
+      const chips = page.locator("[data-inbox-head] [data-chip-strip] > *");
+      const more = page.getByRole("button", { name: /\d+ more filters/ });
+      await expect(chips.first().or(more).first()).toBeVisible();
       const query = "The mirror replays the ledger";
       await box.fill(query);
       await expect(box).toBeFocused();
       await expect(box).toHaveValue(query);
-      const widths = await box.evaluate((input: HTMLInputElement) => {
-        const canvas = document.createElement("canvas").getContext("2d");
-        if (canvas === null) throw new Error("Cannot measure the query's font");
-        const style = getComputedStyle(input);
-        canvas.font = style.font;
-        return {
-          drawn: input.clientWidth - Number.parseFloat(style.paddingLeft) -
-            Number.parseFloat(style.paddingRight),
-          query: canvas.measureText(input.value).width,
-        };
-      });
-      expect(widths.drawn).toBeGreaterThanOrEqual(widths.query);
+      await expect
+        .poll(() => box.evaluate((input: HTMLInputElement) => {
+          const canvas = document.createElement("canvas").getContext("2d");
+          if (canvas === null) throw new Error("Cannot measure the query's font");
+          const style = getComputedStyle(input);
+          canvas.font = style.font;
+          const padding = Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight);
+          return input.clientWidth - padding - canvas.measureText(input.value).width;
+        }))
+        .toBeGreaterThanOrEqual(0);
       const longQuery = "W".repeat(100);
       await box.fill(longQuery);
       await expect(box).toBeFocused();
       await expect(box).toHaveValue(longQuery);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(SPLIT_WIDTH);
+      const trailing = await page.getByRole("button", { name: "New message" }).boundingBox();
+      if (trailing === null) throw new Error("The Inbox did not draw its New message button");
+      expect(trailing.x + trailing.width).toBeLessThanOrEqual(SPLIT_WIDTH);
     });
   } finally {
     await alice.close();

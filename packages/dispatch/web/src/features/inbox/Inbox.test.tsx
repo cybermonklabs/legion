@@ -9710,7 +9710,7 @@ test("Enter from an option or its list row puts the caret in the selected answer
     await user.keyboard("{Enter}");
     expect(pane.querySelector("[data-ask-answer]")).toHaveFocus();
 
-    shortRow("ask-a").focus();
+    act(() => shortRow("ask-a").focus());
     await user.keyboard("{Enter}");
     expect(pane.querySelector("[data-ask-answer]")).toHaveFocus();
   } finally {

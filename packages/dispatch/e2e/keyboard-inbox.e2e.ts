@@ -745,6 +745,12 @@ test("k-other-key: nine picks the ninth option and zero picks Other and focuses 
         await expect(answer).toBeFocused();
         await card.getByRole("radio", { name: "Window 9" }).click();
         await expect(other).not.toBeChecked();
+        await page.getByRole("button", { name: "Back to the Inbox list", exact: true }).focus();
+        await page.keyboard.press("0");
+        await expect(other).toBeChecked();
+        await expect(answer).toBeFocused();
+        await card.getByRole("radio", { name: "Window 9" }).click();
+        await expect(other).not.toBeChecked();
       }
 
       await other.click();

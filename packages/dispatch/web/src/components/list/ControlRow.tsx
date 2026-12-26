@@ -482,7 +482,7 @@ export function ControlRow<TData = unknown>({
           ref={moreRef}
           size={size}
         >
-          {`+${inPanel.length} more`}
+          {searchGivesWay ? `+${inPanel.length}` : `+${inPanel.length} more`}
         </Chip>
       )}
       {open ? (

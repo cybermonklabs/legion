@@ -57,7 +57,8 @@ export function askCardLeadKeys(card: () => Element | null): KeyBinding[] {
         return (
           held !== null &&
           (focus === held ||
-            (focus?.hasAttribute("data-ask-option") === true && held.contains(focus)))
+            (focus?.matches("[data-ask-option], [data-ask-option-key]") === true &&
+              held.contains(focus)))
         );
       },
     },

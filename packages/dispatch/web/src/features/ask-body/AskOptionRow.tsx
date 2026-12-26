@@ -94,6 +94,7 @@ export function AskChoiceRow({
   name,
   onChange,
   option,
+  other = false,
   palette = "main",
   renderText,
   showHotkey = false,
@@ -108,6 +109,7 @@ export function AskChoiceRow({
   name: string;
   onChange: () => void;
   option: AskOptionWithTrees;
+  other?: boolean;
   palette?: AskPalette;
   renderText: AskTextRenderer;
   showHotkey?: boolean;
@@ -121,7 +123,7 @@ export function AskChoiceRow({
         {...heldChoice(held, onChange)}
         className="mt-0.5 size-4 shrink-0"
         checked={checked}
-        data-ask-option=""
+        data-ask-option={other ? undefined : ""}
         data-ask-option-key={hotkey}
         name={name}
         type={multiple ? "checkbox" : "radio"}
@@ -130,7 +132,7 @@ export function AskChoiceRow({
       {showHotkey && hotkey !== undefined ? (
         <kbd
           aria-hidden="true"
-          className={`ml-auto shrink-0 rounded-md px-1 text-xs ${kbdHint} ${showHotkeyOnFocus ? "invisible group-focus:visible [.group:has([data-ask-option]:focus)_&]:visible" : ""}`}
+          className={`ml-auto shrink-0 rounded-md px-1 text-xs ${kbdHint} ${showHotkeyOnFocus ? "invisible group-focus:visible [.group:has([data-ask-option-key]:focus)_&]:visible" : ""}`}
         >
           {hotkey}
         </kbd>

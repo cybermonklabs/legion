@@ -657,6 +657,7 @@ export function AskBody({
                 toggleOther();
               }}
               option={{ label: ASK_FORM_WORDS.other }}
+              other
               palette={palette}
               renderText={renderText}
               showHotkey={showOptionDigits}

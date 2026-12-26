@@ -1201,9 +1201,11 @@ export async function readBar(bar: Locator, readTouch = false): Promise<BarReadi
 export function barDesign(name: SurfaceName, narrow: boolean, phone = false): string[] {
   switch (name) {
     case "Inbox":
-    case "Inbox drawer":
+    case "Inbox drawer": {
+      const pageControls = name === "Inbox" ? ['search-box "Search asks"', 'button "Done"'] : [];
       return narrow
         ? [
+            ...pageControls,
             'segmented-control "All"',
             'segmented-control "Blocked on you"',
             'panel-trigger "Filter"',
@@ -1211,6 +1213,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
             'bar-action "New message"',
           ]
         : [
+            ...pageControls,
             'segmented-control "All"',
             'segmented-control "Blocked on you"',
             'panel-trigger "Filter"',
@@ -1218,6 +1221,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
             'more-menu "More"',
             'bar-action "New message"',
           ];
+    }
     case "project Board":
       return ['search-box "Search issues"', 'panel-trigger "Filter"'];
     case "Agents page":
