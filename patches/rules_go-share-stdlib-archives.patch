@@ -1,0 +1,136 @@
+diff --git a/BUILD.bazel b/BUILD.bazel
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -19,4 +19,5 @@
+     "//go/private/rules:stdlib.bzl",
+     "stdlib",
++    "stdlib_archive",
+ )
+ load(
+@@ -38,6 +39,8 @@
+ # rules_go but not Gazelle, including our own go_bazel_tests.
+ 
++stdlib_archive(name = "stdlib_archive")
++
+ stdlib(
+     name = "stdlib",
+     visibility = ["//visibility:public"],
+ )
+diff --git a/go/private/actions/stdlib.bzl b/go/private/actions/stdlib.bzl
+--- a/go/private/actions/stdlib.bzl
++++ b/go/private/actions/stdlib.bzl
+@@ -31,19 +31,21 @@
+     "//go/private:providers.bzl",
+     "GoStdLib",
+ )
+ load("//go/private/actions:utils.bzl", "quote_opts")
+ 
+-def emit_stdlib(go):
+-    """Returns a standard library for the target configuration.
+-
+-    If the precompiled standard library is suitable, it will be returned.
+-    Otherwise, the standard library will be compiled for the target.
+-
+-    Returns:
+-        A list of providers containing GoInfo and GoStdLib.
+-    """
+-    go_info = new_go_info(go, {}, coverage_instrumented = False)
+-    stdlib = _build_stdlib(go)
+-    return [go_info, stdlib]
++def emit_stdlib(go, pkg):
++    """Return the shared archive and this configuration's own package metadata."""
++    list_json, cache_dir = _build_stdlib_list_json(go)
++    return [
++        new_go_info(go, {}, coverage_instrumented = False),
++        GoStdLib(
++            _list_json = list_json,
++            # GoLink still needs the C toolchain inputs for this configuration.
++            cgo_link_inputs = go.cc_toolchain_files,
++            libs = depset([pkg]),
++            cache_dir = depset([cache_dir]),
++            root_file = pkg,
++        ),
++    ]
+ 
+ def _build_stdlib_list_json(go):
+@@ -109,6 +111,6 @@
+     return file.dirname
+ 
+-def _build_stdlib(go):
+-    pkg = go.declare_directory(go, path = "pkg")
++def emit_stdlib_archive(go):
++    pkg = go.declare_directory(go, name = "stdlib_", path = "pkg")
+     args = go.builder_args(go, "stdlib")
+ 
+@@ -152,14 +154,4 @@
+         toolchain = GO_TOOLCHAIN_LABEL,
+         execution_requirements = _stdlib_execution_requirements(go),
+     )
+-    list_json, cache_dir = _build_stdlib_list_json(go)
+-    return GoStdLib(
+-        _list_json = list_json,
+-        # runtime/cgo records CGO_LDFLAGS from this configuration in its
+-        # package metadata. Keep the matching C++ toolchain files available
+-        # when a later GoLink action replays those flags.
+-        cgo_link_inputs = go.cc_toolchain_files,
+-        libs = depset([pkg]),
+-        cache_dir = depset([cache_dir]),
+-        root_file = pkg,
+-    )
++    return pkg
+diff --git a/go/private/rules/BUILD.bazel b/go/private/rules/BUILD.bazel
+--- a/go/private/rules/BUILD.bazel
++++ b/go/private/rules/BUILD.bazel
+@@ -125,4 +125,5 @@
+         "//go/private:context",
+         "//go/private:providers",
++        "//go/private/actions:stdlib",
+     ],
+ )
+diff --git a/go/private/rules/stdlib.bzl b/go/private/rules/stdlib.bzl
+--- a/go/private/rules/stdlib.bzl
++++ b/go/private/rules/stdlib.bzl
+@@ -13,4 +13,5 @@
+ # limitations under the License.
+ 
++load("//go/private/actions:stdlib.bzl", "emit_stdlib_archive")
+ load(
+     "//go/private:context.bzl",
+@@ -29,5 +30,30 @@
+ def _stdlib_impl(ctx):
+     go = go_context(ctx)
+-    return go.toolchain.actions.stdlib(go)
++    return go.toolchain.actions.stdlib(go, ctx.file._archive)
++
++def _archive_impl(ctx):
++    return [DefaultInfo(files = depset([emit_stdlib_archive(go_context(ctx))]))]
++
++stdlib_archive = go_rule(
++    implementation = _archive_impl,
++    attrs = {"_go_config": attr.label(default = "//:go_config", providers = [GoConfigInfo])},
++)
++
++_CONTROL_LIBRARY = "@@//bazel/control:library"
++_CONTROL_PATCH = "@@//bazel/control:patch"
++
++def _archive_transition_impl(_settings, _attr):
++    # Control patches replace only main-repository package sources. The archive
++    # action compiles only the SDK sources, with its existing toolchain and flags.
++    return {
++        _CONTROL_LIBRARY: "",
++        _CONTROL_PATCH: Label("@@//bazel/control:no_patch"),
++    }
++
++_archive_transition = transition(
++    implementation = _archive_transition_impl,
++    inputs = [],
++    outputs = [_CONTROL_LIBRARY, _CONTROL_PATCH],
++)
+ 
+ stdlib = go_rule(
+@@ -35,4 +61,5 @@
+     cfg = go_stdlib_transition,
+     attrs = {
++        "_archive": attr.label(default = "//:stdlib_archive", cfg = _archive_transition, allow_single_file = True),
+         "_go_config": attr.label(
+             default = "//:go_config",
