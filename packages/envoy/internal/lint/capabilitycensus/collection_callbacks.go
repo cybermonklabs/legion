@@ -253,14 +253,12 @@ func (walk *collectionWalk) collectionCallbackSources(source collectionCallbackS
 			break
 		}
 		if !framed {
-			if walk.code.taken[collectionRef(source.Function)] {
+			callers, taken := walk.code.collectionSuppliers(source.Function)
+			if taken {
 				result.found = true
 				result.faults = append(result.faults, "callback supplier "+collectionRef(source.Function)+" is taken as a function value")
 			}
-			for _, caller := range walk.code.collections.callers[source.Function] {
-				if !walk.code.collections.inProduction(caller.function.Path) {
-					continue
-				}
+			for caller := range callers {
 				for _, binding := range caller.call.Bindings {
 					if path, ok := collectionTransfer(binding.To, binding.From, source.Path); ok {
 						follow(collectionCallbackSource{Function: caller.function, Path: path})

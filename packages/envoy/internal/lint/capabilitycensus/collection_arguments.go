@@ -337,13 +337,9 @@ func (walk *collectionArgumentWalk) captures(function program.Ref, path program.
 func (walk *collectionArgumentWalk) captured(function program.Ref, path program.StoragePath, depth int) collectionArgumentResult {
 	result := collectionArgumentResult{complete: true}
 	found := false
-	for _, capture := range walk.code.collections.captures[function] {
-		for _, binding := range capture.bindings {
-			if origin, applies := collectionTransfer(binding.To, binding.From, path); applies {
-				found = true
-				result.merge(walk.value(capture.function, origin, nil, depth+1))
-			}
-		}
+	for source, origin := range walk.code.collections.captureOrigins(function, path) {
+		found = true
+		result.merge(walk.value(source, origin, nil, depth+1))
 	}
 	result.complete = result.complete && found
 	return result
@@ -391,15 +387,13 @@ func (walk *collectionArgumentWalk) parameter(function program.Ref, path program
 	if binding != nil && binding.call.Callee == function {
 		return walk.actual(binding.function, binding.call, path, binding.parent, depth+1)
 	}
-	if walk.code.taken[collectionRef(function)] {
+	callers, taken := walk.code.collectionSuppliers(function)
+	if taken {
 		return collectionArgumentResult{}
 	}
 	result := collectionArgumentResult{complete: true}
 	found := false
-	for _, caller := range walk.code.collections.callers[function] {
-		if !walk.code.collections.inProduction(caller.function.Path) {
-			continue
-		}
+	for caller := range callers {
 		found = true
 		result.merge(walk.actual(caller.function, caller.call, path, nil, depth+1))
 	}

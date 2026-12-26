@@ -953,12 +953,14 @@ func TestOpaqueSQLSourcesScanOnlyTheirSemanticActuals(t *testing.T) {
 	const source = `package sqlopaque
 
 import (
+	"bytes"
 	"context"
 	"strings"
 )
 
 type queryer interface { Exec(context.Context, string, ...any) (int, error) }
 const clause = "for update"
+const receiverClause = "delete from receiver_rows"
 var mutableSQL = "delete from rows"
 func assignSQL() { mutableSQL = "select 1" }
 func wrap(value string) string { return strings.ToUpper(value) }
@@ -968,6 +970,12 @@ func Read(ctx context.Context, q queryer, statement string) {
 }
 func ReadWrapped(ctx context.Context, q queryer) {
 	_, _ = q.Exec(ctx, "select id from rows where true " + wrap(clause))
+}
+func ReadMethodValue(ctx context.Context, q queryer) {
+	_, _ = q.Exec(ctx, "select id from rows where true " + bytes.NewBufferString(receiverClause).String())
+}
+func ReadMethodExpression(ctx context.Context, q queryer) {
+	_, _ = q.Exec(ctx, "select id from rows where true " + (*bytes.Buffer).String(bytes.NewBufferString(receiverClause)))
 }
 func Caller(ctx context.Context, q queryer) {
 	_, _ = q.Exec(ctx, "insert into unrelated (id) values (1)")
@@ -987,7 +995,7 @@ func Caller(ctx context.Context, q queryer) {
 				prog := pass.ResultOf[program.Analyzer].(*program.Result).Program()
 				code := newBuiltCode(prog)
 				w := &writesWalk{c: &checker{reader: &reader{pass: pass}}}
-				for _, name := range []string{"Read", "ReadWrapped"} {
+				for _, name := range []string{"Read", "ReadWrapped", "ReadMethodValue", "ReadMethodExpression"} {
 					fn, text := prog.Func(path, name), code.funcs[path+"."+name]
 					if fn == nil || text == nil || len(text.Sent) != 1 {
 						t.Fatalf("the fixture keeps no single SQL statement of %s", name)
@@ -1000,13 +1008,15 @@ func Caller(ctx context.Context, q queryer) {
 		return got
 	}
 	baseline := collect(t, source)
-	for _, row := range []struct{ name, piece string }{
-		{"Read", "delete from rows"},
-		{"ReadWrapped", "for update"},
+	for _, row := range []struct{ name, piece, leaf string }{
+		{"Read", "delete from rows", "the call strings.ToUpper"},
+		{"ReadWrapped", "for update", "the call strings.ToUpper"},
+		{"ReadMethodValue", "delete from receiver_rows", ".String"},
+		{"ReadMethodExpression", "delete from receiver_rows", ".String"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			got := baseline[row.name]
-			if !got.read || got.hash == "" || !slices.ContainsFunc(got.others, func(why string) bool { return strings.Contains(why, "the call strings.ToUpper") }) {
+			if !got.read || got.hash == "" || !slices.ContainsFunc(got.others, func(why string) bool { return strings.Contains(why, row.leaf) }) {
 				t.Errorf("ordinary opaque SQL loses its readable pin or leaf: read %t, hash %q, leaves %q", got.read, got.hash, got.others)
 			}
 			if !slices.Contains(got.pieces, row.piece) || !slices.Contains(got.writes, `"`+row.piece+`"`) {
@@ -1024,6 +1034,7 @@ func Caller(ctx context.Context, q queryer) {
 	}
 	safe := strings.Replace(source, `strings.ToUpper("delete from rows")`, `strings.ToUpper("select id from rows")`, 1)
 	safe = strings.Replace(safe, `const clause = "for update"`, `const clause = "select 1"`, 1)
+	safe = strings.Replace(safe, `const receiverClause = "delete from receiver_rows"`, `const receiverClause = "select 1"`, 1)
 	for name, got := range collect(t, safe) {
 		if got.hash == "" || got.hash == baseline[name].hash || len(got.others) == 0 || len(got.writes) != 0 {
 			t.Errorf("safe opaque %s loses its changed pin or invents a write: hash %q, leaves %q, writes %q", name, got.hash, got.others, got.writes)
@@ -1046,10 +1057,20 @@ func Caller(ctx context.Context, q queryer) {
 	if ignoredHard.hash != "" || !slices.ContainsFunc(ignoredHard.others, func(why string) bool { return strings.Contains(why, "which a function of the module assigns") }) {
 		t.Errorf("an ignored opaque actual hides a hard dependency failure: hash %q, leaves %q", ignoredHard.hash, ignoredHard.others)
 	}
+	receiverHard := collect(t, strings.ReplaceAll(source, "bytes.NewBufferString(receiverClause)", "bytes.NewBufferString(mutableSQL)"))
+	for _, name := range []string{"ReadMethodValue", "ReadMethodExpression"} {
+		got := receiverHard[name]
+		if got.hash != "" || !slices.ContainsFunc(got.others, func(why string) bool {
+			return strings.Contains(why, path+".mutableSQL") && strings.Contains(why, "which a function of the module assigns")
+		}) {
+			t.Errorf("%s hides an assigned receiver dependency: hash %q, leaves %q", name, got.hash, got.others)
+		}
+	}
 }
 
 func TestOpaqueSQLRootActualsKeepScalarAndCollectionOperands(t *testing.T) {
 	const path = "github.com/sjawhar/envoy/internal/sqlrootactuals"
+	const callback = `func(values []string) string { return "delete from rows" }`
 	const source = `package sqlrootactuals
 import (
 	"context"
@@ -1057,20 +1078,69 @@ import (
 )
 type queryer interface { Exec(context.Context, string) (int, error) }
 const clause = "for update"
+const callbackClause = "delete from callback_rows"
+var mutableSQL = "delete from mutable_rows"
 var columns = []string{"id"}
+func changeSQL() { mutableSQL = "select 1" }
 func render(values []string, suffix string) string { return strings.Join(values, ",") + suffix }
+func callbackSQL(values []string) string { return callbackClause }
+func makeCallback() func([]string) string { return callbackSQL }
+var unknownSQL func() string
+var declaredSQL = func() string { return callbackClause }
+var namedSQL = scalarSQL
+func scalarSQL() string { return callbackClause }
 func Read(ctx context.Context, q queryer, statement string) { _, _ = q.Exec(ctx, statement) }
 func ReadCallback(ctx context.Context, q queryer, callback func([]string) string) {
 	_, _ = q.Exec(ctx, "select " + callback(columns) + " from rows")
 }
+func ReadUnknown(ctx context.Context, q queryer, statement string, callback func() string) {
+	_, _ = q.Exec(ctx, strings.ToUpper(statement) + callback())
+}
+func ReadUnknownVariable(ctx context.Context, q queryer) { _, _ = q.Exec(ctx, unknownSQL()) }
+func ReadDeclaredVariable(ctx context.Context, q queryer) { _, _ = q.Exec(ctx, declaredSQL()) }
+func ReadNamedVariable(ctx context.Context, q queryer) { _, _ = q.Exec(ctx, namedSQL()) }
 func Caller(ctx context.Context, q queryer) {
 	_, _ = q.Exec(ctx, "insert into unrelated (id) values (1)")
 	f := render
 	Read(ctx, q, f(columns, clause))
 	_ = f
-	ReadCallback(ctx, q, func(values []string) string { return "delete from rows" })
+	ReadCallback(ctx, q, ` + callback + `)
 }
 `
+	collect := func(t *testing.T, source string) map[string]builtText {
+		t.Helper()
+		dir, cleanup, err := analysistest.WriteFiles(map[string]string{path + "/root.go": source})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(cleanup)
+		got := map[string]builtText{}
+		analyzer := &analysis.Analyzer{Name: "sqlrootactuals", Doc: "checks opaque SQL supplied outside reader bodies", Requires: []*analysis.Analyzer{program.Analyzer},
+			Run: func(pass *analysis.Pass) (any, error) {
+				prog := pass.ResultOf[program.Analyzer].(*program.Result).Program()
+				code := newBuiltCode(prog)
+				w := &writesWalk{c: &checker{reader: &reader{pass: pass}}}
+				for _, name := range []string{"Read", "ReadCallback", "ReadUnknown", "ReadUnknownVariable", "ReadDeclaredVariable", "ReadNamedVariable"} {
+					fn, text := prog.Func(path, name), code.funcs[path+"."+name]
+					if fn == nil || text == nil || len(text.Sent) != 1 {
+						t.Fatalf("the fixture keeps no single statement of %s", name)
+					}
+					got[name] = w.build(code, writeStatement{fn: &node{fn: fn}, at: place{site: fn.Package.Site(text.Sent[0].At)}}, nil)
+				}
+				return nil, nil
+			}}
+		analysistest.Run(t, dir, analyzer, path)
+		for name, built := range got {
+			if !built.read {
+				t.Errorf("the source consumer did not read %s", name)
+			}
+			if slices.Contains(built.pieces, "insert into unrelated (id) values (1)") {
+				t.Errorf("%s scans unrelated caller SQL: %q", name, built.pieces)
+			}
+		}
+		return got
+	}
+	baseline := collect(t, source)
 	for _, row := range []struct {
 		name, actual, piece string
 	}{
@@ -1080,44 +1150,109 @@ func Caller(ctx context.Context, q queryer) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			for _, safe := range []bool{false, true} {
-				text := strings.Replace(source, "f(columns, clause)", row.actual, 1)
+				actual := row.actual
 				if safe {
-					text = strings.ReplaceAll(text, row.piece, "select id from rows")
+					actual = strings.ReplaceAll(actual, row.piece, "select id from rows")
 				}
-				dir, cleanup, err := analysistest.WriteFiles(map[string]string{path + "/root.go": text})
-				if err != nil {
-					t.Fatal(err)
+				text := strings.Replace(source, "f(columns, clause)", actual, 1)
+				if safe && row.piece == "for update" {
+					text = strings.Replace(text, `const clause = "for update"`, `const clause = "select id from rows"`, 1)
 				}
-				t.Cleanup(cleanup)
-				analyzer := &analysis.Analyzer{Name: "sqlrootactuals", Doc: "checks opaque SQL supplied outside reader bodies", Requires: []*analysis.Analyzer{program.Analyzer},
-					Run: func(pass *analysis.Pass) (any, error) {
-						prog := pass.ResultOf[program.Analyzer].(*program.Result).Program()
-						code := newBuiltCode(prog)
-						w := &writesWalk{c: &checker{reader: &reader{pass: pass}}}
-						for _, name := range []string{"Read", "ReadCallback"} {
-							fn, text := prog.Func(path, name), code.funcs[path+"."+name]
-							if fn == nil || text == nil || len(text.Sent) != 1 {
-								t.Fatalf("the fixture keeps no single statement of %s", name)
-							}
-							got := w.build(code, writeStatement{fn: &node{fn: fn}, at: place{site: fn.Package.Site(text.Sent[0].At)}}, nil)
-							if !got.read || got.hash == "" || len(got.others) == 0 {
-								t.Errorf("%s loses ordinary result opacity: read %t, hash %q, leaves %q", name, got.read, got.hash, got.others)
-							}
-							if name == "Read" && !safe && !slices.Contains(got.writes, `"`+row.piece+`"`) {
-								t.Errorf("the root actual loses semantic operand %q: pieces %q, writes %q", row.piece, got.pieces, got.writes)
-							}
-							if name == "Read" && safe && len(got.writes) != 0 {
-								t.Errorf("the safe root actual invents SQL writes: %q", got.writes)
-							}
-							if slices.Contains(got.pieces, "insert into unrelated (id) values (1)") {
-								t.Errorf("%s scans unrelated caller SQL: %q", name, got.pieces)
-							}
-						}
-						return nil, nil
-					}}
-				analysistest.Run(t, dir, analyzer, path)
+				got := collect(t, text)["Read"]
+				if got.hash == "" || len(got.others) == 0 {
+					t.Errorf("the root actual loses ordinary result opacity: hash %q, leaves %q", got.hash, got.others)
+				}
+				if !safe && (!slices.Contains(got.pieces, row.piece) || !slices.Contains(got.writes, `"`+row.piece+`"`)) {
+					t.Errorf("the root actual loses semantic operand %q: pieces %q, writes %q", row.piece, got.pieces, got.writes)
+				}
+				if safe && len(got.writes) != 0 {
+					t.Errorf("the safe root actual invents SQL writes: %q", got.writes)
+				}
 			}
 		})
+	}
+	for _, row := range []struct {
+		name, actual, piece string
+		hard                bool
+	}{
+		{"literal-write", callback, "delete from rows", false},
+		{"literal-safe", `func(values []string) string { return "select id from rows" }`, "", false},
+		{"declaration-write", `func(values []string) string { return callbackClause }`, "delete from callback_rows", false},
+		{"captured-write", `func(values []string) string { return captured }`, "delete from callback_rows", false},
+		{"named-write", "callbackSQL", "delete from callback_rows", false},
+		{"mutable-return", `func(values []string) string { return mutableSQL }`, "", true},
+		{"capture-cycle", `func(values []string) string { return captured }`, "", true},
+		{"unsupported-supplier", "makeCallback()", "", true},
+	} {
+		t.Run("callback-"+row.name, func(t *testing.T) {
+			text := strings.Replace(source, callback, row.actual, 1)
+			if row.name == "captured-write" {
+				text = strings.Replace(text, "ReadCallback(ctx, q, "+row.actual+")", "captured := callbackClause; ReadCallback(ctx, q, "+row.actual+")", 1)
+			} else if row.name == "capture-cycle" {
+				text = strings.Replace(text, "ReadCallback(ctx, q, "+row.actual+")",
+					"var captured string; loop := "+row.actual+"; captured = loop(columns); ReadCallback(ctx, q, loop)", 1)
+			}
+			got := collect(t, text)["ReadCallback"]
+			if (got.hash == "") != row.hard || len(got.others) == 0 {
+				t.Errorf("the callback keeps hash %q and leaves %q, want hard refusal %t with result opacity", got.hash, got.others, row.hard)
+			}
+			if row.piece != "" && (!slices.Contains(got.pieces, row.piece) || !slices.Contains(got.writes, `"`+row.piece+`"`)) {
+				t.Errorf("the callback loses returned SQL %q: pieces %q, writes %q", row.piece, got.pieces, got.writes)
+			}
+			if row.name == "literal-safe" && (len(got.writes) != 0 || got.hash == baseline["ReadCallback"].hash) {
+				t.Errorf("a safe callback keeps its old pin or invents writes: hash %q, writes %q", got.hash, got.writes)
+			}
+			if row.name == "mutable-return" && !slices.ContainsFunc(got.others, func(why string) bool {
+				return strings.Contains(why, path+".mutableSQL") && strings.Contains(why, "which a function of the module assigns")
+			}) {
+				t.Errorf("the callback loses its assigned declaration failure: %q", got.others)
+			}
+			if row.name == "capture-cycle" && !slices.ContainsFunc(got.others, func(why string) bool {
+				return strings.Contains(why, "function value") || strings.Contains(why, "traversal bound")
+			}) {
+				t.Errorf("a callback/capture cycle loses its bounded refusal: %q", got.others)
+			}
+			if row.name == "unsupported-supplier" && !slices.ContainsFunc(got.others, func(why string) bool {
+				return strings.Contains(why, "function value") && strings.Contains(why, "makeCallback()")
+			}) {
+				t.Errorf("the callback loses its unsupported supplier reason: %q", got.others)
+			}
+		})
+	}
+	if got := baseline["ReadUnknown"]; got.hash == "" || len(got.others) == 0 || len(got.writes) != 0 {
+		t.Errorf("unknown runtime formals become hard failures or known SQL: hash %q, leaves %q, writes %q", got.hash, got.others, got.writes)
+	}
+	changed := collect(t, strings.Replace(source, "insert into unrelated (id)", "insert into another_unrelated (id)", 1))["ReadCallback"]
+	if changed.hash == "" || changed.hash == baseline["ReadCallback"].hash || !slices.Equal(changed.writes, baseline["ReadCallback"].writes) {
+		t.Errorf("an unrelated caller edit loses callback proof identity or contaminates SQL: hash %q, writes %q; baseline hash %q, writes %q",
+			changed.hash, changed.writes, baseline["ReadCallback"].hash, baseline["ReadCallback"].writes)
+	}
+	for _, name := range []string{"ReadDeclaredVariable", "ReadNamedVariable"} {
+		got := baseline[name]
+		if got.hash == "" || !slices.Contains(got.pieces, "delete from callback_rows") || !slices.Contains(got.writes, `"delete from callback_rows"`) {
+			t.Errorf("%s loses its initialized function variable's returned SQL: hash %q, pieces %q, writes %q", name, got.hash, got.pieces, got.writes)
+		}
+		safe := collect(t, strings.Replace(source, `const callbackClause = "delete from callback_rows"`, `const callbackClause = "select id from rows"`, 1))[name]
+		if safe.hash == "" || safe.hash == got.hash || len(safe.writes) != 0 {
+			t.Errorf("%s loses its function variable's safe dependency identity: hash %q, writes %q; baseline hash %q", name, safe.hash, safe.writes, got.hash)
+		}
+	}
+	if got := baseline["ReadUnknownVariable"]; got.hash == "" || len(got.others) == 0 || len(got.writes) != 0 {
+		t.Errorf("an ordinary unknown function variable becomes a hard failure or known SQL: hash %q, leaves %q, writes %q", got.hash, got.others, got.writes)
+	}
+	assigned := collect(t, strings.Replace(source, `func changeSQL() { mutableSQL = "select 1" }`,
+		`func changeSQL() { mutableSQL = "select 1"; unknownSQL = scalarSQL }`, 1))["ReadUnknownVariable"]
+	if assigned.hash != "" || !slices.ContainsFunc(assigned.others, func(why string) bool {
+		return strings.Contains(why, path+".unknownSQL") && strings.Contains(why, "which a function of the module assigns")
+	}) {
+		t.Errorf("an assigned function variable loses its hard declaration failure: hash %q, leaves %q", assigned.hash, assigned.others)
+	}
+	unsupported := collect(t, strings.Replace(source, `var unknownSQL func() string`,
+		`var unknownSQL = scalarFactory()`, 1)+"\nfunc scalarFactory() func() string { return scalarSQL }\n")["ReadUnknownVariable"]
+	if unsupported.hash != "" || !slices.ContainsFunc(unsupported.others, func(why string) bool {
+		return strings.Contains(why, "function value") && strings.Contains(why, "scalarFactory()")
+	}) {
+		t.Errorf("an unsupported function variable initializer loses its hard supplier failure: hash %q, leaves %q", unsupported.hash, unsupported.others)
 	}
 }
 
@@ -1140,31 +1275,61 @@ func Caller(ctx context.Context, q queryer) {
 	Read(ctx, q, joined(groups...))
 }
 `
-	for _, stored := range []bool{false, true} {
-		text := source
-		if !stored {
-			text = strings.Replace(text, "groups[0] = []string{helperSQL()}", "", 1)
-		}
-		dir, cleanup, err := analysistest.WriteFiles(map[string]string{path + "/spread.go": text})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(cleanup)
-		analyzer := &analysis.Analyzer{Name: "sqlspreadstores", Doc: "checks mutation invalidates nested spread preselection", Requires: []*analysis.Analyzer{program.Analyzer},
-			Run: func(pass *analysis.Pass) (any, error) {
-				prog := pass.ResultOf[program.Analyzer].(*program.Result).Program()
-				code := newBuiltCode(prog)
-				name := path + ".Read"
-				got := code.ownCode(name)
-				if (got == "") != stored {
-					t.Errorf("stored %t supplies pin %q, want refusal only after the unrepresented store", stored, got)
-				}
-				if pin, missing := code.codeOf([]string{name}); (pin == "") != stored || (len(missing) > 0) != stored {
-					t.Errorf("stored %t supplies explicit pin %q and missing %q", stored, pin, missing)
-				}
-				return nil, nil
-			}}
-		analysistest.Run(t, dir, analyzer, path)
+	for _, test := range []struct {
+		name, body string
+		stored     bool
+	}{
+		{"unchanged", `groups := [][]string{{"id"}}; Read(ctx, q, joined(groups...))`, false},
+		{"assignment", `groups := [][]string{{"id"}}; groups[0] = []string{helperSQL()}; Read(ctx, q, joined(groups...))`, true},
+		{"range-value", `groups := [][]string{{"id"}}; for _, groups[0] = range [][]string{{helperSQL()}} {}; Read(ctx, q, joined(groups...))`, true},
+		{"range-flat-value", `values := []string{"id"}; for _, values[0] = range []string{helperSQL()} {}; Read(ctx, q, joined(values))`, true},
+		{"range-flat-key", `groups := [][]string{{"id"}}; for groups[0][0] = range map[string]bool{helperSQL(): true} {}; Read(ctx, q, joined(groups...))`, true},
+		{"range-both", `values := []string{"id"}; groups := [][]string{{"id"}}; for values[0], groups[0] = range map[string][]string{helperSQL(): {helperSQL()}} {}; Read(ctx, q, joined(groups...))`, true},
+		{"range-declaration", `groups := [][]string{{"id"}}; for _, group := range [][]string{{"other"}} { _ = group }; Read(ctx, q, joined(groups...))`, false},
+		{"range-shadow", `groups := [][]string{{"id"}}; for _, groups := range [][][]string{{{"other"}}} { _ = groups }; Read(ctx, q, joined(groups...))`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			text := strings.Replace(source, `groups := [][]string{{"id"}}
+	groups[0] = []string{helperSQL()}
+	Read(ctx, q, joined(groups...))`, test.body, 1)
+			dir, cleanup, err := analysistest.WriteFiles(map[string]string{path + "/spread.go": text})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(cleanup)
+			analyzer := &analysis.Analyzer{Name: "sqlspreadstores", Doc: "checks mutation invalidates nested spread preselection", Requires: []*analysis.Analyzer{program.Analyzer},
+				Run: func(pass *analysis.Pass) (any, error) {
+					prog := pass.ResultOf[program.Analyzer].(*program.Result).Program()
+					code := newBuiltCode(prog)
+					name := path + ".Read"
+					got := code.ownCode(name)
+					if (got == "") != test.stored {
+						t.Errorf("stored %t supplies pin %q, want refusal only after the unrepresented store", test.stored, got)
+					}
+					if pin, missing := code.codeOf([]string{name}); (pin == "") != test.stored || (len(missing) > 0) != test.stored {
+						t.Errorf("stored %t supplies explicit pin %q and missing %q", test.stored, pin, missing)
+					}
+					fn, summary := prog.Func(path, "Read"), code.funcs[name]
+					if fn == nil || summary == nil || len(summary.Sent) != 1 {
+						t.Fatal("the fixture keeps no single statement of Read")
+					}
+					lines := map[string]bool{}
+					_, hard := code.followFrom(summary, summary.Sent[0].Text, lines, false)
+					walk := &writesWalk{c: &checker{reader: &reader{pass: pass}}}
+					built := walk.build(code, writeStatement{fn: &node{fn: fn}, at: place{site: fn.Package.Site(summary.Sent[0].At)}}, nil)
+					if !built.read {
+						t.Fatal("the nested spread statement is unread")
+					}
+					if test.stored && !slices.Contains(built.writes, `"delete from rows"`) && (built.hash != "" || len(hard) == 0) {
+						t.Errorf("the executed helper SQL is neither scanned nor hard-refused: hash %q, writes %q, hard failures %q", built.hash, built.writes, hard)
+					}
+					if !test.stored && (built.hash == "" || len(built.writes) != 0 || len(hard) != 0) {
+						t.Errorf("a separate range declaration changes safe SQL: hash %q, writes %q, hard failures %q", built.hash, built.writes, hard)
+					}
+					return nil, nil
+				}}
+			analysistest.Run(t, dir, analyzer, path)
+		})
 	}
 }
 

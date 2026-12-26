@@ -1,10 +1,10 @@
 package program
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/gob"
 	"fmt"
-	"io"
 )
 
 type receiverStoreMetadata struct {
@@ -16,6 +16,17 @@ type receiverStoreMetadata struct {
 	Slot        int
 	Constructed bool
 }
+
+var _ = (*CollectionReceiverStore)((*struct {
+	Function    Ref
+	Code        string
+	Site        int
+	Kind        StorageActionKind
+	From, To    StoragePath
+	Callee      Ref
+	Slot        int
+	Constructed bool
+})(nil))
 
 type receiverEncodedPrefix struct{ Parent, Step int }
 type receiverEncodedPath struct{ Root, Prefix int }
@@ -96,14 +107,15 @@ func (field CollectionReceiverField) GobEncode() ([]byte, error) {
 
 // GobDecode validates all references before replacing a receiver field's evidence.
 func (field *CollectionReceiverField) GobDecode(data []byte) error {
-	var encoded receiverFieldEncoding
-	decoder := gob.NewDecoder(bytes.NewReader(data))
-	if err := decoder.Decode(&encoded); err != nil {
+	input := bytes.NewReader(data)
+	if err := validateGob(bufio.NewReaderSize(input, min(len(data), 4096)), false); err != nil {
 		return err
 	}
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		return fmt.Errorf("receiver field encoding has trailing data")
+	var encoded receiverFieldEncoding
+	input.Reset(data)
+	decoder := gob.NewDecoder(input)
+	if err := decoder.Decode(&encoded); err != nil {
+		return err
 	}
 	if encoded.Version != 1 || encoded.NilStores && len(encoded.Stores) != 0 {
 		return fmt.Errorf("receiver field encoding has an invalid version or store inventory")

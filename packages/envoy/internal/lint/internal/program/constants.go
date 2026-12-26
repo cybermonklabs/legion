@@ -192,14 +192,7 @@ func (s *Sink) literalPinSent(target *ast.FuncLit) []Text {
 		if target != nil && (literal.Pos() > target.Pos() || literal.End() < target.End()) {
 			return false
 		}
-		signature, _ := s.info.TypeOf(literal).(*types.Signature)
-		nested := NewSink(s.info, literal.Body, signature)
-		nested.ReadBodies(s.bodies)
-		nested.ReadCollectionEffects(s.collectionEffects)
-		nested.collectionLiteralRef = s.collectionLiteralRef
-		if s.collectionLiteralRef != nil {
-			nested.collectionOwner = s.collectionLiteralRef(literal)
-		}
+		nested := s.literalSink(literal)
 		var texts []Text
 		if target == nil || literal == target {
 			built := nested.Built()
@@ -223,6 +216,10 @@ func (s *Sink) literalPinSent(target *ast.FuncLit) []Text {
 }
 
 func (s *Sink) bindLiteralText(literal *ast.FuncLit, text Text) Text {
+	return s.bindLiteralTextUnder(literal, text, newTextWalk())
+}
+
+func (s *Sink) bindLiteralTextUnder(literal *ast.FuncLit, text Text, seen *textWalk) Text {
 	captures := map[string]*ast.Ident{}
 	ast.Inspect(literal.Body, func(visited ast.Node) bool {
 		ident, ok := visited.(*ast.Ident)
@@ -253,9 +250,9 @@ func (s *Sink) bindLiteralText(literal *ast.FuncLit, text Text) Text {
 			if ident := captures[text.Name]; ident != nil {
 				var bound Text
 				if stringCollection(s.info.TypeOf(ident)) {
-					bound = s.collectionSource(ident, newTextWalk())
+					bound = s.collectionSource(ident, seen)
 				} else {
-					bound = s.Text(ident)
+					bound = s.text(ident, seen)
 				}
 				bound.Obligations = append(bound.Obligations, text.Obligations...)
 				bound.ProofOnly = bound.ProofOnly || text.ProofOnly

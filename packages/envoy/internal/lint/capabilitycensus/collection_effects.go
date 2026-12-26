@@ -3,6 +3,7 @@ package capabilitycensus
 import (
 	"encoding/json"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -211,6 +212,28 @@ func (proofs *collectionProofs) inProduction(path string) bool {
 	return proofs.production[path]
 }
 
+func (code *builtCode) collectionSuppliers(function program.Ref) (iter.Seq[collectionCaller], bool) {
+	return func(yield func(collectionCaller) bool) {
+		for _, caller := range code.collections.callers[function] {
+			if code.collections.inProduction(caller.function.Path) && !yield(caller) {
+				return
+			}
+		}
+	}, code.taken[collectionRef(function)]
+}
+
+func (proofs *collectionProofs) captureOrigins(function program.Ref, path program.StoragePath) iter.Seq2[program.Ref, program.StoragePath] {
+	return func(yield func(program.Ref, program.StoragePath) bool) {
+		for _, capture := range proofs.captures[function] {
+			for _, binding := range capture.bindings {
+				if origin, applies := collectionTransfer(binding.To, binding.From, path); applies && !yield(capture.function, origin) {
+					return
+				}
+			}
+		}
+	}
+}
+
 func mergeCollection(result *collectionProofResult, child collectionProofResult) {
 	maps.Copy(result.lines, child.lines)
 	result.faults = append(result.faults, child.faults...)
@@ -252,13 +275,11 @@ func (walk *collectionWalk) close(obligation program.CollectionObligation) colle
 					result.faults = append(result.faults, "collection alias retained in package storage "+exit.Root.Name)
 				}
 			case program.RootResult, program.RootParameter, program.RootReceiver:
-				if walk.code.taken[collectionRef(each.function)] {
+				callers, taken := walk.code.collectionSuppliers(each.function)
+				if taken {
 					result.faults = append(result.faults, "collection supplier "+collectionRef(each.function)+" is taken as a function value")
 				}
-				for _, caller := range walk.code.collections.callers[each.function] {
-					if !walk.code.collections.inProduction(caller.function.Path) {
-						continue
-					}
+				for caller := range callers {
 					bindings := caller.call.Bindings
 					if exit.Root.Kind == program.RootResult {
 						bindings = caller.call.Results
@@ -275,13 +296,9 @@ func (walk *collectionWalk) close(obligation program.CollectionObligation) colle
 				}
 			case program.RootCapture:
 				found := false
-				for _, capture := range walk.code.collections.captures[each.function] {
-					for _, binding := range capture.bindings {
-						if path, applies := collectionTransfer(binding.To, binding.From, exit); applies {
-							found = true
-							queue = append(queue, collectionRoot{function: capture.function, path: path, argument: each.argument, depth: each.depth})
-						}
-					}
+				for function, path := range walk.code.collections.captureOrigins(each.function, exit) {
+					found = true
+					queue = append(queue, collectionRoot{function: function, path: path, argument: each.argument, depth: each.depth})
 				}
 				if !found {
 					result.faults = append(result.faults, "collection alias has unresolved lexical storage in "+collectionRef(each.function))

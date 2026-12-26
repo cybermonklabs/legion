@@ -155,6 +155,27 @@ func (r *collectionReader) recordCollectionCallbackValue(source ast.Expr, target
 	}
 }
 
+func (s *Sink) literalSink(literal *ast.FuncLit) *Sink {
+	signature, _ := s.info.TypeOf(literal).(*types.Signature)
+	nested := NewSink(s.info, literal.Body, signature)
+	nested.ReadBodies(s.bodies)
+	nested.ReadCollectionEffects(s.collectionEffects)
+	nested.collectionLiteralRef = s.collectionLiteralRef
+	if s.collectionLiteralRef != nil {
+		nested.collectionOwner = s.collectionLiteralRef(literal)
+	}
+	return nested
+}
+
+func (b *builder) collectionSink(body *ast.BlockStmt, signature *types.Signature, owner Ref, effects func(*types.Func) *CollectionEffect) *Sink {
+	sink := NewSink(b.pass.TypesInfo, body, signature)
+	sink.ReadBodies(b.bodyOf)
+	sink.ReadCollectionEffects(effects)
+	sink.collectionLiteralRef = b.collectionLiteralRef
+	sink.collectionOwner = owner
+	return sink
+}
+
 func (b *builder) recordCollectionCallbackEffects() {
 	for _, n := range b.nodes {
 		if n.lit == nil {
@@ -165,10 +186,7 @@ func (b *builder) recordCollectionCallbackEffects() {
 			continue
 		}
 		effect := CollectionEffect{Function: ref, Code: LiteralCode(b.pass.Fset, n.lit), At: b.pos(n.at), Complete: true}
-		sink := NewSink(b.pass.TypesInfo, n.body, n.sig)
-		sink.ReadBodies(b.bodyOf)
-		sink.collectionLiteralRef = b.collectionLiteralRef
-		sink.collectionOwner = ref
+		sink := b.collectionSink(n.body, n.sig, ref, nil)
 		reader := &collectionReader{sink: sink, effect: &effect, sites: map[ast.Node]int{}, pathsByNode: map[ast.Node]string{}, left: 1 << 14, builder: b, sourceFile: filepath.Base(b.pass.Fset.Position(n.at).Filename)}
 		reader.index(n.body)
 		reader.parameterValues(n.sig)
@@ -225,10 +243,7 @@ func (b *builder) recordCollectionCallbackObligations() {
 		if effect == nil {
 			continue
 		}
-		sink := NewSink(b.pass.TypesInfo, n.body, n.sig)
-		sink.ReadBodies(b.bodyOf)
-		sink.collectionOwner = ref
-		sink.collectionLiteralRef = b.collectionLiteralRef
+		sink := b.collectionSink(n.body, n.sig, ref, nil)
 		reader := &collectionReader{sink: sink, effect: effect, builder: b, sites: map[ast.Node]int{}, left: 1 << 14}
 		reader.index(n.body)
 		paths := map[string]StoragePath{}

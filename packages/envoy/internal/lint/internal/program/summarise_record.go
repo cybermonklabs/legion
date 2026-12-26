@@ -41,16 +41,14 @@ func (b *builder) record() {
 			fn.Code, fn.Names = LiteralCode(b.pass.Fset, n.lit), NamedDeclarations(b.pass.TypesInfo, n.lit.Body, n.sig)
 			holder := n.declaring
 			if holder != nil {
-				b.readCollectionEffects(holder.sink)
-				fn.PinSent = holder.sink.LiteralPinSent(n.lit)
+				sink := b.collectionSink(holder.body, holder.sig, b.collectionFunctionRef(holder.object), b.collectionEffect)
+				fn.PinSent = sink.LiteralPinSent(n.lit)
 			} else {
 				holder = n
 				for holder.within != nil {
 					holder = holder.within
 				}
-				sink := NewSink(b.pass.TypesInfo, &ast.BlockStmt{Lbrace: holder.lit.Pos(), List: []ast.Stmt{&ast.ExprStmt{X: holder.lit}}, Rbrace: holder.lit.End()}, nil)
-				sink.ReadBodies(b.bodyOf)
-				b.readCollectionEffects(sink)
+				sink := b.collectionSink(&ast.BlockStmt{Lbrace: holder.lit.Pos(), List: []ast.Stmt{&ast.ExprStmt{X: holder.lit}}, Rbrace: holder.lit.End()}, nil, Ref{}, b.collectionEffect)
 				fn.PinSent = sink.LiteralPinSent(n.lit)
 			}
 		}

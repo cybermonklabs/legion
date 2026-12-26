@@ -53,6 +53,11 @@ body: |-
   Package facts are compressed for each package, and imports that carry the
   same package share its decoded record, so the census no longer holds one
   copy of the dependency closure for each direct import.
+  Fact decoders reject missing structure terminators and bytes left inside
+  counted gob messages before replacing evidence. SQL dependency scans retain
+  known callback returns and external method receivers behind opaque results.
+  Receiver inventories include defined-pointer constructors, and collection
+  proofs account for range assignments into backing storage.
 time: 2026-12-26T00:05:00Z
 custom:
     Issue: INFRA-7640

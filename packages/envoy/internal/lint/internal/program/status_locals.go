@@ -247,6 +247,22 @@ func (s *Sink) readLocals() {
 					}
 				}
 			case *ast.RangeStmt:
+				if x.Tok == token.ASSIGN {
+					for _, target := range []ast.Expr{x.Key, x.Value} {
+						if target == nil {
+							continue
+						}
+						if _, direct := ast.Unparen(target).(*ast.Ident); direct {
+							continue
+						}
+						if variable := collectionAlias(s.info, target); variable != nil && !packageLevel(variable) && collectionStorage(variable.Type()) {
+							if s.locals[variable] == nil {
+								s.locals[variable] = &assignments{}
+							}
+							s.locals[variable].unread = true
+						}
+					}
+				}
 				if each := held(x.Key); each != nil {
 					each.unread = true
 				}

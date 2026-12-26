@@ -6,6 +6,8 @@ import (
 	"encoding/gob"
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/types"
 	"io"
 	"reflect"
 	"slices"
@@ -34,6 +36,15 @@ func Mutate(values []string) { values[0] = "changed" }
 func Box(values []string) (string, []any) { var boxed any = values; return "select 1", []any{boxed} }
 func Retain(values []string) { Kinds = values }
 func ReadPackage() string { return Quote(Kinds) }
+func RangeFlatValue(values []string, source []string) { for _, values[0] = range source {} }
+func RangeFlatKey(values []int, source []string) { for values[0] = range source {} }
+func RangeNestedValue(values [][]string, source [][]string) { for _, values[0] = range source {} }
+func RangeSelector(values *struct{ Group []string }, source [][]string) { for _, values.Group = range source {} }
+func RangeDereference(values *[]string, source [][]string) { for _, *values = range source {} }
+func RangeBoth(values []int, groups [][]string, source [][]string) { for values[0], groups[0] = range source {} }
+func RangePackage(source []string) { for _, Kinds = range [][]string{source} {} }
+func RangeDeclare(source [][]string) { for _, value := range source { _ = value } }
+func RangeExisting(source [][]string) { var value []string; for _, value = range source { _ = value } }
 `)
 	find := func(name string) program.CollectionEffect {
 		t.Helper()
@@ -76,6 +87,134 @@ func ReadPackage() string { return Quote(Kinds) }
 		})
 	}) {
 		t.Errorf("ReadPackage loses its package-storage call obligation")
+	}
+	for _, test := range []struct {
+		name   string
+		slot   int
+		target int
+		step   program.StorageStep
+	}{
+		{"RangeFlatValue", 0, 1, program.StorageStep{Kind: "element", Name: "0"}},
+		{"RangeFlatKey", 0, 0, program.StorageStep{Kind: "element", Name: "0"}},
+		{"RangeNestedValue", 0, 1, program.StorageStep{Kind: "element", Name: "0"}},
+		{"RangeSelector", 0, 1, program.StorageStep{Kind: "field", Name: "Group"}},
+		{"RangeDereference", 0, 1, program.StorageStep{Kind: "deref"}},
+		{"RangeBoth", 0, 0, program.StorageStep{Kind: "element", Name: "0"}},
+		{"RangeBoth", 1, 1, program.StorageStep{Kind: "element", Name: "0"}},
+	} {
+		effect := find(test.name)
+		if !effect.Complete || effect.Code == "" {
+			t.Errorf("%s loses its complete source effect: %#v", test.name, effect)
+		}
+		if !slices.ContainsFunc(effect.Actions, func(action program.StorageAction) bool {
+			return action.Kind == program.StorageWrite && action.Target == test.target &&
+				action.From.Root.Kind == program.RootParameter && action.From.Root.Slot == test.slot &&
+				len(action.From.Steps) == 1 && action.From.Steps[0].Kind == test.step.Kind &&
+				action.From.Steps[0].Name == test.step.Name
+		}) {
+			t.Errorf("%s loses range target %d's backing write: %#v", test.name, test.target, effect.Actions)
+		}
+	}
+	for _, name := range []string{"RangeNestedValue", "RangeSelector", "RangeDereference"} {
+		effect := find(name)
+		fromRange := func(path program.StoragePath) bool {
+			return path.Root.Kind == program.RootParameter && path.Root.Slot == 1 &&
+				slices.Equal(path.Steps, []program.StorageStep{{Kind: "element", Name: "*"}})
+		}
+		if !slices.ContainsFunc(effect.Actions, func(action program.StorageAction) bool {
+			return action.Kind == program.StorageRetain && fromRange(action.From) &&
+				action.To.Root.Kind == program.RootParameter && action.To.Root.Slot == 0
+		}) {
+			t.Errorf("%s loses its range element source transfer: %#v", name, effect.Actions)
+		}
+		if !slices.ContainsFunc(effect.Values, func(value program.StorageValue) bool {
+			return value.Path.Root.Kind == program.RootParameter && value.Path.Root.Slot == 0 &&
+				value.Type == "[]string" && value.Complete && slices.Equal(value.Types, []string{"[]string"}) &&
+				len(value.Sources) == 1 && fromRange(value.Sources[0])
+		}) {
+			t.Errorf("%s loses its exact range element type or source: %#v", name, effect.Values)
+		}
+	}
+	if effect := find("RangePackage"); !slices.ContainsFunc(effect.Actions, func(action program.StorageAction) bool {
+		return action.Kind == program.StorageWrite && action.Target == 1 &&
+			action.From.Root.Kind == program.RootPackageVar && action.From.Root.Name == path+".Kinds"
+	}) {
+		t.Errorf("RangePackage loses its existing package-storage write: %#v", effect.Actions)
+	}
+	for _, name := range []string{"RangeDeclare", "RangeExisting"} {
+		effect := find(name)
+		if !effect.Complete || slices.ContainsFunc(effect.Actions, func(action program.StorageAction) bool {
+			return action.Kind == program.StorageWrite
+		}) {
+			t.Errorf("%s classifies a local range binding as a backing write: %#v", name, effect)
+		}
+		if !slices.ContainsFunc(effect.Actions, func(action program.StorageAction) bool {
+			return action.Kind == program.StorageRetain && action.From.Root.Kind == program.RootParameter &&
+				action.From.Root.Slot == 0 && slices.Equal(action.From.Steps, []program.StorageStep{{Kind: "element", Name: "*"}}) &&
+				action.To.Root.Kind == program.RootFresh && action.To.Root.Name == "value"
+		}) {
+			t.Errorf("%s loses its safe local range source: %#v", name, effect.Actions)
+		}
+	}
+}
+
+func TestCollectionRangeAssignmentsInvalidateSpreadElements(t *testing.T) {
+	const path = "github.com/sjawhar/envoy/internal/rangespread"
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{path + "/spread.go": `package rangespread
+func consume(...[]string) {}
+func flat(...string) {}
+func Direct() { groups := [][]string{{"id"}}; groups[0] = []string{"changed"}; consume(groups...) }
+func NestedRange() { groups := [][]string{{"id"}}; for _, groups[0] = range [][]string{{"changed"}} {}; consume(groups...) }
+func FlatRange() { values := []string{"id"}; for _, values[0] = range []string{"changed"} {}; flat(values...) }
+func KeyRange() { values := []string{"id"}; for values[0] = range map[string]bool{"changed": true} {}; flat(values...) }
+func BothRange() { values := []string{"id"}; groups := [][]string{{"id"}}; for values[0], groups[0] = range map[string][]string{"changed": {"changed"}} {}; flat(values...); consume(groups...) }
+func Declaration() { groups := [][]string{{"id"}}; for _, group := range [][]string{{"changed"}} { _ = group }; consume(groups...) }
+func Shadow() { groups := [][]string{{"id"}}; for _, groups := range [][][]string{{{"changed"}}} { _ = groups }; consume(groups...) }
+`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	found := map[string]int{}
+	analyzer := &analysis.Analyzer{Name: "rangespread", Doc: "checks range targets invalidate stale spread elements", Requires: []*analysis.Analyzer{program.Analyzer},
+		Run: func(pass *analysis.Pass) (any, error) {
+			for _, file := range pass.Files {
+				for _, declaration := range file.Decls {
+					fn, ok := declaration.(*ast.FuncDecl)
+					if !ok || fn.Body == nil {
+						continue
+					}
+					object := pass.TypesInfo.Defs[fn.Name].(*types.Func)
+					sink := program.NewSink(pass.TypesInfo, fn.Body, object.Signature())
+					ast.Inspect(fn.Body, func(node ast.Node) bool {
+						call, ok := node.(*ast.CallExpr)
+						if !ok || !call.Ellipsis.IsValid() {
+							return true
+						}
+						found[fn.Name.Name]++
+						elements, readable := sink.SpreadElements(call.Args[0])
+						want := fn.Name.Name == "Declaration" || fn.Name.Name == "Shadow"
+						if readable != want {
+							t.Errorf("%s returns readable %t, want %t after its range targets", fn.Name.Name, readable, want)
+						}
+						if want {
+							if len(elements) != 1 {
+								t.Errorf("%s keeps %d spread initializer elements, want 1", fn.Name.Name, len(elements))
+							} else if literal, ok := elements[0].(*ast.CompositeLit); !ok || len(literal.Elts) != 1 || types.ExprString(literal.Elts[0]) != `"id"` {
+								t.Errorf("%s loses the original spread initializer: %v", fn.Name.Name, elements)
+							}
+						}
+						return true
+					})
+				}
+			}
+			return nil, nil
+		}}
+	analysistest.Run(t, dir, analyzer, path)
+	for name, count := range map[string]int{"Direct": 1, "NestedRange": 1, "FlatRange": 1, "KeyRange": 1, "BothRange": 2, "Declaration": 1, "Shadow": 1} {
+		if found[name] != count {
+			t.Errorf("%s checked %d spreads, want %d", name, found[name], count)
+		}
 	}
 }
 
@@ -569,22 +708,68 @@ func TestPackageEncodingRefusesDamagedEvidenceAtomically(t *testing.T) {
 		}
 		return wire.Bytes()
 	}
+	frame, value := gobValueFrame(t, plain)
+	if plain[value] != 1 {
+		t.Fatal("valid package does not begin with its Path field")
+	}
+	pathSize, pathValue := gobUnsigned(t, plain, value+1)
+	nextField := pathValue + int(pathSize)
+	if nextField >= len(plain) || plain[nextField] != 1 {
+		t.Fatal("valid package does not retain its Name field after Path")
+	}
+	early := bytes.Clone(plain)
+	early[nextField] = 0
+	_, message := gobUnsigned(t, plain, frame)
+	missing := append(bytes.Clone(plain[:frame]), gobCount(uint64(nextField-message))...)
+	missing = append(missing, plain[message:nextField]...)
+	type plainPackage program.Package
+	for name, body := range map[string][]byte{"early-terminator-retained-suffix": early, "matching-count-missing-terminator": missing} {
+		var partial plainPackage
+		if err := gob.NewDecoder(bytes.NewReader(body)).Decode(&partial); err != nil {
+			t.Fatalf("%s does not reach the gob struct-consumption boundary: %v", name, err)
+		}
+		if partial.Path != before.Path || len(partial.CollectionReceiverFields) != 0 {
+			t.Fatalf("%s does not preserve Path while dropping later evidence", name)
+		}
+	}
+	missingDescriptor := gobWithoutDescriptorTerminator(t, plain)
+	var opaque bytes.Buffer
+	if err := gob.NewEncoder(&opaque).Encode(struct {
+		Path   string
+		Opaque uncheckedGobPayload
+	}{Path: before.Path, Opaque: "unvalidated"}); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string][]byte{
+		"missing-descriptor-terminator": missingDescriptor,
+		"unchecked-custom-payload":      opaque.Bytes(),
+	} {
+		var partial plainPackage
+		if err := gob.NewDecoder(bytes.NewReader(body)).Decode(&partial); err != nil || partial.Path != before.Path {
+			t.Fatalf("%s does not reach the strict recognition boundary: %v", name, err)
+		}
+	}
 	for name, damaged := range map[string][]byte{
-		"empty":               nil,
-		"version-only":        valid[:1],
-		"unknown-version":     unknownVersion,
-		"truncated-header":    valid[:2],
-		"truncated-body":      valid[:len(valid)/2],
-		"truncated-checksum":  valid[:len(valid)-1],
-		"corrupt-header":      corruptHeader,
-		"corrupt-checksum":    corruptChecksum,
-		"compressed-trailing": append(bytes.Clone(valid), 0),
-		"second-zlib-stream":  append(bytes.Clone(valid), valid[1:]...),
-		"empty-gob":           compress(nil),
-		"malformed-gob":       compress([]byte{0xff}),
-		"truncated-gob":       compress(plain[:len(plain)-1]),
-		"gob-trailing":        compress(append(bytes.Clone(plain), 0)),
-		"second-gob-value":    compress(append(bytes.Clone(plain), plain...)),
+		"empty":                             nil,
+		"version-only":                      valid[:1],
+		"unknown-version":                   unknownVersion,
+		"truncated-header":                  valid[:2],
+		"truncated-body":                    valid[:len(valid)/2],
+		"truncated-checksum":                valid[:len(valid)-1],
+		"corrupt-header":                    corruptHeader,
+		"corrupt-checksum":                  corruptChecksum,
+		"compressed-trailing":               append(bytes.Clone(valid), 0),
+		"second-zlib-stream":                append(bytes.Clone(valid), valid[1:]...),
+		"empty-gob":                         compress(nil),
+		"malformed-gob":                     compress([]byte{0xff}),
+		"truncated-gob":                     compress(plain[:len(plain)-1]),
+		"gob-trailing":                      compress(append(bytes.Clone(plain), 0)),
+		"second-gob-value":                  compress(append(bytes.Clone(plain), plain...)),
+		"early-terminator-retained-suffix":  compress(early),
+		"matching-count-missing-terminator": compress(missing),
+		"zero-count-trailing-bytes":         compress(append(bytes.Clone(plain), 0, 0xff, 0x42)),
+		"missing-descriptor-terminator":     compress(missingDescriptor),
+		"unchecked-custom-payload":          compress(opaque.Bytes()),
 	} {
 		t.Run(name, func(t *testing.T) {
 			for range 2 {
@@ -606,6 +791,85 @@ func TestPackageEncodingRefusesDamagedEvidenceAtomically(t *testing.T) {
 			}
 		})
 	}
+}
+
+type uncheckedGobPayload string
+
+func (uncheckedGobPayload) GobEncode() ([]byte, error) {
+	return []byte{0xff}, nil
+}
+
+func gobWithoutDescriptorTerminator(t *testing.T, data []byte) []byte {
+	t.Helper()
+	count, message := gobUnsigned(t, data, 0)
+	if count < 2 || count > uint64(len(data)-message) {
+		t.Fatal("gob fixture has no complete descriptor frame")
+	}
+	end := message + int(count)
+	id, _ := gobUnsigned(t, data, message)
+	if id&1 == 0 || data[end-1] != 0 {
+		t.Fatal("gob fixture has no terminating descriptor struct")
+	}
+	result := append(gobCount(count-1), data[message:end-1]...)
+	return append(result, data[end:]...)
+}
+
+func gobUnsigned(t *testing.T, data []byte, offset int) (uint64, int) {
+	t.Helper()
+	if offset >= len(data) {
+		t.Fatal("gob fixture has a missing unsigned integer")
+	}
+	first := data[offset]
+	offset++
+	if first < 128 {
+		return uint64(first), offset
+	}
+	size := -int(int8(first))
+	if size > 8 || size > len(data)-offset {
+		t.Fatal("gob fixture has an invalid unsigned integer")
+	}
+	var value uint64
+	for _, digit := range data[offset : offset+size] {
+		value = value<<8 | uint64(digit)
+	}
+	return value, offset + size
+}
+
+func gobCount(value uint64) []byte {
+	if value < 128 {
+		return []byte{byte(value)}
+	}
+	var encoded [9]byte
+	offset := len(encoded)
+	for value != 0 {
+		offset--
+		encoded[offset] = byte(value)
+		value >>= 8
+	}
+	offset--
+	encoded[offset] = byte(offset - 8)
+	return bytes.Clone(encoded[offset:])
+}
+
+func gobValueFrame(t *testing.T, data []byte) (frame, value int) {
+	t.Helper()
+	for frame < len(data) {
+		count, message := gobUnsigned(t, data, frame)
+		if count == 0 || count > uint64(len(data)-message) {
+			t.Fatal("gob fixture has an invalid message count")
+		}
+		end := message + int(count)
+		id, body := gobUnsigned(t, data, message)
+		if id&1 == 0 {
+			if id == 0 || end != len(data) {
+				t.Fatal("gob fixture does not end in exactly one value message")
+			}
+			return frame, body
+		}
+		frame = end
+	}
+	t.Fatal("gob fixture has no value message")
+	return 0, 0
 }
 
 func TestCollectionEffectsKeepCommaOKStorage(t *testing.T) {

@@ -671,7 +671,7 @@ func (ledger *collectionReceiverFields) read(body *ast.BlockStmt, reader *collec
 			}
 		case *ast.CompositeLit:
 			t := info.TypeOf(x)
-			if pointer, ok := types.Unalias(t).(*types.Pointer); ok {
+			if pointer, ok := t.Underlying().(*types.Pointer); ok {
 				t = pointer.Elem()
 			}
 			structure, ok := t.Underlying().(*types.Struct)

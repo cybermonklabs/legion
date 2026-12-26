@@ -247,14 +247,43 @@ func TestCollectionReceiverFieldsRefuseUnrepresentedStores(t *testing.T) {
 
 func TestCollectionReceiverFieldsRecordElidedPointerConstruction(t *testing.T) {
 	const path = "github.com/sjawhar/envoy/internal/receiverfields"
-	pkg := collectionSummary(t, path, receiverFieldsFixture+`
-func BuildElided(pool *Native) []*Box { return []*Box{{Pool: pool}} }
+	for _, test := range []struct{ name, declaration, element string }{
+		{"pointer", "", "*Box"},
+		{"pointer-alias", "type Ref = *Box", "Ref"},
+		{"defined-pointer", "type Ref *Box", "Ref"},
+		{"defined-pointer-alias", "type Ref *Box; type Alias = Ref", "Alias"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			pkg := collectionSummary(t, path, receiverFieldsFixture+test.declaration+`
+func BuildElided(pool *Native) []`+test.element+` { return []`+test.element+`{{Pool: pool}} }
 `)
-	field := receiverField(t, pkg, "Box.Pool")
-	if !field.Complete || !slices.ContainsFunc(field.Stores, func(store program.CollectionReceiverStore) bool {
-		return store.Function.Name == "BuildElided" && store.Constructed && store.From.Root.Kind == program.RootParameter && store.From.Root.Slot == 0
-	}) {
-		t.Fatalf("elided pointer construction loses its field store: %#v", field)
+			for _, name := range []string{"Box.Pool", "Box.Other"} {
+				field := receiverField(t, pkg, name)
+				var stores []program.CollectionReceiverStore
+				for _, store := range field.Stores {
+					if store.Function.Name == "BuildElided" {
+						stores = append(stores, store)
+					}
+				}
+				if !field.Complete || len(stores) != 1 {
+					t.Fatalf("%s loses its complete elided constructor inventory: %#v", name, field)
+				}
+				store := stores[0]
+				wantFrom := program.StoragePath{Root: program.StorageRoot{Kind: program.RootParameter, Slot: 0}}
+				if name == "Box.Other" {
+					wantFrom = program.StoragePath{Root: program.StorageRoot{Kind: program.RootFresh, Name: "nil"}}
+				}
+				wantStep := program.StorageStep{Kind: "field", Name: strings.TrimPrefix(name, "Box."), Field: path + "." + name}
+				if store.Function.Path != path || store.Code == "" || !store.Constructed || store.Kind != program.StorageRetain ||
+					!reflect.DeepEqual(store.From, wantFrom) || store.To.Root != (program.StorageRoot{Kind: program.RootFresh, Site: store.Site}) ||
+					!slices.Equal(store.To.Steps, []program.StorageStep{wantStep}) {
+					t.Errorf("%s loses its exact actual constructor store: %#v", name, store)
+				}
+			}
+			if field := receiverField(t, pkg, "Separate.Value"); !field.Complete || len(field.Stores) != 0 {
+				t.Errorf("elided pointer construction changes an unrelated field: %#v", field)
+			}
+		})
 	}
 }
 
@@ -309,24 +338,95 @@ func TestCollectionReceiverFieldEncodingKeepsOrderedProofIdentity(t *testing.T) 
 
 func TestCollectionReceiverFieldEncodingRefusesDamagedEvidence(t *testing.T) {
 	path := program.StoragePath{Root: program.StorageRoot{Kind: program.RootReceiver, Slot: -1}, Steps: []program.StorageStep{{Kind: "field", Name: "Pool", Field: "m.Box.Pool"}}}
-	wire, err := program.CollectionReceiverField{Field: "m.Box.Pool", Complete: true, Stores: []program.CollectionReceiverStore{
+	before := program.CollectionReceiverField{Field: "m.Box.Pool", Complete: true, Stores: []program.CollectionReceiverStore{
 		{Function: program.Ref{Path: "m", Name: "Build"}, Code: "build", Site: 7, Kind: program.StorageRetain, From: path, To: path},
-	}}.GobEncode()
+	}}
+	wire, err := before.GobEncode()
 	if err != nil {
 		t.Fatal(err)
 	}
+	var control program.CollectionReceiverField
+	if err := control.GobDecode(wire); err != nil || !reflect.DeepEqual(control, before) {
+		t.Fatalf("valid receiver evidence changes ordered stores: %v; %#v", err, control)
+	}
+	frame, value := gobValueFrame(t, wire)
+	if wire[value] != 1 {
+		t.Fatal("valid receiver encoding does not begin with Version")
+	}
+	_, next := gobUnsigned(t, wire, value+1)
+	if wire[next] != 1 {
+		t.Fatal("valid receiver encoding does not retain Field after Version")
+	}
+	size, name := gobUnsigned(t, wire, next+1)
+	next = name + int(size)
+	if wire[next] != 1 || wire[next+1] != 1 {
+		t.Fatal("valid receiver encoding does not retain Complete after Field")
+	}
+	next += 2
+	early := bytes.Clone(wire)
+	early[next] = 0
+	_, message := gobUnsigned(t, wire, frame)
+	missing := append(bytes.Clone(wire[:frame]), gobCount(uint64(next-message))...)
+	missing = append(missing, wire[message:next]...)
+	for name, body := range map[string][]byte{"early-terminator-retained-suffix": early, "matching-count-missing-terminator": missing} {
+		var partial struct {
+			Version  int
+			Field    string
+			Complete bool
+			Stores   []struct{ Metadata, From, To int }
+		}
+		if err := gob.NewDecoder(bytes.NewReader(body)).Decode(&partial); err != nil {
+			t.Fatalf("%s does not reach the gob struct-consumption boundary: %v", name, err)
+		}
+		if partial.Field != before.Field || !partial.Complete || len(partial.Stores) != 0 {
+			t.Fatalf("%s does not retain completeness while dropping stores", name)
+		}
+	}
+	missingDescriptor := gobWithoutDescriptorTerminator(t, wire)
+	var opaque bytes.Buffer
+	if err := gob.NewEncoder(&opaque).Encode(struct {
+		Version  int
+		Field    string
+		Complete bool
+		Opaque   uncheckedGobPayload
+	}{Version: 1, Field: before.Field, Complete: true, Opaque: "unvalidated"}); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string][]byte{
+		"missing-descriptor-terminator": missingDescriptor,
+		"unchecked-custom-payload":      opaque.Bytes(),
+	} {
+		var partial struct {
+			Version  int
+			Field    string
+			Complete bool
+		}
+		if err := gob.NewDecoder(bytes.NewReader(body)).Decode(&partial); err != nil || partial.Version != 1 || partial.Field != before.Field || !partial.Complete {
+			t.Fatalf("%s does not reach the strict recognition boundary: %v", name, err)
+		}
+	}
 	for name, damaged := range map[string][]byte{
-		"empty":     nil,
-		"truncated": wire[:len(wire)-1],
-		"trailing":  append(bytes.Clone(wire), wire...),
+		"empty":                             nil,
+		"truncated":                         wire[:len(wire)-1],
+		"trailing":                          append(bytes.Clone(wire), wire...),
+		"early-terminator-retained-suffix":  early,
+		"matching-count-missing-terminator": missing,
+		"zero-count-trailing-bytes":         append(bytes.Clone(wire), 0, 0xff, 0x42),
+		"missing-descriptor-terminator":     missingDescriptor,
+		"unchecked-custom-payload":          opaque.Bytes(),
 	} {
 		t.Run(name, func(t *testing.T) {
-			held := program.CollectionReceiverField{Field: "m.Other.Pool"}
-			if err := held.GobDecode(damaged); err == nil {
-				t.Error("damaged receiver evidence decodes")
-			}
-			if !reflect.DeepEqual(held, program.CollectionReceiverField{Field: "m.Other.Pool"}) {
-				t.Errorf("damaged receiver evidence replaces the held field: %#v", held)
+			for range 2 {
+				held := control
+				if err := held.GobDecode(damaged); err == nil {
+					t.Error("damaged receiver evidence decodes")
+				}
+				if !reflect.DeepEqual(held, control) {
+					t.Fatalf("damaged receiver evidence replaces the held field: %#v", held)
+				}
+				if err := held.GobDecode(wire); err != nil || !reflect.DeepEqual(held, before) {
+					t.Fatalf("failed decode changes subsequent valid receiver evidence: %v; %#v", err, held)
+				}
 			}
 		})
 	}

@@ -73,6 +73,13 @@ func (code *builtCode) collectionConfiguredReceiver(owner *program.CollectionEff
 	return faults
 }
 
+func nativeCollectionReceiver(concrete program.Ref) program.Ref {
+	if concrete.Path == dispatchPath+"/store" && concrete.Name == "trackedTx" {
+		return program.Ref{Path: pgxModule, Name: "Tx"}
+	}
+	return concrete
+}
+
 func (code *builtCode) collectionReceiverTargets(owner *program.CollectionEffect, call program.StorageCall, lines map[string]bool, frames ...collectionCallbackFrame) ([]program.Ref, []string) {
 	graph := &collectionReceiverGraph{code: code, lines: lines, index: map[string]int{}}
 	if code.collections == nil || owner == nil {
@@ -120,9 +127,7 @@ func (code *builtCode) collectionReceiverTargets(owner *program.CollectionEffect
 	for _, result := range graph.results {
 		for _, child := range result.children {
 			for _, concrete := range graph.nodes[child].types {
-				if concrete.Path == dispatchPath+"/store" && concrete.Name == "trackedTx" {
-					concrete = program.Ref{Path: pgxModule, Name: "Tx"}
-				}
+				concrete = nativeCollectionReceiver(concrete)
 				if concrete != result.receiver {
 					graph.faults = append(graph.faults, "collection result transfer has a different exact receiver: "+collectionRef(concrete))
 				}
@@ -138,9 +143,7 @@ func (code *builtCode) collectionReceiverTargets(owner *program.CollectionEffect
 	method := call.Callee.Name[strings.LastIndex(call.Callee.Name, ".")+1:]
 	for _, root := range roots {
 		for _, concrete := range graph.nodes[root].types {
-			if concrete.Path == dispatchPath+"/store" && concrete.Name == "trackedTx" {
-				concrete = program.Ref{Path: pgxModule, Name: "Tx"}
-			}
+			concrete = nativeCollectionReceiver(concrete)
 			concrete.Name += "." + method
 			if !slices.Contains(targets, concrete) {
 				targets = append(targets, concrete)
@@ -309,14 +312,11 @@ func (graph *collectionReceiverGraph) expand(at int) {
 			}
 		}
 	case program.RootParameter, program.RootReceiver:
-		callers := graph.code.collections.callers[state.Function]
-		if graph.code.taken[collectionRef(state.Function)] {
+		callers, taken := graph.code.collectionSuppliers(state.Function)
+		if taken {
 			graph.faults = append(graph.faults, "collection receiver source is taken as a function value: "+collectionRef(state.Function))
 		}
-		for _, caller := range callers {
-			if !graph.code.collections.inProduction(caller.function.Path) {
-				continue
-			}
+		for caller := range callers {
 			for _, binding := range caller.call.Bindings {
 				if path, ok := collectionTransfer(binding.To, binding.From, state.Path); ok {
 					graph.edge(at, collectionReceiverState{Function: caller.function, Path: path})

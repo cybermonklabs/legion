@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/gob"
 	"fmt"
-	"io"
 	"runtime"
 	"slices"
 	"sync"
@@ -89,20 +88,27 @@ func (pkg *Package) GobDecode(data []byte) error {
 	if err != nil {
 		return err
 	}
-	defer stream.Close()
 	reader := bufio.NewReader(stream)
-	record := new(packageRecord)
-	if err := gob.NewDecoder(reader).Decode(&record.value); err != nil {
-		return err
+	scanErr := validateGob(reader, true)
+	closeErr := stream.Close()
+	if scanErr != nil {
+		return scanErr
 	}
-	if _, err := reader.ReadByte(); err != io.EOF {
-		if err != nil {
-			return err
-		}
-		return fmt.Errorf("package encoding has trailing gob data")
+	if closeErr != nil {
+		return closeErr
 	}
 	if input.Len() != 0 {
 		return fmt.Errorf("package encoding has trailing compressed data")
+	}
+	input.Reset(data[1:])
+	if err := stream.(zlib.Resetter).Reset(input, nil); err != nil {
+		return err
+	}
+	defer stream.Close()
+	reader.Reset(stream)
+	record := new(packageRecord)
+	if err := gob.NewDecoder(reader).Decode(&record.value); err != nil {
+		return err
 	}
 	record.payload = bytes.Clone(data)
 	entry := weak.Make(record)

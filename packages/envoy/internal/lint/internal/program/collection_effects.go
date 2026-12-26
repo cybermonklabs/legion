@@ -14,161 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// StorageRootKind identifies declaration-relative collection storage.
-type StorageRootKind uint8
-
-const (
-	RootParameter StorageRootKind = iota + 1
-	RootReceiver
-	RootResult
-	RootPackageVar
-	RootFresh
-	RootCallResult
-	RootUnknown
-)
-
-// StorageRoot names a declaration slot, package variable or bounded syntax site.
-type StorageRoot struct {
-	Kind StorageRootKind
-	Slot int
-	Site int
-	Name string
-}
-
-// StorageStep is a field, element, dereference or interface-box projection.
-type StorageStep struct {
-	Kind  string
-	Name  string
-	Field string
-}
-
-// StoragePath is a finite projection from a declaration-relative root.
-type StoragePath struct {
-	Root  StorageRoot
-	Steps []StorageStep
-}
-
-// StorageActionKind distinguishes observation, mutation and alias transfer.
-type StorageActionKind uint8
-
-const (
-	StorageRead StorageActionKind = iota + 1
-	StorageWrite
-	StorageReturn
-	StorageRetain
-	StorageInvoke
-	StorageEscape
-)
-
-// StorageAction records one backing-storage operation or alias transfer.
-type StorageAction struct {
-	Kind                         StorageActionKind
-	From, To                     StoragePath
-	Site                         int
-	Reason                       string
-	SourceFile, SourcePath, Code string
-	Target                       int
-}
-
-// StorageBinding maps caller storage to a declaration operand or a selected result.
-type StorageBinding struct{ From, To StoragePath }
-
-// ProofCondition identifies a structural context callback exclusion.
-type ProofCondition struct {
-	Key      string
-	Setter   Ref
-	Function Ref
-	Site     int
-	Code     string
-}
-
-// ProofDependency retains a supplier's declaration identity and syntax digest.
-type ProofDependency struct {
-	Declaration Ref
-	Code        string
-	Kind        string
-}
-
-// EffectUnknown records a storage operation for which no closed fact exists.
-type EffectUnknown struct {
-	Path   StoragePath
-	Site   int
-	Reason string
-}
-
-// StorageCall records declaration-slot bindings and selected result destinations.
-type StorageCall struct {
-	Callee            Ref
-	Site              int
-	Bindings, Results []StorageBinding
-	Arguments         []StorageArgument
-	Conditions        []ProofCondition
-	Callbacks         []StorageCallback
-	FuncStorage       []StoragePath
-	Interface, Method int
-	StoredKey         string
-	Dynamic           bool
-}
-
-// StorageArgument preserves exact builtin types, including boxed composite elements.
-type StorageArgument struct {
-	Slot     int
-	To       StoragePath
-	Types    []string
-	Complete bool
-	Paths    []StoragePath
-}
-
-// CollectionEffect is a source-derived finite storage graph for one declaration.
-type CollectionEffect struct {
-	Function       Ref
-	Code           string
-	At             Pos
-	Complete       bool
-	Actions        []StorageAction
-	Calls          []StorageCall
-	Dependencies   []ProofDependency
-	Conditions     []ProofCondition
-	Unknown        []EffectUnknown
-	Values         []StorageValue
-	CallbackValues []CollectionCallbackValue
-}
-
-// CollectionObligation binds an actual storage root to its complete caller graph.
-type CollectionObligation struct {
-	Function Ref
-	Storage  StoragePath
-	Result   int
-	Role     string
-	Modeled  []StoragePath
-}
-
-// CollectionHook identifies a module configuration hook and its enclosing code.
-type CollectionHook struct {
-	Kind     string
-	Function Ref
-	Site     int
-	Code     string
-	At       Pos
-}
-
-// StorageValue keeps the exact concrete alternatives boxed at a storage path.
-type StorageValue struct {
-	Path     StoragePath
-	Sources  []StoragePath
-	Concrete string
-	Type     string
-	Types    []string
-	Complete bool
-}
-
-// StorageCallback identifies a checked function value passed to an external call.
-type StorageCallback struct {
-	Slot     int
-	Function Ref
-	Storage  []StoragePath
-}
-
 // ReadCollectionEffects supplies declaration facts without exposing foreign syntax.
 func (s *Sink) ReadCollectionEffects(lookup func(*types.Func) *CollectionEffect) {
 	s.collectionEffects = lookup
@@ -197,20 +42,6 @@ func (b *builder) collectionEffect(fn *types.Func) *CollectionEffect {
 		}
 	}
 	return nil
-}
-
-func (b *builder) readCollectionEffects(s *Sink) {
-	s.ReadCollectionEffects(b.collectionEffect)
-	s.collectionLiteralRef = b.collectionLiteralRef
-	for _, file := range b.sources {
-		for _, declaration := range file.Decls {
-			fn, ok := declaration.(*ast.FuncDecl)
-			if !ok || fn.Body != s.body {
-				continue
-			}
-			s.collectionOwner = b.collectionDeclarationRef(file, fn)
-		}
-	}
 }
 
 func (b *builder) collectionDeclarationRef(file *ast.File, declaration *ast.FuncDecl) Ref {
@@ -257,9 +88,7 @@ func (b *builder) recordCollectionEffects() {
 			if fn.Body == nil {
 				effect.Unknown = []EffectUnknown{{Path: StoragePath{Root: StorageRoot{Kind: RootUnknown}}, Reason: "a declaration without a body"}}
 			} else {
-				sink := NewSink(b.pass.TypesInfo, fn.Body, object.Signature())
-				sink.ReadBodies(b.bodyOf)
-				sink.collectionOwner = ref
+				sink := b.collectionSink(fn.Body, object.Signature(), ref, nil)
 				reader := &collectionReader{sink: sink, effect: &effect, sites: map[ast.Node]int{}, pathsByNode: map[ast.Node]string{}, left: 1 << 14, builder: b, sourceFile: filepath.Base(b.pass.Fset.File(fn.Pos()).Name())}
 				initializationPaths(reflect.ValueOf(fn), "decl", func(node ast.Node, path string) { reader.pathsByNode[node] = path })
 				reader.index(fn.Body)
@@ -547,7 +376,19 @@ func (r *collectionReader) read(body *ast.BlockStmt) {
 				}
 			}
 			for index, expression := range []ast.Expr{x.Key, x.Value} {
-				if expression == nil || !collectionStorage(r.sink.info.TypeOf(expression)) {
+				if expression == nil {
+					continue
+				}
+				if x.Tok == token.ASSIGN {
+					if ident, direct := ast.Unparen(expression).(*ast.Ident); !direct || r.sink.objectVar(ident) != nil && packageLevel(r.sink.objectVar(ident)) {
+						for _, path := range r.addressPaths(expression) {
+							r.action(StorageWrite, path, StoragePath{}, x, "backing-storage assignment")
+							r.effect.Actions[len(r.effect.Actions)-1].Target = index
+						}
+					}
+					r.hookTarget(expression, x)
+				}
+				if !collectionStorage(r.sink.info.TypeOf(expression)) {
 					continue
 				}
 				held := collectionRangeType(r.sink.info.TypeOf(x.X), index)
@@ -906,43 +747,8 @@ func (r *collectionReader) call(c *ast.CallExpr) {
 		}
 	}
 	if call.Dynamic {
-		var conditions []ProofCondition
-		contextOnly := true
-		var origin func(Origin)
-		origin = func(value Origin) {
-			switch value.Kind {
-			case ReadEither:
-				for _, child := range value.Of {
-					origin(child)
-				}
-			case ReadNil:
-			case ReadStored:
-				if value.Var != nil {
-					contextOnly = false
-					if r.builder != nil {
-						call.StoredKey = r.builder.varKey(value.Var)
-					}
-				} else if value.Name != "" {
-					condition := ProofCondition{Key: value.Name, Function: r.effect.Function, Site: r.sites[c], Code: r.effect.Code}
-					if !slices.Contains(conditions, condition) {
-						conditions = append(conditions, condition)
-					}
-				} else {
-					contextOnly = false
-				}
-			default:
-				contextOnly = false
-			}
-		}
-		for _, value := range r.sink.FuncOrigins(c.Fun) {
-			origin(value)
-		}
-		if contextOnly && len(conditions) > 0 {
-			call.Conditions = conditions
-			r.effect.Conditions = append(r.effect.Conditions, conditions...)
-		} else if len(conditions) > 0 {
-			call.StoredKey = ""
-		}
+		call.StoredKey, call.Conditions = r.collectionContextOrigins(c)
+		r.effect.Conditions = append(r.effect.Conditions, call.Conditions...)
 	}
 	if fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "slices" && slices.Contains([]string{"Clone", "Clip", "Contains", "Index", "Equal"}, fn.Name()) || fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "strings" && fn.Name() == "Join" {
 		if fn.Name() == "Clone" {
@@ -965,6 +771,43 @@ func (r *collectionReader) call(c *ast.CallExpr) {
 	if fn != nil && fn.Pkg() != nil && strings.Contains(fn.Pkg().Path(), "github.com/jackc/pgx/v5/pgtype") && slices.Contains([]string{"RegisterType", "RegisterTypes", "RegisterDefaultPgType"}, fn.Name()) {
 		r.hooks = append(r.hooks, CollectionHook{Kind: "TypeMap." + fn.Name(), Site: r.sites[c]})
 	}
+}
+
+func (r *collectionReader) collectionContextOrigins(c *ast.CallExpr) (storedKey string, conditions []ProofCondition) {
+	contextOnly := true
+	var origin func(Origin)
+	origin = func(value Origin) {
+		switch value.Kind {
+		case ReadEither:
+			for _, child := range value.Of {
+				origin(child)
+			}
+		case ReadNil:
+		case ReadStored:
+			if value.Var != nil {
+				contextOnly = false
+				if r.builder != nil {
+					storedKey = r.builder.varKey(value.Var)
+				}
+			} else if value.Name != "" {
+				condition := ProofCondition{Key: value.Name, Function: r.effect.Function, Site: r.sites[c], Code: r.effect.Code}
+				if !slices.Contains(conditions, condition) {
+					conditions = append(conditions, condition)
+				}
+			} else {
+				contextOnly = false
+			}
+		default:
+			contextOnly = false
+		}
+	}
+	for _, value := range r.sink.FuncOrigins(c.Fun) {
+		origin(value)
+	}
+	if !contextOnly && len(conditions) > 0 {
+		return "", nil
+	}
+	return storedKey, conditions
 }
 
 func (r *collectionReader) shallowElements(source ast.Expr, targets []StoragePath, node ast.Node) {
@@ -1087,100 +930,6 @@ func collectionTypeName(t types.Type) string {
 		return ""
 	}
 	return types.TypeString(t, func(pkg *types.Package) string { return pkg.Path() })
-}
-
-func (r *collectionReader) hookTarget(target ast.Expr, node ast.Node) {
-	switch target := ast.Unparen(target).(type) {
-	case *ast.IndexExpr:
-		r.hookTarget(target.X, node)
-	case *ast.SliceExpr:
-		r.hookTarget(target.X, node)
-	case *ast.StarExpr:
-		r.hookTarget(target.X, node)
-	case *ast.SelectorExpr:
-		if collectionHookName(target.Sel.Name) {
-			r.hooks = append(r.hooks, CollectionHook{Kind: target.Sel.Name, Site: r.sites[node]})
-		}
-	}
-}
-
-func (r *collectionReader) recordHookStorage() {
-	for _, seed := range r.hookSlices {
-		name := seed.Steps[len(seed.Steps)-1].Name
-		queue := []StoragePath{seed}
-		seen := map[string]bool{}
-		found := false
-		for len(queue) > 0 && !found {
-			path := receiverLedgerPath(queue[0])
-			queue = queue[1:]
-			key := storagePathKey(path)
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			if r.left <= 0 || len(path.Steps) > 16 {
-				r.effect.Complete = false
-				r.hooks = append(r.hooks, CollectionHook{Kind: name})
-				break
-			}
-			r.left--
-			overlaps := func(other StoragePath) bool {
-				_, contains := receiverLedgerTransfer(path, StoragePath{}, other)
-				_, element := receiverLedgerTransfer(other, StoragePath{}, path)
-				return contains || element
-			}
-			switch path.Root.Kind {
-			case RootResult, RootUnknown:
-				found = true
-			case RootPackageVar:
-				found = len(path.Steps) == 0
-			}
-			if slices.ContainsFunc(path.Steps, func(step StorageStep) bool { return step.Kind == "capture" }) {
-				found = true
-			}
-			for _, unknown := range r.effect.Unknown {
-				if overlaps(unknown.Path) {
-					found = true
-					break
-				}
-			}
-			for _, action := range r.effect.Actions {
-				switch action.Kind {
-				case StorageWrite, StorageEscape, StorageReturn:
-					if overlaps(action.From) {
-						r.hooks = append(r.hooks, CollectionHook{Kind: name, Site: action.Site})
-						found = true
-					}
-				case StorageRetain:
-					if next, ok := receiverLedgerTransfer(action.From, action.To, path); ok {
-						queue = append(queue, next)
-					}
-					if next, ok := receiverLedgerTransfer(action.To, action.From, path); ok {
-						queue = append(queue, next)
-					}
-				}
-				if found {
-					break
-				}
-			}
-			if !found {
-				for _, call := range r.effect.Calls {
-					if slices.ContainsFunc(call.Bindings, func(binding StorageBinding) bool { return overlaps(binding.From) }) {
-						r.hooks = append(r.hooks, CollectionHook{Kind: name, Site: call.Site})
-						found = true
-						break
-					}
-				}
-			}
-			if found && !slices.ContainsFunc(r.hooks, func(hook CollectionHook) bool { return hook.Kind == name }) {
-				r.hooks = append(r.hooks, CollectionHook{Kind: name})
-			}
-		}
-	}
-}
-
-func collectionHookName(name string) bool {
-	return slices.Contains([]string{"Tracer", "TryWrapEncodePlanFuncs", "AfterConnect", "BeforeConnect", "PrepareConn", "BeforeAcquire", "AfterRelease", "ShouldPing"}, name)
 }
 
 func (r *collectionReader) parameterValues(signature *types.Signature) {

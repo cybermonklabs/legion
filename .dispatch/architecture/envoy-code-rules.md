@@ -11,3 +11,5 @@ Conditional callback evidence belongs to its consumer's immutable proof view; mi
 Receiver-store facts share exact source metadata and path prefixes in their private encoding; decoding preserves ordered evidence and its JSON proof identity.
 A package's fact carries every module package beneath it, because the fact drivers drop the facts of imported packages.
 Each package record in it is encoded on its own, and records with equal bytes share one decoded copy in a process, so no consumer may change a decoded fact.
+Both private codecs require complete counted gob values, including explicit structure terminators, before they publish decoded evidence.
+Cold package imports validate and then decode the same compressed bytes in separate streaming passes, without retaining an uncompressed copy for validation.
