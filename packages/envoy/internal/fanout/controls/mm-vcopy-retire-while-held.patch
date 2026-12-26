@@ -1,0 +1,15 @@
+Control mm-vcopy-retire-while-held of marks-v-copy (7): the absence retirements of a partition's
+sessions wait only for a held session, not while the gate is shut after a new identity, so a marked
+session's context retires for absence while the reconcile waits for room.
+It must fail TestAFullBucketHoldsOnlyThePartitionsMarkWork, its row "the fence put refused", then TestMarksVCopy7:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 120s -run '^TestAFullBucketHoldsOnlyThePartitionsMarkWork$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_restore.go
++++ b/packages/envoy/internal/fanout/scan/marks_restore.go
+@@ -157,5 +157,5 @@
+ // and while the session is held in markheld.<sid>.
+ func (l *marksLoop) absenceHeld(sid string) bool {
+-	return l.configured && (l.restore.gated.Load() || l.sessionHeld(sid))
++	return l.configured && l.sessionHeld(sid)
+ }
+ 

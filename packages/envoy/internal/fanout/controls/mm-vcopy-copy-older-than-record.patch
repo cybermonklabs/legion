@@ -1,0 +1,19 @@
+Control mm-vcopy-copy-older-than-record of marks-v-copy (11): where a leader read of a written-back
+pending view's record shows the deposed write landed, the view is set from the record and the
+pending view ends, but the copy is not written from the record, so it stays older than its record.
+It must fail TestADeposedOwnersLateCreateIsCopied, then TestMarksVCopy11:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 120s -run '^TestADeposedOwnersLateCreateIsCopied$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_restore.go
++++ b/packages/envoy/internal/fanout/scan/marks_restore.go
+@@ -575,10 +575,6 @@
+ 	if act.Pending != nil {
+ 		return
+ 	}
+-	if err := l.settleAct(ctx, s, run, sid, read, act); err != nil {
+-		l.p.log.Warn("the record of a written-back pending view shows its deposed write landed, and its copy could not be written from it; it is read again", "session", sid, "error", err)
+-		return
+-	}
+ 	l.postRestore(sid, restoreChange{setView: true, view: recordView(read.rec), end: true})
+ }
+ 

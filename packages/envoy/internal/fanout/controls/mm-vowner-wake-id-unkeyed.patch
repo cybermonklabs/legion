@@ -1,7 +1,8 @@
-Control mm-vowner-wake-id-unkeyed of marks-v-owner (11): a copy wake's Nats-Msg-Id built without
-the wake-key key, so any publisher can pre-store it.
-It must fail TestWakeIDsAreKeyedAndStable:
+Control mm-vowner-wake-id-unkeyed of marks-v-owner (11): a wake's Nats-Msg-Id, the copy wake's and
+the re-stored wake's, built without the wake-key key, so any publisher can pre-store it.
+It must fail TestWakeIDsAreKeyedAndStable, and then TestMarksVOwner11:
   go -C packages/envoy test -parallel 1 -count=1 -run '^TestWakeIDsAreKeyedAndStable$' ./internal/fanout/marks/
+  packages/envoy/internal/fanout/markcheck/remote-case.sh Owner11   (on the remote route at a control commit)
 
 --- a/packages/envoy/internal/fanout/marks/ids.go
 +++ b/packages/envoy/internal/fanout/marks/ids.go
@@ -14,3 +15,12 @@ It must fail TestWakeIDsAreKeyedAndStable:
  }
  
  // LapseWakeID is the Nats-Msg-Id of a presence-lapse wake: the copy wake's inputs and presenceRev,
+@@ -62,7 +62,7 @@
+ 
+ // RewakeID is the Nats-Msg-Id of a wake stored again in re-wake interval number interval.
+ func RewakeID(key []byte, sid, lane string, interval int64) string {
+-	return native.LaneMsgID(key, native.LaneKindMarkedMail, sid, lane, strconv.FormatInt(interval, 10))
++	return native.LaneMsgID(nil, native.LaneKindMarkedMail, sid, lane, strconv.FormatInt(interval, 10))
+ }
+ 
+ // RestoreWakeID is the Nats-Msg-Id of the restore wake on owner's lane for bucket's new identity.

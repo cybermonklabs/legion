@@ -38,6 +38,23 @@ The five share one module, which pins their dependency versions, and one image; 
   It writes its copies and markers into `ENVOY_MAILBOXES` under both fences of their partition, `notifications.envoy.fanout.owner.<partition>` in `ENVOY_NOTIFICATIONS` and `notifications.envoy.mailbox.fence.<partition>` in `ENVOY_MAILBOXES`; its retirement requests and partition 0's authority and pass records into `ENVOY_NOTIFICATIONS` under the first; and partition 0's leading copy of each pass into `ENVOY_CONTROL`, under partition 0's fence there.
   It creates no stream, bucket or durable: it reads each store it uses at its start and reports a missing one unhealthy, naming it.
 
+- Fan-out's marks: an agent's owner marks the agent's session while the agent is suspended, by a mark message on `notifications.envoy.mark.owner.<owner>.<sid>` in `ENVOY_NOTIFICATIONS`, which fan-out applies in source order with the session's mail.
+  While the mark stands, fan-out keeps the session's contexts from retiring for absence and wakes the owner on its lane, `notifications.envoy.ownerwake.<owner>`, while mail waits.
+  Fan-out alone writes the session's record, `mark.<sid>` in `envoy_session_marks`, so it reads the records by key and by listing and keeps no watch or durable on the bucket.
+  It writes its own copy of each record into `envoy_fanout` before the record, and turns that copy into a tombstone when it deletes the record.
+  It reconciles `envoy_session_marks` with those copies at each start and takeover and after a new identity of `envoy_session_marks` or `envoy_fanout`, so a restore of `envoy_session_marks` alone loses no mark or end that fan-out applied and brings back no record it deleted.
+  A mark extends no expiry: each copy keeps the 72-hour `Nats-TTL` of its own write, each marker its own lifetime and the session's position its normal keep, since a suspended session's mail expires under Envoy's normal 72 hours and catch-up tells the session of the gap when it wakes.
+  A full mark store stops no delivery: no copy and no takeover waits on a write to `envoy_session_marks` or `envoy_session_ends`.
+  A checkpoint stays below a mark's source only until the mark's write has its outcome or the checkpoint batch's bound passes, and a full store answers the write at once with a refusal.
+  While the reconcile's gate is shut, as it is after a new identity of `envoy_session_marks` or `envoy_fanout`, the gate holds only the acts that depend on the mark state, such as mark and end decisions, absence retirements, deletes in the mark stores and the wakes' re-store.
+  Copies and checkpoints go on for every session meanwhile, since no copy depends on the mark state.
+  An own-retirement end (c), which ends a mark once the session has retired its own contexts, applies only while catch-up keeps the retired contexts' heads, 72 to 74 hours after the retirement.
+  A collected, absent or undecodable head is no evidence of retirement, so a mark whose end (c) fan-out reaches later stands until its owner or an operator ends it.
+  Each hold on ends, a state in which a partition defers its end checks, counts in fan-out's lag from the partition's ends frontier, a time at or before every source whose end checks a hold defers.
+  Under a shut gate or for a session the reconcile holds, fan-out takes no end while its copies go on and `envoy_fanout_partition_lag_seconds` reads 0, so `envoy_marks_fanout_lag` reads that gauge and the lag on ends, and fires once either passes 48 hours, before catch-up's keep runs out.
+  The frontier is kept in the partition's checkpoint record, as `ends_frontier_at`, and cleared only once the partition holds nothing, so no checkpoint passes a deferred source without it, and a restart or takeover keeps it.
+  Fan-out's mark core, `internal/fanout/marks`, does no input or output: it reads no clock, store or series and starts no goroutine, so a checkpoint commit takes the frontier from it with no read that could fail or block the commit.
+
 - `cmd/fanoutproto` runs either of the two native fan-out benchmark layouts: a notification scan per partition, or one read-once router with partition owners.
   Both use the pure `internal/fanout/protocol` core and `internal/fanout/store` for ownership, destination fences, atomic state checkpoints and recovery.
   The benchmark program opens only provisioned stores and durables; the load harness provisions its isolated stores before it starts either layout.
@@ -210,6 +227,7 @@ The five share one module, which pins their dependency versions, and one image; 
 - `internal/contextstate` imports only the standard library, `listenerwire` and `listenerwire/native`: no package under `github.com/nats-io/`, no `internal/bus` and nothing of `infra`.
 
 - Every catch-up attempt that writes `envoy_context_records`, and every attempt of fan-out's registration confirmation, makes all its calls on the storage streams on the replica's one pinned connection, made with `bus.WithoutReconnect`, that stands at the attempt's start.
+  Every write fan-out makes to `envoy_session_marks` goes on that pinned connection too.
   A write held across a drop then ends with its connection and stores nothing, where on a connection that reconnects in place it could land after a restore of the bucket, at a revision the restore reused.
   Work that writes no context record and sends no message content stays on the reconnecting storage client, such as the queue's pull, the sender budget, the collector's scan, and the pull and acknowledgement of `catchup-retirements`.
   The context-record attempts, the dead-letter records, the sender notices, the witnesses and the confirmation records go on the pinned connection.

@@ -4,7 +4,7 @@ before every owner key records the gate, so ended stands while a held session's 
 created its held.<sid>.
 It must fail TestAnUnreadableSessionKeyHoldsOnlyItsSession, its row "the held session's owner paused
 before its held create" (the first test of this control):
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnUnreadableSessionKeyHoldsOnlyItsSession$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnUnreadableSessionKeyHoldsOnlyItsSession' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go

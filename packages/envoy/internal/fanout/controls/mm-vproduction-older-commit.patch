@@ -1,0 +1,16 @@
+Control mm-vproduction-older-commit of marks-v-production (7): a read that takes a committed input, the owner-serves file among them, at a commit other than the applied one.
+It must fail TestParseCommittedInputRefusesAnotherCommit, then TestMarksVProduction7:
+  GOWORK=off go -C packages/envoy/infra test -count=1 -parallel 1 -run '^TestParseCommittedInputRefusesAnotherCommit$' ./fanoutcmd/
+  GOWORK=off go -C packages/envoy/infra test -count=1 -parallel 1 -run '^TestMarksVProduction7$' ./fanoutcmd/
+
+--- a/packages/envoy/infra/fanoutcmd/turn_on_read.go
++++ b/packages/envoy/infra/fanoutcmd/turn_on_read.go
+@@ -93,8 +93,6 @@
+ 		return "", fmt.Errorf("%s %q: want <commit>:<value>", flag, raw)
+ 	case !commitPattern.MatchString(commit):
+ 		return "", fmt.Errorf("%s: its commit %q is not 40 lower-case hexadecimal digits", flag, commit)
+-	case commit != applied:
+-		return value, fmt.Errorf("%s is given at commit %s, not the applied commit %s: %w", flag, commit, applied, ErrAnotherCommit)
+ 	}
+ 	return value, nil
+ }
