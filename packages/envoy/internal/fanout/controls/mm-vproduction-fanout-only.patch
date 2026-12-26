@@ -1,0 +1,15 @@
+Control mm-vproduction-fanout-only of marks-v-production (2): a read that lists only envoy_fanout at a first turn-on, so a planted mark.<sid> record of envoy_session_marks is never named.
+It must fail TestTheTurnOnReadListsBothBuckets, then TestMarksVProduction2:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestTheTurnOnReadListsBothBuckets$' ./internal/fanout/turnon/
+
+--- a/packages/envoy/internal/fanout/turnon/judge.go
++++ b/packages/envoy/internal/fanout/turnon/judge.go
+@@ -594,7 +594,7 @@
+ // plantedListings are the listings of a first turn-on's planted-key check: mark.* records of
+ // envoy_session_marks, and each mark-family key of envoy_fanout.
+ func plantedListings() []PlantedListing {
+-	listings := []PlantedListing{{Stream: marksStream, Filter: "$KV." + native.MarksBucket + "." + native.MarkRecordKeyPrefix + ">"}}
++	var listings []PlantedListing
+ 	for _, key := range []string{native.WakeKeyKey, native.MarkCopyKeyPrefix + ">", native.MarkHeldKeyPrefix + ">", native.MarksRepairKey, native.MarksRepairKeyPrefix + ">", native.AnsweredKeyPrefix + ">"} {
+ 		listings = append(listings, PlantedListing{Stream: fanoutStream, Filter: "$KV." + native.FanoutBucket + "." + key})
+ 	}

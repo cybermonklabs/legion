@@ -393,6 +393,37 @@ func markCrossings(fanoutAccount string, placement Placement, owners []string) [
 	return crossings
 }
 
+// ClientsHeldStream is a case's own stream in StoreAccount whose direct gets a case's layout gives
+// ClientsAccount (Layout.ClientsDirectGet): a CLIENTS client fetches a message stored there with
+// the answer aimed at a subject CLIENTS imports, a mark subject, an end key or the move back, which
+// only fan-out's reader rules then judge, a layout unlike the spec's Decision 3.
+const ClientsHeldStream = "CLIENTS_HELD"
+
+// clientsDirectGets are ClientsAccount's crossings of ClientsHeldStream's direct gets from
+// StoreAccount, by subject and by a request's body, which only a case's layout adds, and
+// jetStreamInfo, without which nats-server's own import of JetStream's API into an account with
+// JetStream disabled answers each direct get first; and its imports by name of literal, each a
+// mark subject or an end key, from the account placement puts its store in, beside its wildcard
+// imports of their families, since nats-server carries a direct get's answer on through a
+// wildcard import under the subject the answer crossed back on, _R_.…, which no stream holds, and
+// through a literal import under that import's own subject.
+func clientsDirectGets(placement Placement, literal []string) []Crossing {
+	get := jetStreamAPI + "DIRECT.GET." + ClientsHeldStream
+	crossings := []Crossing{
+		{Into: ClientsAccount, From: StoreAccount, Subject: get},
+		{Into: ClientsAccount, From: StoreAccount, Subject: get + ".>"},
+		{Into: ClientsAccount, From: NotificationsAccount, Subject: jetStreamInfo, Ungranted: true},
+	}
+	for _, subject := range literal {
+		from := placement.Of(bus.Stream)
+		if strings.HasPrefix(subject, "$KV."+native.EndsBucket+".") {
+			from = placement.Of(endsStream)
+		}
+		crossings = append(crossings, Crossing{Into: ClientsAccount, From: from, Subject: subject})
+	}
+	return crossings
+}
+
 // contextSource are the Case crossings of ENVOY_NOTIFICATIONS' source of envoy_context_records
 // where placement puts the two in different accounts, none otherwise: the bucket's account's
 // JetStream API, which the source's consumer and its flow control are reached through, under
@@ -636,9 +667,14 @@ func EndToolGrant() (publish, subscribe []string) {
 
 // ClientsGrant is the grant the rig's auth callout gives each CLIENTS client it admits: it
 // publishes each subject of its crossings (markCrossings), the move back and every mark and end
-// key, and takes their answers on nats.go's own inbox.
-func ClientsGrant() (publish, subscribe []string) {
-	return subjects(Crossings(FanoutAccount, nil, 0, nil), ClientsAccount), []string{jetStreamInboxes}
+// key, and, with directGet, a case's direct gets of ClientsHeldStream (Layout.ClientsDirectGet),
+// and takes their answers on nats.go's own inbox.
+func ClientsGrant(directGet bool) (publish, subscribe []string) {
+	crossings := Crossings(FanoutAccount, nil, 0, nil)
+	if directGet {
+		crossings = append(crossings, clientsDirectGets(nil, nil)...)
+	}
+	return subjects(crossings, ClientsAccount), []string{jetStreamInboxes}
 }
 
 // RoleServiceGrant is the role-service stand-in's grant: it publishes role mailbox copies and
@@ -702,6 +738,11 @@ type Layout struct {
 	Callout *Callout
 	// Placement is the case's starting state of the stores, nil for AccountOf's.
 	Placement Placement
+	// ClientsDirectGet, which only a case of a forged direct-get answer sets, adds ClientsAccount's
+	// direct gets of ClientsHeldStream to the crossings, with its imports by name of each of
+	// ClientsLiteral, a mark subject or an end key a forged answer is aimed at (clientsDirectGets).
+	ClientsDirectGet bool
+	ClientsLiteral   []string
 }
 
 // Callout is the auth callout: Issuer, the account key that signs its answers, XKey, the curve key
@@ -836,7 +877,11 @@ func Accounts(layout Layout) (string, error) {
 		return "", fmt.Errorf("nativeaccounts: fan-out's account %s holds another identity; fan-out's users sit there alone", fanout.name)
 	}
 
-	if err := cross(accounts, Crossings(layout.FanoutAccount, layout.Durables, layout.Partitions, layout.Placement, owners...)); err != nil {
+	crossings := Crossings(layout.FanoutAccount, layout.Durables, layout.Partitions, layout.Placement, owners...)
+	if layout.ClientsDirectGet {
+		crossings = append(crossings, clientsDirectGets(layout.Placement, layout.ClientsLiteral)...)
+	}
+	if err := cross(accounts, crossings); err != nil {
 		return "", err
 	}
 	var block strings.Builder
