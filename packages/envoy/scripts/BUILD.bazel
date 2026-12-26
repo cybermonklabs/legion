@@ -5,7 +5,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load(":defs.bzl", "dispatch_release_build")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":hooked_binaries.bzl", "hooked_test_binaries")
@@ -310,12 +310,15 @@ forced_order_binaries(
             "github.com/sjawhar/legion/daemon",
             "$(rootpath :forced_order_intake_binaries)",
             "$(rootpath //bazel/go:test2json)",
+            "$(rootpath //packages/envoy/scripts/forced-order-output)",
             "TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWrite",
         ] + _FORCED_ORDER_INTAKE,
         data = _FORCED_ORDER_INTAKE_SOURCES + [
             ":forced_order_intake_binaries",
             "//bazel/go:test2json",
+            "//packages/envoy/scripts/forced-order-output",
         ],
+        deadline = 60,
         env = {} if order < 0 else {"FORCED_ORDER_INTAKE_R3_TREATMENT": str(order)},
         services = ["postgres"],
         shard_count = 12 if order < 0 else 0,
@@ -342,12 +345,15 @@ with_tools_test(
         "github.com/sjawhar/envoy",
         "$(rootpath :forced_order_linked_binaries)",
         "$(rootpath //bazel/go:test2json)",
+        "$(rootpath //packages/envoy/scripts/forced-order-output)",
         "-",
     ] + _FORCED_ORDER_LINKED,
     data = _FORCED_ORDER_LINKED_SOURCES + [
         ":forced_order_linked_binaries",
         "//bazel/go:test2json",
+        "//packages/envoy/scripts/forced-order-output",
     ],
+    deadline = 60,
     env = {
         "DISPATCH_TEST_LAZY_TEMPLATES": "1",
         "GO_TEST_TIMEOUT": "10m",
@@ -371,16 +377,36 @@ with_tools_test(
         "github.com/sjawhar/envoy",
         "$(rootpath :forced_order_v2_10_29_binaries)",
         "$(rootpath //bazel/go:test2json)",
+        "$(rootpath //packages/envoy/scripts/forced-order-output)",
         "-",
     ] + _FORCED_ORDER_V2_10_29,
     data = _FORCED_ORDER_V2_10_29_SOURCES + [
         ":forced_order_v2_10_29_binaries",
         "//bazel/go:test2json",
+        "//packages/envoy/scripts/forced-order-output",
     ],
+    deadline = 60,
     env = {"GO_TEST_TIMEOUT": "10m"},
     shard_count = 5,
     tags = ["cpu:2"],
     test = ":forced-order-run.sh",
+    tools = ["jq"],
+)
+
+tool_harness_test(
+    name = "forced_order_run_test",
+    size = "small",
+    src = "forced-order-run.test.sh",
+    args = [
+        "$(rootpath //bazel/go:test2json)",
+        "$(rootpath //packages/envoy/scripts/forced-order-output)",
+    ],
+    data = [
+        "forced-order-run.sh",
+        "//bazel/go:test2json",
+        "//bazel/sh:test-lib.sh",
+        "//packages/envoy/scripts/forced-order-output",
+    ],
     tools = ["jq"],
 )
 

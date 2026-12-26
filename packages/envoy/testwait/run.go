@@ -14,15 +14,24 @@ const deadlineEndVariable = "LEGION_DEADLINE_END"
 
 const deadlineBudgetVariable = "LEGION_DEADLINE_BUDGET"
 
+const stacksAtVariable = "LEGION_STACKS_AT"
+
 const watchdogDelay = 2 * time.Second
 
 func init() {
 	if !testing.Testing() {
 		return
 	}
-	if end, bounded := OuterDeadline(); bounded {
+	if end, bounded := watchdogEnd(); bounded {
 		time.AfterFunc(time.Until(end)+watchdogDelay, printStacksPastTheBudget)
 	}
+}
+
+func watchdogEnd() (time.Time, bool) {
+	if end, set := epochSeconds(stacksAtVariable); set {
+		return end, true
+	}
+	return OuterDeadline()
 }
 
 func printStacksPastTheBudget() {
@@ -35,18 +44,28 @@ func printStacksPastTheBudget() {
 		}
 		stacks = make([]byte, 2*len(stacks))
 	}
-	_, _ = fmt.Fprintf(os.Stderr, "testwait: the test binary still runs %s past the end of bazel/sh/deadline.sh's budget (%s), outside go test's alarm, which covers m.Run alone: a TestMain's setup or teardown has not ended. Every goroutine's stack:\n\n%s\n",
-		watchdogDelay, deadlineEndVariable, stacks)
+	variable := deadlineEndVariable
+	context := ", outside go test's alarm, which covers m.Run alone: a TestMain's setup or teardown has not ended"
+	if _, set := os.LookupEnv(stacksAtVariable); set {
+		variable = stacksAtVariable
+		context = ""
+	}
+	_, _ = fmt.Fprintf(os.Stderr, "testwait: the test binary still runs %s past the end of bazel/sh/deadline.sh's budget (%s)%s. Every goroutine's stack:\n\n%s\n",
+		watchdogDelay, variable, context, stacks)
 }
 
 func OuterDeadline() (time.Time, bool) {
-	value, set := os.LookupEnv(deadlineEndVariable)
+	return epochSeconds(deadlineEndVariable)
+}
+
+func epochSeconds(variable string) (time.Time, bool) {
+	value, set := os.LookupEnv(variable)
 	if !set {
 		return time.Time{}, false
 	}
 	seconds, err := strconv.ParseInt(value, 10, 64)
 	if err != nil {
-		panic(fmt.Sprintf("testwait: %s=%q is not whole epoch seconds: %v", deadlineEndVariable, value, err))
+		panic(fmt.Sprintf("testwait: %s=%q is not whole epoch seconds: %v", variable, value, err))
 	}
 	return time.Unix(seconds, 0), true
 }
