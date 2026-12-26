@@ -59,8 +59,11 @@ type IssueRow struct {
 	NewestMerge  *time.Time    `json:"newestMerge"`
 	Pulls        []MergedPull  `json:"pulls"`
 	OpenByReason []ReasonCount `json:"openByReason"`
-	// AgentMs is the agent time of this tree in the period, in whole milliseconds; nil when it
-	// is not measured, which is never a zero.
+	// AgentMs is the agent time of this tree in the period, in whole milliseconds. It is nil
+	// where the time is not measured, which is never a zero. Inside Dispatch it is always nil:
+	// agent session times live in the transcript store, a different database, and Dispatch's
+	// server has no reader of it. That is a decision, not unfinished work (INFRA-9398), so a
+	// reader meets "no source in Dispatch", not a measurement that failed.
 	AgentMs *int64 `json:"agentMs"`
 }
 
@@ -184,7 +187,10 @@ type HoursReader interface {
 // missing rather than leaving a zero that reads as a fact.
 const (
 	pullsAbsent = "this deployment reads no pull request rows for the Overview yet"
-	hoursAbsent = "this deployment reads no agent session hours for the Overview yet"
+	// hoursAbsent says why, not only that: an unexplained unknown reads as a fault, and the next
+	// reader goes looking for a reader of the transcript store that Dispatch does not have.
+	hoursAbsent = "no source in Dispatch: agent session times are in the transcript store, " +
+		"another database, which Dispatch's server does not read"
 )
 
 // Read answers one Overview. It reads the derived tables once, so every figure of one answer
