@@ -2,12 +2,14 @@ package codexbridge
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -20,12 +22,16 @@ const maxEarlyEvents = 128
 
 const lifecycleSettlementTimeout = 250 * time.Millisecond
 
+const codexInboxContextHeader = "Messages delivered to this session while it worked (Envoy, through the Envoy plugin):"
+
 type bridge struct {
 	shim           *shimwire.Writer
 	native         *json.Encoder
 	nativeMessages <-chan wireRead[nativeMessage]
 	nextID         int
 	threadID       string
+	home           string
+	updateMarkPath string
 	cwd            string
 	issueWorkspace string
 	wantedCwd      string
@@ -35,6 +41,8 @@ type bridge struct {
 	turnSequence   uint64
 	interrupting   *pendingInterrupt
 	roleLifecycle  *roleOutput
+
+	envoyHookSource string
 }
 
 type pendingStart struct {
@@ -46,13 +54,14 @@ type pendingStart struct {
 }
 
 type activeTurn struct {
-	id               string
-	promptID         string
-	failure          *nativeTurnError
-	assistantText    string
-	promptText       string
-	tools            map[string]nativeTool
-	lastToolProgress time.Time
+	id                   string
+	promptID             string
+	failure              *nativeTurnError
+	assistantText        string
+	promptText           string
+	tools                map[string]nativeTool
+	lastToolProgress     time.Time
+	reportedToolActivity bool
 }
 
 type pendingInterrupt struct {
@@ -71,6 +80,7 @@ type turnEvent struct {
 	toolID        string
 	tool          nativeTool
 	toolFailed    bool
+	hookDigest    string
 }
 
 type nativeTool struct {
@@ -387,6 +397,26 @@ func (b *bridge) notify(m nativeMessage) error {
 			return nil
 		}
 		event.id, event.failure = n.TurnID, &n.Error
+	case "hook/completed":
+		if b.roleLifecycle == nil || b.envoyHookSource == "" {
+			return nil
+		}
+		var n nativeHookNotification
+		if err := json.Unmarshal(m.Params, &n); err != nil || n.ThreadID != b.threadID || n.TurnID == "" ||
+			n.Run.EventName != "postToolUse" || n.Run.HandlerType != "command" || n.Run.ExecutionMode != "sync" ||
+			n.Run.Scope != "turn" || n.Run.Source != "plugin" || n.Run.SourcePath != b.envoyHookSource || n.Run.Status != "completed" {
+			return nil
+		}
+		for _, entry := range n.Run.Entries {
+			if entry.Kind == "context" && strings.HasPrefix(entry.Text, codexInboxContextHeader) {
+				event.id = n.TurnID
+				event.hookDigest = fmt.Sprintf("%x", sha256.Sum256([]byte(strings.TrimSpace(entry.Text))))
+				break
+			}
+		}
+		if event.hookDigest == "" {
+			return nil
+		}
 	case "item/started", "item/completed",
 		"item/commandExecution/outputDelta", "item/commandExecution/terminalInteraction",
 		"item/fileChange/patchUpdated", "item/mcpToolCall/progress":
@@ -424,6 +454,8 @@ func (b *bridge) turnEvent(event turnEvent) error {
 	switch event.method {
 	case "error":
 		b.active.failure = event.failure
+	case "hook/completed":
+		b.lifecycle(roleEvent{Event: "hook-context", TurnID: event.id, Digest: event.hookDigest})
 	case "item/started":
 		return b.startTool(event)
 	case "item/completed":
@@ -431,6 +463,9 @@ func (b *bridge) turnEvent(event turnEvent) error {
 			return b.endTool(event)
 		}
 		if event.userText != "" && (event.clientID != "" || event.userText != b.active.promptText) {
+			if err := b.recordRelayConsumption(event.clientID); err != nil {
+				return fmt.Errorf("record the consumed Codex relay input: %w", err)
+			}
 			b.lifecycle(roleEvent{Event: "turn-input", Text: event.userText, ClientID: event.clientID})
 		}
 		if event.assistantText != "" {
@@ -452,7 +487,7 @@ func (b *bridge) startTool(event turnEvent) error {
 		b.active.tools = make(map[string]nativeTool)
 	}
 	b.active.tools[event.toolID] = event.tool
-	return b.shim.WriteFrame(shimwire.ToolExecutionStart{ToolCallID: event.toolID, ToolName: event.tool.name})
+	return b.toolActivity(shimwire.ToolExecutionStart{ToolCallID: event.toolID, ToolName: event.tool.name})
 }
 
 func (b *bridge) endTool(event turnEvent) error {
@@ -461,7 +496,7 @@ func (b *bridge) endTool(event turnEvent) error {
 		return nil
 	}
 	delete(b.active.tools, event.toolID)
-	return b.shim.WriteFrame(shimwire.ToolExecutionEnd{ToolCallID: event.toolID, ToolName: tool.name, IsError: event.toolFailed})
+	return b.toolActivity(shimwire.ToolExecutionEnd{ToolCallID: event.toolID, ToolName: tool.name, IsError: event.toolFailed})
 }
 
 func (b *bridge) toolProgress(event turnEvent) error {
@@ -474,8 +509,18 @@ func (b *bridge) toolProgress(event turnEvent) error {
 		return nil
 	}
 	b.active.lastToolProgress = now
-	// An empty call ID updates the last step without replacing the recorded tool start.
-	return b.shim.WriteFrame(shimwire.ToolExecutionStart{ToolName: tool.name})
+	return b.toolActivity(shimwire.ToolExecutionStart{ToolName: tool.name})
+}
+
+func (b *bridge) toolActivity(frame shimwire.Frame) error {
+	if err := b.shim.WriteFrame(frame); err != nil {
+		return err
+	}
+	if !b.active.reportedToolActivity {
+		b.active.reportedToolActivity = true
+		b.lifecycle(roleEvent{Event: "tool-call"})
+	}
+	return nil
 }
 
 func (b *bridge) begin(turnID string, prompt shimwire.Prompt) error {
@@ -522,7 +567,7 @@ func (b *bridge) end(turn nativeTurn) error {
 			return err
 		}
 	}
-	event := roleEvent{Event: "turn-ended", LastAssistantText: active.assistantText, Refused: refused}
+	event := roleEvent{Event: "turn-ended", TurnID: turn.ID, LastAssistantText: active.assistantText, Refused: refused}
 	if active.promptID == "" {
 		switch {
 		case !refused:

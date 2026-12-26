@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto"
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { writeAtomicStateFile } from "../session-state"
 import type { TakenMessage } from "../taken-messages"
 
@@ -54,6 +55,21 @@ export async function takenBy(
   return undefined
 }
 
+export async function hookTakeState(
+  directory: string,
+  name: string,
+): Promise<CodexInboxTaker | "waiting" | undefined> {
+  const taken = await takenBy(directory, name)
+  if (taken !== undefined) return taken
+  try {
+    await lstat(join(directory, "waiting", name))
+    return "waiting"
+  } catch (error) {
+    if (!hasErrnoCode(error, "ENOENT")) throw error
+    return takenBy(directory, name)
+  }
+}
+
 export async function withdrawWaiting(directory: string, name: string): Promise<boolean> {
   try {
     await rm(join(directory, "waiting", name))
@@ -61,6 +77,10 @@ export async function withdrawWaiting(directory: string, name: string): Promise<
   } catch {
     return false
   }
+}
+
+export async function retryHookTake(directory: string, name: string): Promise<void> {
+  await rename(join(directory, TAKEN_DIRECTORY.hook, name), join(directory, "waiting", name))
 }
 
 export async function discardWaiting(
@@ -91,6 +111,7 @@ export async function takeInbox(
   directory: string,
   taker: CodexInboxTaker,
   maxContextBytes?: number,
+  prepareTake?: (name: string, item: CodexInboxItem) => Promise<void | false | (() => Promise<void>)>,
 ): Promise<{ readonly name: string; readonly item: CodexInboxItem }[]> {
   const waiting = join(directory, "waiting")
   let names: string[]
@@ -104,20 +125,36 @@ export async function takeInbox(
   await mkdir(destination, { recursive: true, mode: 0o700 })
   const taken: { name: string; item: CodexInboxItem }[] = []
   for (const name of names) {
-    if (maxContextBytes !== undefined) {
+    let release: (() => Promise<void>) | undefined
+    if (maxContextBytes !== undefined || prepareTake !== undefined) {
       let waitingItem: unknown
       try {
         waitingItem = JSON.parse(await readFile(join(waiting, name), "utf8"))
       } catch {
         continue
       }
-      if (typeof (waitingItem as CodexInboxItem | null)?.content !== "string") continue
-      const items = [...taken.map(({ item }) => item), waitingItem as CodexInboxItem]
-      if (Buffer.byteLength(inboxContext(items)) > maxContextBytes) break
+      const item = waitingItem as CodexInboxItem
+      if (typeof item?.content !== "string") continue
+      const items = [...taken.map(({ item }) => item), item]
+      if (maxContextBytes !== undefined && Buffer.byteLength(inboxContext(items)) > maxContextBytes) break
+      try {
+        const prepared = await prepareTake?.(name, item)
+        if (prepared === false) continue
+        if (typeof prepared === "function") release = prepared
+      } catch {
+        process.stderr.write("envoy: could not prepare the Codex hook take; the message is still waiting\n")
+        break
+      }
     }
     try {
       await rename(join(waiting, name), join(destination, name))
     } catch {
+      try {
+        await release?.()
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        process.stderr.write(`envoy: could not release a Codex hook take after its move failed: ${reason}\n`)
+      }
       continue
     }
     try {
