@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // MergeWindowRefreshChannel wakes a GitHub read between complete passes. A queue move
@@ -545,12 +546,9 @@ func windowPushMovesBase(p map[string]string) (string, bool) {
 	return branch, isBranch && branch != "" && moved
 }
 
-func windowBaseLockKey(repo string) string {
-	return "merge_window_base:" + repo
-}
-
-func lockWindowBase(ctx context.Context, q store.LockWaiter, repo string) error {
-	return store.ExecLockWait(ctx, q, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, windowBaseLockKey(repo))
+func lockWindowBase(ctx context.Context, q advisorystore.Execer, repo string) error {
+	_, err := advisorystore.LockMergeWindowBase(repo).Exec(ctx, q)
+	return err
 }
 
 func markWindowBaseForcePush(ctx context.Context, db windowDB, e windowEnvelope, branch string) (bool, error) {

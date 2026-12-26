@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -100,6 +101,11 @@ type outageCreate struct {
 
 // createIssueFrom is the create both versions of POST issues make of the body each has read, with
 // outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
+// A create with blockers can close a wait cycle, and a create with a parent adds a link the depth
+// cap counts (refuseParentTooDeep). Both take the dependency locks (lockIssueDependencyWrite)
+// before the project's owner lock, the number and the rank; a create with neither takes none. The
+// blockers and the parent may each be an issue of another project, whose dependency lock the write
+// takes too.
 func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput, outage *outageCreate) {
 	r = s.withDocumentWriter(r)
 	// The caller's credential rides with the actor the create records, which carries none
@@ -234,23 +240,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if input.External != "" {
 		existingKey, err := s.resolveIssueRef(r.Context(), input.External)
 		if err == nil {
-			var existingProject string
-			if err := s.deps.Store.Pool.QueryRow(r.Context(), `
-				select project_key from issues where key = $1
-			`, existingKey).Scan(&existingProject); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if existingProject != input.Project {
-				linked := fmt.Sprintf("%s of project %s", existingKey, existingProject)
-				if viewer, held := viewerFrom(r.Context()); held && !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, existingProject) {
-					linked = "an issue of another project"
-				}
-				writeError(w, r, apicode.ExternalProjectMismatch, fmt.Sprintf(
-					"%s is already linked to %s, so it cannot be imported into project %s", input.External, linked, input.Project))
-				return
-			}
-			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
+			s.answerExistingExternalIssue(w, r, existingKey, input.External, input.Project, actor)
 			return
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -398,11 +388,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	defer tx.Rollback(r.Context())
-	// A create with blockers can close a wait cycle, and a create with a parent adds a link the
-	// depth cap counts (refuseParentTooDeep): both take the dependency locks before the project's
-	// owner lock, the number and the rank (lockIssueDependencyWrite). A new issue with neither
-	// takes none. The blockers and the parent may each be an issue of another project, whose
-	// dependency lock the write takes too.
 	if len(blockers) > 0 || parentKey != "" {
 		if err := lockIssueDependencyWrite(r.Context(), tx, input.Project, callerProject, waits, parentKey); err != nil {
 			s.writeHandlerError(w, r, err)
@@ -431,13 +416,22 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 	// Take the project owner lock before authorizing against its controller row. A
-	// publication or clear takes these locks in the same order.
+	// publication or clear takes these locks in the same order. The read the lock guards reads
+	// the project's visibility again: a scoped caller's first read (projectVisibility, above) was
+	// on the pool before any lock, so a project that turned private since is refused here, with
+	// the same 404 as that read gives, under the owner lock a change of visibility takes
+	// (access.SetVisibility).
 	var number int
 	var artifactID string
+	var private bool
 	if err := store.LockOwnerAndRead(r.Context(), tx, store.ProjectOwner(input.Project), `
-		select next_number, gen_random_uuid()::text from projects where key = $1
-	`, []any{input.Project}, &number, &artifactID); err != nil {
+		select next_number, gen_random_uuid()::text, visibility = 'private' from projects where key = $1
+	`, []any{input.Project}, &number, &artifactID, &private); err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if callerProject != "" && !access.CredentialCovers(access.Credential{Listed: []string{callerProject}}, input.Project, private) {
+		s.writeHandlerError(w, r, pgx.ErrNoRows)
 		return
 	}
 	if outage != nil {
@@ -497,6 +491,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// and run in the write phase after the artifact's insert. An issue created without
 	// a spec gets an empty primary document.
 	key := fmt.Sprintf("%s-%d", input.Project, number)
+	// No other transaction can hold the new issue's owner lock, or the lock of its spec, which the
+	// issue owns, or the room of that spec, whose id the read above made (gen_random_uuid): the
+	// lock-order recorder takes their takes as classes of their own.
+	r = r.WithContext(advisorystore.CreatedRoom(advisorystore.CreatedOwner(r.Context(), store.IssueOwner(key).LockKey()), artifactID))
 	actorJSON, err := encodeJSON(actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -656,7 +654,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
+			s.answerExistingExternalIssue(w, r, existingKey, input.External, input.Project, actor)
 			return
 		}
 	}
@@ -788,6 +786,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 // parent again here, under the locks, as the lock step asked before them
 // (lockIssueDependencyWrite), and this read is the final check. A parent of a private project
 // that the credential does not name answers parentNotFound too, as a parent that does not exist.
+// The create runs it under its dependency locks and before its owner lock.
 func readCreateParent(ctx context.Context, tx pgx.Tx, caller, parent string) (string, *string, error) {
 	var project string
 	var assignee *string
@@ -913,6 +912,32 @@ func (outcome nearCopyOutcome) unrecorded() nearCopyOutcome {
 	check := *outcome.Check
 	check.outcome, check.reason = nearCopyNotMade, nearCopyNotMadeUnrecorded
 	return nearCopyOutcome{NearCopyCheck: nearCopyCheckUnrecorded(outcome.Refuse[0]), Check: &check}
+}
+
+// answerExistingExternalIssue answers a create whose external ref Dispatch already linked to
+// existingKey: with that issue where it is of the create's project, and else 400
+// EXTERNAL_PROJECT_MISMATCH, which hides the issue's key from a caller whose request carries a
+// viewer that does not see its project. A ref imported after the create's first read of it is
+// answered here too, so the caller's admission to its own project never answers an issue of
+// another.
+func (s *server) answerExistingExternalIssue(w http.ResponseWriter, r *http.Request, existingKey, external, project string, actor model.Actor) {
+	var existingProject string
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), `
+		select project_key from issues where key = $1
+	`, existingKey).Scan(&existingProject); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if existingProject != project {
+		linked := fmt.Sprintf("%s of project %s", existingKey, existingProject)
+		if viewer, held := viewerFrom(r.Context()); held && !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, existingProject) {
+			linked = "an issue of another project"
+		}
+		writeError(w, r, apicode.ExternalProjectMismatch, fmt.Sprintf(
+			"%s is already linked to %s, so it cannot be imported into project %s", external, linked, project))
+		return
+	}
+	s.respondWithExistingExternalIssue(w, r, existingKey, project, actor)
 }
 
 // respondWithExistingExternalIssue answers a create naming a GitHub issue Dispatch already holds

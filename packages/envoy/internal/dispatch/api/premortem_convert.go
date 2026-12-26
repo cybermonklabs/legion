@@ -521,6 +521,9 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 }
 
 func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
+	if err := refuseMissingIssue(ctx, tx, key); err != nil {
+		return PremortemReport{}, nil, premortemIssueRefusal(err, key, slug)
+	}
 	var checks []string
 	for _, entry := range entries {
 		checks = append(checks, entry.Checks...)
@@ -528,12 +531,8 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 	if err := lockReasoningOwners(ctx, tx, key, checks); err != nil {
 		return PremortemReport{}, nil, fmt.Errorf("take the owner locks of %s and of the documents of the checks its map names: %w", key, err)
 	}
-	_, _, err := issueStatus(ctx, key, lockedOwnerRead(tx))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return PremortemReport{}, nil, &PremortemDocumentError{Missing: true, Problem: fmt.Sprintf("no issue %s holds a document %q", key, slug)}
-	}
-	if err != nil {
-		return PremortemReport{}, nil, fmt.Errorf("read the issue %s: %w", key, err)
+	if _, _, err := issueStatus(ctx, key, lockedOwnerRead(tx)); err != nil {
+		return PremortemReport{}, nil, premortemIssueRefusal(err, key, slug)
 	}
 	source, err := readPremortemSource(ctx, tx, key, slug)
 	if err != nil {
@@ -641,6 +640,13 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 	report.Summary = fmt.Sprintf("Converted %s (version %d) into the pre-mortem lens %s under %s, with %d risks; "+
 		"the document is retired and its address moves to the lens.", source.address, source.version, lens, key, len(report.Risks))
 	return report, []model.Event{retired}, nil
+}
+
+func premortemIssueRefusal(err error, key, slug string) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return &PremortemDocumentError{Missing: true, Problem: fmt.Sprintf("no issue %s holds a document %q", key, slug)}
+	}
+	return fmt.Errorf("read the issue %s: %w", key, err)
 }
 
 func retireConvertedDocument(ctx context.Context, tx pgx.Tx, source premortemSource, key, lensID, lens string, at time.Time, actor model.Actor) (model.Event, error) {

@@ -67,6 +67,8 @@ func (s *server) putProjectDefaultRepository(w http.ResponseWriter, r *http.Requ
 	WriteJSON(w, http.StatusOK, stored)
 }
 
+// writeProjectDefaultRepository, the write of PUT /api/v1/projects/{key}/default-repository, takes
+// the project's owner lock before it updates the project row.
 func (s *server) writeProjectDefaultRepository(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, repo *string) (model.Project, *model.Event, error) {
 	if err := store.LockOwner(ctx, tx, store.ProjectOwner(key)); err != nil {
 		return model.Project{}, nil, err

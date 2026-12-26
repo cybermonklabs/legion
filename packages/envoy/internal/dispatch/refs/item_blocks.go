@@ -853,7 +853,7 @@ type raisedItem struct {
 // comment_mentions and comment_deliveries, none of which an index of an item's blocks writes. The
 // block-index reconciliation (IndexOwedItemBlocks), a re-index under this build's grammar
 // (ReindexOwed, ReindexScopeSource) and the restoration of a decided ask's wording (docs'
-// restoreWordings) write an item's blocks with no event and no row of those tables, so without
+// writeRestoredWordings) write an item's blocks with no event and no row of those tables, so without
 // this mark a reader of the list kept the old text, or was answered 304 for it, until the list's
 // next write (INFRA-4345 R22). The mark names the reply, as a write of the reply's own row would,
 // so a list kept at the old watermark is read again from the marked rows (api's
@@ -1511,13 +1511,12 @@ func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, ori
 // TestTheLockTablePlacesEveryWriterTheCensusNames keeps the two lists one: every name on the
 // census is a row of that table, or is in that table's gap map with why it has none.
 //
-// Six of the census's names take no owner lock, in four exceptions, and cost this one nothing;
-// the lock table's gap map names the same six. cmd/dispatch-seed's three item loaders fill a
+// Five of the census's names take no owner lock, in three exceptions, and cost this one nothing;
+// the lock table's gap map names the same five. cmd/dispatch-seed's three item loaders fill a
 // database before any server is started on it; api's writeBroadcast writes direct messages,
-// whose conversation is no owner (store.OwnerOf); docs' restoreWordings runs once at boot under
-// the copy locks alone (RestoreDecidedWordings) and refuses its restoration when the rows moved
-// under it; and RebuildAll raises the owed markers of every comment, message and ask so the index
-// re-derives them, and writes no item row and no other column of a state row.
+// whose conversation is no owner (store.OwnerOf); and RebuildAll raises the owed markers of every
+// comment, message and ask so the index re-derives them, and writes no item row and no other
+// column of a state row.
 // Every other writer holds the owner this takes: those the lock table drives, the backfill among
 // them, by taking it themselves, and those its gap map names as running inside a caller's
 // transaction, through the lock that caller took.

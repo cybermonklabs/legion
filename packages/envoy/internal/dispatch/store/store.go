@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/poolguard"
@@ -153,6 +154,8 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	config.AfterConnect = scanTimestampsInUTC
+	advisorystore.TracePool(config)
+	advisorystore.RefreshLiftedPrepares(config.ConnConfig)
 	config.ConnConfig.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config.ConnConfig)
 	return config, nil
@@ -163,6 +166,8 @@ func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
+	advisorystore.TraceConn(config)
+	advisorystore.RefreshLiftedPrepares(config)
 	config.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config)
 	return config, nil
@@ -256,7 +261,7 @@ func deferredIndexVersion(version int) bool {
 	return false
 }
 
-const deferredIndexKey int64 = 0x494e424f58494458
+const deferredIndexKey = advisorystore.DeferredIndexKey
 
 func (s *Store) MigrateThrough(ctx context.Context, version int) error {
 	return s.migrateSet(ctx, embeddedMigrations, version)
@@ -554,7 +559,7 @@ func (s *Store) vacuumRewritten(ctx context.Context, locking pgmigrate.Locking, 
 	for _, table := range tables {
 		name := table.Sanitize()
 		err := locking.RetryTableLockTimeouts(ctx, "a runner's vacuum of a table a baseline rewrote", name, func(ctx context.Context) error {
-			return s.withSessionKey(ctx, migrationLockKey, migrationLockName, func(ctx context.Context, conn *pgxpool.Conn) error {
+			return s.withSessionKey(ctx, advisorystore.LockMigration(), migrationLockKey, migrationLockName, func(ctx context.Context, conn *pgxpool.Conn) error {
 				if err := locking.PinSession(ctx, conn.Conn()); err != nil {
 					return fmt.Errorf("pin the runner's settings: %w", err)
 				}
@@ -581,7 +586,7 @@ func (s *Store) vacuumRewritten(ctx context.Context, locking pgmigrate.Locking, 
 	return nil
 }
 
-const migrationLockKey int64 = 8150001
+const migrationLockKey = advisorystore.MigrationKey
 
 const migrationKeyName = "the migration key"
 
@@ -595,18 +600,18 @@ var migrationLockBackoff = retry.Backoff{Base: KeyPollFirstPause, Cap: KeyPollMa
 func NextKeyPollPause(pause time.Duration) time.Duration { return migrationLockBackoff.Next(pause) }
 
 func (s *Store) lockMigrations(ctx context.Context, conn *pgx.Conn) error {
-	return s.pollSessionKey(ctx, conn, migrationLockKey, migrationLockName)
+	return s.pollSessionKey(ctx, conn, advisorystore.LockMigration(), migrationLockKey, migrationLockName)
 }
 
 const migrationLockName = "the migration advisory lock"
 
-func (s *Store) pollSessionKey(ctx context.Context, conn *pgx.Conn, key int64, name string) error {
+func (s *Store) pollSessionKey(ctx context.Context, conn *pgx.Conn, lock advisorystore.Take, key int64, name string) error {
 	started := time.Now()
 	pause := migrationLockBackoff.Next(0)
 	waited := false
 	for {
-		var granted bool
-		if err := conn.QueryRow(ctx, "select pg_try_advisory_lock($1)", pgx.QueryExecModeExec, key).Scan(&granted); err != nil {
+		granted, err := lock.PollTry(ctx, conn, started)
+		if err != nil {
 			return fmt.Errorf("take %s: %w", name, err)
 		}
 		if granted {
@@ -629,30 +634,28 @@ func (s *Store) pollSessionKey(ctx context.Context, conn *pgx.Conn, key int64, n
 }
 
 func (s *Store) inMigrationLockTx(ctx context.Context, fn func(context.Context, pgx.Tx) error) error {
-	return s.withSessionKey(ctx, migrationLockKey, migrationLockName, func(ctx context.Context, conn *pgxpool.Conn) error {
+	return s.withSessionKey(ctx, advisorystore.LockMigration(), migrationLockKey, migrationLockName, func(ctx context.Context, conn *pgxpool.Conn) error {
 		return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error { return fn(ctx, tx) })
 	})
 }
 
-func (s *Store) withSessionKey(ctx context.Context, key int64, name string, fn func(context.Context, *pgxpool.Conn) error) error {
+func (s *Store) withSessionKey(ctx context.Context, lock advisorystore.Take, key int64, name string, fn func(context.Context, *pgxpool.Conn) error) error {
 	conn, err := s.Pool.Acquire(ctx)
 	if err != nil {
 		return err
 	}
 	ctx, unmark := poolguard.HoldsConnection(ctx)
 	defer unmark()
-	if err := s.pollSessionKey(ctx, conn.Conn(), key, name); err != nil {
+	if err := s.pollSessionKey(ctx, conn.Conn(), lock, key, name); err != nil {
 		closeAndDrop(ctx, conn, s.lockTimeout())
 		return err
 	}
-	defer unlockSessionKey(conn, key, name)
+	defer unlockSessionKey(conn, lock.Unlock(), key, name)
 	return fn(ctx, conn)
 }
 
-const keyUnlock = "select pg_advisory_unlock($1)"
-
-func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) {
-	err := duty.FreeSessionLockThenReset(conn, pgmigrate.ResetSession, keyUnlock, key)
+func unlockSessionKey(conn *pgxpool.Conn, unlock advisorystore.Unlock, key int64, name string) {
+	err := duty.FreeSessionLockThenReset(conn, pgmigrate.ResetSession, unlock)
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
@@ -667,11 +670,13 @@ func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) {
 func closeAndDrop(ctx context.Context, pooled *pgxpool.Conn, bound time.Duration) {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), bound)
 	defer cancel()
-	_ = pooled.Conn().Close(cleanup)
+	conn := pooled.Conn()
+	_ = conn.Close(cleanup)
+	advisorystore.ReportClosed(conn)
 	pooled.Release()
 }
 
-func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key int64, name string) error {
+func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key int64, name string, release advisorystore.Unlock) error {
 	defer closeAndDrop(ctx, pooled, s.lockTimeout())
 	conn := pooled.Conn()
 	if conn.IsClosed() {
@@ -679,12 +684,12 @@ func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key 
 	}
 	unlock, cancel := duty.LeaseCall()
 	defer cancel()
-	var freed bool
-	if err := conn.QueryRow(unlock, keyUnlock, pgx.QueryExecModeExec, key).Scan(&freed); err != nil {
+	freed, err := release.TryInExecMode(unlock, conn)
+	if err != nil {
 		return fmt.Errorf("%s %d was not freed, so it is held until Postgres ends its closed connection's session: unlock: %w", name, key, err)
 	}
 	if !freed {
-		return fmt.Errorf("%s %d was not freed: pg_advisory_unlock answered false, so whatever the closed session holds is held until Postgres ends that session", name, key)
+		return fmt.Errorf("%s %d was not freed: its unlock answered false, so whatever the closed session holds is held until Postgres ends that session", name, key)
 	}
 	return nil
 }
@@ -825,19 +830,19 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 		return false, err
 	}
 	conn := pooled.Conn()
-	key, lockName, keyName := migrationLockKey, migrationLockName, migrationKeyName
+	key, lockName, keyName, lock := migrationLockKey, migrationLockName, migrationKeyName, advisorystore.LockMigration()
 	exec := locking.ExecNonTransactional
 	if deferredIndexVersion(migration.Version) {
-		key, lockName, keyName = deferredIndexKey, "the deferred index advisory lock", "the deferred index key"
+		key, lockName, keyName, lock = deferredIndexKey, "the deferred index advisory lock", "the deferred index key", advisorystore.LockDeferredIndexBuild()
 		locking.WatchConn = s.searchIndexWatchConn
 		exec = locking.ExecNonTransactionalWaiting
 	}
-	if err := s.pollSessionKey(ctx, conn, key, lockName); err != nil {
+	if err := s.pollSessionKey(ctx, conn, lock, key, lockName); err != nil {
 		closeAndDrop(ctx, pooled, s.lockTimeout())
 		return false, err
 	}
 	defer func() {
-		if keyErr := s.freeKeyThenClose(ctx, pooled, key, keyName); keyErr != nil {
+		if keyErr := s.freeKeyThenClose(ctx, pooled, key, keyName, lock.Unlock()); keyErr != nil {
 			err = errors.Join(err, keyErr)
 		}
 	}()

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -290,10 +291,8 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 	return tag.RowsAffected(), nil
 }
 
-const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
-
 func lockSearchItems(ctx context.Context, tx pgx.Tx) error {
-	if err := ExecLockWait(ctx, tx, lockSearchItemsQuery); err != nil {
+	if _, err := advisorystore.LockSearchItems().Exec(ctx, tx); err != nil {
 		return fmt.Errorf("take the search items lock: %w", err)
 	}
 	return nil
@@ -317,7 +316,7 @@ const SearchItemsFillBatch = 200
 // SearchItemsFillBatchTarget is how long one batch of the fill may hold the search items lock
 // before the next batch reads fewer items (NextTimedBatch).
 //
-// Why a time and not a count. The worker and the fill take one lock (lockSearchItemsQuery), so a
+// Why a time and not a count. The worker and the fill take one search items lock, so a
 // worker batch that comes while a fill batch holds it waits for that batch's commit: the fill
 // batch's length is added to the way to the table of every write whose queue row that worker
 // batch takes. That way, from a person's commit to the item's row, is bounded at two seconds at
@@ -424,7 +423,7 @@ type searchItemsFillBatchResult struct {
 // the moment it had it to its commit: the time a worker batch that came meanwhile waited behind
 // it. The last two size the next batch (NextTimedBatch).
 //
-// It takes the shared lock (lockSearchItemsQuery) before it reads anything, then the cursor,
+// It takes the shared lock (lockSearchItems) before it reads anything, then the cursor,
 // then up to limit items of the cursor's kind past the cursor's id, in key order, from the kind's
 // source: the very read the worker makes, by keyset rather than by id. It writes them and moves
 // the cursor to the last id it read. A batch that read fewer than limit has read the kind to its

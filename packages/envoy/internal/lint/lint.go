@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/advisorylocks"
 	"github.com/sjawhar/envoy/internal/lint/appendonly"
 	"github.com/sjawhar/envoy/internal/lint/approvalreaders"
 	"github.com/sjawhar/envoy/internal/lint/askedofexpr"
@@ -67,6 +68,7 @@ import (
 // stays out of the list: the multichecker runs it because the analyzers that require it are here.
 func Analyzers() []*analysis.Analyzer {
 	return []*analysis.Analyzer{
+		advisorylocks.Analyzer,
 		appendonly.Analyzer,
 		approvalreaders.Analyzer,
 		askedofexpr.Analyzer,

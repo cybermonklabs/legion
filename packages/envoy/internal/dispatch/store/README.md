@@ -1,5 +1,11 @@
 # Dispatch store
 
+`advisorystore` names and times the advisory locks Go takes, including the delivery change log's explicit take in a session-group write.
+The delivery triggers and outbox drain take that same key inside PostgreSQL; those takes and the SQL-only owner-lock gate are not timed.
+Each take that waits for its lock goes out between the statements that lift the session's default `statement_timeout` for its wait alone and give the bound in force back after it (`advisorystore/lockwait.go`), the statements `statement_timeout.go` re-exports for the waits on a row's or a table's lock and queues through the registry (`advisorystore.QueueLift`).
+On a connection that has not prepared them, the wait's statements are prepared under that lift first, since pgx would otherwise prepare them under the default, ahead of the lift.
+The key fixture records keys read from PostgreSQL at the registry's original base and names the capture commit for each row added later.
+
 **Name a new migration for the UTC instant it was created.**
 Use `migrations/<UTC timestamp>_<name>.up.sql`, with the timestamp in `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`).
 Every numbered file keeps the number it merged with, and the numbered series closed at `0161_delivery_run_warnings.up.sql`, recorded in `migrationid`.

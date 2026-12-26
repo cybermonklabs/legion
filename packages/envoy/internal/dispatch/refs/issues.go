@@ -207,6 +207,9 @@ func IssueComponentChainOn(chain string) string {
 	)`
 }
 
+// IssueRepoJoin joins an issue's project's default repository (projects.default_repo) in a plain
+// read. The issue create's and patch's reads of the issue (api's loadIssue) go through it, so one
+// that names a repository locks no project row for it.
 const IssueRepoJoin = `left join repo on repo.key = i.key
 	` + IssueRepoDefaultJoin
 

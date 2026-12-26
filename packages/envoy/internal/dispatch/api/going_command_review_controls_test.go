@@ -892,7 +892,7 @@ func TestSignedCookieCommandUndoRechecksAfterTheIssueLock(t *testing.T) {
 			}
 			responses := make(chan *httptest.ResponseRecorder, 1)
 			go func() { responses <- reverseCommand(w.alice, path) }()
-			storetest.WaitForSessionBehind(t, w.db, holder, IssuePatchApplicationName, store.OwnerLockStatement)
+			storetest.WaitForSessionBehind(t, w.db, holder, IssuePatchApplicationName, storetest.OwnerLockStatement)
 			if tc.change != "" {
 				if tag, err := holder.Exec(ctx, tc.change, tc.args...); err != nil || tag.RowsAffected() != 1 {
 					t.Fatalf("change the waiting caller's authority: %s (%v)", tag, err)

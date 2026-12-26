@@ -12,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
 // Only the project's own proven daemon writes its outage, with the project's outage grant on: the
@@ -287,6 +289,35 @@ func TestLegionOutageJoinAfterItsItemEndedAnswersEnded(t *testing.T) {
 	}
 	if changed := r.send(t, "late-2c", outageJoin(1, 53, "B/y", "a different error")); changed.Code != http.StatusUnprocessableEntity || decodeBody[refusalAnswer](t, changed).Code != "KEY_REUSED" {
 		t.Fatalf("the late join's effect sent with another body under a new key: %d %s, want 422 KEY_REUSED", changed.Code, changed.Body.String())
+	}
+}
+
+// A join of an outage whose item has ended writes nothing on the outage issue, so it waits on no
+// writer of that issue: while another session holds the issue's owner lock, a late join answers
+// that the outage ended and records its effect. A join that took the issue's lock first would wait
+// for that holder.
+func TestLegionOutageJoinAfterItsItemEndedWaitsOnNoWriterOfItsIssue(t *testing.T) {
+	t.Parallel()
+	r := newOutageRig(t)
+	first := r.send(t, "held-1", outageJoin(1, 71, "A/x", "launch refused"))
+	if first.Code != http.StatusOK {
+		t.Fatalf("first join: %d %s", first.Code, first.Body.String())
+	}
+	issue := decodeBody[legionOutageRecord](t, first).Issue
+	if ended := r.send(t, "held-end", map[string]any{"action": "end", "item": 1, "effect": 72}); ended.Code != http.StatusOK {
+		t.Fatalf("end: %d %s", ended.Code, ended.Body.String())
+	}
+	hold := lockstep.HoldOwner(t, r.database, &lockstep.Hold{Name: issue + "'s owner lock"}, store.IssueOwner(issue))
+	request := r.caller.presenting(t, http.MethodPost, r.path, "daemon", outageJoin(1, 73, "B/y", "no start error is recorded"))
+	request.Header.Set(contracts.IdempotencyKeyHeader, "held-2")
+	answered, backend := sendAlone(t, r.deps, request)
+	answer := requireAnsweredWhileHeld(t, hold, backend, answered, "a join of item 1 after it ended")
+	want := legionOutageRecord{Project: brokerTestProject, Item: 1, Issue: issue, Ended: true}
+	if answer.Code != http.StatusOK || decodeBody[legionOutageRecord](t, answer) != want {
+		t.Fatalf("a join of item 1 after it ended: %d %s, want 200 %+v", answer.Code, answer.Body.String(), want)
+	}
+	if got := countRows(t, r.database, "select count(*) from core_outage_effects where project=$1 and item=1 and effect=73", brokerTestProject); got != 1 {
+		t.Fatalf("recorded effects of the late join = %d, want 1", got)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const deployColumns = `id, repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_at, recorded_by,
@@ -71,7 +72,8 @@ func (e *DeployNotNewest) Error() string {
 }
 
 func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1 || ':' || $2, 0))`, repo, program)
+	_, err := advisorystore.LockDeployProgram(repo, program).Exec(ctx, tx)
+	return err
 }
 
 const DeployFanOutChannel = "dispatch_deploy_fan_out"

@@ -251,6 +251,8 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 	s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{token: token})
 }
 
+// acceptDeliveryLocked locks the message's row (lockDeliveredMessage) with no owner lock: the
+// direct message acceptDelivery accepts appends an event with no owner.
 func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, actor model.Actor, message model.Message, number int, storedAt time.Time, elapsedMs float64, receipt acceptReceipt) {
 	ctx := r.Context()
 	tx, err := s.begin(ctx)
@@ -436,6 +438,13 @@ type pendingMessageDelivery struct {
 	message       model.Message
 }
 
+// recordPendingMessageDelivery is a delivery-attempt route, as are claimCommentDeliveryAttempt and
+// the message and comment reply routes (answerMessageDelivery, answerCommentDelivery): each takes
+// its owner lock where its message or comment has one, then locks its message, mention or attempt
+// row before its first write, the message row `for no key update` and the mention and attempt rows
+// `for update`, so it holds a transaction id from that row lock through the reads that decide its
+// write. After its row locks, it and claimCommentDeliveryAttempt take no owner lock that they do
+// not hold already.
 func (s *server) recordPendingMessageDelivery(
 	ctx context.Context,
 	message model.Message,

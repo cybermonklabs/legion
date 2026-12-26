@@ -281,8 +281,13 @@ func (s *server) repairIssueAsksHook(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
+	key := r.PathValue("key")
+	if err := refuseMissingIssue(r.Context(), s.deps.Store.Pool, key); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var opened []string
-	if _, err := s.repairIssueAsksOf(r.Context(), r.PathValue("key"), &opened); err != nil {
+	if _, err := s.repairIssueAsksOf(r.Context(), key, &opened); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

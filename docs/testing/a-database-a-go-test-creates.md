@@ -126,6 +126,8 @@ It then looks again, so two processes that start together make the template once
 The process that makes it builds it under a temporary name, migrates it, closes it to connections and then renames it, so a database of the template's name is always complete.
 Each test process keeps two connections to the server's `postgres` database for its whole run: its template connection (`application_name` `storetest template <pid>`) and its owner connection (`storetest owner <pid>`, below); and one more while the sweep it starts as it opens its admin pool runs (`storetest sweep <pid>`, below).
 On the template connection it keeps the hold: a shared advisory lock on the template it uses.
+The process installs the advisory-lock registry's tracing and write-clock hooks on the configuration of each of these connections, and takes each advisory lock on them through the registry (`advisorystore`).
+As it closes one of them, and before replacing a lost template connection, the process reports its ended holds to the registry.
 
 A test process drops a server template in two places only, both around a build of its own.
 A process counts a template that a drop stopped before its end left invalid (`datconnlimit = -2` in `pg_database`) as missing, and drops it under the build lock before it builds the template again.

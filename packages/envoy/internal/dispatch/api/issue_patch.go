@@ -168,6 +168,11 @@ type issueWriteResult struct {
 	reopenedAbove   reopenedIssues
 }
 
+// writeIssueAttempt makes one attempt at an issue PATCH's write. It reads the issue's project in a
+// plain read, then takes the dependency locks (lockIssueDependencyWrite) before its owner locks
+// when its body sends parent, priority, a non-null needs or blocked_by, needs_add or needs_remove,
+// or refuse_open_foreign_children as true, or when it closes the issue while the parent-status rule
+// holds for its project.
 func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	input, actor := call.fields, call.writer.actor
 	mutation := goingMutation(ctx)
@@ -281,6 +286,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if parent != nil {
 		parentKey = *parent
 	}
+	if err := refuseMissingPatchIssues(ctx, s.deps.Store.Pool, key, parentKey); err != nil {
+		return issueWriteResult{}, err
+	}
 	targets := waits
 	if input.NeedsAdd != nil {
 		targets = needsAddWaits(blockerAdds)
@@ -369,19 +377,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 
-	if call.outageEnd != nil {
-		replayed, err := call.outageEnd.prepare(ctx, tx, key)
-		if err != nil {
-			return issueWriteResult{}, err
-		}
-		if replayed {
-			if err := tx.Commit(ctx); err != nil {
-				return issueWriteResult{}, err
-			}
-			return issueWriteResult{}, nil
-		}
-	}
-
 	var move priorityMove
 	var inheriting []refs.IssueDescendant
 	if priorityProvided || parentProvided {
@@ -430,6 +425,18 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	if err != nil {
 		return issueWriteResult{}, err
+	}
+	if call.outageEnd != nil {
+		replayed, err := call.outageEnd.prepare(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if replayed {
+			if err := tx.Commit(ctx); err != nil {
+				return issueWriteResult{}, err
+			}
+			return issueWriteResult{}, nil
+		}
 	}
 	if rankPlan.Equal {
 		if err := boardrank.TryRankKeys(ctx, tx, rankPlan.RankProjects); err != nil {

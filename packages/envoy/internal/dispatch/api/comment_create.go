@@ -601,6 +601,11 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			s.writeHandlerError(w, r, err)
 			return
 		}
+	} else if owner.IssueKey != nil {
+		if err := refuseMissingIssue(r.Context(), s.deps.Store.Pool, *owner.IssueKey); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	start, err := resolveThenLock(r.Context(),
 		func(ctx context.Context) (commentResolution, error) {

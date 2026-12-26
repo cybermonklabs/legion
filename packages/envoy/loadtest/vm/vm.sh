@@ -1150,16 +1150,17 @@ loadgen_bin() {
 fixturebuckets_bin() { printf '%s/fixturebuckets\n' "$(dirname -- "$(loadgen_bin)")"; }
 
 endpoints() {
-  local token_file listener_token_file pg_file
+  local token_file listener_token_file pg_file dispatch
   token_file=$(remote_secret dispatch-token "$(cfg .secrets.dispatch_token)")
   listener_token_file=$(remote_secret listener-token "$(cfg .secrets.listener_token)")
   pg_file=$(remote_secret pg-url "$(pg_url "$(cfg .cloudsql.database dispatch)")")
+  dispatch=$(dispatch_url)
   ENDPOINTS=(
     -allow-foreign
-    -url "$(dispatch_url)" -token-file "$token_file"
+    -url "$dispatch" -token-file "$token_file"
     -listener "$(listener_url)" -listener-token-file "$listener_token_file"
     -nats "$(nats_url)" -nats-mon "$(nats_mon_url)"
-    -pprof "${1:-$(pprof_url)}" -pg-file "$pg_file"
+    -pprof "${1:-$(pprof_url)}" -metrics "$dispatch" -pg-file "$pg_file"
   )
 }
 

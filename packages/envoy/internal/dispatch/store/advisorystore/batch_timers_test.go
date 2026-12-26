@@ -1,0 +1,573 @@
+package advisorystore
+
+import (
+	"context"
+	"errors"
+	"net"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func instrumented(t *testing.T, pool *pgxpool.Pool) timerTest {
+	t.Helper()
+	met := metrics.New()
+	Instrument(met)
+	t.Cleanup(func() { activeMetrics.Store(nil) })
+	return timerTest{t, testwait.Context(t), pool, met}
+}
+
+func (r timerTest) holdLock(holder pgx.Tx, lock Take) {
+	r.t.Helper()
+	sql, args := lock.SQL()
+	r.sql(holder, sql, args...)
+}
+
+func (r timerTest) pause(d time.Duration) {
+	r.t.Helper()
+	select {
+	case <-time.After(d):
+	case <-r.ctx.Done():
+		r.t.Fatal(r.ctx.Err())
+	}
+}
+
+func (r timerTest) aside(send func(context.Context) error) (<-chan error, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(r.ctx)
+	answered, done := make(chan error, 1), make(chan struct{})
+	go func() {
+		defer close(done)
+		answered <- send(ctx)
+	}()
+	r.t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	return answered, cancel
+}
+
+func (r timerTest) observed(row *Row, metric string, low, high time.Duration) {
+	r.t.Helper()
+	count, seconds := r.samples(row, metric)
+	if count != 1 || seconds < low.Seconds() || seconds >= high.Seconds() {
+		r.t.Errorf("%s{lock=%q}: %d samples, %g s; want one, at least %v and under %v", metric, row.Name, count, seconds, low, high)
+	}
+}
+
+func recordTakes(t *testing.T) func() []Taken {
+	t.Helper()
+	dir := recordInto(t)
+	return func() []Taken {
+		t.Helper()
+		records, _, err := ReadRecords(dir)
+		must(t, err)
+		var takes []Taken
+		for _, record := range records {
+			takes = append(takes, record.Takes...)
+		}
+		return takes
+	}
+}
+
+// A batched take's wait is its own statement's. In one batch, two seconds of pg_sleep run before
+// the take, and another session lets the take's own lock go 1 s after the take queued behind it,
+// once the sleep ended: the take's wait is at least 1 s and under 2 s. A wait timed from the
+// batch's send would be about 3 s, and one from the arrival of the result before the take's, which
+// arrives with it at the batch's end, about 0: each wrong value stands a second or more past its
+// bound, so a starved machine's delay does not cross it.
+//
+//nolint:paralleltest // it installs the process's lock timers (Instrument), which every registry take of the test binary observes, and holds its take's wait to at least 1 s and under 2 s of real time.
+func TestABatchedTakeWaitsOnlyForItsOwnStatement(t *testing.T) {
+	r := instrumented(t, testPool(t, true))
+	lock := LockIssueRank("OWN")
+	holder, waiter := r.tx(), r.tx()
+	r.holdLock(holder, lock)
+	pid := waiter.Conn().PgConn().PID()
+	answered, _ := r.aside(func(ctx context.Context) error {
+		batch := &pgx.Batch{}
+		var locks Batch
+		batch.Queue(`select pg_sleep(2)`)
+		locks.Queue(batch, lock)
+		return locks.Send(ctx, waiter, batch).Close()
+	})
+	awaitQueuedBehind(t, holder, pid, answered)
+	r.pause(time.Second)
+	must(t, holder.Commit(r.ctx))
+	must(t, testwait.Receive(t, "the batch to answer once its take's lock was let go", answered))
+	r.counts(&IssueRank, 1, 0)
+	r.observed(&IssueRank, waitMetric, time.Second, 2*time.Second)
+}
+
+// A batched take's hold starts at its grant. In one batch, opened by a text begin, the take comes
+// first, behind another session that holds its lock 2 s after the take queued, then two seconds of
+// pg_sleep, then the commit: the take's wait is at least 2 s and under 3 s, and its hold, to the
+// commit, at least 2 s and under 3 s. A wait timed to the batch's end would be about 4 s; a hold
+// from the batch's send or from the take's statement's start about 4 s; and a hold from the take's
+// result, which arrives at the batch's end, about 0.
+//
+//nolint:paralleltest // it installs the process's lock timers (Instrument), which every registry take of the test binary observes, and holds its take's wait and its hold under 3 s of real time.
+func TestABatchedTakesHoldStartsAtItsGrant(t *testing.T) {
+	r := instrumented(t, testPool(t, true))
+	lock := LockIssueRank("GRANT")
+	holder, waiter := r.tx(), r.conn()
+	r.holdLock(holder, lock)
+	pid := waiter.Conn().PgConn().PID()
+	answered, _ := r.aside(func(ctx context.Context) error {
+		batch := &pgx.Batch{}
+		var locks Batch
+		batch.Queue(`begin`)
+		locks.Queue(batch, lock)
+		batch.Queue(`select pg_sleep(2)`)
+		batch.Queue(`commit`)
+		return locks.Send(ctx, waiter, batch).Close()
+	})
+	awaitQueuedBehind(t, holder, pid, answered)
+	r.pause(2 * time.Second)
+	must(t, holder.Commit(r.ctx))
+	must(t, testwait.Receive(t, "the batch to answer once its take's lock was let go", answered))
+	r.counts(&IssueRank, 1, 1)
+	r.observed(&IssueRank, waitMetric, 2*time.Second, 3*time.Second)
+	r.observed(&IssueRank, holdMetric, 2*time.Second, 3*time.Second)
+}
+
+// A take that failed, a try that answered false and a polled try that answered false start no
+// hold and add no take to the recorder. A batched take that waits 0.3 s behind another session and
+// fails with SQLSTATE 57014, behind two seconds of pg_sleep in its batch, waits from its start to
+// its failure's arrival, at least 0.3 s and under 1.3 s, not from the batch's send, about 2.3 s;
+// the statement after it never runs. A granted take behind two seconds of pg_sleep, whose batch's
+// later statement fails a second after it, holds from its grant to the rollback, at least 1 s and
+// under 2 s, not from its result's arrival, about 0, nor from the batch's send, about 3 s. A
+// batched scalar try that answers false observes one wait, and a batched owner try that took no key
+// observes none.
+//
+//nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches, and two cases hold a wait under 1.3 s or a hold under 2 s of real time.
+func TestAFailedOrRefusedTakeRecordsNoHold(t *testing.T) {
+	pool := testPool(t, true)
+	t.Run("a take that fails waits from its start to its failure", func(t *testing.T) {
+		r := instrumented(t, pool)
+		recorded := recordTakes(t)
+		lock := LockIssueRank("FAILS")
+		holder, waiter := r.tx(), r.tx()
+		r.holdLock(holder, lock)
+		batch := &pgx.Batch{}
+		var locks Batch
+		batch.Queue(`select pg_sleep(2)`)
+		batch.Queue(`select set_config('statement_timeout', '300', true)`)
+		locks.Queue(batch, lock)
+		ran := false
+		batch.Queue(`select 1`).Exec(func(pgconn.CommandTag) error { ran = true; return nil })
+		err := locks.Send(r.ctx, waiter, batch).Close()
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
+			t.Fatalf("the batch answered %v, want SQLSTATE 57014 at its take's bound of 300 ms", err)
+		}
+		if ran {
+			t.Error("the statement after the failed take ran")
+		}
+		must(t, waiter.Rollback(r.ctx))
+		r.counts(&IssueRank, 1, 0)
+		r.observed(&IssueRank, waitMetric, 300*time.Millisecond, 1300*time.Millisecond)
+		if takes := recorded(); len(takes) != 0 {
+			t.Errorf("the recorder took %v from a take that failed, want nothing", takes)
+		}
+	})
+	t.Run("a granted take holds from its grant when a later statement fails", func(t *testing.T) {
+		r := instrumented(t, pool)
+		recorded := recordTakes(t)
+		tx := r.tx()
+		batch := &pgx.Batch{}
+		var locks Batch
+		batch.Queue(`select pg_sleep(2)`)
+		locks.Queue(batch, LockIssueRank("LATER"))
+		batch.Queue(`select pg_sleep(1)`)
+		batch.Queue(`select 1/0`)
+		err := locks.Send(r.ctx, tx, batch).Close()
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "22012" {
+			t.Fatalf("the batch answered %v, want SQLSTATE 22012 from its last statement", err)
+		}
+		r.counts(&IssueRank, 1, 0)
+		must(t, tx.Rollback(r.ctx))
+		r.counts(&IssueRank, 1, 1)
+		r.observed(&IssueRank, holdMetric, time.Second, 2*time.Second)
+		if takes := recorded(); len(takes) != 1 || takes[0].Class != IssueRank.Name {
+			t.Errorf("the recorder took %v, want the granted take of %s alone", takes, IssueRank.Name)
+		}
+	})
+	t.Run("a batched scalar try that answers false observes one wait", func(t *testing.T) {
+		r := instrumented(t, pool)
+		recorded := recordTakes(t)
+		holder, tx := r.tx(), r.tx()
+		r.sql(holder, `select pg_advisory_xact_lock($1)`, BuildAnnounceKey)
+		batch := &pgx.Batch{}
+		var locks Batch
+		item := locks.Queue(batch, TryBuildAnnounce())
+		results := locks.Send(r.ctx, tx, batch)
+		granted, err := item.Try(results)
+		must(t, err)
+		must(t, results.Close())
+		if granted {
+			t.Fatal("a try granted a key another transaction holds")
+		}
+		r.counts(&BuildAnnounce, 1, 0)
+		must(t, tx.Commit(r.ctx))
+		r.counts(&BuildAnnounce, 1, 0)
+		if takes := recorded(); len(takes) != 0 {
+			t.Errorf("the recorder took %v from a try that answered false, want nothing", takes)
+		}
+	})
+	t.Run("a batched owner try that takes no key observes no wait", func(t *testing.T) {
+		r := instrumented(t, pool)
+		recorded := recordTakes(t)
+		holder, tx := r.tx(), r.tx()
+		r.holdLock(holder, OwnerWrite("issue:NONE-1"))
+		batch := &pgx.Batch{}
+		var locks Batch
+		item := locks.Queue(batch, OwnerLocks(Tried, []string{"issue:NONE-1"}))
+		results := locks.Send(r.ctx, tx, batch)
+		rows, err := item.Query(results)
+		must(t, err)
+		taken := 0
+		for rows.Next() {
+			taken++
+		}
+		must(t, rows.Err())
+		must(t, results.Close())
+		if taken != 0 {
+			t.Fatalf("the owner try took %d keys another transaction holds", taken)
+		}
+		r.counts(&OwnerIssue, 0, 0)
+		must(t, tx.Commit(r.ctx))
+		r.counts(&OwnerIssue, 0, 0)
+		if takes := recorded(); len(takes) != 0 {
+			t.Errorf("the recorder took %v from an owner try that took no key, want nothing", takes)
+		}
+	})
+	t.Run("a polled try that answers false records nothing", func(t *testing.T) {
+		r := instrumented(t, pool)
+		recorded := recordTakes(t)
+		holder, conn := r.tx(), r.conn()
+		r.sql(holder, `select pg_advisory_xact_lock($1)`, MigrationKey)
+		granted, err := LockMigration().PollTry(r.ctx, conn.Conn(), time.Now())
+		must(t, err)
+		if granted {
+			t.Fatal("a polled try granted a key another transaction holds")
+		}
+		r.counts(&Migration, 0, 0)
+		if takes := recorded(); len(takes) != 0 {
+			t.Errorf("the recorder took %v from a polled try that answered false, want nothing", takes)
+		}
+	})
+}
+
+// TestATakeAfterAFailedCallbackIsStillTimed checks a callback that fully reads an empty
+// result and returns pgx.ErrNoRows. A later waiting take and a granted scalar try each
+// observe one wait and, at rollback, one hold, and add their take to the recorder. The batch
+// answers pgx.ErrNoRows and does not run the caller's callback after the take.
+//
+//nolint:paralleltest // each row installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
+func TestATakeAfterAFailedCallbackIsStillTimed(t *testing.T) {
+	pool := testPool(t, true)
+	for _, tc := range []struct {
+		name string
+		take Take
+		row  *Row
+	}{
+		{"a take that waits", LockIssueRank("AFTER"), &IssueRank},
+		{"a scalar try", TryBuildAnnounce(), &BuildAnnounce},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := instrumented(t, pool)
+			recorded := recordTakes(t)
+			tx := r.tx()
+			batch := &pgx.Batch{}
+			var locks Batch
+			batch.Queue(`select 1 where false`).QueryRow(func(row pgx.Row) error {
+				var one int
+				return row.Scan(&one)
+			})
+			locks.Queue(batch, tc.take)
+			ran := false
+			batch.Queue(`select 1`).Exec(func(pgconn.CommandTag) error { ran = true; return nil })
+			if err := locks.Send(r.ctx, tx, batch).Close(); !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("the batch answered %v, want its failed callback's %v", err, pgx.ErrNoRows)
+			}
+			if ran {
+				t.Error("a callback of the caller's after the failed one ran")
+			}
+			must(t, tx.Rollback(r.ctx))
+			r.counts(tc.row, 1, 1)
+			if takes := recorded(); len(takes) != 1 || takes[0].Class != tc.row.Name {
+				t.Errorf("the recorder took %v, want the take of %s alone", takes, tc.row.Name)
+			}
+		})
+	}
+}
+
+// A batched take whose context is cancelled while the take waits for its own lock reads no answer:
+// pgx closes the connection, so no clock of the server's arrives. Behind a statement delayed before
+// it, the take is seen waiting behind its lock's holder by its own backend, and its context is then
+// cancelled: it observes no wait, starts no hold, adds no take to the recorder, and counts one
+// cancellation, labelled by its row's name alone.
+//
+//nolint:paralleltest // it installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
+func TestACancelledBatchedTakeIsCountedNotTimed(t *testing.T) {
+	r := instrumented(t, testPool(t, true))
+	recorded := recordTakes(t)
+	lock := LockIssueRank("CANCEL")
+	holder, waiter := r.tx(), r.tx()
+	r.holdLock(holder, lock)
+	pid := waiter.Conn().PgConn().PID()
+	answered, cancel := r.aside(func(ctx context.Context) error {
+		batch := &pgx.Batch{}
+		var locks Batch
+		batch.Queue(`select pg_sleep(0.2)`)
+		locks.Queue(batch, lock)
+		return locks.Send(ctx, waiter, batch).Close()
+	})
+	awaitQueuedBehind(t, holder, pid, answered)
+	cancel()
+	if err := testwait.Receive(t, "the cancelled batch to answer", answered); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the cancelled batch answered %v, want its context's cancellation", err)
+	}
+	r.counts(&IssueRank, 0, 0)
+	must(t, holder.Commit(r.ctx))
+	r.counts(&IssueRank, 0, 0)
+	var series []string
+	for line := range strings.SplitSeq(strings.TrimSpace(string(r.met.Text(cancelledMetric))), "\n") {
+		if !strings.HasPrefix(line, "#") {
+			series = append(series, line)
+		}
+	}
+	if want := cancelledMetric + `{lock="` + IssueRank.Name + `"} 1`; len(series) != 1 || series[0] != want {
+		t.Errorf("%s reads %q, want the one series %q", cancelledMetric, series, want)
+	}
+	if takes := recorded(); len(takes) != 0 {
+		t.Errorf("the recorder took %v from a cancelled take, want nothing", takes)
+	}
+}
+
+type sendsNothing struct{ t *testing.T }
+
+func (s sendsNothing) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	s.t.Fatal("Exec sent a try's statement")
+	return pgconn.CommandTag{}, nil
+}
+
+func (s sendsNothing) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
+	s.t.Fatal("Exec sent a try's batch")
+	return nil
+}
+
+// Exec refuses a try whose answer says whether it took its lock, since Exec drops that answer and
+// a granted try's hold would go unrecorded, and it sends nothing.
+func TestExecRefusesATryItCannotRead(t *testing.T) {
+	t.Parallel()
+	if _, err := TryBuildAnnounce().Exec(t.Context(), sendsNothing{t}); err == nil {
+		t.Fatal("Exec took a scalar try, whose boolean it drops")
+	}
+}
+
+// A granted scalar try keeps its hold and recorder take when Track preserves a caller's
+// callback, whether that callback scans the boolean or only consumes the command tag.
+//
+//nolint:paralleltest // each case installs the process's lock timers and recorder.
+func TestATrackedScalarTryRecordsItsGrantedHold(t *testing.T) {
+	pool := testPool(t, true)
+	for _, callback := range []string{"QueryRow", "Query", "Exec"} {
+		t.Run(callback, func(t *testing.T) {
+			r := instrumented(t, pool)
+			recorded := recordTakes(t)
+			tx, observer := r.tx(), r.tx()
+			lock := TryBuildAnnounce()
+			sql, args := lock.Fragment()
+			batch := &pgx.Batch{}
+			query := batch.Queue(sql, args...)
+			var granted bool
+			switch callback {
+			case "QueryRow":
+				query.QueryRow(func(row pgx.Row) error { return row.Scan(&granted) })
+			case "Query":
+				query.Query(func(rows pgx.Rows) error {
+					if !rows.Next() {
+						return pgx.ErrNoRows
+					}
+					return rows.Scan(&granted)
+				})
+			case "Exec":
+				query.Exec(func(pgconn.CommandTag) error { return nil })
+			}
+			var locks Batch
+			locks.Track(query, lock)
+			must(t, locks.Send(r.ctx, tx, batch).Close())
+			if callback != "Exec" && !granted {
+				t.Fatal("the callback read a refusal from an uncontended try")
+			}
+			var available bool
+			must(t, observer.QueryRow(r.ctx, sql, args...).Scan(&available))
+			if available {
+				t.Fatal("another transaction took the key the tracked try granted")
+			}
+			r.counts(&BuildAnnounce, 1, 0)
+			must(t, tx.Commit(r.ctx))
+			r.counts(&BuildAnnounce, 1, 1)
+			if takes := recorded(); len(takes) != 1 || takes[0].Class != BuildAnnounce.Name {
+				t.Errorf("the recorder took %v, want the granted take of %s", takes, BuildAnnounce.Name)
+			}
+		})
+	}
+}
+
+type delayOneBatchRead struct {
+	net.Conn
+	armed   atomic.Bool
+	reached chan struct{}
+	release chan struct{}
+}
+
+func (c *delayOneBatchRead) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if n > 0 && c.armed.CompareAndSwap(true, false) {
+		close(c.reached)
+		<-c.release
+	}
+	return n, err
+}
+
+// Preparing a cold batch - the round trips in which a take that waits has its statements prepared
+// under its lift, and pgx's own round trip that prepares the rest - happens before the server takes
+// its locks. Neither may enter a take's hold timer, even though pgx calls TraceBatchStart and the
+// part arms its clock before either.
+//
+//nolint:paralleltest // it installs the process's lock timers and measures an injected network delay.
+func TestABatchedHoldExcludesItsPreparationRoundTrip(t *testing.T) {
+	pool := testPool(t, false)
+	r := instrumented(t, pool)
+	config := pool.Config().ConnConfig.Copy()
+	config.DefaultQueryExecMode = pgx.QueryExecModeCacheStatement
+	config.StatementCacheCapacity = 64
+	dial := config.DialFunc
+	var wire *delayOneBatchRead
+	const delay = 2 * time.Second
+	config.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dial(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		wire = &delayOneBatchRead{Conn: conn, reached: make(chan struct{}), release: make(chan struct{})}
+		return wire, nil
+	}
+	conn, err := pgx.ConnectConfig(r.ctx, config)
+	must(t, err)
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	const delayWhy = "the delay is the measure the hold is read against: no state of the connection or of the registry marks its end, synctest.Wait does not reach a Postgres connection, and the one later action, letting the response through, is what ends it, so the response is held for the span first"
+	send := func(cold bool) (held, serverSpan time.Duration) {
+		t.Helper()
+		holds, before := r.samples(&IssueRank, holdMetric)
+		var from, to time.Time
+		batch := &pgx.Batch{}
+		batch.Queue(`begin`)
+		var locks Batch
+		locks.Queue(batch, LockIssueRank("PREPARATION"))
+		batch.Queue(`select clock_timestamp()`).QueryRow(func(row pgx.Row) error { return row.Scan(&from) })
+		batch.Queue(`select pg_sleep(0.02)`)
+		batch.Queue(`select clock_timestamp()`).QueryRow(func(row pgx.Row) error { return row.Scan(&to) })
+		batch.Queue(`commit`)
+		if !cold {
+			must(t, locks.Send(r.ctx, conn, batch).Close())
+		} else {
+			release := sync.OnceFunc(func() { close(wire.release) })
+			t.Cleanup(release)
+			sent := make(chan error, 1)
+			go func() { sent <- locks.Send(r.ctx, conn, batch).Close() }()
+			reached := testwait.Until(t, "the cold batch to read a response through the delayed connection, or to end", func() (bool, bool) {
+				select {
+				case <-wire.reached:
+					return true, true
+				default:
+					return false, len(sent) == 1
+				}
+			})
+			if !reached {
+				must(t, <-sent)
+				t.Fatal("the cold batch read no response through the delayed connection")
+			}
+			testwait.Span(t, delay, delayWhy)
+			release()
+			must(t, testwait.Receive(t, "the cold batch to end once its delayed response was let through", sent))
+		}
+		holdsAfter, after := r.samples(&IssueRank, holdMetric)
+		if holdsAfter != holds+1 {
+			t.Fatalf("the %s batch observed %d holds of %s, want one", map[bool]string{true: "cold", false: "warm"}[cold], holdsAfter-holds, IssueRank.Name)
+		}
+		return time.Duration((after - before) * float64(time.Second)), to.Sub(from)
+	}
+	wire.armed.Store(true)
+	cold, coldServer := send(true)
+	warm, warmServer := send(false)
+	t.Logf("preparation-response delay %v; cold hold %v, server span %v; warm hold %v, server span %v",
+		delay, cold, coldServer, warm, warmServer)
+	if cold-warm >= delay/2 {
+		t.Errorf("the cold batch's hold includes its preparation round trip: cold %v, warm %v, injected delay %v",
+			cold, warm, delay)
+	}
+}
+
+type failingTakeScanner struct{ err error }
+
+func (s failingTakeScanner) ScanRow(pgx.Rows) error { return s.err }
+
+// A take's rows keep pgx's scan-error contract: a failed RowScanner closes the result, retains
+// its error and frees the connection for the next statement without an explicit Close.
+//
+//nolint:paralleltest // each case installs the process's lock timers.
+func TestAScalarTryRowScannerFailureEndsItsRows(t *testing.T) {
+	pool := testPool(t, false)
+	for _, throughTake := range []bool{false, true} {
+		name := "pgx control"
+		if throughTake {
+			name = "scalar take"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := instrumented(t, pool)
+			tx := r.tx()
+			take := TryBuildAnnounce()
+			var rows pgx.Rows
+			var err error
+			if throughTake {
+				rows, err = take.Query(r.ctx, tx)
+			} else {
+				sql, args := take.SQL()
+				rows, err = tx.Query(r.ctx, sql, args...)
+			}
+			must(t, err)
+			t.Cleanup(rows.Close)
+			if !rows.Next() {
+				t.Fatalf("the uncontended scalar try answered no row: %v", rows.Err())
+			}
+			scanErr := errors.New("the caller's row scanner refused the row")
+			if err := rows.Scan(failingTakeScanner{scanErr}); !errors.Is(err, scanErr) {
+				t.Fatalf("Scan returned %v, want the scanner's error %v", err, scanErr)
+			}
+			if err := rows.Err(); !errors.Is(err, scanErr) {
+				t.Errorf("Rows.Err returned %v after Scan failed, want %v", err, scanErr)
+			}
+			var answer int
+			if err := tx.QueryRow(r.ctx, `select 42`).Scan(&answer); err != nil || answer != 42 {
+				t.Errorf("the next statement answered %d, %v without explicit rows.Close; want 42, nil", answer, err)
+			}
+			rows.Close()
+			if err := rows.Err(); !errors.Is(err, scanErr) {
+				t.Errorf("Rows.Err returned %v after Close, want the retained scanner error %v", err, scanErr)
+			}
+		})
+	}
+}
