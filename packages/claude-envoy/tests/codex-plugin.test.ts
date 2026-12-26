@@ -152,7 +152,7 @@ describe("the built Codex plugin", () => {
     expect(stopHooks).toEqual([
       {
         type: "command",
-        command: `bun "\${PLUGIN_ROOT}/dist/session-hook.js" stop-open-asks --host codex`,
+        command: `bun --no-env-file --config=/dev/null "\${PLUGIN_ROOT}/dist/session-hook.js" stop-open-asks --host codex`,
         timeout: 20,
       },
     ])
