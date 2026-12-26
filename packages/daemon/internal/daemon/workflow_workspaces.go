@@ -87,6 +87,11 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	return task, news, nil
 }
 
+func (w *workflowRuntime) taskWorkingCopy(ctx context.Context, c supervise.Claim, task string) (string, error) {
+	rewritten, _, err := w.workingCopy(ctx, c, supervise.Delivery{Task: task})
+	return rewritten, err
+}
+
 func (w *workflowRuntime) identityAs(ctx context.Context, app appauth.AppRole, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {
 	served := w.repositories.serving(recorded)
 	lease, err := w.tokens.Token(ctx, app, served.Owner())

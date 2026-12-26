@@ -101,10 +101,19 @@ func (p *codexIssuePolicy) admitted(ctx context.Context, issue string) (bool, er
 	if kept == p.cfg.CodexIssue(issue) {
 		return kept, nil
 	}
-	if kept {
-		return false, fmt.Errorf("%s was admitted for scoped Codex; restore its key to codex_issues to launch or replace its pod", issue)
+	return false, &codexAdmissionMismatch{issue: issue, admitted: kept}
+}
+
+type codexAdmissionMismatch struct {
+	issue    string
+	admitted bool
+}
+
+func (e *codexAdmissionMismatch) Error() string {
+	if e.admitted {
+		return fmt.Sprintf("%s was admitted for scoped Codex; restore its key to codex_issues to launch or replace its pod", e.issue)
 	}
-	return false, fmt.Errorf("%s has no fresh Legion admission for codex_issues; remove its key to keep the existing backend and workspace", issue)
+	return fmt.Sprintf("%s has no fresh Legion admission for codex_issues; remove its key to keep the existing backend and workspace", e.issue)
 }
 
 func (p *codexIssuePolicy) checkClaim(ctx context.Context, c supervise.Claim) (bool, error) {

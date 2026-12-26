@@ -295,6 +295,17 @@ type IssueVolumeReader interface {
 	IssueKeepsVolume(issue string, since time.Time) bool
 }
 
+// IssueVolumeRecoveryReader reads whether the old volume is kept and whether the current configuration can reuse it.
+type IssueVolumeRecoveryReader interface {
+	IssueVolumeRecovery(issue string, since time.Time) IssueVolumeRecovery
+}
+
+// IssueVolumeRecovery describes the volume that predates the update round.
+type IssueVolumeRecovery struct {
+	Kept      bool
+	BlockedBy string // Why recovery cannot reuse the kept volume. Empty when recovery is not blocked by its shape.
+}
+
 type GatewayClassWriter interface {
 	WriteGatewayClass(ctx context.Context, target GatewayClassTarget) (GatewayClassWrite, error)
 	SetGatewayClassBoot(bootID int64) error

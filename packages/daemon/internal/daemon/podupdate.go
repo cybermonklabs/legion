@@ -80,7 +80,15 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 			continue
 		}
 		if _, err := s.plan.codexIssues.admitted(ctx, issue); err != nil {
-			s.log.Warn("supervise: the issue's scoped Codex admission holds its pod update", "issue", issue, "error", err)
+			var mismatch *codexAdmissionMismatch
+			group := sweep.asEnded(issue, byIssue[issue])
+			if round := openPodRound(group); round != "" && errors.As(err, &mismatch) {
+				s.log.Info("supervise: the issue's scoped Codex admission cancels the update round",
+					"issue", issue, "round", round, "error", mismatch)
+				s.endPodUpdates(issue, group, round)
+			} else {
+				s.log.Warn("supervise: the issue's scoped Codex admission holds its pod update", "issue", issue, "error", err)
+			}
 			continue
 		}
 		if replace := s.reconcileIssuePodUpdate(ctx, issue, byIssue[issue], waiting[issue], &sweep, s.roundClockAt(now)); replace != nil {
@@ -1671,16 +1679,20 @@ var podlessReason = fixedReason(boundPastReason + "No claim of this issue record
 
 func (s *supervision) podWentWithoutItsRound(ctx context.Context, issue string, group []supervise.Claim, round, pod string, lost []supervise.Claim) {
 	reasons := s.roundTerms(group, round)
-	kept := s.roundKeptVolume(issue, group, round)
-	if kept {
+	recovery := s.roundVolumeRecovery(issue, group, round)
+	switch {
+	case recovery.BlockedBy != "":
+		s.log.Warn("supervise: the pod of an open update round is gone; recovery is blocked and the issue keeps its volume",
+			"issue", issue, "round", round, "pod", pod, "unanswered", namesOf(lost), "reason", recovery.BlockedBy)
+	case recovery.Kept:
 		s.log.Warn("supervise: the pod of an open update round is gone; its disk is a kept volume, so what the roles that had not answered did not push is still on it",
 			"issue", issue, "round", round, "pod", pod, "lost", namesOf(lost))
-	} else {
+	default:
 		s.log.Warn(podWentLostLine,
 			"issue", issue, "round", round, "pod", pod, "lost", namesOf(lost))
 	}
 	moved := s.roundMove(ctx, issue, roundRepository(group, round))
-	written, err := s.plan.writeOnIssue(ctx, issue, record.MessagePost{Body: podWentMessage(issue, round, reasons, lost, kept, moved)})
+	written, err := s.plan.writeOnIssue(ctx, issue, record.MessagePost{Body: podWentMessage(issue, round, reasons, lost, recovery, moved)})
 	switch {
 	case err != nil:
 		s.log.Error("supervise: write on the issue that its pod went without its update round",
@@ -1737,15 +1749,22 @@ const (
 )
 
 func (s *supervision) roundKeptVolume(issue string, group []supervise.Claim, round string) bool {
-	volumes, ok := s.runtime.(runtime.IssueVolumeReader)
-	if !ok {
-		return false
-	}
+	recovery := s.roundVolumeRecovery(issue, group, round)
+	return recovery.Kept && recovery.BlockedBy == ""
+}
+
+func (s *supervision) roundVolumeRecovery(issue string, group []supervise.Claim, round string) runtime.IssueVolumeRecovery {
 	opened := roundOpenedAt(group, round)
 	if opened == nil {
-		return false
+		return runtime.IssueVolumeRecovery{}
 	}
-	return volumes.IssueKeepsVolume(issue, *opened)
+	if volumes, ok := s.runtime.(runtime.IssueVolumeRecoveryReader); ok {
+		return volumes.IssueVolumeRecovery(issue, *opened)
+	}
+	if volumes, ok := s.runtime.(runtime.IssueVolumeReader); ok {
+		return runtime.IssueVolumeRecovery{Kept: volumes.IssueKeepsVolume(issue, *opened)}
+	}
+	return runtime.IssueVolumeRecovery{}
 }
 
 func (s *supervision) endRoundOverAGonePod(ctx context.Context, issue string, group []supervise.Claim, round, pod string) {
@@ -2782,9 +2801,14 @@ func roundOpenedFor(reasons string) string {
 	return "The reasons were: " + reasons + "."
 }
 
-func podWentMessage(issue, round, reasons string, lost []supervise.Claim, kept bool, moved repositoryMove) string {
+func podWentMessage(issue, round, reasons string, lost []supervise.Claim, recovery runtime.IssueVolumeRecovery, moved repositoryMove) string {
 	disk := "The pod's disk went with the pod. Work that these roles did not push is lost."
-	if kept {
+	restart := "The daemon starts each role again, in the same session, on a new pod. " + pushedWorkMessage(moved)
+	switch {
+	case recovery.BlockedBy != "":
+		disk = "The pod's disk is a kept volume, and the volume is still there. Work that these roles did not push is on that volume."
+		restart = fmt.Sprintf("Recovery is blocked because the configured disk cannot reuse the kept volume (%s). Restore a compatible disk configuration to restart the roles.", recovery.BlockedBy)
+	case recovery.Kept:
 		disk = "The pod's disk is a kept volume, and the volume is still there. " +
 			keptDiskMessage(issue, "Work that these roles did not push", moved)
 	}
@@ -2792,8 +2816,7 @@ func podWentMessage(issue, round, reasons string, lost []supervise.Claim, kept b
 
 These roles did not answer the update round before the pod went: %s. %s
 
-The daemon starts each role again, in the same session, on a new pod. %s`,
-		round, roundOpenedFor(reasons), roleStates(lost), disk, pushedWorkMessage(moved))
+%s`, round, roundOpenedFor(reasons), roleStates(lost), disk, restart)
 }
 
 func pushedWorkMessage(moved repositoryMove) string {

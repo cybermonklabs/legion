@@ -118,6 +118,7 @@ go_test(
         "claude_plugins_test.go",
         "cleanup_test.go",
         "client_rate_test.go",
+        "codex_retention_test.go",
         "codex_test.go",
         "comparison_rows_test.go",
         "controller_owner_upgrade_test.go",
