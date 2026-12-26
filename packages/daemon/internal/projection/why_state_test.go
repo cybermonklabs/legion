@@ -3,7 +3,6 @@ package projection
 import (
 	"context"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -35,7 +34,6 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 		}},
 		issues: []record.Issue{
 			lineIssue("LEGION-100", "LEGION-100", "in_progress", phase.Accepting, "A"),
-			lineIssue("LEGION-101", "LEGION-100", "in_progress", phase.Implementing, "B"),
 			lineIssue("LEGION-110", "LEGION-100", "todo", phase.Admitted, "C"),
 			lineIssue("LEGION-200", "LEGION-200", "todo", phase.Admitted, "D"),
 			lineIssue("LEGION-201", "LEGION-201", "todo", phase.Admitted, "E"),
@@ -94,13 +92,7 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 		}
 		return token
 	}
-	stranded := []supervise.Claim{
-		{Token: token("LEGION-100", claim.RoleArchitect), Project: "legion", Tree: "LEGION-100", Issue: "LEGION-100",
-			Role: claim.RoleArchitect, State: supervise.StateSuspended},
-		{Token: token("LEGION-101", claim.RoleImplementer), Project: "legion", Tree: "LEGION-100", Issue: "LEGION-101",
-			Role: claim.RoleImplementer, State: supervise.StateFailed},
-	}
-	claims := append([]supervise.Claim{
+	claims := []supervise.Claim{
 		{Token: token("LEGION-500", claim.RoleImplementer), Project: "legion", Tree: "LEGION-500", Issue: "LEGION-500",
 			Role: claim.RoleImplementer, State: supervise.StateWorking, Session: "ses_implementer_500"},
 		{Token: token("LEGION-700", claim.RoleArchitect), Project: "legion", Tree: "LEGION-700", Issue: "LEGION-700",
@@ -110,10 +102,10 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 		{Token: token("LEGION-702", claim.RoleMerger), Project: "legion", Tree: "LEGION-700", Issue: "LEGION-702",
 			Role: claim.RoleMerger, State: supervise.StateIdle, Session: "ses_merger_702"},
 		{Token: token("LEGION-711", claim.RoleImplementer), Project: "legion", Tree: "LEGION-710", Issue: "LEGION-711",
-			Role: claim.RoleImplementer, State: supervise.StateSuspended, Session: "ses_implementer_711"},
-	}, stranded...)
+			Role: claim.RoleImplementer, State: supervise.StateQueued, Session: "ses_implementer_711"},
+	}
 
-	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: claims, Stranded: stranded, Now: projectedAt})
+	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: claims, Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
@@ -140,10 +132,6 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 		t.Fatalf("LEGION-201 stands in the line and carries no waitingLine: %#v", got.Issues["LEGION-201"])
 	}
 	answers := map[string]api.WhyView{
-		"LEGION-100": {State: api.WhyClaimStopped,
-			Reason: "Its phase is accepting and its tree's architect claim is stranded at suspended, so nothing will wake it."},
-		"LEGION-101": {State: api.WhyClaimStopped,
-			Reason: "Its phase is implementing and its implementer is stranded at failed, so nothing will wake it."},
 		"LEGION-200": {State: api.WhyWaiting,
 			Reason: "It has not started. It has no priority, so it waits after every issue at P0 to P3. " +
 				"It is 1st of 2 issues with no priority that have not started, in Dispatch's delivery rank."},
@@ -193,56 +181,5 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 	if line.Reason != "It has not started. It has no priority, so it waits after every issue at P0 to P3. "+
 		"It is 2nd of 2 issues with no priority that have not started, in Dispatch's delivery rank." {
 		t.Errorf("LEGION-201's waitingLine.reason = %q, want the place alone", line.Reason)
-	}
-}
-
-func TestTheClaimStoppedAnswerNamesTheStrandedClaimByItsClaim(t *testing.T) {
-	second, err := claim.AgentToken("legion", "LEGION-801", "implementer-2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	own, err := claim.NewToken("legion", "LEGION-802", claim.RoleImplementer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stranded := []supervise.Claim{
-		{Token: second, Project: "legion", Tree: "LEGION-801", Issue: "LEGION-801",
-			Role: claim.RoleImplementer, State: supervise.StateFailed},
-		{Token: own, Project: "legion", Tree: "LEGION-802", Issue: "LEGION-802",
-			Role: claim.RoleImplementer, State: supervise.StateFailed},
-	}
-	store := projectionStore{issues: []record.Issue{
-		lineIssue("LEGION-801", "LEGION-801", "in_progress", phase.Implementing, "A"),
-		lineIssue("LEGION-802", "LEGION-802", "in_progress", phase.Implementing, "B"),
-	}}
-	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION",
-		Claims: stranded, Stranded: stranded, Now: projectedAt})
-	if err != nil {
-		t.Fatalf("Project: %v", err)
-	}
-	role, failed := string(claim.RoleImplementer), string(supervise.StateFailed)
-	for _, want := range []struct {
-		key           string
-		names, leaves []string
-	}{
-		{key: "LEGION-801", names: []string{role, string(second), failed}},
-		{key: "LEGION-802", names: []string{role, failed}, leaves: []string{string(own)}},
-	} {
-		why := got.Issues[want.key].Why
-		if why == nil || why.State != api.WhyClaimStopped {
-			t.Errorf("%s's why = %+v, want claim_stopped", want.key, why)
-			continue
-		}
-		for _, value := range want.names {
-			if !strings.Contains(why.Reason, value) {
-				t.Errorf("%s's answer %q does not name %q", want.key, why.Reason, value)
-			}
-		}
-		for _, value := range want.leaves {
-			if strings.Contains(why.Reason, value) {
-				t.Errorf("%s's answer %q names %q, want the role's own claim named by its role alone",
-					want.key, why.Reason, value)
-			}
-		}
 	}
 }

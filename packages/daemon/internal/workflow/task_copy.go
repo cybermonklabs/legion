@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -49,16 +51,105 @@ func (e *Engine) snapshotTaskInputs(ctx context.Context, tx pgx.Tx, s *TaskScope
 
 // StartCarriedTask starts a step on the input revisions the core saved. A restart uses its
 // new instructions; a carried step starts with the exact instructions its row kept.
-func (e *Engine) StartCarriedTask(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, restart *record.WaitedStart) error {
+func (e *Engine) StartCarriedTask(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, restart *record.WaitedStart, joinWaited bool) error {
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
 		return err
 	}
+	task, _ := s.plan.TaskOf(id)
 	if restart == nil {
-		task, _ := s.plan.TaskOf(id)
 		restart = &task.WaitedStart
 	}
-	return e.startWaited(ctx, tx, s, s.walk.endingRole(s.walk.placePhase()), *restart, startMarks{freshSession: restart.StartFresh})
+	begun, role, marks := *restart, s.walk.endingRole(s.walk.placePhase()), startMarks{freshSession: restart.StartFresh}
+	if joinWaited && unprepared(s.plan, task) {
+		pr, err := e.preparedPull(ctx, tx, s, task)
+		if err != nil {
+			return err
+		}
+		if pr != nil {
+			begun.StartFirst = false
+			return e.startWith(ctx, tx, s, role, begun, marks, decidedPull(pr))
+		}
+	}
+	return e.startWaited(ctx, tx, s, role, begun, marks)
+}
+
+const joinedPullDeadline = 30 * time.Second
+
+func (e *Engine) preparedPull(ctx context.Context, tx pgx.Tx, s TaskScope, task record.PlanTask) (*record.PullRequest, error) {
+	if e.cfg.HeadContains == nil || len(task.JoinedInputs) == 0 {
+		return nil, nil
+	}
+	read, cancel := context.WithTimeout(ctx, joinedPullDeadline)
+	defer cancel()
+	pr, err := e.joinedPull(ctx, read, tx, s, task)
+	if err != nil || pr == nil {
+		return nil, err
+	}
+	holds, err := e.cfg.HeadContains(read, pr.Repo, pr.HeadSHA, task.JoinedInputs)
+	if err != nil {
+		e.logOnCommit(ctx, "workflow: whether a joined task's pull request holds its inputs could not be read; the task starts its saved step with no pull request of its own",
+			"issue", s.issue.Key, "task", task.Task, "pullRequest", prName(pr.Repo, pr.Number), "error", err)
+		return nil, nil
+	}
+	if !holds {
+		return nil, nil
+	}
+	return pr, nil
+}
+
+func (e *Engine) joinedPull(ctx, read context.Context, tx pgx.Tx, s TaskScope, task record.PlanTask) (*record.PullRequest, error) {
+	rows, err := e.store.TaskPullRequestRows(ctx, tx, s.issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	var own []record.PullRequest
+	for _, row := range rows {
+		if row.Task == task.Task && uint64(row.Generation) == s.issue.Generation && row.State == record.PullRequestOpen && row.HeadSHA != "" {
+			own = append(own, row)
+		}
+	}
+	if len(own) > 1 {
+		numbers := make([]string, 0, len(own))
+		for _, row := range own {
+			numbers = append(numbers, prName(row.Repo, row.Number))
+		}
+		e.logOnCommit(ctx, "workflow: a joined task has several open pull requests; none is taken as the one its branch was prepared on",
+			"issue", s.issue.Key, "task", task.Task, "branch", task.Branch, "pullRequests", strings.Join(numbers, ", "))
+		return nil, nil
+	}
+	if len(own) == 1 {
+		return &own[0], nil
+	}
+	if e.cfg.OpenPullRequestOn == nil {
+		return nil, nil
+	}
+	branch, err := e.store.AssignTaskBranch(ctx, tx, task.ID)
+	if err != nil {
+		return nil, err
+	}
+	found, err := e.cfg.OpenPullRequestOn(read, s.issue.Repo, branch)
+	if err != nil {
+		e.logOnCommit(ctx, "workflow: the open pull request of a joined task's branch could not be read; the task starts its saved step with no pull request of its own",
+			"issue", s.issue.Key, "task", task.Task, "branch", branch, "error", err)
+		return nil, nil
+	}
+	if found == nil || found.HeadSHA == "" {
+		return nil, nil
+	}
+	found.Issue, found.Task, found.Generation, found.State = s.issue.Key, task.Task, int64(s.issue.Generation), record.PullRequestOpen
+	if err := e.putPullRequest(ctx, tx, *found); err != nil {
+		return nil, err
+	}
+	row, err := e.replacedPullRequest(ctx, tx, found.Repo, found.Number)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil {
+		e.logOnCommit(ctx, "workflow: the pull request of a joined task's branch was not found after it was recorded; the task starts its saved step with no pull request of its own",
+			"issue", s.issue.Key, "task", task.Task, "pullRequest", prName(found.Repo, found.Number))
+	}
+	return row, nil
 }
 
 func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoined) (intake.Result, error) {

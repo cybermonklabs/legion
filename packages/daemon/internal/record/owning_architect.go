@@ -80,7 +80,39 @@ func TreeByKey(members []Issue) map[string]Issue {
 }
 
 func ClaimEnded(state supervise.ClaimState) bool {
-	return state == "" || supervise.FailedOrRetired(state)
+	return state == "" || state == supervise.StateFailed
+}
+
+func SessionEnded(state supervise.ClaimState, session string) bool {
+	return supervise.RunsNothingState(state) && session != ""
+}
+
+func WalkHolds(holds bool, state supervise.ClaimState, session string, coming bool) bool {
+	return holds && (!SessionEnded(state, session) || coming)
+}
+
+func StartsComing(ctx context.Context, store Store, tx pgx.Tx, project string, tree map[string]Issue,
+	ended func(claim.Token) bool) (map[claim.Token]bool, error) {
+	var keys []RoleRunKey
+	for _, issue := range tree {
+		token, err := claim.NewToken(project, issue.Key, claim.RoleArchitect)
+		if err != nil || !ended(token) {
+			continue
+		}
+		keys = append(keys, RunKey(token, issue, claim.RoleArchitect))
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	runs, err := store.RoleRuns(ctx, tx, keys)
+	if err != nil {
+		return nil, fmt.Errorf("read the queued starts of %d architects whose sessions ended: %w", len(keys), err)
+	}
+	coming := make(map[claim.Token]bool, len(keys))
+	for _, key := range keys {
+		coming[key.Token()] = runs[key.Token()].StartQueued()
+	}
+	return coming, nil
 }
 
 func ArchitectRuns(ctx context.Context, store Store, tx pgx.Tx, project string, tree map[string]Issue) (func(claim.Token) bool, error) {
@@ -94,9 +126,19 @@ func ArchitectRuns(ctx context.Context, store Store, tx pgx.Tx, project string, 
 	if err != nil {
 		return nil, err
 	}
+	holds := func(token claim.Token) bool {
+		c := held[token]
+		return c != nil && supervise.HoldsRole(c.State)
+	}
+	coming, err := StartsComing(ctx, store, tx, project, tree, func(token claim.Token) bool {
+		return holds(token) && SessionEnded(held[token].State, held[token].Session) && !held[token].ProjectReleased()
+	})
+	if err != nil {
+		return nil, err
+	}
 	return func(token claim.Token) bool {
 		c := held[token]
-		return c != nil && supervise.HoldsRole(c.State, c.SuspendedBy)
+		return c != nil && WalkHolds(holds(token), c.State, c.Session, coming[token] || c.ProjectReleased())
 	}, nil
 }
 

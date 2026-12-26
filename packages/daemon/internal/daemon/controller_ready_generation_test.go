@@ -39,3 +39,29 @@ func TestAReadyWhoseGenerationEndsBeforeItsStartMessageSendsNothing(t *testing.T
 			held.Generation, after.Pending, after.Generation)
 	}
 }
+
+func TestAReadyWhoseControllerExitsBeforeItsStartMessageQueuesNothing(t *testing.T) {
+	t.Parallel()
+	k, sup, _, _ := keptController(t, supervise.Claim{State: supervise.StateReady, Session: "ses_controller"})
+	held := controllerOf(t, sup)
+	m, ok := sup.Machine(held.Token)
+	if !ok {
+		t.Fatal("no controller machine")
+	}
+	k.confirm = func(context.Context, supervise.Claim) error {
+		return m.Handle(t.Context(), supervise.RequestExit{
+			Claim: held.Token, Generation: held.Generation, Session: held.Session, Reason: "the controller exited",
+		})
+	}
+
+	k.ready(held)
+
+	after := m.Claim()
+	if after.Generation != held.Generation || after.Locator != nil {
+		t.Fatalf("exit left generation %d and locator %+v, want generation %d with no process",
+			after.Generation, after.Locator, held.Generation)
+	}
+	if after.Pending != nil {
+		t.Fatalf("the ended controller retained a start task: %q", after.Pending.Task)
+	}
+}
