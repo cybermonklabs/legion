@@ -1,0 +1,37 @@
+{
+  "id": "20261226082436-public-prtext",
+  "kind": "file_rename",
+  "sources": ["packages/envoy/internal/prtext"],
+  "destinations": ["packages/envoy/prtext"],
+  "non_go_targets": [
+    ".dispatch/architecture/contracts.md",
+    "packages/contracts/BUILD.bazel",
+    "packages/envoy/docker/intake-receiver.Dockerfile",
+    "packages/envoy/internal/contracts/BUILD.bazel",
+    "packages/envoy/internal/dispatch/delivery/BUILD.bazel",
+    "packages/envoy/prtext/BUILD.bazel"
+  ],
+  "symbols": {"internal/prtext": "prtext"},
+  "symbols_scope": "module",
+  "reads": ["packages/envoy/internal/prtext"],
+  "writes": [
+    ".dispatch/architecture/contracts.md",
+    "MODULE.bazel",
+    "packages/contracts/.changes/unreleased/INFRA-10018-Fixed-20261226-082436.yaml",
+    "packages/contracts/BUILD.bazel",
+    "packages/envoy/.changes/unreleased/INFRA-10018-Fixed-20261226-082436.yaml",
+    "packages/envoy/ARCHITECTURE.md",
+    "packages/envoy/docker/intake-receiver.Dockerfile",
+    "packages/envoy/internal/contracts/BUILD.bazel",
+    "packages/envoy/internal/contracts/normalize.go",
+    "packages/envoy/internal/dispatch/delivery/BUILD.bazel",
+    "packages/envoy/internal/dispatch/delivery/attribution.go",
+    "packages/envoy/internal/dispatch/delivery/attribution_reason.go",
+    "packages/envoy/internal/dispatch/delivery/pull_request_heads.go",
+    "packages/envoy/internal/dispatch/delivery/unique_strings_test.go",
+    "packages/envoy/internal/dispatch/delivery/window_snapshot.go",
+    "packages/envoy/internal/lint/lockwaits/lockwaits.go",
+    "packages/envoy/internal/prtext",
+    "packages/envoy/prtext"
+  ]
+}
