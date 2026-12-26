@@ -198,8 +198,9 @@ func envelopeHeadState(payload map[string]string) (state string, stated bool) {
 // A read of GitHub the App refused, a rate limit included, is no failure of that path at all, and
 // neither is a commit read that ran past its part of the message's deadline (headWriteReserve):
 // recordPullRequestHead writes the row from the envelope alone, as an incomplete write, which
-// leaves it unread for the reconcile's own next pass (UpsertPullRequestHead). Handing a
-// rate-limited envelope back instead would spend the limit over again on every redelivery.
+// leaves it unread, for the reconcile's own next pass where the row is open or merged
+// (UpsertPullRequestHead). Handing a rate-limited envelope back instead would spend the limit over
+// again on every redelivery.
 var ErrHeadNotStored = errors.New("the pull request's head row was not stored")
 
 func markHeadNotStored(err error) error {
@@ -276,8 +277,8 @@ func markHeadNotStored(err error) error {
 //
 // Every write replaces the row's read time with its own: checked_at becomes the time of the read
 // the write carries, and none where it carries none. A row with none is unread, and the reconcile
-// reads it at its next pass, an open row and a merged one alike, whatever its issue
-// (ListStalePullRequestHeads); no pass reads a row a read has stamped. This is the one list of
+// reads an open or a merged one at its next pass, whatever its issue (ListStalePullRequestHeads);
+// no pass reads a closed row, or a row a read has stamped. This is the one list of
 // what leaves a row unread, and every other passage cites this function:
 //
 //   - a write that carries no read: an envelope or a read-through that did not read every
@@ -3032,8 +3033,8 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 
 // headWriteReserve is the part of a message's deadline an intake's commit read leaves its head
 // write: the read ends that long before the message's own deadline (boundCommitRead), so a read
-// GitHub holds still leaves time to write the row, incomplete and unread for the reconcile, and the
-// envelope is not handed back to make the same read again.
+// GitHub holds still leaves time to write the row, incomplete and unread (UpsertPullRequestHead),
+// and the envelope is not handed back to make the same read again.
 const headWriteReserve = 20 * time.Second
 
 func (w pullRequestWriter) boundCommitRead(ctx context.Context) (context.Context, context.CancelFunc) {
