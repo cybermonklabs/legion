@@ -66,6 +66,8 @@ type ownCIWorld struct {
 	latest      map[int64]map[string]any
 	mergeBases  map[string]string
 	requests    map[string]int
+
+	annotationLastLinkOnly bool
 }
 
 func newOwnCIWorld() *ownCIWorld {
@@ -129,9 +131,11 @@ func (w *ownCIWorld) serve(t *testing.T) func(http.ResponseWriter, *http.Request
 					http.NotFound(rw, r)
 					return
 				}
-				if page < len(pages) {
-					rw.Header().Set("Link", fmt.Sprintf("<%s>; rel=\"next\"", githubtest.URL(r, path+"?page="+strconv.Itoa(page+1))))
+				link := fmt.Sprintf("<%s>; rel=\"last\"", githubtest.URL(r, path+"?page="+strconv.Itoa(len(pages))))
+				if page < len(pages) && !w.annotationLastLinkOnly {
+					link += fmt.Sprintf(", <%s>; rel=\"next\"", githubtest.URL(r, path+"?page="+strconv.Itoa(page+1)))
 				}
+				rw.Header().Set("Link", link)
 				annotations = pages[page-1]
 			}
 			write("annotations", annotations)
@@ -441,6 +445,10 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 		{name: "annotation_level_missing", want: ownCIUnreadFact, world: withAnnotations([]any{timeout, map[string]any{"message": "The checkout failed to write a file."}})},
 		{name: "timeout_annotation_on_later_page", want: ownCIReady, world: withAnnotations(ownCIAnnotationPages{[]any{warning}, []any{timeout}})},
 		{name: "additional_failure_annotation_on_later_page", want: ownCINotReady, world: withAnnotations(ownCIAnnotationPages{[]any{timeout}, []any{failure}})},
+		{name: "annotation_last_link_without_next", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			withAnnotations(ownCIAnnotationPages{[]any{timeout}, []any{failure}})(t, w)
+			w.annotationLastLinkOnly = true
+		}},
 		{name: "annotation_page_unread", want: ownCIUnreadFact, world: withAnnotations(ownCIAnnotationPages{[]any{timeout}, nil})},
 		{name: "annotation_page_empty_before_later_failure", want: ownCIUnreadFact, world: withAnnotations(ownCIAnnotationPages{[]any{timeout}, []any{}, []any{failure}})},
 		{name: "annotation_page_null_after_timeout", want: ownCIUnreadFact, world: withAnnotations(ownCIAnnotationPages{[]any{timeout}, []any(nil)})},

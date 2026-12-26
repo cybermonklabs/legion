@@ -90,7 +90,8 @@ func (c *Client) checkRunAnnotations(ctx context.Context, token, owner, repo str
 	repoFull := owner + "/" + repo
 	path := RepoPath(owner, repo) + "/check-runs/" + strconv.FormatInt(id, 10) + "/annotations"
 	var annotations []CheckRunAnnotation
-	err := c.walkPages(path, pageWalk{perPage: 100, consecutive: complete}, func(target string, number int) (*github.Response, bool, error) {
+	walk := pageWalk{perPage: 100, consecutive: complete, checkLast: complete}
+	err := c.walkPages(path, walk, func(target string, number int) (*github.Response, bool, error) {
 		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: PollResponseLimit}, nil)
 		if err == nil {
 			err = checkRepositoryStatus(status, body, repoFull, target)
