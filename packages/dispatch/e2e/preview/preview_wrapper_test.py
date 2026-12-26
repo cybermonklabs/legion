@@ -3,6 +3,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -151,10 +152,10 @@ printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
         path.chmod(0o700)
 
     def run_wrapper(self, mode, omit=None, empty=None, managed_by=None, finish_job=None,
-                    overrides=None, lookup=None, replacement_uid=""):
+                    overrides=None, lookup=None, replacement_uid="", run_id="c" * 64):
         env = {**self.env, **MODE_INPUTS[mode], **(overrides or {}), "REPLACEMENT_UID": replacement_uid}
         env["USE_CREATED_TOKEN"] = "" if "annotations" in (lookup or {}) else "1"
-        job = f"example-preview-{mode}-abcde"
+        job = env.get("JOB", f"example-preview-{mode}-abcde")
         env["JOB"] = job
         if mode == "finish":
             job = finish_job or SERVE_JOB
@@ -175,7 +176,7 @@ printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
         args = {
             "build": [COMMIT, self.receipt],
             "serve": [self.receipt],
-            "finish": [job],
+            "finish": [job] if run_id is None else [job, run_id],
         }[mode]
         return subprocess.run(["bash", HERE / "serve.sh", mode, *args], env=env, capture_output=True, text=True, timeout=15)
 
@@ -234,7 +235,7 @@ printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
         self.assertIn("PREVIEW-BUILT job=example-preview-build-abcde", stdout)
         self.assertEqual(json.loads(self.receipt.read_text()), ARCHIVE)
         self.check_delete_options()
-        self.assertFalse((self.ownership_state / f"{JOB_UID}.json").exists())
+        self.assertEqual(list(self.ownership_state.iterdir()), [])
 
     def test_build_cleanup_refuses_a_replacement_seen_before_delete(self):
         result = self.run_wrapper("build", lookup={"uid": REPLACEMENT_UID})
@@ -300,17 +301,25 @@ printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
             "propagationPolicy": "Background",
         })
 
-    def start_serving(self, uid=JOB_UID):
-        result = self.run_wrapper("serve", overrides={"JOB_UID": uid})
+    def start_serving(self, uid=JOB_UID, job=SERVE_JOB, session="example-session"):
+        result = self.run_wrapper("serve", overrides={
+            "JOB_UID": uid, "JOB": job, "OMP_SESSION_ID": session,
+            "PREVIEW_SERVE_JOB_PREFIX": job.removesuffix("abcde"),
+        })
         self.assertEqual(result.returncode, 0, result.stderr)
         (self.work / "kube.calls").unlink()
-        record = self.ownership_state / f"{uid}.json"
+        match = re.search(r"^PREVIEW-READY .* run-id=([0-9a-f]{64})$", result.stdout, re.M)
+        self.assertIsNotNone(match, result.stdout)
+        run_id = match.group(1)
+        record = self.ownership_state / f"{run_id}.json"
         self.assertEqual(record.stat().st_mode & 0o777, 0o600)
         saved = json.loads(record.read_text())
-        token = yaml.safe_load((self.work / "created.yaml").read_text())["metadata"]["annotations"][OWNERSHIP_KEY]
+        manifest = (self.work / "created.yaml").read_text()
+        token = yaml.safe_load(manifest)["metadata"]["annotations"][OWNERSHIP_KEY]
+        self.assertNotIn(run_id, manifest)
         self.assertEqual(saved, {
-            "name": SERVE_JOB, "namespace": "example-runtime", "context": "manager", "uid": uid,
-            "token": token,
+            "name": job, "namespace": "example-runtime", "context": "manager", "uid": uid,
+            "token": token, "run_id": run_id,
         })
         return record, token
 
@@ -319,13 +328,36 @@ printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.calls("kube"), [])
         record, _ = self.start_serving()
-        result = self.run_wrapper("finish")
+        result = self.run_wrapper("finish", run_id=record.stem)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.calls("kube"), [
             "config current-context", *self.cleanup_calls(SERVE_JOB),
         ])
         self.check_delete_options()
         self.assertFalse(record.exists())
+
+    def test_finish_rejects_another_runs_job_in_shared_state(self):
+        first, _ = self.start_serving(session="run-a")
+        second_job = "example-preview-serve-b-abcde"
+        second, annotation = self.start_serving(REPLACEMENT_UID, second_job, "run-b")
+        self.assertNotEqual(first.stem, second.stem)
+        from_a = {"finish_job": second_job, "overrides": {"OMP_SESSION_ID": "run-a"},
+                  "lookup": {"uid": REPLACEMENT_UID}}
+        for wrong_id in (first.stem, annotation, REPLACEMENT_UID):
+            with self.subTest(using_launch_id=wrong_id == first.stem):
+                result = self.run_wrapper("finish", run_id=wrong_id, **from_a)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse((self.work / "delete-options.json").exists())
+                self.assertTrue(first.is_file())
+                self.assertTrue(second.is_file())
+        result = self.run_wrapper("finish", finish_job=second_job, run_id=second.stem,
+                                  overrides={"OMP_SESSION_ID": "run-b"}, lookup={"uid": REPLACEMENT_UID})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        options = json.loads((self.work / "delete-options.json").read_text())
+        self.assertEqual(options["preconditions"], {"uid": REPLACEMENT_UID})
+        self.assertEqual(sum(" delete " in call for call in self.calls("kube")), 1)
+        self.assertTrue(first.is_file())
+        self.assertFalse(second.exists())
 
     def test_broad_prefix_cannot_delete_an_unmarked_job(self):
         result = self.run_wrapper("finish", finish_job="daily-database-backup",
@@ -347,7 +379,8 @@ printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
                     if inherited:
                         metadata["ownerReferences"] = [{"kind": "CronJob", "name": "daily-database"}]
                     result = self.run_wrapper("finish", finish_job="daily-database-backup",
-                                              overrides={"PREVIEW_FINISH_JOB_PREFIX": "daily-"}, lookup=metadata)
+                                              overrides={"PREVIEW_FINISH_JOB_PREFIX": "daily-"},
+                                              lookup=metadata, run_id=record.stem)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("ownership", result.stderr)
                     self.assertFalse((self.work / "delete-options.json").exists())
@@ -355,7 +388,7 @@ printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
 
     def test_stale_and_other_preview_tokens_do_not_match_the_record(self):
         consumed, stale = self.start_serving()
-        result = self.run_wrapper("finish")
+        result = self.run_wrapper("finish", run_id=consumed.stem)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(consumed.exists())
         (self.work / "delete-options.json").unlink()
@@ -367,15 +400,30 @@ printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
             with self.subTest(other_run=token == other):
                 result = self.run_wrapper("finish", lookup={
                     "uid": REPLACEMENT_UID, "annotations": {OWNERSHIP_KEY: token},
-                })
+                }, run_id=record.stem)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("does not match", result.stderr)
                 self.assertFalse((self.work / "delete-options.json").exists())
                 self.assertTrue(record.is_file())
                 self.assertTrue(other_record.is_file())
 
+    def test_run_id_cannot_equal_the_job_annotation_token(self):
+        self.stand_in("od", "#!/usr/bin/env bash\nprintf '%064d\\n' 1\n")
+        result = self.run_wrapper("serve")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("run ID must differ", result.stderr)
+        self.assertFalse(any(" create " in call for call in self.calls("kube")))
+
     def test_cannot_follow_if_the_job_record_cannot_be_created(self):
-        record = self.ownership_state / f"{JOB_UID}.json"
+        self.stand_in("od", """#!/usr/bin/env bash
+if [[ -f "$STATE/entropy-called" ]]; then
+  printf '%064d\\n' 2
+else
+  : > "$STATE/entropy-called"
+  printf '%064d\\n' 1
+fi
+""")
+        record = self.ownership_state / f"{1:064d}.json"
         record.write_text("existing record\n")
         result = self.run_wrapper("serve")
         self.assertNotEqual(result.returncode, 0)
@@ -386,7 +434,7 @@ printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
     def test_finish_refuses_untrusted_state_or_record(self):
         record, _ = self.start_serving()
         self.ownership_state.chmod(0o770)
-        result = self.run_wrapper("finish")
+        result = self.run_wrapper("finish", run_id=record.stem)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("writable by other accounts", result.stderr)
         self.assertEqual(self.calls("kube"), [])
@@ -394,13 +442,13 @@ printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
         saved = record.read_bytes()
         record.unlink()
         record.symlink_to(self.work / "absent")
-        result = self.run_wrapper("finish")
+        result = self.run_wrapper("finish", run_id=record.stem)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("no private preview ownership record", result.stderr)
         record.unlink()
         record.write_bytes(saved)
         record.chmod(0o640)
-        result = self.run_wrapper("finish")
+        result = self.run_wrapper("finish", run_id=record.stem)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("no private preview ownership record", result.stderr)
         self.assertFalse((self.work / "delete-options.json").exists())
@@ -410,9 +458,16 @@ printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
             ("PREVIEW_NAMESPACE", "example/runtime"),
             ("PREVIEW_FINISH_JOB_PREFIX", "example-preview-*"),
             ("job", "example-preview-../backup"),
+            ("run_id", "../preview-record"),
+            ("run_id", None),
         ):
             with self.subTest(field=field):
-                kwargs = {"finish_job": value} if field == "job" else {"overrides": {field: value}}
+                if field == "job":
+                    kwargs = {"finish_job": value}
+                elif field == "run_id":
+                    kwargs = {"run_id": value}
+                else:
+                    kwargs = {"overrides": {field: value}}
                 result = self.run_wrapper("finish", **kwargs)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.calls("kube"), [])
@@ -427,7 +482,7 @@ printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
 
     def test_finish_does_not_retry_without_precondition_on_conflict(self):
         record, _ = self.start_serving()
-        result = self.run_wrapper("finish", replacement_uid=REPLACEMENT_UID)
+        result = self.run_wrapper("finish", run_id=record.stem, replacement_uid=REPLACEMENT_UID)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Conflict: UID precondition failed", result.stderr)
         self.assertEqual(self.calls("kube"), [
@@ -443,7 +498,7 @@ printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
 if [[ $1 == -nce ]]; then exit 95; fi
 exec "$REAL_JQ" "$@"
 """)
-        result = self.run_wrapper("finish")
+        result = self.run_wrapper("finish", run_id=record.stem)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("UID-preconditioned deletion", result.stderr)
         self.assertFalse(any(" delete " in call for call in self.calls("kube")))

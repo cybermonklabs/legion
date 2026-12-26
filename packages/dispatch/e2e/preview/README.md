@@ -126,11 +126,13 @@ export PREVIEW_TAILSCALE_CLIENT_IDS='{"https://worker-a.issuer.example":"example
 # The PREVIEW-POD line names the pod and its worker's context.
 kubectl --context <ctx> -n "$PREVIEW_NAMESPACE" port-forward pod/<pod> 8766:8766 &
 ./serve.sh copy http://127.0.0.1:8766/ /path/to/approved-scope.json
-./serve.sh finish <job>
+./serve.sh finish <job> <run-id>
 ```
 
-The wrapper writes a fresh ownership token on each Job and records the token, name, namespace, manager context, and Kubernetes UID in a private file before following the Job.
-Automatic build cleanup and `finish` require that record and a matching Job.
+The wrapper writes a fresh ownership token on each Job and records the token, name, namespace, manager context, and Kubernetes UID in a private file keyed by a separate run ID.
+Save the Job name and `run-id` printed by `serve` for cleanup.
+The run ID stays off the Kubernetes Job.
+Automatic build cleanup uses its own run ID.
 Run `finish` from the same local account, manager context, and state directory as the launch.
 Records live in `$XDG_STATE_HOME/legion/dispatch-preview`, or `$HOME/.local/state/legion/dispatch-preview` when `XDG_STATE_HOME` is unset.
 Each deletion carries the recorded UID so Kubernetes refuses to delete a replacement with the same name.
