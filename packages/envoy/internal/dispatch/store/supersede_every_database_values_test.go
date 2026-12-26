@@ -36,11 +36,13 @@ type supersedeColumnCatalog struct {
 }
 
 type supersedeValueFact struct {
-	table   string
-	write   int
-	columns []string
-	cells   []*string
-	parts   [][]supersedeCellPart
+	table      string
+	write      int
+	columns    []string
+	cells      []*string
+	parts      [][]supersedeCellPart
+	normalized []string
+	rendered   string
 }
 
 type supersedeCellPart struct {
@@ -91,7 +93,7 @@ func supersedeMigrationEvent(ctx context.Context, q pgmigrate.Querier, version i
 	event := supersedeValueEvent{label: label}
 	err := q.QueryRow(ctx, `select m.applied_at, clock_timestamp(),
 			(((pg_snapshot_xmax(pg_current_snapshot())::text::bigint >> 32) << 32) + m.xmin::text::bigint)::text
-		from `+versionTable+` m where m.version = $1`, pgx.QueryExecModeExec, version).Scan(&event.start, &event.until, &event.xid)
+		from `+versionTable+` m where m.version = $1`, version).Scan(&event.start, &event.until, &event.xid)
 	if err != nil {
 		return supersedeValueEvent{}, fmt.Errorf("read migration timing for %s: %w", label, err)
 	}
@@ -284,6 +286,7 @@ func supersedeCompareValues(ctx context.Context, set []pgmigrate.Migration, data
 		}
 		histories[i] = history
 	}
+	supersedePrepareValueHistories(histories)
 	for _, table := range databases[0].writeTables {
 		for i := 1; i < len(databases); i++ {
 			if err := supersedeWriteDifference(table, databases[0].writes[table.name], databases[i].writes[table.name], [2]*supersedeValueHistory{histories[0], histories[i]}); err != nil {
@@ -428,8 +431,9 @@ func buildSupersedeValueHistory(database supersedeDatabase, fetched map[string]s
 	if sourceAmbiguity != nil {
 		return nil, sourceAmbiguity
 	}
-	for _, fact := range history.facts {
-		anchor := history.renderFact(fact, true)
+	for i := range history.facts {
+		fact := &history.facts[i]
+		anchor := history.renderAnchor(fact)
 		for j, parts := range fact.parts {
 			for slot, part := range parts {
 				if part.atom >= 0 {
@@ -452,7 +456,35 @@ func buildSupersedeValueHistory(database supersedeDatabase, fetched map[string]s
 	return history, nil
 }
 
-func (h *supersedeValueHistory) renderCell(fact supersedeValueFact, column int, anchors bool) string {
+func supersedePrepareValueHistories(histories []*supersedeValueHistory) {
+	tokens := map[string]string{}
+	for _, history := range histories {
+		for i := range history.atoms {
+			atom := &history.atoms[i]
+			token, found := tokens[atom.token]
+			if !found {
+				token = strconv.Itoa(len(tokens))
+				tokens[atom.token] = token
+			}
+			atom.token = token
+		}
+	}
+	for _, history := range histories {
+		for i := range history.facts {
+			fact := &history.facts[i]
+			fact.normalized = make([]string, len(fact.cells))
+			for j := range fact.cells {
+				fact.normalized[j] = history.renderCell(fact, j, false)
+			}
+			if fact.write < 0 {
+				encoded, _ := json.Marshal(fact.normalized)
+				fact.rendered = string(encoded)
+			}
+		}
+	}
+}
+
+func (h *supersedeValueHistory) renderCell(fact *supersedeValueFact, column int, anchors bool) string {
 	if fact.cells[column] == nil {
 		return "NULL"
 	}
@@ -470,10 +502,10 @@ func (h *supersedeValueHistory) renderCell(fact supersedeValueFact, column int, 
 	return string(encoded)
 }
 
-func (h *supersedeValueHistory) renderFact(fact supersedeValueFact, anchors bool) string {
+func (h *supersedeValueHistory) renderAnchor(fact *supersedeValueFact) string {
 	cells := make([]string, len(fact.cells))
 	for j := range fact.cells {
-		cells[j] = h.renderCell(fact, j, anchors)
+		cells[j] = h.renderCell(fact, j, true)
 	}
 	encoded, _ := json.Marshal(cells)
 	return string(encoded)
@@ -484,12 +516,12 @@ func (h *supersedeValueHistory) writeCell(table string, index int, column string
 	if !ok {
 		return ""
 	}
-	fact := h.facts[factID]
+	fact := &h.facts[factID]
 	colIdx := slices.Index(fact.columns, column)
 	if colIdx < 0 {
 		return ""
 	}
-	return h.renderCell(fact, colIdx, false)
+	return fact.normalized[colIdx]
 }
 
 func supersedeParseTimestamp(text string) (time.Time, bool) {
@@ -532,12 +564,12 @@ func supersedeClassifyTime(events []supersedeValueEvent, parsed time.Time, suppo
 func supersedeCompareTableHistory(set []pgmigrate.Migration, table, firstLabel string, first *supersedeValueHistory, otherLabel string, other *supersedeValueHistory) error {
 	left := map[string][]int{}
 	for _, id := range first.tableFacts[table] {
-		rendered := first.renderFact(first.facts[id], false)
+		rendered := first.facts[id].rendered
 		left[rendered] = append(left[rendered], id)
 	}
 	var onlyOther []int
 	for _, id := range other.tableFacts[table] {
-		rendered := other.renderFact(other.facts[id], false)
+		rendered := other.facts[id].rendered
 		if list := left[rendered]; len(list) > 0 {
 			left[rendered] = list[1:]
 		} else {
@@ -554,14 +586,14 @@ func supersedeCompareTableHistory(set []pgmigrate.Migration, table, firstLabel s
 	if len(onlyFirst) == 0 || len(onlyOther) == 0 {
 		return fmt.Errorf("rows of %s differ for %s against %s: %d rows / %d rows (%d unmatched / %d unmatched)", table, firstLabel, otherLabel, len(first.tableFacts[table]), len(other.tableFacts[table]), len(onlyFirst), len(onlyOther))
 	}
-	lf, rf := first.facts[onlyFirst[0]], other.facts[onlyOther[0]]
+	lf, rf := &first.facts[onlyFirst[0]], &other.facts[onlyOther[0]]
 	best := len(lf.cells) + 1
 	for _, l := range onlyFirst {
 		for _, r := range onlyOther {
-			x, y := first.facts[l], other.facts[r]
+			x, y := &first.facts[l], &other.facts[r]
 			n := 0
 			for j := range x.cells {
-				if first.renderCell(x, j, false) != other.renderCell(y, j, false) {
+				if x.normalized[j] != y.normalized[j] {
 					n++
 				}
 			}
@@ -573,7 +605,7 @@ func supersedeCompareTableHistory(set []pgmigrate.Migration, table, firstLabel s
 	var details []string
 	var columns []pgmigrate.TableColumn
 	for j, column := range lf.columns {
-		if first.renderCell(lf, j, false) != other.renderCell(rf, j, false) {
+		if lf.normalized[j] != rf.normalized[j] {
 			details = append(details, fmt.Sprintf("column %s cell %s / %s", column, supersedeCellText(lf.cells[j]), supersedeCellText(rf.cells[j])))
 			columns = append(columns, pgmigrate.TableColumn{Table: strings.TrimPrefix(table, "public."), Column: column})
 		}
