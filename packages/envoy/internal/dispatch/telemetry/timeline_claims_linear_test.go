@@ -21,26 +21,26 @@ var claimsLinearColumns = map[string]string{
 		"kind, segment, state, person, detail, ref, open",
 }
 
-type claimViewControl struct {
+type viewControl struct {
 	what         string
 	replacements []string
 }
 
 var (
-	stageVisitsWideControls = []claimViewControl{
+	stageVisitsWideControls = []viewControl{
 		{"counts a claim state's start as its end", []string{"multiIf(e.3 = 3, 1, e.3 = 0, -1, 0)", "multiIf(e.3 = 3, 1, 0)"}},
 	}
-	stageVisitsEdgeControls = []claimViewControl{
+	stageVisitsEdgeControls = []viewControl{
 		{"reads no claim state that ends before it starts", []string{
 			"arrayFilter((c, ok) -> NOT ok, claims, ordered_claims) AS disordered_claims", "arrayFilter((c, ok) -> 0, claims, ordered_claims) AS disordered_claims"}},
 		{"reads a visit that ends before it starts against no state but those", []string{
 			"assumeNotNull(y.started_at), claims),", "assumeNotNull(y.started_at), disordered_claims),"}},
 	}
-	issueIntervalsWideControls = []claimViewControl{
+	issueIntervalsWideControls = []viewControl{
 		{"labels a moment by a claim that starts after it", []string{"f <= b AND t > b", "t > b"}},
 		{"labels a moment by the bound after it", []string{"arrayFill(e -> e.2 = 0, by_time)", "arrayReverseFill(e -> e.2 = 0, by_time)"}},
 	}
-	issueIntervalsEdgeControls = []claimViewControl{
+	issueIntervalsEdgeControls = []viewControl{
 		{"starts its bounds at 1970", []string{"[cuts[1]]", "[toDateTime64(0, 3, 'UTC')]"}},
 	}
 )
@@ -107,30 +107,29 @@ func claimViewStore(t *testing.T, project string) *telemetrytest.Store {
 	return store
 }
 
-func claimViewMatchesFormer(t *testing.T, view, project string, controls []claimViewControl) *telemetrytest.Store {
+func claimViewMatchesFormer(t *testing.T, view, project string, controls []viewControl) *telemetrytest.Store {
 	t.Helper()
 	store := claimViewStore(t, project)
-	differ := func(t *testing.T) (rows, missing, extra int) {
+	viewMatchesFormer(t, store, view, claimsLinearFormer, claimsLinearColumns[view], project, controls)
+	return store
+}
+
+func viewMatchesFormer(t *testing.T, store *telemetrytest.Store, view, former, columns, project string, controls []viewControl) {
+	t.Helper()
+	formerRows := viewRows(t, store, viewBeside(t, store, view, former, "_former"), columns, project)
+	differ := func() (total, missing, extra int) {
 		t.Helper()
-		read := func(name string) string {
-			return "SELECT " + claimsLinearColumns[view] + " FROM events." + name + " WHERE project = '" + project + "'"
+		rows := viewRows(t, store, "events."+view, columns, project)
+		for row, n := range rows {
+			total += n
+			extra += max(n-formerRows[row], 0)
 		}
-		answer := store.Query(t, telemetrytest.Admin, "SELECT sum(l), sumIf(f - l, f > l), sumIf(l - f, l > f) FROM ("+
-			"SELECT h, countIf(side = 1) AS l, countIf(side = 2) AS f FROM ("+
-			"SELECT sipHash128(toString(tuple(*))) AS h, 1 AS side FROM ("+read(view)+") UNION ALL "+
-			"SELECT sipHash128(toString(tuple(*))), 2 FROM ("+read(view+"_former")+")) GROUP BY h)")
-		var figures [3]int
-		for i, field := range strings.Split(answer, "\t") {
-			value, err := strconv.Atoi(field)
-			if err != nil || i >= len(figures) {
-				t.Fatalf("the comparison of events.%s of %s answered %q", view, project, answer)
-			}
-			figures[i] = value
+		for row, n := range formerRows {
+			missing += max(n-rows[row], 0)
 		}
-		return figures[0], figures[1], figures[2]
+		return total, missing, extra
 	}
-	viewBeside(t, store, view, claimsLinearFormer, "_former")
-	rows, missing, extra := differ(t)
+	rows, missing, extra := differ()
 	t.Logf("events.%s of %s: %d rows; %d of the former view's rows missing, %d rows it lacks", view, project, rows, missing, extra)
 	if rows == 0 {
 		t.Errorf("events.%s of %s gives no row to compare", view, project)
@@ -141,7 +140,7 @@ func claimViewMatchesFormer(t *testing.T, view, project string, controls []claim
 	var restore func()
 	for _, control := range controls {
 		restore = changedView(t, store, view, control.replacements...)
-		_, missing, extra := differ(t)
+		_, missing, extra := differ()
 		t.Logf("control: events.%s that %s: %d of the former view's rows missing, %d rows it lacks", view, control.what, missing, extra)
 		if missing == 0 && extra == 0 {
 			t.Errorf("control: events.%s that %s still gives the former view's rows of %s", view, control.what, project)
@@ -150,7 +149,21 @@ func claimViewMatchesFormer(t *testing.T, view, project string, controls []claim
 	if restore != nil {
 		restore()
 	}
-	return store
+}
+
+func viewRows(t *testing.T, store *telemetrytest.Store, view, columns, project string) map[string]int {
+	t.Helper()
+	rows := map[string]int{}
+	for line := range strings.Lines(store.Query(t, telemetrytest.Admin, "SELECT hex(sipHash128(toString(tuple(*)))), count() FROM ("+
+		"SELECT "+columns+" FROM "+view+" WHERE project = '"+project+"') GROUP BY 1")) {
+		row, times, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+		n, err := strconv.Atoi(times)
+		if err != nil {
+			t.Fatalf("the rows of %s of %s answered %q", view, project, line)
+		}
+		rows[row] = n
+	}
+	return rows
 }
 
 func TestTheRefreshStoresIssuesOfManyClaimStatesAndWaitsUnder256MiB(t *testing.T) {
