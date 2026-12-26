@@ -7,10 +7,16 @@
       },
       "type": "array"
     },
+    "close_sequence": {
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
+    },
     "disposition": {
       "enum": [
         "verified",
         "ordinary",
+        "cancelled",
         null
       ],
       "type": [
@@ -18,7 +24,13 @@
         "string"
       ]
     },
+    "folded_into": {
+      "type": "string"
+    },
     "issue": {
+      "type": "string"
+    },
+    "reason": {
       "type": "string"
     },
     "request": {

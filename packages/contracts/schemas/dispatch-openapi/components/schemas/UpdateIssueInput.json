@@ -84,6 +84,12 @@
         "array"
       ]
     },
+    "fold_reason": {
+      "type": "string"
+    },
+    "folded_into": {
+      "type": "string"
+    },
     "labels": {
       "items": {
         "type": "string"

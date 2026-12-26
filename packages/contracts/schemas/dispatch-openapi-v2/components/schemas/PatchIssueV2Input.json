@@ -96,6 +96,12 @@
         "array"
       ]
     },
+    "fold_reason": {
+      "type": "string"
+    },
+    "folded_into": {
+      "type": "string"
+    },
     "include_children": {
       "type": "boolean"
     },
