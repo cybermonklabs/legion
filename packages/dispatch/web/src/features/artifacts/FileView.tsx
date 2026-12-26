@@ -92,7 +92,7 @@ export function FileView({
     case "pdf":
       return (
         <Suspense fallback={<FileLine words={loading(artifact.name)} />}>
-          <PdfView key={`${artifact.id}:${version.number}`} artifact={artifact} version={version} />
+          <PdfView artifact={artifact} version={version} />
         </Suspense>
       );
     case "text":
