@@ -20,5 +20,4 @@ go_test(
         "rechook_test.go",
     ],
     embed = [":rechook"],
-    deps = ["//packages/envoy/testwait"],
 )

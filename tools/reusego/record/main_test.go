@@ -135,7 +135,7 @@ func TestTheCommandRefusesFlagsItCannotUse(t *testing.T) {
 		"a flag it does not know":             {args: append(flagsFor(t.TempDir(), "-nothing"), rawDirectory(t)), want: "flag provided but not defined"},
 		"a store that is no absolute path":    {args: flagsFor("s", "raw"), want: "is not an absolute path"},
 		"the package flag it no longer takes": {args: []string{"-store", "s", "-target", target, "-package", pkgPath, "-run", "r", "-commit", commit, "-writer", writer, "raw"}, want: "flag provided but not defined"},
-		"no exit status":                      {args: []string{"-store", "s", "-target", target, "-run", "r", "-commit", commit, "-writer", writer, "raw"}, want: "needs -exit"},
+		"no exit status":                      {args: []string{"-store", filepath.Join(t.TempDir(), "store"), "-target", target, "-run", "r", "-commit", commit, "-writer", writer, rawDirectory(t)}, want: "needs -exit"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			notes := &strings.Builder{}

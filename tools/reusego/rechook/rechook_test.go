@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"runtime/pprof"
 	"slices"
 	"strconv"
@@ -13,21 +14,14 @@ import (
 	"sync"
 	"testing"
 	"unsafe"
-
-	"github.com/sjawhar/envoy/testwait"
 )
 
-// TestMain gives the process a directory to record into, which it reads once as it starts.
-func TestMain(m *testing.M) {
-	dir, err := os.MkdirTemp("", "rechook")
-	if err != nil {
-		os.Stderr.WriteString(err.Error() + "\n")
-		os.Exit(1)
-	}
-	raw.dir = dir
-	code := testwait.Run(m)
-	os.RemoveAll(dir)
-	os.Exit(code)
+// The hook reads the directory it records into as the process starts, and each test that writes
+// gives itself one; this keeps a write that no test meant out of the working directory. It is no
+// TestMain, which the repository runs through testwait: under the recorder's setting every package
+// outside this one is rewritten to import this one, so this test binary may import none of them.
+func init() {
+	raw.dir = filepath.Join(os.TempDir(), "rechook-"+strconv.Itoa(os.Getpid()))
 }
 
 func recordInto(t *testing.T) func() []map[string]any {
