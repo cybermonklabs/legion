@@ -27,6 +27,59 @@ test("a deletion a read shows for a row the pages still carry reads deleted", ()
   expect(view.result.current.get(parent.id)).toBe("deleted");
 });
 
+test("a one-page read that omits a thread keeps it standing, and an unread older page is what leaves it unknown", async () => {
+  const parent = conversationComment("parent", "Parent", "2026-09-20T00:00:00Z", alice);
+  const beside = conversationComment("beside", "Beside", "2026-09-20T00:01:00Z", alice);
+  const reads = stubLists({ comments: [parent, beside] });
+  const client = newQueryClient();
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const listing = () => {
+    const pages = useConversationThreadPages("CORE-1");
+    return {
+      drawn: pages.commentRows.map((row) => row.id),
+      hasOlder: pages.hasOlder,
+      listed: useListedReplies("CORE-1", [], pages.commentRows, pages.carriedIds),
+    };
+  };
+  try {
+    const view = renderHook(listing, { wrapper });
+    await waitFor(() => expect(view.result.current.listed.get(parent.id)).toBe("standing"));
+
+    reads.lists.comments = [beside];
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["comments", "CORE-1"] });
+    });
+    await waitFor(() => expect(view.result.current.listed.get(beside.id)).toBe("standing"));
+    expect({
+      carried: view.result.current.drawn.includes(parent.id),
+      hasOlder: view.result.current.hasOlder,
+      neverSeen: view.result.current.listed.get("no-such-comment"),
+      parent: view.result.current.listed.get(parent.id),
+    }).toStrictEqual({ carried: true, hasOlder: false, neverSeen: undefined, parent: "standing" });
+
+    reads.lists.comments = [
+      ...Array.from({ length: 30 }, (_, index) =>
+        conversationComment(
+          `newer-${index}`,
+          `Newer ${index}`,
+          `2026-09-22T00:${String(index).padStart(2, "0")}:00Z`,
+          alice
+        )
+      ),
+      beside,
+    ];
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["comments", "CORE-1"] });
+    });
+    await waitFor(() => expect(view.result.current.hasOlder).toBe(true));
+    await waitFor(() => expect(view.result.current.listed.get(parent.id)).toBeUndefined());
+    view.unmount();
+  } finally {
+    reads.restore();
+  }
+});
+
 test("a parent no read confirms is still unconfirmed when the Conversation is opened again", async () => {
   const parent = conversationComment("parent", "Parent", "2026-09-24T00:00:00Z", alice);
   const others = Array.from({ length: 26 }, (_, index) =>
