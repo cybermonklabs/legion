@@ -245,7 +245,16 @@ func (r *scopedCostRig) coldConnections(t *testing.T) {
 			conn.Release()
 		}
 	}
-	closeIdle(r.pool)
+	// The counted pool holds one connection. Acquire it even if a quiet pool is
+	// temporarily lending it to pgx's health check.
+	previous, err := r.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire the counted connection to retire it: %v", err)
+	}
+	previousPID := previous.Conn().PgConn().PID()
+	if err := previous.Hijack().Close(ctx); err != nil {
+		t.Fatalf("retire the counted connection: %v", err)
+	}
 	for _, open := range []func() (*pgxpool.Pool, error){r.pool.Rooms, r.pool.RoomAppends, r.pool.Compaction, r.pool.Horizon} {
 		separate, err := open()
 		if err != nil {
@@ -264,7 +273,11 @@ func (r *scopedCostRig) coldConnections(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial the counted connection: %v", err)
 	}
+	replacementPID := conn.Conn().PgConn().PID()
 	conn.Release()
+	if replacementPID == previousPID {
+		t.Fatalf("the counted connection reused backend %d after retirement", previousPID)
+	}
 }
 
 type scopedCostRequest struct{}
