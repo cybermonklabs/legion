@@ -45,6 +45,8 @@ The worker image and `npm install -g @sjawhar/pi-envoy` supply three commands:
   For a peer boundary check, set `OMP_SESSION_STORE_EXPECTED_OWNER` and `OMP_SESSION_STORE_EXPECTED_DATABASE` from the fixture configuration.
   Pass a hash the peer can read as `--unassigned <hash>`.
   Run the historical unassigned-row check separately, without peer options.
+  Run `--checks alternate --path <path>` on an assigned disposable transcript.
+  The check appends a blank line while holding each lease. It does not change the session header.
 
 The manually dispatched `Session Store Provider Fault Image` workflow accepts `fixture=staging`.
 Use the digest in its summary to copy `/session-front-door-fault-fullbuffer.js` into the isolated

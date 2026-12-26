@@ -23,6 +23,7 @@ import {
 } from "./client";
 import { commandFailure } from "./command-config";
 import { holderFile, LEASE_TIMINGS, newHolder, publishHolder } from "./leases";
+import { appendID } from "./provider";
 
 const usage =
   "Usage: omp-session-store-check --session <id> --checks <name> [--peer-session <id> --peer-stem <stem>] [--path <path>]... [--unassigned <path or image hash>]... [--clock-offset-ms <n>]";
@@ -713,72 +714,108 @@ async function lease(check: Check, holderPath: string): Promise<void> {
   }
 }
 
+// A blank JSONL line changes the stored bytes without adding a turn or
+// replacing the original header, entry tree, or image references.
+async function alternateAppend(check: Check, path: string, phase: string) {
+  const content = "\n";
+  const sentAt = Date.now();
+  const row = await check.send("read", { path });
+  const size = row.body.size;
+  const matches =
+    row.status === 200 &&
+    row.body.found === true &&
+    typeof size === "number" &&
+    Number.isSafeInteger(size) &&
+    size > 0;
+  check.record(`alternate-${phase}-read`, sentAt, row, () => matches, {
+    path,
+    ...(matches ? { bytes: size } : {}),
+  });
+  if (!matches) return undefined;
+  return {
+    ...check.wire,
+    path,
+    content,
+    expectedSize: size,
+    mtimeMs: Date.now(),
+    opId: appendID(path, size, content),
+  };
+}
+
 async function alternate(check: Check, path: string): Promise<void> {
   const wire = check.wire;
-  const write = { ...wire, path, content: textFor(), mtimeMs: Date.now() };
   const first = await check.claim("alternate-first-claim");
-  await check.step("alternate-reserve", "reserve", { ...wire, path }, 200, { path });
-  const expires =
-    (typeof first.body.heartbeatAt === "number" ? first.body.heartbeatAt : Date.now()) +
-    LEASE_TIMINGS.expiryMs;
-  check.event("alternate-pause-scheduled", { path, expiresAt: expires });
-  await Bun.sleep(Math.max(0, expires - Date.now() - 1500));
-  check.event("alternate-fence-start", { path });
-  await check.step(
-    "alternate-fenced-write",
-    "write",
-    write,
-    200,
-    { path },
-    { headers: { "Omp-Probe": "pause_after_fence;release_after_ms=4000" } }
-  );
-  const deadline = performance.now() + 45_000;
-  const query = () => ({ ...wire, clientTimeMs: clock(check.offset) });
-  check.event("alternate-await-direct", { path });
-  let direct: Result;
-  let directSentAt: number;
-  do {
-    directSentAt = Date.now();
-    direct = await check.send("lease", query());
-    if (leaseIs(true, false)(direct)) break;
-    await Bun.sleep(250);
-  } while (performance.now() < deadline);
-  check.record(
-    "alternate-direct-holder",
-    directSentAt,
-    direct,
-    leaseIs(true, false),
-    leaseDetail(direct)
-  );
-  await check.step("alternate-stale-write", "write", write, "LEASE_LOST", { path });
-  check.event("alternate-await-takeover", { path });
-  const claimDeadline = performance.now() + 45_000;
-  let claim: Result;
-  let claimSentAt: number;
-  do {
-    claimSentAt = Date.now();
-    claim = await check.send("claim", { ...query(), host: hostname(), pid: process.pid });
+  if (first.status !== 200) return;
+  try {
+    const old = await alternateAppend(check, path, "old");
+    if (!old) return;
+    const expires =
+      (typeof first.body.heartbeatAt === "number" ? first.body.heartbeatAt : Date.now()) +
+      LEASE_TIMINGS.expiryMs;
+    check.event("alternate-pause-scheduled", { path, expiresAt: expires });
+    await Bun.sleep(Math.max(0, expires - Date.now() - 1500));
+    check.event("alternate-fence-start", { path });
+    await check.step(
+      "alternate-fenced-write",
+      "append",
+      old,
+      200,
+      { path },
+      { headers: { "Omp-Probe": "pause_after_fence;release_after_ms=4000" } }
+    );
+    const deadline = performance.now() + 45_000;
+    const query = () => ({ ...wire, clientTimeMs: clock(check.offset) });
+    check.event("alternate-await-direct", { path });
+    let direct: Result;
+    let directSentAt: number;
+    do {
+      directSentAt = Date.now();
+      direct = await check.send("lease", query());
+      if (leaseIs(true, false)(direct)) break;
+      await Bun.sleep(250);
+    } while (performance.now() < deadline);
     check.record(
-      "alternate-claim-attempt",
+      "alternate-direct-holder",
+      directSentAt,
+      direct,
+      leaseIs(true, false),
+      leaseDetail(direct)
+    );
+    if (!leaseIs(true, false)(direct)) return;
+    const stale = await alternateAppend(check, path, "stale");
+    if (!stale) return;
+    await check.step("alternate-stale-write", "append", stale, "LEASE_LOST", { path });
+    check.event("alternate-await-takeover", { path });
+    const claimDeadline = performance.now() + 45_000;
+    let claim: Result;
+    let claimSentAt: number;
+    do {
+      claimSentAt = Date.now();
+      claim = await check.send("claim", { ...query(), host: hostname(), pid: process.pid });
+      check.record(
+        "alternate-claim-attempt",
+        claimSentAt,
+        claim,
+        (r) => r.status === 200 || r.code === "LEASE_HELD",
+        serverTimes(claim, "heartbeatAt", "acquiredAt")
+      );
+      if (claim.status === 200) break;
+      await Bun.sleep(250);
+    } while (performance.now() < claimDeadline);
+    check.record(
+      "alternate-new-claim",
       claimSentAt,
       claim,
-      (r) => r.status === 200 || r.code === "LEASE_HELD",
+      200,
       serverTimes(claim, "heartbeatAt", "acquiredAt")
     );
-    if (claim.status === 200) break;
-    await Bun.sleep(250);
-  } while (performance.now() < claimDeadline);
-  check.record(
-    "alternate-new-claim",
-    claimSentAt,
-    claim,
-    200,
-    serverTimes(claim, "heartbeatAt", "acquiredAt")
-  );
-  if (claim.status === 200) {
+    if (claim.status !== 200) return;
     check.startHeartbeat();
+    const next = await alternateAppend(check, path, "new");
+    if (next) await check.step("alternate-new-write", "append", next, 200, { path });
     // Keep the new holder live while the driver attempts the old direct writer's write.
     await Bun.sleep(LEASE_TIMINGS.heartbeatMs);
+  } finally {
     await check.release("alternate-release");
   }
 }

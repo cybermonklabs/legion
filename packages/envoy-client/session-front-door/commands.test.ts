@@ -162,6 +162,38 @@ test("check refuses production before opening files and executes every own step 
   );
 });
 
+test("alternate refuses a missing root without creating a transcript", async () => {
+  const mutations: string[] = [];
+  const door = fixture.serve(async (request) => {
+    const op = new URL(request.url).pathname;
+    const body = await request.json();
+    if (op === "/v1/claim") return Response.json({ heartbeatAt: 0 });
+    if (op === "/v1/lease") return Response.json({ held: true, mine: false });
+    if (op === "/v1/release" || op === "/v1/heartbeat") return Response.json({});
+    expect(body.path).toBe(transcript);
+    if (op === "/v1/read") {
+      return Response.json({ code: "NOT_FOUND" }, { status: 404 });
+    }
+    mutations.push(op);
+    return Response.json({});
+  });
+  const result = await command(
+    "check",
+    ["--session", session, "--checks", "alternate", "--path", transcript],
+    door.environment()
+  );
+  expect(result.exit).toBe(1);
+  expect(mutations).toEqual([]);
+  const steps = result.stdout
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(steps).toContainEqual(
+    expect.objectContaining({ step: "alternate-old-read", status: 404, code: "NOT_FOUND" })
+  );
+  expect(steps.at(-1)).toMatchObject({ step: "alternate-release", status: 200 });
+});
+
 test("boundary requires the configured peer scope and detects a leaked owner or image", async () => {
   const peer = "peer-fixture";
   const peerStem = `/tmp/2026-01-01T00-00-00-000Z_${peer}`;
