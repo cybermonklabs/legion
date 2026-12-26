@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The secrets broker can publish the public keys that verify its Google session assertions to a
+  Secret Manager secret, and logs a receipt for each version it reads back. Publication is off
+  until `BROKER_GOOGLE_SESSION_JWKS` and `BROKER_GOOGLE_SESSION_DEPLOYMENT` are set. The broker
+  now issues assertions only for the `google-session` secrets `BROKER_GOOGLE_SESSION_ISSUE` names,
+  so it issues none until that is set.
+time: 2026-12-26T20:04:11Z
+custom:
+    Issue: INFRA-10049

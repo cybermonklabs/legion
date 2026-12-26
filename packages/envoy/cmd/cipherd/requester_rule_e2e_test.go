@@ -878,7 +878,7 @@ func proxyOneTunnel(g *fakeGoogle, client net.Conn, upstream string) {
 	_, _ = io.Copy(client, server)
 }
 
-func fakeGoogleCertificate(t *testing.T, host string) (caPEM []byte, leaf tls.Certificate) {
+func fakeGoogleCertificate(t *testing.T, hosts ...string) (caPEM []byte, leaf tls.Certificate) {
 	t.Helper()
 	authorityKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -907,8 +907,8 @@ func fakeGoogleCertificate(t *testing.T, host string) (caPEM []byte, leaf tls.Ce
 	}
 	server := &x509.Certificate{
 		SerialNumber: big.NewInt(2),
-		Subject:      pkix.Name{CommonName: host},
-		DNSNames:     []string{host},
+		Subject:      pkix.Name{CommonName: hosts[0]},
+		DNSNames:     hosts,
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(24 * time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,

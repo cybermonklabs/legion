@@ -1,4 +1,4 @@
--- packages/envoy/internal/cipher/store/migrations/0074_google_session_publications.up.sql
+-- packages/envoy/internal/cipher/store/migrations/0073_google_session_publications.up.sql
 -- A broker publishes the public keys that verify its Google session assertions to a Secret
 -- Manager secret by adding a version. addVersion carries no request id, so a lost answer leaves
 -- the caller unable to tell a version it made from one it did not
@@ -8,8 +8,9 @@
 --
 -- google_session_publications holds one row per destination, which is what lets a replica decide
 -- without guessing. verified is the newest version number this broker read back by number and
--- found holding exactly the keys it meant to publish, 0 before any; version numbers start at 1 and
--- increment, so a search for a version this broker made starts at verified + 1
+-- found holding exactly the keys it meant to publish, 0 before any. Version numbers start at 1 and
+-- increment, so the version an add made is above the one its claim was taken against, and a search
+-- for it starts at intent_verified + 1. verified can have passed it already
 -- (https://docs.cloud.google.com/secret-manager/docs/reference/rest/v1/projects.secrets.versions#SecretVersion).
 --
 -- intent_digest is the SHA-256 of a document a replica is about to add, written and committed

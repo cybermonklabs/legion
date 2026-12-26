@@ -653,7 +653,7 @@ func main() {
 	}
 	go sweeper.Run(ctx)
 	go keySets.PublishAll(serving, current)
-	go keySets.PublishEvery(serving, current, policyRefresh)
+	go keySets.PublishEvery(serving, current, time.Duration(policyRefresh/time.Second)*cfg.TimeUnit())
 	close(serveStarted)
 	clock := newServingClock(cfg, enr, rereadRate.SetReplicas)
 	go clock.Run(serving)

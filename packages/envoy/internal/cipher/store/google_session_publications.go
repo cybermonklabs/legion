@@ -27,7 +27,6 @@ type GoogleSessionPublication struct {
 	At             time.Time
 }
 
-// Outstanding is whether an add may have landed whose outcome nothing has settled.
 func (p GoogleSessionPublication) Outstanding() bool { return len(p.Intent) > 0 }
 
 func googleSessionPublicationLock(secret string) string {
@@ -54,16 +53,24 @@ func (s *Store) GoogleSessionPublication(ctx context.Context, secret string) (Go
 // send. It refuses while another add is outstanding, and refuses where verified has moved since
 // the caller read it, so two replicas that both decided to publish cannot both send.
 //
+// recheck runs once this call holds the destination's lock and before it writes anything. A caller
+// may have waited for that lock while its deployment or its signer moved, and an error of recheck
+// leaves the row as it was. The transaction holds a connection for as long as recheck runs, so
+// recheck must end with ctx.
+//
 // The claim is committed before the add leaves, because the advisory lock ends at this COMMIT and
 // cannot be held across the call. The committed row, not the lock, is what keeps the other
 // replicas from sending.
-func (s *Store) ClaimGoogleSessionPublication(ctx context.Context, secret, by, claim string, digest []byte, verified int64, now time.Time) (bool, error) {
+func (s *Store) ClaimGoogleSessionPublication(ctx context.Context, secret, by, claim string, digest []byte, verified int64, now time.Time, recheck func(context.Context) error) (bool, error) {
 	if len(digest) != 32 || by == "" || claim == "" {
 		return false, errors.New("a publication claim needs a 32-byte digest, a replica name and a claim id")
 	}
 	claimed := false
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, googleSessionPublicationLock(secret)); err != nil {
+			return err
+		}
+		if err := recheck(ctx); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `insert into google_session_publications

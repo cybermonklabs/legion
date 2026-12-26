@@ -14,7 +14,6 @@ package jwkspublish
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto"
 	"crypto/rsa"
@@ -24,7 +23,6 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +32,8 @@ import (
 	gax "github.com/googleapis/gax-go/v2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/sjawhar/envoy/googlesessionkeys"
 )
 
 // DefaultTimeout bounds one publication: every Cloud KMS read and every Secret Manager call it
@@ -53,14 +53,6 @@ var (
 	ErrElsewhere = fmt.Errorf("%w: another replica is publishing to this destination", ErrPublish)
 )
 
-// Pair is one verification key: the key id assertions carry in their header, and the Cloud KMS
-// key version whose public key verifies them. The deployment configures the pairs; the broker
-// never lists a key's enabled versions to find them.
-type Pair struct {
-	Kid        string `json:"kid"`
-	KeyVersion string `json:"kms_key_version"`
-}
-
 // Publication is one destination and the exact keys a verifier must hold for it.
 type Publication struct {
 	// Name is the stored google-session secret whose assertions these keys verify.
@@ -69,7 +61,12 @@ type Publication struct {
 	Secret string
 	// Pairs are the verification keys. The document orders them by key id and then key version,
 	// so their order here changes nothing that is published.
-	Pairs []Pair
+	Pairs []googlesessionkeys.Pair
+	// Revision is the commit of the deployment that configured this key set, which the receipt
+	// carries so a reviewer can compare the published keys with the deployment they approved.
+	// A publication without one is refused: a receipt naming no deployment names nothing a
+	// reviewer can pin a provider change to.
+	Revision string
 }
 
 // Document is one publication's content. It carries one entry per verification key, and names no
@@ -78,7 +75,6 @@ type Document struct {
 	Keys []Entry `json:"keys"`
 }
 
-// Entry is one verification key and the Cloud KMS key version it was read from.
 type Entry struct {
 	KeyVersion string `json:"kms_key_version"`
 	JWK        JWK    `json:"jwk"`
@@ -94,7 +90,6 @@ type JWK struct {
 	E   string `json:"e"`
 }
 
-// NewJWK is the public half of an RSA signing key as a verifier reads it.
 func NewJWK(kid string, public *rsa.PublicKey) JWK {
 	return JWK{
 		Kty: "RSA",
@@ -133,18 +128,22 @@ type Held struct {
 	Intent   []byte
 	Claim    string
 	Against  int64
+	// By is the replica that holds the claim and At is when it took it. They tell an add that may
+	// still be in flight from one that nothing is working on.
+	By string
+	At time.Time
 }
 
 // State is the durable record that lets a replica decide without guessing. Every transition is a
 // locked transaction of its own: the advisory lock that serializes one ends at its COMMIT, so the
 // committed row, not the lock, is what keeps the other replicas from adding.
 type State interface {
-	// Publication reads the destination's row.
 	Publication(ctx context.Context, secret string) (Held, error)
 	// Claim records, before any add is sent, that this replica will add a document of this digest
 	// under this claim id. It answers false where an intent is already outstanding, or where
-	// verified has moved since the caller read it.
-	Claim(ctx context.Context, secret, by, claim string, digest []byte, verified int64, now time.Time) (bool, error)
+	// verified has moved since the caller read it. It runs recheck once it holds the lock and
+	// before it writes, and an error of recheck claims nothing.
+	Claim(ctx context.Context, secret, by, claim string, digest []byte, verified int64, now time.Time, recheck func(context.Context) error) (bool, error)
 	// Resolve records a version read back by number holding exactly the published bytes, and
 	// clears the named claim, which it matches by id and by the verified value it was taken
 	// against so a replaced writer's late answer cannot clear its replacement's.
@@ -154,7 +153,6 @@ type State interface {
 	Refuse(ctx context.Context, secret, claim string, against int64, now time.Time) error
 }
 
-// Publisher publishes a broker's verification keys.
 type Publisher struct {
 	Keys    PublicKeys
 	Secrets Versions
@@ -162,9 +160,10 @@ type Publisher struct {
 	// Replica names this process in a claim, so an operator reading a stopped publication knows
 	// which one held it.
 	Replica string
-	// Recheck reads the live configuration and stored value again. It runs after the keys are
-	// read and before the add is sent, and once more before a receipt is returned, so a binding
-	// that moved underneath a publication neither adds a version nor certifies one.
+	// Recheck reads the live configuration and stored value again. It runs under the lock that
+	// serializes a claim, before the claim is written and the add is sent, and once more before a
+	// receipt is returned, so a binding that moved underneath a publication, or while it waited for
+	// that lock, neither adds a version nor certifies one.
 	Recheck func(ctx context.Context, pub Publication) error
 	Now     func() time.Time
 	Timeout time.Duration
@@ -190,12 +189,13 @@ func (o Outcome) String() string {
 // Receipt names what a verifier may be pinned to. It exists only where the broker read the
 // numbered version back and found exactly the keys it meant to publish.
 type Receipt struct {
-	Name    string
-	Secret  string
-	Version string
-	Number  string
-	Keys    []KeyReceipt
-	Outcome Outcome
+	Name     string
+	Secret   string
+	Version  string
+	Number   string
+	Revision string
+	Keys     []KeyReceipt
+	Outcome  Outcome
 }
 
 // KeyReceipt is one published key, as a reviewer compares it with the deployment they approved.
@@ -231,8 +231,16 @@ func (p Publisher) Publish(ctx context.Context, pub Publication) (Receipt, error
 		return Receipt{}, fmt.Errorf("%w: read the recorded state of %s: %w", ErrPublish, pub.Secret, err)
 	}
 	if len(held.Intent) > 0 {
-		if held, err = p.settle(ctx, pub, held); err != nil {
-			return Receipt{}, err
+		settled, settleErr := p.settle(ctx, pub, held)
+		switch {
+		case settleErr == nil:
+			held = settled
+		case errors.Is(settleErr, ErrUncertain) && held.By != "" && held.By != p.Replica && p.now().Sub(held.At) < p.timeout():
+			// The other replica's add may still be in flight. A later check finds its version, or a
+			// claim old enough to report.
+			return Receipt{}, ErrElsewhere
+		default:
+			return Receipt{}, settleErr
 		}
 	}
 	number, stored, err := p.reconcile(ctx, pub, held.Verified)
@@ -242,7 +250,22 @@ func (p Publisher) Publish(ctx context.Context, pub Publication) (Receipt, error
 	outcome, claim, against := Unchanged, "", int64(0)
 	if !bytes.Equal(stored, want) {
 		claim, against = uuid.NewString(), held.Verified
-		if number, err = p.publish(ctx, pub, claim, against, digest[:], want); err != nil {
+		number, err = p.publish(ctx, pub, claim, against, digest[:], want)
+		if errors.Is(err, ErrUncertain) {
+			// The answer to the add was lost. The version those exact bytes made, if the add
+			// landed, is the evidence that settles the record, and it can be read now: leaving
+			// it for a later check would hold a published version uncertified while nothing
+			// else could add. Where no version carries them, the add is unsettled as before.
+			//
+			// This keeps the publication's own deadline. Another replica takes a claim older than
+			// that for one nothing is working on, so nothing may work on it for longer.
+			if settled, settleErr := p.settle(ctx, pub, Held{
+				Verified: against, Intent: digest[:], Claim: claim, Against: against,
+			}); settleErr == nil {
+				number, err = settled.Verified, nil
+			}
+		}
+		if err != nil {
 			return Receipt{}, err
 		}
 		outcome = Added
@@ -257,26 +280,33 @@ func (p Publisher) Publish(ctx context.Context, pub Publication) (Receipt, error
 		return Receipt{}, fmt.Errorf("%w: record version %d of %s as verified: %w", ErrPublish, number, pub.Secret, err)
 	}
 	return Receipt{
-		Name:    pub.Name,
-		Secret:  pub.Secret,
-		Version: pub.version(number),
-		Number:  strconv.FormatInt(number, 10),
-		Keys:    keys,
-		Outcome: outcome,
+		Name:     pub.Name,
+		Secret:   pub.Secret,
+		Version:  pub.version(number),
+		Number:   strconv.FormatInt(number, 10),
+		Revision: pub.Revision,
+		Keys:     keys,
+		Outcome:  outcome,
 	}, nil
 }
 
 // settle looks for the version an outstanding intent may have made. It clears the intent only by
 // finding those exact bytes under a number. Not finding them settles nothing: the add may commit
 // after the search passed the number it will take.
+//
+// The search starts above the version the intent was taken against, not above the row's current
+// verified. Those differ whenever another replica certified a version while this intent stood:
+// Resolve advances verified by greatest() on its unchanged path without clearing an intent it
+// does not own, so a search from verified would step over the very version this add made and
+// strand an intent that nothing could then clear.
 func (p Publisher) settle(ctx context.Context, pub Publication, held Held) (Held, error) {
-	for number := held.Verified + 1; ; number++ {
+	for number := held.Against + 1; ; number++ {
 		data, found, err := p.read(ctx, pub, number)
 		if err != nil {
 			return held, err
 		}
 		if !found {
-			return held, fmt.Errorf("%w: %s holds no version above %d carrying the add recorded for it, which does not show that add did not land", ErrUncertain, pub.Secret, held.Verified)
+			return held, fmt.Errorf("%w: %s holds no version above %d carrying the add recorded under the claim %s, which does not show that add did not land", ErrUncertain, pub.Secret, held.Against, held.Claim)
 		}
 		if sum := sha256.Sum256(data); bytes.Equal(sum[:], held.Intent) {
 			if err := p.State.Resolve(ctx, pub.Secret, held.Claim, held.Against, number, p.now()); err != nil {
@@ -315,7 +345,8 @@ func (p Publisher) reconcile(ctx context.Context, pub Publication, verified int6
 }
 
 // read is one version by its number. A version that is absent answers found false; one that
-// cannot be read answers an error, since an unreadable version is not an absent one.
+// cannot be read answers an error, since an unreadable version is not an absent one. A disabled
+// version is unreadable: adding its keys again would undo what a person did by disabling it.
 func (p Publisher) read(ctx context.Context, pub Publication, number int64) ([]byte, bool, error) {
 	name := pub.version(number)
 	answer, err := p.Secrets.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: name}, once)
@@ -330,14 +361,18 @@ func (p Publisher) read(ctx context.Context, pub Publication, number int64) ([]b
 	return answer.GetPayload().GetData(), true, nil
 }
 
-// publish claims the destination, rechecks the deployment, and sends one add. The claim is
-// committed first: a replica that stops between the claim and the add leaves an intent that only
-// evidence clears, which is the cost of never adding twice.
+// publish claims the destination, rechecking the deployment as it does, and sends one add. The
+// claim is committed first: a replica that stops between the claim and the add leaves an intent
+// that only evidence clears, which is the cost of never adding twice.
 func (p Publisher) publish(ctx context.Context, pub Publication, claim string, verified int64, digest, want []byte) (int64, error) {
-	if err := p.recheck(ctx, pub); err != nil {
-		return 0, err
+	var moved error
+	claimed, err := p.State.Claim(ctx, pub.Secret, p.Replica, claim, digest, verified, p.now(), func(ctx context.Context) error {
+		moved = p.recheck(ctx, pub)
+		return moved
+	})
+	if moved != nil {
+		return 0, moved
 	}
-	claimed, err := p.State.Claim(ctx, pub.Secret, p.Replica, claim, digest, verified, p.now())
 	if err != nil {
 		return 0, fmt.Errorf("%w: claim %s to publish: %w", ErrPublish, pub.Secret, err)
 	}
@@ -357,12 +392,37 @@ func (p Publisher) publish(ctx context.Context, pub Publication, claim string, v
 	}
 	code := status.Code(err)
 	if refused(code) {
-		if clearErr := p.State.Refuse(ctx, pub.Secret, claim, verified, p.now()); clearErr != nil {
-			return 0, fmt.Errorf("%w: add to %s was refused %s and clearing the record failed: %w", ErrUncertain, pub.Secret, code, clearErr)
+		// A refusal proves no version was made, so no later read can settle this record: it is
+		// cleared here or by a person. The publication's own deadline must not decide which.
+		if clearErr := p.clearRefused(context.WithoutCancel(ctx), pub.Secret, claim, verified); clearErr != nil {
+			return 0, fmt.Errorf("%w: add to %s was refused %s, so it made no version, and its record under the claim %s could not be cleared and blocks every later add: %w", ErrPublish, pub.Secret, code, claim, clearErr)
 		}
 		return 0, fmt.Errorf("%w: add a version of %s for %s was refused: %s", ErrPublish, pub.Secret, pub.Name, code)
 	}
 	return 0, fmt.Errorf("%w: add a version of %s for %s answered %s, so it may still land", ErrUncertain, pub.Secret, pub.Name, code)
+}
+
+const (
+	clearAttempts = 3
+	clearPause    = 200 * time.Millisecond
+	clearTimeout  = 5 * time.Second
+)
+
+// clearRefused clears the record of a refused add, trying again after a failure of the database.
+func (p Publisher) clearRefused(ctx context.Context, secret, claim string, against int64) error {
+	ctx, cancel := context.WithTimeout(ctx, clearTimeout)
+	defer cancel()
+	for attempt := 1; ; attempt++ {
+		err := p.State.Refuse(ctx, secret, claim, against, p.now())
+		if err == nil || attempt == clearAttempts {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(clearPause):
+		}
+	}
 }
 
 // refused is whether the service answered that it did no work. Every other answer, and every
@@ -407,6 +467,8 @@ func (pub Publication) valid() error {
 		return fmt.Errorf("%w: %s names no destination secret", ErrPublish, pub.Name)
 	case len(pub.Pairs) == 0:
 		return fmt.Errorf("%w: %s names no verification key", ErrPublish, pub.Name)
+	case pub.Revision == "":
+		return fmt.Errorf("%w: %s names no deployment revision, and a receipt that names no deployment names nothing a reviewer can pin", ErrPublish, pub.Name)
 	}
 	for _, pair := range pub.Pairs {
 		if pair.Kid == "" || pair.KeyVersion == "" {
@@ -446,9 +508,7 @@ func (p Publisher) now() time.Time {
 // version the deployment named, so a pair naming a version of another key, or a version that
 // holds no RSA key, publishes nothing at all rather than a partial set.
 func (p Publisher) document(ctx context.Context, pub Publication) ([]byte, []KeyReceipt, error) {
-	pairs := slices.SortedFunc(slices.Values(pub.Pairs), func(a, b Pair) int {
-		return cmp.Or(cmp.Compare(a.Kid, b.Kid), cmp.Compare(a.KeyVersion, b.KeyVersion))
-	})
+	pairs := googlesessionkeys.Ordered(pub.Pairs)
 	document := Document{Keys: make([]Entry, 0, len(pairs))}
 	receipts := make([]KeyReceipt, 0, len(pairs))
 	for _, pair := range pairs {

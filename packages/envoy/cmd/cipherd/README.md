@@ -580,6 +580,53 @@ For service account impersonation, set `service_account_impersonation.token_life
 The broker cannot enforce the lifetime of an access token that another client requests from Google IAM Credentials with the federated token.
 A failed mint ends the call without a credential.
 
+### Publish the verification keys
+
+A Google provider that cannot reach the issuer verifies with an uploaded key set.
+The broker publishes that key set to a Secret Manager secret and logs a receipt for each version it reads back.
+Publication and issuance are both off until these settings name a secret.
+
+`BROKER_GOOGLE_SESSION_JWKS` names the destination and the keys for each stored secret.
+
+```json
+{"GOOGLE_SESSION": {
+  "secret": "projects/123456789012/secrets/session-verifiers",
+  "keys": [{"kid": "sessions-1", "kms_key_version": "projects/example/locations/global/keyRings/sessions/cryptoKeys/oidc/cryptoKeyVersions/1"}]
+}}
+```
+
+Name one key, or two versions of one Cloud KMS key during a rotation.
+One of them must be the version that `BROKER_GOOGLE_SESSION_SECRETS` binds.
+Give the broker `roles/cloudkms.publicKeyViewer` on the key, and `roles/secretmanager.secretVersionAdder` and `roles/secretmanager.secretAccessor` on the destination.
+
+`BROKER_GOOGLE_SESSION_DEPLOYMENT` is the absolute path of a file that the deployment projects into the pod.
+Set it with `BROKER_GOOGLE_SESSION_JWKS`, or set neither.
+
+```json
+{"commit": "<40 lowercase hexadecimal characters>", "publications": {"GOOGLE_SESSION": {
+  "destination": "projects/123456789012/secrets/session-verifiers",
+  "pairs": "<key set digest>"
+}}}
+```
+
+Write it with the `googlesessionkeys` package, which computes the digest.
+A broker publishes and confirms a secret only where the file names the destination and the key set that the broker is configured with.
+Do not mount it through `subPath`: the kubelet does not refresh such a mount, and the broker reads the file at each publication.
+
+`BROKER_GOOGLE_SESSION_ISSUE` names the stored secrets whose assertions the broker issues.
+
+```json
+{"GOOGLE_SESSION": {
+  "pin": "7",
+  "keys": [{"kid": "sessions-1", "kms_key_version": "projects/example/locations/global/keyRings/sessions/cryptoKeys/oidc/cryptoKeyVersions/1", "thumbprint": "<RFC 7638 thumbprint>"}],
+  "enrollment": "<one verified enrollment id>"
+}}
+```
+
+Copy the `version` of the provider's receipt into `pin`, and that receipt's `keys` as they are.
+The broker issues only where `keys` holds its signing key, and it does not read the pinned version.
+`enrollment` is optional and limits issuance to that one enrollment.
+
 ## Anthropic federation grants
 
 An `anthropic-federation` secret gives a session an Anthropic access token for one organization,

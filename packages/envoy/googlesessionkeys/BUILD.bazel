@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "googlesessionkeys",
+    srcs = ["googlesessionkeys.go"],
+    importpath = "github.com/sjawhar/envoy/googlesessionkeys",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "googlesessionkeys_test",
+    srcs = ["googlesessionkeys_test.go"],
+    deps = [":googlesessionkeys"],
+)

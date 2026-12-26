@@ -380,34 +380,113 @@ func TestGoogleSessionBindingSetting(t *testing.T) {
 	}
 }
 
+func TestGoogleSessionIssueSetting(t *testing.T) {
+	t.Parallel()
+	const setting = "BROKER_GOOGLE_SESSION_ISSUE"
+	const key = "projects/acme/locations/global/keyRings/sessions/cryptoKeys/federation/cryptoKeyVersions/"
+	load := func(value string) (Config, error) {
+		e := validEnv()
+		e["BROKER_GOOGLE_SESSION_SECRETS"] = "GOOGLE_SESSION=" + key + "1"
+		e[setting] = value
+		return Load(env(e))
+	}
+	entry := func(members string) string { return `{"GOOGLE_SESSION":{` + members + `}}` }
+	applied := func(kid, version, thumbprint string) string {
+		return `"keys":[{"kid":"` + kid + `","kms_key_version":"` + version + `","thumbprint":"` + thumbprint + `"}]`
+	}
+	good := applied("sessions-1", key+"1", "a-thumbprint")
+
+	cfg, err := load(entry(`"pin":"7",` + good + `,"enrollment":"enrolment-a"`))
+	if err != nil {
+		t.Fatalf("Load of a whole entry: %v", err)
+	}
+	got := cfg.GoogleSessionIssue["GOOGLE_SESSION"]
+	if got.Pin != "7" || got.Enrollment != "enrolment-a" || len(got.Keys) != 1 ||
+		got.Keys[0] != (GoogleSessionAppliedKey{Kid: "sessions-1", KeyVersion: key + "1", Thumbprint: "a-thumbprint"}) {
+		t.Fatalf("the entry loads as %+v", got)
+	}
+	if cfg, err = load(""); err != nil || len(cfg.GoogleSessionIssue) != 0 {
+		t.Fatalf("unset loads as %v, %v; want nothing issued", cfg.GoogleSessionIssue, err)
+	}
+
+	for _, row := range []struct{ name, value, says string }{
+		{"an empty entry", entry(""), "names no applied verification key"},
+		{"no keys", entry(`"pin":"7"`), "names no applied verification key"},
+		{"a key with no kid", entry(`"pin":"7",` + applied(" ", key+"1", "a-thumbprint")), "with no kid"},
+		{"a key with no thumbprint", entry(`"pin":"7",` + applied("sessions-1", key+"1", "")), "with no thumbprint"},
+		{"a key with no key version", entry(`"pin":"7",` + applied("sessions-1", "1", "a-thumbprint")), "is no full Cloud KMS key version"},
+		{"keys without the one that signs", entry(`"pin":"7",` + applied("sessions-1", key+"2", "a-thumbprint")), "which the applied verification keys do not hold"},
+		{"no pin", entry(good), "must name the reviewed Secret Manager version"},
+		{"an alias for a pin", entry(`"pin":"latest",` + good), "must name the reviewed Secret Manager version"},
+		{"a padded enrolment", entry(`"pin":"7",` + good + `,"enrollment":" enrolment-a"`), "padded with blanks"},
+		{"an unknown member", entry(`"pin":"7",` + good + `,"session":"a"`), "must be an object of pin, keys and an optional enrollment"},
+		{"a secret with no signing key", `{"OTHER_SESSION":{"pin":"7",` + good + `}}`, "binds to no Cloud KMS key version"},
+		{"a secret's slug", `{"google-session":{"pin":"7",` + good + `}}`, "names a secret that is"},
+		{"a secret named twice", `{"GOOGLE_SESSION":{},"GOOGLE_SESSION":{}}`, "holds a name twice"},
+		{"a list", `[]`, `"thumbprint":"<RFC 7638 thumbprint>"`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if _, err := load(row.value); err == nil || !strings.Contains(err.Error(), setting) || !strings.Contains(err.Error(), row.says) {
+				t.Errorf("Load = %v; want a refusal of %s saying %q", err, setting, row.says)
+			}
+		})
+	}
+}
+
 func TestGoogleSessionKeySetDestinationSetting(t *testing.T) {
 	const setting = "BROKER_GOOGLE_SESSION_JWKS"
+	const projection = "BROKER_GOOGLE_SESSION_DEPLOYMENT"
 	const key = "projects/acme/locations/global/keyRings/sessions/cryptoKeys/federation/cryptoKeyVersions/1"
 	const destination = "projects/000000000000/secrets/example-key-set"
+	const projected = "/etc/broker/google-session/deployment.json"
 	e := validEnv()
 	e["BROKER_GOOGLE_SESSION_SECRETS"] = "google.session=" + key
 	cfg, err := Load(env(e))
-	if err != nil || cfg.GoogleSessionJWKS != nil {
-		t.Fatalf("Load without %s: destinations %v, err %v", setting, cfg.GoogleSessionJWKS, err)
+	if err != nil || cfg.GoogleSessionJWKS != nil || cfg.GoogleSessionDeployment != "" {
+		t.Fatalf("Load without %s: destinations %v, deployment %q, err %v", setting, cfg.GoogleSessionJWKS, cfg.GoogleSessionDeployment, err)
 	}
-	e[setting] = " google.session=" + destination + "\n"
+	e[setting] = ` {"google.session":{"secret":"` + destination + `","keys":[{"kid":"sessions-1","kms_key_version":"` + key + `"}]}}` + "\n"
+	e[projection] = " " + projected + "\n"
 	cfg, err = Load(env(e))
-	if err != nil || !maps.Equal(cfg.GoogleSessionJWKS, map[string]string{"google.session": destination}) {
-		t.Fatalf("Load with %s: destinations %v, err %v", setting, cfg.GoogleSessionJWKS, err)
+	published := cfg.GoogleSessionJWKS["google.session"]
+	if err != nil || len(cfg.GoogleSessionJWKS) != 1 || published.Secret != destination ||
+		len(published.Keys) != 1 || published.Keys[0].Kid != "sessions-1" || published.Keys[0].KeyVersion != key ||
+		cfg.GoogleSessionDeployment != projected {
+		t.Fatalf("Load with %s and %s: published %+v, deployment %q, err %v", setting, projection, cfg.GoogleSessionJWKS, cfg.GoogleSessionDeployment, err)
 	}
-	for _, entry := range []string{
-		"google.session",
-		"google.ses_sion=" + destination,
-		"google.session=projects/acme/secrets/example-key-set",
-		"google.session=" + destination + "/versions/latest",
-		"other.session=" + destination,
-		"google.session=" + destination,
+	pair := func(kid, version string) string { return `{"kid":"` + kid + `","kms_key_version":"` + version + `"}` }
+	entry := func(name, secret, keys string) string {
+		return `"` + name + `":{"secret":"` + secret + `","keys":[` + keys + `]}`
+	}
+	const otherKey = "projects/acme/locations/global/keyRings/sessions/cryptoKeys/other/cryptoKeyVersions/1"
+	signer := pair("a", key)
+	served := `{` + entry("google.session", destination, signer) + `}`
+	for _, row := range []struct{ name, value, deployment, names, says string }{
+		{"not an object", `["google.session"]`, projected, setting, "one JSON object"},
+		{"a name twice", `{` + entry("google.session", destination, signer) + `,` + entry("google.session", destination, signer) + `}`, projected, setting, "holds a name twice"},
+		{"an unknown field", `{"google.session":{"secret":"` + destination + `","keys":[` + signer + `],"pin":"1"}}`, projected, setting, "unknown field"},
+		{"no keys", `{` + entry("google.session", destination, "") + `}`, projected, setting, "names 0 verification keys"},
+		{"three keys", `{` + entry("google.session", destination, signer+`,`+pair("b", key+"2")+`,`+pair("c", key+"3")) + `}`, projected, setting, "names 3 verification keys"},
+		{"a project id for the number", `{` + entry("google.session", "projects/acme/secrets/example-key-set", signer) + `}`, projected, setting, "resource name"},
+		{"a version of the secret", `{` + entry("google.session", destination+"/versions/latest", signer) + `}`, projected, setting, "resource name"},
+		{"an unbound secret", `{` + entry("other.session", destination, signer) + `}`, projected, setting, "binds to no Cloud KMS key version"},
+		{"a version of another key", `{` + entry("google.session", destination, signer+`,`+pair("b", otherKey)) + `}`, projected, setting, "no version of"},
+		{"a set without the signer", `{` + entry("google.session", destination, pair("a", key+"2")) + `}`, projected, setting, "sign with a key it does not publish"},
+		{"one kid for two keys", `{` + entry("google.session", destination, signer+`,`+pair("a", key+"2")) + `}`, projected, setting, "twice"},
+		{"one version for two kids", `{` + entry("google.session", destination, signer+`,`+pair("b", key)) + `}`, projected, setting, "twice"},
+		{"a destination with no projected deployment", served, "", projection, "set both or neither"},
+		{"a projected deployment no destination reads", "", projected, projection, "set both or neither"},
+		{"a projected deployment at a relative path", served, "etc/broker/google-session/deployment.json", projection, "absolute path"},
 	} {
-		e[setting] = "google.session=" + destination + " " + entry
-		_, err := Load(env(e))
-		if err == nil || !strings.Contains(err.Error(), setting) || !strings.Contains(err.Error(), strconv.Quote(entry)) {
-			t.Errorf("Load with %q = %v, want refusal naming the setting and entry", entry, err)
+		e[setting], e[projection] = row.value, row.deployment
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), row.names) || !strings.Contains(err.Error(), row.says) {
+			t.Errorf("Load with %s = %v, want a refusal naming %s and saying %q", row.name, err, row.names, row.says)
 		}
+	}
+	e["BROKER_GOOGLE_SESSION_SECRETS"] = "google.session=" + key + " other.session=" + key
+	e[setting], e[projection] = `{`+entry("google.session", destination, signer)+`,`+entry("other.session", destination, signer)+`}`, projected
+	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "publishes to as well") {
+		t.Errorf("Load with two secrets on one destination = %v, want a refusal", err)
 	}
 }
 

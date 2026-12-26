@@ -17,8 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
+	gax "github.com/googleapis/gax-go/v2"
 	"google.golang.org/grpc/codes"
 
+	"github.com/sjawhar/envoy/googlesessionkeys"
 	"github.com/sjawhar/envoy/internal/cipher/jwkspublish"
 	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
@@ -29,6 +32,9 @@ const (
 	versionA   = "projects/acme/locations/us-central1/keyRings/sessions/cryptoKeys/verifier/cryptoKeyVersions/1"
 	versionB   = "projects/acme/locations/us-central1/keyRings/sessions/cryptoKeys/verifier/cryptoKeyVersions/2"
 	destSecret = "projects/000000000000/secrets/example-key-set"
+	// deployedCommit is the commit the deployment that configured these keys was rendered from,
+	// which every receipt names.
+	deployedCommit = "6ff6f1c8f8d9af90a3a0f2e4b1c70d9a52e8b3c7"
 )
 
 // memoryState stands in for the broker's database. One destination's row is one entry, and two
@@ -44,9 +50,12 @@ func (m *memoryState) Publication(_ context.Context, secret string) (jwkspublish
 	return m.held[secret], nil
 }
 
-func (m *memoryState) Claim(_ context.Context, secret, by, claim string, digest []byte, verified int64, _ time.Time) (bool, error) {
+func (m *memoryState) Claim(ctx context.Context, secret, by, claim string, digest []byte, verified int64, _ time.Time, recheck func(context.Context) error) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := recheck(ctx); err != nil {
+		return false, err
+	}
 	held := m.held[secret]
 	if len(held.Intent) > 0 || held.Verified != verified {
 		return false, nil
@@ -124,8 +133,8 @@ func emptyDestination(t *testing.T) *gcptest.FakeSecretManager {
 	return fake
 }
 
-func one(pairs ...jwkspublish.Pair) jwkspublish.Publication {
-	return jwkspublish.Publication{Name: secretName, Secret: destSecret, Pairs: pairs}
+func one(pairs ...googlesessionkeys.Pair) jwkspublish.Publication {
+	return jwkspublish.Publication{Name: secretName, Secret: destSecret, Pairs: pairs, Revision: deployedCommit}
 }
 
 func versions(fake *gcptest.FakeSecretManager) [][]byte {
@@ -172,8 +181,8 @@ func TestAFirstStartPublishesEveryConfiguredKey(t *testing.T) {
 	publish := publisher(t, fake, map[string]*rsa.PrivateKey{versionA: keyA, versionB: keyB})
 
 	receipt, err := publish.Publish(t.Context(), one(
-		jwkspublish.Pair{Kid: "a", KeyVersion: versionA},
-		jwkspublish.Pair{Kid: "b", KeyVersion: versionB},
+		googlesessionkeys.Pair{Kid: "a", KeyVersion: versionA},
+		googlesessionkeys.Pair{Kid: "b", KeyVersion: versionB},
 	))
 	if err != nil || receipt.Outcome != jwkspublish.Added {
 		t.Fatalf("Publish = %v, %v; want one version added", receipt.Outcome, err)
@@ -183,6 +192,9 @@ func TestAFirstStartPublishesEveryConfiguredKey(t *testing.T) {
 	}
 	if receipt.Number != "1" || receipt.Version != destSecret+"/versions/1" {
 		t.Fatalf("receipt names version %q, number %q; want the first version of the destination", receipt.Version, receipt.Number)
+	}
+	if receipt.Revision != deployedCommit {
+		t.Fatalf("receipt names the deployment %q; want %q, the commit the publication carried", receipt.Revision, deployedCommit)
 	}
 	stored := versions(fake)
 	parsed := document(t, stored[len(stored)-1])
@@ -199,8 +211,8 @@ func TestAFirstStartPublishesEveryConfiguredKey(t *testing.T) {
 		if entry.JWK.Alg != "RS256" || entry.JWK.Use != "sig" || entry.JWK.Kty != "RSA" {
 			t.Fatalf("key %d is %+v; want an RS256 RSA signing key", i, entry.JWK)
 		}
-		if receipt.Keys[i].Thumbprint != entry.JWK.Thumbprint() || receipt.Keys[i].Thumbprint == "" {
-			t.Fatalf("receipt key %d has thumbprint %q; want the stored key's own", i, receipt.Keys[i].Thumbprint)
+		if want := thumbprint(t, &[]*rsa.PrivateKey{keyA, keyB}[i].PublicKey); receipt.Keys[i].Thumbprint != want {
+			t.Fatalf("receipt key %d has thumbprint %q; want %q", i, receipt.Keys[i].Thumbprint, want)
 		}
 	}
 	if bytes.Contains(stored[len(stored)-1], []byte(`"kms_key_version":"`+versionA+`","kid"`)) {
@@ -215,7 +227,7 @@ func TestARestartWithTheSameKeysPublishesNothing(t *testing.T) {
 	keyA, keyB := signingKey(t), signingKey(t)
 	keys := map[string]*rsa.PrivateKey{versionA: keyA, versionB: keyB}
 	fake := emptyDestination(t)
-	first := one(jwkspublish.Pair{Kid: "a", KeyVersion: versionA})
+	first := one(googlesessionkeys.Pair{Kid: "a", KeyVersion: versionA})
 
 	if receipt, err := publisher(t, fake, keys).Publish(t.Context(), first); err != nil || receipt.Outcome != jwkspublish.Added {
 		t.Fatalf("the first start's Publish = %v, %v; want one version added", receipt.Outcome, err)
@@ -232,7 +244,7 @@ func TestARestartWithTheSameKeysPublishesNothing(t *testing.T) {
 		t.Fatalf("the restart reports version %q; want the stored one it verified", receipt.Number)
 	}
 
-	rotating := one(jwkspublish.Pair{Kid: "a", KeyVersion: versionA}, jwkspublish.Pair{Kid: "b", KeyVersion: versionB})
+	rotating := one(googlesessionkeys.Pair{Kid: "a", KeyVersion: versionA}, googlesessionkeys.Pair{Kid: "b", KeyVersion: versionB})
 	if receipt, err := restart.Publish(t.Context(), rotating); err != nil || receipt.Outcome != jwkspublish.Added || receipt.Number != "2" {
 		t.Fatalf("the control's Publish = %v, %v at version %q; want the added key published", receipt.Outcome, err, receipt.Number)
 	}
@@ -249,10 +261,10 @@ func TestAStaleLatestAddsNoDuplicate(t *testing.T) {
 	fake := emptyDestination(t)
 	publish := publisher(t, fake, keys)
 
-	if _, err := publish.Publish(t.Context(), one(jwkspublish.Pair{Kid: "a", KeyVersion: versionA})); err != nil {
+	if _, err := publish.Publish(t.Context(), one(googlesessionkeys.Pair{Kid: "a", KeyVersion: versionA})); err != nil {
 		t.Fatalf("the first publication: %v", err)
 	}
-	both := one(jwkspublish.Pair{Kid: "a", KeyVersion: versionA}, jwkspublish.Pair{Kid: "b", KeyVersion: versionB})
+	both := one(googlesessionkeys.Pair{Kid: "a", KeyVersion: versionA}, googlesessionkeys.Pair{Kid: "b", KeyVersion: versionB})
 	receipt, err := publish.Publish(t.Context(), both)
 	if err != nil || receipt.Number != "2" {
 		t.Fatalf("the rotation's Publish = %v at %q; want version 2", err, receipt.Number)
@@ -298,7 +310,7 @@ func TestALostAddAnswerPublishesNoSecondVersion(t *testing.T) {
 	fake.Mu.Unlock()
 
 	publish := publisher(t, fake, keys)
-	receipt, err := publish.Publish(t.Context(), one(jwkspublish.Pair{Kid: "a", KeyVersion: versionA}))
+	receipt, err := publish.Publish(t.Context(), one(googlesessionkeys.Pair{Kid: "a", KeyVersion: versionA}))
 	if err != nil {
 		t.Fatalf("a lost answer for an add that landed: %v; want the publication reconciled", err)
 	}
@@ -324,7 +336,7 @@ func TestALostAddThatDidNotLandReportsUncertainty(t *testing.T) {
 	fake.Mu.Unlock()
 
 	publish := publisher(t, fake, keys)
-	receipt, err := publish.Publish(t.Context(), one(jwkspublish.Pair{Kid: "a", KeyVersion: versionA}))
+	receipt, err := publish.Publish(t.Context(), one(googlesessionkeys.Pair{Kid: "a", KeyVersion: versionA}))
 	if !errors.Is(err, jwkspublish.ErrUncertain) || receipt.Number != "" {
 		t.Fatalf("Publish = %v, %v; want ErrUncertain and no receipt", receipt.Number, err)
 	}
@@ -355,12 +367,44 @@ func TestAFailedReadbackIssuesNoReceipt(t *testing.T) {
 	}
 
 	publish := publisher(t, fake, keys)
-	receipt, err := publish.Publish(t.Context(), one(jwkspublish.Pair{Kid: "a", KeyVersion: versionA}))
+	receipt, err := publish.Publish(t.Context(), one(googlesessionkeys.Pair{Kid: "a", KeyVersion: versionA}))
 	if !errors.Is(err, jwkspublish.ErrPublish) || receipt.Number != "" {
 		t.Fatalf("Publish = %v, %v; want ErrPublish and no receipt", receipt.Number, err)
 	}
 	if !strings.Contains(err.Error(), "read") {
 		t.Fatalf("error %q; want it to say the readback failed", err)
+	}
+}
+
+// TestAReadbackHoldingOtherBytesIssuesNoReceipt: a readback that answers is not enough; it must
+// hold the bytes published. A version holding anything else is a failure of the publication, not
+// an uncertainty, because the add landed and what it landed is wrong. The other readback test
+// refuses the read itself, which is the arm above this one.
+func TestAReadbackHoldingOtherBytesIssuesNoReceipt(t *testing.T) {
+	t.Parallel()
+	keys := map[string]*rsa.PrivateKey{versionA: signingKey(t)}
+	fake := emptyDestination(t)
+	// Replace what the add stored, after it is stored and before it is read back by number.
+	fake.BeforeCall = func(method string) {
+		if method != "AccessSecretVersion" {
+			return
+		}
+		fake.Mu.Lock()
+		defer fake.Mu.Unlock()
+		for _, entry := range fake.Secrets {
+			for i := range entry.Payloads {
+				entry.Payloads[i] = []byte(`{"keys":[]}`)
+			}
+		}
+	}
+
+	publish := publisher(t, fake, keys)
+	receipt, err := publish.Publish(t.Context(), one(googlesessionkeys.Pair{Kid: "a", KeyVersion: versionA}))
+	if !errors.Is(err, jwkspublish.ErrPublish) || errors.Is(err, jwkspublish.ErrUncertain) || receipt.Number != "" {
+		t.Fatalf("Publish = %q, %v; want a publication failure that is no uncertainty, and no receipt", receipt.Number, err)
+	}
+	if !strings.Contains(err.Error(), "holds keys other than") {
+		t.Fatalf("error %q; want it to say the version holds other keys", err)
 	}
 }
 
@@ -374,8 +418,8 @@ func TestAKeyCloudKMSWillNotGiveWritesNothing(t *testing.T) {
 	publish := jwkspublish.Publisher{Keys: kms.Client(), Secrets: gcptest.Start(t, fake), State: stateFor(fake), Replica: t.Name()}
 
 	receipt, err := publish.Publish(t.Context(), one(
-		jwkspublish.Pair{Kid: "a", KeyVersion: versionA},
-		jwkspublish.Pair{Kid: "b", KeyVersion: versionB},
+		googlesessionkeys.Pair{Kid: "a", KeyVersion: versionA},
+		googlesessionkeys.Pair{Kid: "b", KeyVersion: versionB},
 	))
 	if !errors.Is(err, jwkspublish.ErrPublish) || receipt.Number != "" {
 		t.Fatalf("Publish = %v, %v; want ErrPublish and no receipt", receipt.Number, err)
@@ -398,10 +442,11 @@ func TestAPublicationNamingNoKeyIsRefused(t *testing.T) {
 		name string
 		pub  jwkspublish.Publication
 	}{
-		{"no key", jwkspublish.Publication{Name: secretName, Secret: destSecret}},
-		{"no destination", jwkspublish.Publication{Name: secretName, Pairs: []jwkspublish.Pair{{Kid: "a", KeyVersion: versionA}}}},
-		{"no key id", one(jwkspublish.Pair{KeyVersion: versionA})},
-		{"no key version", one(jwkspublish.Pair{Kid: "a"})},
+		{"no key", jwkspublish.Publication{Name: secretName, Secret: destSecret, Revision: deployedCommit}},
+		{"no destination", jwkspublish.Publication{Name: secretName, Revision: deployedCommit, Pairs: []googlesessionkeys.Pair{{Kid: "a", KeyVersion: versionA}}}},
+		{"no key id", one(googlesessionkeys.Pair{KeyVersion: versionA})},
+		{"no key version", one(googlesessionkeys.Pair{Kid: "a"})},
+		{"no deployment revision", jwkspublish.Publication{Name: secretName, Secret: destSecret, Pairs: []googlesessionkeys.Pair{{Kid: "a", KeyVersion: versionA}}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if _, err := publish.Publish(t.Context(), row.pub); !errors.Is(err, jwkspublish.ErrPublish) {
@@ -428,14 +473,14 @@ func (k fixedKeys) PublicKey(_ context.Context, version string) (crypto.PublicKe
 }
 
 // fixture is the pairs and public keys a fixture names, read as a deployment would configure them.
-func fixture(t *testing.T, name string) ([]byte, []jwkspublish.Pair, fixedKeys) {
+func fixture(t *testing.T, name string) ([]byte, []googlesessionkeys.Pair, fixedKeys) {
 	t.Helper()
 	raw, err := os.ReadFile("testdata/" + name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	parsed := document(t, raw)
-	pairs := make([]jwkspublish.Pair, 0, len(parsed.Keys))
+	pairs := make([]googlesessionkeys.Pair, 0, len(parsed.Keys))
 	keys := fixedKeys{}
 	for _, entry := range parsed.Keys {
 		modulus, err := base64.RawURLEncoding.DecodeString(entry.JWK.N)
@@ -446,7 +491,7 @@ func fixture(t *testing.T, name string) ([]byte, []jwkspublish.Pair, fixedKeys) 
 		if err != nil {
 			t.Fatalf("%s: exponent: %v", name, err)
 		}
-		pairs = append(pairs, jwkspublish.Pair{Kid: entry.JWK.Kid, KeyVersion: entry.KeyVersion})
+		pairs = append(pairs, googlesessionkeys.Pair{Kid: entry.JWK.Kid, KeyVersion: entry.KeyVersion})
 		keys[entry.KeyVersion] = &rsa.PublicKey{
 			N: new(big.Int).SetBytes(modulus),
 			E: int(new(big.Int).SetBytes(exponent).Int64()),
@@ -526,5 +571,83 @@ func TestDroppingAKeyFailsTheFixtureComparison(t *testing.T) {
 	}
 	if got := document(t, stored[0]); len(got.Keys) != 1 || got.Keys[0].JWK.Kid != pairs[0].Kid {
 		t.Fatalf("the shortened publication holds %+v; want the first pair alone", got.Keys)
+	}
+}
+
+// endingAdds ends the publication's context once the service has answered an add.
+type endingAdds struct {
+	jwkspublish.Versions
+	end func()
+}
+
+func (e endingAdds) AddSecretVersion(ctx context.Context, req *secretmanagerpb.AddSecretVersionRequest, opts ...gax.CallOption) (*secretmanagerpb.SecretVersion, error) {
+	defer e.end()
+	return e.Versions.AddSecretVersion(ctx, req, opts...)
+}
+
+// failingRefusals is a memoryState that, as a database does, fails a call whose context has ended,
+// and that also fails the first failures calls of Refuse.
+type failingRefusals struct {
+	*memoryState
+	failures int
+}
+
+func (s *failingRefusals) Refuse(ctx context.Context, secret, claim string, against int64, now time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.failures > 0 {
+		s.failures--
+		return errors.New("the database is away")
+	}
+	return s.memoryState.Refuse(ctx, secret, claim, against, now)
+}
+
+// TestARefusedAddLeavesNoRecordStanding: a refused add made no version, so no later read can clear
+// its record. The record is cleared though the publication's context has ended or the database
+// failed once. Where it cannot be, the error is no uncertainty and names the claim to clear.
+func TestARefusedAddLeavesNoRecordStanding(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		ends     bool
+		failures int
+		stands   bool
+	}{
+		{"the publication's context ended with the refusal", true, 0, false},
+		{"the database failed once", false, 1, false},
+		{"the database stayed away", false, 1000, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := emptyDestination(t)
+			refuse(fake, "AddSecretVersion", codes.PermissionDenied)
+			state := &failingRefusals{memoryState: stateFor(fake), failures: row.failures}
+			publish := publisher(t, fake, map[string]*rsa.PrivateKey{versionA: signingKey(t)})
+			publish.State = state
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if row.ends {
+				publish.Secrets = endingAdds{Versions: publish.Secrets, end: cancel}
+			}
+
+			_, err := publish.Publish(ctx, one(googlesessionkeys.Pair{Kid: "a", KeyVersion: versionA}))
+			if !errors.Is(err, jwkspublish.ErrPublish) || errors.Is(err, jwkspublish.ErrUncertain) {
+				t.Fatalf("Publish = %v; want a failure that is no uncertainty, since the add was refused", err)
+			}
+			if n := adds(fake); n != 1 {
+				t.Fatalf("AddSecretVersion called %d times; want the one the service refused", n)
+			}
+			held, readErr := state.Publication(t.Context(), destSecret)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if stands := len(held.Intent) > 0; stands != row.stands {
+				t.Fatalf("the record is %+v; want it standing %t", held, row.stands)
+			}
+			if row.stands && !strings.Contains(err.Error(), held.Claim) {
+				t.Fatalf("Publish = %v; want it to name the claim %s, which a person must clear", err, held.Claim)
+			}
+		})
 	}
 }

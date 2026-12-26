@@ -66,7 +66,8 @@ func TestGoogleSessionCreateAndRelease(t *testing.T) {
 			applied := []secrets.GoogleSessionAppliedKey{{Kid: "sessions-1", KeyVersion: version}}
 			minter := secrets.GoogleSession{Signers: kms.Client(), PersonDomain: "example.com", KeyVersions: map[string]string{name: version},
 				Issue: map[string]secrets.GoogleSessionIssue{
-					name:              {Keys: applied},
+					// Pinned, so both the check before the grant and the release must ask as this enrolment.
+					name:              {Enrollment: enrollmentID, Keys: applied},
 					"GOOGLE_APPROVAL": {Keys: applied},
 				}}
 			checks := 0
@@ -138,6 +139,14 @@ func TestGoogleSessionCreateAndRelease(t *testing.T) {
 			if release.Expires == nil || claims.Subject != row.subject || claims.Account != row.runtime || claims.Expiry != release.Expires.Unix() {
 				t.Fatalf("claims = %+v, grant ends %v, want subject %s, account %s and grant expiry", claims, release.Expires, row.subject, row.runtime)
 			}
+			// A grant made while the secret was named releases nothing once it is not.
+			named := minter.Issue[name]
+			delete(minter.Issue, name)
+			withdrawn, err := m.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{})
+			if class := secrets.MintErrorClass(err); class != "issuance" || withdrawn.Values != nil || len(kms.Asked()) != 1 {
+				t.Fatalf("release after the deployment stops naming the secret returned class %s and values %t, with %d total signatures", class, withdrawn.Values != nil, len(kms.Asked()))
+			}
+			minter.Issue[name] = named
 			secret.Value = strings.Replace(value, `["dev-box-acme-dev","legion-acme-dev-worker"]`, `["dev-box-other-dev"]`, 1)
 			retag(t, m, secret)
 			refused, err := m.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{})

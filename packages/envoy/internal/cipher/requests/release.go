@@ -66,12 +66,13 @@ type mintedFrom struct {
 	scope        scopeUse
 }
 
-// mintedFromOf is what a release of secretType minted from value, the stored value its minter was
-// given, under scope, the GitHub scope it asked for (nil for a type of no GitHub scope). The value
-// is read for its two fields that name no credential and no other: the minter has decoded it
-// whole already, so a field it lacks names nothing. A scope whose value is githubname.ValueApp
-// leaves the account, repositories and permissions empty, since the JSON Web Token it mints has
-// none.
+// mintedFromOf is what a release minted for request, under scope, the GitHub scope it asked for
+// (nil for a type of no GitHub scope). A google-session secret's account is request.Runtime, the
+// account of the session's verified runtime. For the other types the stored value the minter was
+// given, request.Value, is read for its two fields that name no credential and no other: the minter
+// has decoded it whole already, so a field it lacks names nothing. A scope whose value is
+// githubname.ValueApp leaves the account, repositories and permissions empty, since the JSON Web
+// Token it mints has none.
 func mintedFromOf(request secrets.MintRequest, scope *secrets.GitHubScope) mintedFrom {
 	var from mintedFrom
 	if scope != nil && scope.Value != githubname.ValueApp {

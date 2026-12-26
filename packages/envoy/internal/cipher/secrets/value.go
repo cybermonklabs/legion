@@ -279,9 +279,23 @@ func parseGoogleServiceAccount(value string) (GoogleServiceAccountValue, error) 
 	return GoogleServiceAccountValue{ServiceAccount: secret.ServiceAccount}, nil
 }
 
+// GoogleSessionVMAccountPrefix begins the account slug of a VM: the Cloud project of the
+// verified Compute Engine credential follows it. The broker builds the slug with it
+// (requests.Machine.googleSessionRuntime) and googleSessionAccount admits it: a slug built to a
+// rule the stored policy does not admit refuses every release, and names neither side in saying so.
+const GoogleSessionVMAccountPrefix = "dev-box-"
+
 var (
-	googleSessionRule    = &keyRule{keys: []string{"kms_key_version", "issuer", "audience", "kid", "accounts"}}
-	googleSessionAccount = regexp.MustCompile(`^(dev-box-[a-z0-9]+(-[a-z0-9]+)*|legion-[a-z0-9]+(-[a-z0-9]+)*-worker)$`)
+	googleSessionRule = &keyRule{keys: []string{"kms_key_version", "issuer", "audience", "kid", "accounts"}}
+	// googleSessionAccount is the grammar of one account slug a stored value may list: a VM's
+	// project under GoogleSessionVMAccountPrefix, or a Legion worker pod's Kubernetes service
+	// account name.
+	googleSessionAccount = regexp.MustCompile(`^(` + GoogleSessionVMAccountPrefix + `[a-z0-9]+(-[a-z0-9]+)*|legion-[a-z0-9]+(-[a-z0-9]+)*-worker)$`)
+	// googleSessionService is the grammar of a broker service a stored value lists accounts for.
+	// It is googleSessionOwner itself rather than a copy of it, and on purpose: a session that
+	// acts for no person is minted an assertion owned by its service's own name (googlesession.go),
+	// so a service name this admitted and that refused could be listed and never minted for.
+	googleSessionService = googleSessionOwner
 )
 
 func parseGoogleSession(value string) (GoogleSessionValue, error) {
@@ -309,12 +323,12 @@ func parseGoogleSession(value string) (GoogleSessionValue, error) {
 		return refuse("accounts must list the Google account slugs of at least one broker service")
 	}
 	for service, accounts := range parsed.Accounts {
-		if !googleSessionOwner.MatchString(service) || len(accounts) == 0 {
+		if !googleSessionService.MatchString(service) || len(accounts) == 0 {
 			return refuse("accounts must give each broker service a nonempty list of account slugs")
 		}
 		for _, account := range accounts {
 			if !googleSessionAccount.MatchString(account) {
-				return refuse("account slugs must be dev-box-<project> or legion-<project>-worker")
+				return refuse("account slugs must be " + GoogleSessionVMAccountPrefix + "<project> or legion-<project>-worker")
 			}
 		}
 	}

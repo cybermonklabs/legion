@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "jwkspublish",
+    srcs = ["jwkspublish.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/jwkspublish",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/googlesessionkeys",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_googleapis_gax_go_v2//:gax-go",
+        "@com_google_cloud_go_secretmanager//apiv1/secretmanagerpb",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
+    ],
+)
+
+go_test(
+    name = "jwkspublish_test",
+    size = "small",
+    srcs = ["jwkspublish_test.go"],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":jwkspublish",
+        "//packages/envoy/googlesessionkeys",
+        "//packages/envoy/internal/cipher/kmssign/kmssigntest",
+        "//packages/envoy/internal/cipher/secretstore/gcp/gcptest",
+        "@com_github_googleapis_gax_go_v2//:gax-go",
+        "@com_google_cloud_go_secretmanager//apiv1/secretmanagerpb",
+        "@org_golang_google_grpc//codes",
+    ],
+)

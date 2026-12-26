@@ -73,8 +73,9 @@ build with no pod provider. A test that needs one provider's settings reads them
 `boot.ConfigOf`.
 
 Outside `boot` and tests, two packages import `identity/google`: `config` for `google.Kind` and
-`google.Config`, and `requests` for `google.Kind`. No check refuses such an import, and a
-`cipher_no_google` build still compiles with it, since the build tag is on `boot/google.go` alone.
+`google.Config`, and `requests` for `google.Kind` and `google.MachineHostProject`. No check
+refuses such an import, and a `cipher_no_google` build still compiles with it, since the build
+tag is on `boot/google.go` alone.
 
 ## Capturing provider claims for tests
 
