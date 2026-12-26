@@ -5,11 +5,50 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load(":defs.bzl", "dispatch_release_build")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":hooked_binaries.bzl", "hooked_test_binaries")
 load(":lastseqfault.bzl", "lastseqfault_tests")
+load(":required_parents.bzl", "required_parents_check")
+
+exports_files(
+    ["required_parents.bzl"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/store/storetest/issuelistseed:__pkg__",
+        "//packages/envoy/loadtest:__pkg__",
+    ],
+)
+
+required_parents_check(
+    name = "required_parents_fixture_check",
+    testonly = True,
+    parents = [
+        "TestFirst",
+        "TestSecond",
+    ],
+)
+
+tool_harness_test(
+    name = "required_parents_test",
+    size = "small",
+    src = "required-parents.test.sh",
+    args = [
+        "$(rootpath //bazel/casecap:check)",
+        "$(rootpath //bazel/go:test2json)",
+        "$(rootpath :required_parents_fixture_check)",
+    ],
+    data = [
+        "database-skips.sh",
+        "database-skips-check.sh",
+        ":required_parents_fixture_check",
+        "//bazel/casecap:check",
+        "//bazel/go:test2json",
+        "//bazel/go:wrapper.sh",
+    ],
+    tools = ["jq"],
+)
 
 sh_binary(
     name = "e2e_local_runner",
@@ -689,7 +728,9 @@ sh_binary(
         "//packages/envoy/internal/dispatch/githubapi:__pkg__",
         "//packages/envoy/internal/dispatch/inbox:__pkg__",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:__pkg__",
+        "//packages/envoy/internal/dispatch/store/storetest/issuelistseed:__pkg__",
         "//packages/envoy/internal/holdrecord:__pkg__",
+        "//packages/envoy/loadtest:__pkg__",
     ],
 )
 

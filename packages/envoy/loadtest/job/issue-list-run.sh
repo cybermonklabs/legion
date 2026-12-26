@@ -504,13 +504,9 @@ pg_bin=/usr/lib/postgresql/18/bin
 
 
 stream_tests=(
-  TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast
-  TestAStreamedListingReadsTheListOnce
   TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault
-  TestABrokenScaleStreamEndsBeforeItsLastByte
   TestAStreamAnswersTheSnapshotItStarted
   TestTwoStreamsHoldOneConnectionEachAndGiveItBack
-  TestAStalledReaderEndsAtTheStreamsBound
   TestEveryUnpagedListingFormStreams
   TestEveryStreamedListingAnswersTheUnpagedStatementsBytes
   TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction
@@ -1178,6 +1174,14 @@ base_tree_for_tests() {
 
 run_check_stream() {
   local t name got want at_base rule block_default block_cap rows=() failed=() skipped=() mismatched=()
+  local parallel_stream=() alone_stream=()
+  mapfile -t parallel_stream < <(api_test_group issue_list_stream)
+  mapfile -t alone_stream < <(api_test_group issue_list_stream_alone)
+  ((${#parallel_stream[@]} > 0 && ${#alone_stream[@]} > 0)) || fail "$api_rel/test_membership stream groups name no test at $head_commit"
+  stream_tests+=("${parallel_stream[@]}")
+  for t in "${alone_stream[@]}"; do
+    [ "$t" = "$heap_test" ] || stream_tests+=("$t")
+  done
   verdicts=$out/verdicts.tsv
   : >"$verdicts"
   locate_test_files
@@ -1330,8 +1334,8 @@ run_v1_same() {
   finish_tests v1-same.md ""
 }
 
-api_scale_tests() {
-  local dir=$src/$api_rel/test_membership/issue_list_scale
+api_test_group() {
+  local dir=$src/$api_rel/test_membership/$1
   [ -d "$dir" ] || return 0
   LC_ALL=C find "$dir" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort
 }
@@ -1340,7 +1344,7 @@ run_scale_tests() {
   local name t got api_tests=() rows=() failed=() skipped=() mismatched=()
   verdicts=$out/verdicts.tsv
   : >"$verdicts"
-  mapfile -t api_tests < <(api_scale_tests)
+  mapfile -t api_tests < <(api_test_group issue_list_scale)
   ((${#api_tests[@]} > 0)) || fail "$api_rel/test_membership/issue_list_scale names no test at $head_commit"
   start_test_pg
   mkdir -p -- "$work/bin"
