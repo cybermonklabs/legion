@@ -50,24 +50,34 @@ spec:
         image: ghcr.io/cybermonklabs/legion/ci@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
         env:
         - {name: COMMIT, value: '@COMMIT@'}
+        - {name: PREVIEW_BUCKET, value: '@PREVIEW_BUCKET@'}
         - {name: ARCHIVE_OBJECT, value: '@ARCHIVE_OBJECT@'}
         - {name: ARCHIVE_GENERATION, value: '@ARCHIVE_GENERATION@'}
         - {name: ARCHIVE_SHA256, value: '@ARCHIVE_SHA256@'}
         - {name: PREVIEW_HOSTNAME, value: '@HOSTNAME@'}
         - {name: PREVIEW_TAILNET_TOKEN, value: /var/run/secrets/tailnet/token}
-        - {name: PREVIEW_TAILSCALE_CLIENT_ID_DISPATCH, value: '@CLIENT_ID_DISPATCH@'}
-        - {name: PREVIEW_TAILSCALE_CLIENT_ID_CENTRAL, value: '@CLIENT_ID_CENTRAL@'}
+        - {name: PREVIEW_TAILSCALE_CLIENT_IDS, value: '@PREVIEW_TAILSCALE_CLIENT_IDS@'}
         - {name: HOME, value: /work/home}
         command: [/bin/bash, -c]
         args:
         - |
           set -euo pipefail
+          bucket_uri="gs://${PREVIEW_BUCKET:?}/"
+          if [[ $ARCHIVE_OBJECT != "$bucket_uri"?* ]]; then
+            echo "PREVIEW-FAILED the archive object must be in PREVIEW_BUCKET ($PREVIEW_BUCKET)" >&2
+            exit 1
+          fi
+          if [[ ! $ARCHIVE_GENERATION =~ ^[1-9][0-9]*$ || ! $ARCHIVE_SHA256 =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "PREVIEW-FAILED the archive generation or SHA-256 is invalid" >&2
+            exit 1
+          fi
+          object=${ARCHIVE_OBJECT#"$bucket_uri"}
+          encoded_object=$(jq -rn --arg object "$object" '$object | @uri')
           mkdir -p "$HOME"
-          object=${ARCHIVE_OBJECT#gs://theorem-build-io/}
           token=$(curl -fsS -H 'Metadata-Flavor: Google' \
             http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token | jq -r .access_token)
           curl -fsS --retry 3 -H @/dev/fd/3 -o /work/runtime.tar.zst \
-            "https://storage.googleapis.com/storage/v1/b/theorem-build-io/o/${object//\//%2F}?alt=media&generation=$ARCHIVE_GENERATION" \
+            "https://storage.googleapis.com/storage/v1/b/$PREVIEW_BUCKET/o/$encoded_object?alt=media&generation=$ARCHIVE_GENERATION" \
             3<<< "Authorization: Bearer $token"
           unset token
           echo "$ARCHIVE_SHA256  /work/runtime.tar.zst" | sha256sum --check --strict
