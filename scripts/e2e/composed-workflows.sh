@@ -17,6 +17,7 @@ capture_early=
 cases=readers
 cases_given=
 readers_case=
+identity_case=
 writer=
 forms=
 control=
@@ -107,8 +108,9 @@ else
       readers) readers_case=1 ;;
       child-wait-defaults|needs|unplanned-takeover|handover|subset) ;;
       obsolete-holds) holds_case=1 ;;
+      identity) identity_case=1 ;;
       upgrade) upgrade_case=1 ;;
-      index|identity|views|disposition)
+      index|views|disposition)
         refuse_input "case $item is not available in this driver" ;;
       *) refuse_input "unknown case $item" ;;
     esac
@@ -711,7 +713,15 @@ set +e
       missing=$(go_tests_passed "$evidence/manifest.log" TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion) || fail "manifest case did not run: $missing"
     fi
     require_dispatch_cli
-    live_daemon_proof "$composed_label" composed-workflows TestComposedWorkflowsLive "$evidence"
+    identity_driver=
+    if [[ -n "$identity_case" && -z "${LEGION_E2E_DRIVER:-}" ]]; then
+      identity_driver=$scratch/composed-identity.test
+      race=()
+      [[ "${LEGION_E2E_RACE:-}" != 1 ]] || race=(-race)
+      go -C "$root/packages/daemon" test -c -tags e2e,composed_identity_runtime "${race[@]}" \
+        -o "$identity_driver" ./internal/daemon || fail "the identity driver did not build"
+    fi
+    live_daemon_proof "$composed_label" composed-workflows TestComposedWorkflowsLive "$evidence" 20m "$identity_driver"
   fi
 )
 run_status=$?

@@ -314,3 +314,58 @@ test("a catch-up read that fails after one that answered keeps the rows, under t
     }
   });
 });
+
+test("a failed catch-up keeps the canonical workflow under its error and Retry", async () => {
+  await onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const reply: IssueSteps = {
+      issue: "CORE-1",
+      tasks: [{ task: "work", planned: [], steps: [] }],
+      task_workflow: {
+        issue: "CORE-1",
+        project: "CORE",
+        revision: 2,
+        open: true,
+        plan: {
+          id: "owner-plan",
+          issue: "CORE-1",
+          source: "owner",
+          generation: 1,
+          artifact_id: "owner-plan-document",
+          version: 1,
+          tasks: [],
+        },
+        tasks: [],
+        attempts: [],
+        grants: [],
+        checks: [],
+        pull_requests: [],
+        failure_rounds: [],
+        defects: [],
+        ci_failures: [],
+      },
+    };
+    let failing = false;
+    const tab = renderLiveTab(() => {
+      if (failing) throw new ApiError(503, { code: "DATABASE_BUSY", error: "the database is busy" });
+      return reply;
+    });
+    try {
+      await tick(0);
+      const workflow = screen.getByRole("region", { name: "Workflow CORE-1" });
+      failing = true;
+      await tick(2_000, 1_000);
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent("Couldn't load the steps of CORE-1: the database is busy");
+      expect(alert.compareDocumentPosition(workflow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(screen.queryByText("Other task runs")).toBeNull();
+      failing = false;
+      await user.click(within(alert).getByRole("button", { name: "Retry" }));
+      await tick(0);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(workflow).toBeVisible();
+    } finally {
+      tab.restore();
+    }
+  });
+});

@@ -4346,25 +4346,23 @@ type PlanRating struct {
 	EndedAt *time.Time `json:"ended_at"`
 }
 
-// FinishedIssue is one issue of a project that is done and closed, as GET
-// /api/v1/projects/{key}/plans and GET /api/v2/projects/{key}/plans list it: its plan (that of its
-// newest run, null for an issue whose work started before Legion wrote plans or that Legion never
-// ran), the rating of each of its retros in the order they ran, the earliest start and the latest
-// end of its step records and the whole seconds between them (each null where no record holds one,
-// and the seconds null too where that end is before that start), its count of step records of kind
-// step that failed, the experiment a draw put it in and the variant it drew there, as the step
-// records of its newest run name them (each null where they name none), and its count of fixes,
-// the step records that name a fix_check. SetModelSteps counts its step records that name an agent
-// against their set model.
+// FinishedIssue is a done and closed issue in the project plans read. Plan names the newest
+// recorded selection and Plans lists all recorded selections, newest first. The duration spans
+// the earliest recorded work start and latest recorded end. Attempts, Failures and Fixes count
+// work across both record forms. FailedSteps, Experiment, Variant and SetModelSteps describe
+// legacy step records. Ratings holds each retro's authored rating and reason, if given.
 type FinishedIssue struct {
 	Issue           string        `json:"issue"`
 	Title           string        `json:"title"`
 	ClosedAt        time.Time     `json:"closed_at"`
 	Plan            *PlanRecord   `json:"plan"`
+	Plans           []PlanRecord  `json:"plans,omitempty"`
 	Ratings         []PlanRating  `json:"ratings"`
 	StartedAt       *time.Time    `json:"started_at"`
 	EndedAt         *time.Time    `json:"ended_at"`
 	DurationSeconds *int64        `json:"duration_seconds"`
+	Attempts        *int          `json:"attempts,omitempty"`
+	Failures        *int          `json:"failures,omitempty"`
 	FailedSteps     int           `json:"failed_steps"`
 	Experiment      *string       `json:"experiment"`
 	Variant         *string       `json:"variant"`

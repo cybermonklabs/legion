@@ -148,6 +148,120 @@ function renderPage(
   };
 }
 
+test("Delivery shows finished work across pages even when delivery telemetry is unavailable", async () => {
+  const offsets: string[] = [];
+  const defaultPlan = {
+    id: "default-plan",
+    issue: "CORE-18",
+    source: "default",
+    generation: 1,
+    artifact_id: null,
+    version: null,
+    tasks: [{ id: "default", steps: ["implementer"], needs: null, attesters: null }],
+  };
+  const ownerPlan = {
+    id: "owner-plan",
+    issue: "CORE-18",
+    source: "owner",
+    generation: 2,
+    artifact_id: "plan-document",
+    version: 3,
+    tasks: [{ id: "join", role: "joiner", needs: [], attesters: null }],
+  };
+  const shared = {
+    closed_at: "2026-11-16T12:00:00Z",
+    started_at: "2026-11-16T10:30:00Z",
+    ended_at: "2026-11-16T12:00:00Z",
+    duration_seconds: 5400,
+    failed_steps: 1,
+    experiment: null,
+    variant: null,
+    set_model_steps: { on: 0, off: 0, unknown: 0 },
+    fixes: 1,
+  };
+  answerRequests(
+    http.get("/api/v2/projects/CORE/delivery", () =>
+      Response.json({
+        project: "CORE",
+        window: { from: "2026-11-15T12:00:00Z", to: "2026-11-16T12:00:00Z" },
+        computed_at: "2026-11-16T12:00:00Z",
+        telemetry: { state: "not_configured", note: null },
+        lead_times: [],
+        ci_runs: [],
+      })
+    ),
+    http.get("/api/v2/projects/CORE/plans", ({ request }) => {
+      const offset = new URL(request.url).searchParams.get("offset") ?? "0";
+      offsets.push(offset);
+      const item =
+        offset === "0"
+          ? {
+              ...shared,
+              issue: "CORE-18",
+              title: "Ship retry support",
+              plan: ownerPlan,
+              plans: [ownerPlan, { ...ownerPlan, version: 2 }, defaultPlan],
+              attempts: 6,
+              failures: 2,
+              ratings: [
+                {
+                  rating: 4,
+                  reason: "The review caught a missing rollback.",
+                  step_id: "retro-one",
+                  ended_at: "2026-11-16T11:50:00Z",
+                },
+              ],
+            }
+          : {
+              ...shared,
+              issue: "CORE-17",
+              title: "Update the help page",
+              plan: { ...defaultPlan, issue: "CORE-17" },
+              ratings: [],
+            };
+      return Response.json({ items: [item], total: 2, limit: 1, offset: Number(offset) });
+    })
+  );
+  const consoleError = spyOn(console, "error");
+  const page = renderPage("/projects/CORE/delivery");
+  try {
+    const table = await screen.findByRole("table", { name: "Finished issues" });
+    const row = within(table).getByRole("row", { name: /CORE-18/ });
+    expect(within(row).getByRole("link", { name: /CORE-18/ })).toHaveAttribute(
+      "href",
+      "/issues/CORE-18"
+    );
+    expect(row).toHaveTextContent("Owner plan");
+    expect(row).toHaveTextContent("run 2 · version 3");
+    expect(row).toHaveTextContent("run 2 · version 2");
+    expect(consoleError.mock.calls.some(([message]) => String(message).includes("same key"))).toBe(
+      false
+    );
+    expect(row).toHaveTextContent("Default plan");
+    expect(row).toHaveTextContent("join");
+    expect(row).toHaveTextContent("1.5h");
+    expect(within(row).getByRole("cell", { name: "6" })).toBeInTheDocument();
+    expect(within(row).getByRole("cell", { name: "2" })).toBeInTheDocument();
+    expect(within(row).getByRole("cell", { name: "1" })).toBeInTheDocument();
+    expect(row).toHaveTextContent("4/5");
+    expect(row).toHaveTextContent("The review caught a missing rollback.");
+
+    await userEvent.setup().click(screen.getByRole("button", { name: "Next page" }));
+    const older = await screen.findByRole("row", { name: /CORE-17/ });
+    expect(older).toHaveTextContent("Default plan");
+    const failures = within(table)
+      .getAllByRole("columnheader")
+      .findIndex((column) => column.textContent === "Failures");
+    expect(within(older).getAllByRole("cell")[failures]).toHaveTextContent(/^—$/u);
+    expect(older).not.toHaveTextContent("4/5");
+    expect(offsets).toEqual(["0", "1"]);
+    await waitFor(() => expect(page.queryClient.isFetching()).toBe(0));
+  } finally {
+    page.restore();
+    consoleError.mockRestore();
+  }
+});
+
 const coreAccess = {
   project: "CORE",
   owner: "owner@example.com",

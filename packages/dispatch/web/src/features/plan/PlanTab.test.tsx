@@ -476,6 +476,19 @@ test("the Other task runs empty state is scoped when Plan cards have run history
   const listSteps = spyOn(api, "listSteps").mockResolvedValue({
     issue: "CORE-1",
     tasks: [{ ...defaultFlow, task: "t1", steps: [stepRecord({ id: "run", task: "t1" })] }],
+    planning: {
+      slot: {
+        id: "@plan",
+        key: "@plan",
+        readiness_revision: 1,
+        cancelled: false,
+        ready: true,
+        launch_ready: false,
+        requires_delivery: false,
+        produces_work: false,
+      },
+      attempts: [],
+    },
   });
   try {
     renderTab(plan(), blocks, "/issues/CORE-1/plan");
@@ -487,6 +500,7 @@ test("the Other task runs empty state is scoped when Plan cards have run history
       "No runs for tasks without a Plan card."
     );
     expect(history.isConnected).toBe(true);
+    expect(summary).toHaveFocus();
   } finally {
     listSteps.mockRestore();
   }

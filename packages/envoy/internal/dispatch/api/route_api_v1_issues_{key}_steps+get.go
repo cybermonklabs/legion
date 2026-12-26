@@ -2,8 +2,6 @@ package api
 
 import (
 	"net/http"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRoute(routeDecl{
@@ -15,5 +13,5 @@ var _ = declareRoute(routeDecl{
 	Handler:     (*server).listIssueSteps,
 	Successor:   successorIs(http.MethodGet, "/issues/{key}/step-tasks"),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:       routeShape{Status: http.StatusOK, Response: model.IssueSteps{}},
+	Shape:       routeShape{Status: http.StatusOK, Response: IssueSteps{}},
 })

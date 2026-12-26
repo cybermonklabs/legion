@@ -1,0 +1,46 @@
+{
+  "properties": {
+    "failed": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "id": {
+      "type": "string"
+    },
+    "inputs": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "members": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "released": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "reports": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "id",
+    "inputs",
+    "members",
+    "failed",
+    "reports",
+    "released"
+  ],
+  "type": "object"
+}

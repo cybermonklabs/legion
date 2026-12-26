@@ -3,6 +3,12 @@
     "issue": {
       "type": "string"
     },
+    "planning": {
+      "$ref": "#/components/schemas/IssuePlanningView"
+    },
+    "task_workflow": {
+      "$ref": "#/components/schemas/IssueTaskView"
+    },
     "tasks": {
       "items": {
         "$ref": "#/components/schemas/StepTask"

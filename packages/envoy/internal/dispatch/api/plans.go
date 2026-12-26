@@ -833,7 +833,15 @@ type finishedIssuesRead struct {
 	Total, FinishedTotal int
 }
 
-func projectFinishedIssues(ctx context.Context, q store.Queryer, project string, window workflowstore.Window, filter workflowstore.PlansFilter) (finishedIssuesRead, error) {
+func projectFinishedIssues(ctx context.Context, pool *store.Pool, project string, window workflowstore.Window, filter workflowstore.PlansFilter) (read finishedIssuesRead, err error) {
+	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		read, err = readProjectFinishedIssues(ctx, tx, project, window, filter)
+		return err
+	})
+	return read, err
+}
+
+func readProjectFinishedIssues(ctx context.Context, q store.Queryer, project string, window workflowstore.Window, filter workflowstore.PlansFilter) (finishedIssuesRead, error) {
 	finished, err := workflowstore.ProjectPlans(ctx, q, project, window, filter)
 	if err != nil {
 		return finishedIssuesRead{}, err
@@ -843,6 +851,12 @@ func projectFinishedIssues(ctx context.Context, q store.Queryer, project string,
 		if issue.Plan != nil {
 			for i := range issue.Plan.Tasks {
 				tasks = append(tasks, &issue.Plan.Tasks[i])
+			}
+		}
+		for index := range issue.Plans {
+			plan := &issue.Plans[index]
+			for task := range plan.Tasks {
+				tasks = append(tasks, &plan.Tasks[task])
 			}
 		}
 	}
@@ -859,12 +873,16 @@ func projectFinishedIssues(ctx context.Context, q store.Queryer, project string,
 			Issue: issue.Issue, Title: issue.Title, ClosedAt: issue.ClosedAt,
 			Ratings:   make([]model.PlanRating, len(issue.Ratings)),
 			StartedAt: issue.StartedAt, EndedAt: issue.EndedAt, FailedSteps: issue.FailedSteps,
+			Attempts: new(issue.Attempts), Failures: new(issue.Failures),
 			SetModelSteps: model.SetModelSteps(issue.SetModelSteps),
 			Fixes:         issue.Fixes,
 		}
 		if issue.Plan != nil {
 			plan := planRecord(*issue.Plan)
 			listed.Plan = &plan
+		}
+		for _, plan := range issue.Plans {
+			listed.Plans = append(listed.Plans, planRecord(plan))
 		}
 		if issue.Experiment != nil {
 			drawn := *issue.Experiment
@@ -910,6 +928,12 @@ func redactVisiblePlanReferences(ctx context.Context, q store.Queryer, tasks []*
 }
 
 const projectPlansLimitMax = 100
+
+const projectPlanFields = "plan is the newest recorded selection, or null. plans lists all recorded selections, newest first. " +
+	"ratings lists each retro's authored rating and reason in run order. started_at and ended_at are the earliest recorded start " +
+	"and latest recorded end. duration_seconds is the whole seconds between them, or null if either time is missing or end precedes start. " +
+	"attempts, failures and fixes count runs across legacy steps and task attempts, once for each identity. A fix names a CI check. " +
+	"failed_steps, experiment, variant and set_model_steps describe legacy step records."
 
 func parsePlansWindow(query url.Values) (workflowstore.Window, error) {
 	since, until, err := parseWindow(windowBound{name: "since", text: query.Get("since")}, windowBound{name: "until", text: query.Get("until")})

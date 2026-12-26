@@ -1,0 +1,22 @@
+{
+  "properties": {
+    "issue": {
+      "type": "string"
+    },
+    "open": {
+      "type": "boolean"
+    },
+    "status": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "status",
+    "open"
+  ],
+  "type": [
+    "object",
+    "null"
+  ]
+}

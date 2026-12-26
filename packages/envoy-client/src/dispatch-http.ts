@@ -165,6 +165,8 @@ import {
   type MeInbox,
   type MergeBotShadowV2,
   type MergeBotStagingsV2,
+  type VerifiedCloseState,
+  VerifiedCloseStateSchema,
   type WorkflowRunReportInput,
   type WorkflowRunReportReceipt,
   WorkflowRunReportReceiptSchema,
@@ -2790,6 +2792,29 @@ export class DispatchClient {
 
   async listSteps(issue: string): Promise<IssueSteps> {
     return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(issue), "steps"]);
+  }
+
+  async getVerifiedClose(issue: string): Promise<VerifiedCloseState | null> {
+    try {
+      const answer = await this.#json<unknown>("GET", ["api", "v2", "issues", issue, "close"]);
+      const state = VerifiedCloseStateSchema.parse(answer);
+      if (state.issue !== issue || (state.request !== null && state.request.issue !== issue)) {
+        throw new Error("Dispatch returned close state for a different issue.");
+      }
+      return state;
+    } catch (error) {
+      if (
+        error instanceof DispatchNoRouteError ||
+        isNoRoute(error) ||
+        (error instanceof DispatchServiceError &&
+          error.fromDispatch &&
+          error.status === 404 &&
+          error.code === "NO_ROUTE")
+      ) {
+        return null;
+      }
+      throw error;
+    }
   }
 
   async listIssueSubscribers(issue: string): Promise<Subscriber[]> {

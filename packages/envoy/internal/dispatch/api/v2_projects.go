@@ -281,12 +281,14 @@ func (s *server) listProjectPlansV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "from must be before to")
 		return
 	}
-	finished, err := projectFinishedIssues(r.Context(), s.deps.Store.Pool, key, workflowstore.Window{Since: query.From, Until: query.To}, workflowstore.PlansFilter{PlannedOrRated: query.PlannedOrRated})
+	finished, err := projectFinishedIssues(r.Context(), s.deps.Store.Pool, key,
+		workflowstore.Window{Since: query.From, Until: query.To},
+		workflowstore.PlansFilter{PlannedOrRated: query.PlannedOrRated, Limit: query.Limit, Offset: query.Offset})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(finished.Issues, query.pageQuery))
+	WriteJSON(w, http.StatusOK, newPage(finished.Issues, finished.Total, query.pageQuery))
 }
 
 type architectureSourcesV2Query struct {

@@ -192,6 +192,14 @@ export const issueStepsQuery = (key: string) =>
     queryFn: () => api.listSteps(key),
   });
 
+export const issueVerifiedCloseQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["issue", key, "verified-close"],
+    queryFn: ({ signal }) => api.getVerifiedClose(key, signal),
+    // A refused close can record a newer answer without moving the issue revision.
+    staleTime: 0,
+  });
+
 export const issueCommentsKey = (key: string) => ["comments", key] as const;
 
 export const issueAsksQuery = (key: string) =>
@@ -417,6 +425,12 @@ export const projectDeliveryQuery = (project: string, window: DeliveryLiveWindow
       });
     },
     refetchInterval: PROJECT_FLOW_POLL_MS,
+  });
+
+export const projectPlansQuery = (project: string, offset: number) =>
+  queryOptions({
+    queryKey: ["project-plans", project, offset],
+    queryFn: () => api.listProjectPlans(project, offset),
   });
 
 export const projectPipelineQuery = (project: string) =>

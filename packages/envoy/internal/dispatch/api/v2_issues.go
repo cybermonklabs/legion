@@ -1104,55 +1104,6 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, result)
 }
 
-func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (tasks []model.StepTask, ok bool) {
-	if !s.requireAuthenticated(w, r) {
-		return nil, false
-	}
-	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
-		return nil, false
-	}
-	steps, err := workflowstore.IssueSteps(r.Context(), s.deps.Store.Pool, key)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, false
-	}
-	plans, err := workflowstore.IssuesPlans(r.Context(), s.deps.Store.Pool, []string{key})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, false
-	}
-	return issueStepTasks(key, plans[key].Versions, steps).Tasks, true
-}
-
-func (s *server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {
-	query := v2Query[issueStepsV2Query](r)
-	var shape readShape
-	shape.page(query.pageQuery)
-	noteReadShape(r.Context(), shape)
-	tasks, ok := s.readIssueStepTasksV2(w, r)
-	if !ok {
-		return
-	}
-	runs := 0
-	for _, task := range tasks {
-		runs += len(task.Steps)
-	}
-	records := make([]model.StepRecord, 0, runs)
-	for _, task := range tasks {
-		records = append(records, task.Steps...)
-	}
-	WriteJSON(w, http.StatusOK, pageOf(records, query.pageQuery))
-}
-
-func (s *server) listIssueStepTasksV2(w http.ResponseWriter, r *http.Request) {
-	tasks, ok := s.readIssueStepTasksV2(w, r)
-	if !ok {
-		return
-	}
-	WriteJSON(w, http.StatusOK, pageOf(tasks, v2Query[issueStepTasksV2Query](r).pageQuery))
-}
-
 func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return

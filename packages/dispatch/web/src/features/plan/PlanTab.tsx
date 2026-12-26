@@ -32,6 +32,8 @@ import {
   useStepRecords,
 } from "../steps/StepsTab";
 import { type StepTaskRows, stepTasks, stepVariant } from "../steps/steps-model";
+import { PlanningCustody, TaskWorkflow } from "../steps/TaskWorkflow";
+import { VerifiedClose } from "../steps/VerifiedClose";
 
 function pointers(block: ArtifactBlock, name: string): readonly string[] {
   const value = block.attributes?.find((attribute) => attribute.name === name)?.value;
@@ -222,10 +224,10 @@ function Tasks({
   const addressed = useAddressParams().get("task") || undefined;
   const legacy = pathname.endsWith("/steps");
   const [runsRequested, setRunsRequested] = useState(legacy || addressed !== undefined);
-  const query = useStepRecords(
-    issueKey,
-    active && (runsRequested || legacy || addressed !== undefined)
-  );
+  const readRuns = active && (runsRequested || legacy || addressed !== undefined);
+  const query = useStepRecords(issueKey, readRuns);
+  const workflow = query.data?.task_workflow;
+  const planning = query.data?.planning;
   const receiveRuns = () => setRunsRequested(true);
   const runTasks = useMemo(() => {
     const byTask = new Map<string, StepTaskRows>();
@@ -284,8 +286,12 @@ function Tasks({
     (legacy && legacyTarget !== undefined ? (legacyTarget.task ?? tasks[0]?.id) : undefined);
   const otherTasks = useMemo(() => {
     const planned = new Set(tasks.map((task) => task.id));
-    return [...runTasks.values()].filter((task) => !planned.has(task.task));
-  }, [runTasks, tasks]);
+    return [...runTasks.values()].filter(
+      (task) =>
+        !planned.has(task.task) &&
+        (!legacy || workflow == null || task.rows.length > 0 || task.planned.length > 0)
+    );
+  }, [legacy, runTasks, tasks, workflow]);
   const loadingCards = artifact !== undefined && blocks.isPending;
   const otherTarget =
     active &&
@@ -303,6 +309,7 @@ function Tasks({
       (unmatchedTargetFailed ||
         (legacy && (artifact === undefined || (query.data !== undefined && tasks.length === 0)))));
   const notice = <StepReadNotice issueKey={issueKey} query={query} />;
+  const hideOther = legacy && otherTasks.length === 0 && (workflow != null || planning != null);
   const loadingRuns = query.data === undefined && !query.isError;
   const variant = query.data === undefined ? null : stepVariant(query.data);
   const other = (
@@ -376,9 +383,15 @@ function Tasks({
 
   return (
     <>
+      {hideOther && query.isError && notice}
+      {readRuns && query.isSuccess && <VerifiedClose issueKey={issueKey} />}
+      {planning != null && (
+        <PlanningCustody planning={planning} ciFailures={workflow?.ci_failures} />
+      )}
+      {workflow != null && <TaskWorkflow workflow={workflow} active={readRuns} />}
       {variant === null ? null : <p className={`text-sm ${textMutedOnCanvas}`}>{variant}</p>}
       {cards}
-      {other}
+      {hideOther ? null : other}
     </>
   );
 }

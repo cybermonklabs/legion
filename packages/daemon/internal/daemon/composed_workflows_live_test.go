@@ -34,6 +34,7 @@ func TestComposedWorkflowsLive(t *testing.T) {
 		cases = "readers"
 	}
 	available := map[string]func(*testing.T){
+		"identity":            composedIdentity,
 		"readers":             composedReaders,
 		"child-wait-defaults": func(t *testing.T) { composedChildWaitDefaults(t, true) },
 		"needs":               composedNeeds,

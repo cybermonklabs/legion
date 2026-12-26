@@ -40,6 +40,7 @@ import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
 import { ProjectAccessPanel } from "./ProjectAccessPanel";
 import { ProjectDeliveryTab } from "./ProjectDeliveryTab";
+import { ProjectFinishedIssues } from "./ProjectFinishedIssues";
 import { ProjectPipelineTab } from "./ProjectPipelineTab";
 
 const IssuesTable = lazy(() =>
@@ -341,7 +342,10 @@ export function ProjectPage(): ReactNode {
         role="tabpanel"
       >
         {activeTab === "delivery" ? (
-          <ProjectDeliveryTab key={route.project} project={route.project} />
+          <div className="flex flex-col gap-4" key={route.project}>
+            <ProjectDeliveryTab project={route.project} />
+            <ProjectFinishedIssues project={route.project} />
+          </div>
         ) : null}
       </div>
       <div

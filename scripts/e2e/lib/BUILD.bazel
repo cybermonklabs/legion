@@ -563,6 +563,7 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/pi-envoy:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 

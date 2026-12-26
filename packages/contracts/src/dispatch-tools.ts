@@ -3867,42 +3867,22 @@ export const dispatchToolSpecs = byOrderThenName([
     order: 6200,
     example: { issue: "DSP-1" },
     description:
-      "Print each task of an issue's plan and each step that ran on the issue, as the Legion " +
-      "daemon recorded it at the step's start and at its end, and the experiment and the " +
-      "variant the issue was drawn into, where its records name one. The first line is " +
-      "`<KEY>: <n> steps in <m> tasks`, where m counts each task listed, a task of the plan " +
-      "with no run included. Where the records of the issue's newest run name an experiment, " +
-      "the next line is `Experiment <experiment>: variant <variant>.`, and an issue whose " +
-      "newest run's records name none prints no such line. The tasks of the issue's newest " +
-      "plan come first, in the plan's order, then each other task with a run, in the order " +
-      "each first ran. A task of the plan prints `task <task> needs <needs>: <place> <step> " +
-      "<state>, ...`: needs is the tasks it needs as a list, [a,b], [] where it needs none, " +
-      "and - where its plan node recorded none, then each step the plan gives it, where state " +
-      "is where Dispatch says it stands among the records of the plan's own run: not started, " +
-      "running, or the result of its newest run there. Then each run of a step of the task " +
-      "prints one line: `<task> " +
-      "<step> <kind> <role> <type> attempt <attempt> <agent> <model> <started_at> <ended_at> " +
-      "<result>`. kind is step, retro or merge. step is the step's place in its task, from 1, " +
-      "and 0 for a retro or a merge. attempt counts the runs of the same task, step and kind, " +
-      "from 1. agent is the claim of the role that ran the step, and model is the model that " +
-      "answered last, as provider/model. result is passed, failed or stopped. After the result " +
-      "each line prints set and the model the role was set to, or - for none. Then it prints " +
-      "answered and each model with its calls and its share of the step's calls in whole " +
-      "percent, as anthropic/claude-opus-5-5=41(93%). It prints running for a run not yet " +
-      "ended, unknown where Legion does not know the counts, and none for a step with no call. " +
-      "A run whose record names the role profile its agent's launch ran then prints " +
-      "`profile <profile>`, and one whose record names the pull request the run worked on then " +
-      "prints `pr <owner>/<name>#<number>`. " +
-      "A run whose record holds a commit then prints `at <start>..<end>`: the commits its " +
-      "task's head was at when it started and when it ended, each its first 10 characters, or - " +
-      "for one not recorded yet. A fix of a failed CI check then prints `fix of <check>`, the " +
-      "check's id, which is the rest of the line: as it stands where it is a plain word, and " +
-      "otherwise as one JSON string, so that an id holding a space or a line break neither " +
-      "hides where it begins nor prints a line of a run nobody ran. " +
-      "A field with no value prints -, and a run that has not ended prints running for its end " +
-      "and its result. A closed issue's steps read too. An issue that no step ran on and that " +
-      "has no plan prints 0 steps in 0 tasks, and a key Dispatch does not hold fails as dispatch " +
-      `read fails for it, NOT_FOUND: not found. ${ISSUE_REFERENCE}`,
+      "Read an issue's planned tasks and recorded Legion runs, including on closed issues. " +
+      "For a task plan, the report shows who holds planning, which plan Dispatch selected and who holds each task. " +
+      "It shows whether work is ready, waiting for delivery, delivered or waiting for verification. " +
+      "\n\nThe report lists the attempts for each task, including tasks on a linked child issue. " +
+      "Reports show their authors, recorded revisions and available evidence. A late report kept as history shows its summary. " +
+      "A retrospective report shows its rating and reason when the author supplied them. " +
+      "\n\nEach launch shows its execution model and end time when recorded. A session with no recorded end time shows no end time. " +
+      "A cancelled task shows its recorded reason. " +
+      "Where the server records a verified close, the report shows the current blockers and the latest recorded close response. " +
+      "\n\nFor a step plan, tasks in the newest plan come first in plan order. Other tasks follow in the order they first ran. " +
+      "The task total includes tasks that have not run. The report shows dependencies, planned steps and their state in that plan run. " +
+      "It names the newest run's experiment and variant if available. " +
+      "\n\nA step run shows its kind, role, type, attempt, agent, model, start, end and result. " +
+      "It shows the configured model and the models that answered, with call counts when known. " +
+      "It also shows the role profile, pull request, start and end revisions, and any failed check the run fixes, when recorded. " +
+      "An issue with no plan and no runs shows zero steps in zero tasks. A missing issue returns NOT_FOUND.",
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE),
     }),
@@ -3913,36 +3893,17 @@ export const dispatchToolSpecs = byOrderThenName([
     order: 6300,
     example: { project: "INFRA" },
     description:
-      "Print finished issues of a project, newest close first, with the plan Legion ran each " +
-      "from, the rating each retro gave that plan with its reason, its time, its count of " +
-      "failed steps, its count of fixes, and the experiment and the variant it was drawn into, " +
-      "where its records name one. An issue is finished when its status is done and Dispatch " +
-      "closed it. With " +
-      `no since, it prints the ${DISPATCH_PLANS_DEFAULT_COUNT} newest finished issues that have a plan or a rating, under the ` +
-      "first line `<PROJECT>: <n> of <m> finished issues with a plan or a rating; <total> finished " +
-      "in all; --since <RFC 3339 time> prints every finished issue closed since then`. With since, " +
-      "it prints every finished issue closed in the window, under the first line `<PROJECT>: <n> " +
-      "finished issues`. Then each issue prints one line: `<KEY> " +
-      "closed <closed_at> plan <source> (<n> tasks: <steps of the first task>) ratings " +
-      `<rating>/${LEGION_PLAN_RATING_MOST} "<reason>"[, <rating>/${LEGION_PLAN_RATING_MOST} "<reason>" ...] time <h>h<m>m failed steps <n> on set model <n> off <n> unknown <n> fixes <n>[ variant <experiment>/<variant>]\`. ` +
-      "The line ends with variant <experiment>/<variant> where the records of the issue's " +
-      "newest run name an experiment, and at fixes <n> where they name none. A Dispatch " +
-      "server older than the count of fixes sends no fixes, and the line then leaves fixes " +
-      "<n> out, so it ends at unknown <n> where the records name no experiment. " +
-      "source is default (Legion's default steps) or owner (the plan the issue's owner wrote), " +
-      `and the plan is the one of the issue's newest run. A rating is ${LEGION_PLAN_RATING_LEAST} (the plan cost the ` +
-      `work) to ${LEGION_PLAN_RATING_MOST} (the plan fit the work), one for each retro in the order the retros ran, and ` +
-      "its reason prints as a JSON string. time runs from the first start of the issue's steps " +
-      "to the last end, in whole hours and minutes rounded down. failed steps counts the runs " +
-      "of a step that failed, retros and merges left out, and fixes counts the runs of a step " +
-      "that ran as a fix of a failed CI check. on set model counts the issue's step " +
-      "records that name an agent and a set model, know their counts and name no other model. " +
-      "off counts the records with an agent that name a set model, know their counts and name " +
-      "another model. unknown counts every other step record that names an agent. Each of the " +
-      "three prints - where the Dispatch server is older than these counts. An issue with no " +
-      "plan prints plan none, one with no rating prints ratings none, and one whose time is not " +
-      "known prints time -: an issue Legion never ran prints all three. since and until, each an " +
-      "RFC 3339 time, keep the issues closed at or after since and before until.",
+      "Read finished issues in a project, most recently closed first. An issue is finished when Dispatch closes it as done. " +
+      "The report shows recorded plans, ratings, elapsed time, model counts and failed-check fixes when available. " +
+      "It also names the experiment and variant if the newest run names them. " +
+      "\n\nFor a task plan, the report shows each recorded plan selection with its run, version and task roles. " +
+      "It counts attempts and failures across task attempts and legacy steps. " +
+      "For a step plan, it shows the newest run's plan, the number of tasks and the first task's steps. " +
+      "Against an older server, only the failed-step count is available. " +
+      "\n\nRatings appear in run order with their reasons. " +
+      `The scale runs from ${LEGION_PLAN_RATING_LEAST} (the plan cost the work) to ${LEGION_PLAN_RATING_MOST} (the plan fit the work). ` +
+      "Time spans the first recorded start to the last recorded end, rounded down to minutes. " +
+      "Model counts show whether agents used their configured model, used another model or lack enough recorded information to tell.",
     arguments: (z) => ({
       project: z.string().describe("Project key whose finished issues to list, such as INFRA."),
       since: z

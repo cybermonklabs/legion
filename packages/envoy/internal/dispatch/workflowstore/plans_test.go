@@ -335,6 +335,77 @@ func TestAPlanWriteAtTheSameVersionFillsMissingTaskMetadata(t *testing.T) {
 	if after := len(planLog(t, pool, legacy.ID)); after != before {
 		t.Fatalf("reordered writes appended %d tuples, want none", after-before)
 	}
+
+	next := legacy
+	next.Document.Version++
+	next.Tasks = []PlanTask{{ID: "a", Steps: []string{"implementer"}}}
+	putPlan(t, pool, next, minute(6))
+	seedIssues(t, pool, "LEG", seededIssue{"LEG-1", "done", new(t0.Add(time.Hour))})
+	read, err := ProjectPlans(t.Context(), pool, "LEG", Window{}, PlansFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(read.Issues) != 1 || len(read.Issues[0].Plans) != 2 || !reflect.DeepEqual(read.Issues[0].Plans[1], want) {
+		t.Fatalf("the history should include version 2 once, with its filled block IDs and attesters: %+v", read.Issues)
+	}
+}
+
+func TestProjectPlansKeepsTheProductionCheckRoleFilledAtTheSameVersion(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	const issue = "LEG-1"
+	seedIssues(t, pool, "LEG", seededIssue{issue, "done", new(minute(3))})
+	write := PlanWrite{
+		ID: uuid.NewString(), Issue: issue, Generation: new(int64(1)), Source: new(PlanSourceOwner),
+		Document: PlanDocument{ArtifactID: uuid.NewString(), Version: 1},
+		Tasks:    []PlanTask{{ID: "work", Role: "implementer"}},
+	}
+	putPlan(t, pool, write, minute(0))
+	before := len(planLog(t, pool, write.ID))
+	write.ProductionCheckRole = new("tester")
+	putPlan(t, pool, write, minute(1))
+	after := planLog(t, pool, write.ID)
+	if len(after) != before+1 || after[before].kind != AttributeProductionCheckRole || after[before].toID != "tester" {
+		t.Fatalf("filling the role should append only the tester role tuple, got %+v", after)
+	}
+
+	read := func() IssuePlan {
+		t.Helper()
+		project, err := ProjectPlans(t.Context(), pool, "LEG", Window{}, PlansFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(project.Issues) != 1 || project.Issues[0].Issue != issue {
+			t.Fatalf("read returned %+v, want one issue %s", project.Issues, issue)
+		}
+		return project.Issues[0]
+	}
+	assertRole := func(plan *Plan, version int, want string) {
+		t.Helper()
+		if plan == nil || plan.ID != write.ID || plan.Document == nil || plan.Document.Version != version {
+			t.Fatalf("want plan %s version %d, got %+v", write.ID, version, plan)
+		}
+		if plan.ProductionCheckRole != want {
+			t.Fatalf("version %d production check role = %q, want %q", version, plan.ProductionCheckRole, want)
+		}
+	}
+
+	filled := read()
+	assertRole(filled.Plan, 1, "tester")
+	if len(filled.Plans) != 1 {
+		t.Fatalf("the role fill left %d selections, want one", len(filled.Plans))
+	}
+	assertRole(&filled.Plans[0], 1, "tester")
+
+	write.Document.Version = 2
+	write.ProductionCheckRole = new("")
+	putPlan(t, pool, write, minute(1))
+	replaced := read()
+	assertRole(replaced.Plan, 2, "")
+	if len(replaced.Plans) != 2 {
+		t.Fatalf("the new version left %d selections, want two", len(replaced.Plans))
+	}
+	assertRole(&replaced.Plans[0], 2, "")
+	assertRole(&replaced.Plans[1], 1, "tester")
 }
 
 // A plan made with the source default holds its document and version empty, and holds no
@@ -378,6 +449,10 @@ func TestADefaultPlanTakesALaterOwnersPlanWhole(t *testing.T) {
 	}
 	if len(read.Issues) != 1 || read.Issues[0].Plan == nil || planText(*read.Issues[0].Plan) != planText(want) {
 		t.Fatalf("the read lists %+v, want LEG-1 with the owner's plan\n%s", read.Issues, planText(want))
+	}
+	history := read.Issues[0].Plans
+	if len(history) != 2 || planText(history[0]) != planText(want) || planText(history[1]) != planText(defaultPlanRead(id, "LEG-1", 1)) {
+		t.Fatalf("the history should include the original default plan with no document: %+v", history)
 	}
 }
 

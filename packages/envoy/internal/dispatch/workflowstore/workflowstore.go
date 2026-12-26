@@ -374,20 +374,18 @@ type PlanWrite struct {
 	CancelAll           bool
 }
 
-// IssuePlan is one finished issue of a project as the read of the project answers it: its plan
-// (the node of its newest run, nil where it has none), the rating of each retro of its runs (nil
-// where no retro rated it; the route answers that as []), the earliest start and the latest end its
-// runs hold (each nil where none holds one), its count of runs of kind step that failed, the
-// experiment and the variant the records of its newest run name (nil where they name none), and
-// its count of fixes, the runs that name a fix_check. SetModelSteps counts its runs that name an
-// agent against their set model.
+// IssuePlan lists a finished issue's recorded plans, work and retro ratings. Plan is the newest
+// entry in Plans. Attempts, Failures, Fixes and the time range cover both step runs and task
+// attempts. FailedSteps, Experiment and SetModelSteps describe the legacy records alone.
 type IssuePlan struct {
 	Issue, Title       string
 	ClosedAt           time.Time
 	Plan               *Plan
+	Plans              []Plan
 	Ratings            []Rating
 	StartedAt, EndedAt *time.Time
 	FailedSteps        int
+	Attempts, Failures int
 	Experiment         *StepExperiment
 	SetModelSteps      SetModelSteps
 	Fixes              int
@@ -421,12 +419,12 @@ type Window struct {
 	Since, Until *time.Time
 }
 
-// PlansFilter narrows ProjectPlans past its window. PlannedOrRated keeps only an issue that has a
-// plan or at least one rating, the issues an owner learns from; Limit, above 0, keeps the newest
-// Limit of those by close. The zero value keeps every finished issue of the window.
+// PlansFilter narrows ProjectPlans past its window. PlannedOrRated keeps only issues with a plan
+// or a retro rating. Limit and Offset bound that list after it is ordered by close.
 type PlansFilter struct {
 	PlannedOrRated bool
 	Limit          int
+	Offset         int
 }
 
 // PlansRead is what ProjectPlans answers: the issues it lists, newest close first; Total, every

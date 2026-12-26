@@ -306,6 +306,27 @@ harness_test(
 )
 
 harness_test(
+    name = "plan_readers_test",
+    size = "small",
+    src = "e2e/plan-readers.test.sh",
+    data = [
+        "e2e/plan-ratings-read.sh",
+        "e2e/step-records-read.sh",
+        "//scripts/e2e/lib:dispatch-read.sh",
+    ],
+)
+
+filegroup(
+    name = "legacy_step_readers",
+    srcs = [
+        "e2e/step-records-read.sh",
+        "//scripts/e2e/lib:dispatch-read.sh",
+        "//scripts/e2e/lib:step-models-check.ts",
+    ],
+    visibility = ["//packages/envoy-client:__pkg__"],
+)
+
+harness_test(
     name = "daemon_api_contract_checker_test",
     size = "small",
     src = "check-daemon-api-contract.test.sh",

@@ -2,10 +2,10 @@
 
 - `step-records-read.sh`
 
-  the read, after the merge, of the step records of one issue a deployed Legion ran to done, judged by its plan: `dispatch steps --issue <ISSUE>` and `dispatch plans --project <PROJECT> --since 1970-01-01T00:00:00Z`, each run once in the operator's own shell with the operator's own credential.
-  It passes only when each step of the issue's plan, from 1 to its last, has a record in the role the plan names, the retro and the merge each have a record, every record has ended, every record of kind `step` or `retro` names an agent and every record of kind `step` a model;
-  a read that lists no record, or that fails, or a plan read that gives no plan of the issue, is `UNKNOWN` and never a pass.
-  A deployed Dispatch and the operator's credential; it starts nothing
+  Read the step records of one finished issue that ran a legacy step plan using the operator's own credential.
+  The reader requires a matching role record for each planned step and records for the retro and merge.
+  Every record has ended, each step and retro names an agent, and each step names a model.
+  A task plan or an unavailable read gives `UNKNOWN`.
 
 ```sh
 scripts/e2e/step-records-read.sh <ISSUE>     # → "PASS: <ISSUE>: <n> records; …", exit 0
@@ -14,6 +14,8 @@ scripts/e2e/step-records-read.sh <ISSUE>     # → "PASS: <ISSUE>: <n> records; 
 The check after the merge: once the release that records each step reaches a deployment, one real issue runs to done there, and this script reads that issue's step records and judges them by its plan.
 It runs `dispatch steps --issue <ISSUE>` once and prints what the command printed, then `dispatch plans --project <PROJECT> --since 1970-01-01T00:00:00Z` once (`<PROJECT>` is the key's part before its number) and prints the line of `<ISSUE>` alone, then one verdict.
 The explicit window lists every finished issue of the project under the plain header, as [`plan-ratings-read.sh`](./plan-ratings-read.md#plan-ratings-readsh)'s read does: with no `--since` the command lists only the newest issues that have a plan or a rating, under another header.
+The header counts all finished issues, including other issues that used task plans.
+Only the target's legacy plan row supplies steps to judge.
 In the steps answer it reads the header, then, where the records of the issue's newest run name an experiment, the line `Experiment <experiment>: variant <variant>.` right after it, and then one run per line; that line anywhere else is no run.
 A run's line may end, after its 16 words, with ` profile <profile>`, then its pull request (` pr <owner>/<name>#<number>`), then its commits (` at <start>..<end>`, each the commit's first 10 hex digits or `-`), and then the check a fix fixes (` fix of <check>`: a plain word with no space, quotation mark, backslash or control character, or one JSON string).
 The profile is printable ASCII with no space, at most 128 characters, and the pull request's repository is an owner/name and its number counts from 1.
@@ -28,4 +30,4 @@ It reads an issue that is done, so every step of it has ended.
 | :--- | :--- | :--- |
 | 0 | `PASS: <ISSUE>: <n> records; steps 1 to <m> of its plan (<steps>), …` | the read lists a record of each step of the plan, 1 to its last, in the role the plan names for it (the step's role, before any `:key`), and of the retro and of the merge; every record has ended; every record of kind `step` or `retro` names an agent; every record of kind `step` names the model that answered; a merge record with no agent passes with the line `the merge has no agent: no merger ran it: <line>`, since GitHub merged the pull request before a merger started and the record says so |
 | 1 | one `FAIL: …` line per fault | the read lists records and one does not hold: a place with no record (`no record of step 5 (acceptance:owner)`, `no record of the merge`), a step whose records name another role than the plan's (`…: its records name tester`), a record that never ended, a step or retro with no agent, a step with no model; each line names the record as the command printed it |
-| 2 | `UNKNOWN: <reason>` | nothing to judge: the read lists no record of the issue (`dispatch steps lists no record of <ISSUE>`), a command failed (its exit and what it printed), no `dispatch` is on PATH, an answer is no read of the issue or of its project (no header, a line that is neither a run nor the line of a task of the plan, `task <task> needs …`, which the read passes over, the `Experiment …` line anywhere but right after the header, or a header whose count differs from the lines of runs below it), or the plan read gives no plan to judge by: it lists no line of the issue, which is then not done, Dispatch holds no plan of it, or the plan has more than one task, of which `dispatch plans` names the first's steps alone; a usage error is exit 2 too, with the usage on stderr |
+| 2 | `UNKNOWN: <reason>` | the target uses a task plan, a command failed, `dispatch` is missing, or the answers do not identify the target and its work. This includes a missing or duplicate target, a count mismatch, an unreadable run or plan, an issue with no records, and a plan with more than one task because the command prints only the first task's steps. A usage error also exits 2 and prints usage on stderr. |

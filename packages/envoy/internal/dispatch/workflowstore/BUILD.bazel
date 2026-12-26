@@ -27,6 +27,7 @@ go_library(
         "task_pull_evidence.go",
         "task_rounds.go",
         "task_snapshot.go",
+        "task_view.go",
         "task_waits.go",
         "workflowstore.go",
         "write.go",

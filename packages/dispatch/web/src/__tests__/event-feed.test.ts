@@ -29,6 +29,7 @@ import {
   issueQuery,
   issueResultsQuery,
   issueStepsQuery,
+  issueVerifiedCloseQuery,
   listingFirstPageQuery,
   myRepliesCountQuery,
   prioritiesQuery,
@@ -37,6 +38,7 @@ import {
   projectArchitectureSourcesQuery,
   projectDefaultAssigneesQuery,
   projectIssuesQuery,
+  projectPlansQuery,
   projectsQuery,
   userStateQuery,
 } from "../api/queries";
@@ -1893,6 +1895,7 @@ test("a recorded result refreshes the results of the check's issue and of the re
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
+    ["issue", "CORE-1", "verified-close"],
     ["issues", "board", "CORE"],
   ]);
   const child = event("result.recorded", {
@@ -1910,11 +1913,12 @@ test("a recorded result refreshes the results of the check's issue and of the re
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
     ["issue", "CORE-9", "results"],
+    ["issue", "CORE-1", "verified-close"],
     ["issues", "board", "CORE"],
   ]);
 });
 
-test("a recorded deploy refreshes the receiving issue's verification results", () => {
+test("a recorded deploy refreshes the receiving issue's verification results and close state", () => {
   const incoming = event("deploy.recorded", {
     repo: "acme/widgets",
     program: "worker",
@@ -1928,6 +1932,7 @@ test("a recorded deploy refreshes the receiving issue's verification results", (
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
+    issueVerifiedCloseQuery("CORE-1").queryKey,
     ["issues", "board", "CORE"],
   ]);
 });
@@ -1958,11 +1963,12 @@ test("a retracted result refreshes the results of the check's issue and of the r
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
     ["issue", "CORE-9", "results"],
+    ["issue", "CORE-1", "verified-close"],
     ["issues", "board", "CORE"],
   ]);
 });
 
-test("a result without a visible recording issue refreshes only the check's results", () => {
+test("a result without a visible recording issue refreshes the check’s results and close state", () => {
   for (const kind of ["result.recorded", "result.retracted"] as const) {
     const incoming = event(kind, { check_block_id: "k1", check_issue: "CORE-1" });
     expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
@@ -1971,6 +1977,7 @@ test("a result without a visible recording issue refreshes only the check's resu
       ["events", "CORE-1"],
       ["issues", "project", "CORE"],
       ["issue", "CORE-1", "results"],
+      ["issue", "CORE-1", "verified-close"],
       ["issues", "board", "CORE"],
     ]);
   }
@@ -2182,11 +2189,30 @@ test("a controller feed copy refreshes no reads and requests no reload", () => {
 });
 
 test.each(["step.recorded", "plan.recorded"] as const)(
-  "a %s refreshes nothing and requests no reload",
+  "a %s refreshes the issue’s workflow and project plans and requests no reload",
   (type) => {
     const incoming = eventsByType[type];
     expect(reloadsOnLive(incoming)).toEqual([]);
-    expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
+    const client = new QueryClient();
+    const steps = issueStepsQuery("CORE-1").queryKey;
+    const otherSteps = issueStepsQuery("CORE-9").queryKey;
+    const firstPage = projectPlansQuery("CORE", 0).queryKey;
+    const secondPage = projectPlansQuery("CORE", 25).queryKey;
+    const otherProject = projectPlansQuery("OTHER", 25).queryKey;
+    try {
+      client.setQueryData(steps, { issue: "CORE-1", tasks: [] });
+      client.setQueryData(otherSteps, { issue: "CORE-9", tasks: [] });
+      client.setQueryData(firstPage, { items: [], limit: 25, offset: 0, total: 0 });
+      client.setQueryData(secondPage, { items: [], limit: 25, offset: 25, total: 0 });
+      client.setQueryData(otherProject, { items: [], limit: 25, offset: 25, total: 0 });
+      refreshQueries(client, eventRefreshTargets(incoming, "alice"));
+      const refreshed = [steps, otherSteps, firstPage, secondPage, otherProject].filter(
+        (key) => client.getQueryState(key)?.isInvalidated
+      );
+      expect(refreshed).toEqual([steps, firstPage, secondPage]);
+    } finally {
+      client.clear();
+    }
   }
 );
 
@@ -2467,6 +2493,10 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { login: "alice", thread_id: "c1" },
     { issue_key: null }
   ),
+  "workflow.report.accepted": event("workflow.report.accepted", {
+    run: "original-attempt",
+    receipt: "worker-report",
+  }),
   "workflow.task.changed": event("workflow.task.changed", { task: "review" }),
   "workflow.wait.acknowledged": event("workflow.wait.acknowledged", {
     wait_id: "first-wait",
@@ -2480,8 +2510,66 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   }),
 };
 
+test.each([
+  {
+    name: "reopened issue",
+    incoming: event(
+      "issue.updated",
+      issue({ ancestors: ["CORE-0"], changed: ["status", "closed_at"], status: "todo" })
+    ),
+    expected: ["CORE-1"],
+  },
+  {
+    name: "older issue update with no change list",
+    incoming: event("issue.updated", issue({ status: "todo" })),
+    expected: ["CORE-1", "CORE-2", "OTHER-1"],
+  },
+  {
+    name: "title-only update",
+    incoming: event(
+      "issue.updated",
+      issue({ ancestors: ["CORE-0"], changed: ["title"], status: "todo", title: "Renamed" })
+    ),
+    expected: [],
+  },
+  {
+    name: "project update retains whole-issue refresh",
+    incoming: eventsByType["project.updated"],
+    expected: ["CORE-1", "CORE-2", "OTHER-1"],
+  },
+])("verified-close refresh stays on the issue for $name", ({ incoming, expected }) => {
+  const cache = new QueryClient();
+  const keys = ["CORE-1", "CORE-2", "OTHER-1"];
+  try {
+    for (const issue of keys) {
+      cache.setQueryData(["issue", issue, "verified-close"], {
+        issue,
+        revision: 5,
+        state: "closed",
+        blockers: [],
+        disposition: "verified",
+        request: null,
+      });
+    }
+    refreshQueries(cache, eventRefreshTargets(incoming));
+    const refreshed = keys.filter(
+      (issue) => cache.getQueryState(["issue", issue, "verified-close"])?.isInvalidated
+    );
+    expect(refreshed).toEqual([...expected]);
+  } finally {
+    cache.clear();
+  }
+});
+
 const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
-  "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],
+  "check.state_changed": [
+    "detail",
+    "labelledProjectList",
+    "log",
+    "projectList",
+    "results",
+    "steps",
+  ],
 };
 
 test.each(

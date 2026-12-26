@@ -1,0 +1,43 @@
+{
+  "properties": {
+    "base": {
+      "type": "string"
+    },
+    "head": {
+      "type": "string"
+    },
+    "head_repository": {
+      "type": "string"
+    },
+    "merge": {
+      "type": "string"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "original_author": {
+      "type": "string"
+    },
+    "original_branch": {
+      "type": "string"
+    },
+    "protected": {
+      "type": "boolean"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repository",
+    "number",
+    "head",
+    "state",
+    "base",
+    "protected"
+  ],
+  "type": "object"
+}

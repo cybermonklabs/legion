@@ -1,0 +1,110 @@
+{
+  "properties": {
+    "archive": {
+      "$ref": "#/components/schemas/TaskArchive"
+    },
+    "attempt": {
+      "type": "string"
+    },
+    "awaiting_delivery": {
+      "type": "boolean"
+    },
+    "cancel_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "cancelled": {
+      "type": "boolean"
+    },
+    "child": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/TaskViewIssueState"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "closed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "delegated_result": {
+      "$ref": "#/components/schemas/TaskDependencyResult"
+    },
+    "dependency_inputs": {
+      "items": {
+        "$ref": "#/components/schemas/TaskDependencyResult"
+      },
+      "type": "array"
+    },
+    "id": {
+      "type": "string"
+    },
+    "key": {
+      "type": "string"
+    },
+    "launch_ready": {
+      "type": "boolean"
+    },
+    "merge_occurrence": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "produces_work": {
+      "type": "boolean"
+    },
+    "readiness_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "ready": {
+      "type": "boolean"
+    },
+    "release_id": {
+      "type": "string"
+    },
+    "requires_delivery": {
+      "type": "boolean"
+    },
+    "role": {
+      "type": "string"
+    },
+    "serves": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "team_project": {
+      "type": "string"
+    },
+    "team_run": {
+      "type": "string"
+    },
+    "work_ready": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "id",
+    "key",
+    "role",
+    "serves",
+    "merge_occurrence",
+    "readiness_revision",
+    "cancelled",
+    "cancel_reason",
+    "ready",
+    "launch_ready",
+    "child",
+    "requires_delivery",
+    "produces_work"
+  ],
+  "type": "object"
+}

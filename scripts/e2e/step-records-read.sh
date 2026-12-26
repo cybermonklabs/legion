@@ -26,11 +26,15 @@ planned=$(awk -v project="$project" -v issue="$issue" '
   }
   NF == 0 { next }
   {
+    if ($1 !~ ("^" project "-[0-9]+$") || $2 != "closed" ||
+        ($4 != "plan" && ($4 != "run" || $5 !~ /^[0-9]+$/ || $6 != "plan"))) unknown("the line is no finished issue: " $0)
     finished++
     if ($1 != issue) next
     found++
     line = $0
-    if ($2 != "closed" || $4 != "plan" || !match($0, / plan (none|(default|owner) \([0-9]+ tasks: [^)]*\)) ratings /)) unknown("the line of " issue " is no finished issue: " $0)
+    if ($4 == "run") { task_plan = 1; next }
+    if (line !~ / time (-|[0-9]+h[0-9]+m) failed steps [0-9]+ on set model (-|[0-9]+) off (-|[0-9]+) unknown (-|[0-9]+)( fixes [0-9]+)?( variant [a-z0-9-]+\/[a-z0-9-]+)?$/) unknown("the line of " issue " is no finished issue: " line)
+    if (!match(line, / plan (none|(default|owner) \([0-9]+ tasks: [^)]*\)) ratings /)) unknown("the line of " issue " is no finished issue: " line)
     # The plan is the match less ` plan ` (6 characters) before it and ` ratings ` (9) after it.
     plan = substr($0, RSTART + 6, RLENGTH - 15)
   }
@@ -39,6 +43,7 @@ planned=$(awk -v project="$project" -v issue="$issue" '
     if (finished != listed) unknown("the plans header says " listed " finished issues and " finished " lines of issues follow it")
     if (found == 0) unknown("dispatch plans lists " listed " finished issues of " project " and no line of " issue ", so it is no issue that is done")
     if (found > 1) unknown("dispatch plans lists " issue " " found " times")
+    if (task_plan) unknown(issue " uses a task plan")
     if (plan == "none") unknown("Dispatch holds no plan of " issue ", so the steps it ran are unknown")
     match(plan, /\([0-9]+ tasks: /)
     tasks = substr(plan, RSTART + 1, RLENGTH - 9) + 0

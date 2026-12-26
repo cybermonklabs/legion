@@ -30,6 +30,7 @@ _WORKSPACE_DATA = [
 ]
 
 _RUNTIME_READS = {
+    "//scripts:legacy_step_readers": "src/__tests__/steps-command.test.ts",
     "bin/dispatch.ts": " ".join([
         "src/__tests__/ci-result-refusal-log.live.test.ts",
         "src/__tests__/ci-results.live.test.ts",

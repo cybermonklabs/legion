@@ -1,0 +1,93 @@
+{
+  "properties": {
+    "body": {
+      "type": "string"
+    },
+    "commit": {
+      "type": "string"
+    },
+    "failed_tasks": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "handoff_id": {
+      "type": "string"
+    },
+    "handoff_version": {
+      "type": "integer"
+    },
+    "id": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "launch": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "pull_request": {
+      "$ref": "#/components/schemas/ResultPullRequest"
+    },
+    "rating": {
+      "maximum": 5,
+      "minimum": 1,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "rating_reason": {
+      "maxLength": 2000,
+      "minLength": 1,
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "reason": {
+      "type": "string"
+    },
+    "recorded_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "return_to": {
+      "type": "integer"
+    },
+    "run": {
+      "type": "string"
+    },
+    "session": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "accepted",
+        "returned",
+        "applied",
+        "historical"
+      ],
+      "type": "string"
+    },
+    "summary": {
+      "type": "string"
+    },
+    "verdict": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "issue",
+    "run",
+    "launch",
+    "session",
+    "status",
+    "summary",
+    "body"
+  ],
+  "type": "object"
+}
