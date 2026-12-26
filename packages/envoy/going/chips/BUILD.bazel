@@ -15,6 +15,7 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttrees",
+        "//packages/envoy/keyshape",
     ],
 )
 

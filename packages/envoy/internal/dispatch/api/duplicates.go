@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/keyshape"
 )
 
 const duplicateTitleWordsSQL = `  cross join lateral (
@@ -47,9 +47,9 @@ const (
 	duplicateMinTerms    = 3
 )
 
-var duplicateIssueKeyLexeme = regexp.MustCompile(`^` + strings.ToLower(text.IssueKeyShape) + `$`)
+var duplicateIssueKeyLexeme = regexp.MustCompile(`^` + strings.ToLower(keyshape.IssueKeyShape) + `$`)
 
-const duplicateTitleKeyPattern = `\m` + text.IssueKeyShape + `\M`
+var duplicateTitleKeyPattern = `\m` + keyshape.IssueKeyShape + `\M`
 
 func duplicateNamesAnotherIssue(newTitle string) string {
 	return `exists (select 1 from regexp_matches(` + newTitle + `, '` + duplicateTitleKeyPattern + `', 'g'))

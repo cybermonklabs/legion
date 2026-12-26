@@ -25,25 +25,25 @@ begin transaction read only;
 set local statement_timeout = '60s';
 -- sample:begin
 select 'comment' as kind,
-       count(*) filter (where (body ~ '`|(^|\n)\ufeff?([ \t>*+.)0-9-]|\[\^[^]\n]*\]:)*( {4}|\t|~~~)' and body ~ '(^|[^A-Za-z0-9])([A-Z][A-Z0-9]{1,9}-[1-9]|#[A-Za-z0-9_-])')) as parsed,
+       count(*) filter (where (body ~ '`|(^|\n)\ufeff?([ \t>*+.)0-9-]|\[\^[^]\n]*\]:)*( {4}|\t|~~~)' and body ~ '(^|[^A-Za-z0-9])([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*|#[A-Za-z0-9_-])')) as parsed,
        count(*) as sampled,
        null::bigint as with_issue
   from comments tablesample system (1)
 union all
 select 'message',
-       count(*) filter (where issue_key is not null and (body ~ '`|(^|\n)\ufeff?([ \t>*+.)0-9-]|\[\^[^]\n]*\]:)*( {4}|\t|~~~)' and body ~ '(^|[^A-Za-z0-9])([A-Z][A-Z0-9]{1,9}-[1-9]|#[A-Za-z0-9_-])')),
+       count(*) filter (where issue_key is not null and (body ~ '`|(^|\n)\ufeff?([ \t>*+.)0-9-]|\[\^[^]\n]*\]:)*( {4}|\t|~~~)' and body ~ '(^|[^A-Za-z0-9])([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*|#[A-Za-z0-9_-])')),
        count(*),
        count(*) filter (where issue_key is not null)
   from messages tablesample system (1)
 union all
 select 'ask',
-       count(*) filter (where block_id is not null or ((question ~ '`|(^|\n)\ufeff?([ \t>*+.)0-9-]|\[\^[^]\n]*\]:)*( {4}|\t|~~~)' or (coalesce(options::text, '') || coalesce(answer::text, '')) ~ '`|("|\\n)\ufeff?([ >*+.)0-9-]|\\t|\[\^[^]"]*\]:)*( {4}|\\t|~~~)') and (question || (coalesce(options::text, '') || coalesce(answer::text, ''))) ~ '[A-Z][A-Z0-9]{1,9}-[1-9]|#[A-Za-z0-9_-]')),
+       count(*) filter (where block_id is not null or ((question ~ '`|(^|\n)\ufeff?([ \t>*+.)0-9-]|\[\^[^]\n]*\]:)*( {4}|\t|~~~)' or (coalesce(options::text, '') || coalesce(answer::text, '')) ~ '`|("|\\n)\ufeff?([ >*+.)0-9-]|\\t|\[\^[^]"]*\]:)*( {4}|\\t|~~~)') and (question || (coalesce(options::text, '') || coalesce(answer::text, ''))) ~ '[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*|#[A-Za-z0-9_-]')),
        count(*),
        null
   from asks tablesample system (1)
 union all
 select 'artifact',
-       count(*) filter (where (markdown ~ '`|(^|\n)\ufeff?([ \t>*+.)0-9-]|\[\^[^]\n]*\]:)*( {4}|\t|~~~)' and markdown ~ '(^|[^A-Za-z0-9])([A-Z][A-Z0-9]{1,9}-[1-9]|#[A-Za-z0-9_-])') or (strpos(markdown, ':::') > 0 and (strpos(markdown, 'selected=') > 0 or strpos(markdown, 'answer=') > 0))),
+       count(*) filter (where (markdown ~ '`|(^|\n)\ufeff?([ \t>*+.)0-9-]|\[\^[^]\n]*\]:)*( {4}|\t|~~~)' and markdown ~ '(^|[^A-Za-z0-9])([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*|#[A-Za-z0-9_-])') or (strpos(markdown, ':::') > 0 and (strpos(markdown, 'selected=') > 0 or strpos(markdown, 'answer=') > 0))),
        count(*),
        null
   from (select id from artifacts tablesample system (1)) a

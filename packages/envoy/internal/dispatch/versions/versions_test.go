@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -1265,4 +1266,83 @@ func TestCopyVersionsWritesEachVersionWithItsFormRow(t *testing.T) {
 			t.Errorf("the schema before the version form holds artifact_version_forms: (%v, %v)", forms, err)
 		}
 	})
+}
+
+func TestPreparedTaskRunsPreserveStoredHistoryBoundaries(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := storetest.Open(t)
+	const task = ":::plan_task{#review}\nReview the change.\n:::\n"
+	for index, test := range []struct {
+		name    string
+		history []string
+		numbers []int
+		fileAt  int
+		pending map[string]int
+		want    map[string]int
+	}{
+		{
+			name:    "legacy continuity",
+			history: []string{task, task, task}, numbers: []int{1, 2, 3},
+			want: map[string]int{"review": 1},
+		},
+		{
+			name:    "missing predecessor",
+			history: []string{task}, numbers: []int{1},
+			want: map[string]int{"review": 4},
+		},
+		{
+			name:    "gap in legacy history",
+			history: []string{task, task}, numbers: []int{1, 3},
+			want: map[string]int{"review": 3},
+		},
+		{
+			name:    "unreadable predecessor",
+			history: []string{task, task, ":::unknown\n\n" + task}, numbers: []int{1, 2, 3},
+			want: map[string]int{"review": 4},
+		},
+		{
+			name:    "retyped predecessor",
+			history: []string{task, task, ":::requirement{#review}\nA requirement.\n:::\n"}, numbers: []int{1, 2, 3},
+			want: map[string]int{"review": 4},
+		},
+		{
+			name:    "known empty pending map",
+			history: []string{task, task, task}, numbers: []int{1, 2, 3},
+			pending: map[string]int{}, want: map[string]int{"review": 4},
+		},
+		{
+			name:    "pending continuity",
+			history: []string{"No task.\n"}, numbers: []int{1},
+			pending: map[string]int{"review": 2}, want: map[string]int{"review": 2},
+		},
+		{
+			name:    "file predecessor",
+			history: []string{task, task}, numbers: []int{1, 2}, fileAt: 3,
+			want: map[string]int{"review": 4},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			document := seedDocument(t, db, "RUN", "RUN-1", 1, fmt.Sprintf("plan-%d", index))
+			for i, markdown := range test.history {
+				insertWholeVersion(t, db, document, test.numbers[i], markdown, 1)
+			}
+			if test.fileAt != 0 {
+				if _, err := db.Pool.Exec(ctx, `
+					insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
+					values ($1::uuid, $2, '\x0102'::bytea, 'application/octet-stream', 2, 'abcd', '[]')
+				`, document, test.fileAt); err != nil {
+					t.Fatalf("insert file predecessor %d: %v", test.fileAt, err)
+				}
+			}
+			previous, err := versions.PreviousTaskRunStarts(ctx, db.Pool, document, 4, []string{"review"}, test.pending)
+			if err != nil {
+				t.Fatalf("prepare the previous task runs: %v", err)
+			}
+			got := versions.TaskRunStartsForWrite(4, []string{"review"}, previous)
+			if !maps.Equal(got, test.want) {
+				t.Errorf("recorded task runs = %v, want %v", got, test.want)
+			}
+		})
+	}
 }

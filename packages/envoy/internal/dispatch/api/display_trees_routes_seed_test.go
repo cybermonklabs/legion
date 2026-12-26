@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -28,6 +29,12 @@ func newStoredTextWorld(t *testing.T) *driveWorld {
 	fillIssueResolved(t, world.raw)
 	world.seed(t)
 	world.seedStoredTexts(t)
+	run, err := world.rig.served.recordGoingRequest(t.Context(), model.Actor{Kind: "user", ID: drivePerson}, "",
+		"Which ledger does the **page** draw its rows from?")
+	if err != nil {
+		t.Fatalf("seed a command-bar run, whose node carries its words: %v", err)
+	}
+	world.values["runRef"] = url.QueryEscape("dispatch://interaction/" + run.ID)
 	awaitSettledDocuments(t, world.raw)
 	drainSearchItems(t, t.Context(), world.raw)
 	return world
@@ -44,6 +51,34 @@ func (w *driveWorld) cut(t *testing.T) string {
 	return now
 }
 
+func (w *driveWorld) answersCursorBeforeAnAnswer(t *testing.T) string {
+	t.Helper()
+	path := "/api/v1/agents/" + driveSession + "/answers"
+	read := w.rig.serve(w.caller.presenting(t, http.MethodGet, path, w.writer, nil))
+	if read.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s", path, read.Code, cutBody(read.Body.String()))
+	}
+	cursor := decodeBody[displaymodel.SessionAnswersResponse](t, read).Cursor
+	if cursor == "" {
+		t.Fatalf("GET %s answered no cursor: %s", path, cutBody(read.Body.String()))
+	}
+	ask := openAskAs(t, w.rig.handler, w.values["issue"], driveSession, "Which ledger does the **page** draw its rows from?")
+	w.as(t, drivePerson, http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{
+		"selected": []string{"Yes"}, "text": "The ledger the **plan** names.", "expected_edited_at": nil,
+	}, http.StatusOK)
+	w.publishPersonWords(t)
+	after := path + "?after=" + url.QueryEscape(cursor)
+	testwait.Until(t, "the session's answers after its cursor to hold the answer to "+ask, func() (string, bool) {
+		changes := w.rig.serve(w.caller.presenting(t, http.MethodGet, after, w.writer, nil))
+		if changes.Code != http.StatusOK {
+			return fmt.Sprintf("status %d: %s", changes.Code, cutBody(changes.Body.String())), false
+		}
+		changed := decodeBody[displaymodel.SessionAnswersChanges](t, changes).Changed
+		return fmt.Sprintf("%d changed", len(changed)), len(changed) > 0
+	})
+	return url.QueryEscape(cursor)
+}
+
 func (w *driveWorld) seedStoredTexts(t *testing.T) {
 	t.Helper()
 	issue, notes := w.values["issue"], w.values["notes"]
@@ -56,6 +91,9 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		return response
 	}
 
+	uploadDocument(t, w.rig.handler, "/api/v1/issues/"+issue, "plan.md",
+		":::plan_task{#tree-task}\nRead the **stored** plan.\n:::\n\n"+
+			":::plan_role{#tree-role type=\"testing\" model=\"test-model\"}\nProbe the **stored** plan.\n:::\n")
 	uploadDocument(t, w.rig.handler, "/api/v1/issues/"+issue, "notes.md", notesWithAnAskBlock)
 	notesAsk := w.askBlock(t, "/api/v1/issues/"+issue+"/asks", "notes-ask")
 	write("the answer the notes' ask block carries", http.MethodPost, "/api/v1/asks/"+notesAsk+"/answer",

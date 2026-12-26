@@ -5,6 +5,7 @@ go_library(
     srcs = ["prtext.go"],
     importpath = "github.com/sjawhar/envoy/prtext",
     visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/keyshape"],
 )
 
 go_test(

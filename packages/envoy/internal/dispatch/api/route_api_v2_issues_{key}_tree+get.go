@@ -22,6 +22,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"Use the response's comments_before to request the next older window. " +
 			"To continue paging within that window, send its cursor and the same comments_before. " +
 			"Do not send comments_before with branch. " +
+			"Dispatch-Trees: 1 adds text_tree and attribute_trees for known prose attributes; " +
+			"the serialized trees and continuation cursors count inside the 1,000,000-byte page limit. " +
+			"A deferred document index answers BLOCK_INDEX_OWED until its authored order is available. " +
 			"view=plan lists tasks in dependency order using each task's issue and plan document, " +
 			"and names cycles and issue start and done positions. It holds at most 50 rows per page " +
 			"and cannot go with branch, kind or comments_before. " +

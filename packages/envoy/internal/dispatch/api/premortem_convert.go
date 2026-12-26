@@ -160,36 +160,6 @@ type documentHeading struct {
 	text        string
 }
 
-func codeFence(line string) string {
-	trimmed := strings.TrimLeft(line, " ")
-	if len(line)-len(trimmed) > 3 {
-		return ""
-	}
-	for _, marker := range []string{"```", "~~~"} {
-		if strings.HasPrefix(trimmed, marker) {
-			run := 0
-			for run < len(trimmed) && trimmed[run] == marker[0] {
-				run++
-			}
-			return trimmed[:run]
-		}
-	}
-	return ""
-}
-
-func fenceAfter(fenced, line string) (string, bool) {
-	fence := codeFence(line)
-	switch {
-	case fence == "":
-		return fenced, false
-	case fenced == "":
-		return fence, true
-	case strings.HasPrefix(fence, fenced[:1]) && len(fence) >= len(fenced):
-		return "", true
-	}
-	return fenced, true
-}
-
 func markdownHeading(line string) (int, string) {
 	level := 0
 	for level < len(line) && line[level] == '#' {
@@ -203,12 +173,12 @@ func markdownHeading(line string) (int, string) {
 
 func parsePremortem(markdown string) (premortem, error) {
 	unmarked, _ := text.WithoutLeadingMark(markdown)
-	lines := strings.Split(strings.ReplaceAll(unmarked, "\r\n", "\n"), "\n")
+	normalized := strings.ReplaceAll(unmarked, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+	code := text.CodeBlockLines(normalized)
 	var headings []documentHeading
-	fenced := ""
 	for index, line := range lines {
-		var fenceLine bool
-		if fenced, fenceLine = fenceAfter(fenced, line); fenceLine || fenced != "" {
+		if code[index] {
 			continue
 		}
 		if level, title := markdownHeading(line); level > 0 {

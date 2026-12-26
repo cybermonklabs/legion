@@ -1,10 +1,13 @@
 package api
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func TestNodeReadDescendantPlanIntegration(t *testing.T) {
@@ -114,26 +119,40 @@ Probe the Plan.
 		Cursor *string                       `json:"cursor"`
 	}
 	base := "/api/v2/issues/" + root + "/tree?"
-	q := url.Values{"view": {"plan"}}
 	var all []projectedNode
 	var needs []displaymodel.IssueTreeTuple
-	for page := 0; ; page++ {
-		if page >= 5 {
-			t.Fatal("the fixture's Plan cursor did not end")
-		}
-		read, _ := readAsAlice[projectedPage](t, handler, base+q.Encode())
-		if read.View != "plan" {
-			t.Fatalf("tree returned the wrong view: %q", read.View)
-		}
-		all = append(all, read.Nodes...)
-		needs = append(needs, read.Tuples...)
-		if read.Cursor == nil {
-			if page == 0 {
-				t.Fatal("the Plan fixture has more than one page but returned no cursor")
+	var firstCursor string
+	for _, trees := range []bool{false, true} {
+		q := url.Values{"view": {"plan"}}
+		var nodes []projectedNode
+		var tuples []displaymodel.IssueTreeTuple
+		for page := 0; ; page++ {
+			if page >= 5 {
+				t.Fatal("the fixture's Plan cursor did not end")
 			}
-			break
+			response := treesRequest(t, handler, base+q.Encode(), trees)
+			read := decodeBody[projectedPage](t, response)
+			if read.View != "plan" || len(read.Nodes) > issuetree.MaxChildren || response.Body.Len() > issuetree.MaxBytes {
+				t.Fatalf("Plan page, trees=%v: view=%q rows=%d bytes=%d", trees, read.View, len(read.Nodes), response.Body.Len())
+			}
+			nodes = append(nodes, read.Nodes...)
+			tuples = append(tuples, read.Tuples...)
+			if !trees && page == 0 && read.Cursor != nil {
+				firstCursor = *read.Cursor
+			}
+			if read.Cursor == nil {
+				if page == 0 {
+					t.Fatal("the Plan fixture has more than one page but returned no cursor")
+				}
+				break
+			}
+			q.Set("cursor", *read.Cursor)
 		}
-		q.Set("cursor", *read.Cursor)
+		if !trees {
+			all, needs = nodes, tuples
+		} else if !reflect.DeepEqual(all, nodes) || !reflect.DeepEqual(needs, tuples) {
+			t.Fatal("display trees changed Plan membership, scheduling, document identity or pointers")
+		}
 	}
 	byID := make(map[string]projectedNode, len(all))
 	var shared []string
@@ -228,6 +247,132 @@ Probe the Plan.
 	if !slices.Equal(gotTasks, wantTasks) {
 		t.Errorf("CLI and HTTP task order differ:\nCLI  %v\nHTTP %v\n%s", gotTasks, wantTasks, cli)
 	}
+	for _, trees := range []bool{false, true} {
+		for _, change := range []struct{ name, value string }{
+			{"Reader", "another-reader"}, {"View", ""}, {"Snapshot", "another-snapshot"},
+		} {
+			var cursor treeCursor
+			data, err := base64.RawURLEncoding.DecodeString(firstCursor)
+			if err != nil || json.Unmarshal(data, &cursor) != nil {
+				t.Fatal("the Plan emitted an undecodable cursor")
+			}
+			switch change.name {
+			case "Reader":
+				cursor.Reader = change.value
+			case "View":
+				cursor.View = change.value
+			case "Snapshot":
+				cursor.Snapshot = change.value
+			}
+			at := base + url.Values{"view": {"plan"}, "cursor": {*cursor.encode(nil)}}.Encode()
+			request := httptest.NewRequest(http.MethodGet, at, nil)
+			request.Header.Set("X-Dispatch-User", "alice")
+			if trees {
+				request.Header.Set("Dispatch-Trees", "1")
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			requireRefusedNaming(t, fmt.Sprintf("Plan cursor for another %s, trees=%v", change.name, trees),
+				response, http.StatusBadRequest, "INVALID_QUERY")
+		}
+	}
+}
+
+func TestTreePlanRendersStoredTextBeforePageAdmission(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createTestProject(t, handler, "TPLT")
+	root := createAtCutIssue(t, handler, "TPLT", "The **root** plan", nil)
+	child := createAtCutIssue(t, handler, "TPLT", "The **child** plan", map[string]any{"parent": root})
+	createIssueDocument(t, handler, child, "plan.md", ":::plan_task{#child-task}\nA **child** task.\n:::\n")
+	var markdown strings.Builder
+	markdown.WriteString("> :::plan_task{#quoted}\n> Read the note[^plan].\n> :::\n\n" +
+		":::plan_role{#prober type=\"testing\" model=\"test-model\"}\nProbe the **Plan**.\n:::\n\n")
+	for n := range 16 {
+		fmt.Fprintf(&markdown, ":::plan_task{#large-%02d needs=\"dispatch://%s/artifact/plan-md#b-quoted\"}\nTask %d: %s\n:::\n\n",
+			n, root, n, strings.Repeat("A **paragraph**. ", 900))
+	}
+	markdown.WriteString("[^plan]: The document's definition.\n")
+	plan := createIssueDocument(t, handler, root, "plan.md", markdown.String())
+	planRef := qmArtifactRefKey(t, database, plan.ID)
+	path := "/api/v2/issues/" + root + "/tree?"
+	var bareIDs []string
+	var barePages int
+	for _, trees := range []bool{false, true} {
+		q := url.Values{"view": {"plan"}}
+		var ids []string
+		var pointers []displaymodel.IssueTreeTuple
+		pages := 0
+		for ; ; pages++ {
+			if pages >= 20 {
+				t.Fatal("the rendered Plan continuation did not end")
+			}
+			response := treesRequest(t, handler, path+q.Encode(), trees)
+			if response.Body.Len() > issuetree.MaxBytes {
+				t.Fatalf("Plan page, trees=%v, has %d bytes above %d", trees, response.Body.Len(), issuetree.MaxBytes)
+			}
+			answer := decodeBody[displaymodel.IssueTreeRead](t, response)
+			pointers = append(pointers, answer.Tuples...)
+			if len(answer.Nodes) > issuetree.MaxChildren {
+				t.Fatalf("Plan page selects %d rows", len(answer.Nodes))
+			}
+			if !trees {
+				requireNoTrees(t, "the raw Plan", response)
+			}
+			for _, node := range answer.Nodes {
+				ids = append(ids, node.ID)
+				if !trees {
+					continue
+				}
+				if node.BlockID == "quoted" {
+					requireFootnotedTree(t, "the quoted Plan task", json.RawMessage(node.TextTree),
+						&footnotedReference{label: "plan", follows: "Read the note"}, "Read the note", ".")
+				} else {
+					words := node.Text
+					if node.Kind == "block" {
+						words = pmdoc.PieceMarkdown(words)
+					}
+					requireTreeOf(t, node.ID, json.RawMessage(node.TextTree), words, pmdoc.DisplayLatest)
+				}
+				if node.Kind == "block" && (node.Document == nil || node.Document.Version != 1) {
+					t.Errorf("Plan block %s lost its indexed document revision: %+v", node.ID, node.Document)
+				}
+			}
+			if answer.Cursor == nil {
+				break
+			}
+			q.Set("cursor", *answer.Cursor)
+		}
+		pages++
+		if !trees {
+			bareIDs, barePages = ids, pages
+		} else if !slices.Equal(ids, bareIDs) || pages <= barePages {
+			t.Fatalf("rendered Plan has %d pages with IDs %v; raw Plan has %d pages with IDs %v", pages, ids, barePages, bareIDs)
+		}
+		if len(ids) != 21 {
+			t.Fatalf("Plan returned %d nodes, want two issues, a child task, a quoted task, a role and 16 large tasks", len(ids))
+		}
+		for _, id := range []string{root, child, planRef + "#quoted", planRef + "#prober", planRef + "#large-15"} {
+			if !slices.Contains(ids, id) {
+				t.Errorf("Plan omits %s", id)
+			}
+		}
+		for n := range 16 {
+			id := fmt.Sprintf("%s#large-%02d", planRef, n)
+			if !slices.ContainsFunc(pointers, func(link displaymodel.IssueTreeTuple) bool {
+				return link.Kind == "needs" && link.From.ID == id && link.To.ID == planRef+"#quoted"
+			}) {
+				t.Errorf("Plan omits the dependency from %s to the quoted task", id)
+			}
+		}
+		seen := map[string]bool{}
+		for _, id := range ids {
+			if seen[id] {
+				t.Fatalf("Plan returns node %s twice", id)
+			}
+			seen[id] = true
+		}
+	}
 }
 
 func TestTreePlanRefusesUnindexedDocuments(t *testing.T) {
@@ -241,10 +386,19 @@ func TestTreePlanRefusesUnindexedDocuments(t *testing.T) {
 		t.Fatalf("the fixture indexed version %d before reconciliation", *indexed)
 	}
 	path := "/api/v2/issues/" + issue + "/tree?view=plan"
-	owed := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-	if owed.Code != http.StatusConflict || !strings.Contains(owed.Body.String(), `"code":"BLOCK_INDEX_OWED"`) || owed.Header().Get("Retry-After") == "" {
-		t.Errorf("Plan before reconciliation: status=%d, Retry-After=%q, body=%s; want retryable BLOCK_INDEX_OWED",
-			owed.Code, owed.Header().Get("Retry-After"), owed.Body)
+	for _, trees := range []bool{false, true} {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.Header.Set("X-Dispatch-User", "alice")
+		if trees {
+			request.Header.Set("Dispatch-Trees", "1")
+		}
+		owed := httptest.NewRecorder()
+		handler.ServeHTTP(owed, request)
+		requireRefusedNaming(t, fmt.Sprintf("unindexed Plan, trees=%v", trees), owed,
+			http.StatusConflict, "BLOCK_INDEX_OWED")
+		if owed.Header().Get("Retry-After") == "" {
+			t.Errorf("unindexed Plan, trees=%v: no Retry-After", trees)
+		}
 	}
 	if _, err := deps.Docs.(*docs.Service).ReconcileBlockIndex(t.Context(), docs.BlockIndexCursors{}, nil); err != nil {
 		t.Fatalf("reconcile Plan blocks: %v", err)

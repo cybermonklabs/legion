@@ -252,6 +252,7 @@ go_test(
         "intake_write_deadline_test.go",
         "intakes_test.go",
         "jobs_test.go",
+        "key_cases_test.go",
         "keyed_test.go",
         "linear_history_test.go",
         "lock_waits_test.go",
@@ -354,6 +355,7 @@ go_test(
         "//packages/contracts:fixtures/github-envelopes/pull-request-closed-merged.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-opened.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-synchronize.json",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
     embed = [":delivery"],

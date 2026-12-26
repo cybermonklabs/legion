@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Project and issue key shapes generate into an import-free Go leaf shared by webhook attribution
+  and Dispatch text. TypeScript block references derive the issue-number shape from the same
+  contract source, preserving accepted keys and each reader's matching boundaries.
+time: 2026-12-26T07:30:00Z

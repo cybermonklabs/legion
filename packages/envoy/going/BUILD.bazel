@@ -26,7 +26,7 @@ go_library(
         "//packages/envoy/agentloop",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/modelpace",
-        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/keyshape",
     ],
 )
 

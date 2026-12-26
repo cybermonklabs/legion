@@ -116,6 +116,11 @@ var readsWithoutAViewer = map[string]string{
 	"DocumentsOwedWindows": serverWork,
 	"ExcerptsMoved":        serverWork + " - a write's read phase works out which of its document's excerpts the update it queues moves",
 	"HeldTargets":          serverWork + " - a write's read phase reads the edges of the source its reconciliation replaces",
+	"IndexedOutermostContainers": "it reads, for document blocks already selected for the authenticated caller by " +
+		"issuetree.StoreSource.Children or StoreSource.Plan, which bind block and document visibility and access, " +
+		"the same document's outermost container text at its indexed revision in the same repeatable-read transaction; " +
+		"the caller uses that context only to remove container prefixes from each selected block's own text and " +
+		"answers neither the container's identity nor its text",
 	"IssueAncestors": "every caller is a rule of a write - a reparent's cycle refusal, an issue event's ancestors, the near-copy " +
 		"gate's exclusion, a block pointer's ancestor rule, the scope a result's check resolves in and the owner locks that a " +
 		"write the parent status rule (R24) judges takes above the issue (lockPatchOwnersAndParent): a reopen's on every issue " +

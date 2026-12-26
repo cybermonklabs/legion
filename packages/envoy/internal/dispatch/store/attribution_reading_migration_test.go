@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"slices"
 	"testing"
 )
@@ -62,4 +64,61 @@ func TestTheTextsTriggerReadsTheKeysFromTheTexts(t *testing.T) {
 		t.Fatalf("write cited_issues: %v", err)
 	}
 	check("update")
+}
+
+func TestTheTextsTriggerReadsTheKeyCases(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	raw, err := os.ReadFile("../text/testdata/cases/keys.json")
+	if err != nil {
+		t.Fatalf("read the key cases: %v", err)
+	}
+	var cases []struct {
+		Input  string   `json:"input"`
+		AsWord []string `json:"as_word"`
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) == 0 {
+		t.Fatalf("read %d key cases: %v", len(cases), err)
+	}
+	for _, path := range []struct {
+		name string
+		open func(*testing.T) *Store
+	}{
+		{"attribution_reading", func(t *testing.T) *Store {
+			return openMigratedTestStore(t, attributionReadingVersion)
+		}},
+		{"baseline", func(t *testing.T) *Store {
+			store := openEmptyTestStore(t)
+			if err := store.migrateThrough(ctx, migrationFiles, 20261222175100); err != nil {
+				t.Fatalf("apply the baseline to an empty database: %v", err)
+			}
+			return store
+		}},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			store := path.open(t)
+			for index, c := range cases {
+				number := 100 + index
+				if _, err := store.Pool.Exec(ctx, `
+					insert into pull_request_heads (repo, number, head_sha, head_ref, state)
+					values ('acme/keys', $1, 'bbbb', 'main', 'open')
+				`, number); err != nil {
+					t.Fatalf("store a head for the key case %q: %v", c.Input, err)
+				}
+				var titleKeys, bodyTrailerKeys, commitKeys []string
+				if err := store.Pool.QueryRow(ctx, `
+					insert into pull_request_texts (repo, number, head_sha, head_ref, head_repo, base_ref, title, body, commit_messages)
+					values ('acme/keys', $1, 'bbbb', 'main', 'acme/keys', 'main', $2::text, 'Dispatch: ' || $2::text, array[$2::text])
+					returning title_keys, body_trailer_keys, commit_keys
+				`, number, c.Input).Scan(&titleKeys, &bodyTrailerKeys, &commitKeys); err != nil {
+					t.Fatalf("store the texts of the key case %q: %v", c.Input, err)
+				}
+				for column, got := range map[string][]string{"title_keys": titleKeys, "body_trailer_keys": bodyTrailerKeys, "commit_keys": commitKeys} {
+					if !slices.Equal(got, c.AsWord) {
+						t.Errorf("the key case %q: %s = %q, want as_word %q", c.Input, column, got, c.AsWord)
+					}
+				}
+			}
+		})
+	}
 }

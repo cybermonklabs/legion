@@ -16,7 +16,8 @@ import (
 
 const PlanTaskBlockType = "plan_task"
 
-func taskIDs(markdown string) ([]string, error) {
+// StoredPlanTaskIDs reads the saved identities of typed plan tasks from Markdown.
+func StoredPlanTaskIDs(markdown string) ([]string, error) {
 	if !strings.Contains(markdown, PlanTaskBlockType) {
 		return nil, nil
 	}
@@ -41,7 +42,7 @@ func storedTaskIDs(version Stored) ([]string, error) {
 	if err := version.Admit(); err != nil {
 		return nil, err
 	}
-	return taskIDs(version.Text)
+	return StoredPlanTaskIDs(version.Text)
 }
 
 func HasStoredPlanTask(markdown string) (bool, error) {
@@ -51,7 +52,9 @@ func HasStoredPlanTask(markdown string) (bool, error) {
 	return pmdoc.StoredVersionHasTypedBlock(markdown, PlanTaskBlockType)
 }
 
-func continueTaskRuns(number int, ids []string, previous map[string]int) map[string]int {
+// TaskRunStartsForWrite continues only the tasks present in ids; an empty predecessor map
+// records a known break in continuity, not permission to read an older version.
+func TaskRunStartsForWrite(number int, ids []string, previous map[string]int) map[string]int {
 	starts := make(map[string]int, len(ids))
 	for _, id := range ids {
 		start := previous[id]
@@ -64,11 +67,11 @@ func continueTaskRuns(number int, ids []string, previous map[string]int) map[str
 }
 
 func TaskRunStarts(number int, markdown string, previous map[string]int) (map[string]int, error) {
-	ids, err := taskIDs(markdown)
+	ids, err := StoredPlanTaskIDs(markdown)
 	if err != nil {
 		return nil, err
 	}
-	return continueTaskRuns(number, ids, previous), nil
+	return TaskRunStartsForWrite(number, ids, previous), nil
 }
 
 func ReadTaskRunStarts(ctx context.Context, q Querier, artifactID string, number int) (starts map[string]int, legacy bool, err error) {
@@ -83,22 +86,23 @@ func ReadTaskRunStarts(ctx context.Context, q Querier, artifactID string, number
 	return starts, document && starts == nil, err
 }
 
-func TaskRunStartsForWrite(ctx context.Context, q Querier, artifactID string, number int, markdown string, pending map[string]int) (map[string]int, error) {
-	ids, err := taskIDs(markdown)
-	if err != nil {
-		return nil, err
-	}
+// PreviousTaskRunStarts prepares continuity for ids before a write hands off its completed
+// tree. A non-nil pending map is authoritative, including when it contains no tasks.
+func PreviousTaskRunStarts(ctx context.Context, q Querier, artifactID string, number int, ids []string, pending map[string]int) (map[string]int, error) {
 	if pending != nil || number == 1 || len(ids) == 0 {
-		return continueTaskRuns(number, ids, pending), nil
+		return pending, nil
 	}
 	prior, legacy, err := ReadTaskRunStarts(ctx, q, artifactID, number-1)
-	if err != nil {
+	if err != nil || !legacy {
+		return prior, err
+	}
+	starts := TaskRunStartsForWrite(number, ids, prior)
+	if err := extendTaskRuns(ctx, q, artifactID, number, starts); err != nil {
 		return nil, err
 	}
-	starts := continueTaskRuns(number, ids, prior)
-	if legacy {
-		if err := extendTaskRuns(ctx, q, artifactID, number, starts); err != nil {
-			return nil, err
+	for id, start := range starts {
+		if start == number {
+			delete(starts, id)
 		}
 	}
 	return starts, nil
@@ -297,7 +301,7 @@ func FillTaskRunStartsBatch(ctx context.Context, tx pgx.Tx, after TaskRunStartsC
 					previous = lastStarts
 				}
 			}
-			starts = continueTaskRuns(next.Number, ids, previous)
+			starts = TaskRunStartsForWrite(next.Number, ids, previous)
 		}
 		if recalculate {
 			next.recalculatedStarts = starts

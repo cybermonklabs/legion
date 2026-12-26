@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -36,6 +37,7 @@ const (
 	treeUpSibling
 	treeHandoffFields
 	treeEventEnvelope
+	treeAttributeFields
 )
 
 type storedTextField struct {
@@ -163,6 +165,8 @@ var storedTextRegistry = []storedTextField{
 	{decisionEntry{}, "Answer", treeSibling, nil, "the decisions read", nil},
 	{displaymodel.CheckBlock{}, "Text", treeSibling, nil, "the results reads", nil},
 	{displaymodel.CheckResult{}, "Observed", treeSibling, nil, "the results reads", nil},
+	{displaymodel.IssueTreeNode{}, "Text", treeSibling, kindMode, "GET /api/v2/issues/{key}/tree", nil},
+	{displaymodel.IssueTreeNode{}, "Attributes", treeAttributeFields, nil, "GET /api/v2/issues/{key}/tree", nil},
 	{model.GraphNode{}, "Text", treeSibling, ownNodeMode, "the references reads", nil},
 	{model.BlockPin{}, "Text", treeSibling, pinnedNodeMode, "the references reads", nil},
 	{model.GraphExcerpt{}, "Text", treeSibling, edgeExcerptMode, "the references reads", nil},
@@ -316,6 +320,8 @@ func (p storedTextPath) treeMember() string {
 		return "field_trees"
 	case treeEventEnvelope:
 		return "trees"
+	case treeAttributeFields:
+		return "attribute_trees"
 	}
 	return last + "_tree"
 }
@@ -340,7 +346,7 @@ func (p storedTextPath) schemaPath() string {
 	switch p.entry.form {
 	case treeSiblingList:
 		steps = append(steps, "0")
-	case treeHandoffFields:
+	case treeHandoffFields, treeAttributeFields:
 		steps = append(steps, "value")
 	}
 	return strings.Join(steps, ".")
@@ -411,6 +417,30 @@ var storedTextReads = map[string]storedTextRead{
 		target: "/api/v2/projects/$project/related-searches",
 		body:   relatedAsked,
 		why:    "a read served over POST, which the read drive's registry of GET rows does not hold",
+	},
+	"GET /api/v1/agents/{session_id}/answers": {
+		also: []string{"/api/v1/agents/$session/answers?after=$answersCursor"},
+		why:  "an after read answers what changed since an earlier read's cursor, which the walk takes before one answer it writes",
+	},
+	"GET /api/v1/references": {
+		also: []string{"/api/v1/references?to=$runRef"},
+		why:  "a run target answers the run's whole words at node.text",
+	},
+	"GET /api/v2/references": {
+		also: []string{"/api/v2/references?to=$runRef"},
+		why:  "a run target answers the run's whole words at node.text",
+	},
+	"GET /api/v2/asks": {
+		also: []string{
+			"/api/v2/asks?project=$project&include=thread&limit=10&state=answered",
+			"/api/v2/asks?project=$project&include=thread&limit=10&state=resolved",
+			"/api/v2/asks?project=$project&include=thread&limit=10&state=all",
+		},
+		why: "an answered or resolved ask carries its answer, its thread's answers and its resolution's reason, which no open ask does",
+	},
+	"GET /api/v2/issues/{key}/tree": {
+		also: []string{"/api/v2/issues/$issue/tree?kind=issue", "/api/v2/issues/$issue/tree?view=plan"},
+		why:  "issue children and the Plan view answer stored titles and plan blocks through their own reads",
 	},
 	"GET /api/v1/projects/{key}/related": {
 		target: "/api/v1/projects/$project/related?title=The+ledger+and+the+rows+of+its+page" +
@@ -520,7 +550,13 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 	index := storedTextIndex(t)
 
 	world := newStoredTextWorld(t)
+	world.values["answersCursor"] = world.answersCursorBeforeAnAnswer(t)
 	cut := world.cut(t)
+	atTheCut, err := asof.ParseCut(cut)
+	if err != nil {
+		t.Fatalf("read the walk's cut %q: %v", cut, err)
+	}
+	fillTextVersionsPast(t, world.raw, atTheCut)
 	documents := map[apiVersion]map[string]any{}
 	for _, version := range openAPIVersions {
 		tree, _ := readOpenAPITreeOf(t, version)
@@ -542,6 +578,7 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 		if read.target == "" {
 			drive, held := readRowDrives[name]
 			if !held {
+				t.Errorf("%s answers registered stored text but has no request target", name)
 				continue
 			}
 			read.target = drive.target
@@ -575,7 +612,7 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 			at := withQuery(target, variant.query)
 			bare := w.storedTextAnswer(t, route, at, body, false)
 			if bare.Code != http.StatusOK {
-				t.Logf("%s %s (%s) answered %d, so this variant reads nothing: %s", route.Method, at, variant.name, bare.Code, cutBody(bare.Body.String()))
+				t.Errorf("%s %s (%s) answered %d, so this variant reads nothing: %s", route.Method, at, variant.name, bare.Code, cutBody(bare.Body.String()))
 				continue
 			}
 			carried := w.storedTextAnswer(t, route, at, body, true)
@@ -653,26 +690,34 @@ var textsNoReadFills = map[reflect.Type][]string{
 
 var readsNeverFill = map[string]bool{noTextOnACitedDocument: true}
 
+var nodeTextsAReadFills = map[string][]string{
+	"GET /api/v1/references": {"node.text"},
+	"GET /api/v2/references": {"node.text"},
+}
+
 func (path storedTextPath) noReadFills(route string) bool {
+	if slices.Contains(nodeTextsAReadFills[route], path.at()) {
+		return false
+	}
 	return slices.Contains(textsNoReadFills[reflect.TypeOf(path.entry.row)], path.entry.field) ||
 		readsNeverFill[noTextAtPath[route][path.at()]]
 }
 
 const (
 	noDocumentInAConversation = "an agent's conversation holds files and images alone " +
-		"(agent_artifacts.go's agentOwnsFilesOnly, and artifacts.go: \"it holds no document\"), " +
+		"(agent_artifacts.go's agentOwnsFilesOnly, refused by artifacts.go), " +
 		"and a markdown, an approval and an ask block are a document's"
 	noBlockAboveARoot = "the rows are thread roots, which reply to nothing, and a reply_block is the block the " +
 		"post it replies to holds (hydrateThreadReplyBlocks, from in_reply_to_block)"
 	noAnswerOnAnOpenAsk = "the rows are open asks, which have neither an answer nor a resolution " +
-		"(asks.go's askOpenOf, and inbox.go's askThread: \"`answers` is empty on an Inbox row, which is an open ask\")"
+		"(inboxsql.AskOpenOf, and inbox_queries.go's shapeAskThread leaves Answers empty)"
 	noThreadOnTheseAsks = "these ask rows carry no thread: specOpenQuestions (decisions.go) sets none, and " +
 		"openIssueAsksV2 (v2_issues.go) completes its rows with thread false (completeAsksV2)"
 	noRewriteOnTheseAsks = "these ask rows carry no rewrite: specOpenQuestions (decisions.go) attaches none, " +
 		"where the ask reads a person is shown queue it (queueAskReadDetails, loadAskReadDetails), " +
 		"/api/v2's decisions read among them"
 	noTextOnACitedDocument = "the document row is built from its artifact columns alone " +
-		"(newArtifactV2 through loadReferenceRowsV2 and citedArtifactV2, refs.Outgoing and loadArtifactsByRefKey), " +
+		"(newArtifactV2 through loadReferenceRowsV2, refs.Outgoing and loadArtifactsByRefKey), " +
 		"which read no approval, and a markdown and its asks are include=text's (artifactRowsV2)"
 	noSnippetAcrossProjects = "other_projects holds the answered questions of the other projects alone " +
 		"(relatedOtherProjects reads asks), and an ask suggestion carries its state and no snippet " +
@@ -683,9 +728,6 @@ const (
 		"nothing (broadcasts.go, which writes every copy with no in_reply_to)"
 	noBlockAboveAThreadRead = "the read answers the thread's root whatever message its path names " +
 		"(readableThreadAs, `select id::text from thread where in_reply_to is null`), and a root replies to nothing"
-	noAfterInTheWalk = "the walk sends no after, whose value is a cursor only an earlier read answers " +
-		"(listSessionAnswerChanges), so no reading reaches the changes it answers; each changed item is shaped by " +
-		"shapeSessionAnswers, as each item of the full read this walk reads is"
 )
 
 var noTextAtPath = map[string]map[string]string{
@@ -696,11 +738,6 @@ var noTextAtPath = map[string]map[string]string{
 		"items.[].markdown":         noDocumentInAConversation,
 		"items.[].asks.[].answer":   noDocumentInAConversation,
 		"items.[].asks.[].selected": noDocumentInAConversation,
-	},
-	"GET /api/v1/agents/{session_id}/answers": {
-		"changed.[].ask.question": noAfterInTheWalk,
-		"changed.[].selected":     noAfterInTheWalk,
-		"changed.[].text":         noAfterInTheWalk,
 	},
 	"GET /api/v1/agents/{session_id}/messages": {"[].message.reply_block.text": noBlockAboveARoot},
 	"GET /api/v2/agents/{session_id}/messages": {"items.[].reply_block.text": noBlockAboveARoot},
@@ -727,13 +764,6 @@ var noTextAtPath = map[string]map[string]string{
 		"items.[].ask.resolution.reason":          noAnswerOnAnOpenAsk,
 		"items.[].ask.thread.answers.[].selected": noAnswerOnAnOpenAsk,
 		"items.[].ask.thread.answers.[].text":     noAnswerOnAnOpenAsk,
-	},
-	"GET /api/v2/asks": {
-		"items.[].answer.selected":            noAnswerOnAnOpenAsk,
-		"items.[].answer.text":                noAnswerOnAnOpenAsk,
-		"items.[].resolution.reason":          noAnswerOnAnOpenAsk,
-		"items.[].thread.answers.[].selected": noAnswerOnAnOpenAsk,
-		"items.[].thread.answers.[].text":     noAnswerOnAnOpenAsk,
 	},
 	"GET /api/v1/issues/{key}": {
 		"open_asks.[].answer.selected":   noAnswerOnAnOpenAsk,
@@ -818,6 +848,9 @@ type pieceField struct {
 }
 
 var pieceFields = map[reflect.Type]pieceField{
+	reflect.TypeOf(displaymodel.IssueTreeNode{}): {"Text", func(holder map[string]any) bool {
+		return memberString(holder, "kind") == "block"
+	}},
 	reflect.TypeOf(displaymodel.ItemBlock{}):          {"Text", func(map[string]any) bool { return true }},
 	reflect.TypeOf(displaymodel.ReferenceTargetPin{}): {"Text", func(map[string]any) bool { return true }},
 	reflect.TypeOf(model.ReplyBlock{}): {"Text", func(holder map[string]any) bool {
@@ -839,7 +872,7 @@ func snippetMarkdown(snippet string) string {
 func (place storedTextPlace) check(t *testing.T, read string, path storedTextPath) {
 	t.Helper()
 	switch path.entry.form {
-	case treeHandoffFields, treeEventEnvelope:
+	case treeHandoffFields, treeEventEnvelope, treeAttributeFields:
 		if !reflect.DeepEqual(place.trees, place.want) {
 			t.Errorf("%s %s %s =\n\t%v\nwant the tree of each stored text it holds\n\t%v",
 				read, place.where, path.treeMember(), place.trees, place.want)
@@ -918,6 +951,32 @@ func readStoredTexts(t *testing.T, response *httptest.ResponseRecorder, path sto
 			}
 			places = append(places, storedTextPlace{
 				trees: treesIn(t, holder[path.treeMember()]), want: handoffBodyTrees(t, body, mode), where: path.at(),
+			})
+		case treeAttributeFields:
+			attributes, _ := value.(map[string]any)
+			want := map[string]json.RawMessage{}
+			var fields []string
+			switch memberString(holder, "kind") {
+			case "constraint":
+				fields = []string{"standard", "reference", "measurement", "value", "taken_where"}
+			case "risk":
+				fields = []string{"heading", "early_warning", "prevention"}
+			case "lens":
+				fields = []string{"verdict"}
+			case "lens_kind", "interaction":
+				fields = []string{"words"}
+			}
+			for _, field := range fields {
+				if text := memberString(attributes, field); text != "" {
+					want[field] = sameShape(t, pmdoc.DisplayJSON(text, mode))
+				}
+			}
+			trees := treesIn(t, holder[path.treeMember()])
+			if len(want) == 0 && len(trees) == 0 {
+				return
+			}
+			places = append(places, storedTextPlace{
+				trees: trees, want: want, where: path.at() + " of " + memberString(holder, "kind"),
 			})
 		case treeEventEnvelope:
 			want := expectedEventTrees(t, holder)
