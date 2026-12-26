@@ -19,6 +19,7 @@ go_test(
     name = "enum_test",
     size = "small",  # keep
     srcs = ["counts_test.go"],
+    shards = 10,  # keep
     deps = [
         ":enum",
         "//tools/reuse",

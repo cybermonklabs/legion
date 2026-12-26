@@ -57,8 +57,9 @@ func TestNewRecordTellsRecordsApart(t *testing.T) {
 	t.Parallel()
 	base := baseArgs().record()
 	for name, change := range map[string]func(*recordArgs){
-		"another kind":      func(a *recordArgs) { a.unit.Kind = UnitModuleBuild },
-		"another name part": func(a *recordArgs) { a.unit.Name[2] = "TestMerged" },
+		"another kind":            func(a *recordArgs) { a.unit.Kind = UnitModuleBuild },
+		"another name part":       func(a *recordArgs) { a.unit.Name[2] = "TestMerged" },
+		"another first name part": func(a *recordArgs) { a.unit.Name[0] = "//packages/envoy:other_test" },
 		"the name parts regrouped": func(a *recordArgs) {
 			a.unit.Name = []string{"//packages/envoy:cistore_testcistore", "TestMerge", "two runs"}
 		},
@@ -143,6 +144,8 @@ func TestUnitValidRefusesAUnitWithNoKindOrNoName(t *testing.T) {
 		"no kind":      {Name: []string{"target"}},
 		"unknown kind": {Kind: "fixture", Name: []string{"target"}},
 		"no name":      {Kind: UnitTest},
+		"a first name part that is not valid UTF-8": {Kind: UnitTest, Name: []string{"\xff", "target"}},
+		"a later name part that is not valid UTF-8": {Kind: UnitTest, Name: []string{"target", "\xff"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := unit.Valid(); err == nil {

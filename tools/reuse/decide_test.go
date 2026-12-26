@@ -482,6 +482,12 @@ var trustShapes = []struct {
 	}},
 }
 
+// TestEveryCallerValueIsCopied changes everything behind each field of a request from inside the
+// first callback a decision makes into its caller, once from its first question and once from the
+// first writer it asks the trust about, and holds the decision to the one the request as given
+// decides. Two fields are the caller's to move from inside a trust, and the test holds the
+// decision to following them: the answers, which a decision asks after the trust and does not
+// copy, and the trust itself, which may move its answer for the next writer.
 func TestEveryCallerValueIsCopied(t *testing.T) {
 	t.Parallel()
 	for _, shape := range trustShapes {
@@ -525,15 +531,24 @@ func everyCallerValueIsCopied(t *testing.T, shape func(Request) Request) {
 			if blind := Decide(early); reflect.DeepEqual(blind, want) {
 				t.Fatalf("%s changed before the decision still decides %s, so a decision that read the caller's value could not fail this subtest", field.Name, decisionText(blind))
 			}
-			req := shape(firstReturn(copyFixture()))
-			midway := &mutatingAnswers{from: req.Answers, target: heldField(&req, i)}
-			req.Answers = midway
-			got := Decide(req)
-			if !midway.mutated {
-				t.Fatalf("the decision asked no question, so nothing changed %s while it ran", field.Name)
-			}
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("a decision whose answers changed %s while it ran decides %s, want %s, the decision of the request it was given", field.Name, decisionText(got), decisionText(want))
+			for _, driver := range copyDrivers {
+				req := shape(firstReturn(copyFixture()))
+				fired := driver.install(&req, heldField(&req, i))
+				got := Decide(req)
+				if !fired() {
+					t.Fatalf("the decision never asked %s, so nothing changed %s while it ran", driver.name, field.Name)
+				}
+				if slices.Contains(driver.reaches, field.Name) {
+					if reflect.DeepEqual(got, want) {
+						t.Fatalf("%s changed %s while the decision ran and it still decides %s, so %s no longer has to be left out of what a decision copies",
+							driver.name, field.Name, decisionText(got), field.Name)
+					}
+					continue
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("%s changed %s while the decision ran and it decides %s, want %s, the decision of the request it was given",
+						driver.name, field.Name, decisionText(got), decisionText(want))
+				}
 			}
 		})
 	}
@@ -554,6 +569,38 @@ func (m *mutatingAnswers) Answer(q Question) Answer {
 		changeBehind(m.target, "")
 	}
 	return answer
+}
+
+var copyDrivers = []struct {
+	name    string
+	install func(req *Request, target reflect.Value) func() bool
+	reaches []string
+}{
+	{name: "the answers", install: func(req *Request, target reflect.Value) func() bool {
+		midway := &mutatingAnswers{from: req.Answers, target: target}
+		req.Answers = midway
+		return func() bool { return midway.mutated }
+	}},
+	{name: "the trust", reaches: []string{"Answers", "Trust"}, install: func(req *Request, target reflect.Value) func() bool {
+		midway := &mutatingTrust{from: req.Trust, target: target}
+		req.Trust = midway
+		return func() bool { return midway.mutated }
+	}},
+}
+
+type mutatingTrust struct {
+	from    Trust
+	target  reflect.Value
+	mutated bool
+}
+
+func (m *mutatingTrust) Trusted(writer string) bool {
+	trusted := m.from.Trusted(writer)
+	if !m.mutated {
+		m.mutated = true
+		changeBehind(m.target, "")
+	}
+	return trusted
 }
 
 func decisionText(dec Decision) string {
