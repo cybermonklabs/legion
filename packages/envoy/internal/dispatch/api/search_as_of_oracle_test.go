@@ -367,7 +367,7 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 	}
 	controls := c.every == 0 && !c.few
 	scoped := cutSearchAt(t, database, cut, identity, "", rawByProject,
-		searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)
+		searchParameters{text: searchAtCutQuery, project: project, who: alice, viewer: aliceSees}, true)
 	if controls {
 		for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 			var windows int
@@ -385,20 +385,20 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 	if !crossing {
 		status, since := cutReadsFilters(t, database, project, cut)
 		writtenSince := cutSearchAt(t, database, cut, identity, "updated_since", rawByProject,
-			searchParameters{text: searchAtCutQuery, project: project, since: &since, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)
+			searchParameters{text: searchAtCutQuery, project: project, since: &since, who: alice, viewer: aliceSees}, true)
 		filtered = []cutSearch{
 			cutSearchAt(t, database, cut, identity, "status_"+status, rawByProject,
-				searchParameters{text: searchAtCutQuery, project: project, status: status, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true),
+				searchParameters{text: searchAtCutQuery, project: project, status: status, who: alice, viewer: aliceSees}, true),
 			writtenSince,
 		}
 		others = append([]cutSearch{cutSearchAt(t, database, cut, identity, "naming_no_project", rawByProject,
-			searchParameters{text: searchAtCutQuery, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)}, filtered...)
+			searchParameters{text: searchAtCutQuery, who: alice, viewer: aliceSees}, true)}, filtered...)
 		for at := range others {
 			others[at].routes = newRoutes()
 		}
 		if controls {
 			beforeFill = cutSearchAt(t, database, cut, identity, "before_fill", rawByProject,
-				searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, false)
+				searchParameters{text: searchAtCutQuery, project: project, who: alice, viewer: aliceSees}, false)
 		}
 	}
 	cutReadsCaseChanges(t, database, c)
@@ -620,9 +620,9 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 	rawByProject map[string]map[string]map[string]int, parameters searchParameters, filled bool) cutSearch {
 	t.Helper()
 	versions := store.TextVersions{Cut: cut.Time()}
-	parameters.versions = &versions
+	parameters.versions, parameters.limit = &versions, searchMaxLimit
 	statement, _ := meaningStatementAtACut(parameters, filled)
-	query, scope := url.Values{"q": {parameters.text}}, meaningEveryProject
+	query, scope := url.Values{"q": {parameters.text}, "limit": {strconv.Itoa(searchMaxLimit)}}, meaningEveryProject
 	if parameters.project != "" {
 		query.Set("project", parameters.project)
 		if filled {
@@ -1201,7 +1201,7 @@ func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut a
 	t.Helper()
 	capture := &cutCapture{handler: routes.handler}
 	var pages []cutRoutedPage
-	for offset := 0; ; offset += searchDefaultLimit {
+	for offset := 0; ; offset += searchMaxLimit {
 		paged := maps.Clone(query)
 		if offset > 0 {
 			paged.Set("offset", strconv.Itoa(offset))
@@ -1227,7 +1227,7 @@ func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut a
 				label, page.stage, cutIdentities(page.head), page.head.Total, page.head.Reachable, cutIdentities(answered), answered.Total, answered.Reachable)
 		}
 		pages = append(pages, page)
-		if offset+searchDefaultLimit >= max(page.head.Reachable, page.main.Reachable) {
+		if offset+searchMaxLimit >= max(page.head.Reachable, page.main.Reachable) {
 			return pages
 		}
 	}
@@ -1240,7 +1240,7 @@ func cutEveryRow(statement explaintest.Statement) explaintest.Statement {
 }
 
 func cutPageOf(rows displaymodel.SearchResponse, offset int) displaymodel.SearchResponse {
-	from, to := min(offset, len(rows.Results)), min(offset+searchDefaultLimit, len(rows.Results))
+	from, to := min(offset, len(rows.Results)), min(offset+searchMaxLimit, len(rows.Results))
 	rows.Results, rows.Offset = rows.Results[from:to:to], offset
 	return rows
 }
