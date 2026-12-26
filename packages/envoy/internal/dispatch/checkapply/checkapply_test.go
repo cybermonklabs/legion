@@ -33,6 +33,31 @@ func TestChecksForPRAppliesANamingCheckToItsBranchesAndTheOthersToTheRest(t *tes
 	requireChecksForPR(t, ordered, "acme/one", "other", []string{"third", "fourth"})
 }
 
+func TestResultsAndMergeUseDifferentScopeForTheSameHead(t *testing.T) {
+	t.Parallel()
+	doc := DocOf([]Check{
+		{ID: "whole", When: "before_merge", CIRepo: "acme/one"},
+		{ID: "part", When: "before_merge", Branches: []string{"acme/one:part"}},
+		{ID: "later", When: "after_merge", Branches: []string{"later"}},
+	})
+	for _, row := range []struct {
+		name, repo, branch string
+		reading, gating    []string
+	}{
+		{"named part", "acme/one", "part", []string{"whole", "part"}, []string{"part"}},
+		{"unnamed delivery", "acme/one", "main", []string{"whole"}, []string{"whole"}},
+		{"named only by after_merge", "acme/one", "later", []string{"whole"}, nil},
+		{"no applicable check", "acme/two", "part", nil, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			requireChecksForPR(t, doc, row.repo, row.branch, row.gating)
+			if got := ChecksForResults(doc, row.repo, row.branch); !slices.Equal(got, row.reading) {
+				t.Errorf("ChecksForResults(%q, %q) = %v, want %v", row.repo, row.branch, got, row.reading)
+			}
+		})
+	}
+}
+
 func TestChecksForPRMatchesAQualifiedBranchInItsRepositoryAlone(t *testing.T) {
 	t.Parallel()
 	doc := DocOf([]Check{

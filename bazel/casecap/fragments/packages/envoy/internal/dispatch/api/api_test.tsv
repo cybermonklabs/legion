@@ -88,7 +88,6 @@
 ["TestACheckCIProvesUsesOnlyItsScopedSubjects"]	300
 ["TestACheckComparingWithNothingNamesWhichKindOfNothing"]	300
 ["TestACheckNamingARepositoryWithNoPullRequestReadsNoHead"]	300
-["TestACheckNamingItsCIRepositorySkipsOnlyAPullRequestOnANamedBranchThere"]	300
 ["TestACheckNamingItsRepositoryDerivesNothingFromAnotherRepositorysRun"]	300
 ["TestACheckNamingItsRepositoryIsNotHeldByAnotherRepositorysUnorderedMerges"]	300
 ["TestACheckNamingItsRepositoryReadAtAnOlderMergeThereReadsItsOwnRunAlone"]	300
@@ -104,9 +103,6 @@
 ["TestACheckOfAnotherJobIsRefused"]	300
 ["TestACheckRunOfAnotherCommitIsRefused"]	300
 ["TestACheckThatIsNotBeforeMergeHasNoState"]	300
-["TestACheckThatNamesNoBranchComparesWithThePullRequestsOnUnnamedBranches"]	300
-["TestACheckThatNamesNoBranchSkipsOnlyPullRequestsOnBranchesNamedInItsScope"]	300
-["TestACheckThatNamesNoBranchWhosePullRequestsAreAllOnNamedBranchesComparesWithNothing"]	300
 ["TestACheckTheFilesDoNotHoldIsRefused"]	300
 ["TestACheckWhoseWordsChangedCarriesNoApprovalThoughItsServesDidNot"]	300
 ["TestACheckWithNeitherCICheckNorRunStoresAsToday"]	300
@@ -1547,6 +1543,9 @@
 ["TestAVisibleNameWithFormatCharactersIsAcceptedForABearerAndAPerson"]	300
 ["TestAWarmCommentListReadRunsOnlyItsValidatorsStatement"]	300
 ["TestAWarmGzipReadOfAListIsCompressedOnce"]	300
+["TestAWholeIssueCheckComparesWithAllDeliveriesInItsCIRepository"]	300
+["TestAWholeIssueCheckKeepsMergedHeadsInItsComparison"]	300
+["TestAWholeIssueCheckReadsItsOnlyHeadWhenAnotherCheckNamesTheBranch"]	300
 ["TestAWindowCountsFromTheCut"]	300
 ["TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning"]	300
 ["TestAWindowWiderThanTheMaximumIsAnErrorFrame"]	300
@@ -4648,6 +4647,7 @@
 ["TestWhoamiNamesHumanPersonalTokenOwnerAndSharedToken"]	300
 ["TestWhoamiNamesReadAndTheCutOfEveryReadOnlyToken"]	300
 ["TestWhoamiSaysNoSignInForEveryCredentialThatMayWrite"]	300
+["TestWholeIssueResultsKeepTheirHeadsAcrossBranchAndRepositoryScopes"]	300
 ["TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget"]	300
 ["TestWorkflowChangesAnswersEachWriteOnce"]	300
 ["TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay"]	300

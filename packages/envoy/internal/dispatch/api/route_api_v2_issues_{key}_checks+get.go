@@ -37,9 +37,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"resolves to no repository), repository_unreadable (Dispatch's GitHub App cannot read the repository), " +
 			"read_failed (a read Dispatch makes did not answer), not_merged (an after_merge check whose issue " +
 			"Dispatch holds no attributed or linked merge into a default branch), " +
-			"or no_pull_request_on_branches (no pull request of the issue is on a branch a before_merge check applies to: " +
-			"one it names, or, for a check that names none, one that no check names; its pass_stands answers no " +
-			"with that reason). A branch name in branches matches in every repository " +
+			"or no_pull_request_on_branches (a before_merge check names branches and no head in its repository scope matches). With that reason, pass_stands answers no. " +
+			"Without at, a before_merge check without branches compares with all available pull request heads in its repository scope. A branch name in branches matches in every repository " +
 			"of the issue; `<owner>/<repo>:<branch>` matches only in that repository. Repository names ignore case. " +
 			"Branch names match exactly. Each check carries " +
 			"pass_stands, yes with the roles whose passes stand, and no_role true where a pass of a session that held " +
