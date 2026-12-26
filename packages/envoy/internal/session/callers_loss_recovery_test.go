@@ -206,7 +206,7 @@ func TestASessionRegistryWhoseInitialStatusLosesItsConnectionUsesItsConfiguredTT
 	}
 	proxy := testnats.StartProxy(t, uri)
 	t.Cleanup(proxy.Restore)
-	client, err := bus.Connect([]string{proxy.URL()}, bus.WithReconnectWait(10*time.Millisecond))
+	client, err := bus.Connect([]string{proxy.URL()}, append(givenUpWallOptions(t), bus.WithStartHangGuard(untilGiveUp(t)), bus.WithReconnectWait(10*time.Millisecond))...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestASessionRegistryWhoseInitialStatusLosesItsConnectionUsesItsConfiguredTT
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		reg, err := OpenSessionRegistry(testwait.Context(t), client.Connection(), WithSessionReplicas(1), WithSessionTTL(time.Minute))
+		reg, err := OpenSessionRegistry(testwait.Context(t), client.Connection(), WithSessionReplicas(1), WithSessionRequestWait(untilGiveUp(t)), WithSessionTTL(time.Minute))
 		answered <- answer{reg, err}
 	}()
 	for range 3 {

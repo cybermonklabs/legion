@@ -19,7 +19,7 @@ func givenUpOptions(t testing.TB) []bus.ConnectOption {
 	t.Helper()
 	return []bus.ConnectOption{
 		bus.WithRequestWait(untilGiveUp(t)),
-		bus.WithClock(clocktest.TimeoutsAtGiveUp(t, envoyclock.Real())),
+		bus.WithClock(givenUpStartClock(t)),
 		bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, envoyclock.Real())),
 	}
 }
@@ -37,11 +37,6 @@ func givenUpWallOptions(t testing.TB) []bus.ConnectOption {
 func givenUpClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
 	return setupNATS(t, append(givenUpOptions(t), options...)...)
-}
-
-func givenUpStartClient(t *testing.T) *bus.Client {
-	t.Helper()
-	return givenUpClient(t, bus.WithStartHangGuard(untilGiveUp(t)), bus.WithClock(givenUpStartClock(t)))
 }
 
 func givenUpStartClock(t testing.TB) envoyclock.Clock {
@@ -73,7 +68,7 @@ func newJetStreamUntilGiveUp(t testing.TB, conn *natsgo.Conn) (jetstream.JetStre
 
 func givenUpRegistryOptions(t testing.TB) []SessionRegistryOption {
 	t.Helper()
-	held := &heldClock{now: time.Now()}
+	held := clocktest.New(time.Now())
 	return []SessionRegistryOption{
 		WithSessionReplicas(1),
 		WithSessionRequestWait(untilGiveUp(t)),

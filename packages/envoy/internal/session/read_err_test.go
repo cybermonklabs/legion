@@ -21,15 +21,8 @@ import (
 // throughout.
 func TestReadErrReportsSessionReadsThatCannotReadTheirNewestRecord(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
-	if err != nil {
-		t.Fatalf("open the session registry: %v", err)
-	}
-	t.Cleanup(reg.StopWatch)
-	if err := reg.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("wait for the session cache: %v", err)
-	}
+	reg := givenUpRegistry(t, givenUpClient(t))
+	cacheReady(t, "the session cache's first read to end", reg)
 	value, err := json.Marshal(SessionEntry{MachineID: "test-machine", UpdatedAt: time.Now().UnixMilli()})
 	if err != nil {
 		t.Fatalf("encode the row: %v", err)

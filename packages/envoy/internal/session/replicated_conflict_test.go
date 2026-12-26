@@ -33,7 +33,7 @@ func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *SessionRegistry) 
 		t.Fatalf("OpenSessionRegistry: %v", err)
 	}
 	t.Cleanup(reg.StopWatch)
-	cacheReady(t, reg)
+	cacheReady(t, "the session cache's first read to end", reg)
 	return cluster, reg
 }
 

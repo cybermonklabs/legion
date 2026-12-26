@@ -25,7 +25,7 @@ func openWatchedRegistry(t *testing.T, conn *natsgo.Conn) *SessionRegistry {
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
-	cacheReady(t, registry)
+	cacheReady(t, "the session cache's first read to end", registry)
 	return registry
 }
 
@@ -68,7 +68,7 @@ func TestStopWatchMakesNoRequestOfTheServer(t *testing.T) {
 		close(reading)
 		read <- conn.Status()
 	}()
-	waitClosed(t, reading, "the read of the connection's status to begin")
+	testwait.Receive(t, "the read of the connection's status to begin", reading)
 	testwait.Returns(t, "StopWatch to return while the connection's lock is held", registry.StopWatch)
 	select {
 	case status := <-read:

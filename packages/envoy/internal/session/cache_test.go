@@ -9,6 +9,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -54,14 +55,10 @@ func waitFollowing(t *testing.T, r *SessionRegistry) {
 	}
 }
 
-func cacheReady(t *testing.T, r interface{ WaitForCacheReady(context.Context) error }) {
+func cacheReady(t *testing.T, what string, r interface{ WaitForCacheReady(context.Context) error }) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	what := "the session cache's first read to end"
-	if _, known := r.(*KnownSessions); known {
-		what = "the known-session store's servable completed read"
-	}
 	ready := make(chan error, 1)
 	go func() { ready <- r.WaitForCacheReady(ctx) }()
 	if err := testwait.Receive(t, what, ready); err != nil {
@@ -118,7 +115,7 @@ func TestList_ExpiredEntryReadsAbsentAndLeavesAtItsDeadline(t *testing.T) {
 func TestGet_ExpiredEntryReadsAbsentAndLeavesAtItsDeadline(t *testing.T) {
 	t.Parallel()
 	const ttl = 300 * time.Millisecond
-	clock := &heldClock{now: time.Now()}
+	clock := clocktest.New(time.Now())
 	r := newTestRegistry(ttl)
 	r.now = clock.Now
 	hold(t, r, map[string]cachedSession{
@@ -134,7 +131,7 @@ func TestGet_ExpiredEntryReadsAbsentAndLeavesAtItsDeadline(t *testing.T) {
 	if _, err := r.Get("ses_short"); err != nil {
 		t.Fatalf("Get(ses_short) before its deadline: %v", err)
 	}
-	clock.advance(ttl + ttl/2)
+	clock.Advance(ttl + ttl/2)
 	waitForCacheSize(t, r, 0)
 	if _, err := r.Get("ses_short"); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("Get(ses_short) after its deadline = %v, want ErrKeyNotFound", err)
@@ -147,7 +144,7 @@ func TestGet_ExpiredEntryReadsAbsentAndLeavesAtItsDeadline(t *testing.T) {
 func TestExpiredLastSeenReadsZeroAndLeavesAtItsDeadline(t *testing.T) {
 	t.Parallel()
 	const ttl = 200 * time.Millisecond
-	clock := &heldClock{now: time.Now()}
+	clock := clocktest.New(time.Now())
 	r := newTestRegistry(ttl)
 	r.now = clock.Now
 	r.lastSeen["ses_lapsed"] = lastSeenSession{
@@ -167,8 +164,8 @@ func TestExpiredLastSeenReadsZeroAndLeavesAtItsDeadline(t *testing.T) {
 	if got := r.LastSeen("ses_gone"); got != created.UnixMilli() {
 		t.Fatalf("LastSeen(ses_gone) = %d, want %d", got, created.UnixMilli())
 	}
-	clock.advance(2 * ttl)
-	waitUntil(t, func() bool { return !lastSeenHeld(r, "ses_gone") })
+	clock.Advance(2 * ttl)
+	waitFor(t, "ses_gone's last heartbeat to expire", func() bool { return !lastSeenHeld(r, "ses_gone") })
 	if got := r.LastSeen("ses_gone"); got != 0 {
 		t.Fatalf("LastSeen(ses_gone) after its deadline = %d, want 0", got)
 	}
@@ -224,8 +221,8 @@ func pollSessionList(t *testing.T, r *SessionRegistry, want int) []ListEntry {
 
 func TestSessionWatch_BootstrapPopulatesExistingKeys(t *testing.T) {
 	t.Parallel()
-	client := givenUpStartClient(t)
-	clock := &heldClock{now: time.Now()}
+	client := givenUpClient(t)
+	clock := clocktest.New(time.Now())
 	reg1 := givenUpRegistry(t, client, WithSessionClock(clock.Now))
 	if err := reg1.Put("ses_boot", SessionEntry{Port: 7, MachineID: "m1"}); err != nil {
 		t.Fatalf("put: %v", err)
@@ -354,7 +351,7 @@ func TestSessionList_CacheOnlyAfterNATSShutdown(t *testing.T) {
 	if err := reg.Put("ses_cache", SessionEntry{Port: 3, MachineID: "m1"}); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	cacheReady(t, reg)
+	cacheReady(t, "the session cache's first read to end", reg)
 
 	client.Close()
 
@@ -410,7 +407,7 @@ func TestSessionWatch_DeadWatcherFailsPing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	cacheReady(t, reg)
+	cacheReady(t, "the session cache's first read to end", reg)
 	if err := reg.WatchErr(); err != nil {
 		t.Fatalf("expected no watch error while healthy, got %v", err)
 	}

@@ -397,7 +397,7 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 	}
 
 	grant.Grant(t, knownBucketGrant()...)
-	waitClosed(t, second.reached, "the late-opened watcher to hold the second scan entry before apply")
+	testwait.Receive(t, "the late-opened watcher to hold the second scan entry before apply", second.reached)
 	if known.Opened() {
 		t.Fatal("the store reports its bucket open while its initial scan is still incomplete")
 	}

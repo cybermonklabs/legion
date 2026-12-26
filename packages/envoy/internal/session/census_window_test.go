@@ -22,10 +22,10 @@ func TestACensusRowAnotherListenerStoredAsTheReadStartsIsHeldOnceTheReadComplete
 	t.Parallel()
 	const key = CensusKeyPrefix + "clock"
 	value := censusRows[key]
-	client := setupNATS(t)
+	client := givenUpClient(t)
 	open := func(whose string) *KnownSessions {
 		t.Helper()
-		known, err := OpenKnownSessions(t.Context(), client.Conn, WithKnownSessionReplicas(1), WithKnownSessionCensusView(true))
+		known, err := OpenKnownSessions(t.Context(), client.Conn, append(givenUpKnownOptions(t), WithKnownSessionReplicas(1), WithKnownSessionCensusView(true))...)
 		if err != nil {
 			t.Fatalf("open %s known-session store: %v", whose, err)
 		}
