@@ -1,4 +1,3 @@
-import { Tab, TabList, TabPanel, Tabs } from "@legion/design/ui";
 import { useState } from "react";
 import type { z } from "zod";
 import {
@@ -144,7 +143,15 @@ function DoneIssueRow({ issue, claims }: { issue: CheckinDoneIssue; claims: Chec
             </>
           )}
         </Claimed>
-        <Claimed quiet figure="agentHours" claim={claims.agentHours} value={issue.agentMs}>
+        {/* Quiet only while the figure's own claim is unknown, which the block above states
+            once. With a claim the server can make, a tree the Timeline measures nothing for
+            reads "Unknown" from that claim, never a zero. */}
+        <Claimed
+          quiet={claims.agentHours.state === "unknown"}
+          figure="agentHours"
+          claim={claims.agentHours}
+          value={issue.agentMs}
+        >
           {(ms) => (
             <span data-row-hours={ms}>
               {" · "}
@@ -456,9 +463,13 @@ export function ProductionFigure({
           >
             {({ notKnown, reasons, newestDeployAt }) => (
               <>
+                {/* The card counts the merges of the check-in, so it states their period, and
+                    beside it the newest deploy of the repositories they are in. */}
+                of the merges <Period from={checkin.checkpoint.at} to={checkin.asOf} />
                 {newestDeployAt && (
                   <>
-                    newest deploy <Timestamp at={newestDeployAt} />
+                    {" · newest deploy "}
+                    <Timestamp at={newestDeployAt} />
                   </>
                 )}
                 {notKnown > 0 && (
@@ -596,9 +607,9 @@ export function CheckinColumns({
                   data-not-merged={group.reason}
                   aria-label={group.label}
                 >
-                  <h3 className="overview-item-title">
-                    {group.label} · {formatCount(group.count)}
-                  </h3>
+                  {/* The Not merged card states each reason's count and links here, so the
+                      group names its reason only: one figure, one place. */}
+                  <h3 className="overview-item-title">{group.label}</h3>
                   <PagedRows
                     {...rows(
                       "notMerged",
@@ -607,7 +618,7 @@ export function CheckinColumns({
                       group.reason
                     )}
                     empty=""
-                    more={`Show all ${formatCount(group.count)}`}
+                    more="Show all"
                     render={(row) => (
                       <OpenPullRow
                         key={`${row.repository}#${row.number}`}
@@ -694,13 +705,11 @@ export function RecordsCard({
     >
       <Claimed block figure="records" claim={claims.records} value={checkin.counts}>
         {(known) => (
-          <Tabs key={JSON.stringify(scopeKey)} defaultValue="changes">
-            <TabList aria-label="Check-in records">
-              <Tab value="changes">Changes {formatCount(known.changes)}</Tab>
-              <Tab value="decisions">Decisions in comments {formatCount(known.decisions)}</Tab>
-              <Tab value="summaries">Earlier summaries</Tab>
-            </TabList>
-            <TabPanel value="changes">
+          // The approved page shows each section whole, so these three follow one another with
+          // no tab and no switch between them.
+          <div key={JSON.stringify(scopeKey)} className="overview-stack">
+            <section className="overview-group" aria-label="Changes">
+              <h3 className="overview-item-title">Changes {formatCount(known.changes)}</h3>
               <PagedRows
                 {...rows("changes", checkin.changes, claims.records)}
                 empty="No changes recorded after this checkpoint"
@@ -708,8 +717,11 @@ export function RecordsCard({
                   <ChangeRow key={change.id} change={change} selection={selection} />
                 )}
               />
-            </TabPanel>
-            <TabPanel value="decisions">
+            </section>
+            <section className="overview-group" aria-label="Decisions in comments">
+              <h3 className="overview-item-title">
+                Decisions in comments {formatCount(known.decisions)}
+              </h3>
               <p className="overview-section-note overview-muted">
                 These requests appear in comments. This list does not say whether anyone answered
                 them.
@@ -733,8 +745,9 @@ export function RecordsCard({
                   </li>
                 )}
               />
-            </TabPanel>
-            <TabPanel value="summaries">
+            </section>
+            <section className="overview-group" aria-label="Earlier summaries">
+              <h3 className="overview-item-title">Earlier summaries</h3>
               <PagedRows
                 {...rows("summaries", checkin.summaries, claims.records)}
                 empty="No earlier summary recorded"
@@ -752,8 +765,8 @@ export function RecordsCard({
                   </li>
                 )}
               />
-            </TabPanel>
-          </Tabs>
+            </section>
+          </div>
         )}
       </Claimed>
     </Card>

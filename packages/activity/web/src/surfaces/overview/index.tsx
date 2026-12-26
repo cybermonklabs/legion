@@ -14,15 +14,14 @@ function Overview({ selection, queryParameters, setQueryParameters, onWindowRead
   const observedAt = queryParameters.get("observedAt");
   const client = useQueryClient();
   const query = useQuery({
-    queryKey: ["overview", selection, observedAt],
+    // The should-move card reads staleness from the checkpoint, so the read sends it, and the
+    // key holds it: without it a moved checkpoint would be answered from the cache.
+    queryKey: ["overview", selection, observedAt, since],
     queryFn: ({ signal }) =>
-      readActivity(
-        "/api/overview",
-        overviewSchema,
-        selection,
-        signal,
-        observedAt === null ? {} : { observedAt }
-      ),
+      readActivity("/api/overview", overviewSchema, selection, signal, {
+        ...(since === null ? {} : { since }),
+        ...(observedAt === null ? {} : { observedAt }),
+      }),
     retry: false,
   });
   const receipt = query.data?.receipt;

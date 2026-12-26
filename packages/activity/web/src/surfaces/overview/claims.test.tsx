@@ -167,9 +167,8 @@ test("the state cards come first, whole, then the issue rows, then Done beside N
     expect(before.compareDocumentPosition(after as Node) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING
     );
-  // The reader meets both sections whole: no tab and no switch stands between them.
-  expect(container.querySelectorAll('[role="tab"]').length).toBeGreaterThan(0);
-  expect(cards.compareDocumentPosition(container.querySelector("#records") as Node)).toBeTruthy();
+  // Every section is shown whole: the approved page has no tab and no switch anywhere.
+  expect(container.querySelectorAll('[role="tab"], [role="tablist"]')).toHaveLength(0);
   const columns = container.querySelector(".overview-columns");
   expect([...(columns?.children ?? [])].map((node) => node.id)).toEqual(["done", "not-merged"]);
 });
@@ -215,11 +214,14 @@ test("the issue rows and a Not merged group each show their first rows and then 
   expect(within(rows).getByRole("button", { name: /^Show all/ }).textContent).toContain(
     String(rowTotal)
   );
+  // The Not merged card states each reason's count, so the group below repeats no number: its
+  // heading names the reason and its button only opens the rest.
   const group =
     container.querySelector<HTMLElement>('[data-not-merged="draft"]') ?? expect.unreachable();
-  expect(within(group).getByRole("button", { name: /^Show all/ }).textContent).toContain(
-    String(groupCount)
-  );
+  expect(within(group).getByRole("button", { name: /^Show all/ })).not.toBeNull();
+  expect(group.textContent).not.toContain(String(groupCount));
+  const card = kpi(container, "Not merged");
+  expect(card.querySelector('[data-reason-count="draft"]')?.textContent).toBe(String(groupCount));
 });
 
 test("an issue row shows its own open counts, its tree's hours, and folds its merge titles after the third", () => {
@@ -293,6 +295,29 @@ test("an issue row shows its own open counts, its tree's hours, and folds its me
   );
   expect(said).toHaveLength(1);
   expect(said[0]?.textContent).toContain("Unknown");
+});
+
+test("a tree the Timeline measures nothing for reads Unknown from its claim, never a zero", () => {
+  const { checkin } = pages.ready;
+  const issue = checkin.doneByIssue?.rows[0] ?? expect.unreachable();
+  // The claim is complete: the hours were read. This one tree has no measured work, which the
+  // server states as no value, so the row must not turn that into a zero.
+  expect(checkin.claims.agentHours.state).not.toBe("unknown");
+  const container = show({
+    ...pages.ready,
+    checkin: {
+      ...checkin,
+      doneByIssue: { total: 1, rows: [{ ...issue, agentMs: null }], next: null },
+    },
+  });
+  const node =
+    container.querySelector<HTMLElement>(`[data-done-issue="${issue.key}"]`) ??
+    expect.unreachable();
+  expect(node.querySelector("[data-row-hours]")).toBeNull();
+  expect(node.textContent).not.toContain("0 agent hours");
+  const said = node.querySelector('[data-figure="agentHours"]') ?? expect.unreachable();
+  expect(said.getAttribute("data-claim")).toBe("unknown");
+  expect(said.textContent).toBe("Unknown");
 });
 
 test("open work shows its blocked and in-progress issues, and the rest only after Show all N", async () => {
