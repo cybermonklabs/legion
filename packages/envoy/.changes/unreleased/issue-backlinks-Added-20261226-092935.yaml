@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The issue references endpoint accepts `graph=true` to include visible child and blocker relationships and outgoing links.
+time: 2026-12-26T09:29:35Z
+custom:
+    Issue: issue-backlinks

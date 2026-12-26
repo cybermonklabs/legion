@@ -105,6 +105,156 @@ func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
 	}
 }
 
+func TestIssueReferenceGraphUsesTheCallersVisibleIssues(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	if !rig.served.deps.Store.Pool.IsRequest() || rig.database.Pool.IsRequest() {
+		t.Fatal("reference graph control requires the production request pool")
+	}
+	const hiddenParentTitle = "Hidden graph parent"
+	const visibleChildTitle = "Visible graph child"
+	const visibleBlockerTitle = "Visible graph blocker"
+	const hiddenChildTitle = "Hidden graph child"
+	const hiddenBlockerTitle = "Hidden graph blocker"
+	hiddenParent := rig.issue(t, privateTestProject, hiddenParentTitle, nil)
+	target := rig.issue(t, brokerTestProject, "Graph target", map[string]any{"parent": hiddenParent})
+	visibleChild := rig.issue(t, brokerTestProject, visibleChildTitle, map[string]any{"parent": target})
+	visibleBlocker := rig.issue(t, brokerTestProject, visibleBlockerTitle, map[string]any{"blocked_by": []string{target}})
+	hiddenChild := rig.issue(t, privateTestProject, hiddenChildTitle, map[string]any{"parent": target})
+	hiddenBlocker := rig.issue(t, privateTestProject, hiddenBlockerTitle, map[string]any{"blocked_by": []string{target}})
+	rig.makePrivate(t)
+	const full, restricted = "graph-full@example.com", "graph-restricted@example.com"
+	seedExec(t, rig.database, "reference graph readers", `
+		insert into people (email, member_kind) values ($1, 'full'), ($2, 'restricted')
+	`, full, restricted)
+	tx, err := rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	actor := model.Actor{Kind: "user", ID: brokerTestPerson}
+	if _, _, err := access.AddPrincipal(t.Context(), tx, rig.deps.Events, brokerTestProject, access.PrincipalPerson, restricted, actor); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, reader := range []string{full, restricted} {
+		t.Run(reader, func(t *testing.T) {
+			read := func(path string) *httptest.ResponseRecorder {
+				return rig.serve(withPerson(brokerRequest(t, http.MethodGet, path, nil, "", ""), reader))
+			}
+			requireTaken(t, "visible reference target", read("/api/v1/issues/"+target+"/summary"), http.StatusOK)
+			for _, key := range []string{visibleChild, visibleBlocker} {
+				requireTaken(t, "visible reference source", read("/api/v1/issues/"+key+"/summary"), http.StatusOK)
+			}
+			for _, key := range []string{hiddenChild, hiddenBlocker} {
+				requireTaken(t, "hidden reference source", read("/api/v1/issues/"+key+"/summary"), http.StatusNotFound)
+			}
+			path := "/api/v1/issues/" + target + "/references"
+			legacy := read(path)
+			requireTaken(t, "the existing references reply", legacy, http.StatusOK)
+			if decodeBody[issueReferencesRead](t, legacy).Graph != nil {
+				t.Fatal("the existing references reply included an opt-in graph")
+			}
+			optedOut := read(path + "?graph=false")
+			requireTaken(t, "the opt-out references reply", optedOut, http.StatusOK)
+			if legacy.Body.String() != optedOut.Body.String() || legacy.Header().Get("ETag") != optedOut.Header().Get("ETag") {
+				t.Error("graph=false changed the existing references reply")
+			}
+			page := read(path + "?direction=in&limit=1")
+			requireTaken(t, "the existing citation page", page, http.StatusOK)
+			if got := decodeBody[struct{ Total int }](t, page).Total; got != 0 {
+				t.Errorf("existing citation page total = %d, want zero for structural-only sources", got)
+			}
+			for _, query := range []string{"graph=unexpected", "graph=false&graph=true", "graph=true&direction=in", "graph=true&counts=only"} {
+				requireTaken(t, "refuse "+query, read(path+"?"+query), http.StatusBadRequest)
+			}
+			response := read(path + "?graph=true")
+			requireTaken(t, "the scoped issue references graph", response, http.StatusOK)
+			for _, forbidden := range []string{hiddenChild, hiddenBlocker, hiddenParent, hiddenChildTitle, hiddenBlockerTitle, hiddenParentTitle} {
+				if strings.Contains(response.Body.String(), forbidden) {
+					t.Errorf("the issue references exposed %q: %s", forbidden, response.Body)
+				}
+			}
+			answer := decodeBody[struct {
+				Graph *struct {
+					Incoming []model.GraphEdge `json:"incoming"`
+				} `json:"graph"`
+			}](t, response)
+			if answer.Graph == nil {
+				t.Fatalf("the issue references omitted the requested graph: %s", response.Body)
+			}
+			type backlink struct{ key, kind, title string }
+			var got []backlink
+			for _, edge := range answer.Graph.Incoming {
+				if edge.Excerpt == nil {
+					t.Fatalf("incoming edge lacks its title: %+v", edge)
+				}
+				got = append(got, backlink{edge.Node.ID, edge.Kind, edge.Excerpt.Text})
+			}
+			want := []backlink{
+				{visibleBlocker, "blocked_by", visibleBlockerTitle},
+				{visibleChild, "child_of", visibleChildTitle},
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("incoming backlinks = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestScopedIssueReferenceGraphUsesConfiguredExcerptOrigins(t *testing.T) {
+	t.Parallel()
+	const active = "https://active.example.test"
+	const former = "https://former.example.test"
+	rig := newPrivateProjectRig(t, testServerOptions{servedOrigins: []string{active}, formerOrigins: []string{former}})
+	if !rig.served.deps.Store.Pool.IsRequest() || rig.database.Pool.IsRequest() {
+		t.Fatal("the scope control requires the mounted request pool")
+	}
+	target := rig.issue(t, brokerTestProject, "Target of the visible references", nil)
+	prefix := "Excerpt starts here " + strings.Repeat("x", 195)
+	const cut = 240
+	type backlink struct{ kind, excerpt string }
+	want := make(map[string]backlink)
+	for _, tc := range []struct {
+		origin, label, kind string
+		relationship        map[string]any
+	}{
+		{active, "configured current", "child_of", map[string]any{"parent": target}},
+		{former, "configured former", "blocked_by", map[string]any{"blocked_by": []string{target}}},
+		{"https://foreign.example.test", "unconfigured", "child_of", map[string]any{"parent": target}},
+	} {
+		head := tc.label + " " + prefix
+		address := tc.origin + "/issues/" + target
+		title := head + " " + address + " more words"
+		if len(head)+1 >= cut || len(head)+1+len(address) <= cut {
+			t.Fatalf("the %s URL does not cross the excerpt boundary", tc.label)
+		}
+		source := rig.issue(t, brokerTestProject, title, tc.relationship)
+		if tc.label == "unconfigured" {
+			head = title[:cut]
+		}
+		want[source] = backlink{tc.kind, head}
+	}
+	response := rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+target+"/references?graph=true", nil)
+	requireTaken(t, "read the scoped issue graph", response, http.StatusOK)
+	answer := decodeBody[issueReferencesRead](t, response)
+	if answer.Graph == nil || len(answer.Graph.Incoming) != len(want) {
+		t.Fatalf("expected one incoming structural row per title, got %s", response.Body)
+	}
+	for _, edge := range answer.Graph.Incoming {
+		expected, exists := want[edge.Node.ID]
+		if !exists || edge.Excerpt == nil {
+			t.Fatalf("unexpected structural backlink: %+v", edge)
+		}
+		if got := (backlink{edge.Kind, edge.Excerpt.Text}); got != expected {
+			t.Errorf("%s: backlink = %#v, want %#v", edge.Node.ID, got, expected)
+		}
+		delete(want, edge.Node.ID)
+	}
+}
+
 const (
 	privateTestProject = "PRIV"
 	scopedToken        = "a-token-naming-its-own-project"

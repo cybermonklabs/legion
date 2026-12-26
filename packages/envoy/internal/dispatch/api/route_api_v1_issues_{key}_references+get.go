@@ -14,7 +14,8 @@ var _ = declareRoute(routeDecl{
 		"current ask part, comment block, or message block as its owning item. The ETag changes when either " +
 		"list changes, such as after a new " +
 		"link or an edit to a linked node's displayed data, and when a member's address moves, as a " +
-		"conversion of its document into a lens moves it. counts=only answers the two disclosure totals without rows. direction=out or in answers one disclosure in its display order, limit 1 to 200 (default 50) and offset (default 0). A link in both directions appears only in out, with also_references true.",
+		"conversion of its document into a lens moves it. counts=only answers the two disclosure totals without rows. direction=out or in answers one disclosure in its display order, limit 1 to 200 (default 50) and offset (default 0). A link in both directions appears only in out, with also_references true. " +
+		"graph=true adds the issue's node, incoming child and blocker relationships, and outgoing edges, in their graph order, with only endpoints the caller may see. It takes neither counts nor direction.",
 	Handler:   (*server).getIssueReferences,
 	Successor: successorIs(http.MethodGet, "/issues/{key}/references"),
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
