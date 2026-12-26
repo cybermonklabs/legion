@@ -129,7 +129,7 @@ func TestADeliveryRankDecisionOrdersTheLine(t *testing.T) {
 	})
 }
 
-func TestADispatchWithNoDeliveryRankRouteStartsTheLineInTheOrderBeforeTheReaderRelease(t *testing.T) {
+func TestADispatchWithNoDeliveryRankRouteWaitsForCreationOrderInAContest(t *testing.T) {
 	t.Parallel()
 	logs := &syncBuffer{}
 	w := rankLineAtBoot(t, slog.New(slog.NewJSONHandler(logs, nil)))
@@ -138,8 +138,8 @@ func TestADispatchWithNoDeliveryRankRouteStartsTheLineInTheOrderBeforeTheReaderR
 	}}
 	startFixtureRankReader(t, w)
 	holders := rankLineUnread(t, w, "Dispatch has no delivery-rank route: it runs a release before the reader release")
-	if !slices.Equal(holders, []string{"RANK-3"}) {
-		t.Fatalf("slot holders after the no-route read = %v, want [RANK-3], the first issue of the order before the reader release", holders)
+	if len(holders) != 0 {
+		t.Fatalf("slot holders after the no-route read = %v, want none until creation order is known", holders)
 	}
 	if got, want := rankLineWaiting(t, w), []string{"RANK-3", "RANK-2", "RANK-1"}; !slices.Equal(got, want) {
 		t.Fatalf("waiting line = %v, want %v: priority first, then board rank, the root that took the slot at its head", got, want)
@@ -151,10 +151,10 @@ func TestADispatchWithNoDeliveryRankRouteStartsTheLineInTheOrderBeforeTheReaderR
 		}
 		return state.Issues["RANK-2"].WaitingLine.Reason, nil
 	})
-	if want := "Dispatch serves no delivery-rank route, so the line takes the order before the reader release: priority first, then the work that came back, then new starts by board rank."; err != nil || reason != want {
+	if want := "Dispatch serves no delivery-rank route. A contested slot waits for Dispatch creation order."; err != nil || reason != want {
 		t.Fatalf("RANK-2's waiting reason = %q, %v, want %q", reason, err, want)
 	}
-	lines := loggedLines(t, logs.String(), "delivery rank fallback: Dispatch serves no delivery-rank route, so the waiting line takes the order before the reader release")
+	lines := loggedLines(t, logs.String(), "delivery rank fallback: Dispatch serves no delivery-rank route, so contested slots wait for creation order")
 	if len(lines) == 0 {
 		t.Fatalf("no fallback line in the daemon's log:\n%s", logs.String())
 	}

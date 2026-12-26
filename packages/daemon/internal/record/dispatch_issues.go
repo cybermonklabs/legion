@@ -50,6 +50,17 @@ type DispatchReading struct {
 func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading DispatchReading) error {
 	if !reading.Status.Carried && !reading.Parent.Carried && !reading.Blockers.Carried &&
 		!reading.Labels.Carried && !reading.Rank.Carried {
+		if createdAt := KnownTime(reading.CreatedAt); createdAt != nil {
+			tag, err := tx.Exec(ctx, `insert into dispatch_issues as held (key, project, status, dispatch_seq, created_at)
+				values ($1, $2, '', 0, $3)
+				on conflict (key) do update set created_at = excluded.created_at
+				where held.project = excluded.project and held.created_at is null`, reading.Key, reading.Project, createdAt)
+			if err != nil {
+				return fmt.Errorf("record the Dispatch creation time of %s: %w", reading.Key, err)
+			}
+			noteRowsWritten(ctx, tag)
+			return nil
+		}
 		return fmt.Errorf("put the Dispatch copy of %s: the reading at %d carries no value", reading.Key, reading.Seq)
 	}
 	if reading.Seq == 0 {

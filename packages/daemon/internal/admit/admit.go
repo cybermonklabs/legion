@@ -44,6 +44,7 @@ type Admission struct {
 	taskWaitFacts     sync.Map
 	taskAdmission     func(context.Context, string) (dispatch.WorkflowSnapshot, error)
 	taskAdmissionOwed func(string)
+	creationRelist    func()
 
 	mu                             sync.Mutex
 	pending                        map[string]heldSummary
@@ -100,6 +101,10 @@ func (a *Admission) UseTaskReader(read func(string)) {
 
 func (a *Admission) UseTaskAdmission(read func(context.Context, string) (dispatch.WorkflowSnapshot, error), owe func(string)) {
 	a.taskAdmission, a.taskAdmissionOwed = read, owe
+}
+
+func (a *Admission) UseCreationRelist(relist func()) {
+	a.creationRelist = relist
 }
 
 func (a *Admission) readsTaskAdmission(candidate record.LineEntry) bool {
@@ -2148,10 +2153,15 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if !facts.RankCurrent && !facts.RankFallback {
 		waits.stop(judgement.line[facts.RankGrantable:])
 	}
+	relistCreation := false
 	for {
 		stopped := false
 		rule := facts.Rule.OrMain()
 		held := record.HoldersOf(issues, slots)
+		creationHolds, err := a.creationOrderHolds(ctx, tx, line, rows, facts, held, gate, heldKeys)
+		if err != nil {
+			return admitted, released, err
+		}
 		started, resumed := false, false
 		moves.round()
 		for at, candidate := range line {
@@ -2186,6 +2196,14 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 			}
 			takes := slotFor(candidate, facts)
+			if reason := creationHolds[issue.Key]; reason != "" {
+				if reason == record.PassedCreationOrder && !relistCreation && a.creationRelist != nil {
+					relistCreation = true
+					pg.OnCommit(ctx, a.creationRelist)
+				}
+				moves.pass(candidate, place, reason)
+				continue
+			}
 			if reason := a.capHold(candidate, held, facts, gate); reason != "" {
 				if takes && rule.StartsOutsideCap(issue) {
 					a.logOnCommit(ctx, P0BoundRefusalLine, "issue", issue.Key, "p0_holders", held.P0, "p0_bound", boundWords(gate.p0Bound),

@@ -54,7 +54,11 @@ func orderAdmissionCandidates(project string, issues []record.Issue, slots []rec
 	}
 	if noRoute {
 		facts.RankFallback = true
-		return record.LineBeforeRank(issues, line, *facts)
+		line = record.LineBeforeRank(issues, line, *facts)
+		if slices.ContainsFunc(line, func(entry record.LineEntry) bool { return rows[entry.Issue.Key].CreatedAt != nil }) {
+			return byObservedCreation(issues, line, rows)
+		}
+		return line
 	}
 	if lastOrder != nil {
 		return lastOrder

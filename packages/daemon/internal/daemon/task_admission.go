@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -33,6 +34,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 	}
 	candidates := make([]intake.DispatchIssue, 0, len(listed))
 	summaries := make([]dispatch.IssueSummary, 0, len(listed))
+	creationOnly := make(map[string]time.Time)
 	var retained []intake.DispatchIssue
 	keys := make(map[string]struct{})
 	for key, issue := range records {
@@ -42,8 +44,13 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		}
 	}
 	for _, summary := range listed {
-		if issue := records[summary.Key]; issue != nil && issue.Project == w.dispatchProject && !record.OutOfWorkflow(issue.Status) {
+		issue := records[summary.Key]
+		recordedHere := issue != nil && issue.Project == w.dispatchProject && !record.OutOfWorkflow(issue.Status)
+		if recordedHere {
 			keys[summary.Key] = struct{}{}
+			if !summary.CreatedAt.IsZero() {
+				creationOnly[summary.Key] = summary.CreatedAt
+			}
 		}
 		fact := intake.ListedIssue(summary)
 		if !fact.AdmissionBound() {
@@ -89,6 +96,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			return fmt.Errorf("prepare admission of %s: %w", summary.Key, err)
 		}
 		summaries = append(summaries, summary)
+		delete(creationOnly, summary.Key)
 		if admit.NeedsRetainedListing(records[prepared.Key], prepared) {
 			retained = append(retained, prepared)
 			continue
@@ -97,6 +105,13 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 	}
 	ctx = w.admission.ReadTaskAdmission(ctx, slices.Sorted(maps.Keys(keys)))
 	return store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		for _, key := range slices.Sorted(maps.Keys(creationOnly)) {
+			if err := w.records.PutDispatchIssue(ctx, tx, record.DispatchReading{
+				Key: key, Project: w.dispatchProject, CreatedAt: creationOnly[key],
+			}); err != nil {
+				return err
+			}
+		}
 		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, summaries); err != nil {
 			return err
 		}

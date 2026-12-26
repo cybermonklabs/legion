@@ -130,11 +130,15 @@ func (r *livenessRig) publish(key, typ string, changed ...string) {
 	r.t.Helper()
 	issue := r.board.issue(key)
 	r.eventID++
-	raw := busEvent{ID: r.eventID, Key: key, Type: typ, Seq: issue.seq, Actor: busPerson, At: r.clock.Now(), Payload: map[string]any{
+	payload := map[string]any{
 		"key": key, "status": issue.status, "title": issue.title, "rank": issue.rank, "labels": []string{"legion"}, "parent": nil,
 		"resolved_repo": liveRepo, "changed": changed, "last_seq": issue.seq, "blocked_by": []string{}, "claim": nil,
 		"rank_revision": issue.revision,
-	}}.raw()
+	}
+	if r.board.noRoute {
+		payload["created_at"] = issue.created
+	}
+	raw := busEvent{ID: r.eventID, Key: key, Type: typ, Seq: issue.seq, Actor: busPerson, At: r.clock.Now(), Payload: payload}.raw()
 	fact, _, err := intake.DecodeDispatchEvent(livenessProject, key, raw)
 	if err != nil || fact == nil {
 		r.fail("decode %s's %s: %v", key, typ, err)
@@ -144,7 +148,8 @@ func (r *livenessRig) publish(key, typ string, changed ...string) {
 
 func (r *livenessRig) arrive(key, rank string) {
 	r.t.Helper()
-	r.board.put(key, &livenessIssue{title: key, rank: rank, status: "todo", seq: 1, revision: 1})
+	created := r.clock.Now().Add(time.Duration(len(r.arrived)) * time.Microsecond)
+	r.board.put(key, &livenessIssue{title: key, rank: rank, status: "todo", seq: 1, revision: 1, created: created})
 	r.arrived = append(r.arrived, key)
 	r.changed[key] = r.clock.Now()
 	r.logf("%s arrives at rank %s", key, rank)
@@ -325,6 +330,7 @@ func (r *livenessRig) runFor(d time.Duration) { r.runUntil(r.clock.Now().Add(d))
 type livenessIssue struct {
 	title, rank, status string
 	seq, revision       int64
+	created             time.Time
 }
 
 type livenessBoard struct {
@@ -511,11 +517,14 @@ func TestARootTheDecisionDoesNotCoverWaitsForDispatch(t *testing.T) {
 			r.arrive(livenessKey(9), "r00")
 			r.runFor(10 * time.Second)
 			r.finish(livenessKey(1))
+			if noRoute {
+				r.publish(livenessKey(1), "issue.closed", "status")
+			}
 			r.runFor(time.Minute)
 			if noRoute {
-				if holders := r.holders(); !slices.Equal(holders, []string{livenessKey(9), livenessKey(2)}) {
-					r.fail("holders a minute after %s finished = %v, want %s first in the order before the reader release, and %s",
-						livenessKey(1), holders, livenessKey(9), livenessKey(2))
+				if holders := r.holders(); !slices.Equal(holders, []string{livenessKey(2), livenessKey(3)}) {
+					r.fail("holders a minute after %s finished = %v, want %s still holding and %s admitted by creation time",
+						livenessKey(1), holders, livenessKey(2), livenessKey(3))
 				}
 				return
 			}

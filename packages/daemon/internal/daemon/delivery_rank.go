@@ -142,7 +142,7 @@ func (w *workflowRuntime) fetchDeliveryRank(ctx context.Context, ask intake.Rank
 	switch {
 	case errors.Is(err, dispatch.ErrNoDeliveryRankRoute):
 		fact.Unread = record.RankReasonNoRoute
-		w.log.Warn("delivery rank fallback: Dispatch serves no delivery-rank route, so the waiting line takes the order before the reader release",
+		w.log.Warn("delivery rank fallback: Dispatch serves no delivery-rank route, so contested slots wait for creation order",
 			"project", ask.Project)
 		return fact
 	case err != nil:

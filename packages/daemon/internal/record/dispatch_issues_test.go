@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -232,6 +233,37 @@ func TestAReadingThatCarriesNoValueIsRefused(t *testing.T) {
 		}
 		if holder, err := records.DispatchClaim(t.Context(), tx, "LEGION-900"); err != nil || holder != "" {
 			t.Fatalf("the claim of LEGION-900 = %q, %v; want none", holder, err)
+		}
+	})
+}
+
+func TestAListingBackfillsCreationWithoutChangingTheDispatchRevision(t *testing.T) {
+	t.Parallel()
+	const key, project = "LEGION-900", "LEGION"
+	ctx := t.Context()
+	records := NewStore()
+	created := time.Date(2026, time.January, 2, 12, 0, 0, 0, time.UTC)
+	inTx(t, migratedStore(t), func(tx pgx.Tx) {
+		must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{
+			Key: key, Project: project, Status: Carry("in_progress"), Seq: 7, Applied: true,
+		}))
+		must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{
+			Key: key, Project: project, CreatedAt: created, Seq: 12,
+		}))
+		must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{
+			Key: key, Project: project, CreatedAt: created.Add(time.Hour), Seq: 13,
+		}))
+		var got time.Time
+		var seq, applied int64
+		if err := tx.QueryRow(ctx, `select created_at, dispatch_seq, applied_seq from dispatch_issues where key = $1`, key).
+			Scan(&got, &seq, &applied); err != nil {
+			t.Fatal(err)
+		}
+		if !got.Equal(created) || seq != 7 || applied != 7 {
+			t.Fatalf("creation %s, observation %d, applied %d, want %s at observation and applied revision 7", got, seq, applied, created)
+		}
+		if status := copiedValue(t, tx, key, "status"); status != (copied{"in_progress", 7}) {
+			t.Fatalf("creation read changed the status fact to %+v", status)
 		}
 	})
 }

@@ -16,7 +16,7 @@ func unrankedLineReason(ranked int) string {
 		"that decision ranks until the daemon reads the next decision.", issuesCounted(ranked))
 }
 
-const waitingWithNoRankRoute = "Dispatch serves no delivery-rank route, so the line takes the order before the reader release: priority first, then the work that came back, then new starts by board rank."
+const waitingWithNoRankRoute = "Dispatch serves no delivery-rank route. A contested slot waits for Dispatch creation order."
 
 func fallbackLineReason(entry record.LineEntry) string {
 	switch {

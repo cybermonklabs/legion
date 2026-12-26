@@ -55,6 +55,18 @@ func (w *workflowRuntime) wakeIssueRelist() {
 	wake(w.issueReconcileWake)
 }
 
+func (w *workflowRuntime) wakeAdmissionCreationListing() {
+	w.issueReconcileMu.Lock()
+	if w.issueReconcileOwed.all || w.issueReconcileReading.all {
+		w.issueReconcileMu.Unlock()
+		return
+	}
+	w.issueReconcileOwed.all = true
+	w.flowReasonVersion.Add(1)
+	w.issueReconcileMu.Unlock()
+	wake(w.issueReconcileWake)
+}
+
 func (w *workflowRuntime) relistCovered() {
 	w.issueReconcileMu.Lock()
 	defer w.issueReconcileMu.Unlock()

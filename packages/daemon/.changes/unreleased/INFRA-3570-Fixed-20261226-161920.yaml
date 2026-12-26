@@ -2,6 +2,8 @@ kind: Fixed
 body: |-
   The waiting line's displayed dates no longer set the order in which the daemon grants free slots.
   The daemon follows the committed Dispatch decision and uses observed issue creation times when it has no committed rank.
+  If creation order could change which issue gets a free slot, the daemon waits for Dispatch to supply the missing dates before granting it.
+  The Dispatch listing fills those dates for active and queued work. Existing grants stay in place during that read.
 time: 2026-12-26T16:19:20Z
 custom:
   Issue: INFRA-3570

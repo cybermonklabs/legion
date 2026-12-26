@@ -63,6 +63,7 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 	w.taskIssues = queue
 	w.admission.UseTaskReader(w.readAdmittedTask)
 	w.admission.UseTaskAdmission(client.WorkflowSnapshot, w.wakeIssueReconcile)
+	w.admission.UseCreationRelist(w.wakeAdmissionCreationListing)
 	return nil
 }
 
