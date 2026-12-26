@@ -3,7 +3,6 @@
 -- replaces: 20261124011834_search_coverage_counts.up.sql sha256:e492a6ad141f5da6882b8668105f8f4b152b8a29855aca12267b81526ce62f20
 -- replaces: 20261124011834_search_coverage_counts.up.sql sha256:ab354757f92b0f59f396b5949248abf3a6fd818507ad5b46253cd68ebe3c7af1
 -- replaces: 20261124011834_search_coverage_counts.up.sql sha256:eaaf3e884847945c0f3ada4d6459b682269049f36cd2a0dc49d6c544e8fa1dfc
--- replaces: 20261124011834_search_coverage_counts.up.sql sha256:7a883446f61d7f8bed90f8076952f158d00a4ff29cbf9184d574e0aeb252e30f
 set local lock_timeout = '500ms';
 
 create table public.search_coverage_counts (
