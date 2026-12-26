@@ -4,10 +4,9 @@ body: |-
   default and lower the role's default only for the settlement or the block-index pass they measure,
   so a slow room append during setup no longer fails `TestASettlementRunsEveryStatementUnderItsOwnBound`.
   The lowering resets the service's pool, so a connection held at that moment also ends on its
-  release and none keeps the earlier default. Each statement of the tests' own runs on a pool whose
-  sessions keep the database's default at connect, the block-index test's service ends its timeouts
-  at the test's give-up, and their wait for a read queued behind the held lock keeps a failed read of
-  `pg_locks` as its reading and reads again.
+  release and none keeps the earlier default. The block-index test's service ends its timeouts
+  at the test's give-up, and both tests' wait for a read queued behind the held lock keeps a failed
+  read of `pg_locks` as its reading and reads again.
 time: 2026-12-25T08:30:00Z
 custom:
   Issue: pr6965
