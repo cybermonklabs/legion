@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -165,28 +166,39 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{name: ""}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 		base := storetest.Open(t)
 		dsn := base.Pool.Config().ConnString()
-		separator := "?"
-		if strings.Contains(dsn, "?") {
-			separator = "&"
+		before, err := store.PoolConfig(dsn)
+		if err != nil {
+			t.Fatal("parse the supplied connection configuration")
 		}
-		dsn += separator + "application_name=dsn-name"
 		for _, row := range []struct {
 			env  map[string]string
 			want string
 		}{
-			{map[string]string{"DATABASE_URL": dsn}, "dsn-name"},
+			{map[string]string{"DATABASE_URL": dsn}, ""},
 			{map[string]string{"DATABASE_URL": dsn, "DISPATCH_TEST_HOOKS": "1", name: "child-name"}, "child-name"},
 			{map[string]string{"DATABASE_URL": dsn, "DISPATCH_TEST_HOOKS": "1", name: ""}, ""},
 		} {
-			database, err := openServerStore(t.Context(), resolveWith(t, row.env))
+			boot, err := resolveBootConfig(bootEnvironment(row.env))
+			if err != nil {
+				t.Fatal("resolve the application-name test configuration")
+			}
+			database, err := openServerStore(t.Context(), boot)
 			if err != nil {
 				t.Fatal(err)
 			}
 			var application string
 			err = database.Pool.QueryRow(t.Context(), `select current_setting('application_name')`).Scan(&application)
+			params := database.Pool.Config().ConnConfig.RuntimeParams
 			database.Pool.Close()
-			if err != nil || application != row.want {
-				t.Fatalf("server root backend = %q, %v; want %q", application, err, row.want)
+			if err != nil {
+				t.Fatal("read the server root backend identity")
+			}
+			if _, selected := row.env[name]; selected {
+				if application != row.want {
+					t.Fatalf("server root backend = %q; want %q", application, row.want)
+				}
+			} else if !reflect.DeepEqual(params, before.ConnConfig.RuntimeParams) {
+				t.Error("an omitted test identity changed the expanded startup parameters")
 			}
 		}
 		for _, dsn := range []string{"host=127.0.0.1 port=1 pool_max_conns=4", "postgres://127.0.0.1:1/none?%20Application_Name=not-an-alias"} {

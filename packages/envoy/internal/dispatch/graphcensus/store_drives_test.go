@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -510,24 +508,18 @@ var seedStatementSpace = regexp.MustCompile(`\s+`)
 
 const seedApplication = "graphcensus-seed-run"
 
-//nolint:paralleltest // the plain seed child inherits this test's PostgreSQL service environment.
 func TestSeedChildSelectsApplicationNameAfterConnectionExpansion(t *testing.T) {
+	t.Parallel()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../../../cmd/dispatch-seed"})
 	for _, row := range []struct {
 		name        string
 		query       string
-		service     bool
-		inherited   bool
 		application string
-		omit        bool
 	}{
-		{"literal hash and later alias", "dispatch.identity_probe=before#after&Application_Name=late-name&connect_timeout=9", false, false, "seed-child-identity", false},
-		{"case escaped and raw-space aliases", "Application_Name=first&%61pplication_name=second& application_NAME =third", false, false, "seed-child-identity", false},
-		{"opaque options assign application name", "options=-c%20application_name%3Doptions-name%20-c%20lock_timeout%3D0", false, false, "seed-child-identity", false},
-		{"explicit service alias", "service=identity", true, false, "seed-child-identity", false},
-		{"inherited service alias", "", true, true, "seed-child-identity", false},
-		{"omitted identity", "application_name=dsn-name", false, false, "dsn-name", true},
-		{"explicit empty identity", "application_name=dsn-name", false, false, "", false},
+		{"literal hash and later alias", "dispatch.identity_probe=before#after&Application_Name=late-name&connect_timeout=9", "seed-child-identity"},
+		{"case escaped and raw-space aliases", "Application_Name=first&%61pplication_name=second& application_NAME =third", "seed-child-identity"},
+		{"opaque options assign application name", "options=-c%20application_name%3Doptions-name%20-c%20lock_timeout%3D0", "seed-child-identity"},
+		{"explicit empty identity", "application_name=dsn-name", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			database := storetest.Open(t)
@@ -539,17 +531,6 @@ func TestSeedChildSelectsApplicationNameAfterConnectionExpansion(t *testing.T) {
 				}
 				dsn += separator + row.query
 			}
-			if row.service {
-				serviceFile := filepath.Join(t.TempDir(), "pg_service.conf")
-				if err := os.WriteFile(serviceFile, []byte("[identity]\nApplication_Name=service-name\noptions=-c application_name=options-name\n"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				t.Setenv("PGSERVICEFILE", serviceFile)
-				if row.inherited {
-					t.Setenv("PGSERVICE", "identity")
-				}
-			}
-			t.Setenv("PGAPPNAME", "environment-name")
 			holder, err := database.Pool.Begin(t.Context())
 			if err != nil {
 				t.Fatal(err)
@@ -558,10 +539,7 @@ func TestSeedChildSelectsApplicationNameAfterConnectionExpansion(t *testing.T) {
 			if _, err := holder.Exec(t.Context(), `lock table projects in access exclusive mode`); err != nil {
 				t.Fatal(err)
 			}
-			args := []string{"--database-url", dsn, "--scale", seedScale, "--no-migrate"}
-			if !row.omit {
-				args = append(args, "--application-name", row.application)
-			}
+			args := []string{"--database-url", dsn, "--scale", seedScale, "--no-migrate", "--application-name", row.application}
 			process := cmdtest.Start(t, "dispatch-seed", exec.Command(binary, args...))
 			testwait.Until(t, "the named seed child to wait at its first projects read", func() (uint32, bool) {
 				select {

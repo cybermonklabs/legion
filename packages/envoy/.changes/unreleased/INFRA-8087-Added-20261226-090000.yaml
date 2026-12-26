@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `store.WithApplicationName` lets callers select the root PostgreSQL application name after
+  DSN, environment and service expansion without rewriting connection strings or opaque `options`.
+  Dispatch test processes expose this override through the gated `DISPATCH_TEST_APPLICATION_NAME`
+  setting (requiring `DISPATCH_TEST_HOOKS=1`, including for an empty value), and `dispatch-seed`
+  accepts `--application-name` (refused alongside `--plan`). An omitted override preserves the
+  supplied configuration, an explicit empty override clears the root name, and later deliberately
+  named pools, direct connections and transactions keep their own identities.
+time: 2026-12-26T09:00:00Z
+custom:
+  Issue: INFRA-8087

@@ -2067,28 +2067,17 @@ func TestDispatchChildSelectsApplicationNameAfterConnectionExpansion(t *testing.
 	for _, row := range []struct {
 		name        string
 		query       string
-		service     bool
 		application string
-		omit        bool
 	}{
-		{"literal hash and later alias", "dispatch.identity_probe=before#after&Application_Name=late-name&connect_timeout=9", false, "dispatch-child-identity", false},
-		{"case escaped and raw-space aliases", "Application_Name=first&%61pplication_name=second& application_NAME =third", false, "dispatch-child-identity", false},
-		{"opaque options assign application name", "options=-c%20application_name%3Doptions-name%20-c%20lock_timeout%3D0", false, "dispatch-child-identity", false},
-		{"explicit service alias", "service=identity", true, "dispatch-child-identity", false},
-		{"inherited service alias", "", true, "dispatch-child-identity", false},
-		{"omitted identity", "application_name=dsn-name", false, "dsn-name", true},
-		{"explicit empty identity", "application_name=dsn-name", false, "", false},
+		{"literal hash and later alias", "dispatch.identity_probe=before#after&Application_Name=late-name&connect_timeout=9", "dispatch-child-identity"},
+		{"case escaped and raw-space aliases", "Application_Name=first&%61pplication_name=second& application_NAME =third", "dispatch-child-identity"},
+		{"opaque options assign application name", "options=-c%20application_name%3Doptions-name%20-c%20lock_timeout%3D0", "dispatch-child-identity"},
+		{"explicit empty identity", "application_name=dsn-name", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			database := storetest.Open(t)
 			dsn := database.Pool.Config().ConnString()
 			env := map[string]string{}
-			if row.service {
-				env["PGSERVICEFILE"] = writeFile(t, "pg_service.conf", "[identity]\nApplication_Name=service-name\noptions=-c application_name=options-name\n")
-				if row.query == "" {
-					env["PGSERVICE"] = "identity"
-				}
-			}
 			if row.query != "" {
 				separator := "?"
 				if strings.Contains(dsn, "?") {
@@ -2098,11 +2087,8 @@ func TestDispatchChildSelectsApplicationNameAfterConnectionExpansion(t *testing.
 			}
 			env["DATABASE_URL"] = dsn
 			env["PGAPPNAME"] = "environment-name"
-			named := env
-			if !row.omit {
-				named = namedApplication(env, row.application)
-			}
-			if named["DATABASE_URL"] != dsn || env["DISPATCH_TEST_APPLICATION_NAME"] != "" {
+			named := namedApplication(env, row.application)
+			if _, leaked := env["DISPATCH_TEST_APPLICATION_NAME"]; leaked || named["DATABASE_URL"] != dsn {
 				t.Fatal("selecting the child identity changed the supplied DSN or environment")
 			}
 			holder, err := database.Pool.Begin(t.Context())

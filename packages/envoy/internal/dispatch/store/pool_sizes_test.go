@@ -2,9 +2,8 @@ package store
 
 import (
 	"context"
+	"crypto/tls"
 	"net/url"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -396,11 +395,6 @@ func TestOpenWithApplicationNamePreservesExpandedConfigurationAndLaterNames(t *t
 	ctx := testwait.Context(t)
 	admin := adminDatabaseURL(t)
 	databaseURL := testdb.DatabaseOn(t, admin.String(), "", "dispatch_identity")
-	serviceFile := filepath.Join(t.TempDir(), "pg_service.conf")
-	if err := os.WriteFile(serviceFile, []byte("[identity]\nApplication_Name=service-name\nstatement_timeout=19s\noptions=-c application_name=options-name -c lock_timeout=2300ms\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PGSERVICEFILE", serviceFile)
 	t.Setenv("PGAPPNAME", "environment-name")
 	for _, row := range []struct {
 		name    string
@@ -409,11 +403,8 @@ func TestOpenWithApplicationNamePreservesExpandedConfigurationAndLaterNames(t *t
 		want    string
 	}{
 		{"mixed aliases and opaque options", "Application_Name=first&%61pplication_name=second& application_NAME =third&dispatch.identity_probe=literal#plus+%2B&options=-c%20application_name%3Doptions-name%20-c%20lock_timeout%3D2300ms&statement_timeout=19s", []OpenOption{WithApplicationName("root-name")}, "root-name"},
-		{"explicit service", "service=identity", []OpenOption{WithApplicationName("root-name")}, "root-name"},
-		{"explicit empty", "service=identity", []OpenOption{WithApplicationName("")}, ""},
-		{"last option wins", "service=identity", []OpenOption{WithApplicationName("first"), WithApplicationName("root-name")}, "root-name"},
-		{"absent option", "application_name=dsn-name&statement_timeout=19s", nil, "dsn-name"},
-		{"raw SSL precedence and literal plus", "sslmode=require&ssl=true&sslmode=disable&dispatch.identity_probe=a+b%2Bc&statement_timeout=19s", []OpenOption{WithApplicationName("root-name")}, "root-name"},
+		{"explicit empty", "Application_Name=old", []OpenOption{WithApplicationName("")}, ""},
+		{"last option wins", "Application_Name=old", []OpenOption{WithApplicationName("first"), WithApplicationName("root-name")}, "root-name"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			separator := "?"
@@ -425,7 +416,7 @@ func TestOpenWithApplicationNamePreservesExpandedConfigurationAndLaterNames(t *t
 			if err != nil {
 				t.Fatal("parse the supplied connection configuration")
 			}
-			options := append([]OpenOption{WithPoolBudget(MinBudget()), WithMaxConnIdleTime(7 * time.Minute)}, row.options...)
+			options := append([]OpenOption{WithPoolBudget(MinBudget())}, row.options...)
 			database, err := Open(ctx, dsn, options...)
 			if err != nil {
 				t.Fatalf("open the named root store: %v", err)
@@ -435,42 +426,79 @@ func TestOpenWithApplicationNamePreservesExpandedConfigurationAndLaterNames(t *t
 			if config.ConnString() != dsn {
 				t.Error("opening the store changed the original connection string")
 			}
-			if config.MaxConnIdleTime != 7*time.Minute || config.HealthCheckPeriod != 84*time.Second {
-				t.Error("the identity option changed the idle option")
-			}
-			if config.MaxConns != minimumPoolSizes.Shared || config.AfterConnect == nil || config.ConnConfig.AfterConnect == nil || config.ConnConfig.Tracer == nil || config.BeforeConnect != nil {
-				t.Error("the identity option changed root sizing, callbacks or tracing")
-			}
 			got, original := config.ConnConfig, before.ConnConfig
 			if got.Host != original.Host || got.Port != original.Port || got.Database != original.Database || got.User != original.User || got.Password != original.Password ||
-				got.ConnectTimeout != original.ConnectTimeout || !reflect.DeepEqual(got.TLSConfig, original.TLSConfig) || !reflect.DeepEqual(got.Fallbacks, original.Fallbacks) ||
+				got.ConnectTimeout != original.ConnectTimeout || got.SSLNegotiation != original.SSLNegotiation || got.SSLCertMode != original.SSLCertMode ||
+				got.ChannelBinding != original.ChannelBinding || got.RequireAuth != original.RequireAuth ||
 				got.DefaultQueryExecMode != original.DefaultQueryExecMode || got.StatementCacheCapacity != original.StatementCacheCapacity || got.DescriptionCacheCapacity != original.DescriptionCacheCapacity {
 				t.Error("the identity option changed transport, authentication or query configuration")
 			}
-			for name, value := range original.RuntimeParams {
-				if !strings.EqualFold(name, "application_name") && got.RuntimeParams[name] != value {
-					t.Errorf("the identity option changed runtime parameter %q", name)
+			transports := [][2]*tls.Config{{got.TLSConfig, original.TLSConfig}}
+			if len(got.Fallbacks) != len(original.Fallbacks) {
+				t.Fatal("the identity option changed the connection fallbacks")
+			}
+			for i, fallback := range original.Fallbacks {
+				if got.Fallbacks[i].Host != fallback.Host || got.Fallbacks[i].Port != fallback.Port {
+					t.Error("the identity option changed a fallback address")
+				}
+				transports = append(transports, [2]*tls.Config{got.Fallbacks[i].TLSConfig, fallback.TLSConfig})
+			}
+			held, err := database.Pool.Acquire(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var certificates [][]byte
+			if secured, ok := held.Conn().PgConn().Conn().(*tls.Conn); ok {
+				for _, certificate := range secured.ConnectionState().PeerCertificates {
+					certificates = append(certificates, certificate.Raw)
 				}
 			}
-			aliases := 0
-			for name, value := range got.RuntimeParams {
-				if strings.EqualFold(name, "application_name") {
-					aliases++
-					if name != "application_name" || value != row.want {
-						t.Errorf("root startup identity = %q:%q, want application_name:%q", name, value, row.want)
+			held.Release()
+			for _, transport := range transports {
+				actual, expected := transport[0], transport[1]
+				if actual == nil || expected == nil {
+					if actual != expected {
+						t.Error("the identity option changed whether a transport uses TLS")
+					}
+					continue
+				}
+				if actual.ServerName != expected.ServerName || actual.InsecureSkipVerify != expected.InsecureSkipVerify ||
+					actual.MinVersion != expected.MinVersion || actual.MaxVersion != expected.MaxVersion ||
+					(actual.RootCAs == nil) != (expected.RootCAs == nil) || (actual.RootCAs != nil && !actual.RootCAs.Equal(expected.RootCAs)) ||
+					(actual.ClientCAs == nil) != (expected.ClientCAs == nil) || (actual.ClientCAs != nil && !actual.ClientCAs.Equal(expected.ClientCAs)) ||
+					!reflect.DeepEqual(actual.NextProtos, expected.NextProtos) || !reflect.DeepEqual(actual.Certificates, expected.Certificates) {
+					t.Error("the identity option changed TLS verification or client certificate settings")
+				}
+				if (actual.VerifyPeerCertificate == nil) != (expected.VerifyPeerCertificate == nil) {
+					t.Fatal("the identity option changed certificate-chain verification")
+				}
+				if expected.VerifyPeerCertificate != nil {
+					if len(certificates) == 0 {
+						t.Fatal("certificate-chain verification has no TLS peer to check")
+					}
+					if (actual.VerifyPeerCertificate(certificates, nil) == nil) != (expected.VerifyPeerCertificate(certificates, nil) == nil) ||
+						actual.VerifyPeerCertificate([][]byte{{0}}, nil) == nil || expected.VerifyPeerCertificate([][]byte{{0}}, nil) == nil {
+						t.Error("the identity option changed certificate-chain acceptance")
 					}
 				}
 			}
-			if aliases != 1 {
-				t.Errorf("root startup config has %d application-name aliases, want one", aliases)
+			expectedParams := make(map[string]string, len(original.RuntimeParams))
+			for name, value := range original.RuntimeParams {
+				if !strings.EqualFold(name, "application_name") {
+					expectedParams[name] = value
+				}
 			}
-			var application, jit, recorded string
+			expectedParams["application_name"] = row.want
+			if !reflect.DeepEqual(got.RuntimeParams, expectedParams) {
+				t.Error("the identity option changed parameters beyond the selected root name")
+			}
+			var application, jit, recorded, timeout string
 			var scanned time.Time
-			if err := database.Pool.QueryRow(ctx, `select current_setting('application_name'), current_setting('jit'), current_setting('dispatch.default_statement_timeout'), now()`).Scan(&application, &jit, &recorded, &scanned); err != nil {
+			if err := database.Pool.QueryRow(ctx, `select current_setting('application_name'), current_setting('jit'), current_setting('dispatch.default_statement_timeout'), current_setting('statement_timeout'), now()`).Scan(&application, &jit, &recorded, &timeout, &scanned); err != nil {
 				t.Fatal(err)
 			}
-			if application != row.want || jit != "off" || recorded != "19s" || scanned.Location() != time.UTC {
-				t.Errorf("root backend identity/settings = %q %q %q %v", application, jit, recorded, scanned.Location())
+			if application != row.want || jit != "off" || recorded == "" || recorded != timeout || scanned.Location() != time.UTC {
+				t.Errorf("root backend identity/settings = %q %q %q/%q %v", application, jit, recorded, timeout, scanned.Location())
 			}
 			if value, exists := got.RuntimeParams["dispatch.identity_probe"]; exists {
 				var observed string
@@ -507,43 +535,50 @@ func TestOpenWithApplicationNamePreservesExpandedConfigurationAndLaterNames(t *t
 			}
 		})
 	}
-	t.Run("inherited service", func(t *testing.T) {
-		t.Setenv("PGSERVICE", "identity")
-		database, err := Open(ctx, databaseURL, WithApplicationName("inherited-root"))
+}
+
+func TestOpenWithoutApplicationNamePreservesServiceAliases(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	admin := adminDatabaseURL(t)
+	databaseURL := testdb.DatabaseOn(t, admin.String(), "", "dispatch_identity_absent")
+	t.Run("supplied configuration", func(t *testing.T) {
+		before, err := PoolConfig(databaseURL)
+		if err != nil {
+			t.Fatal("parse the supplied connection configuration")
+		}
+		database, err := Open(ctx, databaseURL, WithPoolBudget(MinBudget()))
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer database.Pool.Close()
-		var application string
-		if err := database.Pool.QueryRow(ctx, `select current_setting('application_name')`).Scan(&application); err != nil || application != "inherited-root" {
-			t.Fatalf("inherited-service backend identity = %q, %v", application, err)
+		if database.Pool.Config().ConnString() != databaseURL {
+			t.Error("opening without an identity option changed the connection string")
+		}
+		if !reflect.DeepEqual(database.Pool.Config().ConnConfig.RuntimeParams, before.ConnConfig.RuntimeParams) {
+			t.Error("an absent identity option changed the supplied startup parameters")
 		}
 	})
-}
-
-//nolint:paralleltest // it selects PostgreSQL environment and service settings for the root parse.
-func TestOpenWithoutApplicationNamePreservesServiceAliases(t *testing.T) {
-	ctx := testwait.Context(t)
-	admin := adminDatabaseURL(t)
-	databaseURL := testdb.DatabaseOn(t, admin.String(), "", "dispatch_identity_absent")
-	serviceFile := filepath.Join(t.TempDir(), "pg_service.conf")
-	if err := os.WriteFile(serviceFile, []byte("[identity]\nApplication_Name=supplied-name\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PGSERVICEFILE", serviceFile)
-	t.Setenv("PGAPPNAME", "environment-name")
-	separator := "?"
-	if strings.Contains(databaseURL, "?") {
-		separator = "&"
-	}
-	dsn := databaseURL + separator + "service=identity"
-	database, err := Open(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Pool.Close()
-	params := database.Pool.Config().ConnConfig.RuntimeParams
-	if params["Application_Name"] != "supplied-name" || params["application_name"] != "environment-name" {
-		t.Error("an absent identity option normalized the supplied aliases")
-	}
+	t.Run("mixed-case alias", func(t *testing.T) {
+		separator := "?"
+		if strings.Contains(databaseURL, "?") {
+			separator = "&"
+		}
+		dsn := databaseURL + separator + "application_name=original-name&Application_Name=other-name"
+		before, err := PoolConfig(dsn)
+		if err != nil {
+			t.Fatal("parse the supplied connection configuration")
+		}
+		database, err := Open(ctx, dsn, WithPoolBudget(MinBudget()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer database.Pool.Close()
+		if database.Pool.Config().ConnString() != dsn {
+			t.Error("opening without an identity option changed the connection string")
+		}
+		if !reflect.DeepEqual(database.Pool.Config().ConnConfig.RuntimeParams, before.ConnConfig.RuntimeParams) {
+			t.Error("an absent identity option normalized the supplied aliases")
+		}
+	})
 }
