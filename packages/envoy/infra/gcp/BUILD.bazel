@@ -171,6 +171,7 @@ go_test(
         "natshub_test.go",
         "private_projects_test.go",
         "production_render_test.go",
+        "reconnect_forcing_test.go",
         "secret_key_test.go",
         "seed_mount_test.go",
         "sender_limit_test.go",
@@ -187,6 +188,7 @@ go_test(
     embed = [":gcp"],
     tags = ["resources:memory:1300"],  # keep
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/eventstore",
         "//packages/envoy/infra/internal/natschart",
@@ -196,6 +198,7 @@ go_test(
         "//packages/envoy/infra/routes",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",
