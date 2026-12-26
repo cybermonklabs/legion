@@ -1,10 +1,10 @@
-f9191bfb509f2ed6716cd70ed96bb5648b36af32	-	type-change	types changed: Pass scopeState in packages/envoy/githubrateevents/githubrateevents.go
-4ca38d37a115e4d32f9220270f3f84c2530997ed	-	-	changes Go packages: packages/envoy/internal/dispatch/toolspec
-6a7d2c3ea0842fdae53eeef9281f2fe1f0ad3e24	-	type-change	types changed: AppContextOptions Binding Config Deps DepsInput IssueSummary Location MetricsDB PodReader Reader Reading Refusal Session State agentPodRow age...
-d53d267033e2a727aeea887fbfde77cb97092433	-	type-change	types changed: PullRequest PullRequestEvent PushEvent ReviewEvent WindowConsumer WindowEventFeed WindowReconcile WindowStream caughtUpWindowFeed codeOwnersGi...
-4b9a96d1c5198ce6ee2cfcf20943cb9ae39f2abc	body-only	-	bodies changed: packages/daemon/internal/daemon/role_profile_live_test.go:(*roleProfileLeg).boot
-61dcdb0d30ae66ce7a95395dc81ae876325f4bc4	-	type-change	types changed: ClaimReader Config Delivery Faults Machine NoticeStep OlderPluginTask OwnerStepRun Pin RequestDeliver Seam SuperviseRequest Target WorkerBackg...
-bb121aaf6b18bb2bd80d78d58dfbdcb1401128f6	-	type-change	types changed: Snapshot projectsRefresh projectsStore recordedProjects startupWakes in packages/envoy/cmd/dispatch/startup_event_store.go packages/envoy/cmd/...
-5c742528ed43efd413ee6cc17ed3fffba8d86638	-	-	changes Go packages: packages/envoy/cmd/event-jobs
-e6d833ec0c2b47cc4710bead7357a2f6c95590da	-	-	changes Go packages: packages/envoy/internal/smoke
-83c9861da1ed3aa10f18be50129c3c95bf9bc342	-	type-change	types changed: issueAsksQuery issueDecisionsViewQuery in packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_decisions+get.go packages/envoy/inter...
+26178204adc18320b8d1c8e1bde253c62e5d7004	-	-	changes Go packages: packages/envoy/internal/dispatch/mergebot/runner
+8f11feaa4034970a3d6b178fcf8e872f231057be	body-only	-	bodies changed: packages/envoy/internal/store/delete_newest_read_test.go:TestTheNewestEntryFromTheLeaderIsTheHistorysLastUnderConcurrentWrites
+ae7ec68df55e55c2387db3a692cf0e6ec121be72	-	-	changes Go packages: packages/envoy/loadtest/cmd/ci-webhook-replay
+3a09be883007a86e08168976fc3346a0cc47688c	-	type-change	types changed: causeDeadlineObservation causeDeadlineObservationKey causeRouteClock
+ee3a36a49dc21c9d30f204a5fecd877aa723c2fc	body-only	-	bodies changed: packages/envoy/internal/cipher/proxy/log_masking_test.go:noLineABoundServicesBytesReachHoldsAValueOrPlaceholder
+067d676ce5fd27fc367f30eb175e0ba529a104ab	-	-	changes Go packages: packages/envoy/internal/dispatch/delivery
+2b7bf40ebe318a2cd9685a2e16c75826655ed0f7	-	type-change	types changed: DispatchEventStoreArgs
+9608e8464c948dec90fe5b82179f9338b4f707c8	-	type-change	types changed: claimViewControl
+a08215545b5f9a3159bf31896a2d3ab7ea79d151	-	-	changes Go packages: packages/envoy/internal/dispatch/telemetry
+08eeb41b7719e4ba2334849bc30c4f8ae094edf3	-	type-change	types changed: Reader intakeTuning readerOpts recordWaitOn startupState

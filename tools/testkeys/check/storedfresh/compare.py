@@ -241,6 +241,8 @@ for index, commit in enumerate(COMMITS):
             findings["inherited"] += 1
             notes.append("the executed reference is the run of the byte-identical binary at %s" % runfrom)
 
+        # No list stands in for -test.list: names taken from the executed run would leave out
+        # exactly the tests that no run executed, so a program that cannot be listed is incomplete.
         if listed is not None and reported is not None and scanned is not None:
             refused_parents = {r[0][1:] for r in refusals if r and r[0][1:]}
             top_listed = {n for n in listed if n.startswith(("Test", "Fuzz", "Example"))}

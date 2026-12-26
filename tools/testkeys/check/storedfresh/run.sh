@@ -23,14 +23,21 @@
 # Environment: SF_OUT (default $TMPDIR/storedfresh: in a build Job /work itself is root's, and the
 # command runs as uid 1000, so the run writes under TMPDIR, which the pod sets to /work/tmp),
 # SF_COMMITS, SF_PROGRAMS, SF_JOBS,
-# SF_TEST_TIMEOUT (default 20m), SF_SKIP_FULL_RUN=1 to leave the executed reference out (for a
-# smoke run only: compare.py then reports the subtest half as missing evidence).
+# SF_TEST_TIMEOUT (default 20m).
+#
+# The third argument names where the executed reference of the names comes from. `in-pod` (the
+# default) runs each test binary here. `bazel` leaves that out, because the reference comes from
+# the repository's own test targets through a --bazel Job (bazelref.sh): no --script or --go pod of
+# this repository gets PostgreSQL or NATS, so an in-pod run reaches only the programs that need
+# neither.
 set -uo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/../../../.." && pwd)
 shard=${1:?usage: run.sh <shard> <shards>}
-shards=${2:?usage: run.sh <shard> <shards>}
+shards=${2:?usage: run.sh <shard> <shards> [in-pod|bazel]}
+reference=${3:-in-pod}
+case $reference in in-pod | bazel) ;; *) echo "the third argument is in-pod or bazel, not '$reference'" >&2; exit 64 ;; esac
 
 W=${SF_OUT:-${TMPDIR:-/tmp}/storedfresh}
 COMMITS_FILE=${SF_COMMITS:-$here/commits.txt}
@@ -185,11 +192,15 @@ inventory() { # commit dir variant tree cgo goflags...
 		return 0
 	fi
 	echo "$commit" >"$out.runfrom"
-	(cd "$pkgdir" && "$bin" -test.list '.*') >"$out.list" 2>"$out.list.err"
+	# -test.list prints the names and runs no test, but TestMain runs before it, and in this
+	# repository a TestMain that opens PostgreSQL or NATS finds neither in a build Job: it can fail,
+	# and it can wait. A bound keeps one program from taking the Job's whole deadline.
+	(cd "$pkgdir" && timeout "${SF_LIST_TIMEOUT:-120}" "$bin" -test.list '.*') >"$out.list" 2>"$out.list.err"
 	echo "$?" >"$out.list.status"
-	if [ "${SF_SKIP_FULL_RUN:-0}" = 1 ]; then
-		: >"$out.run.jsonl"
-		echo "skipped" >"$out.run.status"
+	if [ "$reference" = bazel ]; then
+		# bazelref.sh writes this program's run.jsonl from the test logs of its own targets, so a
+		# file left here would stand in for an executed reference that this pod never made.
+		rm -f "$out.run.jsonl" "$out.run.status"
 		return 0
 	fi
 	# The executed reference: the binary's own run, uncached, nothing filtered out, every event of
@@ -229,20 +240,40 @@ one_program() { # dir variant
 	say "done $dir $variant"
 }
 
-# store_program: put this program's whole result where a dead pod cannot take it with it.
+# stored_name: the name of a program's archive. A variant holds : + and , which an object name may
+# not, and which tar reads as a remote host in an archive's name.
+stored_name() { printf '%s.%s.tar.gz' "$1" "$2" | tr ':+,' '___'; }
+
+# store_program: put this program's whole result where a dead pod cannot take it with it: every
+# file that compare.py reads, the traces and the exit statuses among them. A program that could not
+# be stored is named, and the shard then ends nonzero.
 store_program() {
-	local slug=$1 variant=$2 tar
+	local slug=$1 variant=$2 name tar c files=()
 	[ -n "${RT_STORE:-}" ] && [ -x "${RT_STORE:-}" ] || return 0
-	tar=$W/logs/$slug.$variant.tar.gz
-	(cd "$W" && tar czf "$tar" \
-		--ignore-failed-read \
-		"done/$slug.$variant" \
-		$(for c in "${COMMITS[@]}"; do
-			printf '%s %s %s %s ' "results/$c/$slug.$variant.kept.keys" "results/$c/$slug.$variant.fresh.keys" \
-				"inventory/$c/$slug.$variant" "meta/$c.$slug.$variant.deps"
-		done) 2>/dev/null) || true
-	"$RT_STORE" put "$tar" "$slug.$variant.tar.gz" >/dev/null 2>&1 || say "WARNING: rt-store put of $slug.$variant failed"
+	name=$(stored_name "$slug" "$variant")
+	tar=$W/logs/$name
+	files=("done/$slug.$variant")
+	for c in "${COMMITS[@]}"; do
+		files+=("$W/results/$c/$slug.$variant".* "$W/inventory/$c/$slug.$variant".* "$W/meta/$c.$slug.$variant".*)
+	done
+	if (cd "$W" && tar --force-local -czf "$tar" "${files[@]#"$W"/}") && "$RT_STORE" put "$tar" "$name"; then
+		rm -f "$tar"
+	else
+		say "NOT STORED: $slug $variant"
+		echo "$slug $variant" >>"$W/logs/not-stored-$shard"
+	fi
+}
+
+# restore_program: take back what an earlier Job of this ref and shard stored. True only where the
+# archive holds the program's done mark.
+restore_program() {
+	local slug=$1 variant=$2 name tar
+	[ -n "${RT_STORE:-}" ] && [ -x "${RT_STORE:-}" ] || return 1
+	name=$(stored_name "$slug" "$variant")
+	tar=$W/logs/$name
+	"$RT_STORE" get "$name" "$tar" >/dev/null 2>&1 && tar --force-local -xzf "$tar" -C "$W"
 	rm -f "$tar"
+	[ -f "$W/done/$slug.$variant" ]
 }
 
 # ---------------------------------------------------------------- the shard
@@ -254,6 +285,8 @@ for row in "${ROWS[@]}"; do
 	if ((index % shards == shard)); then
 		if [ -f "$W/done/$(slug_of "$dir").$variant" ]; then
 			say "already done, skipping: $dir $variant"
+		elif restore_program "$(slug_of "$dir")" "$variant"; then
+			say "restored from an earlier Job, skipping: $dir $variant"
 		else
 			pending+=("$row")
 		fi
@@ -281,5 +314,7 @@ for row in "${pending[@]}"; do
 	variant=${row#*$'\t'}
 	[ -f "$W/done/$(slug_of "$dir").$variant" ] || { say "NOT DONE: $dir $variant"; failed=$((failed + 1)); }
 done
-say "shard $shard: ${#pending[@]} program(s) attempted, $failed not finished"
-exit $((failed > 0))
+unstored=0
+[ ! -f "$W/logs/not-stored-$shard" ] || unstored=$(wc -l <"$W/logs/not-stored-$shard")
+say "shard $shard: ${#pending[@]} program(s) attempted, $failed not finished, $unstored not stored"
+exit $((failed > 0 || unstored > 0))
