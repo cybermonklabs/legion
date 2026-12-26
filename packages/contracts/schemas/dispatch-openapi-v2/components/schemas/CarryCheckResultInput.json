@@ -1,0 +1,44 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "carried_from": {
+      "description": "An earlier head of the same pull request where the pass still stands.",
+      "type": "string"
+    },
+    "check": {
+      "type": "string"
+    },
+    "commit": {
+      "type": "string"
+    },
+    "reason": {
+      "description": "One nonblank line explaining why the pass still holds.",
+      "type": "string"
+    },
+    "screenshots": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "check",
+    "commit",
+    "carried_from",
+    "reason"
+  ],
+  "type": "object"
+}

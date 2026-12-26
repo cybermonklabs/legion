@@ -32,7 +32,7 @@ func TestMigrateFromSeveralProcessesAtOnceOnAnEmptyDatabase(t *testing.T) {
 		t.Cleanup(func() {
 			testwait.Returns(t, "every connection of another process's pool to come back, so the pool closes", another.Pool.Close)
 		})
-		stores = append(stores, another)
+		stores = append(stores, withTestDeadline(t, another))
 	}
 	fake := clocktest.New(time.Unix(0, 0).UTC())
 	for _, process := range stores {
@@ -110,7 +110,7 @@ func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.
 	}
 }
 
-var threeAttempts = pgmigrate.Locking{RetryBudget: 10 * time.Second}
+const threeAttempts = 10 * time.Second
 
 const threeAttemptCount = 3
 
@@ -121,7 +121,7 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 	gaveUp := threeAttemptCount * pgmigrate.LockTimeout
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
-	store.locking = threeAttempts
+	store.locking.RetryBudget = threeAttempts
 	fake := underLocking(store, 0)
 	if _, err := store.Pool.Exec(ctx, "create table guard_held (id integer)"); err != nil {
 		t.Fatalf("create the held table: %v", err)

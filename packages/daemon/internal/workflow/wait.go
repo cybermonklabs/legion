@@ -191,7 +191,7 @@ func (e *Engine) wakeFromWait(ctx context.Context, tx pgx.Tx, issue *record.Issu
 }
 
 type blockedWait struct {
-	issue record.Issue
+	issue *record.Issue
 	run   record.Run
 }
 
@@ -211,7 +211,7 @@ func (e *Engine) endFinishedBlockerWaits(ctx context.Context, tx pgx.Tx, waits [
 		return err
 	}
 	finished := slices.DeleteFunc(waits, func(wait blockedWait) bool {
-		return slices.ContainsFunc(blockers.Blocking(rows, wait.issue), func(blocker string) bool {
+		return slices.ContainsFunc(blockers.Blocking(rows, *wait.issue), func(blocker string) bool {
 			return slices.Contains(wait.run.Wait.Blockers, blocker)
 		})
 	})
@@ -232,7 +232,7 @@ func (e *Engine) endFinishedBlockerWaits(ctx context.Context, tx pgx.Tx, waits [
 		text := fmt.Sprintf("Every issue that blocked yours when you declared your wait %s is done or no longer blocks it: %s.\n"+
 			"You waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.",
 			wait.run.Wait.ID, strings.Join(wait.run.Wait.Blockers, ", "), wait.run.Wait.WaitingOn)
-		if err := e.wakeFromWait(ctx, tx, &wait.issue, wait.run, text); err != nil {
+		if err := e.wakeFromWait(ctx, tx, wait.issue, wait.run, text); err != nil {
 			return err
 		}
 	}
@@ -252,25 +252,18 @@ func (r WaitReconciler) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
+	causes, issues, err := r.Engine.store.WaitEndCauses(ctx, tx, r.Engine.cfg.Project, runs)
+	if err != nil {
+		return err
+	}
 	var blocked []blockedWait
 	for _, run := range runs {
-		issue, err := r.Engine.store.Issue(ctx, tx, run.Ref.Issue())
-		if err != nil {
-			return err
-		}
-		cause := "issue no longer recorded"
-		if issue != nil {
-			cause, err = record.WaitEndCause(ctx, r.Engine.store, tx, *issue, run)
-			if err != nil {
-				return err
-			}
-		}
-		if cause != "" {
+		if cause := causes[run.Ref]; cause != "" {
 			if _, err := endRunWait(ctx, tx, r.Engine.store, run, cause, "fact settlement", r.Engine.now()); err != nil {
 				return err
 			}
 		} else if len(run.Wait.Blockers) > 0 {
-			blocked = append(blocked, blockedWait{issue: *issue, run: run})
+			blocked = append(blocked, blockedWait{issue: issues[run.Ref.Issue()], run: run})
 		}
 	}
 	return r.Engine.endFinishedBlockerWaits(ctx, tx, blocked)
