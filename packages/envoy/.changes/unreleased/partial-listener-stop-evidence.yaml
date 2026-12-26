@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Keep each listener's successful SIGTERM and wait evidence when a later shutdown
+  operation fails, including a non-null listener list when shutdown stops before
+  signalling any listener.
+  Real-listener driver fixtures publish their original GitHub and Dispatch traffic
+  through separate native publisher identities instead of the listener's session API.
+time: 2026-12-26T06:40:00Z
+custom:
+  Issue: INFRA-8500

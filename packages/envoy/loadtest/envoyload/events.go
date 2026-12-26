@@ -417,6 +417,9 @@ func beginEvent(e *EventContext, event ScheduledEvent) EventRecord {
 	if r.Params == nil {
 		r.Params = map[string]any{}
 	}
+	if event.Name == "run_end_stop" {
+		r.Fields["listeners"] = []map[string]any{}
+	}
 	return r
 }
 func finishEvent(e *EventContext, record EventRecord, err error) (EventRecord, error) {
@@ -828,7 +831,8 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 		record.Fields["stream_accepts_again_ms"] = float64(e.now().Sub(killed)) / float64(time.Millisecond)
 		e.evidence(&record, "stream_publish_accepted", server)
 	case "run_end_stop":
-		listeners := []map[string]any{}
+		listeners := record.Fields["listeners"].([]map[string]any)
+		defer func() { record.Fields["listeners"] = listeners }()
 		for _, replica := range e.liveReplicas() {
 			if e.ReplicaController == nil {
 				return record, errors.New("no replica controller for finalization")
@@ -845,7 +849,6 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 			}
 			e.retire(replica.InstanceID)
 		}
-		record.Fields["listeners"] = listeners
 	default:
 		return record, fmt.Errorf("unsupported Side A event %q", event.Name)
 	}

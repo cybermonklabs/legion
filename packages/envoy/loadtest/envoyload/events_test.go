@@ -469,6 +469,109 @@ func testWorkloadAndEventsOnAFakeDriver(t *testing.T) {
 	}
 }
 
+type eventTestCanceledStop struct {
+	ReplicaController
+	cancel       context.CancelFunc
+	beforeSignal bool
+}
+
+func (r eventTestCanceledStop) SIGTERM(ctx context.Context, replica ReplicaProcess) error {
+	if r.beforeSignal && replica.InstanceID == "r1" {
+		r.cancel()
+		return ctx.Err()
+	}
+	return r.ReplicaController.SIGTERM(ctx, replica)
+}
+
+func (r eventTestCanceledStop) Wait(ctx context.Context, replica ReplicaProcess) (ReplicaWaitResult, error) {
+	if !r.beforeSignal && replica.InstanceID == "r1" {
+		r.cancel()
+		return ReplicaWaitResult{InstanceID: replica.InstanceID}, ctx.Err()
+	}
+	return r.ReplicaController.Wait(ctx, replica)
+}
+
+func TestRunEndStopKeepsItsPartialListenerEvidence(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		listeners []string
+		waits     int
+		canceled  bool
+	}{
+		{name: "no sessions"},
+		{name: "no controller"},
+		{name: "before maker"},
+		{name: "first hook", canceled: true},
+		{name: "second hook", listeners: []string{"r0"}, waits: 1, canceled: true},
+		{name: "second signal", listeners: []string{"r0"}, waits: 1, canceled: true},
+		{name: "second wait", listeners: []string{"r0", "r1"}, waits: 2, canceled: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e, s, replicas := newEventTestContext(t, 0)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			switch row.name {
+			case "no sessions":
+				e.Sessions = nil
+			case "no controller":
+				e.ReplicaController = nil
+			case "before maker":
+				e.BracketHooks = []EventBracketHook{func(context.Context, *EventContext, ScheduledEvent, func(context.Context) (EventRecord, error)) (EventRecord, error) {
+					return EventRecord{}, errors.New("stop hook refused")
+				}}
+			case "first hook", "second hook":
+				instance := "r0"
+				if row.name == "second hook" {
+					instance = "r1"
+				}
+				e.PreSIGTERMHooks = []PreSIGTERMHook{func(ctx context.Context, _ *EventContext, replica ReplicaProcess) error {
+					if replica.InstanceID == instance {
+						cancel()
+						return ctx.Err()
+					}
+					return nil
+				}}
+			case "second signal", "second wait":
+				e.ReplicaController = eventTestCanceledStop{ReplicaController: replicas, cancel: cancel, beforeSignal: row.name == "second signal"}
+			}
+			record, err := RunEvent(ctx, e, ScheduledEvent{Name: "run_end_stop"})
+			if err == nil || record.Outcome != "failed" || record.Error == nil || *record.Error != err.Error() || record.EndedAt == nil {
+				t.Fatalf("stop returned %+v, %v; want a finished failure with its error", record, err)
+			}
+			if row.canceled && !errors.Is(err, context.Canceled) {
+				t.Errorf("stop returned %v; want its cancellation preserved", err)
+			}
+			listeners, ok := record.Fields["listeners"].([]map[string]any)
+			if !ok || listeners == nil || len(listeners) != len(row.listeners) {
+				t.Fatalf("listeners = %#v; want %v, as a non-null array", record.Fields["listeners"], row.listeners)
+			}
+			for i, listener := range listeners {
+				if listener["instance_id"] != row.listeners[i] || listener["sigterm_at"] != e.now() {
+					t.Errorf("listener %d = %+v; want %s's successful SIGTERM time %v", i, listener, row.listeners[i], e.now())
+				}
+			}
+			waits := 0
+			for _, evidence := range record.Evidence {
+				if evidence.Kind == "process_wait" {
+					waits++
+				}
+			}
+			if waits != row.waits {
+				t.Errorf("stop kept %d process waits; want %d", waits, row.waits)
+			}
+			if s.logged("SIGTERM r2") || s.logged("wait r2") {
+				t.Errorf("stop continued past its failure: %v", s.calls)
+			}
+			if len(row.listeners) > 0 && (!e.retired["r0"] || e.retired["r1"]) {
+				t.Errorf("retired = %v; want only the completed r0 stop retired", e.retired)
+			}
+			requireFaultRecordSchema(t, "run_end_stop_event", record)
+		})
+	}
+}
+
 // A revocation takes sessions that read their messages at once, passing over the ones an earlier
 // event made absent or slow. Each one's last message on each path is the one sent before its
 // revocation, unless its credential still serves it. A replica's restart after it stores its

@@ -970,6 +970,9 @@ func lostAnswerAndExpiryRun(t *testing.T, fault string, duration time.Duration) 
 		return nil
 	}
 	end := run.run(ctx, t, "fault-"+fault)
+	if end.Status != StatusComplete || len(end.Failures) != 0 {
+		t.Fatalf("status %s, failures %s; want a complete fault run", end.Status, workloadRaw(end.Failures))
+	}
 	var faults map[string][]faultTestRecord
 	if err := json.Unmarshal(end.LoadSections.Faults, &faults); err != nil {
 		t.Fatalf("the faults section %s: %v", end.LoadSections.Faults, err)
@@ -1036,7 +1039,7 @@ func TestALostAnswerAndAnExpiredStreamArePlantedThroughTheStep(t *testing.T) {
 	})
 	t.Run("expired_or_restored_stream", func(t *testing.T) {
 		t.Parallel()
-		record, act, store := lostAnswerAndExpiryRun(t, "expired_or_restored_stream", faultExpiryWait+3*time.Second)
+		record, act, store := lostAnswerAndExpiryRun(t, "expired_or_restored_stream", faultExpiryWait+time.Second)
 		expiry := act.Expiry
 		if expiry == nil || expiry.MaxAgeSet != faultExpiryAge || expiry.DuplicatesSet > faultExpiryAge || expiry.FirstSeqAfter <= expiry.FirstSeqBefore || len(expiry.Remaining) != 0 {
 			t.Fatalf("the expiry read %+v, want MaxAge lowered to %v and the first sequence moved", expiry, faultExpiryAge)

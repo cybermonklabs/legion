@@ -27,6 +27,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -2028,8 +2029,83 @@ func driverTestSetting(env []string, key string) []string {
 	return values
 }
 
+type driverTestPublisherJetStream struct {
+	jetstream.JetStream
+	github, dispatch jetstream.JetStream
+}
+
+func (s driverTestPublisherJetStream) Publish(ctx context.Context, subject string, data []byte, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+	publisher := s.JetStream
+	switch {
+	case strings.HasPrefix(subject, contracts.GithubTopicPrefix):
+		publisher = s.github
+	case strings.HasPrefix(subject, bus.DispatchTopicPrefix):
+		publisher = s.dispatch
+	}
+	return publisher.Publish(ctx, subject, data, opts...)
+}
+
 func driverTestUseRealListeners(t *testing.T, run *workloadTestRun, binary string) {
 	t.Helper()
+	schedule := run.options.Schedule
+	run.options.Schedule = func(profile ResolvedProfile, seed int64, duration time.Duration) (Schedule, error) {
+		s, err := schedule(profile, seed, duration)
+		if err != nil {
+			return Schedule{}, err
+		}
+		for i, message := range s.Messages {
+			switch message.Family {
+			case "github", "dispatch":
+				s.resolved.messages[i].sender = ""
+			}
+		}
+		return s, s.validatePhysical()
+	}
+	start := run.options.StartCluster
+	run.options.StartCluster = func(ctx context.Context, auth AuthClusterSpec, configs []string) error {
+		github, err := NewWebhookListenerGenerationUser("driver-github-publisher", "driver-github-publisher", run.work.secret)
+		if err != nil {
+			return err
+		}
+		dispatch, err := NewDispatchGenerationUser("driver-dispatch-publisher", "driver-dispatch-publisher", run.work.secret)
+		if err != nil {
+			return err
+		}
+		github.Name, github.Measured = github.InstanceID, false
+		dispatch.Name, dispatch.Measured = dispatch.InstanceID, false
+		auth.Users = append(slices.Clone(auth.Users), github, dispatch)
+		if err := WriteAuthDir(filepath.Join(filepath.Dir(configs[0]), "auth"), auth); err != nil {
+			return err
+		}
+		run.work.auth = auth
+		return start(ctx, auth, configs)
+	}
+	run.options.SetupHooks = append(run.options.SetupHooks, NamedSetupHook{Name: "driver-native-publishers", Hook: func(_ context.Context, setup *SetupContext) error {
+		publishers := driverTestPublisherJetStream{JetStream: setup.JetStream}
+		for _, publisher := range []struct {
+			name   string
+			target *jetstream.JetStream
+		}{
+			{"driver-github-publisher", &publishers.github},
+			{"driver-dispatch-publisher", &publishers.dispatch},
+		} {
+			user, ok := run.work.auth.User(publisher.name)
+			if !ok {
+				return fmt.Errorf("no authorization for native publisher %s", publisher.name)
+			}
+			conn, err := nats.Connect(setup.Conn.ConnectedUrl(), nats.UserInfo(user.Name, user.Password), nats.Name(user.Name),
+				nats.Timeout(workloadTestJetStreamWait), nats.NoReconnect())
+			if err != nil {
+				return err
+			}
+			t.Cleanup(conn.Close)
+			if *publisher.target, err = jetstream.New(conn); err != nil {
+				return err
+			}
+		}
+		run.work.js = publishers
+		return nil
+	}})
 	ports := workloadTestPorts(t)
 	for i := range run.effective.Run.Programs {
 		program := &run.effective.Run.Programs[i]
@@ -2043,6 +2119,70 @@ func driverTestUseRealListeners(t *testing.T, run *workloadTestRun, binary strin
 			return build(ctx, spec, out)
 		}
 		return os.Symlink(binary, out)
+	}
+}
+
+func driverTestNativePublications(t *testing.T, ctx context.Context, run *workloadTestRun, end EndRecord) {
+	t.Helper()
+	native := map[string]uint64{}
+	for _, line := range driverTestLines(t, run.store, end) {
+		if line.Kind != "request_answer" {
+			continue
+		}
+		var answer workloadAnswer
+		if err := json.Unmarshal(line.Value, &answer); err != nil {
+			t.Fatal(err)
+		}
+		for _, family := range []string{"github", "dispatch"} {
+			prefix := "notifications." + family + "."
+			if answer.Topic != nil && strings.HasPrefix(*answer.Topic, prefix) {
+				t.Errorf("%s was offered through HTTP: %+v", family, answer)
+			}
+			if answer.Subject == nil || !strings.HasPrefix(*answer.Subject, prefix) {
+				continue
+			}
+			if answer.Transport != answerJetStream || answer.Status != answerPubAck || answer.StreamSeq == nil || *answer.StreamSeq == 0 {
+				t.Fatalf("%s has no native storage acknowledgement: %+v", family, answer)
+			}
+			if native[family] != 0 {
+				t.Errorf("%s was published more than once", family)
+			}
+			native[family] = *answer.StreamSeq
+			stored, err := run.rig.js.GetMsg(bus.Stream, *answer.StreamSeq, nats.Context(ctx))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var envelope listenerwire.Envelope
+			if err := json.Unmarshal(stored.Data, &envelope); err != nil || stored.Subject != *answer.Subject || envelope.Topic != stored.Subject || envelope.EventID == "" {
+				t.Errorf("%s acknowledgement names stored message %+v with envelope %+v (%v)", family, stored, envelope, err)
+			}
+		}
+	}
+	if len(native) != 2 {
+		t.Errorf("native stored families are %v, want github and dispatch", native)
+	}
+	raw, err := run.work.monitorRead(ctx, run.options.Servers[0], "/connz?auth=true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type publisherConnection struct {
+		Name   string `json:"name"`
+		User   string `json:"authorized_user"`
+		InMsgs uint64 `json:"in_msgs"`
+	}
+	var page struct {
+		Connections []publisherConnection `json:"connections"`
+	}
+	if err := json.Unmarshal(raw, &page); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"driver-github-publisher", "driver-dispatch-publisher"} {
+		index := slices.IndexFunc(page.Connections, func(c publisherConnection) bool { return c.Name == name })
+		if index < 0 {
+			t.Errorf("the server holds no connection for %s", name)
+		} else if connection := page.Connections[index]; connection.User != name || connection.InMsgs != 1 {
+			t.Errorf("%s connected as %s and sent %d messages, want its own user and one native publish", name, connection.User, connection.InMsgs)
+		}
 	}
 }
 
@@ -2139,6 +2279,7 @@ func TestOnlyAnObservedRunGivesTheListenersObservationBuildItsControlAddress(t *
 			envs := driverTestEnvs(run)
 			end := run.run(ctx, t, runID)
 			driverTestComplete(t, end)
+			driverTestNativePublications(t, ctx, run, end)
 			completed := map[string]string{}
 			for _, output := range end.ProcessOutput {
 				if output.Program != programListener {
@@ -2768,6 +2909,7 @@ func TestProgramsStoppedKeepsObservationAliveAndCleansEveryHook(t *testing.T) {
 				}
 			} else {
 				driverTestComplete(t, end)
+				driverTestNativePublications(t, ctx, run, end)
 				if !finalized {
 					t.Error("the finalizer did not run after successful shutdown")
 				}

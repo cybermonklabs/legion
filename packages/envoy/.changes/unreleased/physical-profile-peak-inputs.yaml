@@ -19,3 +19,5 @@ body: |-
   private-subject permissions; causal transition tests use bounded shared
   test parts with their own database services.
 time: 2026-12-26T01:40:00Z
+custom:
+  Issue: INFRA-8500

@@ -1254,6 +1254,7 @@ Shutdown-evidence collection, artifact uploads, finalizers and successful end pu
 8. Write the one `results.json`.
 
 A timeout, a missing Wait result, EOF or flush, or a capture error makes the record `incomplete` or `failed`, and no finalizer's admission runs on incomplete evidence.
+If a listener stop fails, `run_end_stop.listeners` retains every listener already signalled, including one whose wait failed; it is an empty array when none was signalled.
 After the bound, the supervisor ends each child it owns by its exact process id.
 An already-timed-out finalization can publish its failure once under a separate deadline capped by the remaining 300-second reserve and the attempt's deadline.
 A failed or stalled end publication returns its error; the driver does not retry an ambiguous write or extend the successful finalization budget.
