@@ -14,6 +14,7 @@ import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, DisplayTree } from "../../api/types";
 import { abortOnReaderAct, focusForFollowing } from "../../components/reader-acts";
 import { textMutedOnCanvas } from "../../theme/classes";
+import type { ChildPageRead } from "../issue/ChildRows";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
@@ -78,6 +79,7 @@ export function IssueTree({
   addressActs,
   addressKey,
   artifacts,
+  childPages,
   context,
   emptyLine,
   failedReads = NO_FAILED_READS,
@@ -99,6 +101,7 @@ export function IssueTree({
   addressActs?: RefObject<AbortController | undefined>;
   addressKey?: string;
   artifacts: ReadonlyMap<string, Artifact>;
+  childPages?: ChildPageRead | undefined;
   context: ReadonlySet<string>;
   emptyLine?: string;
   failedReads?: readonly FailedRead[];
@@ -833,6 +836,7 @@ export function IssueTree({
         <ChangeDraftsProvider>
           <TreeRows
             artifacts={artifacts}
+            childPages={childPages}
             context={context}
             cycle={cycle}
             editing={editing}

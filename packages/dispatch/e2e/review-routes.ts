@@ -190,7 +190,13 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "issue-children",
     path: (seed) => `/issues/${seed.issue}/children`,
     pattern: "/issues/:key/*",
-    ready: (page) => [page.locator("#issue-children-panel > ul > li").first()],
+    ready: (page) => [
+      page
+        .locator("#issue-children-panel")
+        .getByRole("list", { name: "Child issues" })
+        .getByRole("listitem")
+        .first(),
+    ],
   },
   {
     kind: "reviewed",

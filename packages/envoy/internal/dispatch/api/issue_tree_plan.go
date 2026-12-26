@@ -48,6 +48,7 @@ func issuePlanPage(r *http.Request, source *issuetree.StoreSource, key string, q
 	if err := source.PlanWords(ctx, plan.Nodes[start:end]); err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
+	shapeIssueTreeNodes(plan.Nodes[start:end], wantsDisplayTrees(r))
 	answer := displaymodel.IssueTreeRead{Issue: key, View: "plan", Nodes: []displaymodel.IssueTreeNode{}, DocumentNodes: []displaymodel.IssueTreeDocumentNode{}, Tuples: []displaymodel.IssueTreeTuple{}}
 	continuation := func(offset int) *string {
 		return (treeCursor{Issue: key, View: "plan", Reader: query.reader, Snapshot: snapshot, Offset: offset}).encode()

@@ -289,7 +289,6 @@
 //packages/dispatch:bun_test_web_main_features_going_card	medium	moderate	-	//packages/dispatch:bun_test_web_main_other
 //packages/dispatch:bun_test_web_main_features_inbox	medium	moderate	-	//packages/dispatch:bun_test_web_main_inbox
 //packages/dispatch:bun_test_web_main_features_issue	medium	moderate	-	//packages/dispatch:bun_test_web_main_issues
-//packages/dispatch:bun_test_web_main_features_issue-map	medium	moderate	-	//packages/dispatch:bun_test_web_main_other
 //packages/dispatch:bun_test_web_main_features_issue-page	medium	moderate	-	//packages/dispatch:bun_test_web_main_issue_page
 //packages/dispatch:bun_test_web_main_features_issue-page_decisions-filter	medium	moderate	-	//packages/dispatch:bun_test_web_main_issue_page
 //packages/dispatch:bun_test_web_main_features_issue-page_node-references	medium	moderate	-	//packages/dispatch:bun_test_web_main_issue_page
