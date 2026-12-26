@@ -45,7 +45,7 @@ function useInboxReads(reader: Partial<typeof READER_ONLY> = {}) {
   const human = isHuman(viewer.data);
   const waiting = useQuery({ ...asksWaitingCountQuery(), enabled: human, ...reader });
   const credentials = useQuery({ ...credentialPendingQuery(), ...reader });
-  const unread = useQuery({ ...myRepliesCountQuery(), enabled: human, ...reader });
+  const unread = useQuery({ ...myRepliesCountQuery(), enabled: false, ...reader });
   return { viewer, waiting, credentials, unread };
 }
 
