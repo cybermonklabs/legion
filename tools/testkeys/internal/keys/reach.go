@@ -1,7 +1,6 @@
 package keys
 
 import (
-	"container/heap"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -17,7 +16,7 @@ import (
 )
 
 // KeyFormat names how a test key is made. A change to the walk or to the parts of a key bumps it.
-const KeyFormat = "testkeys/test-key/v3"
+const KeyFormat = "testkeys/test-key/v4"
 
 type testNode struct {
 	name  string
@@ -39,10 +38,19 @@ type Graph struct {
 	unknown  string
 }
 
-// NewGraph resolves the summaries of a binary's own packages. order is the order in which all its
-// packages initialize, and tests are the paths of the packages that hold its tests. unknown, when
-// set, says why no test has a key, for a reason that no summary gives.
-func NewGraph(sums []*summary.Summary, settings, order, tests []string, unknown string) (*Graph, error) {
+// Package is one package of a test binary as the initialization order sees it: the go command's
+// ID for it, the path it compiles under, and the IDs of the packages it imports.
+type Package struct {
+	ID      string
+	Path    string
+	Imports []string
+}
+
+// NewGraph resolves the summaries of a binary's own packages. pkgs are all the packages of the
+// binary, which decide the order in which they initialize, and tests are the paths of the
+// packages that hold its tests. unknown, when set, says why no test has a key, for a reason that
+// no summary gives.
+func NewGraph(sums []*summary.Summary, settings []string, pkgs []Package, tests []string, unknown string) (*Graph, error) {
 	g := &Graph{byID: map[string]int32{}, settings: settings, unknown: unknown}
 	byPath := map[string]*summary.Summary{}
 	for _, s := range sums {
@@ -77,6 +85,7 @@ func NewGraph(sums []*summary.Summary, settings, order, tests []string, unknown 
 			}
 		}
 	}
+	g.writeThroughMethods()
 	g.base = g.newSet()
 	for i, d := range g.decls {
 		if d.Runs {
@@ -103,85 +112,47 @@ func NewGraph(sums []*summary.Summary, settings, order, tests []string, unknown 
 			}
 		}
 	}
-	sort.Slice(g.tests, func(i, j int) bool { return g.tests[i].name < g.tests[j].name })
-	g.order = g.initOrder(order, byPath)
+	g.order = g.initLines(pkgs, byPath)
 	return g, nil
 }
 
-func (g *Graph) initOrder(order []string, byPath map[string]*summary.Summary) []string {
-	var out []string
-	for _, path := range order {
-		s := byPath[path]
-		if s == nil {
-			out = append(out, path)
-			continue
+// initLines are the parts of the key that decide when each package's initialization code runs:
+// every package of the binary with what it imports, and of the repository's own packages also
+// whether the compiler gives the package a task of its own and which of its declarations the
+// initialization runs, in order. Go's linker takes, at each step, of the packages whose imports
+// are all initialized and that have a task, the one whose symbol name sorts first
+// (cmd/link/internal/ld/inittask.go), so these are what its order is made of. Whether a package
+// of the standard library or of a module has a task is fixed by the Go version and the module's
+// version and checksum, which are settings of every key, so the lines leave it out rather than
+// guess it from code that testkeys does not read.
+func (g *Graph) initLines(pkgs []Package, byPath map[string]*summary.Summary) []string {
+	out := make([]string, 0, 2*len(pkgs))
+	for _, p := range slices.SortedFunc(slices.Values(pkgs), func(x, y Package) int { return strings.Compare(x.ID, y.ID) }) {
+		if s := byPath[p.Path]; s != nil {
+			out = append(out, g.initLine(p, s))
 		}
-		line, runs := path, false
-		for _, id := range s.Order {
-			if i := g.byID[id]; g.base.has(i) {
-				line += " " + strings.TrimPrefix(id, path+".")
-				runs = runs || g.decls[i].Runs
-			}
-		}
-		if runs {
-			out = append(out, line)
-		}
+		out = append(out, strings.Join(append([]string{"imports", p.ID}, p.Imports...), " "))
 	}
 	return out
 }
 
-func (r *run) schedule() []string {
-	waiting := map[*pkgState]int{}
-	importers := map[*pkgState][]*pkgState{}
-	ready := &symbolHeap{}
-	for _, st := range r.states {
-		waiting[st] = len(st.deps)
-		for _, d := range st.deps {
-			importers[d] = append(importers[d], st)
-		}
-		if len(st.deps) == 0 {
-			heap.Push(ready, st)
+func (g *Graph) initLine(p Package, s *summary.Summary) string {
+	line, listed := "init "+p.ID+" none", map[string]bool{}
+	if s.Task {
+		line = "init " + p.ID + " task"
+	}
+	for _, id := range s.Order {
+		if i, ok := g.byID[id]; ok && (g.base.has(i) || g.decls[i].Task) {
+			listed[id] = true
+			line += " " + strings.TrimPrefix(id, p.Path+".")
 		}
 	}
-	var out []string
-	for ready.Len() > 0 {
-		st := heap.Pop(ready).(*pkgState)
-		out = append(out, st.pkg.Path)
-		for _, imp := range importers[st] {
-			if waiting[imp]--; waiting[imp] == 0 {
-				heap.Push(ready, imp)
-			}
+	for _, d := range s.Decls {
+		if d.Task && !listed[d.ID] {
+			line += " " + strings.TrimPrefix(d.ID, p.Path+".")
 		}
 	}
-	return out
-}
-
-type symbolHeap []*pkgState
-
-func (h symbolHeap) Len() int           { return len(h) }
-func (h symbolHeap) Less(i, j int) bool { return initSymbol(h[i].pkg.Path) < initSymbol(h[j].pkg.Path) }
-func (h symbolHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
-func (h *symbolHeap) Push(x any)        { *h = append(*h, x.(*pkgState)) }
-func (h *symbolHeap) Pop() any {
-	old := *h
-	st := old[len(old)-1]
-	*h = old[:len(old)-1]
-	return st
-}
-
-func initSymbol(path string) string { return linkPrefix(path) + "..inittask" }
-
-func linkPrefix(path string) string {
-	slash := strings.LastIndex(path, "/")
-	var b strings.Builder
-	for i := range len(path) {
-		if c := path[i]; c <= ' ' || c == '.' && i > slash || c == '%' || c == '"' || c >= 0x7F {
-			fmt.Fprintf(&b, "%%%02x", c)
-		} else {
-			b.WriteByte(c)
-		}
-	}
-	return b.String()
+	return line
 }
 
 type bitset []uint64

@@ -63,6 +63,7 @@ func TestADeclarationsHashChangesWithItsMeaningAlone(t *testing.T) {
 		{"a literal on one line", "{\n\t1,\n\t2,\n}", "{1, 2}", nil},
 		{"a directive before a declaration", "func F(n int)", "//go:noinline\n\nfunc F(n int)", []string{"p.F"}},
 		{"a directive inside a body", "return n", "\n//line other.go:1\nreturn n", []string{"p.F"}},
+		{"a line directive in an earlier declaration", "\t1,\n\t2,", "\t1,\n//line other.go:1\n\t2,", []string{"p.F", "p.xs"}},
 		{"a directive after the last declaration", "{ return n }\n", "{ return n }\n\n//go:generate x\n", []string{"p.C", "p.F", "p.xs"}},
 		{"a build constraint of the file", "package p", "//go:build go1.21\n\npackage p", []string{"p.C", "p.F", "p.xs"}},
 		{"a renamed local", "F(n int) int { return n }", "F(m int) int { return m }", []string{"p.F"}},
@@ -256,13 +257,21 @@ func Compare() bool { return ptr == nil }
 	_, sync := check(t, nil, "sync", map[string]string{"sync.go": "package sync\n\ntype Mutex struct{ state int32 }\n\nfunc (m *Mutex) Lock() {}\n"})
 	s, _ := check(t, pkgs{"sync": sync}, "p", map[string]string{"p.go": src})
 	for id, want := range map[string][]string{
-		"Assign": {"p.count"}, "Inc": {"p.count"}, "Address": {"p.value"}, "PtrMethod": {"p.value"},
-		"Lock": {"p.mu"}, "MapStore": {"p.names"}, "Delete": {"p.names"}, "Append": {"p.list"},
+		"Assign": {"p.count"}, "Inc": {"p.count"}, "Address": {"p.value"}, "PtrMethod": {"p.value by p.(box).set"},
+		"Lock": {"p.mu by sync.(Mutex).Lock"}, "MapStore": {"p.names"}, "Delete": {"p.names"}, "Append": {"p.list"},
 		"Send": {"p.ch"}, "Receive": {"p.ch"}, "Through": {"p.ptr"}, "hook": {"p.count"},
 		"Escape": nil, "Alias": nil, "Reads": nil, "Compare": nil, "names": nil,
 	} {
-		if got := decl(t, s, "p."+id).Writes; !slices.Equal(got, want) {
+		d := decl(t, s, "p."+id)
+		got := slices.Clone(d.Writes)
+		for _, c := range d.Through {
+			got = append(got, c.Var+" by "+c.Method)
+		}
+		if !slices.Equal(got, want) {
 			t.Errorf("%s writes %v, want %v", id, got, want)
 		}
+	}
+	if !decl(t, s, "p.(box).set").Mutates || decl(t, s, "p.(box).get").Mutates {
+		t.Error("set writes through its receiver and get does not, and the summary says otherwise")
 	}
 }

@@ -3,6 +3,7 @@ package keys
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -36,6 +37,19 @@ var harmlessLinks = regexp.MustCompile(`^(syscall\.\w+|` +
 	`reflect\.(ifaceE2I|makemap|mapaccess|mapassign|mapiterinit|mapiternext|typedmemmove|typedslicecopy|unsafe_New|unsafe_NewArray))$`)
 
 const auditedTypeLister = "github.com/modern-go/reflect2@v1.0.3-0.20250322232337-35a7c28c31ee h1:W5t00kpgFdJifH4BDsTlE89Zl93FEloxaWZfGcifgq8="
+
+func linkPrefix(path string) string {
+	slash := strings.LastIndex(path, "/")
+	var b strings.Builder
+	for i := range len(path) {
+		if c := path[i]; c <= ' ' || c == '.' && i > slash || c == '%' || c == '"' || c >= 0x7F {
+			fmt.Fprintf(&b, "%%%02x", c)
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
 
 var listsTypes = regexp.MustCompile(`TypeByName|TypeByPackageName|discoverTypes|loadGoTypes|typelinks2`)
 

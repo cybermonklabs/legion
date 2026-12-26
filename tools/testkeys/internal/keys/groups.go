@@ -3,6 +3,9 @@ package keys
 import (
 	"slices"
 	"sort"
+	"strings"
+
+	"github.com/sjawhar/legion/tools/testkeys/internal/summary"
 )
 
 // Group is top-level tests of one binary that share state: each reaches a package-level variable
@@ -21,6 +24,63 @@ type Group struct {
 type Join struct {
 	ID    string `json:"id"`
 	Tests int    `json:"tests"`
+}
+
+// writeThroughMethods adds to the writes of each declaration the variables that its method calls
+// write: a call writes the variable it is made on when the method writes through its receiver, or
+// calls a method on it that does. A method of code that testkeys does not read writes it unless
+// the method leaves it as it found it.
+func (g *Graph) writeThroughMethods() {
+	mutating := map[string]bool{}
+	var callers []*summary.Decl
+	for _, d := range g.decls {
+		if d.Mutates {
+			mutating[d.ID] = true
+		} else if len(d.Calls) > 0 {
+			callers = append(callers, d)
+		}
+	}
+	for again := true; again; {
+		again = false
+		for _, d := range callers {
+			if mutating[d.ID] {
+				continue
+			}
+			for _, id := range d.Calls {
+				if g.methodWrites(mutating, id) {
+					mutating[d.ID], again = true, true
+					break
+				}
+			}
+		}
+	}
+	for i, d := range g.decls {
+		for _, c := range d.Through {
+			if j, ok := g.byID[c.Var]; ok && g.methodWrites(mutating, c.Method) && !slices.Contains(g.writes[i], j) {
+				g.writes[i] = append(g.writes[i], j)
+			}
+		}
+	}
+}
+
+func (g *Graph) methodWrites(mutating map[string]bool, id string) bool {
+	if _, own := g.byID[id]; own {
+		return mutating[id]
+	}
+	return !leavesAsFound(id)
+}
+
+// leavesAsFound reports whether a method of code that testkeys does not read leaves the variable
+// it is called on as it found it, so that a call of it joins no tests: the locking of a mutex and
+// the reading of an atomic. Every other such method is taken to write what it is called on.
+func leavesAsFound(method string) bool {
+	switch method {
+	case "sync.(Mutex).Lock", "sync.(Mutex).Unlock", "sync.(Mutex).TryLock",
+		"sync.(RWMutex).Lock", "sync.(RWMutex).Unlock", "sync.(RWMutex).RLock", "sync.(RWMutex).RUnlock",
+		"sync.(RWMutex).TryLock", "sync.(RWMutex).TryRLock", "sync.(RWMutex).RLocker":
+		return true
+	}
+	return strings.HasPrefix(method, "sync/atomic.(") && strings.HasSuffix(method, ").Load")
 }
 
 // Groups returns the groups of the binary's tests, each with two tests or more.
