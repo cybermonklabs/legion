@@ -435,6 +435,18 @@ Both help forms accept `-h` and exit successfully without reading an API.
   another clock. The
   design-gate and workflow reads leave out projects the caller does not see, so run the check with
   a Dispatch token that sees every project: a narrower one reads a subset as the whole day.
+  Each decision is held to the label its verdict needs. A decision that changed the label, or that
+  found it in need of repair, such as after another writer's label-only change, needs its own write
+  of the label by App 5341240 after it. GitHub gives a label event's time only to the second, so the
+  check places a write of App 5341240 at the time of the successful label write Dispatch journalled
+  for it in that second, on the clock of Dispatch's decisions. Any other label event keeps its
+  GitHub second and its place in GitHub's order of the timeline, and a decision's own label event
+  comes before it. Where the places still cannot tell a decision's label, or whether a write came
+  after it, the day is UNKNOWN. One write answers at most one decision: the latest one before it
+  that has none, so a failure names the decision left without a write. An `unread` decision before
+  its `peer_read_until`, in a gap in another pull request's facts, needs no write and keeps the
+  label: a write by App 5341240 after it and before the pull request's next decision, that no other
+  decision needs, fails.
 
 ## Measure how the bot lands a stack
 

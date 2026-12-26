@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -56,17 +57,22 @@ type verdictTimeRecord struct {
 }
 
 type journalRow struct {
-	Number    int        `json:"number"`
-	Head      string     `json:"head"`
-	Kind      string     `json:"kind"`
-	Source    string     `json:"source"`
-	SourceID  string     `json:"source_id"`
-	EventAt   time.Time  `json:"event_at"`
-	DecidedAt *time.Time `json:"decided_at"`
-	Verdict   string     `json:"verdict"`
-	Changed   bool       `json:"changed"`
-	Mergeable string     `json:"mergeable"`
-	Holders   []pullHead `json:"holders"`
+	Number        int        `json:"number"`
+	Head          string     `json:"head"`
+	Kind          string     `json:"kind"`
+	Source        string     `json:"source"`
+	SourceID      string     `json:"source_id"`
+	EventAt       time.Time  `json:"event_at"`
+	DecidedAt     *time.Time `json:"decided_at"`
+	Verdict       string     `json:"verdict"`
+	Changed       bool       `json:"changed"`
+	Mergeable     string     `json:"mergeable"`
+	Holders       []pullHead `json:"holders"`
+	PeerReadUntil *time.Time `json:"peer_read_until,omitempty"`
+}
+
+func (row journalRow) inPeerGap() bool {
+	return row.Verdict == "unread" && row.PeerReadUntil != nil && row.DecidedAt != nil && row.DecidedAt.Before(*row.PeerReadUntil)
 }
 
 type pullHead struct {
@@ -647,51 +653,227 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 		number int
 		at     time.Time
 	}
-	checked := map[pass]bool{}
+	type need struct {
+		row   journalRow
+		write string
+	}
+	var due, gaps []journalRow
+	decisions := map[int][]time.Time{}
 	for _, row := range r.Decisions {
-		if row.DecidedAt == nil || !row.Changed || row.Verdict == "" || row.Number == 0 || !within(row.EventAt, day, end) {
+		if row.DecidedAt == nil || row.Number == 0 || !within(row.EventAt, day, end) {
 			continue
 		}
+		decisions[row.Number] = append(decisions[row.Number], *row.DecidedAt)
+		switch {
+		case row.Verdict == "":
+		case row.inPeerGap():
+			gaps = append(gaps, row)
+		default:
+			due = append(due, row)
+		}
+	}
+	byDecision := func(a, b journalRow) int { return a.DecidedAt.Compare(*b.DecidedAt) }
+	slices.SortStableFunc(due, byDecision)
+	slices.SortStableFunc(gaps, byDecision)
+	seen, checked, needs := map[pass]bool{}, map[pass]bool{}, map[int][]need{}
+	own := map[pass][]journalRow{}
+	for _, row := range slices.Concat(due, gaps) {
+		if row.Source == "github" && (row.Kind == "labeled" || row.Kind == "unlabeled") {
+			own[pass{row.Number, *row.DecidedAt}] = append(own[pass{row.Number, *row.DecidedAt}], row)
+		}
+	}
+	labels := map[int][]placedLabel{}
+	placed := func(number int) []placedLabel {
+		if _, ok := labels[number]; !ok {
+			labels[number] = r.placedLabels(pulls[number])
+		}
+		return labels[number]
+	}
+	for _, row := range due {
 		decided := pass{row.Number, *row.DecidedAt}
-		if checked[decided] {
+		if seen[decided] {
 			continue
 		}
-		checked[decided] = true
-		p := pulls[row.Number]
-		if p == nil {
-			out.unread("#%d has a changed decision at %s but is not among the day's pull requests", row.Number, decided.at.Format(time.RFC3339Nano))
+		seen[decided] = true
+		if row.Changed {
+			checked[decided] = true
+		}
+		if pulls[row.Number] == nil {
+			out.unread("#%d has a decision at %s but is not among the day's pull requests", row.Number, decided.at.Format(time.RFC3339Nano))
 			continue
 		}
 		held := row.Verdict == "held"
-		if p.labeledAt(decided.at) == held {
+		labeled, known := labelAt(placed(row.Number), decided.at, own[decided])
+		switch {
+		case !known:
+			out.unread("#%d's %s decision at %s cannot be ordered against the %s events GitHub lists in its second",
+				row.Number, row.Verdict, decided.at.Format(time.RFC3339Nano), heldLabel)
+			continue
+		case labeled == held:
 			continue
 		}
 		write := "unlabeled"
 		if held {
 			write = "labeled"
 		}
-		if !p.labelWriteFollows(write, decided.at) {
-			out.fail("#%d changed to %s at %s, and no %s %s by App %d follows it in its timeline",
-				row.Number, row.Verdict, decided.at.Format(time.RFC3339Nano), heldLabel, write, labelWriterAppID)
+		needs[row.Number] = append(needs[row.Number], need{row, write})
+	}
+	answered := map[int]map[int]bool{}
+	for _, number := range slices.Sorted(maps.Keys(needs)) {
+		open, met := needs[number], make([]bool, len(needs[number]))
+		answered[number] = map[int]bool{}
+		writes := placed(number)
+		for w, l := range writes {
+			for k := len(open) - 1; l.app && k >= 0; k-- {
+				if !met[k] && open[k].write == l.event() && l.side(*open[k].row.DecidedAt) > 0 {
+					met[k], answered[number][w] = true, true
+					break
+				}
+			}
+		}
+		for k, n := range open {
+			unplaced := false
+			for w, l := range writes {
+				unplaced = unplaced || l.app && !answered[number][w] && l.event() == n.write && l.side(*n.row.DecidedAt) == 0
+			}
+			switch {
+			case met[k]:
+			case unplaced:
+				out.unread("#%d's %s decision at %s cannot be ordered against App %d's %s %s in its second",
+					number, n.row.Verdict, n.row.DecidedAt.Format(time.RFC3339Nano), labelWriterAppID, heldLabel, n.write)
+			case n.row.Changed:
+				out.fail("#%d changed to %s at %s, and no %s %s by App %d follows it in its timeline",
+					number, n.row.Verdict, n.row.DecidedAt.Format(time.RFC3339Nano), heldLabel, n.write, labelWriterAppID)
+			default:
+				out.fail("#%d stayed %s at %s while %s did not match it, and no %s %s by App %d follows it in its timeline",
+					number, n.row.Verdict, n.row.DecidedAt.Format(time.RFC3339Nano), heldLabel, heldLabel, n.write, labelWriterAppID)
+			}
+		}
+	}
+	for _, row := range gaps {
+		decided := pass{row.Number, *row.DecidedAt}
+		if seen[decided] {
+			continue
+		}
+		seen[decided] = true
+		if pulls[row.Number] == nil {
+			out.unread("#%d has a decision at %s but is not among the day's pull requests", row.Number, decided.at.Format(time.RFC3339Nano))
+			continue
+		}
+		next := end
+		for _, at := range decisions[row.Number] {
+			if at.After(decided.at) && at.Before(next) {
+				next = at
+			}
+		}
+		for w, l := range placed(row.Number) {
+			from, to := l.side(decided.at), l.side(next)
+			if !l.app || answered[row.Number][w] || from < 0 || to > 0 {
+				continue
+			}
+			if from == 0 || to == 0 {
+				out.unread("#%d's unread decision at %s in a gap in another pull request's facts cannot be ordered against App %d's %s %s in its second",
+					row.Number, decided.at.Format(time.RFC3339Nano), labelWriterAppID, heldLabel, l.event())
+			} else {
+				out.fail("#%d read unread at %s in a gap in another pull request's facts, before its peer_read_until %s, and App %d's %s %s at %s came before its next decision: the gap keeps the label",
+					row.Number, decided.at.Format(time.RFC3339Nano), row.PeerReadUntil.Format(time.RFC3339Nano), labelWriterAppID, heldLabel, l.event(), l.when())
+			}
+			break
 		}
 	}
 	out.summary = append(out.summary, fmt.Sprintf("the CI gate wrote %d labels that day; %d changed decisions were held to its label", len(r.LabelWrites), len(checked)))
 }
 
-func (p dayPull) labeledAt(at time.Time) bool {
-	labeled, last := false, time.Time{}
-	for _, e := range p.IssueEvents {
-		if e.Label != nil && e.Label.Name == heldLabel && (e.Event == "labeled" || e.Event == "unlabeled") &&
-			e.CreatedAt.Before(at) && !e.CreatedAt.Before(last) {
-			labeled, last = e.Event == "labeled", e.CreatedAt
-		}
-	}
-	return labeled
+type placedLabel struct {
+	labeled, app, exact bool
+	second, at          time.Time
 }
 
-func (p dayPull) labelWriteFollows(write string, decided time.Time) bool {
-	return slices.ContainsFunc(p.IssueEvents, func(e issueEvent) bool {
-		return e.Event == write && e.Label != nil && e.Label.Name == heldLabel && e.App != nil && e.App.ID == labelWriterAppID &&
-			!e.CreatedAt.Before(decided.Truncate(time.Second))
-	})
+func (l placedLabel) event() string {
+	if l.labeled {
+		return "labeled"
+	}
+	return "unlabeled"
+}
+
+func (l placedLabel) when() string {
+	if l.exact {
+		return l.at.Format(time.RFC3339Nano)
+	}
+	return l.second.Format(time.RFC3339)
+}
+
+func (l placedLabel) side(t time.Time) int {
+	switch {
+	case l.exact && l.at.Before(t):
+		return -1
+	case l.exact:
+		return 1
+	case !l.second.Add(time.Second).After(t):
+		return -1
+	case !l.second.Before(t):
+		return 1
+	}
+	return 0
+}
+
+func (r *verdictTimeRecord) placedLabels(p *dayPull) []placedLabel {
+	var labels []placedLabel
+	for _, e := range p.IssueEvents {
+		if e.Label != nil && e.Label.Name == heldLabel && (e.Event == "labeled" || e.Event == "unlabeled") {
+			labels = append(labels, placedLabel{labeled: e.Event == "labeled", app: e.App != nil && e.App.ID == labelWriterAppID, second: e.CreatedAt})
+		}
+	}
+	slices.SortStableFunc(labels, func(a, b placedLabel) int { return a.second.Compare(b.second) })
+	used := map[int]bool{}
+	for k := range labels {
+		l, action, match := &labels[k], "remove", -1
+		if l.labeled {
+			action = "add"
+		}
+		for j, w := range r.LabelWrites {
+			if !l.app || used[j] || w.Number != p.Number || w.Action != action || w.Outcome != "written" ||
+				!w.WrittenAt.Truncate(time.Second).Equal(l.second.Truncate(time.Second)) {
+				continue
+			}
+			if match >= 0 {
+				match = -1
+				break
+			}
+			match = j
+		}
+		if match >= 0 {
+			used[match], l.at, l.exact = true, r.LabelWrites[match].WrittenAt, true
+		}
+	}
+	return labels
+}
+
+func labelAt(labels []placedLabel, t time.Time, own []journalRow) (labeled, known bool) {
+	lo, hi := 0, len(labels)
+	taken := map[int]bool{}
+	for _, row := range own {
+		for k, l := range labels {
+			if !taken[k] && l.event() == row.Kind && l.second.Equal(row.EventAt.Truncate(time.Second)) {
+				taken[k], lo = true, max(lo, k+1)
+				break
+			}
+		}
+	}
+	for k, l := range labels {
+		switch l.side(t) {
+		case -1:
+			lo = max(lo, k+1)
+		case 1:
+			hi = min(hi, k)
+		}
+	}
+	hi = max(hi, lo)
+	state := func(c int) bool { return c > 0 && labels[c-1].labeled }
+	for c := lo + 1; c <= hi; c++ {
+		if state(c) != state(lo) {
+			return false, false
+		}
+	}
+	return state(lo), true
 }
