@@ -101,6 +101,7 @@ func shortCardReplayGraphFrames(t *testing.T, f projectAccessFixture, run, login
 }
 
 func TestShortCardAuthorReservedSourcesWithdrawSavedFrames(t *testing.T) {
+	t.Parallel()
 	for _, private := range []bool{true, false} {
 		name := "every-project"
 		if private {
@@ -115,12 +116,33 @@ func TestShortCardAuthorReservedSourcesWithdrawSavedFrames(t *testing.T) {
 					run := shortCardReplayFixtureRun(t, f, "bob", kind, id, marker)
 					authorsRun := shortCardReplayFixtureRun(t, f, "alice", kind, id, marker)
 					before := shortCardReplayGraphFrames(t, f, run, "bob")
-					if len(before) != 3 || before[0].Data["text"] != marker {
-						t.Fatalf("before reservation frames %+v, want text, item, end", before)
+					wantOriginal := []model.GraphFrame{
+						{Sequence: 1, Name: "text", Data: map[string]any{"text": marker}},
+						{Sequence: 2, Name: "item", Data: map[string]any{"kind": kind, "id": id, "title": marker, "href": "/source/" + id}},
+						{Sequence: 3, Name: "end", Data: map[string]any{"words": json.Number("3"), "items": json.Number("1")}},
+					}
+					if !reflect.DeepEqual(before, wantOriginal) {
+						t.Errorf("non-author before reservation frames %+v, want saved frames %+v", before, wantOriginal)
+					}
+					if got := shortCardReplayGraphFrames(t, f, authorsRun, "alice"); !reflect.DeepEqual(got, wantOriginal) {
+						t.Errorf("author before reservation frames %+v, want saved frames %+v", got, wantOriginal)
+					}
+					wantStream := []model.GraphFrame{
+						{Sequence: 1, Name: "text", Data: map[string]any{"text": marker}},
+						{Sequence: 2, Name: "item", Data: map[string]any{"kind": kind, "id": id, "title": marker, "href": "/source/" + id}},
+						{Sequence: 3, Name: "end", Data: map[string]any{"words": float64(3), "items": float64(1)}},
+					}
+					nonAuthorStream := wantStatus(t, "non-author source before reservation", dispatchRequest(t, f.handler, http.MethodGet,
+						"/api/v2/going-requests/"+run+"/stream", nil, "bob"), http.StatusOK)
+					if got := streamedFrames(t, nonAuthorStream.Body.String()); !reflect.DeepEqual(got, wantStream) {
+						t.Errorf("non-author before reservation stream %+v, want saved frames %+v", got, wantStream)
 					}
 					beforeStream := wantStatus(t, "author source before reservation", dispatchRequest(t, f.handler, http.MethodGet,
 						"/api/v2/going-requests/"+authorsRun+"/stream", nil, "alice"), http.StatusOK)
 					streamFrames := streamedFrames(t, beforeStream.Body.String())
+					if !reflect.DeepEqual(streamFrames, wantStream) {
+						t.Errorf("author before reservation stream %+v, want saved frames %+v", streamFrames, wantStream)
+					}
 					reserveShortCardReplaySource(t, f, kind, id)
 					want := streamedFrames(t, withdrawnGoingStream(3))
 					if got := shortCardReplayGraphFrames(t, f, run, "bob"); !reflect.DeepEqual(got, want) {
@@ -130,12 +152,12 @@ func TestShortCardAuthorReservedSourcesWithdrawSavedFrames(t *testing.T) {
 					if got := streamedFrames(t, stream.Body.String()); !reflect.DeepEqual(got, want) {
 						t.Errorf("non-author stream replays %+v, want withdrawal %+v", got, want)
 					}
-					if got := shortCardReplayGraphFrames(t, f, authorsRun, "alice"); !reflect.DeepEqual(got, before) {
-						t.Errorf("author frames %+v, want original %+v", got, before)
+					if got := shortCardReplayGraphFrames(t, f, authorsRun, "alice"); !reflect.DeepEqual(got, before) || !reflect.DeepEqual(got, wantOriginal) {
+						t.Errorf("author frames %+v, want original %+v", got, wantOriginal)
 					}
 					authorStream := wantStatus(t, "author source stream", dispatchRequest(t, f.handler, http.MethodGet, "/api/v2/going-requests/"+authorsRun+"/stream", nil, "alice"), http.StatusOK)
-					if got := streamedFrames(t, authorStream.Body.String()); !reflect.DeepEqual(got, streamFrames) {
-						t.Errorf("author stream %+v, want original %+v", got, streamFrames)
+					if got := streamedFrames(t, authorStream.Body.String()); !reflect.DeepEqual(got, streamFrames) || !reflect.DeepEqual(got, wantStream) {
+						t.Errorf("author stream %+v, want original %+v", got, wantStream)
 					}
 					wantStatus(t, "another credential's run", dispatchRequest(t, f.handler, http.MethodGet, "/api/v2/going-requests/"+run+"/stream", nil, "alice"), http.StatusNotFound)
 					wantStatus(t, "another credential's interaction", dispatchRequest(t, f.handler, http.MethodGet, "/api/v2/references?from="+url.QueryEscape("dispatch://interaction/"+run), nil, "alice"), http.StatusNotFound)
@@ -157,6 +179,7 @@ func (w *firstShortCardReplayFlush) Flush() {
 }
 
 func TestShortCardSweptRunNeverAuthorizesBufferedFrames(t *testing.T) {
+	t.Parallel()
 	f := seedProjectAccess(t, true)
 	setVaultVisibility(t, f, model.ProjectPublic)
 	key := strings.TrimPrefix(f.items["VAULT"][0], "issue ")

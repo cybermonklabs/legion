@@ -16,8 +16,11 @@ body: |-
   A short answer's stream and interaction frames require a surviving run and current author,
   project and conversation access to every model input or citation before replaying saved prose
   and links, including when the sweep removes a run after the stream buffered its frames.
-  The heads-read build check recognizes separately registered SQL compositions while retaining
-  its diagnostics for unregistered statement bypasses.
+  A viewer that sees every project retains readable saved frames without a project-list predicate,
+  while source existence and author reservations still apply.
+  The heads-read build check follows blank initializers that mutate a named sibling, rejects
+  duplicate registrations that reassemble a canonical statement, and accepts distinct outer SQL
+  compositions without losing canonical-owner or request-lifetime diagnostics.
 time: 2026-12-24T08:57:56Z
 custom:
     Issue: pr13449

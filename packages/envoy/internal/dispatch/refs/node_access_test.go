@@ -324,6 +324,18 @@ func TestAReadThatSeesEveryRowBindsNoAccessRule(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedNodeAccess(t, ctx, database.Pool)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	run, _ := seedShortCardReplayRun(t, ctx, tx, accessOutsider)
+	if _, err := tx.Exec(ctx, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'issue', $2)`, run, accessIssue); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
 	record := func(who model.Actor) map[string][]string {
 		t.Helper()
 		reads := map[string]func(q *recordingQueryer) error{
@@ -337,6 +349,18 @@ func TestAReadThatSeesEveryRowBindsNoAccessRule(t *testing.T) {
 			},
 			"Closure of " + accessIssue: func(q *recordingQueryer) error {
 				_, err := Closure(ctx, q, who, accessIssue, text.Origins{})
+				return err
+			},
+			"ShortCardSourcesReadable": func(q *recordingQueryer) error {
+				_, err := ShortCardSourcesReadable(ctx, q, who, run)
+				return err
+			},
+			"interactionFrames": func(q *recordingQueryer) error {
+				_, err := interactionFrames(ctx, q, who, run)
+				return err
+			},
+			"Node of saved interaction": func(q *recordingQueryer) error {
+				_, _, err := Node(ctx, q, who, graphstore.KindInteraction, run, false)
 				return err
 			},
 		}
