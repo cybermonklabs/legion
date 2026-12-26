@@ -1,0 +1,17 @@
+{
+  "basis": "The foundation creates only new side objects: none of these tables exists before it.",
+  "mode": "transactional",
+  "allowed": [
+    "graph_head_state",
+    "graph_relation_heads",
+    "graph_transaction_events",
+    "graph_transactions"
+  ],
+  "required": [
+    "graph_head_state",
+    "graph_relation_heads",
+    "graph_transaction_events",
+    "graph_transactions"
+  ],
+  "first": ["graph_relation_heads", "graph_transaction_events", "graph_transactions"]
+}

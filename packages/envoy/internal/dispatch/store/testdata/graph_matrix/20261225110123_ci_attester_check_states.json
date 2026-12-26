@@ -1,0 +1,7 @@
+{
+  "basis": "The three CREATE TRIGGER statements lock issue_role_session_holders. The CREATE FUNCTION and CREATE OR REPLACE FUNCTION statements install bodies without executing their queries.",
+  "mode": "transactional",
+  "allowed": ["issue_role_session_holders"],
+  "required": ["issue_role_session_holders"],
+  "first": ["issue_role_session_holders"]
+}
