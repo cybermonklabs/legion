@@ -9,6 +9,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -91,10 +92,10 @@ func TestAnExhaustedRESTPermitDoesNotFailAnOrdinaryRepositoryToken(t *testing.T)
 		}
 		spent := errors.New("test REST request allowance spent")
 		entered, releasePermit := make(chan struct{}), make(chan struct{})
-		permitted := WithRESTRequestPermit(t.Context(), func(context.Context) error {
+		permitted := WithRESTRequestPermit(t.Context(), func(context.Context, RequestAttempt, func() error) (func(bool, githubrate.WindowSample), error) {
 			close(entered)
 			<-releasePermit
-			return spent
+			return nil, spent
 		})
 		refused := make(chan error, 1)
 		go func() {
