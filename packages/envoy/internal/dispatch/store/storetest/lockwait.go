@@ -106,15 +106,24 @@ func RequireLockWaitsPastTheRolesDefault(t *testing.T, database *store.Store, wa
 	}
 }
 
-func lockWaitConnection(t *testing.T, slow *store.Store, statements func(context.Context, pgx.Tx) error) *pgxpool.Conn {
+type lockWaitConn struct {
+	conn *pgx.Conn
+}
+
+func (c lockWaitConn) Begin(ctx context.Context) (pgx.Tx, error) {
+	return store.BeginOn(ctx, c.conn, pgx.TxOptions{})
+}
+
+func lockWaitConnection(t *testing.T, slow *store.Store, statements func(context.Context, pgx.Tx) error) lockWaitConn {
 	t.Helper()
 	connection, err := slow.Pool.Acquire(context.Background())
 	if err != nil {
 		t.Fatalf("take a connection for the lock-wait subtest: %v", err)
 	}
 	testcleanup.Add(t, connection.Release)
-	testdb.Warm(t, connection, statements)
-	return connection
+	pinned := lockWaitConn{conn: connection.Conn()}
+	testdb.Warm(t, pinned, statements)
+	return pinned
 }
 
 // SetRoleDefault gives the role of the test's login a default statement_timeout of d in
