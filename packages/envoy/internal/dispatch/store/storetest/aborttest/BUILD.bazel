@@ -24,6 +24,7 @@ go_test(
     srcs = ["cancel_proxy_test.go"],
     embed = [":aborttest"],
     deps = [
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

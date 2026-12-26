@@ -511,6 +511,10 @@ func TestHeldCancelObserverRefusesProtectedAndRemoteFixturesBeforeDial(t *testin
 	}{
 		{name: "local plaintext", host: "127.0.0.1", mode: "disable", allowed: true},
 		{name: "remote plaintext", host: "192.0.2.1", mode: "disable"},
+		{name: "mixed original hosts", host: "127.0.0.1,192.0.2.1", mode: "disable"},
+		{name: "Unix primary with remote fallback", host: "/fixture,192.0.2.1", mode: "disable"},
+		{name: "mixed localhost answers", host: "localhost", mode: "disable"},
+		{name: "mixed fallback answers", host: "127.0.0.1,localhost", mode: "disable"},
 		{name: "require", host: "127.0.0.1", mode: "require"},
 		{name: "allow", host: "127.0.0.1", mode: "allow"},
 		{name: "prefer", host: "127.0.0.1", mode: "prefer"},
@@ -523,6 +527,9 @@ func TestHeldCancelObserverRefusesProtectedAndRemoteFixturesBeforeDial(t *testin
 				t.Fatal(err)
 			}
 			config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+			config.ConnConfig.LookupFunc = func(context.Context, string) ([]string, error) {
+				return []string{"127.0.0.1", "192.0.2.1"}, nil
+			}
 			var dials atomic.Int32
 			stopped := errors.New("the synthetic fixture dial")
 			config.ConnConfig.DialFunc = func(context.Context, string, string) (net.Conn, error) {
@@ -548,6 +555,33 @@ func TestHeldCancelObserverRefusesProtectedAndRemoteFixturesBeforeDial(t *testin
 				t.Fatalf("protected or remote fixture: error=%v, dials=%d; want refusal before dial", err, dials.Load())
 			}
 		})
+	}
+}
+
+func TestHeldCancelObserverUsesTheSuppliedPeer(t *testing.T) {
+	t.Parallel()
+	config, err := pgxpool.ParseConfig("host=127.0.0.1,127.0.0.2 user=observer sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := errors.New("the supplied peer dial")
+	var addresses []string
+	config.ConnConfig.DialFunc = func(_ context.Context, network, address string) (net.Conn, error) {
+		if network != "tcp" {
+			t.Errorf("network=%q; want tcp", network)
+		}
+		addresses = append(addresses, address)
+		return nil, stopped
+	}
+	held := &heldCancels{}
+	held.dialThroughHold(config)
+	for _, address := range []string{"127.0.0.2:5432", "127.0.0.1:5432"} {
+		if _, err := config.ConnConfig.DialFunc(t.Context(), "tcp", address); !errors.Is(err, stopped) {
+			t.Fatalf("supplied peer %q: error=%v; want the configured dial", address, err)
+		}
+	}
+	if !slices.Equal(addresses, []string{"127.0.0.2:5432", "127.0.0.1:5432"}) {
+		t.Fatalf("supplied peers dialed %v; want the supplied fallback before the primary", addresses)
 	}
 }
 

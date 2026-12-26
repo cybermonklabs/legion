@@ -148,9 +148,8 @@ Transaction waits whose resolution is not proved relation-free take the conserva
 
 The raw socket observers used by session-lock tests, `storetest.SentStore` and cancellation fixtures require a separately configured local PostgreSQL fixture with `sslmode=disable`.
 They refuse primary or fallback TLS settings before dialing, without changing certificate verification or authentication settings.
-Plaintext TCP destinations must resolve to a loopback address; Unix sockets are local fixtures too.
-The cancel proxy retains the original upstream configuration separately from the pool configuration that it rewrites to reach its listener.
-Both its ordinary relay and forwarded cancels use that original, validated local upstream.
+The observers validate the entire original host and fallback set before dialing and pin any resolved `localhost` addresses; plaintext TCP destinations must resolve only to loopback addresses, and Unix sockets are local fixtures too.
+The cancel proxy retains the original upstream configuration separately from the pool configuration that it rewrites to reach its listener, binds each backend's protocol cancel identity to the peer that carried its connection, and forwards held cancels only to that peer under its bound.
 Its optional client-facing TLS protects the test client leg, not the upstream leg.
 The observers wrap the socket rather than `Frontend.Trace` because `pgconn.ExecBatch` writes directly to the connection.
 A post-TLS connection wrapper is unsuitable: pgx needs the concrete `*tls.Conn` for SCRAM channel binding.

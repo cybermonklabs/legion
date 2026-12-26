@@ -66,7 +66,7 @@ func (g *LockResultGate) Cut() {
 
 // CancelProxy holds cancel packets while relaying ordinary PostgreSQL connections.
 type CancelProxy struct {
-	upstream  func(context.Context) (net.Conn, error)
+	upstream  *testdb.PlaintextEndpoint
 	ctx       context.Context
 	at        string
 	answer    CancelAnswer
@@ -80,6 +80,7 @@ type CancelProxy struct {
 	sockets    []net.Conn
 	closed     bool
 	lockResult *LockResultGate
+	peers      map[string]testdb.PlaintextPeer
 	stopped    chan struct{}
 	cleanup    func(func())
 	carrying   sync.WaitGroup
@@ -201,7 +202,7 @@ func (p *CancelProxy) carry(client net.Conn) {
 	p.accepted++
 	p.mu.Unlock()
 	ctx, cancel := context.WithTimeout(p.ctx, p.bound)
-	server, err := p.upstream(ctx)
+	server, peer, err := p.upstream.Dial(ctx)
 	cancel()
 	if err != nil {
 		_ = client.Close()
@@ -222,7 +223,7 @@ func (p *CancelProxy) carry(client net.Conn) {
 	}
 	go pipe(server, client)
 	go func() {
-		p.relayResults(client, server)
+		p.relayResults(client, server, peer)
 		_ = client.Close()
 		_ = server.Close()
 		done <- struct{}{}
@@ -231,7 +232,7 @@ func (p *CancelProxy) carry(client net.Conn) {
 	<-done
 }
 
-func (p *CancelProxy) relayResults(client, server net.Conn) {
+func (p *CancelProxy) relayResults(client, server net.Conn, peer testdb.PlaintextPeer) {
 	var backend uint32
 	for {
 		var header [5]byte
@@ -249,6 +250,7 @@ func (p *CancelProxy) relayResults(client, server net.Conn) {
 			}
 			if header[0] == 'K' && len(body) >= 4 {
 				backend = binary.BigEndian.Uint32(body[:4])
+				p.bind(body, peer)
 			}
 			if header[0] == 'D' && len(body) >= 6 && binary.BigEndian.Uint16(body[:2]) == 1 {
 				size := binary.BigEndian.Uint32(body[2:6])
@@ -287,27 +289,59 @@ func (p *CancelProxy) relayResults(client, server net.Conn) {
 	}
 }
 
-// Forward delivers a held cancel and waits for PostgreSQL to close its connection.
+// Forward delivers a held cancel to the peer that carried its backend's connection, as pgx cancels
+// through the connection's own address, and waits for PostgreSQL to close the cancel's connection.
 func (p *CancelProxy) Forward(t testing.TB, cancel HeldCancel) {
 	t.Helper()
+	if len(cancel.packet) < 12 || binary.BigEndian.Uint32(cancel.packet[:4]) != uint32(len(cancel.packet)) ||
+		binary.BigEndian.Uint32(cancel.packet[4:8]) != cancelRequestCode || binary.BigEndian.Uint32(cancel.packet[8:12]) != cancel.PID {
+		t.Fatalf("backend %d's held cancel has no valid protocol identity", cancel.PID)
+	}
+	peer, ok := p.peerOf(cancel.packet[8:])
+	if !ok {
+		t.Fatalf("backend %d's cancel was held for no connection the proxy relayed", cancel.PID)
+	}
 	ctx, stop := context.WithTimeout(p.ctx, p.bound)
-	conn, err := p.upstream(ctx)
-	stop()
+	defer stop()
+	conn, err := p.upstream.DialPeer(ctx, peer)
 	if err != nil {
 		t.Fatalf("dial Postgres to forward backend %d's cancel: %v", cancel.PID, err)
 	}
 	defer conn.Close()
-	if _, err := conn.Write(cancel.packet); err != nil {
-		t.Fatalf("forward backend %d's cancel: %v", cancel.PID, err)
+	deadline, _ := ctx.Deadline()
+	if err := conn.SetDeadline(deadline); err != nil {
+		t.Fatalf("bound the forward of backend %d's cancel: %v", cancel.PID, err)
 	}
-	_, _ = io.Copy(io.Discard, conn)
+	if n, err := conn.Write(cancel.packet); err != nil || n != len(cancel.packet) {
+		t.Fatalf("forward backend %d's cancel: bytes=%d of %d, error=%v", cancel.PID, n, len(cancel.packet), err)
+	}
+	if n, err := io.Copy(io.Discard, conn); err != nil || n != 0 {
+		t.Fatalf("backend %d's forwarded cancel did not end in a clean close from PostgreSQL within %s: bytes=%d, error=%v", cancel.PID, p.bound, n, err)
+	}
 	if cancel.client != nil {
-		p.endCancel(cancel.client)
+		p.endCancel(cancel.client, deadline)
 	}
 }
 
-func (p *CancelProxy) endCancel(client net.Conn) {
+func (p *CancelProxy) bind(identity []byte, peer testdb.PlaintextPeer) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.peers == nil {
+		p.peers = map[string]testdb.PlaintextPeer{}
+	}
+	p.peers[string(identity)] = peer
+}
+
+func (p *CancelProxy) peerOf(identity []byte) (testdb.PlaintextPeer, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	peer, ok := p.peers[string(identity)]
+	return peer, ok
+}
+
+func (p *CancelProxy) endCancel(client net.Conn, deadline time.Time) {
 	session, ok := client.(*tls.Conn)
+	_ = client.SetDeadline(deadline)
 	if !ok {
 		_ = client.Close()
 		return
@@ -317,7 +351,6 @@ func (p *CancelProxy) endCancel(client net.Conn) {
 	if p.answer == RelayCancelClose {
 		_ = raw.CloseWrite()
 	}
-	_ = session.SetReadDeadline(time.Now().Add(p.bound))
 	_, _ = io.Copy(io.Discard, session)
 	if p.answer == RelayCancelReset {
 		_ = raw.SetLinger(0)

@@ -139,6 +139,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		for _, request := range slices.Concat(lockers, sleepers) {
 			request.End()
 		}
+		abortedAt := slices.MinFunc(lockers, func(a, b *aborttest.Request) int { return a.Ended().Compare(b.Ended()) }).Ended()
 		held := map[uint32]aborttest.HeldCancel{}
 		for range 4 {
 			cancel := testwait.Receive(t, "each aborted statement's cancel at the proxy", proxy.Held)
@@ -192,6 +193,11 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		forwarded := time.Now()
 		for _, backend := range lockerBackends {
 			proxy.Forward(t, held[backend])
+			took := time.Since(abortedAt)
+			if took >= AbortedStatementBound {
+				t.Fatalf("a held cancel completed %s after its request was aborted, want inside the %s abort bound: the server closes the connection past it, so the row would meet a retired connection", took, AbortedStatementBound)
+			}
+			t.Logf("backend %d's held cancel completed %s after the earliest original abort, inside %s", backend, took.Round(time.Millisecond), AbortedStatementBound)
 		}
 		gap := forwarded.Sub(lockersEnded)
 		t.Logf("the held cancels of the statements that ended on their own reached Postgres %s after those statements ended, while every connection the pool handed out ran its next statement", gap.Round(time.Millisecond))

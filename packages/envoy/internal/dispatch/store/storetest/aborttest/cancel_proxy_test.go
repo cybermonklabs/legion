@@ -11,12 +11,15 @@ import (
 	"net"
 	"runtime"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -45,7 +48,7 @@ func TestCancelProxyRelaysBackendKeyAndGrantedLockResult(t *testing.T) {
 			relayed := make(chan struct{})
 			go func() {
 				defer close(relayed)
-				proxy.relayResults(client, server)
+				proxy.relayResults(client, server, testdb.PlaintextPeer{})
 			}()
 			defer func() {
 				gate.Release()
@@ -122,7 +125,7 @@ func TestCancelProxyBoundsBackendKeyBeforeReadingItsBody(t *testing.T) {
 			go func() {
 				defer close(relayed)
 				defer client.Close()
-				proxy.relayResults(client, headerOnly)
+				proxy.relayResults(client, headerOnly, testdb.PlaintextPeer{})
 			}()
 			header := []byte{'K', 0, 0, 0, 0}
 			binary.BigEndian.PutUint32(header[1:], length+4)
@@ -258,16 +261,27 @@ func TestCancelProxyCarriesAndForwardsThroughOriginalGuardedEndpoint(t *testing.
 			lookups := 0
 			config.LookupFunc = func(context.Context, string) ([]string, error) {
 				lookups++
-				return []string{"127.0.0.7"}, nil
+				return []string{"::1", "127.0.0.7"}, nil
 			}
-			dialed := make(chan string, 2)
-			stopped := errors.New("the original guarded upstream dial")
+			dialed := make(chan string, 8)
+			upstreams := make(chan net.Conn, 4)
+			var ipv6Available atomic.Bool
 			config.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 				if _, ok := ctx.Deadline(); !ok {
 					t.Error("an upstream dial has no deadline")
 				}
 				dialed <- network + " " + address
-				return nil, stopped
+				if address == "[::1]:6543" && !ipv6Available.Load() {
+					return nil, errors.New("the initial IPv6 listener refuses")
+				}
+				server, client := net.Pipe()
+				t.Cleanup(func() { _ = server.Close() })
+				t.Cleanup(func() { _ = client.Close() })
+				if err := server.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+					t.Error(err)
+				}
+				upstreams <- server
+				return &proxyPeerConn{Conn: client, peer: proxyPeerAddr{network, address}}, nil
 			}
 			serverTLS := &tls.Config{MinVersion: tls.VersionTLS12}
 			proxy := NewCancelProxy(t, config, CloseCancelAtOnce, serverTLS, time.Second)
@@ -276,9 +290,6 @@ func TestCancelProxyCarriesAndForwardsThroughOriginalGuardedEndpoint(t *testing.
 			}
 			pool := &pgxpool.Config{ConnConfig: config}
 			proxy.Carries(1)(pool)
-			if config.Host == row.host || config.Port == 6543 || pool.MaxConns != 1 || config.RequireAuth != "scram-sha-256" {
-				t.Fatal("Carries did not rewrite only the client route")
-			}
 			config.TLSConfig = &tls.Config{ServerName: "proxy-client"}
 			config.Fallbacks = []*pgconn.FallbackConfig{{Host: "192.0.2.1", Port: 5432, TLSConfig: &tls.Config{ServerName: "rewritten"}}}
 			config.DialFunc = func(context.Context, string, string) (net.Conn, error) {
@@ -290,58 +301,100 @@ func TestCancelProxyCarriesAndForwardsThroughOriginalGuardedEndpoint(t *testing.
 				return nil, errors.New("unexpected rewritten lookup")
 			}
 			client, downstream := net.Pipe()
-			t.Cleanup(func() { _ = client.Close() })
-			t.Cleanup(func() { _ = downstream.Close() })
-			if err := downstream.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-				t.Fatal(err)
-			}
+			defer downstream.Close()
 			carried := make(chan struct{})
 			go func() {
 				defer close(carried)
 				proxy.carry(client)
 			}()
-			if _, err := downstream.Write([]byte{0, 0, 0, 8, 0, 3, 0, 0}); err != nil {
+			defer func() {
+				_ = downstream.Close()
+				for len(upstreams) > 0 {
+					_ = (<-upstreams).Close()
+				}
+				_ = client.Close()
+				testwait.ReceiveInCleanup(t, "the routed ordinary connection to close", carried)
+			}()
+			if err := downstream.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 				t.Fatal(err)
 			}
-			testwait.Receive(t, "the ordinary connection's refused upstream dial", carried)
-			select {
-			case got := <-dialed:
-				if got != row.network+" "+row.address {
-					t.Fatalf("carry dial = %q, want %q", got, row.network+" "+row.address)
-				}
-			default:
-				t.Fatal("carry bypassed the configured guarded dial")
+			startup := []byte{0, 0, 0, 8, 0, 3, 0, 0}
+			if _, err := downstream.Write(startup); err != nil {
+				t.Fatal(err)
 			}
-			failure := ""
-			func() {
-				defer func() {
-					if recovered := recover(); recovered != nil {
-						if fatal, ok := recovered.(cancelProxyFatal); ok {
-							failure = string(fatal)
-						} else {
-							panic(recovered)
-						}
-					}
-				}()
-				proxy.Forward(cancelProxyFatalTB{TB: t}, HeldCancel{PID: 12345, packet: []byte{0, 0, 0, 16, 4, 210, 22, 46, 0, 0, 48, 57, 0, 0, 0, 1}})
+			upstream := testwait.Receive(t, "the connected original upstream", upstreams)
+			defer upstream.Close()
+			got := make([]byte, len(startup))
+			if _, err := io.ReadFull(upstream, got); err != nil || !bytes.Equal(got, startup) {
+				t.Fatalf("relayed startup: bytes=%v, error=%v", got, err)
+			}
+			key := []byte{'K', 0, 0, 0, 12, 0, 0, 48, 57, 0, 0, 0, 1}
+			keyWritten := make(chan error, 1)
+			go func() { _, err := upstream.Write(key); keyWritten <- err }()
+			got = make([]byte, len(key))
+			if _, err := io.ReadFull(downstream, got); err != nil || !bytes.Equal(got, key) {
+				t.Fatalf("relayed backend key: bytes=%v, error=%v", got, err)
+			}
+			if err := testwait.Receive(t, "the backend key to finish", keyWritten); err != nil {
+				t.Fatal(err)
+			}
+			if row.host == "localhost" {
+				if first := testwait.Receive(t, "the refused IPv6 attempt", dialed); first != "tcp [::1]:6543" {
+					t.Fatalf("initial candidate = %q, want IPv6 first", first)
+				}
+			}
+			if got := testwait.Receive(t, "the successful ordinary peer", dialed); got != row.network+" "+row.address {
+				t.Fatalf("ordinary peer = %q, want %q", got, row.network+" "+row.address)
+			}
+			ipv6Available.Store(true)
+			_ = upstream.Close()
+			_ = downstream.Close()
+			testwait.Receive(t, "the original backend connection to close before its late cancel", carried)
+			packet := []byte{0, 0, 0, 16, 4, 210, 22, 46, 0, 0, 48, 57, 0, 0, 0, 1}
+			delivered := make(chan error, 1)
+			go func() {
+				cancelUpstream := <-upstreams
+				defer cancelUpstream.Close()
+				got := make([]byte, len(packet))
+				_, err := io.ReadFull(cancelUpstream, got)
+				if err == nil && !bytes.Equal(got, packet) {
+					err = errors.New("the established peer received different cancel bytes")
+				}
+				delivered <- err
 			}()
-			if !strings.Contains(failure, stopped.Error()) {
-				t.Fatalf("Forward error = %q, want the original dial's error %q", failure, stopped)
+			proxy.Forward(t, HeldCancel{PID: 12345, packet: packet})
+			if err := testwait.Receive(t, "the established peer's cancel", delivered); err != nil {
+				t.Fatal(err)
 			}
-			select {
-			case got := <-dialed:
-				if got != row.network+" "+row.address {
-					t.Fatalf("Forward dial = %q, want %q", got, row.network+" "+row.address)
-				}
-			default:
-				t.Fatal("Forward bypassed the configured guarded dial")
+			if got := testwait.Receive(t, "the cancel's upstream peer", dialed); got != row.network+" "+row.address {
+				t.Fatalf("forwarded peer = %q, want established peer %q even after IPv6 becomes available", got, row.network+" "+row.address)
 			}
-			if lookups != row.wantLookups || config.TLSConfig.ServerName != "proxy-client" {
-				t.Fatal("upstream access resolved again or changed the client TLS policy")
+			mismatched := bytes.Clone(packet)
+			mismatched[len(mismatched)-1]++
+			failure := captureProxyFatal(func() {
+				proxy.Forward(cancelProxyFatalTB{TB: t}, HeldCancel{PID: 12345, packet: mismatched})
+			})
+			if failure == "" || len(dialed) != 0 {
+				t.Fatal("a cancel with another secret reached an upstream instead of being refused")
+			}
+			if len(dialed) != 0 || lookups != row.wantLookups || config.TLSConfig.ServerName != "proxy-client" {
+				t.Fatal("forwarding retried a candidate, resolved again or changed the client TLS policy")
 			}
 		})
 	}
 }
+
+type proxyPeerAddr struct{ network, address string }
+
+func (a proxyPeerAddr) Network() string { return a.network }
+func (a proxyPeerAddr) String() string  { return a.address }
+
+type proxyPeerConn struct {
+	net.Conn
+	peer net.Addr
+}
+
+func (c *proxyPeerConn) RemoteAddr() net.Addr { return c.peer }
 
 type cancelProxyFatal string
 
@@ -352,3 +405,95 @@ type cancelProxyFatalTB struct {
 func (cancelProxyFatalTB) Fatalf(format string, args ...any) {
 	panic(cancelProxyFatal(fmt.Sprintf(format, args...)))
 }
+
+func captureProxyFatal(call func()) (failure string) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			fatal, ok := recovered.(cancelProxyFatal)
+			if !ok {
+				panic(recovered)
+			}
+			failure = string(fatal)
+		}
+	}()
+	call()
+	return ""
+}
+
+func TestCancelProxyForwardRequiresBoundedCleanCompletion(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"clean close", "stalled write", "stalled read", "reset", "unexpected bytes"} {
+		t.Run(mode, func(t *testing.T) {
+			config, err := pgx.ParseConfig("host=127.0.0.7 port=6543 sslmode=disable")
+			if err != nil {
+				t.Fatal(err)
+			}
+			server, client := net.Pipe()
+			defer server.Close()
+			defer client.Close()
+			rescue := time.AfterFunc(2*time.Second, func() { _ = server.Close() })
+			defer rescue.Stop()
+			config.DialFunc = func(context.Context, string, string) (net.Conn, error) {
+				return &proxyPeerConn{Conn: client, peer: proxyPeerAddr{"tcp", "127.0.0.7:6543"}}, nil
+			}
+			endpoint, err := testdb.PlaintextObserverEndpoint(t.Context(), &config.Config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			proxy := &CancelProxy{upstream: endpoint, ctx: t.Context(), bound: 100 * time.Millisecond}
+			packet := []byte{0, 0, 0, 16, 4, 210, 22, 46, 0, 0, 48, 57, 0, 0, 0, 1}
+			proxy.bind(packet[8:], testdb.PlaintextPeer{Network: "tcp", Address: "127.0.0.7:6543"})
+			if mode != "stalled write" {
+				received := make(chan struct{})
+				go func() {
+					defer close(received)
+					body := make([]byte, len(packet))
+					if _, err := io.ReadFull(server, body); err != nil {
+						return
+					}
+					switch mode {
+					case "clean close":
+						_ = server.Close()
+					case "unexpected bytes":
+						_, _ = server.Write([]byte{1})
+						_ = server.Close()
+					}
+				}()
+				defer func() {
+					_ = server.Close()
+					testwait.ReceiveInCleanup(t, "the synthetic cancel server to finish", received)
+				}()
+			}
+			if mode == "reset" {
+				config.DialFunc = func(context.Context, string, string) (net.Conn, error) {
+					return &proxyResetConn{proxyPeerConn: proxyPeerConn{Conn: client, peer: proxyPeerAddr{"tcp", "127.0.0.7:6543"}}}, nil
+				}
+				proxy.upstream, err = testdb.PlaintextObserverEndpoint(t.Context(), &config.Config)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			started := time.Now()
+			failure := captureProxyFatal(func() {
+				proxy.Forward(cancelProxyFatalTB{TB: t}, HeldCancel{PID: 12345, packet: packet})
+			})
+			if mode == "clean close" {
+				if failure != "" {
+					t.Fatalf("a clean cancel close failed: %s", failure)
+				}
+			} else if failure == "" || mode == "stalled write" && !strings.Contains(failure, "i/o timeout") ||
+				mode == "stalled read" && !strings.Contains(failure, "i/o timeout") ||
+				mode == "reset" && !strings.Contains(failure, syscall.ECONNRESET.Error()) ||
+				mode == "unexpected bytes" && !strings.Contains(failure, "bytes=1") {
+				t.Fatalf("a cancel with %s did not report its forwarding failure: %q", mode, failure)
+			}
+			if took := time.Since(started); took >= time.Second {
+				t.Fatalf("forwarding with %s took %s under a %s bound", mode, took, proxy.bound)
+			}
+		})
+	}
+}
+
+type proxyResetConn struct{ proxyPeerConn }
+
+func (c *proxyResetConn) Read([]byte) (int, error) { return 0, syscall.ECONNRESET }

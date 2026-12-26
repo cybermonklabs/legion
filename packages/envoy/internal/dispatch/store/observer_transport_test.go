@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -12,13 +13,26 @@ import (
 
 func TestSessionSocketObserverRefusesTLSBeforeDial(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"require", "allow", "prefer", "verify-ca", "verify-full"} {
-		t.Run(mode, func(t *testing.T) {
-			config, err := pgxpool.ParseConfig("host=127.0.0.1 user=observer sslmode=" + mode)
+	for _, row := range []struct {
+		name, host, mode string
+	}{
+		{name: "require", host: "127.0.0.1", mode: "require"},
+		{name: "allow", host: "127.0.0.1", mode: "allow"},
+		{name: "prefer", host: "127.0.0.1", mode: "prefer"},
+		{name: "verify-ca", host: "127.0.0.1", mode: "verify-ca"},
+		{name: "verify-full", host: "127.0.0.1", mode: "verify-full"},
+		{name: "mixed originals", host: "127.0.0.1,192.0.2.1", mode: "disable"},
+		{name: "mixed answers", host: "127.0.0.1,localhost", mode: "disable"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			config, err := pgxpool.ParseConfig("host=" + row.host + " user=observer sslmode=" + row.mode)
 			if err != nil {
 				t.Fatal(err)
 			}
 			config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+			config.ConnConfig.LookupFunc = func(context.Context, string) ([]string, error) {
+				return []string{"127.0.0.1", "192.0.2.1"}, nil
+			}
 			var dials atomic.Int32
 			config.ConnConfig.DialFunc = func(context.Context, string, string) (net.Conn, error) {
 				dials.Add(1)
@@ -35,8 +49,34 @@ func TestSessionSocketObserverRefusesTLSBeforeDial(t *testing.T) {
 				conn.Release()
 			}
 			if err == nil || dials.Load() != 0 {
-				t.Fatalf("TLS-configured observer: error=%v, dials=%d; want refusal before dial", err, dials.Load())
+				t.Fatalf("protected or mixed observer fixture: error=%v, dials=%d; want refusal before dial", err, dials.Load())
 			}
 		})
+	}
+}
+
+func TestSessionSocketObserverUsesTheSuppliedPeer(t *testing.T) {
+	t.Parallel()
+	config, err := pgxpool.ParseConfig("host=127.0.0.1,127.0.0.2 user=observer sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := errors.New("the supplied peer dial")
+	var addresses []string
+	config.ConnConfig.DialFunc = func(_ context.Context, network, address string) (net.Conn, error) {
+		if network != "tcp" {
+			t.Errorf("network=%q; want tcp", network)
+		}
+		addresses = append(addresses, address)
+		return nil, stopped
+	}
+	observeSessionLockWire(config)
+	for _, address := range []string{"127.0.0.2:5432", "127.0.0.1:5432"} {
+		if _, err := config.ConnConfig.DialFunc(t.Context(), "tcp", address); !errors.Is(err, stopped) {
+			t.Fatalf("supplied peer %q: error=%v; want the configured dial", address, err)
+		}
+	}
+	if !slices.Equal(addresses, []string{"127.0.0.2:5432", "127.0.0.1:5432"}) {
+		t.Fatalf("supplied peers dialed %v; want the supplied fallback before the primary", addresses)
 	}
 }
