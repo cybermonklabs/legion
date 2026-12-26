@@ -307,10 +307,6 @@ func loadTrees(t *testing.T, path, format string) *gitx.Repo {
 	return r
 }
 
-// Each map is tested by one of the package's three targets: a map whose regeneration runs a nested
-// Bazel by registry_format_test, the one that declares it; a module fold with no nested Bazel by
-// registry_fold_test, the one that declares the module tree it reads; and every other map by
-// registry_test. Every kind, with and without bazel_format.
 func TestRegistryTargetsTestEveryMap(t *testing.T) {
 	for _, kind := range []manifest.Kind{manifest.FileRename, manifest.FileSplit, manifest.GoDeclExtract, manifest.ModuleMerge} {
 		for _, bazelFormat := range []bool{false, true} {

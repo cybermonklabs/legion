@@ -82,7 +82,6 @@ func TestApplyLeavesTheOutputBaseAnRcNames(t *testing.T) {
 		"common --lockfile_mode=off",
 		"common --repository_cache=" + cache,
 		"common --repository_disable_download",
-		// http_archive keys a cache entry by its URLs too unless this is 0, and this cache holds only bytes.
 		"common --repo_env=BAZEL_HTTP_RULES_URLS_AS_DEFAULT_CANONICAL_ID=0",
 		"build --spawn_strategy=standalone",
 		"",
