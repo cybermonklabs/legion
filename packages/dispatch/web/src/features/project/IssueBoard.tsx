@@ -1066,7 +1066,13 @@ export function IssueBoard({
     void moved.finally(() => {
       const own = claim();
       if (own === null) return;
-      const drawOwed = queryClient.isFetching(projectReads) > 0 || !own.held.isConnected;
+      // The card this claim names may still be undrawn when the move settles: its column holds the
+      // row but has not mounted it, and no read is in flight to say so. Ending the claim here
+      // leaves the focus on the column section the claim last landed on, and the card arrives with
+      // nothing to hand it the focus. The claim stands until the card is drawn or its row is gone.
+      const drawn = boardNode(`[data-board-card="${key}"]`) !== null;
+      const owed = !drawn && cellOfCard(key) !== null;
+      const drawOwed = owed || queryClient.isFetching(projectReads) > 0 || !own.held.isConnected;
       if (drawOwed) own.ended = true;
       else moveFocus.current = null;
     });
