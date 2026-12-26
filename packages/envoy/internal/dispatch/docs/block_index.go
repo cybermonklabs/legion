@@ -40,7 +40,7 @@ const (
 	blockIndexWindowBatch       = 200
 	blockIndexRetireBatch       = 500
 	blockIndexStep              = 2 * time.Second
-	BlockIndexReconcileInterval = 30 * time.Second
+	BlockIndexReconcileInterval = 10 * time.Minute
 )
 
 // BlockIndexLease names the lease one block-index tick runs under. The index it writes is the
