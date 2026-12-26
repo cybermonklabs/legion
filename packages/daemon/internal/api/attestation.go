@@ -149,7 +149,10 @@ func attestationWaitingMessage(stored *record.StoredPlan, task record.PlanTask) 
 	if task.StepWait != record.StepWaitVerifying {
 		return "this step waits for its inputs or its gate and accepts no completion; nothing was recorded"
 	}
-	merging, _ := stored.MergingTask()
-	return fmt.Sprintf("task %s waits for the verifying of task %s, while which nothing re-attests, "+
-		"and accepts no completion until that verifying ends; nothing was recorded", task.Task, merging)
+	of := "its issue"
+	if over, ok := stored.VerifyingTask(); ok {
+		of = "task " + over
+	}
+	return fmt.Sprintf("task %s waits for the verifying of %s, while which nothing re-attests, "+
+		"and accepts no completion until that verifying ends; nothing was recorded", task.Task, of)
 }

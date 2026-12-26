@@ -385,11 +385,6 @@ func (r *admissionIssuesLive) backwardMoveReturnsAWaitingIssue() {
 	if !slices.Equal(holders(state), []string{r.childOne, r.childTwo}) {
 		t.Fatalf("admission.active = %v, want the two children still holding the cap", holders(state))
 	}
-	for _, stranded := range state.StrandedClaims {
-		if stranded.Issue == r.accepting {
-			t.Fatalf("%s's %s is reported as a claim nothing will wake: a worker whose start waits for a slot is not stranded", r.accepting, stranded.Role)
-		}
-	}
 	r.note("read back: %s is in %s, in admission.waiting %v, holding no slot",
 		r.accepting, got.Phase, state.Admission.Waiting)
 }

@@ -189,15 +189,14 @@ Each look that finds the deploy missing says when it wants to look again.
 The named time, the check's bound and the retry of an unreported look start looks.
 The checking session stays reachable between looks, including after the issue closes or its tree starts lingering.
 Role-topic messages, direct Envoy messages and human comments or answers routed by Dispatch reach that session.
-After ordinary idle release frees its unused pod, a message resumes the same saved session without a controller resume.
-It changes no look, next-look time, bound or verdict.
+Its pod stays while it waits.
+Such a message changes no look, next-look time, bound or verdict.
 On its last look a requirement still unobserved is `pending`, which closes the check as not run and leaves the issue open; after that, each result recorded for a check without a pass brings it back once more.
 After the close the tree lingers for three days (`linger_hours`, 72 by default) in case the work
 resumes: its sessions are kept, and under Kubernetes its pods and their disks go at the close, and
 a re-admission makes them afresh.
 An issue whose retro after the close is open keeps its pod past the close, until the retro ends.
-An open production check keeps its session and schedule, not otherwise-unused compute.
-Normal workspace checks, other active roles, project pause and independent holds still apply.
+An open production check keeps its checker's session live and the issue's pod with it.
 When its last check closes, the issue's ordinary close removes any remaining pod.
 
 ## Stop, park or rerun
@@ -224,13 +223,14 @@ When its last check closes, the issue's ordinary close removes any remaining pod
 
 Dispatch alone commits an issue's status. The daemon writes `in_progress` when it starts a `todo`
 issue, and when the issue's work is done, or its architect calls `close_root`, it asks Dispatch's
-verified close: Dispatch closes the issue only once its pull requests have merged into their
-protected bases, its checks pass, and no child, defect or ask of it is open, and the daemon leaves
+verified close. Dispatch closes the issue only once its pull requests have merged into their
+protected bases, its checks pass, and no child, defect or ask of it is open. The daemon leaves
 the workflow when Dispatch's close reaches it. Where Dispatch refuses, the architect gets the
-reason. The daemon writes no `testing`, `needs_review` or `retro` and sets no status back: a
-status that a session or you write on a running issue stands, and the run goes on, unless the
-status takes the issue out of the workflow (`done`, `backlog`, `icebox` or `triage`), which stops
-it. `backlog` or `icebox` is how you stop the work.
+reason. A status that a session or you write on a running issue stands, including while the
+issue is in `verifying`. The run goes on unless the status takes the issue out of the workflow
+(`done`, `backlog`, `icebox` or `triage`). To stop the work, use `backlog` or `icebox`.
+If the controller paused verification with `backlog` or `icebox`, move the issue to `todo` or
+another status in the workflow to resume the same verification with that Dispatch status.
 
 ## What each status means
 

@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -33,35 +32,6 @@ var ErrReasonRequired = errors.New("a pause needs a reason")
 
 const HeldRowReleasedMessage = "pause: a held row released"
 
-type Setting string
-
-const (
-	SettingTmux           Setting = "runtime: tmux"
-	SettingIdleReleaseOff Setting = "runtime.kubernetes.idle_release.idle_minutes: 0"
-)
-
-func Unavailable(cfg config.Config) (Setting, bool) {
-	switch {
-	case cfg.Runtime.Kubernetes == nil:
-		return SettingTmux, true
-	case !cfg.Runtime.Kubernetes.IdleRelease.Releases():
-		return SettingIdleReleaseOff, true
-	}
-	return "", false
-}
-
-type UnavailableError struct {
-	Setting Setting
-}
-
-func (e *UnavailableError) Error() string {
-	why := "a pause stops and wakes roles through the idle release, which this setting turns off"
-	if e.Setting == SettingTmux {
-		why = "a pause stops and wakes roles through the idle release, which runs only under runtime: kubernetes"
-	}
-	return fmt.Sprintf("this daemon cannot pause its project under %s: %s", e.Setting, why)
-}
-
 type Effects interface {
 	Paused(ctx context.Context, pause store.Pause, asked []store.PauseStopClaim)
 	Resumed(ctx context.Context, ended store.Pause)
@@ -71,24 +41,23 @@ type Options struct {
 	Store   *store.Store
 	Records *record.Postgres
 	Project string
-	Config  config.Config
 	Effects Effects
 	Log     *slog.Logger
 	Now     func() time.Time
 }
 
 type Service struct {
-	store       *store.Store
-	records     *record.Postgres
-	project     string
-	unavailable Setting
-	effects     Effects
-	log         *slog.Logger
-	now         func() time.Time
+	store   *store.Store
+	records *record.Postgres
+	project string
+	effects Effects
+	log     *slog.Logger
+	now     func() time.Time
 
-	mu     sync.Mutex
-	paused atomic.Int64
-	owed   owedEffects
+	mu         sync.Mutex
+	paused     atomic.Int64
+	controller atomic.Int64
+	owed       owedEffects
 }
 
 type owedEffects struct {
@@ -155,8 +124,7 @@ func New(opts Options) (*Service, error) {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	unavailable, _ := Unavailable(opts.Config)
-	return &Service{store: opts.Store, records: opts.Records, project: opts.Project, unavailable: unavailable,
+	return &Service{store: opts.Store, records: opts.Records, project: opts.Project,
 		effects: opts.Effects, log: opts.Log, now: opts.Now}, nil
 }
 
@@ -165,12 +133,23 @@ func (s *Service) Paused() (int64, bool) {
 	return id, id != 0
 }
 
+func (s *Service) ControllerPaused() (int64, bool) {
+	id := s.paused.Load()
+	return id, id != 0 && s.controller.Load() == id
+}
+
+func (s *Service) hold(pause store.Pause) {
+	if pause.HoldsController() {
+		s.controller.Store(pause.ID)
+	} else {
+		s.controller.Store(0)
+	}
+	s.paused.Store(pause.ID)
+}
+
 func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string) (store.Pause, error) {
 	if strings.TrimSpace(reason) == "" {
 		return store.Pause{}, ErrReasonRequired
-	}
-	if s.unavailable != "" {
-		return store.Pause{}, &UnavailableError{Setting: s.unavailable}
 	}
 	ctx = context.WithoutCancel(ctx)
 	s.mu.Lock()
@@ -200,13 +179,13 @@ func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string)
 		return nil
 	})
 	if standing := (*store.AlreadyPausedError)(nil); errors.As(err, &standing) {
-		s.paused.Store(standing.Standing.ID)
+		s.hold(standing.Standing)
 	}
 	if err != nil {
 		return store.Pause{}, err
 	}
 	s.owed.takePause(pause.ID)
-	s.paused.Store(pause.ID)
+	s.hold(pause)
 	if s.effects != nil {
 		s.effects.Paused(ctx, pause, asked)
 	}
@@ -261,14 +240,14 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 		return nil
 	})
 	if notPaused := (*store.NotPausedError)(nil); errors.As(err, &notPaused) {
-		s.paused.Store(0)
+		s.hold(store.Pause{})
 	}
 	if err != nil {
 		return store.Pause{}, nil, err
 	}
 	ended := resumed.Pause
 	s.owed.takeResume(ended.ID)
-	s.paused.Store(0)
+	s.hold(store.Pause{})
 	if s.effects != nil {
 		s.effects.Resumed(ctx, ended)
 	}
@@ -291,7 +270,7 @@ func (s *Service) Load(ctx context.Context) (store.Pause, bool, error) {
 	if err != nil {
 		return store.Pause{}, false, err
 	}
-	s.paused.Store(open.ID)
+	s.hold(open)
 	return open, found, nil
 }
 
@@ -306,7 +285,7 @@ func (s *Service) Refresh(ctx context.Context) error {
 	}
 	pauses, resumes := s.owed.due(open, found)
 	s.owed.mu.Unlock()
-	s.paused.Store(open.ID)
+	s.hold(open)
 	if s.effects == nil {
 		return nil
 	}

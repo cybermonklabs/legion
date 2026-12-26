@@ -63,6 +63,9 @@ func TestAMergedIssuesCloseReachesDispatchWhateverTheOrderItsOwnEchoesArriveIn(t
 			tc.run(r)
 			recorded := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild).Status
 			r.mergesAndCloses(tc.verifying)
+			if r.dispatch.closeRequests != 1 {
+				t.Fatalf("Dispatch received %d verified-close requests, want one", r.dispatch.closeRequests)
+			}
 			if child := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild); child.Phase != phase.Done || child.Status != record.DoneStatus {
 				t.Fatalf("the child's record = phase %s, status %s, want done at phase done", child.Phase, child.Status)
 			}
@@ -85,7 +88,7 @@ func TestAMergedIssuesCloseReachesDispatchWhateverTheOrderItsOwnEchoesArriveIn(t
 	}
 }
 
-func TestANextChangesStatusReachesDispatchWhenTheEchoOfTheDaemonsTestingArrivesAfterTheChangeStarts(t *testing.T) {
+func TestANextChangeSurvivesALateTestingEchoAndClosesThroughDispatch(t *testing.T) {
 	t.Parallel()
 	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(ownerMoveChild)}
 	r := newOwnerMoveRig(t)
@@ -97,10 +100,10 @@ func TestANextChangesStatusReachesDispatchWhenTheEchoOfTheDaemonsTestingArrivesA
 	r.catchUp()
 	r.merges(42)
 	r.writesStatuses()
-	echo := r.dispatch.last()
-	if echo.status != "testing" || echo.seq <= r.applied {
-		t.Fatalf("Dispatch's last event after the merge is %+v with the record at sequence %d, want the daemon's testing, not yet applied", echo, r.applied)
+	if shown := r.dispatch.last().status; shown != "retro" {
+		t.Fatalf("Dispatch status after the merge = %s, want the previous status retro", shown)
 	}
+	echo := r.dispatch.append(daemon, "testing")
 	r.readsChecks(record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: ownerMoveChild},
 		Unmerged: []record.UnmergedHead{{Task: "default", Head: "head-unmerged"}}})
 	started := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild)
@@ -109,17 +112,20 @@ func TestANextChangesStatusReachesDispatchWhenTheEchoOfTheDaemonsTestingArrivesA
 			started.Phase, started.Status, started.NextChange, started.CloseWait)
 	}
 	r.writesStatuses()
-	if shown := r.dispatch.last().status; shown != "todo" {
-		t.Fatalf("Dispatch shows the child at %s after its next change started, want todo", shown)
+	if shown := r.dispatch.last(); shown.seq != echo.seq || shown.status != "testing" {
+		t.Fatalf("Dispatch event after the next change started = %+v, want only the earlier testing echo", shown)
 	}
 	r.catchUpThrough(echo.seq)
+	if afterEcho := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild); afterEcho.NextChange != started.NextChange || afterEcho.Status != started.Status {
+		t.Fatalf("late testing echo changed the selected change or status: change=%d status=%s", afterEcho.NextChange, afterEcho.Status)
+	}
 	r.startsFirstPhase()
 	if promoted := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild); promoted.Phase != phase.Planning {
 		t.Fatalf("after the late echo the child's change stands in %s with status %s, want planning", promoted.Phase, promoted.Status)
 	}
 	r.writesStatuses()
-	if shown := r.dispatch.last().status; shown != "in_progress" {
-		t.Fatalf("Dispatch shows the child at %s after its change moved into planning, want in_progress; its log is %+v", shown, r.dispatch.log)
+	if shown := r.dispatch.last(); shown.seq != echo.seq || shown.status != "testing" {
+		t.Fatalf("Dispatch event after the change moved into planning = %+v, want only the earlier testing echo", shown)
 	}
 	r.catchUp()
 	r.movesToMerging(43)
@@ -127,13 +133,17 @@ func TestANextChangesStatusReachesDispatchWhenTheEchoOfTheDaemonsTestingArrivesA
 	r.catchUp()
 	r.merges(43)
 	r.writesStatuses()
-	if shown := r.dispatch.last().status; shown != "testing" {
-		t.Fatalf("Dispatch shows the child at %s after the pull request of its next change merged, want testing; its log is %+v", shown, r.dispatch.log)
+	if shown := r.dispatch.last().status; shown != "retro" {
+		t.Fatalf("Dispatch status after the next change merged = %s, want the previous status retro", shown)
 	}
 	r.readsChecks(record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: ownerMoveChild}})
 	r.writesStatuses()
 	if shown := r.dispatch.last().status; shown != record.DoneStatus {
 		t.Fatalf("Dispatch shows the child at %s after the daemon closed its next change, want done; its log is %+v", shown, r.dispatch.log)
+	}
+	r.catchUp()
+	if child := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild); child.Status != record.DoneStatus || r.dispatch.closeRequests != 1 {
+		t.Fatalf("child status = %s after %d verified-close requests, want done after one request", child.Status, r.dispatch.closeRequests)
 	}
 }
 
