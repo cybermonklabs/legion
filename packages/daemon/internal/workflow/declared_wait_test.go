@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -57,6 +56,17 @@ func runWaitOf(t *testing.T, pool *pgxpool.Pool, ref record.StepRef) record.Run 
 	return run
 }
 
+func claimGenerationOf(t *testing.T, pool *pgxpool.Pool, token claim.Token) uint64 {
+	t.Helper()
+	var generation uint64
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		var err error
+		generation, err = record.NewStore().ClaimGeneration(t.Context(), tx, token)
+		return err
+	})
+	return generation
+}
+
 func applyWaitFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.Fact) intake.Result {
 	t.Helper()
 	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "test", id, fact, engine, admissionStub{}, WaitReconciler{Engine: engine})
@@ -69,7 +79,7 @@ func applyWaitFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string,
 func declareWaitOn(t *testing.T, pool *pgxpool.Pool, engine *Engine, run record.Run, session, id string, at time.Time) record.Run {
 	t.Helper()
 	result := applyWaitFacts(t, pool, engine, "declare:"+id, intake.WaitDeclared{
-		Run: run.Ref, Claim: run.Claim, Session: session, ID: id, WaitingOn: "the remote check",
+		Run: run.Ref, Claim: run.Claim, Generation: claimGenerationOf(t, pool, run.Claim), Session: session, ID: id, WaitingOn: "the remote check",
 		At: at, WakeAt: at.Add(time.Hour), TakenEntry: run.Entry.Entry, TakenDelivery: "taken-delivery",
 	})
 	if result.Wait == nil || result.Wait.Ref != run.Ref || result.Wait.Wait == nil || result.Wait.Wait.ID != id {
@@ -248,32 +258,43 @@ func TestWaitSettlementUsesConstantSQLForStandingRuns(t *testing.T) {
 	}
 }
 
-func TestNewsWakesEndDeclaredWaitsAndQueueTheirOwnTasks(t *testing.T) {
+func TestCheckAndMessageNewsLeavesADeclaredWaitOpenUntilTheWorkerReportsIt(t *testing.T) {
 	t.Parallel()
+	const issue, session = "LEGION-208", "session-implementer"
 	for _, name := range []string{"CI settlement", "role message", "session message"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWakeRig(t)
 			token := wakeToken(t, claim.RoleImplementer)
-			run := claimRunOf(t, rig.pool, "LEGION-208", wakeIssueGeneration, token)
-			run = declareWaitOn(t, rig.pool, rig.engine, run, "session-implementer", "wake-wait", wakeAt)
+			run := claimRunOf(t, rig.pool, issue, wakeIssueGeneration, token)
+			run = declareWaitOn(t, rig.pool, rig.engine, run, session, "wake-wait", wakeAt)
 			var fact intake.Fact
-			var kind, named string
 			switch name {
 			case "CI settlement":
-				fact, kind, named = settlement("head1", "build"), pods.WakeChecks, "head1"
+				fact = settlement("head1", "build")
 			case "role message":
 				fact = intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: wakeAt, Report: "role-news"}
-				kind, named = pods.WakeRoleMessage, "role topic"
 			case "session message":
-				fact = intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-implementer", At: wakeAt, Report: "session-news"}
-				kind, named = pods.WakeAgentMessage, "sent to your session"
+				fact = intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: session, At: wakeAt, Report: "session-news"}
 			}
 			applyWaitFacts(t, rig.pool, rig.engine, "wake-news", fact)
-			oneWake(t, rig.pool, claim.RoleImplementer, kind, named)
+			if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+				t.Fatalf("%s queued a start for the waiting worker: %+v", name, starts)
+			}
 			kept := runWaitOf(t, rig.pool, run.Ref)
-			if kept.Wait == nil || kept.Wait.EndedAt == nil || kept.Wait.EndCause != "wake: "+kind {
-				t.Fatalf("%s queued its task but left the wait standing: %+v", name, kept.Wait)
+			if kept.Wait == nil || kept.Wait.ID != run.Wait.ID || kept.Wait.EndedAt != nil {
+				t.Fatalf("%s changed the standing wait %s before its worker reported news: %+v", name, run.Wait.ID, kept.Wait)
+			}
+
+			result := applyWaitFacts(t, rig.pool, rig.engine, "wait-news", intake.WaitNews{
+				Issue: issue, Claim: token, Generation: claimGenerationOf(t, rig.pool, token), Session: session, ID: run.Wait.ID,
+			})
+			ended := runWaitOf(t, rig.pool, run.Ref)
+			if !result.WaitEnded || ended.Wait == nil || ended.Wait.EndedAt == nil || ended.Wait.EndCause != "news reached the session" {
+				t.Fatalf("the worker's report did not end its wait: result %+v, wait %+v", result, ended.Wait)
+			}
+			if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+				t.Fatalf("the worker's report queued a start: %+v", starts)
 			}
 		})
 	}
