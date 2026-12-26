@@ -20,9 +20,10 @@ import (
 // and keeps no time. A test hands Dialer to the client's connection and reads Exchanges once the
 // client has sent what the test weighs.
 type SocketTrace struct {
-	mu    sync.Mutex
-	conns int
-	ops   []socketOp
+	mu          sync.Mutex
+	conns       int
+	ops         []socketOp
+	connections []TraceConnection
 }
 
 // socketOp is one write of connection conn, or one read of it that returned bytes: the bytes, and
@@ -34,6 +35,34 @@ type socketOp struct {
 	at   time.Time
 }
 
+// TraceConnection identifies one socket, including a replacement dial, in a SocketTrace.
+type TraceConnection struct {
+	Connection int
+	Role       string
+	Address    string
+}
+
+// Connections returns every socket the trace dialled successfully.
+func (s *SocketTrace) Connections() []TraceConnection {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.connections)
+}
+
+type roleDialer struct {
+	trace *SocketTrace
+	role  string
+}
+
+func (d roleDialer) Dial(network, address string) (net.Conn, error) {
+	return d.trace.dial(network, address, d.role)
+}
+
+// DialerFor labels each socket made through this option with role.
+func (s *SocketTrace) DialerFor(role string) natsgo.Option {
+	return natsgo.SetCustomDialer(roleDialer{trace: s, role: role})
+}
+
 // Dialer is the option that dials each connection of a client through s, in place of a dialer an
 // earlier option set.
 func (s *SocketTrace) Dialer() natsgo.Option { return natsgo.SetCustomDialer(s) }
@@ -41,6 +70,10 @@ func (s *SocketTrace) Dialer() natsgo.Option { return natsgo.SetCustomDialer(s) 
 // Dial is nats.go's CustomDialer: a dial with nats.go's default timeout, as nats.go's own dialer
 // makes it, of a connection s traces.
 func (s *SocketTrace) Dial(network, address string) (net.Conn, error) {
+	return s.dial(network, address, "storage")
+}
+
+func (s *SocketTrace) dial(network, address, role string) (net.Conn, error) {
 	conn, err := (&net.Dialer{Timeout: natsgo.DefaultTimeout}).Dial(network, address)
 	if err != nil {
 		return nil, err
@@ -48,6 +81,7 @@ func (s *SocketTrace) Dial(network, address string) (net.Conn, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.conns++
+	s.connections = append(s.connections, TraceConnection{Connection: s.conns, Role: role, Address: address})
 	return &tracedConn{Conn: conn, trace: s, id: s.conns}, nil
 }
 
@@ -93,7 +127,10 @@ func (c *tracedConn) Read(b []byte) (int, error) {
 // write or the read that carried an event's last byte, so positions order events across both
 // directions of every connection; two events that one write or one read carried share a position.
 type Exchange struct {
-	Subject string
+	Subject      string
+	Connection   int
+	ReplySubject string
+	Ambiguous    bool
 	// Header is the request's header block, empty for a PUB, and Data its payload.
 	Header, Data []byte
 	// Wrote is the request's position, and WroteAt the time of its write.
@@ -125,6 +162,16 @@ func (e Exchange) Last() (Reply, bool) {
 // replies it read so far; a message the trace holds only part of yet is left out. A connection's
 // replies are matched to its own requests by reply subject, as its server sends them.
 func (s *SocketTrace) Exchanges() []Exchange {
+	return s.exchanges(false)
+}
+
+// Publications includes requests and publishes without reply subjects, including inner batch
+// members. Replies remain paired by connection and the exact request reply subject.
+func (s *SocketTrace) Publications() []Exchange {
+	return s.exchanges(true)
+}
+
+func (s *SocketTrace) exchanges(publications bool) []Exchange {
 	s.mu.Lock()
 	ops, conns := slices.Clone(s.ops), s.conns
 	s.mu.Unlock()
@@ -138,13 +185,23 @@ func (s *SocketTrace) Exchanges() []Exchange {
 			if strings.EqualFold(m.fields[0], "HPUB") {
 				named = 5
 			}
-			if len(m.fields) != named {
+			replied := len(m.fields) == named
+			if !replied && (!publications || len(m.fields) != named-1) {
 				continue
 			}
 			at := sent.position(m.end)
-			requests[m.fields[2]] = len(out)
+			replySubject := ""
+			ambiguous := false
+			if replied {
+				replySubject = m.fields[2]
+				if previous, reused := requests[replySubject]; reused {
+					out[previous].Ambiguous = true
+					ambiguous = true
+				}
+				requests[replySubject] = len(out)
+			}
 			header, data := m.split(named == 5)
-			out = append(out, Exchange{Subject: m.fields[1], Header: header, Data: data, Wrote: at, WroteAt: ops[at].at})
+			out = append(out, Exchange{Subject: m.fields[1], Connection: conn, ReplySubject: replySubject, Ambiguous: ambiguous, Header: header, Data: data, Wrote: at, WroteAt: ops[at].at})
 		}
 		for _, m := range received.messages("MSG", "HMSG") {
 			i, ok := requests[m.fields[1]]

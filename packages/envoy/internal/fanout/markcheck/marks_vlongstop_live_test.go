@@ -883,7 +883,7 @@ func longStopNinth(t *testing.T, restarts int) {
 	retirement := lastRetirementSource(t, h)
 	stored := sourceStoredAt(t, h.r, retirement)
 	writes := &KeyWatch{}
-	receipts := newLongStopNinthReceipts(t, h.r, writes, restarts)
+	receipts := newLongStopNinthReceipts(t, h.r, restarts)
 	defer receipts.capture(t)
 	h.r.WatchKeys(t, writes, native.FanoutBucket, listenerwire.CheckpointKey(0), store.OwnerKey(0))
 	receipts.baseline(t, h.r, 0, "stopped; h.stop returned before this read")
@@ -896,6 +896,7 @@ func longStopNinth(t *testing.T, restarts int) {
 	h.startLate(t, listed(h.quietOptions()))
 	listing.await(t, "the start's reconcile to be held before its markcopy.* listing returns")
 	h.r.AwaitCheckpointPast(t, 0, max(retirement, sources[len(sources)-1]))
+	receipts.noteFirstAcquisition(t)
 	for restart := range restarts {
 		previous := listing
 		listing = newVcopyHold(t)
@@ -909,6 +910,7 @@ func longStopNinth(t *testing.T, restarts int) {
 	h.awaitMarkheld(t, true)
 	h.awaitCollected(t)
 	ended := time.Now()
+	receipts.cutoff(t, ended)
 	vcopyPut(t, h.r, native.MarksBucket, native.MarkRecordKeyPrefix+heldSession, record)
 	h.awaitMarkheld(t, false)
 	h.requireHeldPass(t, ended)
