@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -135,7 +134,7 @@ func (w *recordWatch) markOpenHeads(ctx context.Context) error {
 	if w.debt == nil {
 		return deliverystore.ErrCheckDebtNotConfigured
 	}
-	if err := deliverystore.Do(ctx, w.pool, func(tx pgx.Tx) error { return w.debt.OpenHeads(ctx, tx) }); err != nil {
+	if err := w.debt.OpenHeads(ctx, w.pool); err != nil {
 		return fmt.Errorf("mark the check states of every issue holding an open pull request owed: %w", err)
 	}
 	return nil

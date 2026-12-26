@@ -11,7 +11,8 @@ import (
 )
 
 // Statement keeps a declaration immutable so execution and static analysis use the same SQL and class.
-// Its execution methods accept only transactions opened by this package, including their savepoints.
+// Its execution methods accept only transactions opened by this package, including their savepoints;
+// Pool.ExecStatement and its siblings run a statement that needs no transaction.
 type Statement struct {
 	name  string
 	sql   string

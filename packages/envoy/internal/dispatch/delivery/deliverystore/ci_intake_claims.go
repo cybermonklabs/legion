@@ -3,8 +3,6 @@ package deliverystore
 import (
 	"context"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -14,10 +12,12 @@ var dropCIHeldClaim = store.NewStatement("delivery.dropCIHeldClaim", `with pendi
 
 // ClearCIHeldClaim clears pending held work before its delivery is acknowledged.
 func ClearCIHeldClaim(ctx context.Context, db any, id, effect string) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := clearCIHeldClaim.Exec(ctx, tx, id, effect); return err })
+	_, err := store.RunOn(db).ExecStatement(ctx, clearCIHeldClaim, id, effect)
+	return err
 }
 
 // DropCIHeldClaim removes both claims before held work is handed back for another attempt.
 func DropCIHeldClaim(ctx context.Context, db any, id, effect string) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := dropCIHeldClaim.Exec(ctx, tx, id, effect); return err })
+	_, err := store.RunOn(db).ExecStatement(ctx, dropCIHeldClaim, id, effect)
+	return err
 }

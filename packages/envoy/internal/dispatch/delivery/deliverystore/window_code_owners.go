@@ -84,105 +84,75 @@ var windowCodeOwnersRead = store.NewStatement("delivery.windowCodeOwnersRead", `
 var windowCurrentFilesRead = store.NewStatement("delivery.windowCurrentFilesRead", `select c.number, c.head_sha, c.base_ref, c.files, c.unread from `+windowCurrentFiles+` `+windowOpenFileHead+` where c.repo = $1 and `+windowFilesCounted, store.Read)
 
 func PermitWindowFileBootstrap(ctx context.Context, db any, limit int) (bool, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (bool, error) {
-		tag, err := windowFileBootstrapPermit.Exec(ctx, tx, limit)
-		return tag.RowsAffected() > 0, err
-	})
+	tag, err := store.RunOn(db).ExecStatement(ctx, windowFileBootstrapPermit, limit)
+	return tag.RowsAffected() > 0, err
 }
 func WriteWindowCodeOwners(ctx context.Context, db any, repo, base string, owners deliverydata.WindowCodeOwners) error {
-	return Do(ctx, db, func(tx pgx.Tx) error {
-		_, err := windowCodeOwnersWrite.Exec(ctx, tx, repo, base, owners.Path, owners.Content, owners.Unread)
-		return err
-	})
+	_, err := store.RunOn(db).ExecStatement(ctx, windowCodeOwnersWrite, repo, base, owners.Path, owners.Content, owners.Unread)
+	return err
 }
 func PruneWindowFiles(ctx context.Context, db any, repo string, horizon time.Duration) error {
-	if err := Do(ctx, db, func(tx pgx.Tx) error {
-		_, err := windowFilesPrune.Exec(ctx, tx, repo)
-		return err
-	}); err != nil {
+	if _, err := store.RunOn(db).ExecStatement(ctx, windowFilesPrune, repo); err != nil {
 		return err
 	}
-	if err := Do(ctx, db, func(tx pgx.Tx) error {
-		_, err := windowFileFailuresPrune.Exec(ctx, tx, repo)
-		return err
-	}); err != nil {
+	if _, err := store.RunOn(db).ExecStatement(ctx, windowFileFailuresPrune, repo); err != nil {
 		return err
 	}
-	return Do(ctx, db, func(tx pgx.Tx) error {
-		_, err := windowForcePushesPrune.Exec(ctx, tx, repo, horizon)
-		return err
-	})
+	_, err := store.RunOn(db).ExecStatement(ctx, windowForcePushesPrune, repo, horizon)
+	return err
 }
 func ReadAgedWindowFiles(ctx context.Context, db any, repos []string, checkName string, maxAge time.Duration, limit int) ([]deliverydata.HeadRecord, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.HeadRecord, error) {
-		rows, err := windowAgedFilesRead.Query(ctx, tx, repos, checkName, maxAge, limit)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.HeadRecord, error) {
-			var h deliverydata.HeadRecord
-			err := row.Scan(&h.Repo, &h.Number, &h.HeadSHA, &h.BaseRef)
-			return h, err
-		})
+	rows, err := store.RunOn(db).QueryStatement(ctx, windowAgedFilesRead, repos, checkName, maxAge, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.HeadRecord, error) {
+		var h deliverydata.HeadRecord
+		err := row.Scan(&h.Repo, &h.Number, &h.HeadSHA, &h.BaseRef)
+		return h, err
 	})
 }
 func ReadWindowFileFailures(ctx context.Context, db any, repo string) ([]deliverydata.WindowFileFailure, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.WindowFileFailure, error) {
-		rows, err := windowFileFailuresRead.Query(ctx, tx, repo)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.WindowFileFailure, error) {
-			var f deliverydata.WindowFileFailure
-			err := row.Scan(&f.Number, &f.Head, &f.Base, &f.FailedAt)
-			return f, err
-		})
+	rows, err := store.RunOn(db).QueryStatement(ctx, windowFileFailuresRead, repo)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.WindowFileFailure, error) {
+		var f deliverydata.WindowFileFailure
+		err := row.Scan(&f.Number, &f.Head, &f.Base, &f.FailedAt)
+		return f, err
 	})
 }
 func ReadApprovedWindowFileHeads(ctx context.Context, db any, repo string, numbers []int) ([]deliverydata.HeadRecord, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.HeadRecord, error) {
-		rows, err := windowApprovedFileHeads.Query(ctx, tx, repo, numbers)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.HeadRecord, error) {
-			h := deliverydata.HeadRecord{Repo: repo, State: "open"}
-			err := row.Scan(&h.Number, &h.HeadSHA, &h.HeadRef, &h.BaseRef)
-			return h, err
-		})
+	rows, err := store.RunOn(db).QueryStatement(ctx, windowApprovedFileHeads, repo, numbers)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.HeadRecord, error) {
+		h := deliverydata.HeadRecord{Repo: repo, State: "open"}
+		err := row.Scan(&h.Number, &h.HeadSHA, &h.HeadRef, &h.BaseRef)
+		return h, err
 	})
 }
 func ReadWindowCodeOwnersRequirement(ctx context.Context, db any, repo string) (found, codeOwners bool, required []string, err error) {
-	type req struct {
-		Found, CodeOwners bool
-		Required          []string
+	err = store.RunOn(db).QueryRowStatement(ctx, windowCodeOwnersRequired, repo).Scan(&codeOwners, &required)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false, nil, nil
 	}
-	r, err := WithTx(ctx, db, func(tx pgx.Tx) (req, error) {
-		var r req
-		err := windowCodeOwnersRequired.QueryRow(ctx, tx, repo).Scan(&r.CodeOwners, &r.Required)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return r, nil
-		}
-		r.Found = err == nil
-		return r, err
-	})
-	return r.Found, r.CodeOwners, r.Required, err
+	return err == nil, codeOwners, required, err
 }
 func RecordWindowFileFailure(ctx context.Context, db any, repo string, number int, head, base string) error {
-	return Do(ctx, db, func(tx pgx.Tx) error {
-		_, err := windowFileFailureRecord.Exec(ctx, tx, repo, number, head, base)
-		return err
-	})
+	_, err := store.RunOn(db).ExecStatement(ctx, windowFileFailureRecord, repo, number, head, base)
+	return err
 }
 func ReadWindowFileState(ctx context.Context, db any, repo string, number int, head, base string, aged bool) (deliverydata.WindowFileRead, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (deliverydata.WindowFileRead, error) {
-		var r deliverydata.WindowFileRead
-		err := windowFileReadState.QueryRow(ctx, tx, repo, number, head, base, aged).Scan(&r.Started, &r.Current, &r.Counts, &r.CatchUp)
-		return r, err
-	})
+	var r deliverydata.WindowFileRead
+	err := store.RunOn(db).QueryRowStatement(ctx, windowFileReadState, repo, number, head, base, aged).Scan(&r.Started, &r.Current, &r.Counts, &r.CatchUp)
+	return r, err
 }
 func WriteWindowFiles(ctx context.Context, db any, args ...any) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := windowFilesWrite.Exec(ctx, tx, args...); return err })
+	_, err := store.RunOn(db).ExecStatement(ctx, windowFilesWrite, args...)
+	return err
 }
 func ReplaceAgedWindowFiles(ctx context.Context, tx pgx.Tx, args ...any) (bool, error) {
 	var wrote bool
@@ -190,27 +160,22 @@ func ReplaceAgedWindowFiles(ctx context.Context, tx pgx.Tx, args ...any) (bool, 
 	return wrote, err
 }
 func ReadWindowCodeOwners(ctx context.Context, db any, repo string) (*deliverydata.WindowCodeOwners, []deliverydata.WindowFileRow, error) {
-	owners, err := WithTx(ctx, db, func(tx pgx.Tx) (*deliverydata.WindowCodeOwners, error) {
-		var owners deliverydata.WindowCodeOwners
-		err := windowCodeOwnersRead.QueryRow(ctx, tx, repo).Scan(&owners.Path, &owners.Content, &owners.Unread)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil
-		}
-		return &owners, err
-	})
-	if err != nil {
+	run := store.RunOn(db)
+	owners := new(deliverydata.WindowCodeOwners)
+	err := run.QueryRowStatement(ctx, windowCodeOwnersRead, repo).Scan(&owners.Path, &owners.Content, &owners.Unread)
+	if errors.Is(err, pgx.ErrNoRows) {
+		owners = nil
+	} else if err != nil {
 		return nil, nil, err
 	}
-	files, err := WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.WindowFileRow, error) {
-		rows, err := windowCurrentFilesRead.Query(ctx, tx, repo)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.WindowFileRow, error) {
-			var f deliverydata.WindowFileRow
-			err := row.Scan(&f.Number, &f.Head, &f.Base, &f.Files, &f.Unread)
-			return f, err
-		})
+	rows, err := run.QueryStatement(ctx, windowCurrentFilesRead, repo)
+	if err != nil {
+		return owners, nil, err
+	}
+	files, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.WindowFileRow, error) {
+		var f deliverydata.WindowFileRow
+		err := row.Scan(&f.Number, &f.Head, &f.Base, &f.Files, &f.Unread)
+		return f, err
 	})
 	return owners, files, err
 }

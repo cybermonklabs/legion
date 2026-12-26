@@ -228,14 +228,12 @@ func CompletedHeadCredit(ctx context.Context, tx pgx.Tx, repo string, number int
 
 // GoneHeadRepository preserves the explicit nobody verdict of a stored head.
 func GoneHeadRepository(ctx context.Context, db any, repo string, number int) (string, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (string, error) {
-		var creditsNobody bool
-		if err := goneHeadRepositoryStatement.QueryRow(ctx, tx, repo, number).Scan(&creditsNobody); err != nil {
-			return "", fmt.Errorf("read the head row of %s#%d: %w", repo, number, err)
-		}
-		if creditsNobody {
-			return "", nil
-		}
-		return repo, nil
-	})
+	var creditsNobody bool
+	if err := store.RunOn(db).QueryRowStatement(ctx, goneHeadRepositoryStatement, repo, number).Scan(&creditsNobody); err != nil {
+		return "", fmt.Errorf("read the head row of %s#%d: %w", repo, number, err)
+	}
+	if creditsNobody {
+		return "", nil
+	}
+	return repo, nil
 }

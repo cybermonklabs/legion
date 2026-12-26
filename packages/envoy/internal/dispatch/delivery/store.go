@@ -101,17 +101,17 @@ func readBackfillProgress(ctx context.Context, pool *store.Pool, step, scope str
 
 func UpsertPullRequest(ctx context.Context, pool *store.Pool, pr deliverydata.DeliveryPullRequest) error {
 	return appliedOnce(ctx, pool, effectPullRequest, func(db any) error {
-		return deliverystore.Do(ctx, db, func(tx pgx.Tx) error { return upsertPullRequestRow(ctx, tx, pr, false, nil) })
+		return upsertPullRequestRow(ctx, db, pr, false, nil)
 	})
 }
 
-func upsertPullRequestRow(ctx context.Context, tx pgx.Tx, pr deliverydata.DeliveryPullRequest, stale bool, mergeEventAt *time.Time) error {
-	return deliverystore.UpsertPullRequestRow(ctx, tx, pr, stale, mergeEventAt)
+func upsertPullRequestRow(ctx context.Context, db any, pr deliverydata.DeliveryPullRequest, stale bool, mergeEventAt *time.Time) error {
+	return deliverystore.UpsertPullRequestRow(ctx, db, pr, stale, mergeEventAt)
 }
 
 func UpsertRun(ctx context.Context, pool *store.Pool, run deliverydata.DeliveryRun) error {
 	return appliedOnce(ctx, pool, effectRun, func(db any) error {
-		return deliverystore.Do(ctx, db, func(tx pgx.Tx) error { return deliverystore.UpsertRun(ctx, tx, run) })
+		return deliverystore.UpsertRun(ctx, db, run)
 	})
 }
 
@@ -163,22 +163,20 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 		write.Names[i], write.Started[i], write.Completed[i], write.Conclusions[i], write.Steps[i], write.StepConclusions[i] = row.name, row.startedAt, row.completedAt, row.conclusion, row.applyStep, row.applyStepConclusion
 	}
 	writeJobs := func(db any) error {
-		return deliverystore.Do(ctx, db, func(tx pgx.Tx) error {
-			found, current, proved, err := deliverystore.StoreRunJobs(ctx, tx, repo, runID, write)
-			if err != nil {
-				return err
-			}
-			if !found {
-				return fmt.Errorf("write the jobs of run %d of %s: %w", runID, repo, deliverystore.ErrRunGone)
-			}
-			if !current {
-				return fmt.Errorf("write the jobs of attempt %s of run %d of %s: %w", attemptText(attempt), runID, repo, deliverystore.ErrRunAttemptMoved)
-			}
-			if final && proved {
-				return deliverystore.RecordRunJobsDigest(ctx, tx, repo, runID)
-			}
-			return nil
-		})
+		found, current, proved, err := deliverystore.StoreRunJobs(ctx, db, repo, runID, write)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("write the jobs of run %d of %s: %w", runID, repo, deliverystore.ErrRunGone)
+		}
+		if !current {
+			return fmt.Errorf("write the jobs of attempt %s of run %d of %s: %w", attemptText(attempt), runID, repo, deliverystore.ErrRunAttemptMoved)
+		}
+		if final && proved {
+			return deliverystore.RecordRunJobsDigest(ctx, db, repo, runID)
+		}
+		return nil
 	}
 	if !final {
 		return appliedOnce(ctx, pool, effectRunJobs, writeJobs)

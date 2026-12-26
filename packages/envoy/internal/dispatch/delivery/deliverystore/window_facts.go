@@ -3,6 +3,7 @@ package deliverystore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -105,89 +106,83 @@ func AskWindowApprovalCheck(ctx context.Context, tx pgx.Tx, args ...any) (bool, 
 	return tag.RowsAffected() > 0, err
 }
 func RecordWindowMergeGroup(ctx context.Context, db any, destroyed bool, args ...any) (bool, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (bool, error) {
-		if destroyed {
-			tag, err := windowMergeGroupDestroy.Exec(ctx, tx, args...)
-			return tag.RowsAffected() > 0, err
-		}
-		tag, err := windowMergeGroupCreate.Exec(ctx, tx, args...)
+	if destroyed {
+		tag, err := store.RunOn(db).ExecStatement(ctx, windowMergeGroupDestroy, args...)
 		return tag.RowsAffected() > 0, err
-	})
+	}
+	tag, err := store.RunOn(db).ExecStatement(ctx, windowMergeGroupCreate, args...)
+	return tag.RowsAffected() > 0, err
 }
 func OweWindowCodeOwners(ctx context.Context, db any, args ...any) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := windowCodeOwnersOwe.Exec(ctx, tx, args...); return err })
+	_, err := store.RunOn(db).ExecStatement(ctx, windowCodeOwnersOwe, args...)
+	return err
 }
 func MoveWindowBase(ctx context.Context, db any, args ...any) (bool, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (bool, error) {
-		tag, err := windowBaseMove.Exec(ctx, tx, args...)
-		return tag.RowsAffected() > 0, err
-	})
+	tag, err := store.RunOn(db).ExecStatement(ctx, windowBaseMove, args...)
+	return tag.RowsAffected() > 0, err
 }
-func LockWindowBase(ctx context.Context, tx pgx.Tx, repo string) error {
-	return windowBaseLock.ExecLockWait(ctx, tx, "merge_window_base:"+repo)
+
+// LockWindowBase waits for the repository's base lock and holds it to the end of the caller's
+// transaction. On the pool it holds nothing past its answer: it only waits out the current holder.
+func LockWindowBase(ctx context.Context, db any, repo string) error {
+	key := "merge_window_base:" + repo
+	switch db := db.(type) {
+	case *store.Pool:
+		return db.ExecLockWaitStatement(ctx, windowBaseLock, key)
+	case pgx.Tx:
+		return windowBaseLock.ExecLockWait(ctx, db, key)
+	}
+	return fmt.Errorf("delivery store: %T is neither the store's pool nor a transaction", db)
 }
+
 func MarkWindowBaseForcePush(ctx context.Context, db any, args ...any) (bool, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (bool, error) {
-		var wrote bool
-		err := windowBaseForcePush.QueryRow(ctx, tx, args...).Scan(&wrote, nil)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
-		}
-		return wrote, err
-	})
+	var wrote bool
+	err := store.RunOn(db).QueryRowStatement(ctx, windowBaseForcePush, args...).Scan(&wrote, nil)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return wrote, err
 }
 func ReadWindowRepository(ctx context.Context, db any, repo string) (*deliverydata.WindowRepository, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (*deliverydata.WindowRepository, error) {
-		var r deliverydata.WindowRepository
-		var queue *bool
-		err := windowRepositoryRead.QueryRow(ctx, tx, repo).Scan(&r.Repo, &r.DefaultBranch, &r.BaseSHA, &r.RequiredChecks, &r.ReadAt,
-			&r.Rules.CheckApps, &queue, &r.Reviews.Approvals, &r.Reviews.CodeOwners, &r.Reviews.LastPushApproval,
-			&r.Reviews.ThreadResolution, &r.Reviews.RequiredReviewers, &r.ReviewsRead, &r.Private, &r.GitHubReadinessCompleteAt)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil
-		}
-		r.Rules.Read, r.Rules.MergeQueue = queue != nil, queue != nil && *queue
-		return &r, err
-	})
+	var r deliverydata.WindowRepository
+	var queue *bool
+	err := store.RunOn(db).QueryRowStatement(ctx, windowRepositoryRead, repo).Scan(&r.Repo, &r.DefaultBranch, &r.BaseSHA, &r.RequiredChecks, &r.ReadAt,
+		&r.Rules.CheckApps, &queue, &r.Reviews.Approvals, &r.Reviews.CodeOwners, &r.Reviews.LastPushApproval,
+		&r.Reviews.ThreadResolution, &r.Reviews.RequiredReviewers, &r.ReviewsRead, &r.Private, &r.GitHubReadinessCompleteAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	r.Rules.Read, r.Rules.MergeQueue = queue != nil, queue != nil && *queue
+	return &r, err
 }
 func ReadWindowGroups(ctx context.Context, db any, repo string) ([]string, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]string, error) {
-		rows, err := windowGroupsRead.Query(ctx, tx, repo)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
-			var head string
-			err := row.Scan(&head)
-			return head, err
-		})
+	rows, err := store.RunOn(db).QueryStatement(ctx, windowGroupsRead, repo)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+		var head string
+		err := row.Scan(&head)
+		return head, err
 	})
 }
 func ReadWindowQueue(ctx context.Context, db any, repo string) (*time.Time, []deliverydata.WindowQueueEntry, error) {
-	type read struct {
-		At      *time.Time
-		Entries []deliverydata.WindowQueueEntry
+	var at *time.Time
+	var entries []deliverydata.WindowQueueEntry
+	err := store.RunOn(db).QueryRowStatement(ctx, windowQueueRead, repo).Scan(&at, &entries)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, nil
 	}
-	r, err := WithTx(ctx, db, func(tx pgx.Tx) (read, error) {
-		var r read
-		err := windowQueueRead.QueryRow(ctx, tx, repo).Scan(&r.At, &r.Entries)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return r, nil
-		}
-		return r, err
-	})
-	return r.At, r.Entries, err
+	return at, entries, err
 }
 func ReadWindowReviews(ctx context.Context, db any, repo string) ([]deliverydata.WindowReviewRow, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.WindowReviewRow, error) {
-		rows, err := windowReviewsRead.Query(ctx, tx, repo)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.WindowReviewRow, error) {
-			r := deliverydata.WindowReviewRow{Review: deliverydata.PullRequestReview{Repo: repo}}
-			err := row.Scan(&r.Review.Number, &r.Review.Reviewer, &r.Review.ReviewID, &r.Review.State, &r.Review.CommitSHA, &r.Review.SubmittedAt, &r.Unconfirmed)
-			return r, err
-		})
+	rows, err := store.RunOn(db).QueryStatement(ctx, windowReviewsRead, repo)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.WindowReviewRow, error) {
+		r := deliverydata.WindowReviewRow{Review: deliverydata.PullRequestReview{Repo: repo}}
+		err := row.Scan(&r.Review.Number, &r.Review.Reviewer, &r.Review.ReviewID, &r.Review.State, &r.Review.CommitSHA, &r.Review.SubmittedAt, &r.Unconfirmed)
+		return r, err
 	})
 }

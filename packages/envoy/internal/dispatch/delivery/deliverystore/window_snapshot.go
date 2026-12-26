@@ -33,15 +33,13 @@ func ReadMergeBotClaimedHeads(ctx context.Context, db any, repo, issue string, b
 	if broadOpen == nil {
 		broadOpen = []int{}
 	}
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.AttributedHead, error) {
-		rows, err := windowClaimedHeads.Query(ctx, tx, repo, issue, broadOpen, requested)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.AttributedHead, error) {
-			h := deliverydata.AttributedHead{Open: true}
-			err := row.Scan(&h.Repo, &h.Number, &h.HeadSHA, &h.HeadRef, &h.CheckedAt, &h.EventAt, &h.InRepo)
-			return h, err
-		})
+	rows, err := store.RunOn(db).QueryStatement(ctx, windowClaimedHeads, repo, issue, broadOpen, requested)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.AttributedHead, error) {
+		h := deliverydata.AttributedHead{Open: true}
+		err := row.Scan(&h.Repo, &h.Number, &h.HeadSHA, &h.HeadRef, &h.CheckedAt, &h.EventAt, &h.InRepo)
+		return h, err
 	})
 }

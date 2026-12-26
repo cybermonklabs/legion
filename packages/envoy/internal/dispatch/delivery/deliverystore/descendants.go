@@ -59,10 +59,8 @@ func SeedJobs(ctx context.Context, db *store.Pool, project, repo string, ids []i
 	})
 }
 func RecordLinearDeploys(ctx context.Context, db *store.Pool, repo string, runs []int64, commits []string, at []time.Time, actor json.RawMessage) error {
-	return Do(ctx, db, func(tx pgx.Tx) error {
-		_, err := recordLinearDeploys.Exec(ctx, tx, repo, runs, commits, at, actor)
-		return err
-	})
+	_, err := db.ExecStatement(ctx, recordLinearDeploys, repo, runs, commits, at, actor)
+	return err
 }
 
 type LinearMergedPullRequest struct {
@@ -72,27 +70,21 @@ type LinearMergedPullRequest struct {
 }
 
 func LinearMergedPullRequests(ctx context.Context, db *store.Pool, repo string) ([]LinearMergedPullRequest, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]LinearMergedPullRequest, error) {
-		rows, err := linearMergedPullRequests.Query(ctx, tx, repo)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, pgx.RowToStructByPos[LinearMergedPullRequest])
-	})
+	rows, err := db.QueryStatement(ctx, linearMergedPullRequests, repo)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[LinearMergedPullRequest])
 }
 func AttributeLinearPullRequests(ctx context.Context, db *store.Pool, repo string, numbers []int32, merges []string, merged []time.Time, runs []int64) error {
-	return Do(ctx, db, func(tx pgx.Tx) error {
-		_, err := attributeLinearPullRequests.Exec(ctx, tx, repo, numbers, merges, merged, runs)
-		return err
-	})
+	_, err := db.ExecStatement(ctx, attributeLinearPullRequests, repo, numbers, merges, merged, runs)
+	return err
 }
 
 type GitHubHead struct{ SHA, State, Title string }
 
 func GitHubPullRequestHead(ctx context.Context, db store.Queryer, repo string, number int) (GitHubHead, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (GitHubHead, error) {
-		var head GitHubHead
-		err := githubPullRequestHead.QueryRow(ctx, tx, repo, number).Scan(&head.SHA, &head.State, &head.Title)
-		return head, err
-	})
+	var head GitHubHead
+	err := store.RunOn(db).QueryRowStatement(ctx, githubPullRequestHead, repo, number).Scan(&head.SHA, &head.State, &head.Title)
+	return head, err
 }

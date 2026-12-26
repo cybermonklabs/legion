@@ -23,42 +23,28 @@ var windowEventWrite = store.NewStatement("delivery.windowEventWrite", `with sta
 	on conflict do nothing`, store.Write)
 
 func ReadWindowRequiredChecks(ctx context.Context, db any, repo string, number int, head string) ([]string, map[string][]int64, bool, error) {
-	type read struct {
-		Required []string
-		Apps     map[string][]int64
-		Found    bool
+	var required []string
+	var apps map[string][]int64
+	err := store.RunOn(db).QueryRowStatement(ctx, windowRequiredChecksRead, repo, number, head).Scan(&required, &apps)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, false, nil
 	}
-	r, err := WithTx(ctx, db, func(tx pgx.Tx) (read, error) {
-		var r read
-		err := windowRequiredChecksRead.QueryRow(ctx, tx, repo, number, head).Scan(&r.Required, &r.Apps)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return r, nil
-		}
-		r.Found = err == nil
-		return r, err
-	})
-	return r.Required, r.Apps, r.Found, err
+	return required, apps, err == nil, err
 }
 func ReadWindowFormerBase(ctx context.Context, db any, repo string, number int, at *time.Time) (string, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (string, error) {
-		var base string
-		err := windowFormerBaseRead.QueryRow(ctx, tx, repo, number, at).Scan(&base)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", nil
-		}
-		return base, err
-	})
+	var base string
+	err := store.RunOn(db).QueryRowStatement(ctx, windowFormerBaseRead, repo, number, at).Scan(&base)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return base, err
 }
 func WindowOnDefaultBranch(ctx context.Context, db any, repo, ref string) (bool, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (bool, error) {
-		var onDefault bool
-		err := windowOnDefaultBranch.QueryRow(ctx, tx, repo, ref).Scan(&onDefault)
-		return onDefault, err
-	})
+	var onDefault bool
+	err := store.RunOn(db).QueryRowStatement(ctx, windowOnDefaultBranch, repo, ref).Scan(&onDefault)
+	return onDefault, err
 }
 func WriteWindowEvent(ctx context.Context, db any, repo string, number int, head, kind, id string, at *time.Time, dedupe bool) error {
-	return Do(ctx, db, func(tx pgx.Tx) error {
-		_, err := windowEventWrite.Exec(ctx, tx, repo, number, head, kind, id, at, dedupe)
-		return err
-	})
+	_, err := store.RunOn(db).ExecStatement(ctx, windowEventWrite, repo, number, head, kind, id, at, dedupe)
+	return err
 }

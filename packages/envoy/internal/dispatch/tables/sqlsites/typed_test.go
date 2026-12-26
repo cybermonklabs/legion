@@ -95,6 +95,61 @@ func Write(ctx context.Context, tx pgx.Tx) {
 	}
 }
 
+func TestSQLOwnerJudgesATypedPoolEntryByItsDeclaration(t *testing.T) {
+	fixture := newTypedFixture(t)
+	const declared = `import "context"
+import "github.com/jackc/pgx/v5"
+import "github.com/sjawhar/envoy/internal/dispatch/store"
+var _ pgx.Rows
+var remove = store.NewStatement("alpha.remove", "delete from entries", store.Write)
+var hold = store.NewStatement("alpha.hold", "select pg_advisory_xact_lock(1)", store.Lock)
+type entries interface { ExecStatement(context.Context, store.Statement, ...any) (int, error) }
+type wider struct { *store.Pool }
+type lookalike struct {}
+func (lookalike) ExecStatement(context.Context, store.Statement, ...any) {}
+`
+	for _, test := range []struct {
+		name, body, refused string
+		executions          int
+	}{
+		{"each entry", `func Use(ctx context.Context, db *store.Pool) {
+ db.ExecStatement(ctx, remove); db.QueryStatement(ctx, remove); db.QueryRowStatement(ctx, remove); db.ExecLockWaitStatement(ctx, hold)
+}`, "", 4},
+		{"an interface", `func Use(ctx context.Context, db entries) { db.ExecStatement(ctx, remove) }`, "", 1},
+		{"a promoted method", `func Use(ctx context.Context, db wider) { db.ExecStatement(ctx, remove) }`, "", 1},
+		{"a method expression", `func Use(ctx context.Context, db *store.Pool) { (*store.Pool).ExecStatement(db, ctx, remove) }`, "", 1},
+		{"a method value", `func Use(ctx context.Context, db *store.Pool) { run := db.ExecStatement; run(ctx, remove) }`, "SQL method value", 1},
+		{"a parameter's statement", `func Use(ctx context.Context, db *store.Pool, statement store.Statement) { db.ExecStatement(ctx, statement) }`, "no package-level declaration", 1},
+		{"a statement built in place", `func Use(ctx context.Context, db *store.Pool) { db.ExecStatement(ctx, store.NewStatement("alpha.local", "delete from entries", store.Write)) }`, "package-level declaration", 1},
+		{"the pool's own call", `func Use(ctx context.Context, db *store.Pool) { db.Exec(ctx, remove.SQL()) }`, "raw SQL execution", 1},
+		{"the pool's raw batch", `func Use(ctx context.Context, db *store.Pool, batch *pgx.Batch) { db.SendBatch(ctx, batch) }`, "raw batch execution", 1},
+		{"raw SQL in an argument", `func Use(ctx context.Context, db *store.Pool) { db.ExecStatement(ctx, remove, db.QueryRow(ctx, remove.SQL())) }`, "raw SQL execution", 2},
+		{"an unrelated method", `func Use(ctx context.Context, db lookalike) { db.ExecStatement(ctx, remove) }`, "", 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result := fixture.scan(t, declared+test.body)
+			var details []string
+			executions := 0
+			for _, site := range result.Sites {
+				if site.Key.Rule == "untyped" {
+					details = append(details, site.Detail)
+				}
+			}
+			for _, site := range result.Inventory {
+				if site.Kind == "execution" {
+					executions++
+				}
+			}
+			if test.refused == "" && len(details) != 0 || test.refused != "" && !slices.ContainsFunc(details, func(detail string) bool { return strings.Contains(detail, test.refused) }) {
+				t.Fatalf("untyped findings = %q, want %q", details, test.refused)
+			}
+			if executions != test.executions {
+				t.Fatalf("the inventory holds %d executions, want %d: %+v", executions, test.executions, result.Inventory)
+			}
+		})
+	}
+}
+
 func TestAFragmentCannotNameAWriteTarget(t *testing.T) {
 	fixture := newTypedFixture(t)
 	for _, test := range []struct {

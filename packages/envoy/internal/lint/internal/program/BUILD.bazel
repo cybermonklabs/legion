@@ -16,6 +16,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/graphcensus/censustest",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
+        "//packages/envoy/internal/dispatch/tables",
         "//packages/envoy/internal/lint/internal/astread",
         "//packages/envoy/internal/lint/internal/report",
         "//packages/envoy/internal/lint/internal/routes",

@@ -46,30 +46,20 @@ var answeredCommitPullsStatement = store.NewStatement("delivery.answeredCommitPu
 
 // ReadBranchCommit reads a persisted branch-membership answer.
 func ReadBranchCommit(ctx context.Context, db any, repoFull, branch, sha string) (deliverydata.BranchCommit, bool, error) {
-	type result struct {
-		answer deliverydata.BranchCommit
-		found  bool
+	var answer deliverydata.BranchCommit
+	err := store.RunOn(db).QueryRowStatement(ctx, readBranchCommitStatement, repoFull, branch, sha).Scan(&answer.OnBranch, &answer.CheckedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return deliverydata.BranchCommit{}, false, nil
 	}
-	read, err := WithTx(ctx, db, func(tx pgx.Tx) (result, error) {
-		var answer deliverydata.BranchCommit
-		err := readBranchCommitStatement.QueryRow(ctx, tx, repoFull, branch, sha).Scan(&answer.OnBranch, &answer.CheckedAt)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return result{}, nil
-		}
-		return result{answer: answer, found: err == nil}, err
-	})
 	if err != nil {
 		return deliverydata.BranchCommit{}, false, fmt.Errorf("read whether %s@%s is on %s: %w", repoFull, sha, branch, err)
 	}
-	return read.answer, read.found, nil
+	return answer, true, nil
 }
 
 // WriteBranchCommit preserves an affirmative branch-membership answer permanently.
 func WriteBranchCommit(ctx context.Context, db any, repoFull, branch, sha string, onBranch bool, now time.Time) error {
-	err := Do(ctx, db, func(tx pgx.Tx) error {
-		_, err := writeBranchCommitStatement.Exec(ctx, tx, repoFull, branch, sha, onBranch, now)
-		return err
-	})
+	_, err := store.RunOn(db).ExecStatement(ctx, writeBranchCommitStatement, repoFull, branch, sha, onBranch, now)
 	if err != nil {
 		return fmt.Errorf("record whether %s@%s is on %s: %w", repoFull, sha, branch, err)
 	}
@@ -78,16 +68,12 @@ func WriteBranchCommit(ctx context.Context, db any, repoFull, branch, sha string
 
 // ReadCommitHolds reads a cached immutable commit-containment answer.
 func ReadCommitHolds(ctx context.Context, db any, repo, commit, merge string) (bool, bool, error) {
-	type result struct{ holds, found bool }
-	read, err := WithTx(ctx, db, func(tx pgx.Tx) (result, error) {
-		var holds bool
-		err := readCommitHoldsStatement.QueryRow(ctx, tx, repo, commit, merge).Scan(&holds)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return result{}, nil
-		}
-		return result{holds: holds, found: err == nil}, err
-	})
-	return read.holds, read.found, err
+	var holds bool
+	err := store.RunOn(db).QueryRowStatement(ctx, readCommitHoldsStatement, repo, commit, merge).Scan(&holds)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false, nil
+	}
+	return holds, err == nil, err
 }
 
 // WriteCommitHolds records an immutable commit-containment answer in a detached transaction.
@@ -132,34 +118,32 @@ func EndCommitPullReads(ctx context.Context, tx pgx.Tx, repo, sha string) error 
 
 // AnsweredCommitPulls returns the earliest unexpired answer across repository spellings.
 func AnsweredCommitPulls(ctx context.Context, db any, shas []string, now time.Time, settledFor time.Duration) (map[[2]string]bool, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (map[[2]string]bool, error) {
-		rows, err := answeredCommitPullsStatement.Query(ctx, tx, now, shas)
-		if err != nil {
-			return nil, fmt.Errorf("read the answered reads of %d commits: %w", len(shas), err)
-		}
-		type answer struct {
-			repo, sha string
-			until     time.Time
-		}
-		answers, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (answer, error) {
-			var answer answer
-			err := row.Scan(&answer.repo, &answer.sha, &answer.until)
-			return answer, err
-		})
-		if err != nil {
-			return nil, fmt.Errorf("read the answered reads of %d commits: %w", len(shas), err)
-		}
-		earliest := map[[2]string]time.Time{}
-		for _, answer := range answers {
-			pair := [2]string{strings.ToLower(answer.repo), answer.sha}
-			if first, found := earliest[pair]; !found || answer.until.Before(first) {
-				earliest[pair] = answer.until
-			}
-		}
-		answered := make(map[[2]string]bool, len(earliest))
-		for pair, until := range earliest {
-			answered[pair] = until.After(now.Add(settledFor))
-		}
-		return answered, nil
+	rows, err := store.RunOn(db).QueryStatement(ctx, answeredCommitPullsStatement, now, shas)
+	if err != nil {
+		return nil, fmt.Errorf("read the answered reads of %d commits: %w", len(shas), err)
+	}
+	type answer struct {
+		repo, sha string
+		until     time.Time
+	}
+	answers, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (answer, error) {
+		var answer answer
+		err := row.Scan(&answer.repo, &answer.sha, &answer.until)
+		return answer, err
 	})
+	if err != nil {
+		return nil, fmt.Errorf("read the answered reads of %d commits: %w", len(shas), err)
+	}
+	earliest := map[[2]string]time.Time{}
+	for _, answer := range answers {
+		pair := [2]string{strings.ToLower(answer.repo), answer.sha}
+		if first, found := earliest[pair]; !found || answer.until.Before(first) {
+			earliest[pair] = answer.until
+		}
+	}
+	answered := make(map[[2]string]bool, len(earliest))
+	for pair, until := range earliest {
+		answered[pair] = until.After(now.Add(settledFor))
+	}
+	return answered, nil
 }

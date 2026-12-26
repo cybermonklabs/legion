@@ -44,6 +44,24 @@ func (s Statement) QueueLockWait(*Batch, string, ...any) {}
 // QueueWriteLockWait joins a write phase with its role-default bracket.
 func (s Statement) QueueWriteLockWait(*WriteBatch, string, ...any) {}
 
+// Pool runs declared operations outside a transaction.
+type Pool struct{}
+
+// Exec runs an operation's text without lifting a role default.
+func (*Pool) Exec(context.Context, string, ...any) {}
+
+// ExecStatement runs an operation without lifting a role default.
+func (*Pool) ExecStatement(context.Context, Statement, ...any) {}
+
+// QueryStatement reads rows without lifting a role default.
+func (*Pool) QueryStatement(context.Context, Statement, ...any) {}
+
+// QueryRowStatement reads a row without lifting a role default.
+func (*Pool) QueryRowStatement(context.Context, Statement, ...any) {}
+
+// ExecLockWaitStatement lifts a role default for an operation.
+func (*Pool) ExecLockWaitStatement(context.Context, Statement, ...any) {}
+
 // Batch holds declared operations.
 type Batch struct{}
 

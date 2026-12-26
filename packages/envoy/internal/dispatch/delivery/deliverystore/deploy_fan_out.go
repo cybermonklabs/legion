@@ -64,11 +64,9 @@ func AdvanceDeployFanOutCursor(ctx context.Context, tx pgx.Tx, id int64, cursor 
 
 // LiveCheckIssues returns open issues with active production or graph checks for the repository and program past after.
 func LiveCheckIssues(ctx context.Context, db store.Queryer, repo, program, after string, limit int) ([]string, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]string, error) {
-		rows, err := liveCheckIssues.Query(ctx, tx, program, repo, after, limit)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, pgx.RowTo[string])
-	})
+	rows, err := store.RunOn(db).QueryStatement(ctx, liveCheckIssues, program, repo, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }

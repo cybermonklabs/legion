@@ -100,7 +100,7 @@ func inventoryKind(id typeName, method string, p *types.Var) (ArgumentKind, bool
 	}
 	switch qualifiedType(p.Type()) {
 	case typeName{storePath, "Statement"}:
-		return TypedStatementArgument, id == (typeName{storePath, "Batch"}) && method == "Queue"
+		return TypedStatementArgument, id == (typeName{storePath, "Batch"}) && method == "Queue" || id == (typeName{storePath, "Pool"})
 	case typeName{pgxPath, "Identifier"}:
 		return IdentifierArgument, true
 	case typeName{pgconnPath, "Batch"}:

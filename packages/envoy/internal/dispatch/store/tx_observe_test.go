@@ -293,7 +293,7 @@ func TestACensusOfABatchChargesEachItemItsOwnLocksAndKeepsItsTransaction(t *test
 		defer tx.Rollback(context.Background())
 		var log censusLog
 		statements := []string{"select pg_advisory_xact_lock(7304)", "select 1", "insert into census_batch values (1)"}
-		results := sampleBatch(ctx, log.census(sampler.Sample), queue(statements...), tx, nil)
+		results := sampleDeclaredBatch(ctx, log.census(sampler.Sample), queue(statements...), tx, nil, nil)
 		for _, statement := range statements {
 			if _, err := results.Exec(); err != nil {
 				t.Fatalf("%s: %v", statement, err)

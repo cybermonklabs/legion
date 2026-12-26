@@ -62,43 +62,37 @@ var blockerEvidencePullsStatement = store.NewStatement("delivery.blockerEvidence
 
 // LinkedPullRequests reads explicitly linked pull requests outside the issue's repository.
 func LinkedPullRequests(ctx context.Context, db any, issue string) ([]deliverydata.PullRequestKey, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.PullRequestKey, error) {
-		rows, err := linkedPullRequestsStatement.Query(ctx, tx, issue)
-		if err != nil {
-			return nil, fmt.Errorf("read the pull requests %s links: %w", issue, err)
-		}
-		pulls, err := pgx.CollectRows(rows, scanPullRequestKey)
-		if err != nil {
-			return nil, fmt.Errorf("read the pull requests %s links: %w", issue, err)
-		}
-		return pulls, nil
-	})
+	rows, err := store.RunOn(db).QueryStatement(ctx, linkedPullRequestsStatement, issue)
+	if err != nil {
+		return nil, fmt.Errorf("read the pull requests %s links: %w", issue, err)
+	}
+	pulls, err := pgx.CollectRows(rows, scanPullRequestKey)
+	if err != nil {
+		return nil, fmt.Errorf("read the pull requests %s links: %w", issue, err)
+	}
+	return pulls, nil
 }
 
 // HeadAttributedTo tests the attributed and explicitly linked head sets together.
 func HeadAttributedTo(ctx context.Context, db any, issue, sha string) (bool, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (bool, error) {
-		var found bool
-		if err := headAttributedStatement.QueryRow(ctx, tx, issue, sha).Scan(&found); err != nil {
-			return false, fmt.Errorf("read the pull request heads of %s at %s: %w", issue, sha, err)
-		}
-		return found, nil
-	})
+	var found bool
+	if err := store.RunOn(db).QueryRowStatement(ctx, headAttributedStatement, issue, sha).Scan(&found); err != nil {
+		return false, fmt.Errorf("read the pull request heads of %s at %s: %w", issue, sha, err)
+	}
+	return found, nil
 }
 
 // BlockerEvidencePulls returns each attributed or explicitly linked pull request once.
 func BlockerEvidencePulls(ctx context.Context, db any, issue string) ([]deliverydata.PullRequestKey, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.PullRequestKey, error) {
-		rows, err := blockerEvidencePullsStatement.Query(ctx, tx, issue)
-		if err != nil {
-			return nil, fmt.Errorf("read the blocker pull requests of %s: %w", issue, err)
-		}
-		pulls, err := pgx.CollectRows(rows, scanPullRequestKey)
-		if err != nil {
-			return nil, fmt.Errorf("read the blocker pull requests of %s: %w", issue, err)
-		}
-		return pulls, nil
-	})
+	rows, err := store.RunOn(db).QueryStatement(ctx, blockerEvidencePullsStatement, issue)
+	if err != nil {
+		return nil, fmt.Errorf("read the blocker pull requests of %s: %w", issue, err)
+	}
+	pulls, err := pgx.CollectRows(rows, scanPullRequestKey)
+	if err != nil {
+		return nil, fmt.Errorf("read the blocker pull requests of %s: %w", issue, err)
+	}
+	return pulls, nil
 }
 
 func scanPullRequestKey(row pgx.CollectableRow) (deliverydata.PullRequestKey, error) {

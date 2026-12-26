@@ -46,27 +46,19 @@ func collectShipped(rows pgx.Rows, err error) ([]deliverydata.DeliveryPullReques
 }
 
 func ListPullRequestsInWindow(ctx context.Context, db store.Queryer, from, to time.Time) ([]deliverydata.DeliveryPullRequest, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.DeliveryPullRequest, error) {
-		return collectShipped(pullRequestsInWindow.Query(ctx, tx, from, to, MaxPullRequestsPerWindow))
-	})
+	return collectShipped(store.RunOn(db).QueryStatement(ctx, pullRequestsInWindow, from, to, MaxPullRequestsPerWindow))
 }
 
 func ListPullRequestsMergedBefore(ctx context.Context, db *store.Pool, to time.Time) ([]deliverydata.DeliveryPullRequest, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.DeliveryPullRequest, error) {
-		return collectShipped(pullRequestsMergedBefore.Query(ctx, tx, to))
-	})
+	return collectShipped(db.QueryStatement(ctx, pullRequestsMergedBefore, to))
 }
 
 func ListPullRequestsWaitingAt(ctx context.Context, db *store.Pool, repo string, at time.Time) ([]deliverydata.DeliveryPullRequest, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.DeliveryPullRequest, error) {
-		return collectShipped(pullRequestsWaitingAt.Query(ctx, tx, repo, at, MaxPullRequestsPerWindow))
-	})
+	return collectShipped(db.QueryStatement(ctx, pullRequestsWaitingAt, repo, at, MaxPullRequestsPerWindow))
 }
 
 func EarlierPullRequests(ctx context.Context, db store.Queryer, repo string, runIDs []int64, from time.Time) ([]deliverydata.DeliveryPullRequest, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.DeliveryPullRequest, error) {
-		return collectShipped(earlierPullRequestsRead.Query(ctx, tx, repo, runIDs, from, MaxPullRequestsPerWindow))
-	})
+	return collectShipped(store.RunOn(db).QueryStatement(ctx, earlierPullRequestsRead, repo, runIDs, from, MaxPullRequestsPerWindow))
 }
 
 type pullRequestWindows struct {
@@ -103,12 +95,10 @@ func ListPullRequestsInWindows(ctx context.Context, db store.Queryer, from, to [
 	if len(from) == 0 {
 		return [][]deliverydata.DeliveryPullRequest{}, []*deliverydata.RefusedWindow{}, nil
 	}
-	read, err := WithTx(ctx, db, func(tx pgx.Tx) (pullRequestWindows, error) {
-		rows, err := pullRequestsInWindows.Query(ctx, tx, from, to, MaxPullRequestsPerWindow+1)
-		return boundedPullRequests(len(from), func(w int) *deliverydata.RefusedWindow {
-			return &deliverydata.RefusedWindow{From: from[w], To: to[w], Bound: MaxPullRequestsPerWindow}
-		}, rows, err)
-	})
+	rows, err := store.RunOn(db).QueryStatement(ctx, pullRequestsInWindows, from, to, MaxPullRequestsPerWindow+1)
+	read, err := boundedPullRequests(len(from), func(w int) *deliverydata.RefusedWindow {
+		return &deliverydata.RefusedWindow{From: from[w], To: to[w], Bound: MaxPullRequestsPerWindow}
+	}, rows, err)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -122,12 +112,10 @@ func ListEarlierPullRequests(ctx context.Context, db store.Queryer, repo string,
 			days, ids = append(days, int64(k+1)), append(ids, apply.RunID)
 		}
 	}
-	read, err := WithTx(ctx, db, func(tx pgx.Tx) (pullRequestWindows, error) {
-		rows, err := earlierPullRequestsOnDays.Query(ctx, tx, repo, before, days, ids, MaxPullRequestsPerWindow+1)
-		return boundedPullRequests(len(before), func(k int) *deliverydata.RefusedWindow {
-			return &deliverydata.RefusedWindow{To: before[k], Repo: repo, Bound: MaxPullRequestsPerWindow, Rows: deliverydata.RefusedEarlierPullRequests}
-		}, rows, err)
-	})
+	rows, err := store.RunOn(db).QueryStatement(ctx, earlierPullRequestsOnDays, repo, before, days, ids, MaxPullRequestsPerWindow+1)
+	read, err := boundedPullRequests(len(before), func(k int) *deliverydata.RefusedWindow {
+		return &deliverydata.RefusedWindow{To: before[k], Repo: repo, Bound: MaxPullRequestsPerWindow, Rows: deliverydata.RefusedEarlierPullRequests}
+	}, rows, err)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -135,47 +123,40 @@ func ListEarlierPullRequests(ctx context.Context, db store.Queryer, repo string,
 }
 
 func ListRunsStartedOnDays(ctx context.Context, db store.Queryer, repo string, kind deliverydata.DeliveryRunKind, branch, event string, from, to []time.Time) ([][]deliverydata.DeliveryRun, []*deliverydata.RefusedWindow, error) {
-	type result struct {
-		listed  [][]deliverydata.DeliveryRun
-		refused []*deliverydata.RefusedWindow
+	listed := make([][]deliverydata.DeliveryRun, len(from))
+	refused := make([]*deliverydata.RefusedWindow, len(from))
+	for i := range listed {
+		listed[i] = []deliverydata.DeliveryRun{}
 	}
-	read, err := WithTx(ctx, db, func(tx pgx.Tx) (result, error) {
-		read := result{listed: make([][]deliverydata.DeliveryRun, len(from)), refused: make([]*deliverydata.RefusedWindow, len(from))}
-		for i := range read.listed {
-			read.listed[i] = []deliverydata.DeliveryRun{}
-		}
-		if len(from) == 0 {
-			return read, nil
-		}
-		rows, err := runsStartedOnDays.Query(ctx, tx, repo, string(kind), from, to, branch, event, MaxRunsPerWindow+1)
-		if err != nil {
-			return result{}, err
-		}
-		what := deliverydata.RefusedDeployRuns
-		if kind == deliverydata.DeliveryRunKindPRChecks {
-			what = deliverydata.RefusedPRChecksRuns
-		}
-		_, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (struct{}, error) {
-			var window int
-			run, err := scanRun(row, &window)
-			if err != nil {
-				return struct{}{}, err
-			}
-			w := window - 1
-			if len(read.listed[w]) == MaxRunsPerWindow {
-				read.listed[w] = []deliverydata.DeliveryRun{}
-				read.refused[w] = &deliverydata.RefusedWindow{From: from[w], To: to[w], Repo: repo, Bound: MaxRunsPerWindow, Rows: what}
-			} else {
-				read.listed[w] = append(read.listed[w], run)
-			}
-			return struct{}{}, nil
-		})
-		return read, err
-	})
+	if len(from) == 0 {
+		return listed, refused, nil
+	}
+	rows, err := store.RunOn(db).QueryStatement(ctx, runsStartedOnDays, repo, string(kind), from, to, branch, event, MaxRunsPerWindow+1)
 	if err != nil {
 		return nil, nil, err
 	}
-	return read.listed, read.refused, nil
+	what := deliverydata.RefusedDeployRuns
+	if kind == deliverydata.DeliveryRunKindPRChecks {
+		what = deliverydata.RefusedPRChecksRuns
+	}
+	if _, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (struct{}, error) {
+		var window int
+		run, err := scanRun(row, &window)
+		if err != nil {
+			return struct{}{}, err
+		}
+		w := window - 1
+		if len(listed[w]) == MaxRunsPerWindow {
+			listed[w] = []deliverydata.DeliveryRun{}
+			refused[w] = &deliverydata.RefusedWindow{From: from[w], To: to[w], Repo: repo, Bound: MaxRunsPerWindow, Rows: what}
+		} else {
+			listed[w] = append(listed[w], run)
+		}
+		return struct{}{}, nil
+	}); err != nil {
+		return nil, nil, err
+	}
+	return listed, refused, nil
 }
 
 type DayRunMembership struct{ Apply, Started []int32 }
@@ -185,24 +166,22 @@ type DayRuns struct {
 }
 
 func ReadDaysRuns(ctx context.Context, db *store.Pool, repo string, from, to []time.Time, production deliverydata.Production) (DayRuns, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (DayRuns, error) {
-		rows, err := DaysRuns.Query(ctx, tx, repo, from, to, production.JobNames, production.ApplyStep, MaxRunsPerWindow+1)
+	rows, err := db.QueryStatement(ctx, DaysRuns, repo, from, to, production.JobNames, production.ApplyStep, MaxRunsPerWindow+1)
+	if err != nil {
+		return DayRuns{}, err
+	}
+	read := DayRuns{Runs: []deliverydata.DeliveryRun{}}
+	_, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (struct{}, error) {
+		var days DayRunMembership
+		run, err := scanRun(row, &days.Apply, &days.Started)
 		if err != nil {
-			return DayRuns{}, err
+			return struct{}{}, err
 		}
-		read := DayRuns{Runs: []deliverydata.DeliveryRun{}}
-		_, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (struct{}, error) {
-			var days DayRunMembership
-			run, err := scanRun(row, &days.Apply, &days.Started)
-			if err != nil {
-				return struct{}{}, err
-			}
-			read.Runs = append(read.Runs, run)
-			read.Membership = append(read.Membership, days)
-			return struct{}{}, nil
-		})
-		return read, err
+		read.Runs = append(read.Runs, run)
+		read.Membership = append(read.Membership, days)
+		return struct{}{}, nil
 	})
+	return read, err
 }
 
 func RefuseDayRuns(read DayRuns, repo string, from, to []time.Time) ([]deliverydata.DeliveryRun, []*deliverydata.RefusedWindow) {

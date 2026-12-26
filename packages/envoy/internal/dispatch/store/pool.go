@@ -1306,24 +1306,28 @@ func hold(ctx context.Context) func() {
 // done inside the loop - a publish, a follower lookup, a write per row - is exactly the shape
 // that wedges the pool.
 func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return p.query(ctx, bareCall{sql: sql, args: args})
+}
+
+func (p *Pool) query(ctx context.Context, call bareCall) (pgx.Rows, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	attempt, bound, args, err := bareStatement(ctx, sql, args)
+	attempt, statement, args, err := bareStatement(ctx, call)
 	if err != nil {
 		return nil, err
 	}
 	if cut, ok := asof.CutFrom(ctx); ok {
-		rows, err := p.queryAtCut(ctx, cut, bound, args)
+		rows, err := p.queryAtCut(ctx, cut, statement, args)
 		attempt.refused(err, AtStatement)
 		return protectRows(rows, attempt, nil, nil), err
 	}
-	if rows, err, sampled := p.queryObservedBare(ctx, bound, args, attempt); sampled {
+	if rows, err, sampled := p.queryObservedBare(ctx, statement, args, attempt); sampled {
 		attempt.refused(err, AtStatement)
 		return rows, err
 	}
-	recordUnobserved(classCensus, RanStatement{SQL: bound}, txrecord.UnobservedBare)
-	rows, err := p.pgxFor(ctx).Query(ctx, bound, args...)
+	recordUnobserved(classCensus, statement, txrecord.UnobservedBare)
+	rows, err := p.pgxFor(ctx).Query(ctx, statement.SQL, args...)
 	if err != nil {
 		attempt.refused(err, AtStatement)
 		return nil, err
@@ -1333,46 +1337,54 @@ func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, er
 
 // QueryRow runs a single-row query on a pooled connection.
 func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return p.queryRow(ctx, bareCall{sql: sql, args: args})
+}
+
+func (p *Pool) queryRow(ctx context.Context, call bareCall) pgx.Row {
 	if err := p.guard(ctx); err != nil {
 		return errRow{err: err}
 	}
-	attempt, bound, args, err := bareStatement(ctx, sql, args)
+	attempt, statement, args, err := bareStatement(ctx, call)
 	if err != nil {
 		return errRow{err: err}
 	}
 	if cut, ok := asof.CutFrom(ctx); ok {
-		return protectRow(p.queryRowAtCut(ctx, cut, bound, args), attempt)
+		return protectRow(p.queryRowAtCut(ctx, cut, statement, args), attempt)
 	}
-	if rows, err, sampled := p.queryObservedBare(ctx, bound, args, attempt); sampled {
+	if rows, err, sampled := p.queryObservedBare(ctx, statement, args, attempt); sampled {
 		if err != nil {
 			return protectRow(errRow{err: err}, attempt)
 		}
 		return batchRow{rows: rows}
 	}
-	recordUnobserved(classCensus, RanStatement{SQL: bound}, txrecord.UnobservedBare)
-	return protectRow(p.pgxFor(ctx).QueryRow(ctx, bound, args...), attempt)
+	recordUnobserved(classCensus, statement, txrecord.UnobservedBare)
+	return protectRow(p.pgxFor(ctx).QueryRow(ctx, statement.SQL, args...), attempt)
 }
 
 // Exec runs a statement on a pooled connection.
 func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	return p.exec(ctx, bareCall{sql: sql, args: args})
+}
+
+func (p *Pool) exec(ctx context.Context, call bareCall) (pgconn.CommandTag, error) {
 	if err := p.guard(ctx); err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	attempt, bound, args, err := bareStatement(ctx, sql, args)
+	attempt, statement, args, err := bareStatement(ctx, call)
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
 	var tag pgconn.CommandTag
 	if cut, ok := asof.CutFrom(ctx); ok {
-		tag, err = p.execAtCut(ctx, cut, bound, args)
-	} else if tx, obs, openErr := p.observeBare(ctx, bound); openErr != nil {
+		tag, err = p.execAtCut(ctx, cut, statement, args)
+	} else if tx, obs, openErr := p.observeBare(ctx, statement); openErr != nil {
 		err = openErr
 	} else if tx != nil {
-		tag, err = tx.Exec(ctx, bound, args...)
+		tag, err = tx.Exec(ctx, statement.SQL, args...)
 		err = obs.finish(tag, err)
 	} else {
-		tag, err = p.pgxFor(ctx).Exec(ctx, bound, args...)
-		recordBareTag(bound, tag, err)
+		tag, err = p.pgxFor(ctx).Exec(ctx, statement.SQL, args...)
+		recordBareTag(statement, tag, err)
 	}
 	attempt.refused(err, AtStatement)
 	return tag, err
@@ -1437,7 +1449,7 @@ func (p *Pool) CopyFrom(
 			return 0, err
 		}
 	}
-	if tx, obs, err := p.observeBare(ctx, statement.SQL); err != nil {
+	if tx, obs, err := p.observeBare(ctx, statement); err != nil {
 		attempt.refused(err, AtStatement)
 		return 0, err
 	} else if tx != nil {
@@ -1453,10 +1465,14 @@ func (p *Pool) CopyFrom(
 
 // SendBatch runs a batch on a pooled connection.
 func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	return p.sendBatch(ctx, batch, nil)
+}
+
+func (p *Pool) sendBatch(ctx context.Context, batch *pgx.Batch, declarations []statementDeclaration) pgx.BatchResults {
 	if err := p.guard(ctx); err != nil {
 		return errBatchResults{err: err}
 	}
-	wrote, err := checkBatch(batch, false)
+	wrote, err := checkDeclaredBatch(batch, false, declarations)
 	if err != nil {
 		return errBatchResults{err: err}
 	}
@@ -1471,14 +1487,14 @@ func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 				replaceWithConflict(batch, i, state)
 				break
 			}
-			recordClassedText(RanStatement{SQL: item.SQL, Class: ClassOf(item.SQL)})
+			recordClassedText(batchStatement(item.SQL, declarations, i))
 		}
 	}
 	if cut, ok := asof.CutFrom(ctx); ok {
 		return guardedBatch{p.sendBatchAtCut(ctx, cut, batch), attempt}
 	}
 	if observingCensus() {
-		return guardedBatch{p.sampleBareBatch(ctx, classCensus, batch), attempt}
+		return guardedBatch{p.sampleBareBatch(ctx, classCensus, batch, declarations), attempt}
 	}
 	return guardedBatch{p.pgxFor(ctx).SendBatch(ctx, batch), attempt}
 }

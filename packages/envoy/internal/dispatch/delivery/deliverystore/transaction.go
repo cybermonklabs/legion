@@ -6,42 +6,18 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Beginner opens a classed platform transaction or a savepoint of one.
-type Beginner interface {
-	Begin(context.Context) (pgx.Tx, error)
-}
-
-// WithTx reuses a caller's transaction and otherwise commits one operation in its own transaction.
-func WithTx[T any](ctx context.Context, db any, operation func(pgx.Tx) (T, error)) (T, error) {
-	if tx, ok := db.(pgx.Tx); ok {
-		return operation(tx)
-	}
-	var zero T
-	beginner, ok := db.(Beginner)
-	if !ok {
-		return zero, fmt.Errorf("delivery store: %T cannot open a platform transaction", db)
-	}
-	tx, err := beginner.Begin(ctx)
-	if err != nil {
-		return zero, err
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	result, err := operation(tx)
-	if err != nil {
-		return zero, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return zero, err
-	}
-	return result, nil
-}
-
-// Do reuses a caller's transaction and otherwise commits one operation in its own transaction.
+// Do runs statements that must commit together: in db where it is the caller's transaction, else in
+// a transaction of their own. A single statement that needs no such grouping goes through store.RunOn.
 func Do(ctx context.Context, db any, operation func(pgx.Tx) error) error {
-	_, err := WithTx(ctx, db, func(tx pgx.Tx) (struct{}, error) {
-		return struct{}{}, operation(tx)
-	})
-	return err
+	switch db := db.(type) {
+	case pgx.Tx:
+		return operation(db)
+	case *store.Pool:
+		return pgx.BeginFunc(ctx, db, operation)
+	}
+	return fmt.Errorf("delivery store: %T is neither the store's pool nor a transaction", db)
 }

@@ -302,6 +302,12 @@ func typedForwarding(info *types.Info, enclosing *types.Func, call *ast.CallExpr
 	}
 	outer := enclosing.Signature()
 	switch outerType.name {
+	case "transactionRunner":
+		return input, innerType == (typeName{storePath, "Statement"}) && innerName+"Statement" == outerName &&
+			expressionObject(info, input) == outer.Params().At(1)
+	case "Pool":
+		return input, outerName == "ExecLockWaitStatement" && innerType == (typeName{storePath, "Statement"}) && innerName == "QueueLockWait" &&
+			expressionObject(info, input) == outer.Params().At(1)
 	case "Statement":
 		if outerName == "QueueWrite" && innerType == (typeName{storePath, "WriteBatch"}) && innerName == "Queue" &&
 			statementSQLOf(info, input, outer.Recv()) {

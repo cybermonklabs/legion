@@ -20,6 +20,7 @@ var insertItem = store.NewStatement("statementtest.insertItem", `insert into typ
 
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
+	recordNamedStatements()
 	os.Exit(storetest.Main(m))
 }
 

@@ -84,9 +84,7 @@ func collectJobs(rows pgx.Rows, err error) ([]deliverydata.DeliveryRunJob, error
 }
 
 func ListRunJobs(ctx context.Context, db *store.Pool, repo string, runID int64) ([]deliverydata.DeliveryRunJob, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.DeliveryRunJob, error) {
-		return collectJobs(listRunJobs.Query(ctx, tx, repo, runID))
-	})
+	return collectJobs(db.QueryStatement(ctx, listRunJobs, repo, runID))
 }
 
 func collectJobsByRun(capacity int, rows pgx.Rows, err error) (map[int64][]deliverydata.DeliveryRunJob, error) {
@@ -115,65 +113,55 @@ func ListRunJobsForRuns(ctx context.Context, db store.Queryer, repo string, runI
 	if len(names) == 0 || len(runIDs) == 0 {
 		return make(map[int64][]deliverydata.DeliveryRunJob), nil
 	}
-	return WithTx(ctx, db, func(tx pgx.Tx) (map[int64][]deliverydata.DeliveryRunJob, error) {
-		rows, err := RunJobsNamedForRuns.Query(ctx, tx, repo, runIDs, names)
-		return collectJobsByRun(len(runIDs), rows, err)
-	})
+	rows, err := store.RunOn(db).QueryStatement(ctx, RunJobsNamedForRuns, repo, runIDs, names)
+	return collectJobsByRun(len(runIDs), rows, err)
 }
 
 func ListRunJobsFailedForRuns(ctx context.Context, db *store.Pool, repo string, runIDs []int64, names []string) (map[int64][]deliverydata.DeliveryRunJob, error) {
 	if len(runIDs) == 0 {
 		return make(map[int64][]deliverydata.DeliveryRunJob), nil
 	}
-	return WithTx(ctx, db, func(tx pgx.Tx) (map[int64][]deliverydata.DeliveryRunJob, error) {
-		rows, err := RunJobsFailedForRuns.Query(ctx, tx, repo, runIDs, nonNil(names))
-		return collectJobsByRun(len(runIDs), rows, err)
-	})
+	rows, err := db.QueryStatement(ctx, RunJobsFailedForRuns, repo, runIDs, nonNil(names))
+	return collectJobsByRun(len(runIDs), rows, err)
 }
 
 func ListEveryRunJobForRuns(ctx context.Context, db store.Queryer, repo string, runIDs []int64) (map[int64][]deliverydata.DeliveryRunJob, error) {
 	if len(runIDs) == 0 {
 		return make(map[int64][]deliverydata.DeliveryRunJob), nil
 	}
-	return WithTx(ctx, db, func(tx pgx.Tx) (map[int64][]deliverydata.DeliveryRunJob, error) {
-		rows, err := EveryRunJobForRuns.Query(ctx, tx, repo, runIDs)
-		return collectJobsByRun(len(runIDs), rows, err)
-	})
+	rows, err := store.RunOn(db).QueryStatement(ctx, EveryRunJobForRuns, repo, runIDs)
+	return collectJobsByRun(len(runIDs), rows, err)
 }
 
 func ListDeployRunJobsOnMain(ctx context.Context, db *store.Pool, repo string, names []string) (map[int64][]deliverydata.DeliveryRunJob, error) {
 	if len(names) == 0 {
 		return make(map[int64][]deliverydata.DeliveryRunJob), nil
 	}
-	return WithTx(ctx, db, func(tx pgx.Tx) (map[int64][]deliverydata.DeliveryRunJob, error) {
-		rows, err := deployRunJobsOnMain.Query(ctx, tx, repo, names)
-		return collectJobsByRun(0, rows, err)
-	})
+	rows, err := db.QueryStatement(ctx, deployRunJobsOnMain, repo, names)
+	return collectJobsByRun(0, rows, err)
 }
 
 func RunIDsSkippingJobs(ctx context.Context, db *store.Pool, repo string, ids []int64, attempts []*int) (map[int64]bool, error) {
 	if len(ids) == 0 {
 		return make(map[int64]bool), nil
 	}
-	return WithTx(ctx, db, func(tx pgx.Tx) (map[int64]bool, error) {
-		rows, err := runIDsSkippingJobs.Query(ctx, tx, repo, ids, attempts)
-		if err != nil {
-			return nil, err
+	rows, err := db.QueryStatement(ctx, runIDsSkippingJobs, repo, ids, attempts)
+	if err != nil {
+		return nil, err
+	}
+	skip := make(map[int64]bool, len(ids))
+	_, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (struct{}, error) {
+		var id int64
+		err := row.Scan(&id)
+		if err == nil {
+			skip[id] = true
 		}
-		skip := make(map[int64]bool, len(ids))
-		_, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (struct{}, error) {
-			var id int64
-			err := row.Scan(&id)
-			if err == nil {
-				skip[id] = true
-			}
-			return struct{}{}, err
-		})
-		if err != nil {
-			return nil, err
-		}
-		return skip, nil
+		return struct{}{}, err
 	})
+	if err != nil {
+		return nil, err
+	}
+	return skip, nil
 }
 
 type JobWrite struct {
@@ -185,8 +173,8 @@ type JobWrite struct {
 	Final                               bool
 }
 
-func StoreRunJobs(ctx context.Context, tx pgx.Tx, repo string, runID int64, jobs JobWrite) (found, current, proved bool, err error) {
-	err = storeRunJobs.QueryRow(ctx, tx, repo, runID, jobs.Names, jobs.Started, jobs.Completed, jobs.Conclusions, jobs.Steps,
+func StoreRunJobs(ctx context.Context, db any, repo string, runID int64, jobs JobWrite) (found, current, proved bool, err error) {
+	err = store.RunOn(db).QueryRowStatement(ctx, storeRunJobs, repo, runID, jobs.Names, jobs.Started, jobs.Completed, jobs.Conclusions, jobs.Steps,
 		jobs.StepConclusions, jobs.Complete, jobs.Attempt, jobs.ListedAttempt, jobs.Final).Scan(&found, &current, &proved)
 	if err != nil {
 		err = fmt.Errorf("write the jobs of run %d: %w", runID, err)
@@ -194,8 +182,8 @@ func StoreRunJobs(ctx context.Context, tx pgx.Tx, repo string, runID int64, jobs
 	return
 }
 
-func RecordRunJobsDigest(ctx context.Context, tx pgx.Tx, repo string, runID int64) error {
-	_, err := recordRunJobsDigest.Exec(ctx, tx, repo, runID)
+func RecordRunJobsDigest(ctx context.Context, db any, repo string, runID int64) error {
+	_, err := store.RunOn(db).ExecStatement(ctx, recordRunJobsDigest, repo, runID)
 	if err != nil {
 		return fmt.Errorf("record the digest of the jobs of run %d: %w", runID, err)
 	}

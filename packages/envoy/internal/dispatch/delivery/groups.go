@@ -91,7 +91,7 @@ func ListSessionGroups(ctx context.Context, q store.Queryer) ([]SessionGroup, er
 	return groups, nil
 }
 
-func getSessionGroup(ctx context.Context, q pgx.Tx, id string) (SessionGroup, error) {
+func getSessionGroup(ctx context.Context, q store.Queryer, id string) (SessionGroup, error) {
 	row, err := deliverystore.SessionGroup(ctx, q, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SessionGroup{}, ErrSessionGroupNotFound

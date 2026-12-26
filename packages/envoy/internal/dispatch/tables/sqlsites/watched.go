@@ -3,6 +3,7 @@ package sqlsites
 import (
 	"go/ast"
 	"go/types"
+	"maps"
 
 	"golang.org/x/tools/go/types/typeutil"
 )
@@ -41,6 +42,17 @@ var runners = map[string]ExecutionArgument{
 	"SendBatch": {BatchArgument, 1}, "CopyFrom": {IdentifierArgument, 1},
 }
 
+var poolEntries = map[string]ExecutionArgument{
+	"ExecStatement": {TypedStatementArgument, 1}, "QueryStatement": {TypedStatementArgument, 1},
+	"QueryRowStatement": {TypedStatementArgument, 1}, "ExecLockWaitStatement": {TypedStatementArgument, 1},
+}
+
+var storePoolCalls = func() map[string]ExecutionArgument {
+	calls := maps.Clone(runners)
+	maps.Copy(calls, poolEntries)
+	return calls
+}()
+
 var watchedTypes = map[typeName]map[string]ExecutionArgument{
 	{storePath, "Statement"}: {
 		"Exec":               {ReceiverStatementArgument, 0},
@@ -56,7 +68,7 @@ var watchedTypes = map[typeName]map[string]ExecutionArgument{
 		"Queue": {TypedStatementArgument, 0},
 		"Send":  {ReceiverBatchArgument, 0},
 	},
-	{storePath, "Pool"}:       runners,
+	{storePath, "Pool"}:       storePoolCalls,
 	{storePath, "WriteBatch"}: {"Queue": {StatementArgument, 1}, "QueueBuilt": {StatementArgument, 1}, "QueueLockWait": {StatementArgument, 1}},
 	{pgxPath, "Tx"}:           {"Prepare": {StatementArgument, 2}},
 	{pgxPath, "Conn"}:         {"Prepare": {StatementArgument, 2}},
@@ -120,17 +132,23 @@ func Execution(fn *types.Func, recv types.Type) (ExecutionArgument, bool) {
 		arg, ok := runners[name]
 		return arg, ok
 	}
-	if !types.IsInterface(recv) || (name != "Exec" && name != "Query" && name != "QueryRow") ||
-		!sig.Variadic() || sig.Params().Len() != 3 {
+	if !types.IsInterface(recv) || !sig.Variadic() || sig.Params().Len() != 3 {
 		return ExecutionArgument{}, false
 	}
 	param := sig.Params()
+	entry, typed := poolEntries[name]
+	switch {
+	case typed && qualifiedType(param.At(1).Type()) == (typeName{storePath, "Statement"}):
+	case (name == "Exec" || name == "Query" || name == "QueryRow") && types.Identical(param.At(1).Type(), types.Typ[types.String]):
+		entry = runners[name]
+	default:
+		return ExecutionArgument{}, false
+	}
 	_, contextNamed := types.Unalias(param.At(0).Type()).(*types.Named)
 	args, slice := types.Unalias(param.At(2).Type()).(*types.Slice)
 	if contextNamed && qualifiedType(param.At(0).Type()) == (typeName{"context", "Context"}) &&
-		types.Identical(param.At(1).Type(), types.Typ[types.String]) &&
 		slice && types.Identical(args.Elem(), types.Universe.Lookup("any").Type()) {
-		return ExecutionArgument{StatementArgument, 1}, true
+		return entry, true
 	}
 	return ExecutionArgument{}, false
 }

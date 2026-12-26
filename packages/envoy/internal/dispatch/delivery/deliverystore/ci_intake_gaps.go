@@ -56,26 +56,24 @@ var recordCIFetch = store.NewStatement("delivery.recordCIFetch", `update ci_even
 
 // ReadCIPosition reads a durable's checkpoint, optionally locking its row in the caller's transaction.
 func ReadCIPosition(ctx context.Context, db any, durable string, forUpdate bool) (deliverydata.CIPosition, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (deliverydata.CIPosition, error) {
-		var row pgx.Row
-		if forUpdate {
-			row = lockCIPosition.QueryRow(ctx, tx, durable)
-		} else {
-			row = readCIPosition.QueryRow(ctx, tx, durable)
-		}
-		var position deliverydata.CIPosition
-		var fetched, applied int64
-		err := row.Scan(&position.Epoch, &fetched, &applied,
-			&position.LastAppliedPublishedAt, &position.ConsumerCreated, &position.BehindSince)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return deliverydata.CIPosition{}, nil
-		}
-		if err != nil {
-			return deliverydata.CIPosition{}, err
-		}
-		position.Stored, position.FetchedSeq, position.LastAppliedSeq = true, uint64(fetched), uint64(applied)
-		return position, nil
-	})
+	var row pgx.Row
+	if forUpdate {
+		row = store.RunOn(db).QueryRowStatement(ctx, lockCIPosition, durable)
+	} else {
+		row = store.RunOn(db).QueryRowStatement(ctx, readCIPosition, durable)
+	}
+	var position deliverydata.CIPosition
+	var fetched, applied int64
+	err := row.Scan(&position.Epoch, &fetched, &applied,
+		&position.LastAppliedPublishedAt, &position.ConsumerCreated, &position.BehindSince)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return deliverydata.CIPosition{}, nil
+	}
+	if err != nil {
+		return deliverydata.CIPosition{}, err
+	}
+	position.Stored, position.FetchedSeq, position.LastAppliedSeq = true, uint64(fetched), uint64(applied)
+	return position, nil
 }
 
 // CloseCIGaps closes resolved episodes in the watched stream epochs.
@@ -159,14 +157,12 @@ func CountCIGaps(ctx context.Context, tx pgx.Tx, now time.Time, inserted map[int
 
 // RecordCIFetch advances a fetch only within the stream epoch already recorded for its durable.
 func RecordCIFetch(ctx context.Context, db any, durable string, epoch int64, newestSeq uint64, newest, oldest time.Time) error {
-	return Do(ctx, db, func(tx pgx.Tx) error {
-		tag, err := recordCIFetch.Exec(ctx, tx, durable, epoch, int64(newestSeq), newest, oldest)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() != 1 {
-			return errors.New("dispatch ci intake: fetch position has no row for the stream epoch")
-		}
-		return nil
-	})
+	tag, err := store.RunOn(db).ExecStatement(ctx, recordCIFetch, durable, epoch, int64(newestSeq), newest, oldest)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("dispatch ci intake: fetch position has no row for the stream epoch")
+	}
+	return nil
 }

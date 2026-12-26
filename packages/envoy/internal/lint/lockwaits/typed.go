@@ -70,5 +70,6 @@ func (r *reader) helperCall(called *ast.CallExpr) bool {
 	if storeType(receiver.Type(), "Statement") {
 		return slices.Contains([]string{"ExecLockWait", "ExecLockWaitTag", "QueueLockWait", "QueueWriteLockWait"}, function.Name())
 	}
-	return storeType(receiver.Type(), "WriteBatch") && function.Name() == "QueueLockWait"
+	return storeType(receiver.Type(), "WriteBatch") && function.Name() == "QueueLockWait" ||
+		storeType(receiver.Type(), "Pool") && function.Name() == "ExecLockWaitStatement"
 }

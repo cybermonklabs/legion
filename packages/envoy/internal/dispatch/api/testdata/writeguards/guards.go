@@ -551,6 +551,102 @@ func OutsideAttemptHandler(ctx context.Context, db *store.Pool) error {
 	return pgx.BeginFunc(store.AsideFromAttempt(ctx), db, func(pgx.Tx) error { return nil })
 }
 
+var (
+	typedNotify         = store.NewStatement("writeguards.notify", `select pg_notify('fixture', '')`, store.Read)
+	typedNotifyTemplate = store.NewStatement("writeguards.notifyWhere", `select pg_notify('fixture', '') where {{changed}}`, store.Read)
+	typedChanged        = store.NewFragment("changed", `$1::boolean`)
+	typedNotifyChanged  = typedNotifyTemplate.Compose(typedChanged)
+	typedWriteNotify    = store.NewStatement("writeguards.writeNotify", `with gone as (delete from artifacts returning id) select pg_notify('fixture', '') from gone`, store.Write)
+	typedLockNotify     = store.NewStatement("writeguards.lockNotify", `select pg_advisory_xact_lock(1), pg_notify('fixture', '')`, store.Lock)
+)
+
+func TypedNotifyHandler(ctx context.Context, db *store.Pool) error {
+	if err := errors.Join(notifyOnThePool(ctx, db), typedNotifyExecOnThePool(ctx, db), typedNotifyQueryOnThePool(ctx, db),
+		typedNotifyRowOnThePool(ctx, db), typedNotifyLockOnThePool(ctx, db), typedNotifyThroughAnInterface(ctx, db), typedNotifyWriteOnThePool(ctx, db)); err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		return errors.Join(typedNotifyRead(ctx, tx), typedNotifyComposed(ctx, tx), typedNotifyQueued(ctx, tx),
+			typedNotifyPassed(ctx, tx, typedNotify), typedNotifyWrite(ctx, tx),
+			typedStatementsRanged(ctx, tx, []store.Statement{typedNotify}))
+	})
+}
+
+type statementRunner interface {
+	ExecStatement(context.Context, store.Statement, ...any) (pgconn.CommandTag, error)
+}
+
+func notifyOnThePool(ctx context.Context, db *store.Pool) error {
+	_, err := db.Exec(ctx, `select pg_notify('fixture', '')`)
+	return err
+}
+
+func typedNotifyExecOnThePool(ctx context.Context, db *store.Pool) error {
+	_, err := db.ExecStatement(ctx, typedNotify)
+	return err
+}
+
+func typedNotifyQueryOnThePool(ctx context.Context, db *store.Pool) error {
+	rows, err := db.QueryStatement(ctx, typedNotify)
+	if err == nil {
+		rows.Close()
+	}
+	return err
+}
+
+func typedNotifyRowOnThePool(ctx context.Context, db *store.Pool) error {
+	return db.QueryRowStatement(ctx, typedNotify).Scan()
+}
+
+func typedNotifyLockOnThePool(ctx context.Context, db *store.Pool) error {
+	return db.ExecLockWaitStatement(ctx, typedLockNotify)
+}
+
+func typedNotifyThroughAnInterface(ctx context.Context, db statementRunner) error {
+	_, err := db.ExecStatement(ctx, typedNotify)
+	return err
+}
+
+func typedNotifyWriteOnThePool(ctx context.Context, db *store.Pool) error {
+	_, err := db.ExecStatement(ctx, typedWriteNotify)
+	return err
+}
+
+func typedNotifyRead(ctx context.Context, tx pgx.Tx) error {
+	_, err := typedNotify.Exec(ctx, tx)
+	return err
+}
+
+func typedNotifyComposed(ctx context.Context, tx pgx.Tx) error {
+	_, err := typedNotifyChanged.Exec(ctx, tx, true)
+	return err
+}
+
+func typedNotifyQueued(ctx context.Context, tx pgx.Tx) error {
+	var batch store.Batch
+	batch.Queue(typedNotify)
+	return batch.Send(ctx, tx).Close()
+}
+
+func typedNotifyPassed(ctx context.Context, tx pgx.Tx, statement store.Statement) error {
+	_, err := statement.Exec(ctx, tx)
+	return err
+}
+
+func typedNotifyWrite(ctx context.Context, tx pgx.Tx) error {
+	_, err := typedWriteNotify.Exec(ctx, tx)
+	return err
+}
+
+func typedStatementsRanged(ctx context.Context, tx pgx.Tx, statements []store.Statement) error {
+	for _, statement := range statements {
+		if _, err := statement.Exec(ctx, tx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func JoinedWorker() error {
 	var g errgroup.Group
 	g.Go(func() error { return nil })

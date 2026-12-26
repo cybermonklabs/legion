@@ -35,35 +35,29 @@ var leaveClosedHeadsUnreadStatement = store.NewStatement("delivery.leaveClosedHe
 
 // ReadKeptHead locks a complete read whose attribution inputs still stand for the event.
 func ReadKeptHead(ctx context.Context, db any, repo string, number int, head, base string, rule int, digest string, named bool) (*deliverydata.KeptAttribution, error) {
-	kept, err := WithTx(ctx, db, func(tx pgx.Tx) (*deliverydata.KeptAttribution, error) {
-		var kept deliverydata.KeptAttribution
-		err := keptHeadReadStatement.QueryRow(ctx, tx, repo, number, head, base, rule, digest, named).
-			Scan(&kept.IssueKey, &kept.Source, &kept.Complete, &kept.CheckedAt)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil
-		}
-		return &kept, err
-	})
+	var kept deliverydata.KeptAttribution
+	err := store.RunOn(db).QueryRowStatement(ctx, keptHeadReadStatement, repo, number, head, base, rule, digest, named).
+		Scan(&kept.IssueKey, &kept.Source, &kept.Complete, &kept.CheckedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read whether the row of %s#%d keeps its read at %s: %w", repo, number, head, err)
 	}
-	return kept, nil
+	return &kept, nil
 }
 
 // StoredCommitKeys reads keys only at the head, base and parser version that produced them.
 func StoredCommitKeys(ctx context.Context, db any, repo string, number int, head, base string, version int) (*deliverydata.CommitKeys, error) {
-	keys, err := WithTx(ctx, db, func(tx pgx.Tx) (*deliverydata.CommitKeys, error) {
-		var keys deliverydata.CommitKeys
-		err := storedCommitKeysStatement.QueryRow(ctx, tx, repo, number, head, base, version).Scan(&keys.Keys, &keys.TrailerKeys)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil
-		}
-		return &keys, err
-	})
+	var keys deliverydata.CommitKeys
+	err := store.RunOn(db).QueryRowStatement(ctx, storedCommitKeysStatement, repo, number, head, base, version).Scan(&keys.Keys, &keys.TrailerKeys)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read the stored commit keys of %s#%d at %s: %w", repo, number, head, err)
 	}
-	return keys, nil
+	return &keys, nil
 }
 
 // StoreCommitKeys files keys only while the accepted head still has their head and base.
@@ -90,19 +84,15 @@ func StoredHeadSpelling(ctx context.Context, tx pgx.Tx, repo string, number int)
 
 // PullRequestReadVia returns the installation repository and a pending parent-row destination.
 func PullRequestReadVia(ctx context.Context, db any, repo string, number int) (string, string, error) {
-	type result struct{ via, own string }
-	read, err := WithTx(ctx, db, func(tx pgx.Tx) (result, error) {
-		var read result
-		err := pullRequestReadViaStatement.QueryRow(ctx, tx, repo, number).Scan(&read.via, &read.own)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return result{}, nil
-		}
-		return read, err
-	})
+	var via, own string
+	err := store.RunOn(db).QueryRowStatement(ctx, pullRequestReadViaStatement, repo, number).Scan(&via, &own)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", nil
+	}
 	if err != nil {
 		return "", "", fmt.Errorf("read the repository %s#%d was learned through: %w", repo, number, err)
 	}
-	return read.via, read.own, nil
+	return via, own, nil
 }
 
 // HeadIssueBefore locks the row and reads its attribution before a head write.
@@ -145,17 +135,15 @@ func InsertHeadForAttribution(ctx context.Context, tx pgx.Tx, head deliverydata.
 
 // UpsertHeadRow applies the event ordering, completeness, and merge-preservation guards.
 func UpsertHeadRow(ctx context.Context, db any, head deliverydata.HeadRecord, rule int) (bool, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (bool, error) {
-		mergeCommit, mergedAt := "", (*time.Time)(nil)
-		if head.State == "merged" {
-			mergeCommit, mergedAt = head.MergeCommitSHA, head.MergedAt
-		}
-		var applied bool
-		err := upsertHeadStatement.QueryRow(ctx, tx, head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
-			head.IssueKey, head.AttributionSource, head.Title, head.URL, head.EventAt, head.CheckedAt,
-			head.AttributionComplete, rule, mergeCommit, mergedAt, head.FromEvent, head.Before, head.ReadVia).Scan(&applied)
-		return applied, err
-	})
+	mergeCommit, mergedAt := "", (*time.Time)(nil)
+	if head.State == "merged" {
+		mergeCommit, mergedAt = head.MergeCommitSHA, head.MergedAt
+	}
+	var applied bool
+	err := store.RunOn(db).QueryRowStatement(ctx, upsertHeadStatement, head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
+		head.IssueKey, head.AttributionSource, head.Title, head.URL, head.EventAt, head.CheckedAt,
+		head.AttributionComplete, rule, mergeCommit, mergedAt, head.FromEvent, head.Before, head.ReadVia).Scan(&applied)
+	return applied, err
 }
 
 // StoreWindowClaim records a body claim only for the facts the head write accepted.
@@ -246,105 +234,87 @@ func DroppedHeadCredits(ctx context.Context, tx pgx.Tx, dropped, surviving strin
 
 // HeadsAttributedTo reads the stored or request-local effective heads in one statement.
 func HeadsAttributedTo(ctx context.Context, db any, issue string, answers []any, proposed bool, repo *string, links *[]string, sharedCommits *[2]string) ([]deliverydata.AttributedHead, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.AttributedHead, error) {
-		var rows pgx.Rows
-		var err error
-		switch {
-		case sharedCommits != nil:
-			rows, err = sharedAttributedHeadStatement.Query(ctx, tx, issue, sharedCommits[0], sharedCommits[1])
-		case proposed:
-			var urls []string
-			if links != nil {
-				urls = *links
-			}
-			rows, err = headsAttributedAfterStatement.Query(ctx, tx, issue, repo, links != nil, urls)
-		case len(answers) == 0:
-			rows, err = headsAttributedWriterStatement.Query(ctx, tx, issue)
-		default:
-			rows, err = headsAttributedAnsweredStatement.Query(ctx, tx, append([]any{issue}, answers...)...)
+	var rows pgx.Rows
+	var err error
+	switch {
+	case sharedCommits != nil:
+		rows, err = store.RunOn(db).QueryStatement(ctx, sharedAttributedHeadStatement, issue, sharedCommits[0], sharedCommits[1])
+	case proposed:
+		var urls []string
+		if links != nil {
+			urls = *links
 		}
-		if err != nil {
-			return nil, fmt.Errorf("read the pull request heads of %s: %w", issue, err)
-		}
-		heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.AttributedHead, error) {
-			var head deliverydata.AttributedHead
-			err := row.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef, &head.MergeCommitSHA, &head.Open, &head.CheckedAt, &head.EventAt,
-				&head.LinkedRepo, &head.PullRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo)
-			return head, err
-		})
-		if err != nil {
-			return nil, fmt.Errorf("read the pull request heads of %s: %w", issue, err)
-		}
-		return heads, nil
+		rows, err = store.RunOn(db).QueryStatement(ctx, headsAttributedAfterStatement, issue, repo, links != nil, urls)
+	case len(answers) == 0:
+		rows, err = store.RunOn(db).QueryStatement(ctx, headsAttributedWriterStatement, issue)
+	default:
+		rows, err = store.RunOn(db).QueryStatement(ctx, headsAttributedAnsweredStatement, append([]any{issue}, answers...)...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the pull request heads of %s: %w", issue, err)
+	}
+	heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.AttributedHead, error) {
+		var head deliverydata.AttributedHead
+		err := row.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef, &head.MergeCommitSHA, &head.Open, &head.CheckedAt, &head.EventAt,
+			&head.LinkedRepo, &head.PullRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo)
+		return head, err
 	})
+	if err != nil {
+		return nil, fmt.Errorf("read the pull request heads of %s: %w", issue, err)
+	}
+	return heads, nil
 }
 
 // NewestPullRequestHead reads the newest effective attributed head.
 func NewestPullRequestHead(ctx context.Context, db any, issue string, answers []any) (deliverydata.NewestHead, bool, error) {
-	type result struct {
-		head  deliverydata.NewestHead
-		found bool
+	var row pgx.Row
+	if len(answers) == 0 {
+		row = store.RunOn(db).QueryRowStatement(ctx, newestHeadWriterStatement, issue)
+	} else {
+		row = store.RunOn(db).QueryRowStatement(ctx, newestHeadAnsweredStatement, append([]any{issue}, answers...)...)
 	}
-	read, err := WithTx(ctx, db, func(tx pgx.Tx) (result, error) {
-		var row pgx.Row
-		if len(answers) == 0 {
-			row = newestHeadWriterStatement.QueryRow(ctx, tx, issue)
-		} else {
-			row = newestHeadAnsweredStatement.QueryRow(ctx, tx, append([]any{issue}, answers...)...)
-		}
-		var head deliverydata.NewestHead
-		err := row.Scan(&head.Repo, &head.Number, &head.HeadSHA)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return result{}, nil
-		}
-		return result{head: head, found: err == nil}, err
-	})
+	var head deliverydata.NewestHead
+	err := row.Scan(&head.Repo, &head.Number, &head.HeadSHA)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return deliverydata.NewestHead{}, false, nil
+	}
 	if err != nil {
 		return deliverydata.NewestHead{}, false, fmt.Errorf("read the newest pull request head of %s: %w", issue, err)
 	}
-	return read.head, read.found, nil
+	return head, true, nil
 }
 
 // HeadStoredAt reads completeness and commit presence from the same effective row set.
 func HeadStoredAt(ctx context.Context, db any, repo, sha, issue string, answers []any) (bool, bool, error) {
-	type result struct{ stored, unattributed bool }
-	read, err := WithTx(ctx, db, func(tx pgx.Tx) (result, error) {
-		var row pgx.Row
-		if len(answers) == 0 {
-			row = headStoredAtWriterStatement.QueryRow(ctx, tx, repo, sha, issue)
-		} else {
-			row = headStoredAtAnsweredStatement.QueryRow(ctx, tx, append([]any{repo, sha, issue}, answers...)...)
-		}
-		var read result
-		err := row.Scan(&read.stored, &read.unattributed)
-		return read, err
-	})
-	if err != nil {
+	var row pgx.Row
+	if len(answers) == 0 {
+		row = store.RunOn(db).QueryRowStatement(ctx, headStoredAtWriterStatement, repo, sha, issue)
+	} else {
+		row = store.RunOn(db).QueryRowStatement(ctx, headStoredAtAnsweredStatement, append([]any{repo, sha, issue}, answers...)...)
+	}
+	var stored, unattributed bool
+	if err := row.Scan(&stored, &unattributed); err != nil {
 		return false, false, fmt.Errorf("read the stored pull request heads of %s at %s: %w", repo, sha, err)
 	}
-	return read.stored, read.unattributed, nil
+	return stored, unattributed, nil
 }
 
 // UnreadHeads reads the live unread arm of the reconcile pass.
 func UnreadHeads(ctx context.Context, db any, limit int) ([]deliverydata.HeadRecord, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.HeadRecord, error) {
-		rows, err := unreadHeadsStatement.Query(ctx, tx, limit)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, scanHeadKey)
-	})
+	rows, err := store.RunOn(db).QueryStatement(ctx, unreadHeadsStatement, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, scanHeadKey)
 }
 
 // RejudgedHeads reads the bounded old-rule arm of the reconcile pass.
 func RejudgedHeads(ctx context.Context, db any, rule, limit int) ([]deliverydata.HeadRecord, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.HeadRecord, error) {
-		rows, err := rejudgedHeadsStatement.Query(ctx, tx, rule, limit)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, scanHeadKey)
-	})
+	rows, err := store.RunOn(db).QueryStatement(ctx, rejudgedHeadsStatement, rule, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, scanHeadKey)
 }
 
 func scanHeadKey(row pgx.CollectableRow) (deliverydata.HeadRecord, error) {
@@ -371,7 +341,8 @@ func StampRefusedWindowHead(ctx context.Context, pool *store.Pool, repo string, 
 
 // LeaveHeadsUnread invalidates the attribution read of the named pull requests.
 func LeaveHeadsUnread(ctx context.Context, db any, repos []string, numbers []int64) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := leaveHeadsUnreadStatement.Exec(ctx, tx, repos, numbers); return err })
+	_, err := store.RunOn(db).ExecStatement(ctx, leaveHeadsUnreadStatement, repos, numbers)
+	return err
 }
 
 // QueueLinkedReads owes the configured repositories' reads in the caller's write phase.
@@ -381,16 +352,12 @@ func QueueLinkedReads(batch *store.WriteBatch, repos []string, numbers []int64, 
 
 // OweLinkedReads owes reads in an existing transaction or an operation's own transaction.
 func OweLinkedReads(ctx context.Context, db any, repos []string, numbers []int64, window []string, refresh, channel string) error {
-	return Do(ctx, db, func(tx pgx.Tx) error {
-		_, err := linkedReadsOwedStatement.Exec(ctx, tx, repos, numbers, window, refresh, channel)
-		return err
-	})
+	_, err := store.RunOn(db).ExecStatement(ctx, linkedReadsOwedStatement, repos, numbers, window, refresh, channel)
+	return err
 }
 
 // LeaveClosedHeadsUnread invalidates open heads named by branch deletion or merge evidence.
 func LeaveClosedHeadsUnread(ctx context.Context, pool *store.Pool, repo string, merged int64, branch string, deleted bool) (int64, error) {
-	return WithTx(ctx, pool, func(tx pgx.Tx) (int64, error) {
-		tag, err := leaveClosedHeadsUnreadStatement.Exec(ctx, tx, repo, merged, branch, deleted)
-		return tag.RowsAffected(), err
-	})
+	tag, err := pool.ExecStatement(ctx, leaveClosedHeadsUnreadStatement, repo, merged, branch, deleted)
+	return tag.RowsAffected(), err
 }

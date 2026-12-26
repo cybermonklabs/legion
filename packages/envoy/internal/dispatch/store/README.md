@@ -198,6 +198,23 @@ A mismatch returns `StatementClassError`, including the declaration's name and b
 `ObserveStatements` receives the declaration's `Name` beside the existing `SQL` and observed `Class`.
 The classifier's `Bookkeeping` list and the transaction's commit hooks apply unchanged.
 
+A statement that ran alone on the pool stays alone, through a typed entry of `store.Pool`:
+
+- `ExecStatement`, `QueryStatement` and `QueryRowStatement` take one declared Read, Write or Lock and send what `Exec`, `Query` and `QueryRow` send for its SQL, with no BEGIN or COMMIT.
+
+- `ExecLockWaitStatement` takes one declared Lock, with the session's default `statement_timeout` lifted for it alone, and refuses at a historical cut.
+
+Each entry refuses any other class with `PoolStatementError` before it sends anything.
+It also refuses a Write whose context carries a commit step, because the step could not commit with that Write: open a transaction for it.
+A Write that the entry sends leaves the request's attempt durable, whatever PostgreSQL answers, as a bare `Exec` does.
+`ObserveStatements` does not see these statements; the class census records each one's name and class.
+
+`store.RunOn(db)` serves an operation that both kinds of caller use: it runs each statement in the caller's transaction, or alone where the caller passed the pool.
+It opens no transaction, so statements that must commit together need one.
+
+A module that must send a `Bookkeeping` statement or a batch alone on the pool adds an entry for it.
+The same change makes the keyed-write lint, the attempt-rework guard and the lock-wait lint see the new entry, since each finds SQL calls by method name.
+
 `store.Batch` queues declared statements with their own arguments and result callbacks.
 `Batch.Send` validates every item's class before sending any item and returns results the caller must close.
 Its write hooks run once at the transaction's commit, not once per queued write.

@@ -92,19 +92,17 @@ func scanPullRequest(row pgx.Row, extra ...any) (deliverydata.DeliveryPullReques
 }
 
 func PullRequest(ctx context.Context, db store.Queryer, repo string, number int) (deliverydata.DeliveryPullRequest, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (deliverydata.DeliveryPullRequest, error) {
-		return ScanPullRequest(pullRequestByKey.QueryRow(ctx, tx, repo, number))
-	})
+	return ScanPullRequest(store.RunOn(db).QueryRowStatement(ctx, pullRequestByKey, repo, number))
 }
 
-func UpsertPullRequestRow(ctx context.Context, tx pgx.Tx, pr deliverydata.DeliveryPullRequest, stale bool, mergeEventAt *time.Time) error {
+func UpsertPullRequestRow(ctx context.Context, db any, pr deliverydata.DeliveryPullRequest, stale bool, mergeEventAt *time.Time) error {
 	var inputs [7][]string
 	var headRepo *string
 	if a := pr.Attribution; a != nil {
 		inputs = [7][]string{nonNil(a.TitleKeys), nonNil(a.CitedIssues), nonNil(a.BranchKeys), nonNil(a.CommitKeys), nonNil(a.BodyTrailerKeys), nonNil(a.CommitTrailerKeys), nonNil(a.TitleOnlyKeys)}
 		headRepo = a.HeadRepo
 	}
-	_, err := upsertPullRequest.Exec(ctx, tx, pr.Repo, pr.Number, pr.Title, pr.URL, pr.Author, pr.CreatedAt, pr.MergedAt,
+	_, err := store.RunOn(db).ExecStatement(ctx, upsertPullRequest, pr.Repo, pr.Number, pr.Title, pr.URL, pr.Author, pr.CreatedAt, pr.MergedAt,
 		pr.FirstCommitAt, pr.MergeCommitSHA, pr.Additions, pr.Deletions, pr.Rework, pr.IssueKey, nonNil(pr.Sessions), pr.Partial,
 		inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5], headRepo, stale, inputs[6], mergeEventAt)
 	return err
@@ -118,27 +116,23 @@ func StoreGoneAttributionInputs(ctx context.Context, db *store.Pool, repo string
 	if err := writeAttributionInputs(ctx, db, repo, number, listed, inputs, sessions, true); err != nil {
 		return err
 	}
-	return Do(ctx, db, func(tx pgx.Tx) error {
-		_, err := attributionGoneBackOff.Exec(ctx, tx, repo, number, listed)
-		return err
-	})
+	_, err := db.ExecStatement(ctx, attributionGoneBackOff, repo, number, listed)
+	return err
 }
 
 func writeAttributionInputs(ctx context.Context, db *store.Pool, repo string, number int, listed time.Time, inputs deliverydata.AttributionInputs, sessions []string, gone bool) error {
-	return Do(ctx, db, func(tx pgx.Tx) error {
-		args := []any{repo, number, nonNil(inputs.TitleKeys), nonNil(inputs.CitedIssues), nonNil(inputs.BranchKeys),
-			nonNil(inputs.CommitKeys), nonNil(sessions), nonNil(inputs.BodyTrailerKeys), nonNil(inputs.CommitTrailerKeys), listed, inputs.HeadRepo, nonNil(inputs.TitleOnlyKeys)}
-		if gone {
-			_, err := storeGoneInputs.Exec(ctx, tx, args...)
-			return err
-		}
-		_, err := storeCurrentInputs.Exec(ctx, tx, args...)
+	args := []any{repo, number, nonNil(inputs.TitleKeys), nonNil(inputs.CitedIssues), nonNil(inputs.BranchKeys),
+		nonNil(inputs.CommitKeys), nonNil(sessions), nonNil(inputs.BodyTrailerKeys), nonNil(inputs.CommitTrailerKeys), listed, inputs.HeadRepo, nonNil(inputs.TitleOnlyKeys)}
+	if gone {
+		_, err := db.ExecStatement(ctx, storeGoneInputs, args...)
 		return err
-	})
+	}
+	_, err := db.ExecStatement(ctx, storeCurrentInputs, args...)
+	return err
 }
 
 func ForgetAttributionInputs(ctx context.Context, db *store.Pool, repo string, number int) error {
-	err := Do(ctx, db, func(tx pgx.Tx) error { _, err := forgetAttributionInputs.Exec(ctx, tx, repo, number); return err })
+	_, err := db.ExecStatement(ctx, forgetAttributionInputs, repo, number)
 	if err != nil {
 		return fmt.Errorf("forget the attribution inputs of %s#%d: %w", repo, number, err)
 	}
@@ -146,34 +140,27 @@ func ForgetAttributionInputs(ctx context.Context, db *store.Pool, repo string, n
 }
 
 func DeletePullRequest(ctx context.Context, db *store.Pool, repo string, number int) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := deletePullRequest.Exec(ctx, tx, repo, number); return err })
+	_, err := db.ExecStatement(ctx, deletePullRequest, repo, number)
+	return err
 }
 
 func MarkPullRequestUnfetchable(ctx context.Context, db *store.Pool, repo string, number int, reason string) error {
-	return Do(ctx, db, func(tx pgx.Tx) error {
-		_, err := markPullRequestUnfetchable.Exec(ctx, tx, repo, number, reason)
-		return err
-	})
+	_, err := db.ExecStatement(ctx, markPullRequestUnfetchable, repo, number, reason)
+	return err
 }
 
 func CountUnfetchablePullRequests(ctx context.Context, db *store.Pool) (int, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (int, error) {
-		var count int
-		err := countUnfetchablePullRequests.QueryRow(ctx, tx).Scan(&count)
-		return count, err
-	})
+	var count int
+	err := db.QueryRowStatement(ctx, countUnfetchablePullRequests).Scan(&count)
+	return count, err
 }
 
 func ListPartialPullRequests(ctx context.Context, db *store.Pool) ([]deliverydata.DeliveryPullRequest, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.DeliveryPullRequest, error) {
-		return collectPullRequests(listPartialPullRequests.Query(ctx, tx))
-	})
+	return collectPullRequests(db.QueryStatement(ctx, listPartialPullRequests))
 }
 
 func ListUnreadAttributionPullRequests(ctx context.Context, db *store.Pool, limit int) ([]deliverydata.DeliveryPullRequest, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.DeliveryPullRequest, error) {
-		return collectPullRequests(listUnreadAttributionPullRequests.Query(ctx, tx, limit))
-	})
+	return collectPullRequests(db.QueryStatement(ctx, listUnreadAttributionPullRequests, limit))
 }
 
 func collectPullRequests(rows pgx.Rows, err error) ([]deliverydata.DeliveryPullRequest, error) {

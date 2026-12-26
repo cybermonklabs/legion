@@ -22,11 +22,13 @@
 // one, a transaction begun on one of the others, which the commit step never joins, unless it is
 // read-only, and a statement whose SQL the rule cannot read at all, since it cannot be told from a
 // write. A statement's SQL is read as package sqltext folds it, through the caller that names it
-// where its function takes it as a parameter it never assigns, and a statement that calls a SQL
+// where its function takes it as a parameter it never assigns, a typed entry's store.Statement as
+// its package-level declaration, and a statement that calls a SQL
 // function of WritingSQLFunctions counts as a write. Allowed names the bare writes a keyed route
 // may make, each with its reason.
 //
-// A statement sent through an interface that may hold a pool (an Exec, a Query or a QueryRow of
+// A statement sent through an interface that may hold a pool (an Exec, a Query, a QueryRow or a
+// typed entry of
 // an interface that has no Commit, such as api's queryer) is judged the same way on each keyed
 // path where a pool, or a value the rule cannot place, reaches that interface. Where it is sent on
 // a parameter of its function that the function never assigns, the rule follows that parameter up
@@ -116,6 +118,10 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.QueryRow"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.SendBatch"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool_statement.go", "Pool.ExecStatement"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool_statement.go", "Pool.QueryStatement"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool_statement.go", "Pool.QueryRowStatement"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool_statement.go", "Pool.ExecLockWaitStatement"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.CopyFrom"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Begin"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.BeginTx"}, Reason: pool},
@@ -372,7 +378,7 @@ func (g *guard) report(pass *analysis.Pass, functions []*program.Func) {
 				}
 			case "CopyFrom", "SendBatch":
 				refuse(fn, statement.At, "%s, which writes outside a transaction", what)
-			case "Exec", "Query", "QueryRow":
+			default:
 				if statement.SQL == nil {
 					continue
 				}

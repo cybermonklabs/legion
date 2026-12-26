@@ -165,23 +165,21 @@ type AttributionCandidate struct {
 // external links and Dispatch trailers claim their source even if they resolve elsewhere,
 // stopping the walk and crediting nobody rather than falling through to lower-precedence sources.
 func ResolveAttributionCandidates(ctx context.Context, db any, repo, url string, inputs deliverydata.AttributionInputs) ([]AttributionCandidate, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]AttributionCandidate, error) {
-		rows, err := AttributionCandidatesStatement.Query(ctx, tx,
-			url, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.CommitKeys, repo,
-			inputs.BodyTrailerKeys, inputs.CommitTrailerKeys, inputs.TitleOnlyKeys)
-		if err != nil {
-			return nil, fmt.Errorf("resolve the issue of %s: %w", url, err)
-		}
-		candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (AttributionCandidate, error) {
-			var candidate AttributionCandidate
-			err := row.Scan(&candidate.Key, &candidate.Source, &candidate.Rank, &candidate.N, &candidate.Held)
-			return candidate, err
-		})
-		if err != nil {
-			return nil, fmt.Errorf("resolve the issue of %s: %w", url, err)
-		}
-		return candidates, nil
+	rows, err := store.RunOn(db).QueryStatement(ctx, AttributionCandidatesStatement,
+		url, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.CommitKeys, repo,
+		inputs.BodyTrailerKeys, inputs.CommitTrailerKeys, inputs.TitleOnlyKeys)
+	if err != nil {
+		return nil, fmt.Errorf("resolve the issue of %s: %w", url, err)
+	}
+	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (AttributionCandidate, error) {
+		var candidate AttributionCandidate
+		err := row.Scan(&candidate.Key, &candidate.Source, &candidate.Rank, &candidate.N, &candidate.Held)
+		return candidate, err
 	})
+	if err != nil {
+		return nil, fmt.Errorf("resolve the issue of %s: %w", url, err)
+	}
+	return candidates, nil
 }
 
 // ResolvedCandidates returns each requested stored pull request's ranked candidates in one
@@ -201,39 +199,33 @@ func ResolvedCandidates(ctx context.Context, db any, pulls []deliverydata.PullRe
 			repos, numbers = append(repos, pull.Repo), append(numbers, int32(pull.Number))
 		}
 	}
-	err := Do(ctx, db, func(tx pgx.Tx) error {
-		rows, err := resolvedCandidatesStatement.Query(ctx, tx, repos, numbers)
-		if err != nil {
-			return err
-		}
-		type candidateRow struct {
-			pull         deliverydata.PullRequestKey
-			key, project *string
-			candidate    deliverydata.ResolvedCandidate
-		}
-		found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidateRow, error) {
-			var found candidateRow
-			err := row.Scan(&found.pull.Repo, &found.pull.Number, &found.key, &found.project, &found.candidate.Owned, &found.candidate.OwnedHere, &found.candidate.TooDeep)
-			return found, err
-		})
-		if err != nil {
-			return err
-		}
-		for _, row := range found {
-			if row.key == nil {
-				resolved[row.pull] = nil
-				continue
-			}
-			row.candidate.Key = *row.key
-			if row.project != nil {
-				row.candidate.Project = *row.project
-			}
-			resolved[row.pull] = append(resolved[row.pull], row.candidate)
-		}
-		return nil
+	rows, err := store.RunOn(db).QueryStatement(ctx, resolvedCandidatesStatement, repos, numbers)
+	if err != nil {
+		return nil, fmt.Errorf("read the candidates of %d stored pull requests: %w", len(repos), err)
+	}
+	type candidateRow struct {
+		pull         deliverydata.PullRequestKey
+		key, project *string
+		candidate    deliverydata.ResolvedCandidate
+	}
+	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidateRow, error) {
+		var found candidateRow
+		err := row.Scan(&found.pull.Repo, &found.pull.Number, &found.key, &found.project, &found.candidate.Owned, &found.candidate.OwnedHere, &found.candidate.TooDeep)
+		return found, err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the candidates of %d stored pull requests: %w", len(repos), err)
+	}
+	for _, row := range found {
+		if row.key == nil {
+			resolved[row.pull] = nil
+			continue
+		}
+		row.candidate.Key = *row.key
+		if row.project != nil {
+			row.candidate.Project = *row.project
+		}
+		resolved[row.pull] = append(resolved[row.pull], row.candidate)
 	}
 	return resolved, nil
 }

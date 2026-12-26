@@ -53,25 +53,21 @@ var windowQueueReadWrite = store.NewStatement("delivery.windowQueueReadWrite", `
 var windowQueueReadPrune = store.NewStatement("delivery.windowQueueReadPrune", `delete from merge_bot_queue_reads where repo = $1 and read_at < $2::timestamptz - $3::interval`, store.Write)
 
 func WindowQueueFailure(ctx context.Context, db any, args ...any) ([]int, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]int, error) {
-		rows, err := windowQueueFailure.Query(ctx, tx, args...)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (int, error) {
-			var number int
-			err := row.Scan(&number)
-			return number, err
-		})
+	rows, err := store.RunOn(db).QueryStatement(ctx, windowQueueFailure, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (int, error) {
+		var number int
+		err := row.Scan(&number)
+		return number, err
 	})
 }
 
 func WindowQueueSequence(ctx context.Context, db any) (int64, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (int64, error) {
-		var sequence int64
-		err := windowQueueSequence.QueryRow(ctx, tx).Scan(&sequence)
-		return sequence, err
-	})
+	var sequence int64
+	err := store.RunOn(db).QueryRowStatement(ctx, windowQueueSequence).Scan(&sequence)
+	return sequence, err
 }
 
 func WindowQueueMember(ctx context.Context, tx pgx.Tx, args ...any) error {

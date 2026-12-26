@@ -15,6 +15,8 @@ import (
 	"testing"
 
 	"golang.org/x/tools/go/cfg"
+
+	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
 const (
@@ -99,6 +101,7 @@ type writeGuardGraph struct {
 	results         map[*types.Var][]guardResult
 	allReturns      map[*lockFunction][]*ast.ReturnStmt
 	begunOn         map[*types.Var][]guardBegin
+	declaredSQL     map[ast.Expr]string
 	spans           []guardSpan
 	files           []guardFile
 	judgedAtCallers map[*types.Var]bool
@@ -134,11 +137,14 @@ func buildWriteGuardGraph() (*writeGuardGraph, error) {
 		results:         map[*types.Var][]guardResult{},
 		allReturns:      map[*lockFunction][]*ast.ReturnStmt{},
 		begunOn:         map[*types.Var][]guardBegin{},
+		declaredSQL:     map[ast.Expr]string{},
 	}
+	packages := map[string][]*ast.File{}
 	for _, source := range s.sources {
 		if s.testPackages[source.importPath] {
 			continue
 		}
+		packages[source.importPath] = append(packages[source.importPath], source.file)
 		ast.Inspect(source.file, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.AssignStmt:
@@ -163,6 +169,9 @@ func buildWriteGuardGraph() (*writeGuardGraph, error) {
 			}
 			return true
 		})
+	}
+	for _, files := range packages {
+		s.readDeclaredSQL(files)
 	}
 	for _, fn := range s.functions {
 		s.calls[fn] = ownCalls(fn)
@@ -229,6 +238,36 @@ func buildWriteGuardGraph() (*writeGuardGraph, error) {
 	s.spans, s.files = spansOf(s.lockGraph), filesOf(s.sources)
 	s.judgedAtCallers = s.paramsJudgedAtCallers()
 	return s, nil
+}
+
+func (s *writeGuardGraph) readDeclaredSQL(files []*ast.File) {
+	var initializers []ast.Expr
+	for _, file := range files {
+		for _, decl := range file.Decls {
+			general, ok := decl.(*ast.GenDecl)
+			if !ok {
+				continue
+			}
+			for _, spec := range general.Specs {
+				if values, ok := spec.(*ast.ValueSpec); ok && len(values.Names) == len(values.Values) {
+					for _, value := range values.Values {
+						if guardType(s.info.TypeOf(value)) == guardStore+".Statement" {
+							initializers = append(initializers, value)
+						}
+					}
+				}
+			}
+		}
+	}
+	if len(initializers) == 0 {
+		return
+	}
+	declarations := tables.ReadDeclarations(files, s.info)
+	for _, initializer := range initializers {
+		if declaration, _ := declarations.Resolve(initializer); declaration.Status == "static" {
+			s.declaredSQL[initializer] = declaration.SQL
+		}
+	}
 }
 
 func (s *writeGuardGraph) bindFields(lit *ast.CompositeLit) {
@@ -607,5 +646,6 @@ func (s *writeGuardGraph) text(e ast.Expr) (string, bool) {
 	if value := s.info.Types[e].Value; value != nil && value.Kind() == constant.String {
 		return constant.StringVal(value), true
 	}
-	return "", false
+	text, declared := s.declaredSQL[e]
+	return text, declared
 }

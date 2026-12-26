@@ -1,10 +1,8 @@
-// Package checkstore owns checks persistence operations on caller-owned classed transactions.
+// Package checkstore owns the checks module's persistence operations.
 package checkstore
 
 import (
 	"context"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -36,23 +34,23 @@ var oweOpenHeads = store.NewStatement("checks.oweOpenHeads", `
 	) owed
 	order by owed.issue_key`, store.Write)
 
-// Debt writes check-state debt without opening or ending the supplied transaction.
+// Debt writes check-state debt, each operation one statement on db as store.RunOn places it.
 type Debt struct{}
 
 // PullRequest marks the issues holding the winning open row of the repository's spellings.
-func (Debt) PullRequest(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	_, err := owePullRequest.Exec(ctx, tx, repo, number)
+func (Debt) PullRequest(ctx context.Context, db any, repo string, number int) error {
+	_, err := store.RunOn(db).ExecStatement(ctx, owePullRequest, repo, number)
 	return err
 }
 
 // RecordedPullRequest marks the recorded pull request and each parent row read through it.
-func (Debt) RecordedPullRequest(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	_, err := oweRecordedPullRequest.Exec(ctx, tx, repo, number)
+func (Debt) RecordedPullRequest(ctx context.Context, db any, repo string, number int) error {
+	_, err := store.RunOn(db).ExecStatement(ctx, oweRecordedPullRequest, repo, number)
 	return err
 }
 
 // OpenHeads marks each issue holding an open pull request once, in issue-key order.
-func (Debt) OpenHeads(ctx context.Context, tx pgx.Tx) error {
-	_, err := oweOpenHeads.Exec(ctx, tx)
+func (Debt) OpenHeads(ctx context.Context, db any) error {
+	_, err := store.RunOn(db).ExecStatement(ctx, oweOpenHeads)
 	return err
 }

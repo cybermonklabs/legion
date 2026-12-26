@@ -68,26 +68,22 @@ func scanDeploy(row pgx.Row, extra ...any) (deliverydata.Deploy, error) {
 
 // CurrentDeploys returns the newest deployment of each program in program order.
 func CurrentDeploys(ctx context.Context, db store.Queryer, repo string) ([]deliverydata.Deploy, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.Deploy, error) {
-		rows, err := currentDeploys.Query(ctx, tx, repo)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.Deploy, error) {
-			return scanDeploy(row)
-		})
+	rows, err := store.RunOn(db).QueryStatement(ctx, currentDeploys, repo)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.Deploy, error) {
+		return scanDeploy(row)
 	})
 }
 
 // CurrentDeploy returns a zero deployment when the program has none.
 func CurrentDeploy(ctx context.Context, db store.Queryer, repo, program string) (deliverydata.Deploy, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (deliverydata.Deploy, error) {
-		deploy, err := scanDeploy(currentDeploy.QueryRow(ctx, tx, repo, program))
-		if errors.Is(err, pgx.ErrNoRows) {
-			return deliverydata.Deploy{}, nil
-		}
-		return deploy, err
-	})
+	deploy, err := scanDeploy(store.RunOn(db).QueryRowStatement(ctx, currentDeploy, repo, program))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return deliverydata.Deploy{}, nil
+	}
+	return deploy, err
 }
 
 // DeployAtGeneration returns the stored deployment at generation when one exists.
@@ -108,18 +104,11 @@ func NewestDeployGeneration(ctx context.Context, tx pgx.Tx, repo, program string
 
 // RepeatedDeployAtGeneration reads a stored generation only when its commit also matches.
 func RepeatedDeployAtGeneration(ctx context.Context, db store.Queryer, repo, program string, generation int64, commit string) (deliverydata.Deploy, bool, error) {
-	type found struct {
-		deploy deliverydata.Deploy
-		ok     bool
+	stored, err := scanDeploy(store.RunOn(db).QueryRowStatement(ctx, repeatedDeployAtGeneration, repo, program, generation, commit))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return deliverydata.Deploy{}, false, nil
 	}
-	result, err := WithTx(ctx, db, func(tx pgx.Tx) (found, error) {
-		stored, err := scanDeploy(repeatedDeployAtGeneration.QueryRow(ctx, tx, repo, program, generation, commit))
-		if errors.Is(err, pgx.ErrNoRows) {
-			return found{}, nil
-		}
-		return found{deploy: stored, ok: err == nil}, err
-	})
-	return result.deploy, result.ok, err
+	return stored, err == nil, err
 }
 
 // LockDeployProgram serializes deployment recording for one repository and program.
@@ -155,21 +144,19 @@ func ProductionDeploysBoot(ctx context.Context, tx pgx.Tx, repo string) (bool, e
 
 // ProductionDeployCandidates returns production runs in completion-time and run-ID order.
 func ProductionDeployCandidates(ctx context.Context, db store.Queryer, repo string, production deliverydata.Production) ([]deliverydata.ProductionDeployCandidate, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.ProductionDeployCandidate, error) {
-		rows, err := productionDeployCandidates.Query(ctx, tx, repo, production.JobNames, production.ApplyStep)
-		if err != nil {
-			return nil, err
-		}
-		candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.ProductionDeployCandidate, error) {
-			var candidate deliverydata.ProductionDeployCandidate
-			err := row.Scan(&candidate.RunID, &candidate.Commit, &candidate.RunAttempt, &candidate.URL, &candidate.DeployedAt)
-			return candidate, err
-		})
-		if len(candidates) == 0 {
-			return nil, err
-		}
-		return candidates, err
+	rows, err := store.RunOn(db).QueryStatement(ctx, productionDeployCandidates, repo, production.JobNames, production.ApplyStep)
+	if err != nil {
+		return nil, err
+	}
+	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.ProductionDeployCandidate, error) {
+		var candidate deliverydata.ProductionDeployCandidate
+		err := row.Scan(&candidate.RunID, &candidate.Commit, &candidate.RunAttempt, &candidate.URL, &candidate.DeployedAt)
+		return candidate, err
 	})
+	if len(candidates) == 0 {
+		return nil, err
+	}
+	return candidates, err
 }
 
 // UpsertProductionDeploy records a run's deployment and resets its fan-out cursor only when owed.

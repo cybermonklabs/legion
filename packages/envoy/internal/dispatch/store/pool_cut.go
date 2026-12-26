@@ -37,17 +37,17 @@ func cutRefusal(sql string, cut asof.Cut, err error) error {
 	return err
 }
 
-func (p *Pool) queryAtCut(ctx context.Context, cut asof.Cut, sql string, args []any) (pgx.Rows, error) {
-	bound, err := asof.Bind(sql, cut)
+func (p *Pool) queryAtCut(ctx context.Context, cut asof.Cut, statement RanStatement, args []any) (pgx.Rows, error) {
+	bound, err := asof.Bind(statement.SQL, cut)
 	if err != nil {
-		return nil, failedAtCut(sql, err)
+		return nil, failedAtCut(statement, err)
 	}
 	tx, err := p.pool.BeginTx(ctx, readAtCut)
 	if err != nil {
-		return nil, failedAtCut(sql, err)
+		return nil, failedAtCut(statement, err)
 	}
-	obs := startObservation(ctx, tx, RanStatement{SQL: sql})
-	rows, err := tx.Query(ctx, bound, boundArgs(sql, bound, args)...)
+	obs := startObservation(ctx, tx, statement)
+	rows, err := tx.Query(ctx, bound, boundArgs(statement.SQL, bound, args)...)
 	if err != nil {
 		endRead(ctx, tx)
 		return nil, obs.finish(pgconn.CommandTag{}, err)
@@ -61,44 +61,44 @@ func (p *Pool) queryAtCut(ctx context.Context, cut asof.Cut, sql string, args []
 	}, obs), nil
 }
 
-func (p *Pool) queryRowAtCut(ctx context.Context, cut asof.Cut, sql string, args []any) pgx.Row {
-	bound, err := asof.Bind(sql, cut)
+func (p *Pool) queryRowAtCut(ctx context.Context, cut asof.Cut, statement RanStatement, args []any) pgx.Row {
+	bound, err := asof.Bind(statement.SQL, cut)
 	if err != nil {
-		return errRow{err: failedAtCut(sql, err)}
+		return errRow{err: failedAtCut(statement, err)}
 	}
 	tx, err := p.pool.BeginTx(ctx, readAtCut)
 	if err != nil {
-		return errRow{err: failedAtCut(sql, err)}
+		return errRow{err: failedAtCut(statement, err)}
 	}
 	if observingCensus() {
-		obs := startObservation(ctx, tx, RanStatement{SQL: sql})
-		rows, err := tx.Query(ctx, bound, boundArgs(sql, bound, args)...)
+		obs := startObservation(ctx, tx, statement)
+		rows, err := tx.Query(ctx, bound, boundArgs(statement.SQL, bound, args)...)
 		if err != nil {
 			endRead(ctx, tx)
 			return errRow{err: obs.finish(pgconn.CommandTag{}, err)}
 		}
 		return batchRow{rows: protectRows(rows, nil, func() { endRead(ctx, tx) }, obs)}
 	}
-	return cutRow{ctx: ctx, row: tx.QueryRow(ctx, bound, boundArgs(sql, bound, args)...), tx: tx}
+	return cutRow{ctx: ctx, row: tx.QueryRow(ctx, bound, boundArgs(statement.SQL, bound, args)...), tx: tx}
 }
 
-func (p *Pool) execAtCut(ctx context.Context, cut asof.Cut, sql string, args []any) (pgconn.CommandTag, error) {
-	bound, err := asof.Bind(sql, cut)
+func (p *Pool) execAtCut(ctx context.Context, cut asof.Cut, statement RanStatement, args []any) (pgconn.CommandTag, error) {
+	bound, err := asof.Bind(statement.SQL, cut)
 	if err != nil {
-		return pgconn.CommandTag{}, failedAtCut(sql, err)
+		return pgconn.CommandTag{}, failedAtCut(statement, err)
 	}
 	tx, err := p.pool.BeginTx(ctx, readAtCut)
 	if err != nil {
-		return pgconn.CommandTag{}, failedAtCut(sql, err)
+		return pgconn.CommandTag{}, failedAtCut(statement, err)
 	}
 	defer endRead(ctx, tx)
-	obs := startObservation(ctx, tx, RanStatement{SQL: sql})
-	tag, err := tx.Exec(ctx, bound, boundArgs(sql, bound, args)...)
+	obs := startObservation(ctx, tx, statement)
+	tag, err := tx.Exec(ctx, bound, boundArgs(statement.SQL, bound, args)...)
 	return tag, obs.finish(tag, err)
 }
 
-func failedAtCut(sql string, err error) error {
-	recordUnobserved(classCensus, RanStatement{SQL: sql}, txrecord.UnobservedFailed)
+func failedAtCut(statement RanStatement, err error) error {
+	recordUnobserved(classCensus, statement, txrecord.UnobservedFailed)
 	return err
 }
 
@@ -108,12 +108,12 @@ func (p *Pool) sendBatchAtCut(ctx context.Context, cut asof.Cut, batch *pgx.Batc
 	}
 	statements, err := bindBatch(batch, cut)
 	if err != nil {
-		unobservedBatch(classCensus, batch, txrecord.UnobservedFailed)
+		unobservedBatch(classCensus, batch, nil, txrecord.UnobservedFailed)
 		return errBatchResults{err: err}
 	}
 	tx, err := p.pool.BeginTx(ctx, readAtCut)
 	if err != nil {
-		unobservedBatch(classCensus, batch, txrecord.UnobservedFailed)
+		unobservedBatch(classCensus, batch, nil, txrecord.UnobservedFailed)
 		return errBatchResults{err: err}
 	}
 	return &cutBatchResults{ctx: ctx, tx: tx, statements: statements, ownTx: true}

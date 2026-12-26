@@ -129,10 +129,6 @@ func (b guardedBatch) Close() error {
 
 func (b guardedBatch) Tx() pgx.Tx { return nil }
 
-func checkBatch(batch *pgx.Batch, snapshot bool) (bool, error) {
-	return checkDeclaredBatch(batch, snapshot, nil)
-}
-
 func checkDeclaredBatch(batch *pgx.Batch, snapshot bool, declarations []statementDeclaration) (bool, error) {
 	var wrote bool
 	for i, item := range batch.QueuedQueries {
@@ -147,6 +143,14 @@ func checkDeclaredBatch(batch *pgx.Batch, snapshot bool, declarations []statemen
 		wrote = wrote || writes(class)
 	}
 	return wrote, nil
+}
+
+func batchStatement(sql string, declarations []statementDeclaration, i int) RanStatement {
+	statement := RanStatement{SQL: sql, Class: ClassOf(sql)}
+	if declarations != nil && declarations[i].declared {
+		statement.Name = declarations[i].statement.name
+	}
+	return statement
 }
 
 func guardCallbacks(batch *pgx.Batch, attempt *Attempt) *pgx.Batch {
@@ -207,10 +211,7 @@ func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 		s.record(RanStatement{Class: BatchClass})
 	}
 	for i, item := range batch.QueuedQueries {
-		statement := RanStatement{SQL: item.SQL, Class: ClassOf(item.SQL)}
-		if declarations != nil && declarations[i].declared {
-			statement.Name = declarations[i].statement.name
-		}
+		statement := batchStatement(item.SQL, declarations, i)
 		if fault := t.fault(item.SQL, statement.Class); fault != "" {
 			if bound != nil {
 				bound[i].sql, bound[i].args = conflictSQL(fault), nil

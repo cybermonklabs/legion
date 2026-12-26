@@ -258,20 +258,18 @@ func windowPushMovesBase(p map[string]string) (string, bool) {
 	branch, isBranch := strings.CutPrefix(p["ref"], "refs/heads/")
 	return branch, isBranch && branch != "" && moved
 }
-func lockWindowBase(ctx context.Context, tx pgx.Tx, repo string) error {
-	return deliverystore.LockWindowBase(ctx, tx, repo)
+func lockWindowBase(ctx context.Context, db windowDB, repo string) error {
+	return deliverystore.LockWindowBase(ctx, db, repo)
 }
 func markWindowBaseForcePush(ctx context.Context, db windowDB, e windowEnvelope, branch string) (bool, error) {
+	if err := lockWindowBase(ctx, db, e.repo); err != nil {
+		return false, err
+	}
 	var wrote bool
-	err := deliverystore.Do(ctx, db, func(tx pgx.Tx) error {
-		if err := lockWindowBase(ctx, tx, e.repo); err != nil {
-			return err
-		}
-		return appliedOnce(ctx, tx, "merge_window_base_force_push", func(q any) error {
-			var err error
-			wrote, err = deliverystore.MarkWindowBaseForcePush(ctx, q, e.repo, branch, envelopeTime(e.p["pushed_at"]), e.p[contracts.GithubPushForcedField] == "", mergewindow.MergeWindowChannel)
-			return err
-		})
+	err := appliedOnce(ctx, db, "merge_window_base_force_push", func(q any) error {
+		var err error
+		wrote, err = deliverystore.MarkWindowBaseForcePush(ctx, q, e.repo, branch, envelopeTime(e.p["pushed_at"]), e.p[contracts.GithubPushForcedField] == "", mergewindow.MergeWindowChannel)
+		return err
 	})
 	return wrote, err
 }

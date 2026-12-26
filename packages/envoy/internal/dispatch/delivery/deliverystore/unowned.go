@@ -34,46 +34,38 @@ var issueAncestors = store.NewStatement("delivery.issueAncestors", `with recursi
 	) select distinct key from chain where depth > 0`, store.Read)
 
 func ListUnownedP0(ctx context.Context, db store.Queryer, project string) ([]deliverydata.UnownedIssue, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.UnownedIssue, error) {
-		var rows pgx.Rows
-		var err error
-		if project == "" {
-			rows, err = UnownedP0.Query(ctx, tx)
-		} else {
-			rows, err = ProjectUnownedP0.Query(ctx, tx, project)
-		}
-		if err != nil {
-			return nil, err
-		}
-		issues, err := pgx.CollectRows(rows, pgx.RowToStructByPos[deliverydata.UnownedIssue])
-		if issues == nil && err == nil {
-			issues = []deliverydata.UnownedIssue{}
-		}
-		return issues, err
-	})
+	var rows pgx.Rows
+	var err error
+	if project == "" {
+		rows, err = store.RunOn(db).QueryStatement(ctx, UnownedP0)
+	} else {
+		rows, err = store.RunOn(db).QueryStatement(ctx, ProjectUnownedP0, project)
+	}
+	if err != nil {
+		return nil, err
+	}
+	issues, err := pgx.CollectRows(rows, pgx.RowToStructByPos[deliverydata.UnownedIssue])
+	if issues == nil && err == nil {
+		issues = []deliverydata.UnownedIssue{}
+	}
+	return issues, err
 }
 
 func CountUnownedP0(ctx context.Context, db store.Queryer, project string) (int, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (int, error) {
-		var count int
-		err := ProjectUnownedP0Count.QueryRow(ctx, tx, project).Scan(&count)
-		return count, err
-	})
+	var count int
+	err := store.RunOn(db).QueryRowStatement(ctx, ProjectUnownedP0Count, project).Scan(&count)
+	return count, err
 }
 
 func OpenP0Keys(ctx context.Context, db *store.Pool) (map[string]struct{}, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (map[string]struct{}, error) {
-		return collectIssueKeys(OpenP0KeysStatement.Query(ctx, tx))
-	})
+	return collectIssueKeys(db.QueryStatement(ctx, OpenP0KeysStatement))
 }
 
 func IssueAncestors(ctx context.Context, db store.Queryer, keys []string, maxDepth int) (map[string]struct{}, error) {
 	if len(keys) == 0 {
 		return map[string]struct{}{}, nil
 	}
-	return WithTx(ctx, db, func(tx pgx.Tx) (map[string]struct{}, error) {
-		return collectIssueKeys(issueAncestors.Query(ctx, tx, keys, maxDepth))
-	})
+	return collectIssueKeys(store.RunOn(db).QueryStatement(ctx, issueAncestors, keys, maxDepth))
 }
 
 func collectIssueKeys(rows pgx.Rows, err error) (map[string]struct{}, error) {

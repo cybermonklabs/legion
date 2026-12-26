@@ -86,58 +86,50 @@ func scanSettings(row pgx.Row) (Settings, error) {
 }
 
 func GetSettings(ctx context.Context, db store.Queryer) (Settings, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (Settings, error) { return scanSettings(getSettings.QueryRow(ctx, tx)) })
+	return scanSettings(store.RunOn(db).QueryRowStatement(ctx, getSettings))
 }
 
 func PutSettings(ctx context.Context, db *store.Pool, s Settings) (Settings, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (Settings, error) {
-		return scanSettings(putSettings.QueryRow(ctx, tx, s.DeployRepo, s.DeployWorkflowPath, s.ProductionJobNames,
-			s.ProductionApplyStepName, s.PRChecksWorkflowPath, nonNil(s.PopulationAuthors), nonNil(s.ExcludedRepos),
-			s.StagingE2EJobName, s.StagingApplyJobName, s.PRChecksRollupJobName, s.UpdatedBy))
-	})
+	return scanSettings(db.QueryRowStatement(ctx, putSettings, s.DeployRepo, s.DeployWorkflowPath, s.ProductionJobNames,
+		s.ProductionApplyStepName, s.PRChecksWorkflowPath, nonNil(s.PopulationAuthors), nonNil(s.ExcludedRepos),
+		s.StagingE2EJobName, s.StagingApplyJobName, s.PRChecksRollupJobName, s.UpdatedBy))
 }
 
 func RecordEventAt(ctx context.Context, db *store.Pool) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := recordEventAt.Exec(ctx, tx); return err })
+	_, err := db.ExecStatement(ctx, recordEventAt)
+	return err
 }
 
 func RecordReconcileSuccess(ctx context.Context, db *store.Pool, at time.Time) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := recordReconcileSuccess.Exec(ctx, tx, at); return err })
+	_, err := db.ExecStatement(ctx, recordReconcileSuccess, at)
+	return err
 }
 
 func RecordReconcileError(ctx context.Context, db *store.Pool, message string) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := recordReconcileError.Exec(ctx, tx, message); return err })
+	_, err := db.ExecStatement(ctx, recordReconcileError, message)
+	return err
 }
 
 func ReconcileProgressThrough(ctx context.Context, db *store.Pool, step, scope string) (time.Time, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (time.Time, error) {
-		var through time.Time
-		err := reconcileProgressThrough.QueryRow(ctx, tx, step, scope).Scan(&through)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return time.Time{}, nil
-		}
-		return through, err
-	})
+	var through time.Time
+	err := db.QueryRowStatement(ctx, reconcileProgressThrough, step, scope).Scan(&through)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	return through, err
 }
 
 func PreviousRunsProgress(ctx context.Context, db *store.Pool, step, scope string) (through, saved time.Time, err error) {
-	type progress struct{ through, saved time.Time }
-	p, err := WithTx(ctx, db, func(tx pgx.Tx) (progress, error) {
-		var p progress
-		err := previousRunsProgress.QueryRow(ctx, tx, step, scope).Scan(&p.through, &p.saved)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return progress{}, nil
-		}
-		return p, err
-	})
-	return p.through, p.saved, err
+	err = db.QueryRowStatement(ctx, previousRunsProgress, step, scope).Scan(&through, &saved)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, time.Time{}, nil
+	}
+	return through, saved, err
 }
 
 func RecordReconcileProgress(ctx context.Context, db *store.Pool, step, scope string, through time.Time) error {
-	return Do(ctx, db, func(tx pgx.Tx) error {
-		_, err := recordReconcileProgress.Exec(ctx, tx, step, scope, through)
-		return err
-	})
+	_, err := db.ExecStatement(ctx, recordReconcileProgress, step, scope, through)
+	return err
 }
 
 type BackfillProgress struct {
@@ -146,29 +138,23 @@ type BackfillProgress struct {
 }
 
 func ReadBackfillProgress(ctx context.Context, db *store.Pool, step, scope string) (BackfillProgress, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (BackfillProgress, error) {
-		var p BackfillProgress
-		err := backfillProgress.QueryRow(ctx, tx, step, scope).Scan(&p.Through, &p.BeganAt)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return BackfillProgress{}, nil
-		}
-		p.Found = err == nil
-		return p, err
-	})
+	var p BackfillProgress
+	err := db.QueryRowStatement(ctx, backfillProgress, step, scope).Scan(&p.Through, &p.BeganAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return BackfillProgress{}, nil
+	}
+	p.Found = err == nil
+	return p, err
 }
 
 func StartBackfillProgress(ctx context.Context, db *store.Pool, step, scope string, through, beganAt time.Time) error {
-	return Do(ctx, db, func(tx pgx.Tx) error {
-		_, err := startBackfillProgress.Exec(ctx, tx, step, scope, through, beganAt)
-		return err
-	})
+	_, err := db.ExecStatement(ctx, startBackfillProgress, step, scope, through, beganAt)
+	return err
 }
 
 func AdvanceBackfillProgress(ctx context.Context, db *store.Pool, step, scope string, through time.Time) error {
-	return Do(ctx, db, func(tx pgx.Tx) error {
-		_, err := advanceBackfillProgress.Exec(ctx, tx, step, scope, through)
-		return err
-	})
+	_, err := db.ExecStatement(ctx, advanceBackfillProgress, step, scope, through)
+	return err
 }
 
 func nonNil(list []string) []string {

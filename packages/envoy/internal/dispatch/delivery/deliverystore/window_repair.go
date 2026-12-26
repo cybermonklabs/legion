@@ -62,30 +62,29 @@ var windowOwedBaseMovesLock = store.NewStatement("delivery.windowOwedBaseMovesLo
 var windowOwedBaseMovesDelete = store.NewStatement("delivery.windowOwedBaseMovesDelete", `delete from merge_window_base_moves_owed where repo = $1 and base_ref = any($2)`, store.Write)
 
 func RecordWindowReconcileAttempt(ctx context.Context, db any, repo string, first bool) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := windowReconcileAttempt.Exec(ctx, tx, repo, first); return err })
+	_, err := store.RunOn(db).ExecStatement(ctx, windowReconcileAttempt, repo, first)
+	return err
 }
 func PruneWindowGaps(ctx context.Context, db any, keep time.Duration) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := windowGapsPrune.Exec(ctx, tx, keep); return err })
+	_, err := store.RunOn(db).ExecStatement(ctx, windowGapsPrune, keep)
+	return err
 }
 func WindowColdStartOwed(ctx context.Context, db any, repo string, periods int, age time.Duration, unknownReads int) (bool, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (bool, error) {
-		var cold bool
-		err := windowColdStartOwed.QueryRow(ctx, tx, repo, periods, age, unknownReads).Scan(&cold)
-		return cold, err
-	})
+	var cold bool
+	err := store.RunOn(db).QueryRowStatement(ctx, windowColdStartOwed, repo, periods, age, unknownReads).Scan(&cold)
+	return cold, err
 }
 func ReadWindowEventStream(ctx context.Context, db any, stream string) (*string, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (*string, error) {
-		var id *string
-		err := windowEventStreamRead.QueryRow(ctx, tx, stream).Scan(&id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil
-		}
-		return id, err
-	})
+	var id *string
+	err := store.RunOn(db).QueryRowStatement(ctx, windowEventStreamRead, stream).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return id, err
 }
 func WriteWindowEventStream(ctx context.Context, db any, stream, id string) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := windowEventStreamWrite.Exec(ctx, tx, stream, id); return err })
+	_, err := store.RunOn(db).ExecStatement(ctx, windowEventStreamWrite, stream, id)
+	return err
 }
 func LockWindowEventStream(ctx context.Context, tx pgx.Tx, stream string) (*time.Time, error) {
 	var at *time.Time
@@ -97,29 +96,25 @@ func FinishWindowEventStream(ctx context.Context, tx pgx.Tx, stream string, caug
 	return err
 }
 func ReadWindowRepairsDue(ctx context.Context, db any, repo string, every bool, unread []string, checkMode bool, checkUnread, checkName string, limit int) ([]int, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]int, error) {
-		var rows pgx.Rows
-		var err error
-		if checkMode {
-			rows, err = windowRepairsDueCheckMode.Query(ctx, tx, repo, every, unread, checkUnread, checkName, limit)
-		} else {
-			rows, err = windowRepairsDuePlain.Query(ctx, tx, repo, every, unread, limit)
-		}
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (int, error) {
-			var number int
-			err := row.Scan(&number)
-			return number, err
-		})
+	var rows pgx.Rows
+	var err error
+	if checkMode {
+		rows, err = store.RunOn(db).QueryStatement(ctx, windowRepairsDueCheckMode, repo, every, unread, checkUnread, checkName, limit)
+	} else {
+		rows, err = store.RunOn(db).QueryStatement(ctx, windowRepairsDuePlain, repo, every, unread, limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (int, error) {
+		var number int
+		err := row.Scan(&number)
+		return number, err
 	})
 }
 func EndWindowRepairs(ctx context.Context, db any, repo string, numbers []int, started time.Time, mergeableReason string) error {
-	return Do(ctx, db, func(tx pgx.Tx) error {
-		_, err := windowRepairsEnd.Exec(ctx, tx, repo, numbers, started, mergeableReason)
-		return err
-	})
+	_, err := store.RunOn(db).ExecStatement(ctx, windowRepairsEnd, repo, numbers, started, mergeableReason)
+	return err
 }
 func LockWindowRepositoryBaseMatches(ctx context.Context, tx pgx.Tx, repo, branch, prior string) (bool, error) {
 	var still bool

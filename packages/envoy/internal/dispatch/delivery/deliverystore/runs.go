@@ -40,14 +40,12 @@ var recordRunWarning = store.NewStatement("delivery.recordRunWarning", `
 
 // RecordRunWarning claims a configuration warning across all processes.
 func RecordRunWarning(ctx context.Context, db *store.Pool, repo string, runID int64, jobNames []string, applyStep string) (bool, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (bool, error) {
-		var written bool
-		err := recordRunWarning.QueryRow(ctx, tx, repo, runID, jobNames, applyStep).Scan(&written)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
-		}
-		return written, err
-	})
+	var written bool
+	err := db.QueryRowStatement(ctx, recordRunWarning, repo, runID, jobNames, applyStep).Scan(&written)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return written, err
 }
 
 const deployRunsOnMain = `from delivery_runs where repo = $1 and kind = 'deploy' and head_branch = 'main'`
@@ -75,45 +73,40 @@ func scanRun(row pgx.Row, extra ...any) (deliverydata.DeliveryRun, error) {
 }
 
 func Run(ctx context.Context, db store.Queryer, repo string, runID int64) (deliverydata.DeliveryRun, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (deliverydata.DeliveryRun, error) {
-		return ScanRun(runByID.QueryRow(ctx, tx, repo, runID))
-	})
+	return ScanRun(store.RunOn(db).QueryRowStatement(ctx, runByID, repo, runID))
 }
 
-func UpsertRun(ctx context.Context, tx pgx.Tx, run deliverydata.DeliveryRun) error {
+func UpsertRun(ctx context.Context, db any, run deliverydata.DeliveryRun) error {
 	var conclusion *string
 	if run.Conclusion != nil {
 		conclusion = new(string(*run.Conclusion))
 	}
-	_, err := upsertRun.Exec(ctx, tx, run.Repo, run.RunID, string(run.Kind), run.PRNumber, run.HeadSHA, run.HeadCommitAt,
+	_, err := store.RunOn(db).ExecStatement(ctx, upsertRun, run.Repo, run.RunID, string(run.Kind), run.PRNumber, run.HeadSHA, run.HeadCommitAt,
 		run.StartedAt, run.CreatedAt, run.CompletedAt, conclusion, run.URL, run.HeadBranch, run.Event, run.RunAttempt)
 	return err
 }
 
 func RunTracked(ctx context.Context, db store.Queryer, repo string, runID int64) (bool, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (bool, error) {
-		var tracked bool
-		err := runTracked.QueryRow(ctx, tx, repo, runID).Scan(&tracked)
-		return tracked, err
-	})
+	var tracked bool
+	err := store.RunOn(db).QueryRowStatement(ctx, runTracked, repo, runID).Scan(&tracked)
+	return tracked, err
 }
 
 var ErrRunGone = errors.New("the run is not stored")
 var ErrRunAttemptMoved = errors.New("the run's stored attempt is not the attempt read")
 
 func StoredRunAttempt(ctx context.Context, db store.Queryer, repo string, runID int64) (*int, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (*int, error) {
-		var attempt *int
-		err := storedRunAttempt.QueryRow(ctx, tx, repo, runID).Scan(&attempt)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, fmt.Errorf("read the attempt of run %d of %s: %w", runID, repo, ErrRunGone)
-		}
-		return attempt, err
-	})
+	var attempt *int
+	err := store.RunOn(db).QueryRowStatement(ctx, storedRunAttempt, repo, runID).Scan(&attempt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("read the attempt of run %d of %s: %w", runID, repo, ErrRunGone)
+	}
+	return attempt, err
 }
 
 func MarkRunJobsUnfetchable(ctx context.Context, db *store.Pool, repo string, runID int64, reason string) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := markRunJobsUnfetchable.Exec(ctx, tx, repo, runID, reason); return err })
+	_, err := db.ExecStatement(ctx, markRunJobsUnfetchable, repo, runID, reason)
+	return err
 }
 
 func collectRuns(rows pgx.Rows, err error) ([]deliverydata.DeliveryRun, error) {
@@ -128,29 +121,21 @@ func collectRuns(rows pgx.Rows, err error) ([]deliverydata.DeliveryRun, error) {
 }
 
 func ListRuns(ctx context.Context, db store.Queryer, repo string, kind deliverydata.DeliveryRunKind, branch string, since time.Time) ([]deliverydata.DeliveryRun, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.DeliveryRun, error) {
-		return collectRuns(listRuns.Query(ctx, tx, repo, string(kind), since, branch, MaxRunsPerWindow))
-	})
+	return collectRuns(store.RunOn(db).QueryStatement(ctx, listRuns, repo, string(kind), since, branch, MaxRunsPerWindow))
 }
 
 func ListRunsStartedIn(ctx context.Context, db store.Queryer, repo string, kind deliverydata.DeliveryRunKind, branch, event string, from, to time.Time) ([]deliverydata.DeliveryRun, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.DeliveryRun, error) {
-		return collectRuns(listRunsStartedIn.Query(ctx, tx, repo, string(kind), from, to, branch, event, MaxRunsPerWindow))
-	})
+	return collectRuns(store.RunOn(db).QueryStatement(ctx, listRunsStartedIn, repo, string(kind), from, to, branch, event, MaxRunsPerWindow))
 }
 
 func ListDeployRunsOnMain(ctx context.Context, db *store.Pool, repo string) ([]deliverydata.DeliveryRun, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.DeliveryRun, error) {
-		return collectRuns(listDeployRunsOnMain.Query(ctx, tx, repo))
-	})
+	return collectRuns(db.QueryStatement(ctx, listDeployRunsOnMain, repo))
 }
 
 func PreviousRunsReplaced(ctx context.Context, db *store.Pool, repo string, kind deliverydata.DeliveryRunKind, floor, since time.Time) (bool, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (bool, error) {
-		var replaced bool
-		err := previousRunsReplaced.QueryRow(ctx, tx, repo, string(kind), floor, since).Scan(&replaced)
-		return replaced, err
-	})
+	var replaced bool
+	err := db.QueryRowStatement(ctx, previousRunsReplaced, repo, string(kind), floor, since).Scan(&replaced)
+	return replaced, err
 }
 
 const shippingJobsBeforeNames = `from delivery_runs r
@@ -187,50 +172,46 @@ type WindowRunList struct {
 }
 
 func ListWindowRuns(ctx context.Context, db *store.Pool, repo string, production deliverydata.Production, from, to time.Time, started bool) (WindowRunList, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (WindowRunList, error) {
-		var rows pgx.Rows
-		var err error
-		if started {
-			rows, err = WindowRuns.Query(ctx, tx, repo, from, to, production.JobNames, production.ApplyStep, MaxRunsPerWindow)
-		} else {
-			rows, err = WindowApplyRuns.Query(ctx, tx, repo, from, to, production.JobNames, production.ApplyStep, MaxRunsPerWindow)
-		}
+	var rows pgx.Rows
+	var err error
+	if started {
+		rows, err = db.QueryStatement(ctx, WindowRuns, repo, from, to, production.JobNames, production.ApplyStep, MaxRunsPerWindow)
+	} else {
+		rows, err = db.QueryStatement(ctx, WindowApplyRuns, repo, from, to, production.JobNames, production.ApplyStep, MaxRunsPerWindow)
+	}
+	if err != nil {
+		return WindowRunList{}, err
+	}
+	listed := WindowRunList{Apply: []deliverydata.DeliveryRun{}, Started: []deliverydata.DeliveryRun{}}
+	_, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (struct{}, error) {
+		var applies, inWindow bool
+		run, err := scanRun(row, &applies, &inWindow)
 		if err != nil {
-			return WindowRunList{}, err
+			return struct{}{}, err
 		}
-		listed := WindowRunList{Apply: []deliverydata.DeliveryRun{}, Started: []deliverydata.DeliveryRun{}}
-		_, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (struct{}, error) {
-			var applies, inWindow bool
-			run, err := scanRun(row, &applies, &inWindow)
-			if err != nil {
-				return struct{}{}, err
-			}
-			listed.IDs = append(listed.IDs, run.RunID)
-			if applies {
-				listed.Apply = append(listed.Apply, run)
-			}
-			if inWindow {
-				listed.Started = append(listed.Started, run)
-			}
-			return struct{}{}, nil
-		})
-		if err != nil {
-			return WindowRunList{}, err
+		listed.IDs = append(listed.IDs, run.RunID)
+		if applies {
+			listed.Apply = append(listed.Apply, run)
 		}
-		slices.SortFunc(listed.Started, func(a, b deliverydata.DeliveryRun) int {
-			return cmp.Or(a.StartedAt.Compare(b.StartedAt), cmp.Compare(a.RunID, b.RunID))
-		})
-		return listed, nil
+		if inWindow {
+			listed.Started = append(listed.Started, run)
+		}
+		return struct{}{}, nil
 	})
+	if err != nil {
+		return WindowRunList{}, err
+	}
+	slices.SortFunc(listed.Started, func(a, b deliverydata.DeliveryRun) int {
+		return cmp.Or(a.StartedAt.Compare(b.StartedAt), cmp.Compare(a.RunID, b.RunID))
+	})
+	return listed, nil
 }
 
 // ShippingRunIDs reads the shipping-job membership used to bound production apply windows.
 func ShippingRunIDs(ctx context.Context, db store.Queryer, repo string, production deliverydata.Production) ([]int64, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]int64, error) {
-		rows, err := shippingRunIDs.Query(ctx, tx, repo, production.JobNames, production.ApplyStep)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, pgx.RowTo[int64])
-	})
+	rows, err := store.RunOn(db).QueryStatement(ctx, shippingRunIDs, repo, production.JobNames, production.ApplyStep)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
 }

@@ -24,21 +24,19 @@ var markPullRequestDeployedEvent = store.NewStatement("delivery.markPullRequestD
 
 // ListUnrecordedShipped returns merged pull requests shipped by a run without an issue.deployed event.
 func ListUnrecordedShipped(ctx context.Context, db *store.Pool, deployRepo string) ([]deliverydata.ShippedPullRequest, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.ShippedPullRequest, error) {
-		rows, err := listUnrecordedShipped.Query(ctx, tx, deployRepo)
-		if err != nil {
-			return nil, fmt.Errorf("list shipped pull requests without their issue.deployed: %w", err)
-		}
-		shipped, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.ShippedPullRequest, error) {
-			var pr deliverydata.ShippedPullRequest
-			err := row.Scan(&pr.Repo, &pr.Number, &pr.IssueKey, &pr.RunID, &pr.CompletedAt)
-			return pr, err
-		})
-		if len(shipped) == 0 {
-			return nil, err
-		}
-		return shipped, err
+	rows, err := db.QueryStatement(ctx, listUnrecordedShipped, deployRepo)
+	if err != nil {
+		return nil, fmt.Errorf("list shipped pull requests without their issue.deployed: %w", err)
+	}
+	shipped, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.ShippedPullRequest, error) {
+		var pr deliverydata.ShippedPullRequest
+		err := row.Scan(&pr.Repo, &pr.Number, &pr.IssueKey, &pr.RunID, &pr.CompletedAt)
+		return pr, err
 	})
+	if len(shipped) == 0 {
+		return nil, err
+	}
+	return shipped, err
 }
 
 // MarkPullRequestDeployedEvent sets deployed_event_at once for the attributed issue and reports whether the row changed.

@@ -33,6 +33,20 @@ func Raw(ctx context.Context, tx pgx.Tx, batch *store.Batch) {
 	batch.Queue(Lock)      // want `^lockwaits: internal/dispatch/typedstore/typed\.go passes Lock, the lock of internal/dispatch/typedstore/typed\.go Lock, to batch\.Queue, which is not a lock-wait helper$`
 }
 
+type lockWaiter interface {
+	ExecLockWaitStatement(context.Context, store.Statement, ...any)
+}
+
+func OnThePool(ctx context.Context, db *store.Pool, waiter lockWaiter) {
+	db.ExecLockWaitStatement(ctx, Lock)
+	db.QueryRowStatement(ctx, rowRead)
+	db.Exec(ctx, "select pg_advisory_xact_lock(74)") // want `^lockwaits: internal/dispatch/typedstore/typed\.go OnThePool takes a lock that waits, outside the lock-wait helpers and on neither list:`
+	db.ExecStatement(ctx, Lock)                      // want `^lockwaits: internal/dispatch/typedstore/typed\.go passes Lock, the lock of internal/dispatch/typedstore/typed\.go Lock, to db\.ExecStatement, which is not a lock-wait helper$`
+	db.QueryStatement(ctx, Lock)                     // want `^lockwaits: internal/dispatch/typedstore/typed\.go passes Lock, the lock of internal/dispatch/typedstore/typed\.go Lock, to db\.QueryStatement, which is not a lock-wait helper$`
+	db.QueryRowStatement(ctx, Lock)                  // want `^lockwaits: internal/dispatch/typedstore/typed\.go passes Lock, the lock of internal/dispatch/typedstore/typed\.go Lock, to db\.QueryRowStatement, which is not a lock-wait helper$`
+	waiter.ExecLockWaitStatement(ctx, Lock)          // want `^lockwaits: internal/dispatch/typedstore/typed\.go passes Lock, the lock of internal/dispatch/typedstore/typed\.go Lock, to waiter\.ExecLockWaitStatement, which is not a lock-wait helper$`
+}
+
 func Escapes(ctx context.Context, tx pgx.Tx) {
 	held := Lock // want `^lockwaits: internal/dispatch/typedstore/typed\.go uses Lock, the lock of internal/dispatch/typedstore/typed\.go Lock, outside a call that carries it, so the rule cannot see it reach a lock-wait helper$`
 	held.Exec(ctx, tx)

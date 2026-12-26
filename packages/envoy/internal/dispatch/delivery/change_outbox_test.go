@@ -755,9 +755,7 @@ func TestASessionGroupEditThatChangesNothingWritesNothing(t *testing.T) {
 		t.Fatalf("let the change log's lock go: %v", err)
 	}
 
-	stored, err := deliverystore.WithTx(ctx, pool, func(tx pgx.Tx) (SessionGroup, error) {
-		return getSessionGroup(ctx, tx, crew.ID)
-	})
+	stored, err := getSessionGroup(ctx, pool, crew.ID)
 	if err != nil {
 		t.Fatalf("read the group: %v", err)
 	}

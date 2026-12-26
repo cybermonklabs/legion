@@ -40,13 +40,11 @@ var pruneAppliedDeliveries = store.NewStatement("delivery.pruneAppliedDeliveries
 
 // PullRequestEventsArrive reports whether a pull request head delivery arrived within heldMost.
 func PullRequestEventsArrive(ctx context.Context, db any, heldMost time.Duration) (bool, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (bool, error) {
-		var arrive bool
-		if err := pullRequestEventsArrive.QueryRow(ctx, tx, "pull_request_head", heldMost).Scan(&arrive); err != nil {
-			return false, fmt.Errorf("read whether GitHub's pull request deliveries arrive: %w", err)
-		}
-		return arrive, nil
-	})
+	var arrive bool
+	if err := store.RunOn(db).QueryRowStatement(ctx, pullRequestEventsArrive, "pull_request_head", heldMost).Scan(&arrive); err != nil {
+		return false, fmt.Errorf("read whether GitHub's pull request deliveries arrive: %w", err)
+	}
+	return arrive, nil
 }
 
 // ClaimEffect records a delivery effect and reports whether it was not claimed before.
@@ -57,19 +55,15 @@ func ClaimEffect(ctx context.Context, tx pgx.Tx, delivery, effect string) (bool,
 
 // EffectClaimed reports whether a delivery effect has already been applied.
 func EffectClaimed(ctx context.Context, db any, delivery, effect string) (bool, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (bool, error) {
-		var claimed bool
-		err := effectClaimed.QueryRow(ctx, tx, delivery, effect).Scan(&claimed)
-		return claimed, err
-	})
+	var claimed bool
+	err := store.RunOn(db).QueryRowStatement(ctx, effectClaimed, delivery, effect).Scan(&claimed)
+	return claimed, err
 }
 
 // PruneAppliedDeliveries removes expired claims while preserving outstanding CI receipt work.
 func PruneAppliedDeliveries(ctx context.Context, db any, before time.Time) (int64, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (int64, error) {
-		receiptBefore := before.Add(deliverydata.AppliedDeliveriesKept - contracts.GitHubCIReceiptTTL)
-		var pruned int64
-		err := pruneAppliedDeliveries.QueryRow(ctx, tx, before, receiptBefore).Scan(&pruned)
-		return pruned, err
-	})
+	receiptBefore := before.Add(deliverydata.AppliedDeliveriesKept - contracts.GitHubCIReceiptTTL)
+	var pruned int64
+	err := store.RunOn(db).QueryRowStatement(ctx, pruneAppliedDeliveries, before, receiptBefore).Scan(&pruned)
+	return pruned, err
 }

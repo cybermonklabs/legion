@@ -86,39 +86,33 @@ func scanShippedPullRequest(row pgx.Row, extra ...any) (deliverydata.DeliveryPul
 
 // MarkAttributionTried records that an attribution turn ended without finding a containing deploy.
 func MarkAttributionTried(ctx context.Context, db *store.Pool, pr deliverydata.UnattributedPullRequest) error {
-	return Do(ctx, db, func(tx pgx.Tx) error {
-		_, err := markAttributionTried.Exec(ctx, tx, pr.Repo, pr.Number)
-		return err
-	})
+	_, err := db.ExecStatement(ctx, markAttributionTried, pr.Repo, pr.Number)
+	return err
 }
 
 // ListUnattributedPullRequests returns merged pull requests queued for deploy attribution in turn order.
 func ListUnattributedPullRequests(ctx context.Context, db *store.Pool, limit int) ([]deliverydata.UnattributedPullRequest, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.UnattributedPullRequest, error) {
-		rows, err := unattributedPullRequests.Query(ctx, tx, limit)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.UnattributedPullRequest, error) {
-			var pr deliverydata.UnattributedPullRequest
-			err := row.Scan(&pr.Repo, &pr.Number, &pr.Merge, &pr.MergedAt)
-			return pr, err
-		})
+	rows, err := db.QueryStatement(ctx, unattributedPullRequests, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.UnattributedPullRequest, error) {
+		var pr deliverydata.UnattributedPullRequest
+		err := row.Scan(&pr.Repo, &pr.Number, &pr.Merge, &pr.MergedAt)
+		return pr, err
 	})
 }
 
 // ListDeployCandidates returns deploys eligible to hold a pull request's merge commit in deploy order.
 func ListDeployCandidates(ctx context.Context, db *store.Pool, pr deliverydata.UnattributedPullRequest) ([]deliverydata.DeployCandidate, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.DeployCandidate, error) {
-		rows, err := deployCandidates.Query(ctx, tx, pr.Repo, pr.MergedAt, pr.Merge)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.DeployCandidate, error) {
-			var candidate deliverydata.DeployCandidate
-			err := row.Scan(&candidate.ID, &candidate.Commit, &candidate.Stored)
-			return candidate, err
-		})
+	rows, err := db.QueryStatement(ctx, deployCandidates, pr.Repo, pr.MergedAt, pr.Merge)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.DeployCandidate, error) {
+		var candidate deliverydata.DeployCandidate
+		err := row.Scan(&candidate.ID, &candidate.Commit, &candidate.Stored)
+		return candidate, err
 	})
 }
 
@@ -140,19 +134,17 @@ func AttributePullRequest(ctx context.Context, db *store.Pool, pr deliverydata.U
 
 // ReadDeployedRepositories returns the set of lowercased repository names that have at least one deploy.
 func ReadDeployedRepositories(ctx context.Context, db store.Queryer) (map[string]bool, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (map[string]bool, error) {
-		rows, err := deployedRepositories.Query(ctx, tx)
-		if err != nil {
-			return nil, err
-		}
-		listed, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return nil, err
-		}
-		repos := make(map[string]bool, len(listed))
-		for _, repo := range listed {
-			repos[strings.ToLower(repo)] = true
-		}
-		return repos, nil
-	})
+	rows, err := store.RunOn(db).QueryStatement(ctx, deployedRepositories)
+	if err != nil {
+		return nil, err
+	}
+	listed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	repos := make(map[string]bool, len(listed))
+	for _, repo := range listed {
+		repos[strings.ToLower(repo)] = true
+	}
+	return repos, nil
 }

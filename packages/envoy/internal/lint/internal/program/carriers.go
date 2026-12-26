@@ -33,23 +33,40 @@ func (b *builder) interfaceStatement(n *node, c *ast.CallExpr) (InterfaceStateme
 		return InterfaceStatement{}, false
 	}
 	method, ok := selection.Obj().(*types.Func)
-	if !ok || !slices.Contains(statementMethods, method.Name()) {
+	if !ok {
 		return InterfaceStatement{}, false
 	}
 	parameters := method.Signature().Params()
-	if parameters.Len() < 2 || !types.Identical(parameters.At(1).Type(), types.Typ[types.String]) {
+	if parameters.Len() < 2 || !(slices.Contains(statementMethods, method.Name()) && types.Identical(parameters.At(1).Type(), types.Typ[types.String])) &&
+		!(slices.Contains(TypedStatementMethods, method.Name()) && isStatement(parameters.At(1).Type())) {
 		return InterfaceStatement{}, false
+	}
+	receiver := selector.X
+	if placed, ok := b.placedStatement(selector.X); ok {
+		if typ := b.staticType(placed); typ != nil && runsInside(typ) {
+			return InterfaceStatement{}, false
+		}
+		receiver = placed
 	}
 	statement := InterfaceStatement{
 		At:       b.pos(c.Pos()),
 		Receiver: -1,
 		SQL:      *b.sql(n, c.Args[1]),
 	}
-	if index, ok := b.parameter(n, selector.X); ok && !n.assigned[index] {
+	if index, ok := b.parameter(n, receiver); ok && !n.assigned[index] {
 		statement.Receiver = index
 	}
 	n.interfaceMethods = append(n.interfaceMethods, types.TypeString(selection.Recv(), nil)+"."+method.Name())
 	return statement, true
+}
+
+func (b *builder) placedStatement(receiver ast.Expr) (ast.Expr, bool) {
+	c, ok := ast.Unparen(receiver).(*ast.CallExpr)
+	if !ok || len(c.Args) != 1 {
+		return nil, false
+	}
+	called := b.calledFunction(c)
+	return c.Args[0], called != nil && called.Pkg() != nil && called.Pkg().Path() == storePackage && called.Signature().Recv() == nil && called.Name() == "RunOn"
 }
 
 func mayHoldPool(t types.Type) bool {

@@ -32,43 +32,36 @@ func SaveOwedEnvelope(ctx context.Context, db any, guid, subject, payload, kind,
 	if !received.IsZero() {
 		receivedAt = &received
 	}
-	return WithTx(ctx, db, func(tx pgx.Tx) (bool, error) {
-		tag, err := saveOwedEnvelope.Exec(ctx, tx, guid, subject, payload, kind, action, lastError, receivedAt)
-		return tag.RowsAffected() != 0, err
-	})
+	tag, err := store.RunOn(db).ExecStatement(ctx, saveOwedEnvelope, guid, subject, payload, kind, action, lastError, receivedAt)
+	return tag.RowsAffected() != 0, err
 }
 
 // ExpireOwedDeliveries removes and returns a bounded batch of expired envelopes.
 func ExpireOwedDeliveries(ctx context.Context, db any, cutoff time.Time, limit int) ([]deliverydata.ExpiredOwedDelivery, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.ExpiredOwedDelivery, error) {
-		rows, err := expireOwedDeliveries.Query(ctx, tx, cutoff, limit)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, pgx.RowToStructByPos[deliverydata.ExpiredOwedDelivery])
-	})
+	rows, err := store.RunOn(db).QueryStatement(ctx, expireOwedDeliveries, cutoff, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[deliverydata.ExpiredOwedDelivery])
 }
 
 // OwedDeliveries returns envelopes ready to replay and explicitly retained failures.
 func OwedDeliveries(ctx context.Context, db any, cutoff, now time.Time, limit int, timeline bool, keptGUIDs []string) ([]deliverydata.OwedDelivery, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.OwedDelivery, error) {
-		rows, err := owedDeliveries.Query(ctx, tx, cutoff, now, limit, timeline, keptGUIDs)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, pgx.RowToStructByPos[deliverydata.OwedDelivery])
-	})
+	rows, err := store.RunOn(db).QueryStatement(ctx, owedDeliveries, cutoff, now, limit, timeline, keptGUIDs)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[deliverydata.OwedDelivery])
 }
 
 // ClearOwedDelivery removes a completed or terminally refused envelope.
 func ClearOwedDelivery(ctx context.Context, db any, guid string) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := clearOwedDelivery.Exec(ctx, tx, guid); return err })
+	_, err := store.RunOn(db).ExecStatement(ctx, clearOwedDelivery, guid)
+	return err
 }
 
 // OweDeliveryAgain records the next attempt and the error that left it owed.
 func OweDeliveryAgain(ctx context.Context, db any, guid, lastError string, next time.Time, attempts int64) error {
-	return Do(ctx, db, func(tx pgx.Tx) error {
-		_, err := oweDeliveryAgain.Exec(ctx, tx, guid, lastError, next, attempts)
-		return err
-	})
+	_, err := store.RunOn(db).ExecStatement(ctx, oweDeliveryAgain, guid, lastError, next, attempts)
+	return err
 }

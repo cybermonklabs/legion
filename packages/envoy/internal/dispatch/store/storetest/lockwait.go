@@ -92,6 +92,9 @@ func RequireLockWaitsPastTheRolesDefault(t *testing.T, database *store.Store, wa
 				t.Fatalf("the wait answered %v before it queued behind the held lock: it waited on no lock the holder holds", err)
 			}
 			HoldPastTheDefault(t)
+			if _, err := holder.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
+				t.Fatalf("lift the holder's timeout for commit observation: %v", err)
+			}
 			if err := holder.Commit(ctx); err != nil {
 				t.Fatalf("let the lock go: %v", err)
 			}

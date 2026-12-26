@@ -38,52 +38,46 @@ type ParentRowCandidate struct {
 
 // DueParentPullRequests lists the parent's open or unread merged heads that need refreshing.
 func DueParentPullRequests(ctx context.Context, db any, readBefore time.Time, limit int) ([]deliverydata.HeadRecord, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.HeadRecord, error) {
-		rows, err := dueParentPullRequestsStatement.Query(ctx, tx, readBefore, limit)
-		if err != nil {
-			return nil, fmt.Errorf("list the parent pull requests due a read: %w", err)
-		}
-		heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.HeadRecord, error) {
-			var head deliverydata.HeadRecord
-			err := row.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.State)
-			return head, err
-		})
-		if err != nil {
-			return nil, fmt.Errorf("list the parent pull requests due a read: %w", err)
-		}
-		return heads, nil
+	rows, err := store.RunOn(db).QueryStatement(ctx, dueParentPullRequestsStatement, readBefore, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list the parent pull requests due a read: %w", err)
+	}
+	heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.HeadRecord, error) {
+		var head deliverydata.HeadRecord
+		err := row.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.State)
+		return head, err
 	})
+	if err != nil {
+		return nil, fmt.Errorf("list the parent pull requests due a read: %w", err)
+	}
+	return heads, nil
 }
 
 // OwedParentMoves reads queued row moves before orchestration checks GitHub installations.
 func OwedParentMoves(ctx context.Context, db any) ([]ParentRowCandidate, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]ParentRowCandidate, error) {
-		rows, err := owedParentMovesStatement.Query(ctx, tx)
-		if err != nil {
-			return nil, fmt.Errorf("list the rows owed a check of their move: %w", err)
+	rows, err := store.RunOn(db).QueryStatement(ctx, owedParentMovesStatement)
+	if err != nil {
+		return nil, fmt.Errorf("list the rows owed a check of their move: %w", err)
+	}
+	owed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (ParentRowCandidate, error) {
+		var candidate ParentRowCandidate
+		var urlRepo *string
+		err := row.Scan(&candidate.Repo, &candidate.Number, &candidate.Revision, &urlRepo)
+		if urlRepo != nil {
+			candidate.URLRepo = *urlRepo
 		}
-		owed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (ParentRowCandidate, error) {
-			var candidate ParentRowCandidate
-			var urlRepo *string
-			err := row.Scan(&candidate.Repo, &candidate.Number, &candidate.Revision, &urlRepo)
-			if urlRepo != nil {
-				candidate.URLRepo = *urlRepo
-			}
-			return candidate, err
-		})
-		if err != nil {
-			return nil, fmt.Errorf("list the rows owed a check of their move: %w", err)
-		}
-		return owed, nil
+		return candidate, err
 	})
+	if err != nil {
+		return nil, fmt.Errorf("list the rows owed a check of their move: %w", err)
+	}
+	return owed, nil
 }
 
 // SettleParentMove removes only the generation whose destination was checked.
 func SettleParentMove(ctx context.Context, db any, repo string, number int, revision int64) error {
-	return Do(ctx, db, func(tx pgx.Tx) error {
-		_, err := settleParentMoveStatement.Exec(ctx, tx, repo, number, revision)
-		return err
-	})
+	_, err := store.RunOn(db).ExecStatement(ctx, settleParentMoveStatement, repo, number, revision)
+	return err
 }
 
 // ParentMoveDestination rechecks the current destination under the caller's head locks.

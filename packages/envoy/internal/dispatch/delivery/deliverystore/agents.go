@@ -23,14 +23,11 @@ func ResolveSessionTitles(ctx context.Context, db store.Queryer, sessionIDs []st
 	if len(sessionIDs) == 0 {
 		return titles, nil
 	}
-	err := Do(ctx, db, func(tx pgx.Tx) error {
-		rows, err := SessionTitles.Query(ctx, tx, sessionIDs)
-		if err != nil {
-			return err
-		}
-		return collectSessionTitles(rows, titles)
-	})
+	rows, err := store.RunOn(db).QueryStatement(ctx, SessionTitles, sessionIDs)
 	if err != nil {
+		return nil, err
+	}
+	if err := collectSessionTitles(rows, titles); err != nil {
 		return nil, err
 	}
 	return titles, nil
@@ -61,15 +58,13 @@ func collectSessionTitles(rows pgx.Rows, titles map[string]string) error {
 
 // ListPopulationSessionIDs returns distinct session IDs referenced by stored delivery pull requests in ascending order.
 func ListPopulationSessionIDs(ctx context.Context, db store.Queryer) ([]string, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]string, error) {
-		rows, err := populationSessionIDs.Query(ctx, tx)
-		if err != nil {
-			return nil, err
-		}
-		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if ids == nil && err == nil {
-			ids = []string{}
-		}
-		return ids, err
-	})
+	rows, err := store.RunOn(db).QueryStatement(ctx, populationSessionIDs)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if ids == nil && err == nil {
+		ids = []string{}
+	}
+	return ids, err
 }

@@ -38,38 +38,34 @@ func LockMergedHeadCI(ctx context.Context, tx pgx.Tx, repo, sha string) error {
 
 // MergedHeadHeld reports whether a pull request is merged at the requested final head.
 func MergedHeadHeld(ctx context.Context, db any, repo string, number int, sha string) (bool, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (bool, error) {
-		var merged bool
-		err := mergedHeadHeld.QueryRow(ctx, tx, repo, number, sha).Scan(&merged)
-		return merged, err
-	})
+	var merged bool
+	err := store.RunOn(db).QueryRowStatement(ctx, mergedHeadHeld, repo, number, sha).Scan(&merged)
+	return merged, err
 }
 
 // MergedHeadRuns reads all retained checks for a repository and final head.
 func MergedHeadRuns(ctx context.Context, db any, repo, sha string) ([]deliverydata.MergedHeadRun, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.MergedHeadRun, error) {
-		rows, err := mergedHeadRuns.Query(ctx, tx, repo, sha)
+	rows, err := store.RunOn(db).QueryStatement(ctx, mergedHeadRuns, repo, sha)
+	if err != nil {
+		return nil, fmt.Errorf("read the kept CI runs of %s at %s: %w", repo, sha, err)
+	}
+	var scanErr error
+	runs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.MergedHeadRun, error) {
+		var run deliverydata.MergedHeadRun
+		err := row.Scan(&run.Key, &run.Name, &run.CheckRunID, &run.Status, &run.Conclusion, &run.URL, &run.AppID, &run.ObservedAt)
 		if err != nil {
-			return nil, fmt.Errorf("read the kept CI runs of %s at %s: %w", repo, sha, err)
+			scanErr = fmt.Errorf("read a kept CI run of %s at %s: %w", repo, sha, err)
+			return deliverydata.MergedHeadRun{}, scanErr
 		}
-		var scanErr error
-		runs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.MergedHeadRun, error) {
-			var run deliverydata.MergedHeadRun
-			err := row.Scan(&run.Key, &run.Name, &run.CheckRunID, &run.Status, &run.Conclusion, &run.URL, &run.AppID, &run.ObservedAt)
-			if err != nil {
-				scanErr = fmt.Errorf("read a kept CI run of %s at %s: %w", repo, sha, err)
-				return deliverydata.MergedHeadRun{}, scanErr
-			}
-			return run, nil
-		})
-		if scanErr != nil {
-			return nil, scanErr
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read the kept CI runs of %s at %s: %w", repo, sha, err)
-		}
-		return runs, nil
+		return run, nil
 	})
+	if scanErr != nil {
+		return nil, scanErr
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the kept CI runs of %s at %s: %w", repo, sha, err)
+	}
+	return runs, nil
 }
 
 // RecordMergedHeadRuns upserts the changed checks in the caller's merged-head transaction.

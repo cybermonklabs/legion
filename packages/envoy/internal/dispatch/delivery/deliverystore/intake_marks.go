@@ -40,5 +40,6 @@ func RecordCIRecordWrite(ctx context.Context, db any, debt CheckDebt, repo strin
 
 // RecordTipCreateGap records a cold-start gap when an intake starts at the stream tip.
 func RecordTipCreateGap(ctx context.Context, db any, reason string) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := recordTipCreateGap.Exec(ctx, tx, reason); return err })
+	_, err := store.RunOn(db).ExecStatement(ctx, recordTipCreateGap, reason)
+	return err
 }

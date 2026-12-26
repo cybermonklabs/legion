@@ -39,23 +39,19 @@ func WriteWindowMergeable(ctx context.Context, tx pgx.Tx, repo string, number in
 	return err
 }
 func ListStaleWindowMergeability(ctx context.Context, db any, repos []string, ownCutoff *time.Time, limit int, liveSeconds float64) ([]deliverydata.WindowMergeableTarget, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.WindowMergeableTarget, error) {
-		rows, err := windowMergeableTargets.Query(ctx, tx, repos, ownCutoff, limit, liveSeconds)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.WindowMergeableTarget, error) {
-			var t deliverydata.WindowMergeableTarget
-			err := row.Scan(&t.Repo, &t.Number, &t.Head, &t.Base)
-			return t, err
-		})
+	rows, err := store.RunOn(db).QueryStatement(ctx, windowMergeableTargets, repos, ownCutoff, limit, liveSeconds)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.WindowMergeableTarget, error) {
+		var t deliverydata.WindowMergeableTarget
+		err := row.Scan(&t.Repo, &t.Number, &t.Head, &t.Base)
+		return t, err
 	})
 }
 func RecordWindowMergeableAttempts(ctx context.Context, db any, repo string, numbers []int, heads []string) error {
-	return Do(ctx, db, func(tx pgx.Tx) error {
-		_, err := windowMergeableAttempts.Exec(ctx, tx, repo, numbers, heads)
-		return err
-	})
+	_, err := store.RunOn(db).ExecStatement(ctx, windowMergeableAttempts, repo, numbers, heads)
+	return err
 }
 func LockWindowMergeableFacts(ctx context.Context, tx pgx.Tx, repo string, number int, started time.Time) (found, older bool, head string, err error) {
 	err = windowMergeableLock.QueryRow(ctx, tx, repo, number, started).Scan(&older, &head)

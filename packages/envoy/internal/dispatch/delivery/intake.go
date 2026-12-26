@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -556,9 +555,7 @@ func (in *Intake) handleChecksEnvelope(ctx context.Context, payload map[string]s
 	if in.tuning.checkDebt == nil {
 		return fmt.Errorf("%w: %s#%d: %w", errCheckStatesNotMarked, repo, number, deliverystore.ErrCheckDebtNotConfigured)
 	}
-	if err := deliverystore.Do(ctx, in.pool, func(tx pgx.Tx) error {
-		return in.tuning.checkDebt.RecordedPullRequest(ctx, tx, repo, number)
-	}); err != nil {
+	if err := in.tuning.checkDebt.RecordedPullRequest(ctx, in.pool, repo, number); err != nil {
 		return fmt.Errorf("%w: %s#%d: %w", errCheckStatesNotMarked, repo, number, err)
 	}
 	return in.pullRequestWriter().keepMergedHeadCI(ctx, repo, number, payload["sha"], mergedHeadSourceSettlement)

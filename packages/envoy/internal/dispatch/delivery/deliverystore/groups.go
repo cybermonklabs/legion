@@ -43,20 +43,18 @@ func scanSessionGroup(row pgx.Row) (SessionGroupRecord, error) {
 	return g, err
 }
 func ListSessionGroups(ctx context.Context, db store.Queryer) ([]SessionGroupRecord, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]SessionGroupRecord, error) {
-		rows, err := sessionGroups.Query(ctx, tx)
-		if err != nil {
-			return nil, err
-		}
-		groups, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (SessionGroupRecord, error) { return scanSessionGroup(row) })
-		if groups == nil && err == nil {
-			groups = []SessionGroupRecord{}
-		}
-		return groups, err
-	})
+	rows, err := store.RunOn(db).QueryStatement(ctx, sessionGroups)
+	if err != nil {
+		return nil, err
+	}
+	groups, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (SessionGroupRecord, error) { return scanSessionGroup(row) })
+	if groups == nil && err == nil {
+		groups = []SessionGroupRecord{}
+	}
+	return groups, err
 }
-func SessionGroup(ctx context.Context, tx pgx.Tx, id string) (SessionGroupRecord, error) {
-	return scanSessionGroup(sessionGroup.QueryRow(ctx, tx, id))
+func SessionGroup(ctx context.Context, db store.Queryer, id string) (SessionGroupRecord, error) {
+	return scanSessionGroup(store.RunOn(db).QueryRowStatement(ctx, sessionGroup, id))
 }
 func LockSessionGroups(ctx context.Context, tx pgx.Tx) error {
 	if err := lockSessionGroups.ExecLockWait(ctx, tx); err != nil {

@@ -141,7 +141,7 @@ func (s *server) createStoredMessage(ctx context.Context, issueKey string) {
 	_ = s.pool.Begin(ctx)
 }
 
-func (s *server) recordPendingMessageDelivery(ctx context.Context) { _ = s.pool.Begin(ctx) }
+func (s *server) recordPendingMessageDelivery(ctx context.Context) { s.typedNotes(ctx, nil, nil) }
 
 func (s *server) retryCommentMention(ctx context.Context) (string, error) {
 	return "", s.pool.QueryRow(ctx, "select route from messages where id = $1")

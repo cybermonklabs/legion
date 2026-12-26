@@ -21,11 +21,9 @@ var windowEventChecksReplace = store.NewStatement("delivery.windowEventChecksRep
 var windowEventChecksMarkRead = store.NewStatement("delivery.windowEventChecksMarkRead", `update pull_request_event_window_checks set unread = false, updated_at = now() where repo = $1 and number = $2 and head_sha = $3`, store.Write)
 
 func ReadWindowEvidence(ctx context.Context, db any, repo, sha string) (json.RawMessage, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (json.RawMessage, error) {
-		var evidence json.RawMessage
-		err := windowEvidenceRead.QueryRow(ctx, tx, repo, sha).Scan(&evidence)
-		return evidence, err
-	})
+	var evidence json.RawMessage
+	err := store.RunOn(db).QueryRowStatement(ctx, windowEvidenceRead, repo, sha).Scan(&evidence)
+	return evidence, err
 }
 func InsertLegacyWindowChecks(ctx context.Context, tx pgx.Tx, repo string, number int, head string, settlement []byte, failed []string) (bool, error) {
 	tag, err := windowLegacyChecksInsert.Exec(ctx, tx, repo, number, head, settlement, failed)

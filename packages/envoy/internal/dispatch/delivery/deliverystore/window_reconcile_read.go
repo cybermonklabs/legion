@@ -57,133 +57,95 @@ var windowLegacyChecksVersion = store.NewStatement("delivery.windowLegacyChecksV
 var windowEventChecksVersion = store.NewStatement("delivery.windowEventChecksVersion", `select version from pull_request_event_window_checks where repo = $1 and number = $2 and head_sha = $3`, store.Read)
 
 func ReadWindowRefreshDue(ctx context.Context, db any, repo, unread string) (bool, []int, error) {
-	type due struct {
-		Queue     bool
-		Approvals []int
-	}
-	r, err := WithTx(ctx, db, func(tx pgx.Tx) (due, error) {
-		var r due
-		err := windowRefreshDue.QueryRow(ctx, tx, repo, unread).Scan(&r.Queue, &r.Approvals)
-		return r, err
-	})
-	return r.Queue, r.Approvals, err
+	var queue bool
+	var approvals []int
+	err := store.RunOn(db).QueryRowStatement(ctx, windowRefreshDue, repo, unread).Scan(&queue, &approvals)
+	return queue, approvals, err
 }
 func ReadWindowApprovalAsks(ctx context.Context, db any, repo string) ([]deliverydata.WindowApprovalAsk, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.WindowApprovalAsk, error) {
-		rows, err := windowApprovalAsksRead.Query(ctx, tx, repo)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.WindowApprovalAsk, error) {
-			var a deliverydata.WindowApprovalAsk
-			err := row.Scan(&a.Number, &a.At)
-			return a, err
-		})
+	rows, err := store.RunOn(db).QueryStatement(ctx, windowApprovalAsksRead, repo)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.WindowApprovalAsk, error) {
+		var a deliverydata.WindowApprovalAsk
+		err := row.Scan(&a.Number, &a.At)
+		return a, err
 	})
 }
 func WindowRepositoriesByAttempt(ctx context.Context, db any, repos []string) ([]string, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]string, error) {
-		rows, err := windowRepositoryOrder.Query(ctx, tx, repos)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
-			var repo string
-			err := row.Scan(&repo)
-			return repo, err
-		})
+	rows, err := store.RunOn(db).QueryStatement(ctx, windowRepositoryOrder, repos)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+		var repo string
+		err := row.Scan(&repo)
+		return repo, err
 	})
 }
 func ReadWindowRepositoryPrior(ctx context.Context, db any, repo string) (prior string, codeOwnersOwed, baseMoved bool, unknownBase *string, unknownReads int64, err error) {
-	type priorRead struct {
-		Prior                     string
-		CodeOwnersOwed, BaseMoved bool
-		UnknownBase               *string
-		UnknownReads              int64
+	err = store.RunOn(db).QueryRowStatement(ctx, windowRepositoryPrior, repo).Scan(&prior, &codeOwnersOwed, &baseMoved, &unknownBase, &unknownReads)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", true, false, nil, 0, nil
 	}
-	r, err := WithTx(ctx, db, func(tx pgx.Tx) (priorRead, error) {
-		r := priorRead{CodeOwnersOwed: true}
-		err := windowRepositoryPrior.QueryRow(ctx, tx, repo).Scan(&r.Prior, &r.CodeOwnersOwed, &r.BaseMoved, &r.UnknownBase, &r.UnknownReads)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return r, nil
-		}
-		return r, err
-	})
-	return r.Prior, r.CodeOwnersOwed, r.BaseMoved, r.UnknownBase, r.UnknownReads, err
+	return prior, codeOwnersOwed, baseMoved, unknownBase, unknownReads, err
 }
 func WindowMergeableUnknown(ctx context.Context, db any, repo string, started time.Time) (bool, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (bool, error) {
-		var unknown bool
-		err := windowMergeableUnknown.QueryRow(ctx, tx, repo, started).Scan(&unknown)
-		return unknown, err
-	})
+	var unknown bool
+	err := store.RunOn(db).QueryRowStatement(ctx, windowMergeableUnknown, repo, started).Scan(&unknown)
+	return unknown, err
 }
 func WindowClock(ctx context.Context, db any) (time.Time, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (time.Time, error) {
-		var now time.Time
-		err := windowClockRead.QueryRow(ctx, tx).Scan(&now)
-		return now, err
-	})
+	var now time.Time
+	err := store.RunOn(db).QueryRowStatement(ctx, windowClockRead).Scan(&now)
+	return now, err
 }
 func WindowReviewsUnread(ctx context.Context, db any, args ...any) (bool, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (bool, error) {
-		var marked bool
-		err := windowReviewsUnread.QueryRow(ctx, tx, args...).Scan(&marked)
-		return marked, err
-	})
+	var marked bool
+	err := store.RunOn(db).QueryRowStatement(ctx, windowReviewsUnread, args...).Scan(&marked)
+	return marked, err
 }
 func ReadRetainedWindowHeads(ctx context.Context, db any, repo, reviewsUnread, checkUnread, checkName string, checkMode, every bool) ([]int, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]int, error) {
-		rows, err := windowRetainedRead.Query(ctx, tx, repo, reviewsUnread, checkUnread, checkName, checkMode, every)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (int, error) {
-			var number int
-			err := row.Scan(&number)
-			return number, err
-		})
+	rows, err := store.RunOn(db).QueryStatement(ctx, windowRetainedRead, repo, reviewsUnread, checkUnread, checkName, checkMode, every)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (int, error) {
+		var number int
+		err := row.Scan(&number)
+		return number, err
 	})
 }
 func WindowHeadDifference(ctx context.Context, db any, args ...any) (stored, differs, linkOwed bool, err error) {
-	type difference struct{ Stored, Differs, LinkOwed bool }
-	r, err := WithTx(ctx, db, func(tx pgx.Tx) (difference, error) {
-		var r difference
-		err := windowHeadDifference.QueryRow(ctx, tx, args...).Scan(&r.Differs, &r.LinkOwed)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return r, nil
-		}
-		r.Stored = err == nil
-		return r, err
-	})
-	return r.Stored, r.Differs, r.LinkOwed, err
+	err = store.RunOn(db).QueryRowStatement(ctx, windowHeadDifference, args...).Scan(&differs, &linkOwed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false, false, nil
+	}
+	return err == nil, differs, linkOwed, err
 }
 func ReadWindowLinkedHeads(ctx context.Context, db any, args ...any) ([]deliverydata.WindowLinkRead, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.WindowLinkRead, error) {
-		rows, err := windowLinkReads.Query(ctx, tx, args...)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.WindowLinkRead, error) {
-			var r deliverydata.WindowLinkRead
-			err := row.Scan(&r.Repo, &r.Number, &r.Generation, &r.HeadRepo)
-			return r, err
-		})
+	rows, err := store.RunOn(db).QueryStatement(ctx, windowLinkReads, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.WindowLinkRead, error) {
+		var r deliverydata.WindowLinkRead
+		err := row.Scan(&r.Repo, &r.Number, &r.Generation, &r.HeadRepo)
+		return r, err
 	})
 }
 func ReadWindowChecksVersion(ctx context.Context, db any, repo string, number int, head string, legacy bool) (deliverydata.WindowChecksRow, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (deliverydata.WindowChecksRow, error) {
-		r := deliverydata.WindowChecksRow{Legacy: legacy}
-		var err error
-		if legacy {
-			err = windowLegacyChecksVersion.QueryRow(ctx, tx, repo, number, head).Scan(&r.Version)
-		} else {
-			err = windowEventChecksVersion.QueryRow(ctx, tx, repo, number, head).Scan(&r.Version)
-		}
-		if errors.Is(err, pgx.ErrNoRows) {
-			return r, nil
-		}
-		r.Found = err == nil
-		return r, err
-	})
+	r := deliverydata.WindowChecksRow{Legacy: legacy}
+	var err error
+	if legacy {
+		err = store.RunOn(db).QueryRowStatement(ctx, windowLegacyChecksVersion, repo, number, head).Scan(&r.Version)
+	} else {
+		err = store.RunOn(db).QueryRowStatement(ctx, windowEventChecksVersion, repo, number, head).Scan(&r.Version)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return r, nil
+	}
+	r.Found = err == nil
+	return r, err
 }

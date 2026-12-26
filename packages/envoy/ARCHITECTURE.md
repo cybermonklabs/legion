@@ -48,12 +48,13 @@ The three share one module, which pins their dependency versions, and one image;
 - An owner's store packages declare SQL as named `store.Statement` values with a transaction class.
   Statement methods run through the classed transaction, which refuses a mismatched class before sending SQL and records the name beside the SQL and observed class.
   Typed batches retain each item's class and share the transaction's once-only write hooks.
+  A statement that needs no transaction runs alone through a typed entry of `store.Pool`, which keeps a bare statement's commit boundary and refuses a Write whose request has a commit step.
   Declared fragments may change a predicate, projection or ordering, but not a write target.
   The shared ownership reader supplies both SQL lint and the whole-scope migrated-schema preparation inventory.
 
 - Delivery's deploys-owned persistence lives in `delivery/deliverystore`.
   Project and issue seeding use those tables' owner stores; command composition supplies a checks-owned debt capability without a reverse module dependency.
-  Owner operations share the caller's classed transaction, including expiry updates and check-debt writes that must commit together.
+  Owner operations run in the caller's classed transaction, or alone on the pool where the caller has none; expiry updates and check-debt writes that must commit together always share one.
   Shared records and pure rules live in `delivery/deliverydata`; service code retains actor conversion, external calls, transaction orchestration and publication after commit.
   The owner stores and shared records do not import the parent delivery service or its model and display-model types.
 

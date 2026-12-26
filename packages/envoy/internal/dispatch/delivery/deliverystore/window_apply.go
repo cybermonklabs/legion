@@ -47,7 +47,8 @@ func OweWindowOverdue(ctx context.Context, tx pgx.Tx, args ...any) error {
 	return err
 }
 func OweWindowRepair(ctx context.Context, db any, repo string, number int, reason string) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := windowRepairOwe.Exec(ctx, tx, repo, number, reason); return err })
+	_, err := store.RunOn(db).ExecStatement(ctx, windowRepairOwe, repo, number, reason)
+	return err
 }
 func RecordWindowPosition(ctx context.Context, tx pgx.Tx, repo string, sequence int64) error {
 	_, err := windowPositionWrite.Exec(ctx, tx, repo, sequence)
@@ -58,8 +59,10 @@ func OweWindowBaseMove(ctx context.Context, tx pgx.Tx, repo, base string) error 
 	return err
 }
 func RecordWindowGap(ctx context.Context, db any, repo, reason string) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := windowGapWrite.Exec(ctx, tx, repo, reason); return err })
+	_, err := store.RunOn(db).ExecStatement(ctx, windowGapWrite, repo, reason)
+	return err
 }
 func NotifyWindow(ctx context.Context, db any, channel, repo string) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := windowNotify.Exec(ctx, tx, channel, repo); return err })
+	_, err := store.RunOn(db).ExecStatement(ctx, windowNotify, channel, repo)
+	return err
 }

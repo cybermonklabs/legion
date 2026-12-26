@@ -104,7 +104,8 @@ func ReadWindowReadinessChecks(ctx context.Context, tx pgx.Tx, repo, a, b string
 	})
 }
 func PruneWindowReadinessChecks(ctx context.Context, db any, repo string, keep time.Duration) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := windowReadinessChecksPrune.Exec(ctx, tx, repo, keep); return err })
+	_, err := store.RunOn(db).ExecStatement(ctx, windowReadinessChecksPrune, repo, keep)
+	return err
 }
 func LockWindowReadinessPolicy(ctx context.Context, tx pgx.Tx, repo string) error {
 	return windowReadinessPolicyLock.ExecLockWait(ctx, tx, repo)
@@ -117,16 +118,14 @@ func WriteWindowReadinessPolicy(ctx context.Context, tx pgx.Tx, repo string, id 
 	return err
 }
 func ReadWindowReadinessPolicies(ctx context.Context, db any, repo string) ([]deliverydata.WindowPolicyRow, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.WindowPolicyRow, error) {
-		rows, err := windowReadinessPoliciesRead.Query(ctx, tx, repo)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.WindowPolicyRow, error) {
-			var r deliverydata.WindowPolicyRow
-			err := row.Scan(&r.Witness, &r.RecordedAt)
-			return r, err
-		})
+	rows, err := store.RunOn(db).QueryStatement(ctx, windowReadinessPoliciesRead, repo)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.WindowPolicyRow, error) {
+		var r deliverydata.WindowPolicyRow
+		err := row.Scan(&r.Witness, &r.RecordedAt)
+		return r, err
 	})
 }
 func WindowReadinessBaseRecorded(ctx context.Context, tx pgx.Tx, repo, branch, sha string) (bool, error) {
@@ -163,36 +162,30 @@ func NotifyWindowReadinessBoth(ctx context.Context, tx pgx.Tx, first, repo, seco
 	return err
 }
 func ReadWindowReadinessReviewFences(ctx context.Context, db any, repo string) ([]deliverydata.WindowReviewFenceRow, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.WindowReviewFenceRow, error) {
-		rows, err := windowReadinessReviewFencesRead.Query(ctx, tx, repo)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.WindowReviewFenceRow, error) {
-			var r deliverydata.WindowReviewFenceRow
-			err := row.Scan(&r.Number, &r.Dismissals, &r.Requests)
-			return r, err
-		})
+	rows, err := store.RunOn(db).QueryStatement(ctx, windowReadinessReviewFencesRead, repo)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.WindowReviewFenceRow, error) {
+		var r deliverydata.WindowReviewFenceRow
+		err := row.Scan(&r.Number, &r.Dismissals, &r.Requests)
+		return r, err
 	})
 }
 func ReadWindowReadinessRepairs(ctx context.Context, db any, repo string, limit int) ([]deliverydata.WindowReadinessRepair, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.WindowReadinessRepair, error) {
-		rows, err := windowReadinessRepairsRead.Query(ctx, tx, repo, limit)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.WindowReadinessRepair, error) {
-			var r deliverydata.WindowReadinessRepair
-			err := row.Scan(&r.Number, &r.Landing, &r.Trunk)
-			return r, err
-		})
+	rows, err := store.RunOn(db).QueryStatement(ctx, windowReadinessRepairsRead, repo, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.WindowReadinessRepair, error) {
+		var r deliverydata.WindowReadinessRepair
+		err := row.Scan(&r.Number, &r.Landing, &r.Trunk)
+		return r, err
 	})
 }
 func CompleteWindowReadiness(ctx context.Context, db any, repo string, started time.Time) (bool, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (bool, error) {
-		tag, err := windowReadinessComplete.Exec(ctx, tx, repo, started)
-		return tag.RowsAffected() > 0, err
-	})
+	tag, err := store.RunOn(db).ExecStatement(ctx, windowReadinessComplete, repo, started)
+	return tag.RowsAffected() > 0, err
 }
 func LockWindowReadinessSubject(ctx context.Context, tx pgx.Tx, repo string, number int, checkHead string) (deliverydata.WindowReadinessHeld, error) {
 	var r deliverydata.WindowReadinessHeld

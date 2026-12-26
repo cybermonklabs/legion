@@ -16,6 +16,7 @@ import (
 	"golang.org/x/tools/go/types/objectpath"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
+	"github.com/sjawhar/envoy/internal/dispatch/tables"
 	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
@@ -26,6 +27,7 @@ const (
 	docsPackage          = report.ModulePath + "/internal/dispatch/docs"
 	copyLockConstant     = "projectCopiesLock"
 	graphstorePackage    = report.ModulePath + "/internal/dispatch/graphstore"
+	storePackage         = report.ModulePath + "/internal/dispatch/store"
 	DecisionBlockRefusal = "api.blockBoundError"
 	DecisionBlockCheck   = "itemblocks.Check"
 )
@@ -39,7 +41,10 @@ const AdvisoryLockWord = "pg_advisory"
 
 var rawQueryReads = []string{"net/url.Query", "net/url.RawQuery", "net/http.FormValue", "net/http.Form", "net/http.ParseForm"}
 
-var poolStatementMethods = []string{"Begin", "BeginFunc", "BeginTx", "CopyFrom", "Exec", "Query", "QueryRow", "SendBatch"}
+var poolStatementMethods = append([]string{"Begin", "BeginFunc", "BeginTx", "CopyFrom", "Exec", "Query", "QueryRow", "SendBatch"}, TypedStatementMethods...)
+
+// TypedStatementMethods are the store pool's entries that take a declared statement in place of SQL.
+var TypedStatementMethods = []string{"ExecStatement", "QueryStatement", "QueryRowStatement", "ExecLockWaitStatement"}
 
 var storeWriters = graphstoretest.WriteFunctions()
 
@@ -61,6 +66,7 @@ type builder struct {
 	encoder  *objectpath.Encoder
 	fields   map[*types.Package]map[*types.Var]string
 	writers  map[*types.TypeName]bool
+	declares *tables.Declarations
 }
 
 func (b *builder) writer(typeName *types.TypeName) bool {
@@ -581,10 +587,10 @@ func (b *builder) poolCall(n *node, c *ast.CallExpr) (Pool, bool) {
 		return Pool{}, false
 	}
 	pool := Pool{At: b.pos(c.Pos()), Receiver: named.Obj().Pkg().Path() + "." + named.Obj().Name(), Method: method.Name()}
-	switch method.Name() {
-	case "Begin", "BeginTx", "BeginFunc":
+	switch name := method.Name(); {
+	case name == "Begin" || name == "BeginTx" || name == "BeginFunc":
 		pool.ReadOnly = readOnly(c)
-	case "Exec", "Query", "QueryRow":
+	case slices.Contains(statementMethods, name) || slices.Contains(TypedStatementMethods, name):
 		if len(c.Args) >= 2 {
 			pool.SQL = b.sql(n, c.Args[1])
 		}
@@ -596,8 +602,19 @@ func (b *builder) sql(n *node, expression ast.Expr) *SQL {
 	if index, ok := b.parameter(n, expression); ok && !n.assigned[index] {
 		return &SQL{Param: index}
 	}
-	text, known := b.fold.Text(expression)
+	text, known := b.statementText(expression)
 	return &SQL{Param: -1, Text: sqltext.Collapse(text), Known: known}
+}
+
+func (b *builder) statementText(expression ast.Expr) (string, bool) {
+	if !isStatement(b.pass.TypesInfo.TypeOf(expression)) {
+		return b.fold.Text(expression)
+	}
+	if b.declares == nil {
+		b.declares = tables.ReadDeclarations(b.pass.Files, b.pass.TypesInfo)
+	}
+	declaration, _ := b.declares.Resolve(expression)
+	return declaration.SQL, declaration.Status == "static"
 }
 
 func readOnly(c *ast.CallExpr) bool {
@@ -794,10 +811,10 @@ func (b *builder) recordCalls(n *node) []Call {
 		if b.readsArguments(c) {
 			record.Flags |= ReadArgs
 			for at, argument := range c.expr.Args {
-				if !isString(b.pass.TypesInfo.TypeOf(argument)) {
+				if typ := b.pass.TypesInfo.TypeOf(argument); !isString(typ) && !isStatement(typ) {
 					continue
 				}
-				text, known := b.fold.Text(argument)
+				text, known := b.statementText(argument)
 				param := -1
 				if index, ok := b.parameter(n, argument); ok && !n.assigned[index] {
 					param = index
@@ -830,6 +847,11 @@ func (b *builder) readsArguments(c *call) bool {
 func isString(t types.Type) bool {
 	basic, ok := t.Underlying().(*types.Basic)
 	return ok && basic.Info()&types.IsString != 0
+}
+
+func isStatement(t types.Type) bool {
+	named, ok := types.Unalias(t).(*types.Named)
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == storePackage && named.Obj().Name() == "Statement"
 }
 
 func runs(indices []int) []int {

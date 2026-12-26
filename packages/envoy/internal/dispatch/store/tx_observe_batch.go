@@ -15,32 +15,28 @@ var censusTransaction = pgx.TxOptions{
 	BeginQuery: txrecord.CensusComment + " begin", CommitQuery: txrecord.CensusComment + " commit",
 }
 
-func (p *Pool) sampleBareBatch(ctx context.Context, census *txrecord.Census, batch *pgx.Batch) pgx.BatchResults {
+func (p *Pool) sampleBareBatch(ctx context.Context, census *txrecord.Census, batch *pgx.Batch, declarations []statementDeclaration) pgx.BatchResults {
 	if batch.Len() == 0 {
 		return p.pgxFor(ctx).SendBatch(ctx, batch)
 	}
 	for _, item := range batch.QueuedQueries {
 		if !runsAlikeInATransaction(item.SQL) && ClassOf(item.SQL) != Read {
-			unobservedBatch(census, batch, txrecord.UnobservedBare)
+			unobservedBatch(census, batch, declarations, txrecord.UnobservedBare)
 			return p.pgxFor(ctx).SendBatch(ctx, batch)
 		}
 	}
 	tx, err := p.pgxFor(ctx).BeginTx(ctx, censusTransaction)
 	if err != nil {
-		unobservedBatch(census, batch, txrecord.UnobservedFailed)
+		unobservedBatch(census, batch, declarations, txrecord.UnobservedFailed)
 		return errBatchResults{err: err}
 	}
-	return sampleBatch(ctx, census, batch, tx, func(err error) error { return finishObservedTransaction(ctx, tx, err) })
+	return sampleDeclaredBatch(ctx, census, batch, tx, func(err error) error { return finishObservedTransaction(ctx, tx, err) }, declarations)
 }
 
-func unobservedBatch(census *txrecord.Census, batch *pgx.Batch, cause txrecord.Unobserved) {
-	for _, item := range batch.QueuedQueries {
-		recordUnobserved(census, RanStatement{SQL: item.SQL}, cause)
+func unobservedBatch(census *txrecord.Census, batch *pgx.Batch, declarations []statementDeclaration, cause txrecord.Unobserved) {
+	for i, item := range batch.QueuedQueries {
+		recordUnobserved(census, batchStatement(item.SQL, declarations, i), cause)
 	}
-}
-
-func sampleBatch(ctx context.Context, census *txrecord.Census, batch *pgx.Batch, tx pgx.Tx, end func(error) error) pgx.BatchResults {
-	return &sampledBatch{ctx: ctx, census: census, tx: tx, end: end, items: batch.QueuedQueries}
 }
 
 func sampleDeclaredBatch(ctx context.Context, census *txrecord.Census, batch *pgx.Batch, tx pgx.Tx, end func(error) error, declarations []statementDeclaration) pgx.BatchResults {
@@ -106,11 +102,7 @@ func (b *sampledBatch) take() (int, error) {
 }
 
 func (b *sampledBatch) statement(i int) RanStatement {
-	statement := RanStatement{SQL: b.items[i].SQL, Class: ClassOf(b.items[i].SQL)}
-	if b.declarations != nil && b.declarations[i].declared {
-		statement.Name = b.declarations[i].statement.name
-	}
-	return statement
+	return batchStatement(b.items[i].SQL, b.declarations, i)
 }
 
 func (b *sampledBatch) observe(i int) *statementObservation {

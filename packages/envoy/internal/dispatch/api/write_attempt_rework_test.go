@@ -62,10 +62,11 @@ var attemptReworkReasons = map[guardSite]string{
 	{"delivery", "fetchAttributionFacts"}:             "Gets a token to read attribution facts from GitHub; it does not change the repository.",
 	{"delivery", "fetchCommitMessages"}:               "Gets a token to read commit messages; the call does not write GitHub state.",
 	{"delivery", "fetchCommitMessagesWithToken"}:      "Reads a pull request's commit messages a page at a time with the installation's read token; the read changes nothing at GitHub.",
+	{"delivery", "fetchCommitList"}:                   "Reads a pull request's commit list with the repository's read token and the existing page and byte bounds; a repeat changes no GitHub record.",
+	{"delivery", "CommitMessageReads.compare"}:        "Reads GitHub's comparison of the exact base and head with the existing page and byte bounds; the request-local memo coalesces the lower-case repository, base and head, and a repeat changes no GitHub record.",
 	{"delivery", "fetchCommitPullPayloads"}:           "Lists the pull requests that hold a commit; the read changes nothing at GitHub, and a later attempt reads the list again.",
 	{"delivery", "installedForEvents"}:                "Reads whether the App is installed on the repository (GET /repos/{owner}/{repo}/installation with the App's JWT); the read changes nothing at GitHub, and the results routes run it only after their write committed.",
 	{"delivery", "Intake.recordPullRequestHead"}:      "Gets a read token to fetch pull request facts before recording its head.",
-	{"deliverystore", "NotifyDeployFanOut"}:           "Postgres sends this only when the transaction that recorded the deploy commits, which makes the attempt durable; a rollback sends none, and the fan-out worker reads the owed deploys from their rows.",
 	{"embed", "EntraTokenSource.exchange"}:            "Exchanges the deployment's federated assertion for an Entra access token, a client-credentials grant that changes no Dispatch or Azure record; the source keeps the token until shortly before it expires, so asking again mostly reads that cache.",
 	{"docs", "roomQueries.askRead"}:                   "Sends the query askMembers asks: peers flush only their still-pending updates or answer a read. A fresh query ID separates replies, and a peer that already flushed cannot append those updates again.",
 	{"githuboauth", "Client.do"}:                      "Each call is an OAuth step of a person's GitHub link that a new attempt cannot repeat with effect: the completion exchanges its code and reads the account only after it took its pending flow in a committed transaction, and the unlink revokes only after its commit, each of which makes the attempt durable; a refresh is claimed at the connection's generations and its outcome written whatever the attempt does, so a later attempt reads the moved connection and refreshes nothing.",
@@ -94,14 +95,16 @@ var attemptReworkReasons = map[guardSite]string{
 	{"delivery", "Branches.commitHolds"}:              "Reads GitHub for the close gate before the write transaction begins; a repeat changes nothing on GitHub.",
 	{"delivery", "Attributor.readPullRequestHead"}:    "Reads GitHub for the close gate before the write transaction begins; a repeat changes nothing on GitHub.",
 	{"delivery", "recordBranchComparison"}:            "Records outside the attempt what its GitHub read found, stamped with that read's time (branch_commits on (repo, branch, sha)); a repeat reads GitHub again and records the later read, as any later read does.",
-	{"deliverystore", "WriteCommitHolds"}:             "Records what a GitHub read found about immutable commit containment; a repeat records the same answer under the same commit pair.",
-	{"deliverystore", "RecordCommitPullAnswered"}:     "Records outside the attempt what a GitHub read found, stamped with that read's time under the same repository and commit; a repeat reads GitHub again and records the later read.",
-	{"deliverystore", "StampHeadChecked"}:             "Records the time of a refused GitHub head read outside the attempt; a repeat reads GitHub again and records the later read's time.",
-	{"deliverystore", "StampRefusedWindowHead"}:       "Records a refused GitHub head read and owes its delayed link read outside the attempt; a repeat records the later read and advances the owed generation for that read.",
 	{"delivery", "Attributor.LeaveLinkedHeadsUnread"}: "Invalidates stored head checks outside the attempt; a repeat leaves the same checks unread.",
 	{"delivery", "Attributor.leaveUnreadIfOvertaken"}: "Invalidates an overtaken head read outside the attempt and owes a fresh link-read generation; a repeat leaves it unread and wakes readers of the current generation.",
 	{"delivery", "Attributor.freshPullRequestHead"}:   "Records outside the attempt what its GitHub read of the pull request found, stamped with that read's time (pull_request_heads on (repo, number)); a repeat reads GitHub again and records the later read, as any later read does. It records and publishes issue.pull_request_attribution_changed only where the row's stored issue differs under the row's lock, so a repeat records no second event.",
 	{"delivery", "StoreCommitPulls"}:                  "Records outside the attempt the pull requests its GitHub read of a commit found, stamped with that read's time (pull_request_heads on (repo, number)); a repeat reads GitHub again and records the later read, as any later read does. It records and publishes issue.pull_request_attribution_changed only where the row's stored issue differs under the row's lock, so a repeat records no second event.",
+
+	{"delivery/deliverystore", "NotifyDeployFanOut"}:       "Postgres sends this only when the transaction that recorded the deploy commits, which makes the attempt durable; a rollback sends none, and the fan-out worker reads the owed deploys from their rows.",
+	{"delivery/deliverystore", "WriteCommitHolds"}:         "Records what a GitHub read found about immutable commit containment; a repeat records the same answer under the same commit pair.",
+	{"delivery/deliverystore", "RecordCommitPullAnswered"}: "Records outside the attempt what its GitHub read found, stamped with that read's time under the same repository and commit; a repeat reads GitHub again and records the later read.",
+	{"delivery/deliverystore", "StampHeadChecked"}:         "Records the time of a refused GitHub head read outside the attempt; a repeat reads GitHub again and records the later read's time.",
+	{"delivery/deliverystore", "StampRefusedWindowHead"}:   "Records a refused GitHub head read and owes its delayed link read outside the attempt; a repeat records the later read and advances the owed generation for that read.",
 }
 
 var attemptReadBoundaries = map[guardSite]string{
@@ -161,6 +164,25 @@ func TestTheReworkCheckSeesWhatItGuards(t *testing.T) {
 	for _, d := range s.attemptRework(outside, reasoned) {
 		if d.fn.site == "writeguards.OutsideAttemptHandler" {
 			t.Errorf("work outside the attempt with its reason was refused: %s", d.why)
+		}
+	}
+
+	typed := s.attemptRework([]*lockFunction{s.named["writeguards.TypedNotifyHandler"]}, nil)
+	assertGuardFinds(t, typed,
+		"writeguards.typedNotifyRead: missing retry reason for NOTIFY to another process",
+		"writeguards.typedNotifyComposed: missing retry reason for NOTIFY to another process",
+		"writeguards.typedNotifyQueued: missing retry reason for NOTIFY to another process",
+		"writeguards.typedNotifyPassed: missing retry reason for NOTIFY to another process",
+		"writeguards.notifyOnThePool: missing retry reason for NOTIFY to another process",
+		"writeguards.typedNotifyExecOnThePool: missing retry reason for NOTIFY to another process",
+		"writeguards.typedNotifyQueryOnThePool: missing retry reason for NOTIFY to another process",
+		"writeguards.typedNotifyRowOnThePool: missing retry reason for NOTIFY to another process",
+		"writeguards.typedNotifyLockOnThePool: missing retry reason for NOTIFY to another process",
+		"writeguards.typedNotifyThroughAnInterface: missing retry reason for NOTIFY to another process",
+		"writeguards.typedStatementsRanged: typed statement whose SQL cannot be read")
+	for _, d := range typed {
+		if d.fn.site == "writeguards.typedNotifyWrite" || d.fn.site == "writeguards.typedNotifyWriteOnThePool" {
+			t.Errorf("a typed write that notifies as it commits was refused: %s: %s", d.fn.site, d.why)
 		}
 	}
 }
@@ -265,6 +287,17 @@ func (s *writeGuardGraph) attemptRework(roots []*lockFunction, reasons map[guard
 					})
 				}
 			}
+			if statement := s.typedStatement(call); statement != nil {
+				s.checkSQL(guardCall{fn, call}, statement, nil, func(at guardCall, text string, known bool) {
+					switch {
+					case !reached[at.fn]:
+					case !known && fn.path != guardStore:
+						out = append(out, guardDiagnostic{fn, call, "typed statement whose SQL cannot be read" + path()})
+					case postgresNotify.MatchString(text) && !sqlWrites(text):
+						why(call, "NOTIFY to another process")
+					}
+				})
+			}
 			if handoff := s.handoffCall(call); needsLaunch[fn] && handoff != nil && !exemptHandoff(fn, handoff.Name()) &&
 				!s.launchBefore(fn, call) && !s.joined(fn, call, s.variable(s.receiver(call.Fun))) {
 				out = append(out, guardDiagnostic{fn, call, handoff.FullName() + " neither records a launch nor is joined before returning" + path()})
@@ -284,6 +317,38 @@ func (s *writeGuardGraph) attemptRework(roots []*lockFunction, reasons map[guard
 		})
 	}
 	return out
+}
+
+func (s *writeGuardGraph) typedStatement(call *ast.CallExpr) ast.Expr {
+	f := s.called(call.Fun)
+	switch guardReceiver(f) {
+	case guardStore + ".Statement":
+		switch f.Name() {
+		case "Name", "SQL", "Class", "Compose":
+			return nil
+		}
+		return s.callReceiver(call)
+	case guardStore + ".Batch":
+		if args := call.Args[s.argumentOffset(call):]; f.Name() == "Queue" && len(args) > 0 {
+			return args[0]
+		}
+	default:
+		if args := call.Args[s.argumentOffset(call):]; typedPoolEntry(f) && len(args) > 1 {
+			return args[1]
+		}
+	}
+	return nil
+}
+
+func typedPoolEntry(f *types.Func) bool {
+	if f == nil || f.Signature().Recv() == nil || f.Signature().Params().Len() != 3 || guardType(f.Signature().Params().At(1).Type()) != guardStore+".Statement" {
+		return false
+	}
+	switch f.Name() {
+	case "ExecStatement", "QueryStatement", "QueryRowStatement", "ExecLockWaitStatement":
+		return true
+	}
+	return false
 }
 
 func (s *writeGuardGraph) outsideAttempt(call *ast.CallExpr) string {

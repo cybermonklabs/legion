@@ -35,15 +35,15 @@ func releaseCensus(pool *pgxpool.Pool) {
 	}
 }
 
-func recordBareTag(sql string, tag pgconn.CommandTag, err error) {
-	if !observingCensus() || sql == "" {
+func recordBareTag(statement RanStatement, tag pgconn.CommandTag, err error) {
+	if !observingCensus() || statement.SQL == "" {
 		return
 	}
 	if err != nil {
-		recordUnobserved(classCensus, RanStatement{SQL: sql}, txrecord.UnobservedFailed)
+		recordUnobserved(classCensus, statement, txrecord.UnobservedFailed)
 		return
 	}
-	classCensus.Record(RanStatement{SQL: sql}, &txrecord.Observation{Command: tag.String(), Rows: tag.RowsAffected()})
+	classCensus.Record(statement, &txrecord.Observation{Command: tag.String(), Rows: tag.RowsAffected()})
 }
 
 func recordUnobserved(census *txrecord.Census, statement RanStatement, cause txrecord.Unobserved) {
@@ -52,23 +52,23 @@ func recordUnobserved(census *txrecord.Census, statement RanStatement, cause txr
 	}
 }
 
-func bareStatement(ctx context.Context, sql string, args []any) (*Attempt, string, []any, error) {
-	class, err := checkedClass(sql, args, false)
+func bareStatement(ctx context.Context, call bareCall) (*Attempt, RanStatement, []any, error) {
+	statement, err := call.check(ctx)
 	if err != nil {
 		if cut, atCut := asof.CutFrom(ctx); atCut {
-			err = cutRefusal(sql, cut, err)
+			err = cutRefusal(call.sql, cut, err)
 		}
-		return nil, "", nil, err
+		return nil, RanStatement{}, nil, err
 	}
 	attempt := AttemptFrom(ctx)
-	if writes(class) {
+	if writes(statement.Class) {
 		attempt.recordDurable("bare writing statement")
 	}
-	if state := attempt.takeFault(BeforeStatement, 0, sql); state != "" {
-		return attempt, conflictSQL(state), nil, nil
+	if state := attempt.takeFault(BeforeStatement, 0, call.sql); state != "" {
+		return attempt, RanStatement{SQL: conflictSQL(state)}, nil, nil
 	}
-	recordClassedText(RanStatement{SQL: sql, Class: class})
-	return attempt, sql, args, nil
+	recordClassedText(statement)
+	return attempt, statement, call.args, nil
 }
 
 type statementObservation struct {
@@ -121,7 +121,7 @@ func (s *statementObservation) finish(tag pgconn.CommandTag, err error) error {
 				s.sampleFailed("after", sampleErr)
 			}
 		} else {
-			recordBareTag(s.statement.SQL, tag, nil)
+			recordBareTag(s.statement, tag, nil)
 		}
 	} else if err != nil && !s.failed {
 		recordUnobserved(s.census, s.statement, txrecord.UnobservedFailed)
@@ -159,26 +159,26 @@ func finishObservedTransaction(ctx context.Context, tx pgx.Tx, err error) error 
 	return tx.Commit(ctx)
 }
 
-func (p *Pool) observeBare(ctx context.Context, sql string) (pgx.Tx, *statementObservation, error) {
-	if !canObserveBare(sql) {
+func (p *Pool) observeBare(ctx context.Context, statement RanStatement) (pgx.Tx, *statementObservation, error) {
+	if !canObserveBare(statement.SQL) {
 		return nil, nil, nil
 	}
 	tx, err := p.pgxFor(ctx).BeginTx(ctx, censusTransaction)
 	if err != nil {
-		recordUnobserved(classCensus, RanStatement{SQL: sql}, txrecord.UnobservedFailed)
+		recordUnobserved(classCensus, statement, txrecord.UnobservedFailed)
 		return nil, nil, err
 	}
-	obs := startObservation(ctx, tx, RanStatement{SQL: sql})
+	obs := startObservation(ctx, tx, statement)
 	obs.end = func(err error) error { return finishObservedTransaction(ctx, tx, err) }
 	return tx, obs, nil
 }
 
-func (p *Pool) queryObservedBare(ctx context.Context, sql string, args []any, attempt *Attempt) (pgx.Rows, error, bool) {
-	tx, obs, err := p.observeBare(ctx, sql)
+func (p *Pool) queryObservedBare(ctx context.Context, statement RanStatement, args []any, attempt *Attempt) (pgx.Rows, error, bool) {
+	tx, obs, err := p.observeBare(ctx, statement)
 	if tx == nil {
 		return nil, err, err != nil
 	}
-	rows, err := tx.Query(ctx, sql, args...)
+	rows, err := tx.Query(ctx, statement.SQL, args...)
 	if err != nil {
 		return nil, obs.finish(pgconn.CommandTag{}, err), true
 	}

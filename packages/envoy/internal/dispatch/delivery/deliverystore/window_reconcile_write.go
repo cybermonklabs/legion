@@ -132,49 +132,46 @@ var windowUnreadMark = store.NewStatement("delivery.windowUnreadMark", `update p
 	where repo = $1 and number = $2`, store.Write)
 
 func AnswerWindowApprovalAsks(ctx context.Context, db any, args ...any) ([]int, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]int, error) {
-		rows, err := windowApprovalAsksAnswer.Query(ctx, tx, args...)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (int, error) {
-			var number int
-			err := row.Scan(&number)
-			return number, err
-		})
+	rows, err := store.RunOn(db).QueryStatement(ctx, windowApprovalAsksAnswer, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (int, error) {
+		var number int
+		err := row.Scan(&number)
+		return number, err
 	})
 }
 func MarkWindowApprovalsUnread(ctx context.Context, db any, args ...any) ([]deliverydata.PullRequestKey, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.PullRequestKey, error) {
-		rows, err := windowApprovalsMarkUnread.Query(ctx, tx, args...)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.PullRequestKey, error) {
-			var p deliverydata.PullRequestKey
-			err := row.Scan(&p.Repo, &p.Number)
-			return p, err
-		})
+	rows, err := store.RunOn(db).QueryStatement(ctx, windowApprovalsMarkUnread, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.PullRequestKey, error) {
+		var p deliverydata.PullRequestKey
+		err := row.Scan(&p.Repo, &p.Number)
+		return p, err
 	})
 }
 func MarkWindowReviewsUnread(ctx context.Context, db any, args ...any) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := windowReviewsMarkUnread.Exec(ctx, tx, args...); return err })
+	_, err := store.RunOn(db).ExecStatement(ctx, windowReviewsMarkUnread, args...)
+	return err
 }
 func PruneWindowChecks(ctx context.Context, db any, legacy bool, args ...any) error {
-	return Do(ctx, db, func(tx pgx.Tx) error {
-		if legacy {
-			_, err := windowLegacyChecksPrune.Exec(ctx, tx, args...)
-			return err
-		}
-		_, err := windowEventChecksPrune.Exec(ctx, tx, args...)
+	if legacy {
+		_, err := store.RunOn(db).ExecStatement(ctx, windowLegacyChecksPrune, args...)
 		return err
-	})
+	}
+	_, err := store.RunOn(db).ExecStatement(ctx, windowEventChecksPrune, args...)
+	return err
 }
 func PruneClosedWindowRepairs(ctx context.Context, db any, repo string) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := windowClosedRepairsPrune.Exec(ctx, tx, repo); return err })
+	_, err := store.RunOn(db).ExecStatement(ctx, windowClosedRepairsPrune, repo)
+	return err
 }
 func WriteWindowRepository(ctx context.Context, db any, args ...any) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := windowRepositoryWrite.Exec(ctx, tx, args...); return err })
+	_, err := store.RunOn(db).ExecStatement(ctx, windowRepositoryWrite, args...)
+	return err
 }
 func InsertWindowPull(ctx context.Context, tx pgx.Tx, args ...any) (bool, error) {
 	tag, err := windowPullInsert.Exec(ctx, tx, args...)
@@ -193,20 +190,21 @@ func WriteWindowPull(ctx context.Context, tx pgx.Tx, args ...any) error {
 	return err
 }
 func OweWindowClaimRetry(ctx context.Context, db any, args ...any) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := windowClaimRetry.Exec(ctx, tx, args...); return err })
+	_, err := store.RunOn(db).ExecStatement(ctx, windowClaimRetry, args...)
+	return err
 }
 func MarkApartWindowUnread(ctx context.Context, db any, args ...any) (bool, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) (bool, error) {
-		var marked bool
-		err := windowApartMarkUnread.QueryRow(ctx, tx, args...).Scan(&marked)
-		return marked, err
-	})
+	var marked bool
+	err := store.RunOn(db).QueryRowStatement(ctx, windowApartMarkUnread, args...).Scan(&marked)
+	return marked, err
 }
 func NotifyWindowHeadAnswer(ctx context.Context, db any, args ...any) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := windowHeadAnswerNotify.Exec(ctx, tx, args...); return err })
+	_, err := store.RunOn(db).ExecStatement(ctx, windowHeadAnswerNotify, args...)
+	return err
 }
 func AnswerWindowState(ctx context.Context, db any, args ...any) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := windowStateAnswer.Exec(ctx, tx, args...); return err })
+	_, err := store.RunOn(db).ExecStatement(ctx, windowStateAnswer, args...)
+	return err
 }
 func ParkableWindowLinkReads(ctx context.Context, tx pgx.Tx, repo string) ([]int64, error) {
 	rows, err := windowParkableReads.Query(ctx, tx, repo)
@@ -227,17 +225,16 @@ func ParkWindowLinkReads(ctx context.Context, tx pgx.Tx, repo string, numbers []
 	return err
 }
 func NotifyMoreWindowLinked(ctx context.Context, db any, args ...any) error {
-	return Do(ctx, db, func(tx pgx.Tx) error { _, err := windowMoreLinkedNotify.Exec(ctx, tx, args...); return err })
+	_, err := store.RunOn(db).ExecStatement(ctx, windowMoreLinkedNotify, args...)
+	return err
 }
 func AnswerWindowLinkRead(ctx context.Context, db any, answered bool, args ...any) error {
-	return Do(ctx, db, func(tx pgx.Tx) error {
-		if answered {
-			_, err := windowLinkReadAnswer.Exec(ctx, tx, args...)
-			return err
-		}
-		_, err := windowLinkReadRetry.Exec(ctx, tx, args...)
+	if answered {
+		_, err := store.RunOn(db).ExecStatement(ctx, windowLinkReadAnswer, args...)
 		return err
-	})
+	}
+	_, err := store.RunOn(db).ExecStatement(ctx, windowLinkReadRetry, args...)
+	return err
 }
 func LockWindowFacts(ctx context.Context, tx pgx.Tx, repo string, number int) error {
 	return windowFactsLock.ExecLockWait(ctx, tx, repo, number)

@@ -81,91 +81,71 @@ func collectMerged(rows pgx.Rows, err error, what string) ([]deliverydata.Merged
 
 // MergeOfIssue reads merged heads attributed to an issue.
 func MergeOfIssue(ctx context.Context, db any, issue string, answers []any) ([]deliverydata.MergedPullRequest, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.MergedPullRequest, error) {
-		var rows pgx.Rows
-		var err error
-		if len(answers) == 0 {
-			rows, err = mergeOfIssueStoredStatement.Query(ctx, tx, issue)
-		} else {
-			rows, err = mergeOfIssueAnsweredStatement.Query(ctx, tx, append([]any{issue}, answers...)...)
-		}
-		return collectMerged(rows, err, "the merged pull requests of "+issue)
-	})
+	var rows pgx.Rows
+	var err error
+	if len(answers) == 0 {
+		rows, err = store.RunOn(db).QueryStatement(ctx, mergeOfIssueStoredStatement, issue)
+	} else {
+		rows, err = store.RunOn(db).QueryStatement(ctx, mergeOfIssueAnsweredStatement, append([]any{issue}, answers...)...)
+	}
+	return collectMerged(rows, err, "the merged pull requests of "+issue)
 }
 
 // MergeIn reads merged heads explicitly linked in another repository.
 func MergeIn(ctx context.Context, db any, issue, repo string, answers []any) ([]deliverydata.MergedPullRequest, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.MergedPullRequest, error) {
-		var rows pgx.Rows
-		var err error
-		if len(answers) == 0 {
-			rows, err = mergeInStoredStatement.Query(ctx, tx, issue, repo)
-		} else {
-			rows, err = mergeInAnsweredStatement.Query(ctx, tx, append([]any{issue, repo}, answers...)...)
-		}
-		return collectMerged(rows, err, fmt.Sprintf("the merged pull requests %s links in %s", issue, repo))
-	})
+	var rows pgx.Rows
+	var err error
+	if len(answers) == 0 {
+		rows, err = store.RunOn(db).QueryStatement(ctx, mergeInStoredStatement, issue, repo)
+	} else {
+		rows, err = store.RunOn(db).QueryStatement(ctx, mergeInAnsweredStatement, append([]any{issue, repo}, answers...)...)
+	}
+	return collectMerged(rows, err, fmt.Sprintf("the merged pull requests %s links in %s", issue, repo))
 }
 
 // LandingOf reads the merges made from one branch.
 func LandingOf(ctx context.Context, db any, repo, branch string, answers []any) ([]deliverydata.MergedPullRequest, error) {
-	return WithTx(ctx, db, func(tx pgx.Tx) ([]deliverydata.MergedPullRequest, error) {
-		var rows pgx.Rows
-		var err error
-		if len(answers) == 0 {
-			rows, err = landingStoredStatement.Query(ctx, tx, repo, branch)
-		} else {
-			rows, err = landingAnsweredStatement.Query(ctx, tx, append([]any{repo, branch}, answers...)...)
-		}
-		return collectMerged(rows, err, fmt.Sprintf("the merged pull requests of %s from %s", repo, branch))
-	})
+	var rows pgx.Rows
+	var err error
+	if len(answers) == 0 {
+		rows, err = store.RunOn(db).QueryStatement(ctx, landingStoredStatement, repo, branch)
+	} else {
+		rows, err = store.RunOn(db).QueryStatement(ctx, landingAnsweredStatement, append([]any{repo, branch}, answers...)...)
+	}
+	return collectMerged(rows, err, fmt.Sprintf("the merged pull requests of %s from %s", repo, branch))
 }
 
 // MergedPullRequestOf reads one effective merged pull request.
 func MergedPullRequestOf(ctx context.Context, db any, repo string, number int, answers []any) (deliverydata.MergedPullRequest, bool, error) {
-	type result struct {
-		pull  deliverydata.MergedPullRequest
-		found bool
+	var rows pgx.Rows
+	var err error
+	if len(answers) == 0 {
+		rows, err = store.RunOn(db).QueryStatement(ctx, mergedPullRequestStoredStatement, repo, number)
+	} else {
+		rows, err = store.RunOn(db).QueryStatement(ctx, mergedPullRequestAnsweredStatement, append([]any{repo, number}, answers...)...)
 	}
-	read, err := WithTx(ctx, db, func(tx pgx.Tx) (result, error) {
-		var rows pgx.Rows
-		var err error
-		if len(answers) == 0 {
-			rows, err = mergedPullRequestStoredStatement.Query(ctx, tx, repo, number)
-		} else {
-			rows, err = mergedPullRequestAnsweredStatement.Query(ctx, tx, append([]any{repo, number}, answers...)...)
-		}
-		merged, err := collectMerged(rows, err, fmt.Sprintf("the merged pull request %s#%d", repo, number))
-		if err != nil || len(merged) == 0 {
-			return result{}, err
-		}
-		return result{pull: merged[0], found: true}, nil
-	})
-	return read.pull, read.found, err
+	merged, err := collectMerged(rows, err, fmt.Sprintf("the merged pull request %s#%d", repo, number))
+	if err != nil || len(merged) == 0 {
+		return deliverydata.MergedPullRequest{}, false, err
+	}
+	return merged[0], true, nil
 }
 
 // HeadForRefresh reads the effective row without reading or writing GitHub.
 func HeadForRefresh(ctx context.Context, db any, repo string, number int, answers []any) (deliverydata.HeadRecord, bool, error) {
-	type result struct {
-		head  deliverydata.HeadRecord
-		found bool
+	var row pgx.Row
+	if len(answers) == 0 {
+		row = store.RunOn(db).QueryRowStatement(ctx, headForRefreshStoredStatement, repo, number)
+	} else {
+		row = store.RunOn(db).QueryRowStatement(ctx, headForRefreshAnsweredStatement, append([]any{repo, number}, answers...)...)
 	}
-	read, err := WithTx(ctx, db, func(tx pgx.Tx) (result, error) {
-		var row pgx.Row
-		if len(answers) == 0 {
-			row = headForRefreshStoredStatement.QueryRow(ctx, tx, repo, number)
-		} else {
-			row = headForRefreshAnsweredStatement.QueryRow(ctx, tx, append([]any{repo, number}, answers...)...)
-		}
-		var head deliverydata.HeadRecord
-		err := row.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef, &head.State, &head.IssueKey, &head.EventAt, &head.MergeCommitSHA, &head.MergedAt, &head.AttributionComplete)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return result{}, nil
-		}
-		return result{head: head, found: err == nil}, err
-	})
+	var head deliverydata.HeadRecord
+	err := row.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef, &head.State, &head.IssueKey, &head.EventAt, &head.MergeCommitSHA, &head.MergedAt, &head.AttributionComplete)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return deliverydata.HeadRecord{}, false, nil
+	}
 	if err != nil {
 		return deliverydata.HeadRecord{}, false, fmt.Errorf("read the current pull request head a refresh would stamp: %w", err)
 	}
-	return read.head, read.found, nil
+	return head, true, nil
 }
