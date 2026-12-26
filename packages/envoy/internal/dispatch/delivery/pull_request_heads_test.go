@@ -453,7 +453,7 @@ func TestLinkedHeadReadAcceptsSchemeAndHostCaseOnly(t *testing.T) {
 			} else if len(pulls) != 0 {
 				t.Errorf("LinkedPullRequests(%q) = %+v, want none", tc.url, pulls)
 			}
-			heads, err := a.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
+			heads, err := a.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -496,7 +496,7 @@ func TestHeadsAttributedToKeepsSameNumberAndCommitInDifferentRepositories(t *tes
 	}
 	assertHeads := func() {
 		t.Helper()
-		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
+		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -538,7 +538,7 @@ func TestHeadsAttributedToKeepsSameNumberAndCommitInDifferentRepositories(t *tes
 			t.Fatal(err)
 		}
 	}
-	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
+	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2574,7 +2574,7 @@ func TestAHeadsReadKeepsTwoRepositoriesThatShareANumberAndAHead(t *testing.T) {
 	storeAttributedHead(t, ctx, pool, deliveryRepo, 70, shared, issue, at)
 	storeAttributedHead(t, ctx, pool, gadgetsRepo, 70, shared, issue, at)
 	repos := func() []string {
-		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
+		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
 		if err != nil {
 			t.Fatalf("read the heads of %s: %v", issue, err)
 		}
@@ -2594,5 +2594,75 @@ func TestAHeadsReadKeepsTwoRepositoriesThatShareANumberAndAHead(t *testing.T) {
 	}
 	if got, want := repos(), []string{gadgetsRepo + "#70 linked:" + gadgetsRepo, deliveryRepo + "#70 linked:"}; !slices.Equal(got, want) {
 		t.Fatalf("with %s#70 linked too, the heads of %s are %v, want %v: the row both arms read once, as the linked arm's", gadgetsRepo, issue, got, want)
+	}
+}
+
+func TestOnePullRequestThatHeldBothCommitsIsReadFromStoredRowsAlone(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 802)
+	at := formerHeadsAt(0)
+	storeAttributedHead(t, ctx, pool, gadgetsRepo, 70, formerH1, issue, at)
+	storeAttributedHead(t, ctx, pool, deliveryRepo, 71, formerH2, issue, at.Add(time.Second))
+	if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha) values ($1, 70, $2), ($3, 71, $2), ($3, 71, $4)`,
+		gadgetsRepo, formerH0, deliveryRepo, formerH1); err != nil {
+		t.Fatal(err)
+	}
+	a := NewAttributor()
+	heads, err := a.HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
+	if err != nil || len(heads) != 2 || heads[0].Repo != deliveryRepo {
+		t.Fatalf("ordinary heads = %+v, %v, want the newest learned head first", heads, err)
+	}
+	counter := &storetest.StatementCounter{}
+	traced := storetest.Traced(t, pool, counter, nil)
+	for _, row := range []struct {
+		commits [2]string
+		repo    string
+		number  int
+	}{
+		{commits: [2]string{formerH0, formerH1}, repo: gadgetsRepo, number: 70},
+		{commits: [2]string{formerH1, formerH2}, repo: deliveryRepo, number: 71},
+	} {
+		before := counter.Count()
+		heads, err = a.HeadsAttributedTo(ctx, traced, issue, HeadAnswers{}, nil, &row.commits)
+		if err != nil || len(heads) != 1 || heads[0].Repo != row.repo || heads[0].Number != row.number {
+			t.Fatalf("heads holding %v = %+v, %v, want %s#%d", row.commits, heads, err, row.repo, row.number)
+		}
+		if got := counter.Count() - before; got != 1 {
+			t.Fatalf("stored pair read used %d statements, want one snapshot", got)
+		}
+	}
+	before := counter.Count()
+	heads, err = a.HeadsAttributedTo(ctx, traced, issue, HeadAnswers{}, nil, &[2]string{formerH0, formerH3})
+	if err != nil || len(heads) != 0 {
+		t.Fatalf("heads holding an absent pair = %+v, %v, want none", heads, err)
+	}
+	if got := counter.Count() - before; got != 1 {
+		t.Fatalf("absent pair read used %d statements, want one snapshot", got)
+	}
+	var answers HeadAnswers
+	answer := foldHead(gadgetsRepo, 70, formerH3)
+	answer.IssueKey = &issue
+	answers.Add(CommitPulls{Heads: []PullRequestHead{answer}})
+	for _, row := range []struct {
+		name     string
+		answers  HeadAnswers
+		proposed *ProposedHeadBasis
+	}{
+		{name: "a request's answers", answers: answers},
+		{name: "a proposed basis", proposed: &ProposedHeadBasis{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			counter := &storetest.StatementCounter{}
+			traced := storetest.Traced(t, pool, counter, nil)
+			heads, err := a.HeadsAttributedTo(ctx, traced, issue, row.answers, row.proposed, &[2]string{formerH0, formerH1})
+			if err == nil || heads != nil {
+				t.Fatalf("stored pair with %s = %+v, %v, want refusal", row.name, heads, err)
+			}
+			if got := counter.Count(); got != 0 {
+				t.Fatalf("refused pair with %s used %d statements, want none", row.name, got)
+			}
+		})
 	}
 }

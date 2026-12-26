@@ -216,7 +216,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if request.input.CarriedFrom != nil {
-		if _, err := prepareResultCarry(r.Context(), pool, request.check, &request.input); err != nil {
+		if _, err := s.prepareResultCarry(r.Context(), pool, request.check, &request.input); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -534,7 +534,7 @@ func (s *server) recordResultUnderOwnerLocks(
 	}
 	current := resolvedCheck{checkBlockRef: check, checkResolution: resolved}
 	if input.CarriedFrom != nil {
-		resolved.commitRepo, err = prepareResultCarry(ctx, tx, current, &input)
+		resolved.commitRepo, err = s.prepareResultCarry(ctx, tx, current, &input)
 	} else {
 		err = refuseCheckProvedByCI(ctx, tx, current, input.Commit)
 	}
