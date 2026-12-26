@@ -16,6 +16,8 @@ body: |-
   five seconds apart. Older read requests no longer wait behind a backlog.
   The held-backlog control reconstructs pending work at its held-answer checkpoint from recorded
   answer times, rather than counting only the work left after a complete pass.
+  The past-bound ordering control summarizes prior admissions without rescanning their full history
+  for each candidate request, preserving its workload and ordering assertions.
 time: 2026-12-23T13:30:00Z
 custom:
     Issue: INFRA-7885

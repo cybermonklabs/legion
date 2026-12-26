@@ -1753,6 +1753,12 @@ func (s *verifySim) inOrder() (passedHeld, passedBusy int) {
 	for _, request := range s.tested {
 		requests[simKey{head: request.head, read: request.kind == readKind}] = request
 	}
+	type admissionState struct {
+		maxAdmission  time.Time
+		lastAdmission time.Time
+	}
+	admissions := make(map[simKey]admissionState, len(requests))
+	completions := make(map[contracts.CIHead]time.Time, len(requests))
 	picks := s.clock.picks()
 	for k, pick := range picks {
 		passStart := s.passes[0]
@@ -1789,16 +1795,11 @@ func (s *verifySim) inOrder() (passedHeld, passedBusy int) {
 			if answered && done.Before(passStart) || key.read && (listed.IsZero() || request.written.After(listed)) || !key.read && request.written.After(passStart) {
 				continue
 			}
-			taken, busy, due := false, false, true
-			for _, earlier := range picks[:k] {
-				if earlier.key.head == key.head && pick.at.Before(earlier.ended) {
-					busy = true
-				}
-				if earlier.key == key {
-					taken = taken || !earlier.at.Before(passStart)
-					due = !pick.at.Before(earlier.at.Add(verifyRetry))
-				}
-			}
+			admission, admitted := admissions[key]
+			taken := admitted && !admission.maxAdmission.Before(passStart)
+			due := !admitted || !pick.at.Before(admission.lastAdmission.Add(verifyRetry))
+			ended, seenHead := completions[key.head]
+			busy := seenHead && pick.at.Before(ended)
 			if taken {
 				continue
 			}
@@ -1821,6 +1822,15 @@ func (s *verifySim) inOrder() (passedHeld, passedBusy int) {
 			chosen := requests[pick.key]
 			s.t.Fatalf("take-up %d, %v into the simulation, started the %s request of #%d, placed at %v; want the %s request of #%d, due and with no answer of its head running, placed earlier at %v",
 				k, pick.at.Sub(s.start), chosen.kind, chosen.pull.number, place(pick.key, chosen).Sub(s.start), requests[best].kind, requests[best].pull.number, bestAt.Sub(s.start))
+		}
+		admission, admitted := admissions[pick.key]
+		if !admitted || pick.at.After(admission.maxAdmission) {
+			admission.maxAdmission = pick.at
+		}
+		admission.lastAdmission = pick.at
+		admissions[pick.key] = admission
+		if ended, seenHead := completions[pick.key.head]; !seenHead || pick.ended.After(ended) {
+			completions[pick.key.head] = pick.ended
 		}
 	}
 	return passedHeld, passedBusy
