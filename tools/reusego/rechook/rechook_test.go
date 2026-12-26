@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"unsafe"
+
+	"github.com/sjawhar/envoy/testwait"
 )
 
 // TestMain gives the process a directory to record into, which it reads once as it starts.
@@ -23,7 +25,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	raw.dir = dir
-	code := m.Run()
+	code := testwait.Run(m)
 	os.RemoveAll(dir)
 	os.Exit(code)
 }
