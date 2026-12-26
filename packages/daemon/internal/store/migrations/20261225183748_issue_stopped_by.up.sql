@@ -12,11 +12,13 @@
 -- architect's rerun does not run it again. '' is an issue no stop holds, which is every row this
 -- migration finds: no release before this one stopped an issue beneath the one a person moved.
 --
--- claims.stopped_start_row holds the outbox row of the stop that released the claim's session, and 0 a
--- claim no stop released. A launch is refused while claims.last_start_row is at or below it, that is,
--- while no start has been handed to the claim since the stop; handing a start over raises
--- last_start_row past it. This is what refuses a launch that a project pause or a pod park held across
--- a stop, after the issue's own resume has cleared stopped_by.
+-- claims.stopped_start_row is to hold the outbox row of the stop that released the claim's session,
+-- and 0 a claim no stop released, so that a launch a project pause or a pod park held across a stop
+-- is refused while claims.last_start_row is at or below it. No code reads or writes it at this head:
+-- its only mentions are this migration, the store's own scan and write, the withheld-field census
+-- row (api/recordfields.go) and the struct field (supervise/machine.go). The column is carried here,
+-- and its producer and consumer are a separate piece of work, which may instead remove it. Every row
+-- this migration finds reads 0, which is what a claim no stop released reads.
 --
 -- The release before reads and writes neither of these two columns, so it runs over each untouched. It
 -- refuses an outbox payload field it does not know (record.decodeOutboxJSON), and this release's stop
