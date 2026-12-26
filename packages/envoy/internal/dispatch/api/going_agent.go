@@ -468,7 +468,10 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 	var prose struct {
 		Used *agentwire.Budget `json:"sourced_prose_used"`
 	}
-	if block || (reply && req.Kind == agentwire.StepModel && json.Unmarshal(req.Body, &prose) == nil && prose.Used != nil) {
+	// A private worker is untrusted, so a reply or a block it publishes is held to the sources
+	// still visible to the person, not to the worker's own claim of what it used: a reply that
+	// omits sourced_prose_used could still quote evidence the person has since lost access to.
+	if block || (a.private != nil && reply) || (reply && req.Kind == agentwire.StepModel && json.Unmarshal(req.Body, &prose) == nil && prose.Used != nil) {
 		if refusal := a.verifyWorkerEvidence(ctx, req.Run, req.LeaseToken); refusal != nil {
 			return agentwire.StepAnswer{}, refusal
 		}
@@ -504,8 +507,10 @@ func (a *AgentListener) frames(ctx context.Context, req agentwire.FramesRequest)
 	if len(req.Frames) == 0 || !goingFramesValid(req.Frames) {
 		return agentwire.FramesAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a frames call needs valid frames")
 	}
+	// A private worker's reply frame publishes the run's words, so it is held to the sources
+	// still visible to the person, as a block and a model draft are.
 	if slices.ContainsFunc(req.Frames, func(f agentwire.Frame) bool {
-		return f.Name == goingBlockFrame || isWorkerDraft(f)
+		return f.Name == goingBlockFrame || isWorkerDraft(f) || (a.private != nil && f.Name == goingReplyFrame)
 	}) {
 		if refusal := a.verifyWorkerEvidence(ctx, req.Run, req.LeaseToken); refusal != nil {
 			return agentwire.FramesAnswer{}, refusal
