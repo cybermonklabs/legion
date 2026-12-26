@@ -21,6 +21,7 @@ type retainedWait struct {
 	start              setWait
 	jetstream          setWait
 	explicitNativeWait bool
+	clientLifetime     bool
 	inherited          *retainedWait
 }
 
@@ -34,7 +35,7 @@ func retainJetStream(js nats.JetStreamContext, owner *Client, life context.Conte
 		return nil, err
 	}
 	j.covered = covered
-	j.retained = &retainedWait{life: life, clock: owner.ownClock(), request: owner.effectiveRequestWait(), bucket: owner.effectiveBucketWait(), start: owner.effectiveStartWait(), jetstream: owner.effectiveJetStreamWait()}
+	j.retained = &retainedWait{life: life, clock: owner.ownClock(), request: owner.effectiveRequestWait(), bucket: owner.effectiveBucketWait(), start: owner.effectiveStartWait(), jetstream: owner.effectiveJetStreamWait(), clientLifetime: true}
 	return j, nil
 }
 
@@ -148,14 +149,38 @@ func (p *retainedWait) context(ctx context.Context, wait setWait) (context.Conte
 	return bounded, func() { cancel(); release() }
 }
 
+func suppliedOption[T any, O any](opts []O) (value T) {
+	for _, opt := range opts {
+		switch given := any(opt).(type) {
+		case T:
+			value = given
+		case *T:
+			if given != nil {
+				value = *given
+			}
+		}
+	}
+	return value
+}
+
 func suppliedContext[O any](opts []O) context.Context {
 	for i := len(opts) - 1; i >= 0; i-- {
-		if given, ok := any(opts[i]).(nats.ContextOpt); ok {
-			if given.Context == nil {
-				return context.Background()
+		var given nats.ContextOpt
+		switch opt := any(opts[i]).(type) {
+		case nats.ContextOpt:
+			given = opt
+		case *nats.ContextOpt:
+			if opt == nil {
+				continue
 			}
-			return given.Context
+			given = *opt
+		default:
+			continue
 		}
+		if given.Context == nil {
+			return context.Background()
+		}
+		return given.Context
 	}
 	return nil
 }
@@ -165,19 +190,8 @@ func namedOptions(j namedRequests, opts []nats.JSOpt) (context.Context, []nats.J
 		return requestContext(opts), opts, func() {}
 	}
 	ctx, cancel := j.retained.context(suppliedContext(opts), j.retained.request)
-	cloned := slices.Clone(opts)
-	var maxWait nats.MaxWait
-	for i, opt := range cloned {
-		switch opt := opt.(type) {
-		case nats.MaxWait:
-			maxWait = opt
-		case *nats.StreamInfoRequest:
-			if opt != nil {
-				request := *opt
-				cloned[i] = &request
-			}
-		}
-	}
+	cloned := copiedOptions(opts)
+	maxWait := suppliedOption[nats.MaxWait](cloned)
 	if maxWait == 0 && (!j.retained.explicitNativeWait || suppliedContext(opts) != nil) {
 		cloned = append(cloned, nats.Context(ctx))
 	}
@@ -200,14 +214,10 @@ func publishOptions(j namedRequests, opts []nats.PubOpt) (context.Context, []nat
 	} else {
 		ctx, cancel = j.retained.context(supplied, j.retained.request)
 	}
-	var wait nats.AckWait
-	for _, opt := range opts {
-		if given, ok := opt.(nats.AckWait); ok {
-			wait = given
-		}
-	}
+	opts = copiedOptions(opts)
+	wait := suppliedOption[nats.AckWait](opts)
 	if wait == 0 && (!j.retained.explicitNativeWait || suppliedContext(opts) != nil) {
-		opts = append(slices.Clone(opts), nats.Context(ctx))
+		opts = append(opts, nats.Context(ctx))
 	}
 	return ctx, opts, cancel
 }
@@ -220,8 +230,11 @@ func boundedResource[T any](ctx context.Context, conn *nats.Conn, call func() (T
 		value, err = call()
 		return value, true, err
 	}
+	return startBounded(call).await(ctx, conn, dispose)
+}
+
+func (run *boundedRun[T]) await(ctx context.Context, conn *nats.Conn, dispose func(T)) (value T, answered bool, err error) {
 	log := func() *slog.Logger { return loggerOwning(conn) }
-	run := startBounded(call)
 	select {
 	case got := <-run.answers:
 		got.raise(log)
@@ -231,6 +244,9 @@ func boundedResource[T any](ctx context.Context, conn *nats.Conn, call func() (T
 	if got, ok := run.ready(); ok {
 		got.raise(log)
 		return got.value, true, got.err
+	}
+	if dispose == nil {
+		return value, false, run.leave(log, ctx.Err())
 	}
 	run.mu.Lock()
 	run.left = true
@@ -320,22 +336,41 @@ func (j namedRequests) retainKeyValue(kv nats.KeyValue) nats.KeyValue {
 }
 
 func (j namedRequests) subscribeUntil(opts []nats.SubOpt, subscribe func([]nats.SubOpt) (*nats.Subscription, error)) (*nats.Subscription, error) {
-	life, release := j.retained.parent(suppliedContext(opts))
+	opts = copiedOptions(opts)
+	supplied := suppliedContext(opts)
+	life := supplied
+	if life == nil {
+		life = context.Background()
+	}
+	release := func() {}
+	if !j.retained.clientLifetime {
+		life, release = j.retained.parent(life)
+	}
+	nativeLife := supplied
+	if !j.retained.clientLifetime {
+		nativeLife = life
+	}
 	ctx, cancel := j.retained.request.withContext(j.retained.clock, life, RequestTimeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
 		release()
 		return nil, err
 	}
-	shown, _ := clock.WithShownDeadline(life)
-	opts = append(slices.Clone(opts), nats.Context(shown))
-	sub, _, err := boundedResource(ctx, j.conn, func() (*nats.Subscription, error) {
+	if nativeLife != nil {
+		shown, _ := clock.WithShownDeadline(nativeLife)
+		opts = append(opts, nats.Context(shown))
+	}
+	sub, _, err := startBounded(func() (*nats.Subscription, error) {
+		if err := ctx.Err(); err != nil {
+			release()
+			return nil, err
+		}
 		sub, err := subscribe(opts)
 		if err != nil {
 			release()
 		}
 		return sub, err
-	}, func(sub *nats.Subscription) { release(); _ = sub.Unsubscribe() })
+	}).await(ctx, j.conn, func(sub *nats.Subscription) { release(); retireSubscription(sub) })
 	return sub, namedOn(ctx, j.conn, err)
 }
 
@@ -363,6 +398,7 @@ func (kv legacyKV) GetRevision(key string, revision uint64) (nats.KeyValueEntry,
 }
 
 func (kv legacyKV) Put(key string, value []byte) (uint64, error) {
+	value = slices.Clone(value)
 	return legacyCall(kv, func() (uint64, error) { return kv.KeyValue.Put(key, value) })
 }
 
@@ -371,19 +407,23 @@ func (kv legacyKV) PutString(key string, value string) (uint64, error) {
 }
 
 func (kv legacyKV) Create(key string, value []byte) (uint64, error) {
+	value = slices.Clone(value)
 	return legacyCall(kv, func() (uint64, error) { return kv.KeyValue.Create(key, value) })
 }
 
 func (kv legacyKV) Update(key string, value []byte, revision uint64) (uint64, error) {
+	value = slices.Clone(value)
 	return legacyCall(kv, func() (uint64, error) { return kv.KeyValue.Update(key, value, revision) })
 }
 
 func (kv legacyKV) Delete(key string, opts ...nats.DeleteOpt) error {
+	opts = slices.Clone(opts)
 	_, err := legacyCall(kv, func() (struct{}, error) { return struct{}{}, kv.KeyValue.Delete(key, opts...) })
 	return err
 }
 
 func (kv legacyKV) Purge(key string, opts ...nats.DeleteOpt) error {
+	opts = slices.Clone(opts)
 	_, err := legacyCall(kv, func() (struct{}, error) { return struct{}{}, kv.KeyValue.Purge(key, opts...) })
 	return err
 }
@@ -494,8 +534,12 @@ func (kv KeyValue) operationContext(ctx context.Context) (context.Context, conte
 	return wait.withContext(kv.owner.ownClock(), ctx, RequestTimeout)
 }
 
+func (kv KeyValue) boundedModern() bool {
+	return kv.retained != nil || !kv.owner.effectiveJetStreamWait().end.IsZero() || !kv.owner.effectiveBucketWait().end.IsZero()
+}
+
 func kvModernCall[T any](kv KeyValue, ctx context.Context, call func() (T, error)) (T, error) {
-	if kv.retained != nil || !kv.owner.effectiveJetStreamWait().end.IsZero() || !kv.owner.effectiveBucketWait().end.IsZero() {
+	if kv.boundedModern() {
 		value, _, err := Bounded(ctx, nil, func() (T, error) { return watchedOn(ctx, kv.owner, kv.Conn(), call) })
 		return value, err
 	}

@@ -57,6 +57,9 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 }
 
 func openGuardedKeyValue(ctx context.Context, logger *slog.Logger, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig, mode bucketOpen) (KeyValue, error) {
+	if jetStreamPolicy(js) != nil || !clientOwning(conn).effectiveStartWait().end.IsZero() {
+		config = copiedKeyValueConfig(config)
+	}
 	ctx = withReadLimit(ctx)
 	stream := "KV_" + config.Bucket
 	lookup := stream + " STREAM.INFO"

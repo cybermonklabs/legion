@@ -524,8 +524,6 @@ func (p *SessionPull) detachEnded(err error) error {
 }
 
 func (p *SessionPull) flushWithin(ctx context.Context, bound time.Time) error {
-	// FlushWithContext refuses a context that reports no deadline. A deadline armed on a fake
-	// detachClock reports only its parent's, so the parent is ctx as shown with one.
 	shown, _ := clock.WithShownDeadline(ctx)
 	bounded, cancel := p.detachClock.WithDeadline(shown, bound)
 	defer cancel()

@@ -44,9 +44,6 @@ func (c *Cluster) HoldStores(t testing.TB, hooks *Hooks, stream, subject string)
 			hold.Release()
 		}
 	})
-	// The release runs its body once through a sync.Once's Do, not sync.OnceFunc: a wait for a hold
-	// that reaches its end (Reached, testDeadline) fails t through t.Fatalf, whose runtime.Goexit
-	// Once.Do lets through, where sync.OnceFunc turns it into panic(nil).
 	var once sync.Once
 	return func() {
 		once.Do(func() {
@@ -170,9 +167,6 @@ func (c *Cluster) holdReplicatingWrite(t testing.TB, hooks *Hooks, stream, subje
 	return hold
 }
 
-// probe sends a write of the hold's subject that names a sequence the subject does not hold, so the
-// leader never proposes it: it is answered 10071 until the held write is in process, and 10164 from
-// then on until the release. It waits readWait for the answer.
 func (h *replicatingHold) probe() error {
 	_, err := h.js.Publish(h.subject, h.last.Data, natsgo.ExpectLastSequencePerSubject(h.last.Sequence+1), natsgo.AckWait(readWait))
 	return err
@@ -180,7 +174,6 @@ func (h *replicatingHold) probe() error {
 
 type HeldRace struct {
 	hold *replicatingHold
-	// sent receives each write of the subject that reaches the leader's member once the hold stands.
 	sent *natsgo.Subscription
 }
 

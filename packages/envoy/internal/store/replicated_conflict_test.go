@@ -22,7 +22,7 @@ import (
 func openReplicatedRegistry(t *testing.T, options ...OpenOption) (*testnats.Cluster, *Registry) {
 	t.Helper()
 	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
-	conn := bustest.Fixture(bustest.Client(t, cluster.Servers[0].URL(), bustest.AnsweredOnTheWallClock(t)...).Connection())
+	conn := bustest.Fixture(bustest.Client(t, cluster.Servers[0].URL(), bustest.Answered(t)...).Connection())
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
@@ -215,7 +215,7 @@ func TestForcedOrderTheRoleReaperKeepsAClaimItCannotReadWhoseDeleteLosesToARepli
 	logs, logger := ownLogs()
 	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
 	hooks := testnats.Hook(t)
-	conn := bustest.Fixture(bustest.Client(t, cluster.Servers[0].URL(), bustest.AnsweredOnTheWallClock(t)...).Connection())
+	conn := bustest.Fixture(bustest.Client(t, cluster.Servers[0].URL(), bustest.Answered(t)...).Connection())
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)

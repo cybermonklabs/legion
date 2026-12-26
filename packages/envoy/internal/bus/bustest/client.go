@@ -92,10 +92,6 @@ func Held(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
 	return Answered(t, append([]bus.ConnectOption{bus.WithClock(MovedAtTheGiveUp(t, clocktest.New(time.Now())))}, options...)...)
 }
 
-func AnsweredOnTheWallClock(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
-	return Answered(t, options...)
-}
-
 func Answered(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
 	giveUp := testnats.GiveUpDeadline(t)
 	return append([]bus.ConnectOption{bus.WithFallbackWaitUntil(giveUp), bus.WithStartDeadline(giveUp)}, options...)

@@ -128,10 +128,6 @@ func (r *UnansweredRelay) HoldNext(release <-chan struct{}) {
 	r.release = release
 }
 
-// armLocked counts the sends of the subject from now, lets the next pass of them through, then
-// drops the drops after them, or, where to is not empty, sends them to that subject instead. A nil
-// inboxes counts every send; an empty one counts only the sends whose reply inbox the client
-// subscribes from now (subscribed).
 func (r *UnansweredRelay) armLocked(pass, drops int, to string, inboxes map[string]struct{}) {
 	r.pass = pass
 	r.drops = drops

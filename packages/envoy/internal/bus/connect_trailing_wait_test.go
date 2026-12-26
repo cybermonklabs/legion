@@ -155,8 +155,6 @@ func closingDial(t *testing.T, uri string) *closingListener {
 			case l.dials <- struct{}{}:
 			default:
 			}
-			// Only this loop takes from closing, so a count it reads above zero is still above zero
-			// when it takes one.
 			if l.closing.Load() > 0 {
 				l.closing.Add(-1)
 				_ = conn.Close()

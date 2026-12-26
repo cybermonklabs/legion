@@ -6,8 +6,6 @@ import (
 	"strings"
 )
 
-// maxDepth bounds each walk through types, fields, embedded structs and
-// calls, so that a type or a declaration that leads back to itself ends.
 const maxDepth = 12
 
 func (pk *pkgIndex) typeOf(e ast.Expr, depth int) ast.Expr {

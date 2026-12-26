@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,19 +28,16 @@ func TestAnAbandonedSubscriptionBindCannotSettleANewerAttempt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
 	hold := testnats.StartReplyHold(t, uri)
-	client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1),
-		WithClock(clocktest.Held()), WithFallbackWaitUntil(clock.DeadlineAt(testwait.GiveUpAt(t))),
-		WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+	client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, WithReplicas(1),
+		WithClock(clocktest.Held()),
+		WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))...)
 	if err != nil {
 		t.Fatalf("connect through the reply hold: %v", err)
 	}
 	t.Cleanup(client.Close)
 	t.Cleanup(hold.Release)
 	admin := testnats.Connect(t, uri)
-	js, err := admin.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open the administrator's JetStream handle: %v", err)
-	}
+	js := jetStreamUntilTheGiveUp(t, admin)
 	const consumer, subject = "abandoned-bind-until", "notifications.github.test.abandoned-bind-until"
 	info, err := js.AddConsumer(Stream, &nats.ConsumerConfig{
 		Durable: consumer, DeliverSubject: nats.NewInbox(), AckPolicy: nats.AckExplicitPolicy,

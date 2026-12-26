@@ -21,9 +21,6 @@ func memoryFilesystem(path string) error {
 	}
 }
 
-// memoryRoom answers nil when the filesystem at path has at least need bytes free for an
-// unprivileged writer, as statfs reads them, and otherwise what it found: that statfs could not
-// read path, or the bytes free.
 func memoryRoom(path string, need uint64) error {
 	var stat unix.Statfs_t
 	if err := unix.Statfs(path, &stat); err != nil {

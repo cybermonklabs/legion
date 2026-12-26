@@ -216,7 +216,11 @@ The three share one module, which pins their dependency versions, and one image;
   An end a legacy handle holds travels with the handle, not with the client that owns its connection, so an ownerless or unwatched handle, the key-value handles it returns and their modern lookups end at the same moment.
   Where nats.go takes no context, the bus waits beside the call and returns at the end; the native call already entered may go on until its reply or its connection's close, and the bus reports no later answer as the call's.
   A subscription or watcher keeps its caller's lifetime once its setup completes, and only the setup's guard ends there; one whose setup completes after its caller gave up is disposed of off the caller's goroutine and settles no newer attempt's binding.
+  Setup cancellation on client stop does not become an implicit native subscription lifetime: graceful drain keeps queued deliveries, and registration replacement retains ownership of the displaced subscription through retirement.
   With a fallback end, a client's window publishes through a native publisher of its own for each connection, apart from `Client.JS()`; the client's teardown cleans that publisher's pending futures, and one message's expiry cleans no other future.
+  A window's renewable deadline grants admission to native publication, including while private capacity is full; the admitted message's acknowledgement policy is independent of that deadline.
+  A stopped client grants no new end-mode pin, and a missing private publisher never redirects an end-mode send to the public publisher.
+  A bounded call that can leave native work running snapshots mutable caller input that the native work reads after return.
 
 ## Delegated credentials
 

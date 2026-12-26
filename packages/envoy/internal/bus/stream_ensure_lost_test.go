@@ -93,8 +93,6 @@ func TestAStreamEnsureWhoseReadTheDropLostFinishesOnceTheConnectionIsBack(t *tes
 	t.Logf("the hook after the ensure ran %s after the second cut", hooked.Sub(cut).Round(time.Millisecond))
 }
 
-// requestsUntilGiveUp is the client's request wait ending at the test's give-up
-// (WithRequestWaitUntil), and with no end under -timeout 0, where answered sets none.
 func requestsUntilGiveUp(t *testing.T) ConnectOption {
 	return WithRequestWaitUntil(clock.DeadlineAt(testwait.GiveUpAt(t)))
 }

@@ -82,7 +82,7 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 
 	t.Run("server max payload", func(t *testing.T) {
 		got := testnats.AnswersWithin(t, time.Second, "the oversized-KV diagnostic", func() error {
-			return kv.tooLarge(key, payloadSize, payloadRefusal)
+			return kv.tooLarge(testwait.Context(t), key, payloadSize, payloadRefusal)
 		})[0]
 		testnats.RequireLockHeld(t, conn)
 		want := fmt.Sprintf("%v: a value of %d bytes for key %q against the server's max payload of %d bytes: %v",
@@ -94,7 +94,8 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 
 	t.Run("bucket max value", func(t *testing.T) {
 		formatted := make(chan error, 1)
-		go func() { formatted <- kv.tooLarge(key, valueSize, bucketRefusal) }()
+		ctx := testwait.Context(t)
+		go func() { formatted <- kv.tooLarge(ctx, key, valueSize, bucketRefusal) }()
 		var early error
 		answeredEarly := false
 		testwait.Until(t, "the bucket-size read to wait in nats.go's request, past its context check", func() (string, bool) {

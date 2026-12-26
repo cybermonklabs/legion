@@ -211,6 +211,10 @@ func (w *window) pin(wait time.Duration) error {
 }
 
 func (w *window) pinFirst(wait time.Duration) error {
+	endMode := !w.client.effectivePublishAcknowledgementWait().end.IsZero()
+	if endMode && w.client.stopped() {
+		return fmt.Errorf("bus: %w: %w", ErrUnavailable, errStopped)
+	}
 	ctx, cancel := w.client.windowTime().WithTimeout(context.Background(), wait)
 	defer cancel()
 	if end := w.client.effectivePublishAcknowledgementWait().end; !end.IsZero() {
@@ -229,11 +233,18 @@ func (w *window) pinFirst(wait time.Duration) error {
 	}
 	got, _, err := Bounded(ctx, nil, func() (connection, error) {
 		for {
+			if endMode && w.client.stopped() {
+				return connection{}, errStopped
+			}
 			if err := w.client.ensureConnWithContext(ctx); err != nil {
 				return connection{}, err
 			}
 			w.client.mu.Lock()
 			pinned := connection{conn: w.client.Conn, js: w.client.js, publisher: w.client.publisher}
+			if endMode && (w.client.stopped() || pinned.publisher == nil) {
+				w.client.mu.Unlock()
+				return connection{}, errStopped
+			}
 			w.client.mu.Unlock()
 			life := lifeOf(pinned.conn)
 			ch := life.current()
@@ -250,6 +261,9 @@ func (w *window) pinFirst(wait time.Duration) error {
 			life.settle()
 			if !life.pinIf(ch, count) {
 				continue
+			}
+			if endMode && w.client.stopped() {
+				return connection{}, errStopped
 			}
 			pinned.life = ch
 			return pinned, nil
@@ -328,6 +342,9 @@ func windowHeader(msgID string) nats.Header {
 func (w *window) sendJetStream(msg *nats.Msg) (func() error, error) {
 	if w.publisher != nil {
 		return w.sendUntil(msg)
+	}
+	if !w.client.effectivePublishAcknowledgementWait().end.IsZero() {
+		return nil, fmt.Errorf("bus: %w: the window has no private publisher", ErrUnavailable)
 	}
 	signal := w.client.refusalSignal()
 	sentAt := time.Now()
@@ -630,36 +647,14 @@ func (w *window) probeFlush(timeout time.Duration) error {
 var expectedStreamMismatch = &nats.APIError{ErrorCode: 10060}
 
 func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt time.Time, signal <-chan struct{}) error {
-	var expired <-chan struct{}
+	ctx := context.Background()
 	if w.client.customAcknowledgementClock() {
-		ctx, cancel := w.client.publishAcknowledgementClock.WithTimeout(context.Background(), cmp.Or(w.client.publishAcknowledgementWait, publishAcknowledgementTimeout))
+		var cancel context.CancelFunc
+		ctx, cancel = w.client.publishAcknowledgementClock.WithTimeout(ctx, cmp.Or(w.client.publishAcknowledgementWait, publishAcknowledgementTimeout))
 		defer cancel()
-		expired = ctx.Done()
 	}
-	ok, failed := future.Ok(), future.Err()
-	failure := func(err error) error { return w.publishFailure(err, topic, sentAt) }
-	for {
-		select {
-		case <-ok:
-			return nil
-		case err := <-failed:
-			return failure(err)
-		case <-expired:
-			select {
-			case <-ok:
-				return nil
-			case err := <-failed:
-				return failure(err)
-			default:
-				return failure(nats.ErrAsyncPublishTimeout)
-			}
-		case <-signal:
-			signal = w.client.refusalSignal()
-			if denied := w.client.deniedPublish(topic, sentAt); denied != nil {
-				return denied
-			}
-		}
-	}
+	err, _ := w.awaitAcknowledgement(ctx, future, topic, sentAt, signal, nil)
+	return err
 }
 
 func (w *window) publishFailure(err error, topic string, sentAt time.Time) error {
@@ -679,6 +674,9 @@ func (w *window) publishFailure(err error, topic string, sentAt time.Time) error
 }
 
 func (w *window) unsent(err error, msg *nats.Msg) error {
+	if errors.Is(err, ErrWindowDeadline) {
+		return err
+	}
 	if !w.current() || errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrConnectionDraining) ||
 		errors.Is(err, nats.ErrConnectionReconnecting) || errors.Is(err, nats.ErrReconnectBufExceeded) ||
 		errors.Is(err, nats.ErrTooManyStalledMsgs) {

@@ -2,7 +2,6 @@ package bus
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -19,84 +18,87 @@ import (
 
 func TestAnOwnerlessSecondaryBucketLookupKeepsItsLegacyWallEnd(t *testing.T) {
 	t.Parallel()
-	const bucket = "absolute_secondary"
-	_, url := testnats.Start(t)
-	seed := testnats.Connect(t, url)
-	raw, err := seed.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := raw.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage}); err != nil {
-		t.Fatal(err)
-	}
-	relay := testnats.StartUnansweredRelayOn(t, url, openSubject(bucket))
-	conn := testnats.Connect(t, relay.URL())
-	constructed := time.Now()
-	end := constructed.Add(500 * time.Millisecond)
-	js, err := JetStreamUntil(testwait.Context(t), conn, clock.DeadlineAt(end, true), nats.MaxWait(time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	relay.PassThenDrop(1, 1)
-	invoked := time.Now()
-	opened := runCall(func() (KeyValue, error) { return OpenKeyValue(context.Background(), conn, js, bucket) })
-	awaitSent(t, relay, 2, "the secondary modern bucket lookup after the legacy lookup answered")
-	t.Logf("constructed=%s invoked=%s give-up=%s held=%s send=2", constructed.Format(time.RFC3339Nano), invoked.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano), openSubject(bucket))
-	_, err = opened.await(t, "the secondary modern bucket lookup to end at the retained wall deadline")
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("the secondary bucket lookup answered %v, want context.DeadlineExceeded", err)
-	}
-	if time.Now().Before(end) || time.Now().After(end.Add(time.Second)) {
-		t.Fatalf("the secondary lookup ended at %s, want the retained end %s", time.Now(), end)
-	}
+	testwait.Bubble(t, func(t testing.TB) {
+		const bucket = "absolute_secondary"
+		wire := newUntilWire(t)
+		conn := wire.Connect(t)
+		raw, err := JetStreamUntil(testwait.Context(t), conn, testnats.GiveUpDeadline(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := raw.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage}); err != nil {
+			t.Fatal(err)
+		}
+		end := time.Now().Add(500 * time.Millisecond)
+		js, err := JetStreamUntil(testwait.Context(t), conn, clock.DeadlineAt(end, true), nats.MaxWait(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		held := wire.Hold(openSubject(bucket))
+		held.skip = 1
+		var completed time.Time
+		opened := runCall(func() (KeyValue, error) {
+			kv, err := OpenKeyValue(context.Background(), conn, js, bucket)
+			completed = time.Now()
+			return kv, err
+		})
+		testwait.Receive(t, "the secondary modern lookup's real reply after the legacy lookup answered", held.Withheld())
+		testwait.Receive(t, "the secondary modern lookup to end at the retained wall deadline", opened.done)
+		if !errors.Is(opened.err, context.DeadlineExceeded) || !completed.Equal(end) {
+			t.Fatalf("the secondary lookup answered %v at %s, want deadline at %s", opened.err, completed, end)
+		}
+		if sent := wire.Sent(openSubject(bucket)); sent < 2 {
+			t.Fatalf("bucket lookup sent %d requests, want the answered legacy and withheld modern lookups", sent)
+		}
+	})
 }
 
 func TestAnOwnerlessLegacyKVRoundTripKeepsItsConstructorLifetime(t *testing.T) {
 	t.Parallel()
-	const bucket = "absolute_kv_lifetime"
-	_, url := testnats.Start(t)
-	hold := testnats.StartReplyHold(t, url)
-	conn := testnats.Connect(t, hold.URL())
-	raw, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := raw.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage}); err != nil {
-		t.Fatal(err)
-	}
-	constructed := time.Now()
-	end := constructed.Add(time.Second)
-	js, err := JetStreamUntil(testwait.Context(t), conn, clock.DeadlineAt(end, true), nats.MaxWait(time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	setup, cancelSetup := context.WithCancel(testwait.Context(t))
-	kv, err := OpenKeyValue(setup, conn, readsRefusals(conn, requestsUnder(setup, js)), bucket)
-	cancelSetup()
-	if err != nil {
-		t.Fatal(err)
-	}
-	kv = NewKeyValue(kv.Legacy(), kv.WatchHandle(), kv.Streams())
-	if _, err := kv.Legacy().Put("key", []byte("retained")); err != nil {
-		t.Fatalf("the setup's cancellation ended the retained handle: %v", err)
-	}
-	held := hold.Hold(jsAPI("DIRECT.GET", "KV_"+bucket))
-	invoked := time.Now()
-	read := runCall(func() (nats.KeyValueEntry, error) { return kv.Legacy().Get("key") })
-	testwait.Receive(t, "the retained legacy KV get's answer to be withheld", held.Withheld())
-	t.Logf("constructed=%s invoked=%s give-up=%s held=%s", constructed.Format(time.RFC3339Nano), invoked.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano), jsAPI("DIRECT.GET", "KV_"+bucket))
-	_, err = read.await(t, "the retained legacy KV get to end at its original wall deadline")
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("the retained legacy KV get answered %v, want context.DeadlineExceeded", err)
-	}
-	if time.Now().Before(end) || time.Now().After(end.Add(time.Second)) {
-		t.Fatalf("the retained legacy KV get ended at %s, want %s", time.Now(), end)
-	}
+	testwait.Bubble(t, func(t testing.TB) {
+		const bucket = "absolute_kv_lifetime"
+		wire := newUntilWire(t)
+		conn := wire.Connect(t)
+		raw, err := JetStreamUntil(testwait.Context(t), conn, testnats.GiveUpDeadline(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := raw.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage}); err != nil {
+			t.Fatal(err)
+		}
+		end := time.Now().Add(time.Second)
+		js, err := JetStreamUntil(testwait.Context(t), conn, clock.DeadlineAt(end, true), nats.MaxWait(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		setup, cancelSetup := context.WithCancel(testwait.Context(t))
+		kv, err := OpenKeyValue(setup, conn, readsRefusals(conn, requestsUnder(setup, js)), bucket)
+		cancelSetup()
+		if err != nil {
+			t.Fatal(err)
+		}
+		kv = NewKeyValue(kv.Legacy(), kv.WatchHandle(), kv.Streams())
+		if _, err := kv.Legacy().Put("key", []byte("retained")); err != nil {
+			t.Fatalf("the setup's cancellation ended the retained handle: %v", err)
+		}
+		held := wire.Hold(jsAPI("DIRECT.GET", "KV_"+bucket))
+		var completed time.Time
+		read := runCall(func() (nats.KeyValueEntry, error) {
+			entry, err := kv.Legacy().Get("key")
+			completed = time.Now()
+			return entry, err
+		})
+		testwait.Receive(t, "the retained legacy KV get's answer to be withheld", held.Withheld())
+		testwait.Receive(t, "the retained get to end at its original wall deadline", read.done)
+		if !errors.Is(read.err, context.DeadlineExceeded) || !completed.Equal(end) {
+			t.Fatalf("the retained get answered %v at %s, want deadline at %s", read.err, completed, end)
+		}
+	})
 }
 
-func openUntilWatchBucket(t *testing.T, conn *nats.Conn, bucket string, life context.Context, end clock.Deadline, opts ...jetstream.JetStreamOpt) KeyValue {
+func openUntilWatchBucket(t testing.TB, conn *nats.Conn, bucket string, life context.Context, end clock.Deadline, opts ...jetstream.JetStreamOpt) KeyValue {
 	t.Helper()
-	raw, err := conn.JetStream(testnats.MaxWait(t))
+	raw, err := JetStreamUntil(testwait.Context(t), conn, testnats.GiveUpDeadline(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +117,9 @@ func openUntilWatchBucket(t *testing.T, conn *nats.Conn, bucket string, life con
 	if err != nil {
 		t.Fatal(err)
 	}
-	watch, err := streams.KeyValue(testnats.Context(t), bucket)
+	setup, cancelSetup := clock.WithShownDeadline(testwait.Context(t))
+	defer cancelSetup()
+	watch, err := streams.KeyValue(setup, bucket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,146 +135,121 @@ func TestAModernKVWatcherSurvivesSetupEndAndFollowsBothLifetimes(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			const bucket = "until_watch_life"
-			_, url := testnats.Start(t)
-			hold := testnats.StartReplyHold(t, url)
-			conn := testnats.Connect(t, hold.URL())
-			constructor, cancelConstructorLife := context.WithCancel(testwait.Context(t))
-			defer cancelConstructorLife()
-			watching, cancelWatching := context.WithCancel(testwait.Context(t))
-			defer cancelWatching()
-			constructed := time.Now()
-			end := constructed.Add(time.Second)
-			kv := openUntilWatchBucket(t, conn, bucket, constructor, clock.DeadlineAt(end, true))
-			invoked := time.Now()
-			watcher, err := kv.WatchKeys(watching, "key")
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = watcher.Stop() })
-			if initial := testwait.Receive(t, "the empty watch's initial delivery marker", watcher.Updates()); initial != nil {
-				t.Fatalf("initial delivery = %v, want the empty marker", initial)
-			}
-			passed, cancelPassed := context.WithDeadline(testwait.Context(t), end)
-			defer cancelPassed()
-			<-passed.Done()
-			seed := testnats.Connect(t, url)
-			raw, err := seed.JetStream(testnats.MaxWait(t))
-			if err != nil {
-				t.Fatal(err)
-			}
-			native, err := raw.KeyValue(bucket)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := native.Put("key", []byte("after setup end")); err != nil {
-				t.Fatal(err)
-			}
-			entry := testwait.Receive(t, "a KV update after the temporary setup end", watcher.Updates())
-			if entry == nil || string(entry.Value()) != "after setup end" {
-				t.Fatalf("the successful watcher lost its lifetime after setup: %v", entry)
-			}
-			deleted := hold.WatchReply(jsAPI("CONSUMER.DELETE", "KV_"+bucket) + ".")
-			if cancelConstructor {
-				cancelConstructorLife()
-			} else {
-				cancelWatching()
-			}
-			testwait.Receive(t, "the canceled watch's native consumer delete to be answered", deleted)
-			drained := runCall(func() (struct{}, error) { DrainWatcher(watcher); return struct{}{}, nil })
-			_, _ = drained.await(t, "the canceled watch's updates channel to close")
-			t.Logf("constructed=%s invoked=%s give-up=%s cancellation=%s update-after-G=true native-delete-answered=true", constructed.Format(time.RFC3339Nano), invoked.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano), name)
+			testwait.Bubble(t, func(t testing.TB) {
+				const bucket = "until_watch_life"
+				wire := newUntilWire(t)
+				conn := wire.Connect(t)
+				constructor, cancelConstructorLife := context.WithCancel(testwait.Context(t))
+				defer cancelConstructorLife()
+				watching, cancelWatching := context.WithCancel(testwait.Context(t))
+				defer cancelWatching()
+				end := time.Now().Add(time.Second)
+				kv := openUntilWatchBucket(t, conn, bucket, constructor, clock.DeadlineAt(end, true))
+				watcher, err := kv.WatchKeys(watching, "key")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = watcher.Stop() })
+				if initial := testwait.Receive(t, "the empty watch's initial delivery marker", watcher.Updates()); initial != nil {
+					t.Fatalf("initial delivery = %v, want the empty marker", initial)
+				}
+				if !time.Now().Before(end) {
+					t.Fatal("the successful watcher and initial marker did not precede the retained wall setup end")
+				}
+				passed, cancelPassed := context.WithDeadline(testwait.Context(t), end)
+				defer cancelPassed()
+				testwait.Receive(t, "the retained wall setup end after successful watch creation", passed.Done())
+				raw, err := JetStreamUntil(testwait.Context(t), wire.Connect(t), testnats.GiveUpDeadline(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				native, err := raw.KeyValue(bucket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := native.Put("key", []byte("after setup end")); err != nil {
+					t.Fatal(err)
+				}
+				entry := testwait.Receive(t, "a native KV update after the temporary wall setup end", watcher.Updates())
+				if entry == nil || string(entry.Value()) != "after setup end" {
+					t.Fatalf("the successful watcher lost its lifetime after setup: %v", entry)
+				}
+				deleted := jsAPI("CONSUMER.DELETE", "KV_"+bucket)
+				if cancelConstructor {
+					cancelConstructorLife()
+				} else {
+					cancelWatching()
+				}
+				wire.AwaitReply(t, deleted+".")
+				drained := runCall(func() (struct{}, error) { DrainWatcher(watcher); return struct{}{}, nil })
+				testwait.Receive(t, "the canceled watch's updates channel to close", drained.done)
+			})
 		})
 	}
 }
 
 func TestAModernKVWatchDisposesSetupThatCompletesAfterItsWallEnd(t *testing.T) {
 	t.Parallel()
-	const bucket = "until_watch_late"
-	create := jsAPI("CONSUMER.CREATE", "KV_"+bucket) + "."
-	_, url := testnats.Start(t)
-	hold := testnats.StartReplyHold(t, url)
-	conn := testnats.Connect(t, hold.URL())
-	replied, released := make(chan struct{}), make(chan struct{})
-	release := sync.OnceFunc(func() { close(released) })
-	t.Cleanup(release)
-	var once sync.Once
-	constructed := time.Now()
-	end := constructed.Add(time.Second)
-	kv := openUntilWatchBucket(t, conn, bucket, testwait.Context(t), clock.DeadlineAt(end, true), jetstream.WithClientTrace(&jetstream.ClientTrace{
-		ResponseReceived: func(subject string, _ []byte, _ nats.Header) {
-			if strings.HasPrefix(subject, create) {
-				once.Do(func() { close(replied); <-released })
-			}
-		},
-	}))
-	forwarded := hold.WatchReply(create)
-	invoked := time.Now()
-	setup := runCall(func() (*KeyWatcher, error) { return kv.WatchKeys(context.Background(), "key") })
-	testwait.Receive(t, "the real server's consumer-create answer to cross the reply relay", forwarded)
-	testwait.Receive(t, "the modern watch to hold its received create reply before returning its resource", replied)
-	watcher, err := setup.await(t, "the modern watch setup to return at its retained wall end")
-	if watcher != nil || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("abandoned watch setup = watcher %v error %v, want nil and context.DeadlineExceeded", watcher, err)
-	}
-	deleted := hold.WatchReply(jsAPI("CONSUMER.DELETE", "KV_"+bucket) + ".")
-	release()
-	testwait.Receive(t, "the successful late watch's consumer delete to be answered", deleted)
-	t.Logf("constructed=%s invoked=%s give-up=%s held=%s late-native-delete-answered=true", constructed.Format(time.RFC3339Nano), invoked.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano), create)
+	testwait.Bubble(t, func(t testing.TB) {
+		const bucket = "until_watch_late"
+		create := jsAPI("CONSUMER.CREATE", "KV_"+bucket) + "."
+		wire := newUntilWire(t)
+		conn := wire.Connect(t)
+		replied, released := make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(released) })
+		t.Cleanup(release)
+		var once sync.Once
+		end := time.Now().Add(time.Second)
+		kv := openUntilWatchBucket(t, conn, bucket, testwait.Context(t), clock.DeadlineAt(end, true), jetstream.WithClientTrace(&jetstream.ClientTrace{
+			ResponseReceived: func(subject string, _ []byte, _ nats.Header) {
+				if strings.HasPrefix(subject, create) {
+					once.Do(func() { close(replied); <-released })
+				}
+			},
+		}))
+		var completed time.Time
+		setup := runCall(func() (*KeyWatcher, error) {
+			watcher, err := kv.WatchKeys(context.Background(), "key")
+			completed = time.Now()
+			return watcher, err
+		})
+		testwait.Receive(t, "the real create reply to be received before the native resource returns", replied)
+		testwait.Receive(t, "the modern watch setup to return at its retained wall end", setup.done)
+		if setup.value != nil || !errors.Is(setup.err, context.DeadlineExceeded) || !completed.Equal(end) {
+			t.Fatalf("abandoned watch setup = (%v, %v) at %s, want nil and deadline at %s", setup.value, setup.err, completed, end)
+		}
+		release()
+		wire.AwaitReply(t, jsAPI("CONSUMER.DELETE", "KV_"+bucket)+".")
+	})
 }
 
 func TestAModernKVWatchAcceptsACreateReplyAfterTheOldNativeChildWait(t *testing.T) {
 	t.Parallel()
-	const bucket = "until_watch_child"
-	create := jsAPI("CONSUMER.CREATE", "KV_"+bucket) + "."
-	_, url := testnats.Start(t)
-	hold := testnats.StartReplyHold(t, url)
-	conn := testnats.Connect(t, hold.URL())
-	seed := testnats.Connect(t, url)
-	constructed := time.Now()
-	end := constructed.Add(8 * time.Second)
-	kv := openUntilWatchBucket(t, conn, bucket, testwait.Context(t), clock.DeadlineAt(end, true))
-	actual := make(chan *nats.Msg, 1)
-	observer, err := seed.Subscribe("_INBOX.>", func(msg *nats.Msg) {
-		var reply struct {
-			Stream string `json:"stream_name"`
-			Name   string `json:"name"`
+	testwait.Bubble(t, func(t testing.TB) {
+		const bucket = "until_watch_child"
+		wire := newUntilWire(t)
+		conn := wire.Connect(t)
+		end := time.Now().Add(8 * time.Second)
+		kv := openUntilWatchBucket(t, conn, bucket, testwait.Context(t), clock.DeadlineAt(end, true))
+		held := wire.Hold(jsAPI("CONSUMER.CREATE", "KV_"+bucket) + ".")
+		var completed time.Time
+		setup := runCall(func() (*KeyWatcher, error) {
+			watcher, err := kv.WatchKeys(testwait.Context(t), "key")
+			completed = time.Now()
+			return watcher, err
+		})
+		testwait.Receive(t, "the server's actual consumer-create reply to be withheld", held.Withheld())
+		releaseAt := time.Now().Add(5100 * time.Millisecond)
+		timer := time.AfterFunc(time.Until(releaseAt), held.Release)
+		defer timer.Stop()
+		testwait.Receive(t, "the modern watch to accept its real create reply after the old five-second child", setup.done)
+		if setup.err != nil || setup.value == nil || completed.Before(releaseAt) || !completed.Before(end) {
+			t.Fatalf("delayed watch setup = (%v, %v) at %s, want success after %s before %s", setup.value, setup.err, completed, releaseAt, end)
 		}
-		if json.Unmarshal(msg.Data, &reply) == nil && reply.Stream == "KV_"+bucket && reply.Name != "" {
-			select {
-			case actual <- msg:
-			default:
-			}
+		watcher := setup.value
+		t.Cleanup(func() { _ = watcher.Stop() })
+		if initial := testwait.Receive(t, "the delayed watch's empty initial marker", watcher.Updates()); initial != nil {
+			t.Fatalf("initial delivery = %v, want the empty marker", initial)
 		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = observer.Unsubscribe() }()
-	if err := seed.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatal(err)
-	}
-	held := hold.Hold(create)
-	invoked := time.Now()
-	setup := runCall(func() (*KeyWatcher, error) { return kv.WatchKeys(testwait.Context(t), "key") })
-	testwait.Receive(t, "the real consumer-create reply to be withheld", held.Withheld())
-	reply := testwait.Receive(t, "the independent connection to capture the real server's create reply", actual)
-	replayed := make(chan error, 1)
-	timer := time.AfterFunc(time.Until(invoked.Add(5100*time.Millisecond)), func() {
-		hold.Release()
-		replayed <- seed.Publish(reply.Subject, reply.Data)
-	})
-	defer timer.Stop()
-	watcher, err := setup.await(t, "the modern watch to accept its create reply after the old five-second child")
-	if err != nil {
-		t.Fatalf("the delayed real consumer-create reply was rejected: %v", err)
-	}
-	t.Cleanup(func() { _ = watcher.Stop() })
-	if err := testwait.Receive(t, "the real create reply to be replayed once without resending the create", replayed); err != nil {
-		t.Fatal(err)
-	}
-	if initial := testwait.Receive(t, "the delayed watch's empty initial marker", watcher.Updates()); initial != nil {
-		t.Fatalf("initial delivery = %v, want the empty marker", initial)
-	}
-	t.Logf("constructed=%s invoked=%s give-up=%s held=%s reply-delayed=5.1s", constructed.Format(time.RFC3339Nano), invoked.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano), create)
 }

@@ -49,9 +49,6 @@ type varRef struct {
 	isConst bool
 }
 
-// pkgIndex is one directory's declarations. fields holds the fields of its
-// struct types by each name they declare: typeOf and fieldOf both look a
-// selector up there where its receiver's type is not shown.
 type pkgIndex struct {
 	dir            string
 	files          []*srcFile
@@ -64,8 +61,6 @@ type pkgIndex struct {
 	returnsElapsed map[*funcDecl]bool
 }
 
-// parsePackages parses each of paths into the package of its directory, and
-// exits 2, after naming each file that does not parse, when one does not.
 func parsePackages(paths []string, blobs map[string][]byte) ([]string, map[string]*pkgIndex) {
 	fset := token.NewFileSet()
 	pkgs := map[string]*pkgIndex{}
@@ -98,8 +93,6 @@ func parsePackages(paths []string, blobs map[string][]byte) ([]string, map[strin
 	return dirs, pkgs
 }
 
-// analyze indexes the package's declarations, then finds the pattern lines
-// of its scope files and its helpers (P6), which those lines make.
 func (pk *pkgIndex) analyze() {
 	pk.index()
 	pk.markReturnsElapsed()

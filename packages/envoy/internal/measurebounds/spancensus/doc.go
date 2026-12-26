@@ -224,9 +224,8 @@
 //
 // The nats.go lines are the pinned version's. The defaults of a D5 span are
 // read at the commit from the non-test files of packages/envoy/internal/bus,
-// each a constant that is a named duration (as F2 reads one): connectTimeout
-// is the constant of that name, which no option sets; any other span's are
-// the constants selected beside a resolved read of the client's field.
+// each a constant that is a named duration (as F2 reads one).
+// Duration defaults are the constants selected beside a resolved read of the client's field.
 // Duration fields retain the direct return/assignment/cmp.Or rule.
 // A policy-valued field is followed through local values, selected fields,
 // receiver-resolved directory methods and their returned values. Only an
@@ -314,9 +313,9 @@
 //
 // When bus.WithFallbackWaitUntil exists at the scanned commit, it and
 // option-returning wrappers join the requestWait/startGuard/bucketReadTimeout
-// setter inventory. The old left/set/unseen prefix and its footer counts
-// remain syntactic presence evidence, not final policy or verdict classes.
-// Those three spans additionally append "|effective:E" to their flag.
+// setter inventory. The left/set/unseen prefix and its footer counts are
+// syntactic presence evidence, not final policy or verdict classes.
+// Those three spans append "|effective:E" to their flag.
 // E is deployed, or origin-kind:source, where origin is explicit, fallback
 // or clock; kind is span, until, unbounded or unseen. Source spells the
 // actual setter, or the unresolved expression, in its defining file.
@@ -348,7 +347,6 @@
 // actual option and end arguments substituted. A declaration-backed possible
 // constructor assignment keeps its D1 inventory when its returned value is
 // uncertain, but its effective policy and retained end are unseen.
-// P6's duration-parameter rule is unchanged.
 // Each outer constructor call retains D1's pinned native default provenance
 // and adds "|effective-native:E|retained:R|covered:C". E describes native
 // options; R is unset or kind:source for the separately retained end.
@@ -356,9 +354,6 @@
 // handle's timeout selection. An explicit native wait and a retained end are
 // not the same constraint. No retained handle-flow, lifetime or verdict
 // classification is inferred.
-// These roots, setters and qualifiers are absent when the new declarations
-// are absent. Record kinds, IDs, source text, owners and historical flags
-// otherwise keep their meaning.
 //
 // -defaults prints, separated by tabs, a line for each API, span and
 // default: D id, API, span, the default's name and value as its source

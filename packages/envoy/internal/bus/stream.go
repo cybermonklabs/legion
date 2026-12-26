@@ -1126,7 +1126,7 @@ const (
 )
 
 func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, pages consumerNamesPages, cfg *nats.StreamConfig, defaultsAnUnsetCap bool, at streamEnsure) ([]string, error) {
-	ctx, cancel := hangGuard(ctx, startGuardOf(ctx))
+	ctx, cancel := startGuard(ctx, startGuardOf(ctx))
 	defer cancel()
 	ctx = withReadLimit(ctx)
 	limits := readLimitOf(ctx)
@@ -1272,15 +1272,13 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 
 type startGuardKey struct{}
 
-func withStartGuard(ctx context.Context, guard time.Duration) context.Context {
+func withStartGuard(ctx context.Context, guard setWait) context.Context {
 	return context.WithValue(ctx, startGuardKey{}, guard)
 }
 
-func startGuardOf(ctx context.Context) time.Duration {
-	if guard, ok := ctx.Value(startGuardKey{}).(time.Duration); ok && guard > 0 {
-		return guard
-	}
-	return startHangGuard
+func startGuardOf(ctx context.Context) setWait {
+	guard, _ := ctx.Value(startGuardKey{}).(setWait)
+	return guard
 }
 
 func newerBuild(info *nats.StreamInfo) bool {

@@ -182,9 +182,10 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 		{name: "the largest value's read", call: func(t *testing.T, conn *nats.Conn, _ *testnats.Server) func() error {
 			streams := newStuckStreams(conn)
 			kv := NewKeyValue(namedBucket{name: "clocked"}, nil, streams)
+			ctx := testwait.Context(t)
 			formatted := make(chan error, 1)
 			go func() {
-				formatted <- kv.tooLarge("key", 1, &nats.APIError{ErrorCode: jsStreamMessageExceedsMaximum})
+				formatted <- kv.tooLarge(ctx, "key", 1, &nats.APIError{ErrorCode: jsStreamMessageExceedsMaximum})
 			}()
 			readCtx := testwait.Receive(t, "the largest value's read to receive its request context", streams.started)
 			if _, ok := readCtx.Deadline(); !ok {
@@ -472,14 +473,6 @@ func jetStreamUntilTheGiveUp(t testing.TB, conn *nats.Conn, opts ...nats.JSOpt) 
 	return js
 }
 
-// acknowledgementsUntilTheGiveUp is the client's acknowledgement clock
-// (WithPublishAcknowledgementClock) a fake that nothing moves before the test's give-up
-// (movedAtTheGiveUp), for a client whose stored publishes the row needs acknowledged: each stored
-// publish's bound (PublishBound) and each wait for a stream acknowledgement in a publish window run
-// on that clock, and their spans on the wall clock, PublishBound's five seconds among them, are
-// margins a loaded runner can pass, which would end a publish acknowledged after them as one
-// nobody answered. A publish left unanswered ends at the give-up, where the row fails naming the
-// move. Under -timeout 0 nothing moves the fake.
 func acknowledgementsUntilTheGiveUp(t testing.TB) ConnectOption {
 	return WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now())))
 }
@@ -637,12 +630,6 @@ type namedBucket struct {
 
 func (b namedBucket) Bucket() string { return b.name }
 
-// readsUntilTheGiveUp is ctx with a run of reads (withReadLimit) whose read limits run on a fake
-// that nothing moves before the test's give-up (movedAtTheGiveUp), for a row that holds a read's
-// reply until the drop of the connection reaches the client. On the wall clock, once a read of the
-// run is answered, each later read's limit is at most RequestTimeout's ten seconds
-// (readLimit.answered), whatever first limit the row gave (firstReadLimitKey), so a held read
-// would end there, before the drop it waits for. Under -timeout 0 nothing moves the fake.
 func readsUntilTheGiveUp(t testing.TB, ctx context.Context) context.Context {
 	return startReads(ctx, movedAtTheGiveUp(t, clocktest.New(time.Now())))
 }

@@ -124,11 +124,11 @@ func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 }
 
 func (c *Client) keeperStep(ctx context.Context, run func(ctx context.Context) error) error {
-	guard := c.ownStartGuard()
-	if step := c.keeperStepGuard.left(); step > 0 {
-		guard = step
+	guard := c.effectiveStartWait()
+	if c.keeperStepGuard.span > 0 || !c.keeperStepGuard.end.IsZero() {
+		guard = c.keeperStepGuard
 	}
-	ctx, cancel := hangGuard(withWaitClock(ctx, c.ownClock()), guard)
+	ctx, cancel := startGuard(withWaitClock(ctx, c.ownClock()), guard)
 	defer cancel()
 	return run(ctx)
 }

@@ -280,11 +280,6 @@ func pullsGetOnlyDeliveries(t *testing.T, consumers *SessionConsumers) {
 	consumers.pullExpires = 2 * consumers.pullHeartbeat
 }
 
-// requirePullGetsOnlyDeliveries requires the request pull sent to wait at the server, and its idle
-// heartbeat to come, no sooner than the test binary's deadline (pullsGetOnlyDeliveries), for a row
-// whose count of what the pull holds would pass on a status as on a delivery: only then does the
-// server send the pull no status while the row runs. It reads the request as the pull sent it.
-// Under -timeout 0 no deadline is set, and it requires nothing.
 func requirePullGetsOnlyDeliveries(t *testing.T, pull *SessionPull) {
 	t.Helper()
 	deadline, bounded := t.Deadline()

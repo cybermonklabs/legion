@@ -56,12 +56,7 @@ func JetStreamOn(conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStreamContext, er
 // It adds no connection-loss or refusal watch to the native handle.
 func JetStreamUntil(ctx context.Context, conn *nats.Conn, end clock.Deadline, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
 	wait := setWait{end: end}
-	explicitNativeWait := false
-	for _, opt := range opts {
-		if given, ok := opt.(nats.MaxWait); ok {
-			explicitNativeWait = given != 0
-		}
-	}
+	explicitNativeWait := suppliedOption[nats.MaxWait](opts) != 0
 	coveredOpts := opts
 	if !end.IsZero() && !explicitNativeWait {
 		coveredOpts = append(slices.Clone(opts), nats.MaxWait(noEnd))
@@ -246,6 +241,9 @@ func namedHeldOn(ctx context.Context, held bool, conn *nats.Conn, err error) err
 func (j namedRequests) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 	ctx, opts, cancel := namedOptions(j, opts)
 	defer cancel()
+	if j.retained != nil {
+		cfg = copiedStreamConfig(cfg)
+	}
 	return namedCall(j, ctx, func() (*nats.StreamInfo, error) {
 		return j.requests().AddStream(cfg, opts...)
 	})
@@ -254,6 +252,9 @@ func (j namedRequests) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*n
 func (j namedRequests) createStream(cfg *nats.StreamConfig) (streamCreateOutcome, error) {
 	ctx, cancel := j.opaqueContext()
 	defer cancel()
+	if j.retained != nil {
+		cfg = copiedStreamConfig(cfg)
+	}
 	return namedCall(j, ctx, func() (streamCreateOutcome, error) {
 		if j.bucketCreateWait != 0 {
 			return requestStreamCreate(j.conn, j.bucketCreateWait, cfg)
@@ -265,6 +266,9 @@ func (j namedRequests) createStream(cfg *nats.StreamConfig) (streamCreateOutcome
 func (j namedRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 	ctx, opts, cancel := namedOptions(j, opts)
 	defer cancel()
+	if j.retained != nil {
+		cfg = copiedStreamConfig(cfg)
+	}
 	return namedCall(j, ctx, func() (*nats.StreamInfo, error) {
 		return j.requests().UpdateStream(cfg, opts...)
 	})
@@ -277,13 +281,7 @@ func namedRead[T any](j namedRequests, opts []nats.JSOpt, read func(...nats.JSOp
 		return namedCall(j, ctx, func() (T, error) { return read(opts...) })
 	}
 	if ctx.Done() != nil && ctx.Err() == nil {
-		opts = slices.Clone(opts)
-		for i, opt := range opts {
-			if req, ok := opt.(*nats.StreamInfoRequest); ok && req != nil {
-				request := *req
-				opts[i] = &request
-			}
-		}
+		opts = copiedOptions(opts)
 	}
 	return namedCall(j, ctx, func() (T, error) {
 		value, _, err := Bounded(ctx, nil, func() (T, error) { return read(opts...) })
@@ -334,6 +332,9 @@ func (j namedRequests) GetLastMsg(stream, subject string, opts ...nats.JSOpt) (*
 func (j namedRequests) AddConsumer(stream string, cfg *nats.ConsumerConfig, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
 	ctx, opts, cancel := namedOptions(j, opts)
 	defer cancel()
+	if j.retained != nil {
+		cfg = copiedConsumerConfig(cfg)
+	}
 	return namedCall(j, ctx, func() (*nats.ConsumerInfo, error) {
 		return j.requests().AddConsumer(stream, cfg, opts...)
 	})
@@ -342,6 +343,9 @@ func (j namedRequests) AddConsumer(stream string, cfg *nats.ConsumerConfig, opts
 func (j namedRequests) UpdateConsumer(stream string, cfg *nats.ConsumerConfig, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
 	ctx, opts, cancel := namedOptions(j, opts)
 	defer cancel()
+	if j.retained != nil {
+		cfg = copiedConsumerConfig(cfg)
+	}
 	return namedCall(j, ctx, func() (*nats.ConsumerInfo, error) {
 		return j.requests().UpdateConsumer(stream, cfg, opts...)
 	})
@@ -374,6 +378,9 @@ func (j namedRequests) KeyValue(bucket string) (nats.KeyValue, error) {
 func (j namedRequests) CreateKeyValue(cfg *nats.KeyValueConfig) (nats.KeyValue, error) {
 	ctx, cancel := j.opaqueContext()
 	defer cancel()
+	if j.retained != nil {
+		cfg = copiedKeyValueConfig(cfg)
+	}
 	kv, err := namedCall(j, ctx, func() (nats.KeyValue, error) {
 		return j.requests().CreateKeyValue(cfg)
 	})
@@ -414,6 +421,9 @@ func (j namedRequests) DeleteKeyValue(bucket string) error {
 func (j namedRequests) Publish(subject string, data []byte, opts ...nats.PubOpt) (*nats.PubAck, error) {
 	ctx, opts, cancel := publishOptions(j, opts)
 	defer cancel()
+	if j.retained != nil {
+		data = slices.Clone(data)
+	}
 	return namedCall(j, ctx, func() (*nats.PubAck, error) {
 		return j.requests().Publish(subject, data, opts...)
 	})
@@ -422,6 +432,9 @@ func (j namedRequests) Publish(subject string, data []byte, opts ...nats.PubOpt)
 func (j namedRequests) PublishMsg(msg *nats.Msg, opts ...nats.PubOpt) (*nats.PubAck, error) {
 	ctx, opts, cancel := publishOptions(j, opts)
 	defer cancel()
+	if j.retained != nil {
+		msg = copiedMessage(msg)
+	}
 	return namedCall(j, ctx, func() (*nats.PubAck, error) {
 		return j.requests().PublishMsg(msg, opts...)
 	})

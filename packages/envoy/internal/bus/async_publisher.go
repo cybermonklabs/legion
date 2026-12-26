@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 const asyncPublisherCapacity = 4000
@@ -61,19 +63,58 @@ func (p *asyncPublisher) retire() <-chan struct{} {
 	return p.finished
 }
 
-func (p *asyncPublisher) publish(ctx context.Context, msg *nats.Msg) (nats.PubAckFuture, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
+func (p *asyncPublisher) acquire(ctx context.Context, admission *window) error {
+	for {
+		if err := admission.expired(); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		select {
+		case p.slots <- struct{}{}:
+			return nil
+		default:
+		}
+		var timer clock.Timer
+		var expired <-chan time.Time
+		if admission.deadline != nil {
+			timer = admission.client.windowTime().NewTimerAt(admission.deadline())
+			expired = timer.C()
+		}
+		select {
+		case p.slots <- struct{}{}:
+			if timer != nil {
+				timer.Stop()
+			}
+			return nil
+		case <-ctx.Done():
+			if timer != nil {
+				timer.Stop()
+			}
+			return ctx.Err()
+		case <-p.life.Done():
+			if timer != nil {
+				timer.Stop()
+			}
+			return nats.ErrJetStreamPublisherClosed
+		case <-expired:
+			timer.Stop()
+		}
 	}
-	select {
-	case p.slots <- struct{}{}:
-	case <-ctx.Done():
-		return nil, ctx.Err()
+}
+
+func (p *asyncPublisher) publish(ctx context.Context, msg *nats.Msg, admission *window) (nats.PubAckFuture, error) {
+	if err := p.acquire(ctx, admission); err != nil {
+		return nil, err
 	}
 	p.mu.Lock()
 	if p.retired || ctx.Err() != nil {
 		p.mu.Unlock()
 		<-p.slots
+		if err := admission.expired(); err != nil {
+			return nil, err
+		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -82,6 +123,10 @@ func (p *asyncPublisher) publish(ctx context.Context, msg *nats.Msg) (nats.PubAc
 	p.entering.Add(1)
 	p.mu.Unlock()
 	defer p.entering.Done()
+	if err := admission.expired(); err != nil {
+		<-p.slots
+		return nil, err
+	}
 	future, err := p.js.PublishMsgAsync(msg)
 	if err != nil {
 		<-p.slots
@@ -127,13 +172,13 @@ func (w *window) sendUntil(msg *nats.Msg) (func() error, error) {
 	entryReturned := make(chan struct{})
 	defer close(entryReturned)
 	answer, answered, err := Bounded(ctx, nil, func() (func() error, error) {
-		future, err := publisher.publish(ctx, msg)
+		future, err := publisher.publish(ctx, msg, w)
 		if err != nil {
 			return nil, err
 		}
 		result := make(chan error, 1)
 		go func() {
-			err, settled := w.acknowledgedUntil(ctx, future, msg.Subject, sentAt, signal)
+			err, settled := w.awaitAcknowledgement(ctx, future, msg.Subject, sentAt, signal, w.lifeEnded())
 			result <- err
 			<-entryReturned
 			cancel()
@@ -144,6 +189,9 @@ func (w *window) sendUntil(msg *nats.Msg) (func() error, error) {
 	if err != nil {
 		expired := ctx.Err() != nil
 		cancel()
+		if errors.Is(err, ErrWindowDeadline) {
+			return nil, w.unsent(err, msg)
+		}
 		if !answered || expired || errors.Is(err, nats.ErrJetStreamPublisherClosed) {
 			return nil, w.publishFailure(nats.ErrAsyncPublishTimeout, msg.Subject, sentAt)
 		}
@@ -152,10 +200,10 @@ func (w *window) sendUntil(msg *nats.Msg) (func() error, error) {
 	return answer, nil
 }
 
-func (w *window) acknowledgedUntil(ctx context.Context, future nats.PubAckFuture, topic string, sentAt time.Time, signal <-chan struct{}) (error, bool) {
+func (w *window) awaitAcknowledgement(ctx context.Context, future nats.PubAckFuture, topic string, sentAt time.Time, signal <-chan struct{}, life <-chan struct{}) (error, bool) {
 	ok, failed := future.Ok(), future.Err()
 	failure := func(err error) error {
-		if errors.Is(err, nats.ErrJetStreamPublisherClosed) {
+		if life != nil && errors.Is(err, nats.ErrJetStreamPublisherClosed) {
 			err = nats.ErrAsyncPublishTimeout
 		}
 		return w.publishFailure(err, topic, sentAt)
@@ -184,7 +232,7 @@ func (w *window) acknowledgedUntil(ctx context.Context, future nats.PubAckFuture
 				return err, true
 			}
 			return failure(nats.ErrAsyncPublishTimeout), false
-		case <-w.lifeEnded():
+		case <-life:
 			if err, done := ready(); done {
 				return err, true
 			}

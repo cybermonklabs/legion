@@ -18,19 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// pastTheBusWait is later than the ten seconds the bus gives a request whose caller names no
-// deadline (bus.RequestConfirmedOnConn), so only the caller's deadline keeps a request waiting
-// for an answer this late.
 const pastTheBusWait = 11 * time.Second
 
-// emptyStreamInfo is a STREAM.INFO answer for a stream that never stored a message, which a walk
-// reads twice and copies as no records.
 var emptyStreamInfo = []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"KV_` + bucket +
 	`"},"created":"2026-01-01T00:00:00Z","state":{"messages":0,"first_seq":0,"last_seq":0}}`)
 
-// streamInfoStandIn is a connection to a server inside the caller's bubble on which nothing but
-// answer serves the STREAM.INFO requests of bucket's stream, so the bubble's clock times each of
-// Write's waits.
 func streamInfoStandIn(t testing.TB, answer func(*nats.Msg)) *nats.Conn {
 	t.Helper()
 	server, err := natsserver.NewServer(&natsserver.Options{DontListen: true, NoSigs: true, NoLog: true})

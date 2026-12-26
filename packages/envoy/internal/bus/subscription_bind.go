@@ -2,7 +2,6 @@ package bus
 
 import (
 	"context"
-	"slices"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
@@ -14,12 +13,6 @@ type bindConnection struct {
 }
 
 func (c *Client) connectionForBind(ctx context.Context) (bindConnection, error) {
-	if ctx.Done() == nil {
-		c.mu.Lock()
-		current := bindConnection{conn: c.Conn, js: c.js}
-		c.mu.Unlock()
-		return current, nil
-	}
 	current, _, err := Bounded(ctx, nil, func() (bindConnection, error) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -38,12 +31,20 @@ func (c *Client) bindRegistered(ctx context.Context, subscription *recoverableSu
 		return sub, nil
 	}
 	native := registration
-	if supplied := suppliedContext(registration.opts); supplied != nil {
+	native.opts = copiedOptions(registration.opts)
+	if supplied := suppliedContext(native.opts); supplied != nil {
 		shown, _ := clock.WithShownDeadline(supplied)
-		native.opts = append(slices.Clone(registration.opts), nats.Context(shown))
+		native.opts = append(native.opts, nats.Context(shown))
 	}
-	sub, _, err := boundedResource(ctx, conn, func() (*nats.Subscription, error) {
+	var retired chan struct{}
+	if replaced != nil {
+		retired = make(chan struct{})
+	}
+	sub, _, err := startBounded(func() (*nats.Subscription, error) {
 		retireSubscription(replaced)
+		if retired != nil {
+			close(retired)
+		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -63,7 +64,18 @@ func (c *Client) bindRegistered(ctx context.Context, subscription *recoverableSu
 			return nil, err
 		}
 		return bind(native, conn, js)
-	}, retireSubscription)
+	}).await(ctx, conn, retireSubscription)
+	if err != nil && retired != nil {
+		select {
+		case <-retired:
+		default:
+			go func() {
+				<-retired
+				_ = c.endBind(subscription, registration.binding, nil, err, returned)
+			}()
+			return nil, err
+		}
+	}
 	if err := c.endBind(subscription, registration.binding, sub, err, returned); err != nil {
 		return nil, err
 	}

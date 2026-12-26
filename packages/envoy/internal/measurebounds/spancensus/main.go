@@ -48,9 +48,6 @@ func main() {
 	printCensus(dirs, pkgs, table)
 }
 
-// readCommit reads the .go files of the scope directories at commit, and
-// exits 2 when the commit's go.mod requires a nats.go other than the version
-// whose lines P23 and the defaults D1 through D4 name.
 func readCommit(repo, commit string) ([]string, map[string][]byte) {
 	var paths []string
 	for _, n := range lsTree(repo, commit) {

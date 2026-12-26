@@ -55,7 +55,6 @@ var patterns = []pattern{
 	{"OLD", compile(`case[[:space:]]*<-[[:space:]]*time\.After\(`)},
 }
 
-// kind is a census record's kind; a line's records sort in this order.
 type kind int
 
 const (
@@ -69,9 +68,6 @@ var kindNames = [...]string{kindPattern: "pattern", kindCall: "call", kindDefaul
 
 func (k kind) String() string { return kindNames[k] }
 
-// entry is one census record. flagKind is a call's flag without its value,
-// and states holds a default's state of each of its spans: the footer
-// counts them.
 type entry struct {
 	file      string
 	line, col int
@@ -131,7 +127,6 @@ func (f *srcFile) identities() {
 	}
 }
 
-// records are the census records of every scope file, sorted.
 func records(dirs []string, pkgs map[string]*pkgIndex, table *defaultTable) []entry {
 	var out []entry
 	for _, d := range dirs {
@@ -194,7 +189,6 @@ func printCensus(dirs []string, pkgs map[string]*pkgIndex, table *defaultTable) 
 	w.Flush()
 }
 
-// footer holds the totals of the census's "# counts" line.
 type footer struct {
 	kinds                 [len(kindNames)]int
 	byID, byFlag, byState map[string]int

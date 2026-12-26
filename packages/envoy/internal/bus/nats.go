@@ -837,7 +837,7 @@ const streamSubjectsRereadGap = 250 * time.Millisecond
 
 func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, defaultsAnUnsetCap bool, at streamEnsure) error {
 	started := c.subjectsReadSeq.Add(1)
-	subjects, err := ensureStreamWithConfig(c.withRetentionConfirmed(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard())), c.log(), js, pages, c.streamConfig, defaultsAnUnsetCap, at)
+	subjects, err := ensureStreamWithConfig(c.withRetentionConfirmed(withStartGuard(withWaitClock(ctx, c.ownClock()), c.effectiveStartWait())), c.log(), js, pages, c.streamConfig, defaultsAnUnsetCap, at)
 	if err != nil {
 		return err
 	}
@@ -852,8 +852,8 @@ func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, pag
 }
 
 func (c *Client) retentionStepLogged(ctx context.Context, msg string, step func(context.Context) error) {
-	guard := c.ownStartGuard()
-	ctx, cancel := hangGuard(withStartGuard(withWaitClock(ctx, c.ownClock()), guard), guard)
+	guard := c.effectiveStartWait()
+	ctx, cancel := startGuard(withStartGuard(withWaitClock(ctx, c.ownClock()), guard), guard)
 	defer cancel()
 	if err := step(withReadLimit(ctx)); err != nil && !c.stopped() {
 		c.warnRetentionStep(msg, err)
@@ -1297,6 +1297,9 @@ func (c *Client) registerSubscription(ctx context.Context, next recoverableSubsc
 		held := describeSubscription(subscription.subject, subscription.queue)
 		c.subscriptionsMu.Unlock()
 		return nil, fmt.Errorf("%w: holds %s, asked for %s", ErrSubscriptionHeld, held, describeSubscription(next.subject, next.queue))
+	}
+	if ctx.Done() != nil {
+		next.opts = copiedOptions(next.opts)
 	}
 	replaced := subscription.active
 	*subscription = next
@@ -2090,8 +2093,6 @@ func (c *Client) startRereadLocked(conn *nats.Conn) (chan struct{}, uint64) {
 	c.subjectsRereading, c.subjectsRereadSeq, c.subjectsRereadStarted, c.subjectsRereadFor = reading, seq, c.rereadClock().Now(), c.subjectsRereadWait()
 	go func() {
 		conn.Status()
-		// Read once Status returns, which can wait on nats.go's connection lock, so a wait set to an
-		// end (WithRequestWaitUntil) still ends there; subjectsRereadFor is the start's reading.
 		wait := c.subjectsRereadWait()
 		ctx, cancel := clock.WithShownTimeout(c.rereadClock(), context.Background(), wait)
 		c.readDeployedSubjectsAs(ctx, conn, wait, seq)
