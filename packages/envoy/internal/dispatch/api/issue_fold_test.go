@@ -94,8 +94,10 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 			if seq := issueLastSeq(t, rig.database, child); seq <= closeSeq {
 				t.Fatalf("the later board move did not advance the sequence: %d <= %d", seq, closeSeq)
 			}
+			rig.publishRoles(t, parent)
 			afterMove := childStatusSnapshotOf(t, rig, keys...)
-			requireTaken(t, "retry returns the same committed fold", owner.send(t, http.MethodPatch, path, fold), http.StatusOK)
+			requireTaken(t, "retry returns the committed fold after the parent architect releases its role",
+				owner.send(t, http.MethodPatch, path, fold), http.StatusOK)
 			requireChildStatusUnchanged(t, rig, afterMove, keys...)
 			changed := owner.send(t, http.MethodPatch, path,
 				map[string]any{"status": "done", "folded_into": carrier, "fold_reason": "A different reason.", "expected_sequence": originalSeq})
@@ -115,6 +117,8 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 			if refusal := decodeBody[refusalAnswer](t, retry); retry.Code != http.StatusConflict || refusal.Code != "ISSUE_CHANGED" {
 				t.Fatalf("the delayed retry after reopening answered %d %s, want 409 ISSUE_CHANGED", retry.Code, retry.Body)
 			}
+			fold["expected_sequence"] = issueLastSeq(t, rig.database, child)
+			requireChildStatusRefusal(t, owner.send(t, http.MethodPatch, path, fold), "STATUS_WRITE_NOT_PERMITTED", "")
 			requireChildStatusUnchanged(t, rig, reopened, keys...)
 			for _, check := range checks {
 				proof.passStands(t, check, model.PassStandsNo)
