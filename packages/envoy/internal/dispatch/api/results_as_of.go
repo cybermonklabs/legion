@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func refuseResultsCommitAtCut(w http.ResponseWriter, r *http.Request) bool {
@@ -78,7 +77,10 @@ func checkAtTheCut(ctx context.Context, check *displaymodel.CheckBlock, index in
 		result := resultAt(number)
 		leaveOut(ctx, result+"/commit_stands", result+"/currency", result+"/check_words_moved")
 		recorded := &check.Results[number]
-		if live || (recorded.CIAbsent && recorded.Role != "" && recorded.Role != workflowstore.RoleAcceptance) {
+		if ciResultRoleRefused(recorded) {
+			continue
+		}
+		if live || recorded.CIAbsent {
 			leaveOut(ctx, result+"/not_counted")
 		}
 	}

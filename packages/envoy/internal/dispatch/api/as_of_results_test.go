@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -102,14 +103,17 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	rig, github := newPastResultsRig(t)
 	handler, database, served := rig.handler, rig.database, rig.served
 	issue := issueInRepository(t, handler, "RPST", "acme/widgets", "Results read at a cut")
-	uploaded := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
-		ciCheckBlock("c2", `negative_control="Make the fixture fail." ci_check="runme"`)+"\n"+pastResultsChecks+"\n"+ciCheckBlock("c1", ciCheckKept)+
-			"\n"+ciCheckBlock("c3", `negative_control="Make the fixture fail." ci_check="runme-no-role"`)+
-			"\n"+ciCheckBlock("c4", `negative_control="Make the fixture fail." ci_check="runme-acceptance"`))
+	verification := ciCheckBlock("c2", `negative_control="Make the fixture fail." ci_check="runme"`) + "\n" + pastResultsChecks + "\n" + ciCheckBlock("c1", ciCheckKept) +
+		"\n" + ciCheckBlock("c3", `negative_control="Make the fixture fail." ci_check="runme-no-role"`) +
+		"\n" + ciCheckBlock("c4", `negative_control="Make the fixture fail." ci_check="runme-acceptance"`)
+	uploaded := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
+	ordinaryIDs := map[string]string{}
 	for _, result := range []struct{ check, commit string }{{"k1", newHeadCommit}, {"k2", mergeCommit}} {
-		if recorded := recordResult(t, handler, issue.Key, resultBody(result.check, "pass", result.commit, nil)); recorded.Code != http.StatusCreated {
+		recorded := recordResult(t, handler, issue.Key, resultBody(result.check, "pass", result.commit, nil))
+		if recorded.Code != http.StatusCreated {
 			t.Fatalf("record a result of %s: status=%d body=%s", result.check, recorded.Code, recorded.Body.String())
 		}
+		ordinaryIDs[result.check] = decodeBody[recordedResult](t, recorded).Result.ID
 	}
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
 	github.mu.Lock()
@@ -172,6 +176,7 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		t.Fatalf("record the mixed-role reviewer result: status=%d body=%s", c4Reviewer.Code, c4Reviewer.Body.String())
 	}
 	c4ReviewerID := decodeBody[recordedResult](t, c4Reviewer).Result.ID
+	c4IDs := []string{resultOnly["c4"].id, c4ReviewerID}
 	holdRole(t, handler, issue.Key, workflowstore.RoleAcceptance, "ses-c4")
 	for range 2 {
 		recorded := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results",
@@ -180,6 +185,14 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 			t.Fatalf("record a newer acceptance result: status=%d body=%s", recorded.Code, recorded.Body.String())
 		}
 		resultOnly["c4"] = resultOnlyRole{id: decodeBody[recordedResult](t, recorded).Result.ID, role: workflowstore.RoleAcceptance}
+		c4IDs = append(c4IDs, resultOnly["c4"].id)
+	}
+	slices.Reverse(c4IDs)
+	edited := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		strings.NewReplacer(`ci_check="runme-no-role"`, `when="after_merge" subject="production" program="dispatch"`,
+			`ci_check="runme-acceptance"`, `when="after_merge" subject="production" program="dispatch"`).Replace(verification))
+	if edited.Artifact.ID != uploaded.Artifact.ID {
+		t.Fatalf("the edit replaced verification %s with another artifact %s", uploaded.Artifact.ID, edited.Artifact.ID)
 	}
 	cut := settledResultsCut(t, database, served)
 	putPlanRecordOK(t, handler, issue.Key, uuid.NewString(), map[string]any{
@@ -278,37 +291,83 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	}); difference != "" {
 		t.Errorf("the broker-token results read differs from the explicit cut: %s", difference)
 	}
+	expectedResults := map[string][]string{
+		"k1": {ordinaryIDs["k1"]}, "k2": {ordinaryIDs["k2"]}, "c1": {},
+		"c2": {fallbackID}, "c3": {resultOnly["c3"].id}, "c4": c4IDs,
+	}
+	expectedRoles := map[string]string{
+		ordinaryIDs["k1"]: "implementer", ordinaryIDs["k2"]: "implementer",
+		fallbackID: "reviewer", resultOnly["c3"].id: "",
+	}
+	for _, id := range c4IDs {
+		expectedRoles[id] = workflowstore.RoleAcceptance
+	}
+	expectedRoles[c4ReviewerID] = "reviewer"
 	for _, query := range []string{"?check=c2", "?check=c3", "?check=c4", "?results=standing"} {
 		target := results + query
 		projected := read(withAsOf(t, target, cut))
 		if projected.Code != http.StatusOK {
 			t.Fatalf("the projected cut read %s: status=%d body=%s", query, projected.Code, projected.Body.String())
 		}
-		answer := decodeBody[issueResults](t, projected)
-		if strings.HasPrefix(query, "?check=") && (len(answer.Checks) != 1 || answer.Checks[0].BlockID != strings.TrimPrefix(query, "?check=")) {
-			t.Errorf("%s: the response holds other checks: %+v", query, answer.Checks)
+		expected := maps.Clone(expectedResults)
+		if block, filtered := strings.CutPrefix(query, "?check="); filtered {
+			expected = map[string][]string{block: expectedResults[block]}
+		} else {
+			expected["c4"] = []string{resultOnly["c4"].id, c4ReviewerID}
 		}
+		answer := decodeBody[struct {
+			Checks []struct {
+				BlockID     string           `json:"block_id"`
+				When        string           `json:"when"`
+				Subject     string           `json:"subject"`
+				Program     string           `json:"program"`
+				CICheck     string           `json:"ci_check"`
+				ResultCount *int             `json:"result_count"`
+				Results     []map[string]any `json:"results"`
+			} `json:"checks"`
+		}](t, projected)
+		if len(answer.Checks) != len(expected) {
+			t.Fatalf("%s: response holds %d checks, want %d: %s", query, len(answer.Checks), len(expected), projected.Body.String())
+		}
+		seen := map[string]bool{}
 		for _, check := range answer.Checks {
-			for _, result := range check.Results {
-				if wanted, held := resultOnly[check.BlockID]; held && result.Role != "reviewer" && result.NotCounted != notCIResultRole {
-					t.Errorf("%s: stored-role result %s lost its refusal: %+v", query, wanted.id, result)
-				}
-				if result.Role == "reviewer" && result.NotCounted != "" {
-					t.Errorf("%s: reviewer result %s gained current qualification: %q", query, result.ID, result.NotCounted)
+			wantIDs, held := expected[check.BlockID]
+			if !held || seen[check.BlockID] {
+				t.Fatalf("%s: unexpected or repeated check %s: %s", query, check.BlockID, projected.Body.String())
+			}
+			seen[check.BlockID] = true
+			if check.BlockID == "c3" || check.BlockID == "c4" {
+				if check.When != "after_merge" || check.Subject != "production" || check.Program != "dispatch" || check.CICheck != "" {
+					t.Errorf("%s: edited check %s is not a live production check at the cut: %+v", query, check.BlockID, check)
 				}
 			}
-			if query == "?results=standing" && check.BlockID == "c4" {
-				if check.ResultCount == nil || *check.ResultCount != 4 || len(check.Results) != 2 ||
-					check.Results[0].ID != resultOnly["c4"].id || check.Results[1].ID != c4ReviewerID ||
-					check.Results[0].Role != workflowstore.RoleAcceptance || check.Results[1].Role != "reviewer" {
-					t.Errorf("standing must compact four mixed-role results to the newest acceptance and reviewer: %+v", check)
+			var gotIDs []string
+			for _, result := range check.Results {
+				id, _ := result["id"].(string)
+				gotIDs = append(gotIDs, id)
+				wantRole, known := expectedRoles[id]
+				if !known || result["role"] != wantRole {
+					t.Errorf("%s: result %s role %v (known=%t), want %q", query, id, result["role"], known, wantRole)
 				}
+				refusal, present := result["not_counted"]
+				if _, roleOnly := resultOnly[check.BlockID]; roleOnly && wantRole != "reviewer" {
+					if !present || refusal != notCIResultRole {
+						t.Errorf("%s: stored-role result %s lost its refusal: %v", query, id, result)
+					}
+				} else if wantRole == "reviewer" && present {
+					t.Errorf("%s: reviewer result %s gives not_counted %v, want the member omitted", query, id, refusal)
+				}
+			}
+			if !slices.Equal(gotIDs, wantIDs) {
+				t.Errorf("%s: check %s result IDs %v, want %v", query, check.BlockID, gotIDs, wantIDs)
+			}
+			if query == "?results=standing" && check.BlockID == "c4" && (check.ResultCount == nil || *check.ResultCount != 4) {
+				t.Errorf("standing must report the four mixed-role results before compaction: %+v", check)
 			}
 		}
-		if query == "?check=c3" {
-			if strings.Contains(projected.Header().Get(contracts.DispatchAsOfAbsentHeader), "/not_counted") {
-				t.Errorf("%s: a stored-role-only refusal is named as omitted: %s", query, projected.Header().Get(contracts.DispatchAsOfAbsentHeader))
-			}
+		omitted := strings.Split(projected.Header().Get(contracts.DispatchAsOfAbsentHeader), ",")
+		if got, want := slices.Contains(omitted, "/checks/*/results/*/not_counted"), query != "?check=c3"; got != want {
+			t.Errorf("%s: not_counted omission pointer present=%t, want %t: %v", query, got, want, omitted)
 		}
 		projectedToken := rig.serve(caller.presenting(t, http.MethodGet, target, token, nil))
 		if difference := cutTokenAnswerDifference(asOfAnswer{

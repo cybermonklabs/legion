@@ -73,7 +73,7 @@ The text route, the block routes by slug and `GET /api/v1/issues/{key}/results`,
 A version that stores the empty markdown reads as the empty document it is.
 At a cut, `GET /api/v1/issues/{key}/results` also reads nothing from GitHub, and writes no pull request head, no branch commit and no event.
 It keeps each recorded result but omits `not_counted` where qualification depends on the current deploy or on the issue's current workflow steps, selected plan or role holders.
-An absent-job result whose recorded role is empty or `acceptance` still gives its role-only reason for not counting.
+An absent-job result whose recorded role is empty or `acceptance` still gives its role-only reason for not counting, even when the same check block now reads the live deploy.
 A [search at a cut](/legion/dispatch/server/search/) still stores its record.
 It removes the cut from the context for that write (`asof.WithoutCut`), since the cut decorator refuses writes at a cut.
 The search record stores the cut as its `as_of` filter.

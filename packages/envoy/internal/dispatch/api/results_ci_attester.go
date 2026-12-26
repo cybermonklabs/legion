@@ -26,6 +26,10 @@ type ciAttesterPlan struct {
 	holders   []issueRoleHolderSetRecord
 }
 
+func ciResultRoleRefused(result *displaymodel.CheckResult) bool {
+	return result.CIAbsent && (result.Role == "" || result.Role == workflowstore.RoleAcceptance)
+}
+
 func annotateCIAttesters(ctx context.Context, q queryer, results map[string][]displaymodel.CheckResult) error {
 	_, atCut := asof.CutFrom(ctx)
 	var plans map[string]ciAttesterPlan
@@ -35,7 +39,7 @@ func annotateCIAttesters(ctx context.Context, q queryer, results map[string][]di
 			if !result.CIAbsent {
 				continue
 			}
-			if result.Role == "" || result.Role == workflowstore.RoleAcceptance {
+			if ciResultRoleRefused(result) {
 				result.NotCounted = notCIResultRole
 				continue
 			}
