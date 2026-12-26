@@ -515,8 +515,10 @@ minute that was not stored.
 The daemon publishes on its own NATS connection, the one its intake uses, through JetStream, and
 never through the listener's HTTP route, which refuses the github_rate subjects. The grant the
 NATS auth service gives a `daemon/-/*` or `daemon/-/-` entry of `BROKER_NATS_SERVICES` publishes
-`notifications.envoy.github_rate.>`, those three forms, and no other notification subject, and
-receives the stream's acknowledgements on `_INBOX.>`. A message takes at most 65,536 bytes in the
+`notifications.envoy.github_rate.>`, those three forms, and no other notification subject. A
+`daemon/-/*` entry receives the stream's acknowledgements on `_INBOX.>`. A `daemon/-/-` entry,
+whose grant the auth service narrows to the account's exchange projects, receives them on
+`_INBOX.<account>.>` alone, the account escaped to one NATS token. A message takes at most 65,536 bytes in the
 stream, its subject, headers and checksum included: a minute whose one message would take more
 goes as parts, each a message of its own under the next `seq`, the first with the windows, then
 whole callers, then whole holds, every part with the minute's `read_at` and `leaving`. Each message
