@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
@@ -68,8 +69,13 @@ func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 	m.log.Info("supervise: a turn ended", "generation", r.Generation, "sequence", r.Sequence,
 		"refused", r.Refused, "httpStatus", r.HTTPStatus, "code", r.Code, "unprompted", r.Unprompted,
 		"refusedRun", m.claim.RefusedRun())
+	if !kept || r.Generation != m.claim.Generation {
+		return m.persist(ctx)
+	}
+	if r.Unprompted && r.Carried != "" && m.claim.RecordedSessionBackend() == runtime.BackendCodex {
+		defer m.settleAskedOutcome(r.Carried)
+	}
 	switch {
-	case !kept || r.Generation != m.claim.Generation:
 	case !r.Refused:
 		if m.newestTurnOutcome(o) {
 			m.providerErrorRunOver("supervise: a turn ended with no provider error; the run of provider errors is over",

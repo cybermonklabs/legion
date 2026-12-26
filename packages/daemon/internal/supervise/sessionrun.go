@@ -42,12 +42,16 @@ type SessionRun struct {
 	CodexHomeGeneration  uint64 `json:"codexHomeGeneration,omitempty"`
 }
 
+func (s *SessionRun) resetCodexHome(generation uint64) {
+	s.CodexFreshGeneration = generation
+	s.CodexHomeGeneration = 0
+}
+
 func (c *Claim) authorizeFreshCodexLaunch() bool {
 	if c.Role != claim.RoleImplementer || c.SessionRun.CodexFreshGeneration > c.Generation {
 		return false
 	}
-	c.SessionRun.CodexFreshGeneration = c.Generation + 1
-	c.SessionRun.CodexHomeGeneration = 0
+	c.SessionRun.resetCodexHome(c.Generation + 1)
 	return true
 }
 

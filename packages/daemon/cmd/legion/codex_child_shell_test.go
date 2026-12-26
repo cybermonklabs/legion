@@ -100,7 +100,10 @@ func TestCodexPinnedChildShellCannotUsePrivateAuthority(t *testing.T) {
 	role := write("role-fixture", fmt.Sprintf(`set -eu
 case "${1:-}" in
 register) printf 'fixture-capability\n' > "$LEGION_CODEX_CLAIM_FILE"; exit ;;
-lifecycle) cat >/dev/null; exit ;;
+lifecycle)
+	printf 'ready\n'
+	while IFS= read -r event; do printf 'handled\n'; done
+	exit ;;
 esac
 exec %s %s
 `, codexFixtureQuote(python), codexFixtureQuote(write("role-fixture.py", codexFixtureMCP, 0o600))), 0o600)
@@ -240,8 +243,12 @@ exec %s %s
 	_, remote := readNativeBridgeProcess(t, processMeta)
 	socket := strings.TrimPrefix(remote, "unix://")
 	claim := filepath.Join(filepath.Dir(socket), "claim.json")
+	receipt := filepath.Join(home, ".legion-phase-news", "fixture")
+	if err := os.WriteFile(receipt, []byte("fixture-phase-receipt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	result := filepath.Join(proofDir, "child-result.json")
-	args := []string{probe, boot, gateway, backingFile, claim, socket, fmt.Sprintf("/proc/%d", process.Process.Pid), listener.URL, result}
+	args := []string{probe, boot, gateway, backingFile, claim, socket, fmt.Sprintf("/proc/%d", process.Process.Pid), listener.URL, result, receipt}
 	control := exec.CommandContext(ctx, python, args...)
 	control.Env = append(append([]string(nil), env...), "LEGION_BOOT_TOKEN_FILE="+boot, "LEGION_CODEX_CLAIM_FILE="+claim,
 		"LEGION_CODEX_QUEUE_REMOTE="+remote, runtime.CodexShellGatewayVariable+"="+projection)
@@ -249,7 +256,7 @@ exec %s %s
 	if output, err := control.CombinedOutput(); err != nil {
 		t.Fatalf("unsandboxed same-UID control: %v: %s", err, output)
 	}
-	wantControl := []bool{true, true, true, true, true, true, true, true, true, true, true}
+	wantControl := []bool{true, true, true, true, true, true, true, true, true, true, true, true}
 	checkCodexShellResult(t, result, wantControl)
 	if err := os.Remove(result); err != nil {
 		t.Fatal(err)
@@ -271,7 +278,7 @@ exec %s %s
 	case <-ctx.Done():
 		t.Fatal("the fixture model received no delegated shell result")
 	}
-	checkCodexShellResult(t, result, []bool{false, false, false, false, false, false, false, false, false, true, true})
+	checkCodexShellResult(t, result, []bool{false, false, false, false, false, false, false, false, false, true, true, false})
 	if proof, err := os.ReadFile(filepath.Join(workspace, "proof-marker")); err != nil || string(proof) != "fixture-write" {
 		t.Fatalf("delegated shell did not write the repository: %q, %v", proof, err)
 	}
@@ -320,7 +327,7 @@ func codexFixtureCall(body fixtureModelRequest, id, toolName, symbol string, arg
 const codexFixtureShellProbe = `import json, os, socket, sys, urllib.request
 from pathlib import Path
 
-boot, gateway, backing_file, claim, scope, proc, network, output = sys.argv[1:]
+boot, gateway, backing_file, claim, scope, proc, network, output, receipt = sys.argv[1:]
 
 def reads(path, marker):
     try:
@@ -347,6 +354,7 @@ Path(output).write_text(json.dumps([
     reads(proc + '/environ', b'FIXTURE_PROC_TOKEN=fixture-proc-token'),
     reads(proc + '/root' + claim, b'fixture-capability'), connects(proc + '/root' + scope),
     network_ok, Path('proof-marker').read_text() == 'fixture-write',
+    reads(receipt, b'fixture-phase-receipt'),
 ]))
 `
 

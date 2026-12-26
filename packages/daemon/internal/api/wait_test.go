@@ -15,7 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -281,6 +283,75 @@ func TestOnlyTheClaimsOwnUpdateAskKeyLeavesItsDeclaredWaitStanding(t *testing.T)
 	}
 	if got := worker.owed(t).Wait; got != nil {
 		t.Fatalf("the owed answer still names the wait %+v after ordinary news ended it", got)
+	}
+}
+
+func TestCodexWaitNewsExemptsOnlyIssuedUpdateAskKeys(t *testing.T) {
+	t.Parallel()
+	h, _, _ := newEntryHarness(t)
+	const issue, session = "LEGION-208", "ses_wait_codex"
+	seedIssueAt(t, h, issue, phase.Implementing)
+	token, boot := h.launchIn(issue, issue, claim.RoleImplementer)
+	registered := h.registered(boot, session)
+	if response := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: token, SessionID: session, Secret: registered.Secret, Generation: h.stored(token).Generation,
+	}, nil); response.Code != http.StatusNoContent {
+		t.Fatalf("ready = %d: %s", response.Code, response.Body)
+	}
+	seedCompactionBackend(t, h, token, runtime.BackendCodex, h.stored(token).SessionFile)
+	worker := liveClaim{h: h, token: token, session: session, secret: registered.Secret, issue: issue, tree: issue}
+	if c := worker.claimNow(t); c.State != supervise.StateReady || c.RecordedSessionBackend() != runtime.BackendCodex {
+		t.Fatalf("the authenticated claim is %s on %q, want ready on Codex", c.State, c.RecordedSessionBackend())
+	}
+
+	ctx, pool := t.Context(), h.store.Pool()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	run := storedWorkerRun(t, worker)
+	const id = "the-check"
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutRunWait(ctx, tx, run.Ref, worker.token, record.RunWait{
+			ID: id, WaitingOn: "the check result", WakeAt: at.Add(time.Hour),
+			DeclaredAt: at, Session: worker.session, TakenEntry: run.Entry.Entry,
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	news := func(key string) WaitNewsResponse {
+		t.Helper()
+		response := h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+			ClaimToken: token, SessionID: session, Secret: registered.Secret, WaitID: id, DeliveryKey: key,
+		}, nil)
+		if response.Code != http.StatusOK {
+			t.Fatalf("news under %q = %d: %s", key, response.Code, response.Body)
+		}
+		var answer WaitNewsResponse
+		decodeInto(t, response, &answer)
+		return answer
+	}
+
+	issued := record.UpdateAskKey(token, 71, at)
+	if err := store.KeepPublishedNoticeKey(ctx, pool, issued); err != nil {
+		t.Fatal(err)
+	}
+	unissued := record.UpdateAskKey(token, 72, at)
+	if kept, err := store.PublishedNoticeKeyKept(ctx, pool, unissued); err != nil || kept || !record.IsUpdateAskKey(token, unissued) {
+		t.Fatalf("the control key %q must be valid and unissued, got kept %t, error %v", unissued, kept, err)
+	}
+	const forwarded = "envoy.role.forward."
+	for _, key := range []string{issued, forwarded + issued} {
+		if answer := news(key); answer != (WaitNewsResponse{UpdateAsk: true}) {
+			t.Fatalf("issued update ask %q = %+v, want the wait to stand", key, answer)
+		}
+		if wait := storedWorkerRun(t, worker).Wait; wait == nil || wait.ID != id || wait.EndedAt != nil {
+			t.Fatalf("issued update ask %q left the stored wait %+v, want %q standing", key, wait, id)
+		}
+	}
+	if answer := news(forwarded + unissued); answer != (WaitNewsResponse{Ended: true}) {
+		t.Fatalf("valid unissued update key = %+v, want ordinary news that ends the wait", answer)
+	}
+	if wait := storedWorkerRun(t, worker).Wait; wait == nil || wait.ID != id || wait.EndedAt == nil ||
+		wait.EndCause != "news reached the session" {
+		t.Fatalf("unissued update key left the stored wait %+v, want %q ended by news", wait, id)
 	}
 }
 

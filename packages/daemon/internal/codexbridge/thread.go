@@ -2,11 +2,13 @@ package codexbridge
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -164,45 +167,49 @@ func recoverNativeThread(root *os.Root, home, origin string) (threadMarker, erro
 		if pending.ThreadID != "" && pending != established {
 			return threadMarker{}, errors.New("the Codex origin and opening markers name different native threads")
 		}
-		return established, verifyRecoveredRollout(root, home, established)
+		_, err := recoverRollout(root, home, established, false)
+		return established, err
 	}
 	if pending.ThreadID != "" {
-		err := verifyRecoveredRollout(root, home, pending)
-		if err == nil {
+		kept, err := recoverRollout(root, home, pending, true)
+		if kept {
 			return pending, nil
 		}
-		if !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
 			return threadMarker{}, err
 		}
 	}
-	return threadMarker{}, requireEmptySessions(root)
+	return threadMarker{}, requireEmptySessions(root, "")
 }
 
-func verifyRecoveredRollout(root *os.Root, home string, marker threadMarker) error {
+func recoverRollout(root *os.Root, home string, marker threadMarker, opening bool) (bool, error) {
 	rel, err := withinHome(home, marker.TranscriptPath)
 	if err != nil {
-		return err
+		return false, err
 	}
 	base := filepath.Base(rel)
 	if !strings.HasPrefix(base, "rollout-") || !strings.HasSuffix(base, "-"+marker.ThreadID+".jsonl") {
-		return errors.New("the recovered Codex rollout filename does not match the recorded thread UUID")
+		return false, errors.New("the recovered Codex rollout filename does not match the recorded thread UUID")
 	}
 	file, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if opening && errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
-		return fmt.Errorf("open the recovered Codex rollout: %w", err)
+		return false, fmt.Errorf("open the recovered Codex rollout: %w", err)
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !info.Mode().IsRegular() {
-		return errors.New("the recovered Codex rollout must be a regular file")
+		return false, errors.New("the recovered Codex rollout must be a regular file")
 	}
 	const headerLimit = 64 << 10
-	line, err := bufio.NewReaderSize(file, headerLimit).ReadSlice('\n')
-	if err != nil {
-		return fmt.Errorf("read the recovered Codex rollout header: %w", err)
+	line, readErr := bufio.NewReaderSize(file, headerLimit).ReadSlice('\n')
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		return false, fmt.Errorf("read the recovered Codex rollout header: %w", readErr)
 	}
 	var meta struct {
 		Type    string `json:"type"`
@@ -210,13 +217,101 @@ func verifyRecoveredRollout(root *os.Root, home string, marker threadMarker) err
 			ID string `json:"id"`
 		} `json:"payload"`
 	}
-	if err := json.Unmarshal(line, &meta); err != nil || meta.Type != "session_meta" || meta.Payload.ID != marker.ThreadID {
-		return errors.New("the recovered Codex rollout header does not name the recorded thread UUID")
+	if err := json.Unmarshal(line, &meta); err == nil && meta.Type == "session_meta" && meta.Payload.ID == marker.ThreadID {
+		return true, nil
+	}
+	if opening && errors.Is(readErr, io.EOF) && interruptedOpeningHeader(line, marker.ThreadID) {
+		return false, saveInterruptedRollout(root, rel, info)
+	}
+	return false, errors.New("the recovered Codex rollout header does not name the recorded thread UUID")
+}
+
+func interruptedOpeningHeader(line []byte, threadID string) bool {
+	if len(line) == 0 {
+		return true
+	}
+	var record json.RawMessage
+	if err := json.NewDecoder(bytes.NewReader(line)).Decode(&record); !errors.Is(err, io.ErrUnexpectedEOF) {
+		return false
+	}
+
+	// Codex writes one serialized session_meta line, starting with its UTC timestamp and the root thread's IDs.
+	const prefix = `{"timestamp":"`
+	const timestamp = "2006-01-02T15:04:05.000Z"
+	text := string(line)
+	if strings.HasPrefix(prefix, text) {
+		return true
+	}
+	stamp, ok := strings.CutPrefix(text, prefix)
+	if !ok {
+		return false
+	}
+	for i := range min(len(stamp), len(timestamp)) {
+		if c := timestamp[i]; c >= '0' && c <= '9' {
+			if stamp[i] < '0' || stamp[i] > '9' {
+				return false
+			}
+		} else if stamp[i] != c {
+			return false
+		}
+	}
+	if len(stamp) < len(timestamp) {
+		return true
+	}
+	if _, err := time.Parse(timestamp, stamp[:len(timestamp)]); err != nil {
+		return false
+	}
+	tail := stamp[len(timestamp):]
+	for _, ordinal := range []string{"", `,"ordinal":0`} {
+		header := `"` + ordinal + `,"type":"session_meta","payload":{"session_id":"` + threadID + `","id":"` + threadID + `"`
+		if strings.HasPrefix(header, tail) || strings.HasPrefix(tail, header+",") || strings.HasPrefix(tail, header+"}") {
+			return true
+		}
+	}
+	return false
+}
+
+func saveInterruptedRollout(root *os.Root, rel string, opened os.FileInfo) error {
+	if err := requireEmptySessions(root, rel); err != nil {
+		return err
+	}
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return fmt.Errorf("inspect the Codex home before saving an interrupted rollout: %w", err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == "archived_sessions" || name != openingMarker && strings.HasPrefix(name, "thread-") && strings.HasSuffix(name, ".json") {
+			return errors.New("the Codex home holds other session data alongside its interrupted opening rollout")
+		}
+	}
+	if opened.Sys().(*syscall.Stat_t).Nlink != 1 {
+		return errors.New("the interrupted Codex rollout has another filesystem link")
+	}
+	archive := ".interrupted-rollout-" + rand.Text()
+	if err := root.Mkdir(archive, 0o700); err != nil {
+		return fmt.Errorf("create a private archive for the interrupted Codex rollout: %w", err)
+	}
+	current, err := root.Lstat(rel)
+	if err != nil {
+		return fmt.Errorf("recheck the interrupted Codex rollout: %w", err)
+	}
+	if !os.SameFile(opened, current) || opened.Size() != current.Size() || opened.ModTime() != current.ModTime() ||
+		current.Sys().(*syscall.Stat_t).Nlink != 1 {
+		return errors.New("the interrupted Codex rollout changed during recovery")
+	}
+	if err := root.Rename(rel, filepath.Join(archive, filepath.Base(rel))); err != nil {
+		return fmt.Errorf("preserve the interrupted Codex rollout: %w", err)
+	}
+	for _, dir := range []string{archive, filepath.Dir(rel), "."} {
+		if err := syncThreadDirectory(root, dir); err != nil {
+			return fmt.Errorf("save the interrupted Codex rollout archive: %w", err)
+		}
 	}
 	return nil
 }
 
-func requireEmptySessions(root *os.Root) error {
+func requireEmptySessions(root *os.Root, interrupted string) error {
 	if _, err := root.Lstat("sessions"); errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {
@@ -226,6 +321,9 @@ func requireEmptySessions(root *os.Root) error {
 	return fs.WalkDir(root.FS(), "sessions", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return fmt.Errorf("inspect Codex session data: %w", err)
+		}
+		if path == interrupted && entry.Type().IsRegular() {
+			return nil
 		}
 		entries++
 		if !entry.IsDir() || entries > 128 || strings.Count(path, "/") > 3 {
@@ -306,7 +404,6 @@ func (b *bridge) openThread(ctx context.Context, cfg Config) error {
 				return fmt.Errorf("record the opening Codex thread before persisting its rollout: %w", err)
 			}
 		}
-		// Naming the thread makes Codex persist its rollout before the first turn.
 		name := "Legion implementer"
 		if issue := shimwire.EnvValue(cfg.Env, "LEGION_ISSUE"); issue != "" {
 			name += " · " + issue
@@ -463,6 +560,10 @@ func writeThreadMarker(root *os.Root, path string, marker threadMarker) error {
 	if err := root.Rename(temp, path); err != nil {
 		return err
 	}
+	return syncThreadDirectory(root, dir)
+}
+
+func syncThreadDirectory(root *os.Root, dir string) error {
 	parent, err := root.Open(dir)
 	if err != nil {
 		return err

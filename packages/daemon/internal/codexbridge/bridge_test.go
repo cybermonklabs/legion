@@ -7,7 +7,9 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -486,6 +488,105 @@ func TestBridgeRefusesARecoveredRolloutWithAConflictingHeader(t *testing.T) {
 	}
 }
 
+func TestBridgeRecoversAnInterruptedFirstRolloutWrite(t *testing.T) {
+	const header = `{"timestamp":"2026-12-26T06:00:00.000Z","ordinal":0,"type":"session_meta","payload":{"session_id":"` + rootThread + `","id":"` + rootThread + `"`
+	for _, tc := range []struct {
+		name, body, protect string
+		retry, resume, link bool
+	}{
+		{name: "empty file", retry: true},
+		{name: "interrupted timestamp", body: `{"timestamp":"2026-12-`, retry: true},
+		{name: "interrupted matching header", body: header + `,"cwd":"/partial`, retry: true},
+		{name: "complete header without newline", body: header + `}}`, resume: true},
+		{name: "torn foreign header", body: `{"timestamp":"2026-12-26T06:00:00.000Z","type":"session_meta","payload":{"session_id":"f`},
+		{name: "torn foreign thread id", body: `{"timestamp":"2026-12-26T06:00:00.000Z","ordinal":0,"type":"session_meta","payload":{"session_id":"` + rootThread + `","id":"f`},
+		{name: "invalid JSON", body: header + ` INVALID`},
+		{name: "another record follows", body: header + "\n{}\n"},
+		{name: "other transcript", body: header, protect: "sessions/other.jsonl"},
+		{name: "origin marker", body: header, protect: "thread-7.json"},
+		{name: "later generation marker", body: header, protect: "thread-8.json"},
+		{name: "hardlinked rollout", body: header, link: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := lostNativeLaunch(t, t.TempDir(), "7", "7", filepath.Join(t.TempDir(), "launches"))
+			home := filepath.Dir(cfg.ThreadFile)
+			cfg.ThreadFile = filepath.Join(home, "thread-9.json")
+			rollout := filepath.Join(home, lostNativeRollout)
+			if err := os.MkdirAll(filepath.Dir(rollout), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(rollout, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.Stat(rollout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			binding := threadMarker{ThreadID: rootThread, TranscriptPath: rollout}
+			checkpoint, err := json.Marshal(binding)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(home, openingMarker), checkpoint, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.protect != "" {
+				if err := os.WriteFile(filepath.Join(home, tc.protect), checkpoint, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.link {
+				if err := os.Link(rollout, filepath.Join(home, "rollout-link")); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			lease, err := prepareNativeLaunch(&cfg)
+			if lease != nil {
+				defer lease.Close()
+			}
+			switch {
+			case tc.retry:
+				if err != nil || lease == nil || cfg.recoveredThread.ThreadID != "" {
+					t.Fatalf("ordinary retry after a torn first write = %v, %v", cfg.recoveredThread, err)
+				}
+				if _, err := os.Lstat(rollout); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("the unfinished rollout still occupies the active path: %v", err)
+				}
+				kept := 0
+				err := filepath.Walk(home, func(path string, info os.FileInfo, err error) error {
+					if err == nil && os.SameFile(before, info) {
+						kept++
+						if got, err := os.ReadFile(path); string(got) != tc.body || err != nil {
+							t.Fatalf("saved first write = %q, %v, want %q", got, err, tc.body)
+						}
+					}
+					return err
+				})
+				if err != nil || kept != 1 {
+					t.Fatalf("preserved incomplete rollout copies = %d, walk error %v", kept, err)
+				}
+			case tc.resume:
+				if err != nil || cfg.recoveredThread != binding {
+					t.Fatalf("a complete first record without its newline did not resume: %v, %v", cfg.recoveredThread, err)
+				}
+			default:
+				if err == nil || lease != nil {
+					t.Fatalf("an ambiguous or established rollout passed recovery: %v", cfg.recoveredThread)
+				}
+			}
+			if !tc.retry {
+				if current, err := os.Stat(rollout); err != nil || !os.SameFile(before, current) {
+					t.Fatalf("recovery changed the active rollout file: %v", err)
+				}
+				if got, err := os.ReadFile(rollout); string(got) != tc.body || err != nil {
+					t.Fatalf("recovery changed the active rollout bytes: %q, %v", got, err)
+				}
+			}
+		})
+	}
+}
+
 const lostNativeRollout = "sessions/2026/12/26/rollout-2026-12-26T06-00-00-" + rootThread + ".jsonl"
 const lostNativeSessionMeta = `{"timestamp":"2026-12-26T06:00:00.000Z","type":"session_meta","payload":{"id":"` + rootThread + `","cli_version":"0.171.0","source":"vscode"}}`
 
@@ -691,9 +792,10 @@ func TestBridgeFeedsOnlyRootTurnInputAndOutputToRoleLifecycle(t *testing.T) {
 	r.send(r.native, `{"method":"turn/started","params":{"threadId":"`+rootThread+`","turn":{"id":"queued-turn"}}}`)
 	r.read(r.shimRead, "type", "agent_start")
 	r.read(events, "event", "turn-started")
-	r.send(r.native, `{"method":"item/completed","params":{"threadId":"child-thread","turnId":"queued-turn","item":{"type":"userMessage","content":[{"type":"text","text":"foreign"}]}}}`)
-	r.send(r.native, `{"method":"item/completed","params":{"threadId":"`+rootThread+`","turnId":"queued-turn","item":{"type":"userMessage","content":[{"type":"text","text":"queued for the root"}]}}}`)
-	if got := r.read(events, "event", "turn-input"); got["text"] != "queued for the root" {
+	r.send(r.native, `{"method":"item/completed","params":{"threadId":"child-thread","turnId":"queued-turn","item":{"type":"userMessage","id":"child-input","clientId":"child-client","content":[{"type":"text","text":"foreign"}]}}}`)
+	r.send(r.native, `{"method":"item/completed","params":{"threadId":"`+rootThread+`","turnId":"old-turn","item":{"type":"userMessage","id":"old-input","clientId":"old-client","content":[{"type":"text","text":"stale"}]}}}`)
+	r.send(r.native, `{"method":"item/completed","params":{"threadId":"`+rootThread+`","turnId":"queued-turn","item":{"type":"userMessage","id":"parent-input","clientId":"parent-client","content":[{"type":"text","text":"queued for the root"}]}}}`)
+	if got := r.read(events, "event", "turn-input"); got["text"] != "queued for the root" || got["clientId"] != "parent-client" {
 		t.Fatalf("role lifecycle input = %v", got)
 	}
 	r.send(r.native, `{"method":"item/completed","params":{"threadId":"`+rootThread+`","turnId":"queued-turn","item":{"type":"agentMessage","text":"root answer"}}}`)
@@ -703,6 +805,17 @@ func TestBridgeFeedsOnlyRootTurnInputAndOutputToRoleLifecycle(t *testing.T) {
 	if got := r.read(events, "event", "turn-ended"); got["lastAssistantText"] != "root answer" || got["refused"] != true {
 		t.Fatalf("role lifecycle terminal event = %v", got)
 	}
+
+	r.accepted(r.prompt())
+	r.read(events, "event", "turn-started")
+	r.send(r.native, `{"method":"item/completed","params":{"threadId":"`+rootThread+`","turnId":"turn-1","item":{"type":"userMessage","id":"plain-input","clientId":null,"content":[{"type":"text","text":"implement this"}]}}}`)
+	r.send(r.native, `{"method":"item/completed","params":{"threadId":"`+rootThread+`","turnId":"turn-1","item":{"type":"userMessage","id":"same-text","clientId":"distinct-input","content":[{"type":"text","text":"implement this"}]}}}`)
+	if got := r.read(events, "event", "turn-input"); got["text"] != "implement this" || got["clientId"] != "distinct-input" {
+		t.Fatalf("role lifecycle input identical to the prompt = %v", got)
+	}
+	r.complete(rootThread, "turn-1", "completed")
+	r.finished("completed")
+	r.read(events, "event", "turn-ended")
 }
 
 func TestBridgeSequencesQueuedProviderOutcomesWithPromptResults(t *testing.T) {
@@ -849,6 +962,7 @@ func TestBridgeSettlesEvenWhenRoleLifecycleCannotRead(t *testing.T) {
 	}
 	r.complete(rootThread, "turn-1", "completed")
 	r.finished("completed")
+	r.state("worker-still-ready", false)
 	close(life.release)
 	released = true
 	select {
@@ -856,5 +970,204 @@ func TestBridgeSettlesEvenWhenRoleLifecycleCannotRead(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the failed lifecycle feed did not report its failure")
 	}
-	r.state("worker-still-ready", false)
+	if err := r.wait(); err == nil || !strings.Contains(err.Error(), "role lifecycle") {
+		t.Fatalf("bridge returned %v after a lifecycle write failure", err)
+	}
+}
+
+type watchedLifecycleInput struct {
+	io.WriteCloser
+	done <-chan struct{}
+}
+
+func (input watchedLifecycleInput) Done() <-chan struct{} { return input.done }
+
+func TestBridgeStopsWhenIdleRoleLifecycleExits(t *testing.T) {
+	for _, when := range []string{"before readiness", "while idle"} {
+		t.Run(when, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), "/bin/cat")
+			input, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = input.Close() })
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			exited := make(chan struct{})
+			go func() {
+				_ = cmd.Wait()
+				close(exited)
+			}()
+			stopChild := func() {
+				t.Helper()
+				if err := cmd.Process.Kill(); err != nil {
+					t.Fatalf("kill idle lifecycle fixture: %v", err)
+				}
+				select {
+				case <-exited:
+				case <-time.After(3 * time.Second):
+					t.Fatal("the lifecycle fixture failed to exit")
+				}
+			}
+			if when == "before readiness" {
+				stopChild()
+			}
+			r := bridgeFixture(t, func(cfg *Config) {
+				cfg.Lifecycle = func(context.Context, []string) (io.WriteCloser, error) {
+					return watchedLifecycleInput{input, exited}, nil
+				}
+			})
+			r.start()
+			if when == "while idle" {
+				r.negotiate()
+				r.state("idle-with-lifecycle", false)
+				stopChild()
+			} else {
+				go func() {
+					_, _ = io.WriteString(r.shim, `{"type":"negotiate_protocol","id":"version","protocolVersion":2}`+"\n")
+				}()
+			}
+			var got map[string]any
+			if err := r.shimRead.Decode(&got); err != io.EOF {
+				t.Fatalf("shim after lifecycle exit = %v, %v, want EOF", got, err)
+			}
+			if err := r.wait(); err == nil || !strings.Contains(err.Error(), "role lifecycle") {
+				t.Fatalf("bridge returned %v after lifecycle child exit", err)
+			}
+		})
+	}
+}
+
+type unacknowledgedLifecycleInput struct {
+	watchedLifecycleInput
+}
+
+func (input unacknowledgedLifecycleInput) Write(data []byte) (int, error) {
+	n, err := input.WriteCloser.Write(data)
+	if err != nil {
+		return n, err
+	}
+	return n, os.ErrDeadlineExceeded
+}
+
+func TestBridgeStopsWhenIdleRoleLifecycleMissesItsProbe(t *testing.T) {
+	peer, input := net.Pipe()
+	t.Cleanup(func() { _ = peer.Close(); _ = input.Close() })
+	r := bridgeFixture(t, func(cfg *Config) {
+		cfg.Lifecycle = func(context.Context, []string) (io.WriteCloser, error) {
+			return unacknowledgedLifecycleInput{watchedLifecycleInput{input, make(chan struct{})}}, nil
+		}
+	})
+	r.start()
+	r.negotiate()
+	r.state("idle-with-a-live-lifecycle", false)
+	if err := peer.SetReadDeadline(time.Now().Add(7 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	r.read(json.NewDecoder(peer), "event", "probe")
+	if err := r.wait(); err == nil || !errors.Is(err, os.ErrDeadlineExceeded) || !strings.Contains(err.Error(), "role lifecycle") {
+		t.Fatalf("bridge returned %v after the idle lifecycle stopped accepting probes, want a deadline", err)
+	}
+}
+
+type nonreadingLifecycleInput struct {
+	net.Conn
+	entered chan struct{}
+}
+
+func (input nonreadingLifecycleInput) Write(data []byte) (int, error) {
+	close(input.entered)
+	return input.Conn.Write(data)
+}
+
+func nonreadingRoleLifecycle(t *testing.T) (*bridgeRig, nonreadingLifecycleInput) {
+	t.Helper()
+	peer, writer := net.Pipe()
+	t.Cleanup(func() { _ = peer.Close(); _ = writer.Close() })
+	input := nonreadingLifecycleInput{writer, make(chan struct{})}
+	r := bridgeFixture(t, func(cfg *Config) {
+		cfg.Lifecycle = func(context.Context, []string) (io.WriteCloser, error) { return input, nil }
+	})
+	r.start()
+	r.accepted(r.prompt())
+	select {
+	case <-input.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the lifecycle fixture did not start a pipe write")
+	}
+	return r, input
+}
+
+func TestBridgeStopsAfterLifecycleWriteDeadline(t *testing.T) {
+	r, input := nonreadingRoleLifecycle(t)
+	if err := input.SetWriteDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.wait(); err == nil || !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("bridge returned %v, want the blocked lifecycle write deadline", err)
+	}
+	var got map[string]any
+	if err := r.shimRead.Decode(&got); err != io.EOF {
+		t.Fatalf("unfinished prompt after lifecycle deadline = %v, %v, want EOF without a terminal frame", got, err)
+	}
+}
+
+func TestBridgePreservesOnePromptResultWhenLifecycleQueueFills(t *testing.T) {
+	r, _ := nonreadingRoleLifecycle(t)
+	const input = `{"method":"item/completed","params":{"threadId":"` + rootThread + `","turnId":"turn-1","item":{"type":"userMessage","clientId":null,"content":[{"type":"text","text":"new input"}]}}}`
+	const foreign = `{"method":"turn/completed","params":{"threadId":"child-thread","turn":{"id":"turn-1","status":"failed"}}}`
+	const stale = `{"method":"turn/completed","params":{"threadId":"` + rootThread + `","turn":{"id":"old-turn","status":"failed"}}}`
+	const terminal = `{"method":"turn/completed","params":{"threadId":"` + rootThread + `","turn":{"id":"turn-1","status":"completed"}}}`
+	r.send(r.native, strings.Repeat(input+"\n", 32)+foreign+"\n"+stale+"\n"+terminal+"\n"+terminal)
+	r.finished("completed")
+	if err := r.wait(); err == nil || !strings.Contains(err.Error(), "event queue") {
+		t.Fatalf("bridge returned %v, want a full lifecycle event queue error", err)
+	}
+	var extra map[string]any
+	if err := r.shimRead.Decode(&extra); err != io.EOF {
+		t.Fatalf("shim after settling the prompt = %v, %v, want EOF", extra, err)
+	}
+}
+
+func TestBridgeReportsOnlyActiveParentToolActivity(t *testing.T) {
+	r := bridgeFixture(t, nil)
+	r.start()
+	req := r.prompt()
+	const shellStart = `{"type":"commandExecution","id":"shell-call","command":"make check","cwd":"/workspace","processId":"1000","source":"unifiedExecStartup","status":"inProgress","commandActions":[],"aggregatedOutput":null,"exitCode":null,"durationMs":null}`
+	const shellEnd = `{"type":"commandExecution","id":"shell-call","command":"make check","cwd":"/workspace","processId":"1000","source":"unifiedExecStartup","status":"failed","commandActions":[],"aggregatedOutput":"failed check","exitCode":1,"durationMs":23}`
+	item := func(method, thread, turn, body string) string {
+		return `{"method":"item/` + method + `","params":{"threadId":"` + thread + `","turnId":"` + turn + `","item":` + body + `}}`
+	}
+	delta := func(thread, turn, id string) string {
+		return `{"method":"item/commandExecution/outputDelta","params":{"threadId":"` + thread + `","turnId":"` + turn + `","itemId":"` + id + `","delta":"compiling\n"}}`
+	}
+	r.send(r.native, item("started", rootThread, "turn-1", shellStart))
+	r.accepted(req)
+	if frame := r.read(r.shimRead, "type", "tool_execution_start"); frame["toolCallId"] != "shell-call" || frame["toolName"] != "commandExecution" {
+		t.Fatalf("parent tool start = %v", frame)
+	}
+
+	const childActivity = `{"type":"subAgentActivity","id":"child-event","kind":"completed","agentThreadId":"child-thread","agentPath":"/root/worker","model":null,"reasoningEffort":null}`
+	r.send(r.native, strings.Join([]string{
+		item("started", "child-thread", "turn-1", shellStart),
+		item("completed", rootThread, "old-turn", shellEnd),
+		item("completed", rootThread, "turn-1", childActivity),
+		delta("child-thread", "turn-1", "shell-call"),
+		delta(rootThread, "old-turn", "shell-call"),
+		delta(rootThread, "turn-1", "unknown-call"),
+		`{"id":"activity-fence","method":"fixture/unsupported","params":{}}`,
+	}, "\n"))
+	r.read(r.nativeRead, "id", "activity-fence")
+	r.send(r.native, delta(rootThread, "turn-1", "shell-call"))
+	if frame := r.read(r.shimRead, "type", "tool_execution_start"); frame["toolCallId"] != "" || frame["toolName"] != "commandExecution" {
+		t.Fatalf("parent command progress = %v, want an activity frame without a new tool call", frame)
+	}
+	r.send(r.native, item("completed", rootThread, "turn-1", shellEnd))
+	if frame := r.read(r.shimRead, "type", "tool_execution_end"); frame["toolCallId"] != "shell-call" || frame["toolName"] != "commandExecution" || frame["isError"] != true {
+		t.Fatalf("parent tool end = %v", frame)
+	}
+	r.send(r.native, item("completed", rootThread, "turn-1", shellEnd)+"\n"+
+		`{"method":"turn/completed","params":{"threadId":"`+rootThread+`","turn":{"id":"turn-1","status":"completed"}}}`)
+	r.finished("completed")
 }

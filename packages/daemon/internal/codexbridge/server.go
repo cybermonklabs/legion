@@ -39,8 +39,11 @@ type Config struct {
 	Marketplace      string
 	ShellArgs        func(privateDir string) ([]string, error)
 	Register         func(context.Context, []string) error
-	Lifecycle        func(context.Context, []string) (io.WriteCloser, error)
 	Warn             func(string)
+
+	// Lifecycle owns the role event input. Writes must be bounded or interrupted by Close.
+	// A subprocess input also exposes Done, which closes when the subprocess exits.
+	Lifecycle func(context.Context, []string) (io.WriteCloser, error)
 
 	nativeOrigin    string
 	recoveredThread threadMarker
@@ -205,6 +208,25 @@ type nativeTurnError struct {
 type turnNotification struct {
 	ThreadID string     `json:"threadId"`
 	Turn     nativeTurn `json:"turn"`
+}
+
+type nativeItemNotification struct {
+	ThreadID string `json:"threadId"`
+	TurnID   string `json:"turnId"`
+	ItemID   string `json:"itemId"`
+	Item     struct {
+		ID             string `json:"id"`
+		Type           string `json:"type"`
+		Tool           string `json:"tool"`
+		Status         string `json:"status"`
+		SenderThreadID string `json:"senderThreadId"`
+		ClientID       string `json:"clientId"`
+		Text           string `json:"text"`
+		Content        []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	} `json:"item"`
 }
 
 type nativeErrorNotification struct {

@@ -1427,7 +1427,9 @@ func turnStarted(m *Machine, ctx context.Context, ev Event) error {
 func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStart func(delivery string)) error {
 	m.claim.Budgets.PromptFailures, m.claim.Budgets.PromptRetires = 0, 0
 	p := m.claim.Pending
-	m.askRetired = nil
+	if m.claim.RecordedSessionBackend() != runtime.BackendCodex {
+		m.askRetired = nil
+	}
 	news, basis := m.turnAnswers(ctx)
 	if basis == turnByAsk && start.DeliveryID == "" && !m.asked.carried {
 		basis = turnNone
@@ -1905,7 +1907,7 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 		}
 	}
 	requested := exemptWake(ev) || !m.claim.ProjectReleased()
-	return m.revive(ctx, "spawn", exemptWake(ev), requested, spawn.Place, start, "", false, m.takingReadmission(spawn.Readmission))
+	return m.revive(ctx, "spawn", exemptWake(ev), requested, spawn.Place, start, reviveSession{}, m.takingReadmission(spawn.Readmission))
 }
 
 func register(m *Machine, ctx context.Context, ev Event) error {
@@ -2060,9 +2062,9 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	fresh, why := freshSession(ev)
-	newSession := ""
+	var session reviveSession
 	if fresh {
-		newSession = cmp.Or(m.claim.Failure, why)
+		session.replacementReason = cmp.Or(m.claim.Failure, why)
 	} else if err := m.resumeRefusal(ctx, "retry", start); err != nil {
 		return err
 	}
@@ -2072,8 +2074,8 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	}
 	leftSession, refusedRun, lastRefusal := m.claim.Session, m.claim.RefusedRun(), m.claim.LastRefusal()
 	asked, direct := ev.(RequestAskedRetry)
-	freshCodex := fresh && direct && (asked.By == AskedByOperator || asked.By == AskedByController)
-	return m.revive(ctx, "retry", exemptWake(ev), true, nil, start, newSession, freshCodex, func() {
+	session.newCodexHome = fresh && direct && (asked.By == AskedByOperator || asked.By == AskedByController)
+	return m.revive(ctx, "retry", exemptWake(ev), true, nil, start, session, func() {
 		if fresh {
 			m.log.Info("supervise: retrying in a new session", "why", why, "session", leftSession,
 				"refusedRun", refusedRun, "lastRefusal", lastRefusal)

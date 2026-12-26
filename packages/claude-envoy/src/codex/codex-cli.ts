@@ -1,8 +1,17 @@
 import { spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { isAbsolute, join } from "node:path"
+import { lstat, rm, stat } from "node:fs/promises"
+import { createConnection, type Socket } from "node:net"
+import { dirname, isAbsolute, join } from "node:path"
+import { hasErrnoCode } from "@legion/envoy-client/errors"
+import { z } from "zod"
+import { readPrivateRoleState } from "../legion/codex-role-binding"
+import { writeAtomicStateFile } from "../session-state"
 import { QUEUE_RUN_MAX_MS } from "./codex-inbox"
+import { threadIdShape } from "./codex-thread-id"
+
+const UNIX_REMOTE_PREFIX = "unix://"
 
 export interface CodexCommand {
   readonly executable: string
@@ -39,8 +48,10 @@ function childEnv(command: CodexCommand): Record<string, string> {
 }
 
 export function isCodexQueueRemote(value: string | undefined): value is string {
-  const scheme = "unix://"
-  return value?.startsWith(scheme) === true && isAbsolute(value.slice(scheme.length))
+  return (
+    value?.startsWith(UNIX_REMOTE_PREFIX) === true &&
+    isAbsolute(value.slice(UNIX_REMOTE_PREFIX.length))
+  )
 }
 
 export function queueMessage(
@@ -86,6 +97,169 @@ export function queueMessage(
       }
     })
   })
+}
+
+interface NativeQueueSocket {
+  on(event: "open" | "close" | "error", callback: () => void): void
+  on(event: "message", callback: (data: Buffer) => void): void
+  send(message: string): void
+  terminate(): void
+}
+
+const NativeWebSocket: new (
+  url: string,
+  options: { createConnection: () => Socket },
+) => NativeQueueSocket = require("ws")
+
+const relayClientID = z.uuidv7()
+const QueueDeliveryReceipt = z.strictObject({
+  threadId: z.string(),
+  deliveryKey: z.string().min(1),
+})
+const QueueResponse = z.object({
+  id: z.number(),
+  method: z.never().optional(),
+  result: z.unknown().optional(),
+  error: z.unknown().optional(),
+})
+const QueueAccepted = z.object({
+  queuedSubmission: z.object({ id: z.string().min(1), clientUserMessageId: relayClientID }),
+})
+
+function receiptDirectory(home: string, threadId: string): string {
+  if (!isAbsolute(home) || !threadIdShape(threadId)) {
+    throw new Error("Codex relay delivery receipts require the native parent thread and home")
+  }
+  return join(home, ".legion-phase-news", threadId)
+}
+
+/** Read an authenticated delivery identity kept outside the model's sandbox. */
+export async function readCodexRelayDelivery(
+  home: string,
+  threadId: string,
+  clientId: string,
+): Promise<{ deliveryKey: string; remove: () => Promise<void> } | undefined> {
+  if (!relayClientID.safeParse(clientId).success) return undefined
+  const file = join(receiptDirectory(home, threadId), `${clientId}.json`)
+  let state: unknown
+  try {
+    state = await readPrivateRoleState(file, "Codex relay delivery receipt")
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) return undefined
+    throw error
+  }
+  const receipt = QueueDeliveryReceipt.parse(state)
+  return receipt.threadId === threadId
+    ? { deliveryKey: receipt.deliveryKey, remove: () => rm(file, { force: true }) }
+    : undefined
+}
+
+/** Submit a real relay delivery under a client message ID returned on the native user item. */
+export async function queueCodexRelayDelivery(
+  remote: string,
+  home: string,
+  threadId: string,
+  text: string,
+  deliveryKey: string,
+  signal: AbortSignal,
+): Promise<void> {
+  if (!isCodexQueueRemote(remote)) throw new Error("The Codex relay requires a private Unix queue")
+  const socketPath = remote.slice(UNIX_REMOTE_PREFIX.length)
+  const parent = await stat(dirname(socketPath))
+  if (!parent.isDirectory() || (parent.mode & 0o777) !== 0o700 || parent.uid !== process.getuid?.()) {
+    throw new Error("The Codex queue directory must be private and owned by the worker")
+  }
+  const bound = AbortSignal.any([signal, AbortSignal.timeout(QUEUE_RUN_MAX_MS)])
+  bound.throwIfAborted()
+  const clientId = Bun.randomUUIDv7()
+  const directory = receiptDirectory(home, threadId)
+  const receiptsRoot = await lstat(dirname(directory))
+  if (
+    !receiptsRoot.isDirectory() ||
+    (receiptsRoot.mode & 0o777) !== 0o700 ||
+    receiptsRoot.uid !== process.getuid?.()
+  ) {
+    throw new Error("The retained Codex relay directory must be private and owned by the worker")
+  }
+  const file = join(directory, `${clientId}.json`)
+  let submitted = false
+  let refused = false
+  await writeAtomicStateFile(file, JSON.stringify({ threadId, deliveryKey }))
+  try {
+    bound.throwIfAborted()
+    const socket = new NativeWebSocket("ws://localhost/", {
+      createConnection: () => createConnection(socketPath),
+    })
+    const reply = Promise.withResolvers<void>()
+    const stop = (): void => reply.reject(bound.reason)
+    const send = (message: object): void =>
+      socket.send(JSON.stringify({ jsonrpc: "2.0", ...message }))
+    bound.addEventListener("abort", stop, { once: true })
+    socket.on("open", () => {
+      try {
+        bound.throwIfAborted()
+        send({
+          id: 1,
+          method: "initialize",
+          params: {
+            clientInfo: { name: "legion-codex-envoy", version: "1" },
+            capabilities: { experimentalApi: true },
+          },
+        })
+      } catch (error) {
+        reply.reject(error)
+      }
+    })
+    socket.on("message", (data) => {
+      try {
+        const msg = QueueResponse.safeParse(JSON.parse(data.toString()))
+        if (!msg.success) return
+        const { id, result, error } = msg.data
+        if (id === 1 && !submitted) {
+          if (error !== undefined || result === undefined) {
+            throw new Error("Codex refused to initialize the relay queue")
+          }
+          bound.throwIfAborted()
+          send({ method: "initialized" })
+          submitted = true
+          send({
+            id: 2,
+            method: "thread/queue/add",
+            params: {
+              threadId,
+              clientUserMessageId: clientId,
+              input: [{ type: "text", text, text_elements: [] }],
+            },
+          })
+        } else if (id === 2 && submitted) {
+          if (error !== undefined) {
+            refused = true
+            throw new Error("Codex refused the relay delivery")
+          }
+          const accepted = QueueAccepted.parse(result)
+          if (accepted.queuedSubmission.clientUserMessageId !== clientId) {
+            throw new Error("Codex answered for a different relay delivery")
+          }
+          reply.resolve()
+        }
+      } catch (error) {
+        reply.reject(error)
+      }
+    })
+    socket.on("error", () => reply.reject(new Error("The private Codex queue could not be reached")))
+    socket.on("close", () =>
+      reply.reject(new Error("The private Codex queue closed before replying")),
+    )
+    try {
+      await reply.promise
+    } finally {
+      bound.removeEventListener("abort", stop)
+      socket.terminate()
+    }
+  } finally {
+    // A lost reply can still leave an accepted item in the native queue.
+    if (!submitted || refused) await rm(file, { force: true })
+  }
 }
 
 const QUEUE_ARGUMENT_MAX_BYTES = 96 * 1024

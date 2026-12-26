@@ -16,7 +16,7 @@ A fact passes through one pipeline:
 
 - Supervision (`internal/supervise`) starts, watches and stops the agents the record calls for, through a runtime (tmux or Agent Sandbox) and each agent's `legion worker-shim`, which dials the daemon's worker stream.
   The Codex bridge starts or resumes the claim's exact native thread over a private Unix socket, shared with Codex Envoy's queued delivery path.
-  A claim-wide lock stays held by the bridge and native app server until both stop. If registration was interrupted, the bridge can resume the exact thread recorded in its launch checkpoint or retry an empty home.
+  A claim-wide lock stays held by the bridge and native app server until both stop. After interrupted registration, the bridge can resume the recorded thread or retry an empty home. It saves an interrupted first rollout write outside the sessions directory before retrying.
   Codex shell tools use a Linux sandbox that masks the bridge's authority socket, the role's private capability, and the gateway token. The parent role service and model provider read the credentials outside that shell sandbox.
   A Codex implementation turn ends independently of the phase, which advances only through the daemon's existing handoff route.
   Queued turns report their provider outcomes through the claim API. The supervisor orders them with direct prompt results from the shim.

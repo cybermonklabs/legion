@@ -231,6 +231,30 @@ describe("createCodexDelivery", () => {
     delivery.stop()
   })
 
+  test("managed native delivery preserves its relay key and obeys the ended-session guard", async () => {
+    const directory = inbox()
+    const queued: Array<string | undefined> = []
+    const delivery = createCodexDelivery({
+      inboxDirectory: () => directory,
+      sessionId: () => "session/1",
+      queue: async (_item, key) => {
+        queued.push(key)
+      },
+      warn: () => undefined,
+    })
+    try {
+      await delivery.deliver({ content: "forwarded update" }, "fixture-update-delivery")
+      expect(queued).toEqual(["fixture-update-delivery"])
+      delivery.sessionEnded()
+      await expect(
+        delivery.deliver({ content: "next message" }, "fixture-next-delivery"),
+      ).rejects.toThrow("the Codex session ended")
+      expect(queued).toEqual(["fixture-update-delivery"])
+    } finally {
+      await delivery.stop()
+    }
+  })
+
   test("an idle session whose rollout was put back at its path handles no turn twice and takes a line as a new turn", async () => {
     const transcript = join(root, `transcript-${count++}.jsonl`)
     const row = (type: string, turn: string): string =>

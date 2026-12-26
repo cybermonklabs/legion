@@ -416,6 +416,9 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		return err
 	}
 	m.claim.Pending, m.unsaved = &d, false
+	if m.claim.RecordedSessionBackend() == runtime.BackendCodex {
+		m.askRetired = nil
+	}
 	return nil
 }
 
@@ -858,6 +861,10 @@ func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generati
 	if err := m.rereadWait(); err != nil {
 		return false, err
 	}
+	if d := m.askRetired; m.claim.RecordedSessionBackend() == runtime.BackendCodex &&
+		HoldsTaskOf(d, generation, p) && (entry <= 0 || d.Entry <= entry) {
+		m.askRetired = nil
+	}
 	d := m.claim.Pending
 	if d == nil || d.Phase == "" || d.Phase != p || d.Generation != generation || (entry > 0 && d.Entry > entry) {
 		return false, nil
@@ -998,10 +1005,10 @@ func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, e
 }
 
 func (m *Machine) retirePending(ctx context.Context) error {
-	return m.retirePendingWithCompletion(ctx, false)
+	return m.retirePendingWithCompletion(ctx, false, false)
 }
 
-func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed bool) error {
+func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, turnSettled bool) error {
 	p := m.claim.Pending
 	m.disarm(TimerPromptRetry)
 	retired := m.stored()
@@ -1053,8 +1060,11 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	retired.CompletionWrite = PhaseCompletion{}
 	retired.Over = m.claim.Over
 	if p.ID == m.askConfirmed {
-		kept := *p
-		m.askRetired, m.askConfirmed = &kept, ""
+		if turnSettled || m.claim.RecordedSessionBackend() != runtime.BackendCodex {
+			kept := *p
+			m.askRetired = &kept
+		}
+		m.askConfirmed = ""
 	}
 	m.claim, m.unsaved = retired, false
 	if m.deps.DeliveryHoldEnds != nil {
@@ -1386,7 +1396,7 @@ func (m *Machine) settle(ctx context.Context) error {
 	}
 	completed := turnOver && !ended && p.Ran && m.completedTask == p.ID &&
 		m.claim.State != StateFailed && !m.claim.answeredOpenRound()
-	if err := m.retirePendingWithCompletion(ctx, completed); err != nil {
+	if err := m.retirePendingWithCompletion(ctx, completed, turnOver && !ended); err != nil {
 		return err
 	}
 	if ended {

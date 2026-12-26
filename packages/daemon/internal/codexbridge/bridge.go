@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -16,6 +17,8 @@ import (
 const startupTimeout = 90 * time.Second
 
 const maxEarlyEvents = 128
+
+const lifecycleSettlementTimeout = 250 * time.Millisecond
 
 type bridge struct {
 	shim           *shimwire.Writer
@@ -43,11 +46,13 @@ type pendingStart struct {
 }
 
 type activeTurn struct {
-	id            string
-	promptID      string
-	failure       *nativeTurnError
-	assistantText string
-	promptText    string
+	id               string
+	promptID         string
+	failure          *nativeTurnError
+	assistantText    string
+	promptText       string
+	tools            map[string]nativeTool
+	lastToolProgress time.Time
 }
 
 type pendingInterrupt struct {
@@ -61,7 +66,16 @@ type turnEvent struct {
 	terminal      nativeTurn
 	failure       *nativeTurnError
 	userText      string
+	clientID      string
 	assistantText string
+	toolID        string
+	tool          nativeTool
+	toolFailed    bool
+}
+
+type nativeTool struct {
+	kind string
+	name string
 }
 
 func serve(ctx context.Context, cfg Config, in io.Reader, out io.Writer, nativeIn io.Writer, nativeOut io.Reader) error {
@@ -79,19 +93,30 @@ func serve(ctx context.Context, cfg Config, in io.Reader, out io.Writer, nativeI
 		}
 	}
 	endStartup()
+	var lifecycleFailed, lifecycleExited <-chan struct{}
 	if cfg.Lifecycle != nil {
 		role, err := cfg.Lifecycle(ctx, cfg.Env)
 		if err != nil {
 			return fmt.Errorf("start the Codex role lifecycle: %w", err)
 		}
-		b.roleLifecycle = startRoleOutput(ctx, role, cfg.Warn)
+		b.roleLifecycle = startRoleOutput(ctx, role)
 		defer b.roleLifecycle.close()
+		lifecycleFailed = b.roleLifecycle.ctx.Done()
+		lifecycleExited = b.roleLifecycle.exited
 	}
 	shim := shimReader(ctx, in)
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := b.roleLifecycle.err(); err != nil {
+			return b.stopAfterLifecycleFailure(ctx, cfg.Warn, err)
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-lifecycleFailed:
+		case <-lifecycleExited:
 		case read, ok := <-b.nativeMessages:
 			m, err := readNative(read, ok)
 			if err != nil {
@@ -101,6 +126,9 @@ func serve(ctx context.Context, cfg Config, in io.Reader, out io.Writer, nativeI
 				return err
 			}
 		case read, ok := <-shim:
+			if err := b.roleLifecycle.err(); err != nil {
+				return b.stopAfterLifecycleFailure(ctx, cfg.Warn, err)
+			}
 			if !ok || errors.Is(read.err, io.EOF) {
 				if b.active != nil || b.starting != nil {
 					return errors.New("worker-shim input ended during a Codex turn")
@@ -118,6 +146,51 @@ func serve(ctx context.Context, cfg Config, in io.Reader, out io.Writer, nativeI
 			}
 		}
 	}
+}
+
+func (b *bridge) stopAfterLifecycleFailure(ctx context.Context, warn func(string), failure error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if warn != nil {
+		warn(failure.Error())
+	}
+	return errors.Join(failure, b.settlePrompt(ctx))
+}
+
+func (b *bridge) settlePrompt(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, lifecycleSettlementTimeout)
+	defer cancel()
+	if b.starting != nil {
+		b.starting.interrupt = ""
+		b.starting.early = slices.DeleteFunc(b.starting.early, func(event turnEvent) bool {
+			return event.method != "turn/completed" && event.method != "error"
+		})
+	}
+	for ctx.Err() == nil && (b.starting != nil || b.active != nil && b.active.promptID != "") {
+		select {
+		case <-ctx.Done():
+			return nil
+		case read, ok := <-b.nativeMessages:
+			if !ok || read.err != nil {
+				return nil
+			}
+			m := read.value
+			switch {
+			case len(m.ID) == 0 && (m.Method == "turn/completed" || m.Method == "error"):
+				if err := b.notify(m); err != nil {
+					return err
+				}
+			case m.Method == "" && b.starting != nil:
+				if id, ok := rpcID(m); ok && id == b.starting.id {
+					if err := b.started(m); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (b *bridge) reply(id, command, failure string) error {
@@ -192,7 +265,6 @@ func (b *bridge) startTurn(prompt shimwire.Prompt) error {
 		case err == nil && info.IsDir():
 			cwd = b.wantedCwd
 		case errors.Is(err, os.ErrNotExist):
-			// The implementer can create its task's working copy in this turn.
 		default:
 			return b.reply(prompt.ID, shimwire.TypePrompt, "the task working copy is not an accessible directory")
 		}
@@ -315,12 +387,11 @@ func (b *bridge) notify(m nativeMessage) error {
 			return nil
 		}
 		event.id, event.failure = n.TurnID, &n.Error
-	case "item/completed":
-		if b.roleLifecycle == nil {
-			return nil
-		}
+	case "item/started", "item/completed",
+		"item/commandExecution/outputDelta", "item/commandExecution/terminalInteraction",
+		"item/fileChange/patchUpdated", "item/mcpToolCall/progress":
 		var ok bool
-		event, ok = b.textItem(m.Params)
+		event, ok = b.itemEvent(m.Method, m.Params)
 		if !ok {
 			return nil
 		}
@@ -353,17 +424,58 @@ func (b *bridge) turnEvent(event turnEvent) error {
 	switch event.method {
 	case "error":
 		b.active.failure = event.failure
+	case "item/started":
+		return b.startTool(event)
 	case "item/completed":
-		if event.userText != "" && event.userText != b.active.promptText {
-			b.lifecycle(roleEvent{Event: "turn-input", Text: event.userText})
+		if event.toolID != "" {
+			return b.endTool(event)
+		}
+		if event.userText != "" && (event.clientID != "" || event.userText != b.active.promptText) {
+			b.lifecycle(roleEvent{Event: "turn-input", Text: event.userText, ClientID: event.clientID})
 		}
 		if event.assistantText != "" {
 			b.active.assistantText = event.assistantText
 		}
 	case "turn/completed":
 		return b.end(event.terminal)
+	default:
+		return b.toolProgress(event)
 	}
 	return nil
+}
+
+func (b *bridge) startTool(event turnEvent) error {
+	if _, open := b.active.tools[event.toolID]; open {
+		return nil
+	}
+	if b.active.tools == nil {
+		b.active.tools = make(map[string]nativeTool)
+	}
+	b.active.tools[event.toolID] = event.tool
+	return b.shim.WriteFrame(shimwire.ToolExecutionStart{ToolCallID: event.toolID, ToolName: event.tool.name})
+}
+
+func (b *bridge) endTool(event turnEvent) error {
+	tool, open := b.active.tools[event.toolID]
+	if !open || tool != event.tool {
+		return nil
+	}
+	delete(b.active.tools, event.toolID)
+	return b.shim.WriteFrame(shimwire.ToolExecutionEnd{ToolCallID: event.toolID, ToolName: tool.name, IsError: event.toolFailed})
+}
+
+func (b *bridge) toolProgress(event turnEvent) error {
+	tool, open := b.active.tools[event.toolID]
+	if !open || tool.kind != event.tool.kind {
+		return nil
+	}
+	now := time.Now()
+	if now.Sub(b.active.lastToolProgress) < time.Second {
+		return nil
+	}
+	b.active.lastToolProgress = now
+	// An empty call ID updates the last step without replacing the recorded tool start.
+	return b.shim.WriteFrame(shimwire.ToolExecutionStart{ToolName: tool.name})
 }
 
 func (b *bridge) begin(turnID string, prompt shimwire.Prompt) error {
