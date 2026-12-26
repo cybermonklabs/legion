@@ -789,9 +789,10 @@ func (f *linkGitHub) numbered(w http.ResponseWriter, r *http.Request, list strin
 		link(last, "last")
 	}
 	body := "[" + strings.Join(items, ",") + "]"
-	if list == "check-suites/9001/check-runs" {
+	switch list {
+	case "check-suites/9001/check-runs":
 		body = `{"check_runs":` + body + `}`
-	} else if list == "compare/main...c0ffee" {
+	case "compare/main...c0ffee":
 		body = `{"commits":` + body + `}`
 	}
 	f.answer(w, r, path.Base(list)+" page "+strconv.Itoa(page), body, strings.Join(links, ", "))
