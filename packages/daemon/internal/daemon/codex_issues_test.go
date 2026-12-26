@@ -1152,9 +1152,9 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 	k.Sandbox = config.SandboxConfig{
 		Type: config.SandboxMicroVM,
 		MicroVM: &config.MicroVMConfig{
-			ComputeClass: "example-microvm",
-			StorageClass: "example-microvm-rwo",
-			RuntimeClass: "microvm",
+			ComputeClass:  "example-microvm",
+			StorageClass:  "example-microvm-rwo",
+			RuntimeClass:  "microvm",
 			DefaultMemory: 4096,
 		},
 		Virtual: &config.VirtualConfig{Repositories: []string{scopedTaskRepository}, DiskSize: "20Gi",

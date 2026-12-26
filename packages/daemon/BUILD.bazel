@@ -102,8 +102,8 @@ go_vet(
     name = "go_vet_darwin",
     tag_sources = vet_tag_sources(PACKAGES),
     variants = {"darwin_arm64": [
-        "e2e,harnesslive,leancopy,legion_move_fixture,legion_prepush_fixture,legion_stagefault,simparts",
-        "e2e,harnesslive,legion_move_fixture,legion_prepush_fixture",
+        "codex_child_sandbox,e2e,harnesslive,leancopy,legion_move_fixture,legion_prepush_fixture,legion_stagefault,sandbox_retained_role_init,simparts",
+        "codex_child_sandbox,e2e,harnesslive,legion_move_fixture,legion_prepush_fixture,sandbox_retained_role_init",
     ]},
 )
 
