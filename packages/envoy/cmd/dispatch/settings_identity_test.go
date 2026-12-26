@@ -80,7 +80,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			request := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
 			request.Header.Set("X-Dispatch-User", "Alice@Example.com")
 			response := httptest.NewRecorder()
-			routerFor(t, header, routes.AppContextOptions{People: peopleStore(t), Store: storetest.Open(t)}).ServeHTTP(response, request)
+			routerFor(t, header, routes.AppContextOptions{Store: storetest.Open(t)}).ServeHTTP(response, request)
 			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"login":"alice@example.com"`) {
 				t.Errorf("DISPATCH_IDENTITY=header:X-Dispatch-User: GET /auth/whoami answered %d %s, want alice@example.com", response.Code, response.Body.String())
 			}
@@ -88,7 +88,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		t.Run("iap router", func(t *testing.T) {
 			keys, signing := iapKeySet(t)
 			people := peopleStore(t)
-			handler := routerFor(t, iapBoot(t, keys, nil), routes.AppContextOptions{People: people, Store: storetest.Open(t)})
+			handler := routerFor(t, iapBoot(t, keys, nil), routes.AppContextOptions{People: people, Store: people.database})
 			member := iapWhoami(handler, iapAssertion(t, keys, signing, testIAPAudience, "example.com"), nil)
 			if member.Code != http.StatusOK || !strings.Contains(member.Body.String(), `"login":"a.person@example.com"`) {
 				t.Errorf("DISPATCH_IDENTITY=iap: a member's assertion: GET /auth/whoami answered %d %s, want a.person@example.com", member.Code, member.Body.String())
@@ -115,7 +115,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{"DISPATCH_IAP_AUDIENCE": testIAPAudience}, "DISPATCH_IAP_AUDIENCE is read only with DISPATCH_IDENTITY=iap")
 		t.Run("router", func(t *testing.T) {
 			keys, signing := iapKeySet(t)
-			handler := routerFor(t, iapBoot(t, keys, nil), routes.AppContextOptions{People: peopleStore(t), Store: storetest.Open(t)})
+			handler := routerFor(t, iapBoot(t, keys, nil), routes.AppContextOptions{Store: storetest.Open(t)})
 			if response := iapWhoami(handler, iapAssertion(t, keys, signing, "/projects/123456789012/global/backendServices/1", "example.com"), nil); response.Code != http.StatusUnauthorized {
 				t.Errorf("an assertion for another audience: GET /auth/whoami answered %d %s, want 401", response.Code, response.Body.String())
 			}
@@ -132,12 +132,13 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_SIGNIN_ISSUER": ""}, "DISPATCH_SIGNIN_ISSUER missing")
 		t.Run("router", func(t *testing.T) {
-			if location := startSignIn(t, signInRouter(t, boot, peopleStore(t))).Header().Get("Location"); !strings.HasPrefix(location, pool.URL()+"/") {
+			people := peopleStore(t)
+			if location := startSignIn(t, signInRouter(t, boot, people)).Header().Get("Location"); !strings.HasPrefix(location, pool.URL()+"/") {
 				t.Errorf("DISPATCH_SIGNIN_ISSUER=%s: GET /auth/start redirected to %q, want the pool's authorization endpoint", pool.URL(), location)
 			}
 			pool.FailDiscovery(http.StatusServiceUnavailable)
 			response := httptest.NewRecorder()
-			signInRouter(t, boot, peopleStore(t)).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/start", nil))
+			signInRouter(t, boot, people).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/start", nil))
 			if response.Code != http.StatusServiceUnavailable || errorCode(response) != "SIGNIN_UNAVAILABLE" {
 				t.Errorf("a pool whose discovery fails: GET /auth/start answered %d %s, want 503 SIGNIN_UNAVAILABLE", response.Code, response.Body.String())
 			}

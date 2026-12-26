@@ -1514,6 +1514,129 @@ func TestAReadThatLeavesAMergedParentRowUnprovenLeavesItOffered(t *testing.T) {
 	}
 }
 
+func TestAnOpenParentsTransientHistoryMarkerSurvivesFailureNotesAndClearsOnAnswers(t *testing.T) {
+	t.Parallel()
+	for _, outcome := range []string{"whole history", "history refused", "pull request refused"} {
+		t.Run(outcome, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 69)
+			const number = 69
+			const headSHA = "6969696969696969696969696969696969696901"
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			checked := now.Add(-2 * ParentPullRequestReadEvery)
+			if _, err := pool.Exec(ctx, `
+				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+					title, url, read_via, event_at, checked_at, attribution_rule, attribution_complete)
+				values ($1, $2, $3, 'fix', 'main', 'open', $4, 'commit_message', 'Tidy the popup', $5, $6,
+					'2026-12-10T05:13:17Z', $7, $8, false)`,
+				parentRepo, number, headSHA, issue, parentURL(number), forkRepo, checked, AttributionRuleVersion); err != nil {
+				t.Fatalf("store the incomplete parent: %v", err)
+			}
+			fake := newFakeGitHub(t)
+			var stage atomic.Int32
+			fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", parentRepo, number), func(w http.ResponseWriter, _ *http.Request) {
+				if stage.Load() > 0 && outcome == "pull request refused" {
+					w.WriteHeader(http.StatusNotFound)
+					fmt.Fprint(w, `{"message":"Not Found"}`)
+					return
+				}
+				mustEncode(t, w, parentPullJSON(number, "Tidy the popup", "fix", headSHA, "open"))
+			})
+			fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", parentRepo, number), func(w http.ResponseWriter, _ *http.Request) {
+				switch {
+				case stage.Load() == 0:
+					w.WriteHeader(http.StatusBadGateway)
+					fmt.Fprint(w, `{"message":"Bad Gateway"}`)
+				case outcome == "history refused":
+					w.WriteHeader(http.StatusNotFound)
+					fmt.Fprint(w, `{"message":"Not Found"}`)
+				default:
+					mustEncode(t, w, commitsJSON([]githubapp.Commit{{SHA: headSHA, Message: "fix: the popup\n\nDispatch: " + issue}}))
+				}
+			})
+			client := fake.newTestClient()
+			attributor := NewAttributor()
+			check := func(why string, answers HeadAnswers, refused, proven bool) {
+				t.Helper()
+				heads, err := attributor.HeadsAttributedTo(ctx, pool, issue, answers, nil, nil)
+				if err != nil || len(heads) != 1 || heads[0].Refused != refused || heads[0].Proven != proven {
+					t.Fatalf("%s: heads %+v, %v; want one head refused %t, proven %t", why, heads, err, refused, proven)
+				}
+			}
+			readCtx := WithReadID(ctx, "the transient history read")
+			pulls, err := attributor.ReadPullRequestHead(readCtx, pool, client, nil, parentRepo, number, now, HeadAnswers{})
+			if err != nil || len(pulls.Heads) != 1 {
+				t.Fatalf("read the parent's transient history: %+v, %v", pulls, err)
+			}
+			var answers HeadAnswers
+			answers.Add(pulls)
+			check("the read-only transient answer", answers, false, false)
+			if err := attributor.RefreshPullRequestHead(readCtx, pool, client, nil, nil, parentRepo, number, now); err != nil {
+				t.Fatalf("write the parent's transient history: %v", err)
+			}
+			check("the stored transient answer", HeadAnswers{}, false, false)
+			failedAt, checkedAt := readFailedAt(t, ctx, pool, parentRepo, number)
+			if failedAt == nil || checkedAt == nil || !failedAt.Equal(now) || !checkedAt.Equal(now) {
+				t.Fatalf("failure/read times %v/%v; want both %s", failedAt, checkedAt, now)
+			}
+			due, err := listDueParentPullRequests(ctx, pool, now.Add(-ParentPullRequestReadEvery), ParentPullRequestBatch)
+			if err != nil || len(due) != 0 {
+				t.Fatalf("parent rows due before the cadence: %+v, %v; want none", due, err)
+			}
+			row, _ := readParentRow(t, ctx, pool, parentRepo, number)
+			if err := noteReadFailed(ctx, pool, PullRequestHead{Repo: parentRepo, Number: number, HeadSHA: headSHA,
+				ReadVia: forkRepo, CheckedAt: row.checkedAt}, now.Add(time.Minute)); err != nil {
+				t.Fatalf("record a later failed reconcile read: %v", err)
+			}
+			check("after a later failure note", HeadAnswers{}, false, false)
+			due, err = listDueParentPullRequests(ctx, pool, now, ParentPullRequestBatch)
+			if err != nil || len(due) != 1 {
+				t.Fatalf("parent rows due at the cadence: %+v, %v; want this parent", due, err)
+			}
+			requireOldestFailureFirst(t, ctx, pool, "the parent failure order", due)
+			stage.Store(1)
+			next := now.Add(2 * time.Minute)
+			readCtx = WithReadID(ctx, "the later answer")
+			pulls, err = attributor.ReadPullRequestHead(readCtx, pool, client, nil, parentRepo, number, next, HeadAnswers{})
+			if outcome == "pull request refused" {
+				if !errors.Is(err, ErrPullRequestNotFound) {
+					t.Fatalf("the read-only refusal: %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("the read-only later answer: %v", err)
+			}
+			answers.Add(pulls)
+			check("the read-only later answer", answers, outcome != "whole history", outcome == "whole history")
+			err = attributor.RefreshPullRequestHead(readCtx, pool, client, nil, nil, parentRepo, number, next)
+			if outcome == "pull request refused" {
+				if !errors.Is(err, ErrPullRequestNotFound) {
+					t.Fatalf("the writer's refusal: %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("the writer's later answer: %v", err)
+			}
+			check("the stored later answer", HeadAnswers{}, outcome != "whole history", outcome == "whole history")
+			if failedAt, _ := readFailedAt(t, ctx, pool, parentRepo, number); failedAt != nil {
+				t.Fatalf("the later answer retains failed read %v; want none", failedAt)
+			}
+			if outcome == "whole history" {
+				return
+			}
+			transientAt := next.Add(time.Minute)
+			if err := stampOpenParentChecked(WithReadID(ctx, "the parent's later unanswered pull read"), silentLog, pool,
+				PullRequestHead{Repo: parentRepo, Number: number, HeadSHA: headSHA}, transientAt, context.DeadlineExceeded); err != nil {
+				t.Fatalf("stamp a transient pull-read failure after the refusal: %v", err)
+			}
+			check("the transient pull read after refusal", HeadAnswers{}, false, false)
+			failedAt, checkedAt = readFailedAt(t, ctx, pool, parentRepo, number)
+			if failedAt == nil || checkedAt == nil || !failedAt.Equal(transientAt) || !checkedAt.Equal(transientAt) {
+				t.Fatalf("the transient pull-read stamp retains failure/read times %v/%v; want both %s", failedAt, checkedAt, transientAt)
+			}
+		})
+	}
+}
+
 func offersOfTheReleaseBefore(t *testing.T, ctx context.Context, pool *store.Pool) (heads, parents map[string]bool) {
 	t.Helper()
 	offers := func(what, query string, args ...any) map[string]bool {

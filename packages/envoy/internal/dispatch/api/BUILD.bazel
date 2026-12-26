@@ -549,7 +549,7 @@ go_test_part(
     deadline = 150,
     env = _API_ENV,
     services = [
-        "clickhouse",
+        "clickhouse_migrated",
         "nats_event_store",
         "postgres",
     ],

@@ -1141,6 +1141,58 @@ func TestAWritersStampOfAFailedHistoryReadLeavesTheRowReadAgain(t *testing.T) {
 	})
 }
 
+func TestAnOpenParentsFailedHistoryIsReadAgainBeforeItsBackgroundReadIsDue(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	pull := parityPull + " of " + parityParentRepo
+	history := messagesKey(parityParentRepo, 62)
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig, _ := newRecordedRig(t, appKey, "UPP")
+		database := rig.stack.rig.database
+		storeUnprovenParentHead(t, database, 62, unheadedCommit, rig.issue)
+		rig.github.answer(pull, discoveryAnsweredJSON(map[string]any{
+			"number": 62, "title": "Tidy the build", "body": "", "html_url": "https://github.com/" + parityParentRepo + "/pull/62",
+			"state": "open", "merged": false, "updated_at": rig.clock.now().UTC().Format(time.RFC3339), "commits": 1,
+			"head": map[string]any{"ref": "legion/x", "sha": unheadedCommit, "repo": map[string]any{"full_name": parityRepo}},
+			"base": map[string]any{"ref": "main", "sha": longHistoryBase, "repo": map[string]any{"full_name": parityParentRepo}},
+		}))
+		rig.github.answer(history, discoveryBadGateway)
+		firstAt := rig.clock.now()
+		_, firstID, _ := rig.readLogged(t, discoveryWriter, "the writer's transient parent history failure")
+		var checkedAt, incompleteAt *time.Time
+		if err := database.Pool.QueryRow(t.Context(), `
+			select checked_at, attribution_incomplete_at from pull_request_heads where repo = $1 and number = 62`,
+			parityParentRepo).Scan(&checkedAt, &incompleteAt); err != nil {
+			t.Fatalf("read the parent's history failure stamp: %v", err)
+		}
+		if checkedAt == nil || incompleteAt == nil || !checkedAt.Equal(firstAt) || !incompleteAt.Equal(firstAt) {
+			t.Fatalf("the parent's read/stamp times are %v/%v, want both %s to preserve its background cadence and failure identity",
+				checkedAt, incompleteAt, firstAt)
+		}
+		heads, err := rig.served.deps.Attributor.HeadsAttributedTo(t.Context(), database.Pool, rig.issue, delivery.HeadAnswers{}, nil, nil)
+		if err != nil || len(heads) != 1 || heads[0].Refused || heads[0].Proven || heads[0].Incomplete.By != firstID {
+			t.Fatalf("the parent's failed history reads as %+v, %v; want one unproven, non-refused head naming %s", heads, err, firstID)
+		}
+		rig.clock.advance(time.Minute)
+		before := rig.github.snapshot()
+		read, readID, lines := rig.readLogged(t, caller, "the parent's retry before its background read is due")
+		asked := rig.github.since(before)
+		wantAsked(t, asked, pull, 1)
+		if asked[history] == 0 {
+			t.Errorf("the retry asked no history, all requests: %v", asked)
+		}
+		wantCause(t, lines, readID, causeWant{dependencyHistory, map[string]any{"repo": parityParentRepo, "number": float64(62)}, "502"})
+		rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
+		rig.github.answer(history, discoveryAnsweredJSON([]map[string]any{
+			{"sha": unheadedCommit, "commit": map[string]any{"message": "Tidy the build\n\nDispatch: " + rig.issue}},
+		}))
+		rig.clock.advance(time.Minute)
+		recovered, asked := rig.read(t, caller, "the parent's whole history retry")
+		wantAsked(t, asked, pull, 1)
+		wantPass(t, recovered, "k1", model.PassStandsYes, fmt.Sprintf("pull request 62 at %.7s of %s: yes", unheadedCommit, parityParentRepo))
+	})
+}
+
 type headStamp struct {
 	complete bool
 	by       string

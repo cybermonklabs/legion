@@ -103,11 +103,13 @@ FROM events.bus WHERE JSONExtractString(body, 'event_id') = 'private-receipt'`);
 	}
 }
 
-// The runner records when it applied each version: every row of events.legion_schema_versions
-// holds an applied_at from the run, never the epoch a column with no default reads (1970-01-01),
-// which is what a version table made with no default held.
 func TestTheRunnerRecordsWhenItAppliedEachVersion(t *testing.T) {
-	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	options := telemetrytest.EnvOptions()
+	options.EmptyStore = true
+	store := sharedStore.Start(t, options)
+	if versions := count(t, store, "SELECT count() FROM system.tables WHERE database = 'events' AND name = 'legion_schema_versions'"); versions != 0 {
+		t.Fatal("the empty store already holds a migration version table")
+	}
 	began := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC')")
 	applied := store.Migrate(t)
 	if len(applied) == 0 {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -272,7 +273,7 @@ func TestCommitMessageReadsKeysByHead(t *testing.T) {
 			return true
 		}})
 	client := fake.newTestClient()
-	token := func() (string, error) { return client.RepositoryToken(t.Context(), "acme", "widgets") }
+	token := func(ctx context.Context) (string, error) { return client.RepositoryToken(ctx, "acme", "widgets") }
 	var reads CommitMessageReads
 	read := func(head string) []string {
 		t.Helper()
@@ -315,7 +316,7 @@ func TestAShortCommitListThatEndsAtAnotherHeadIsIncomplete(t *testing.T) {
 			history: historyOfLength(7, 3, func(i int) string { return fmt.Sprintf("step %d", i) })}
 		calls := serveHistory(t, fake, h)
 		client := fake.newTestClient()
-		token := func() (string, error) { return client.RepositoryToken(t.Context(), "acme", "widgets") }
+		token := func(ctx context.Context) (string, error) { return client.RepositoryToken(ctx, "acme", "widgets") }
 		logged := &logtest.Buffer{}
 		var reads CommitMessageReads
 		read := func(head string) ([]string, error) {
@@ -359,7 +360,7 @@ func TestAShortCommitListThatEndsAtAnotherHeadIsIncomplete(t *testing.T) {
 			history: historyOfLength(8, 3, func(i int) string { return fmt.Sprintf("step %d", i) })}
 		calls := serveHistory(t, fake, h)
 		client := fake.newTestClient()
-		token := func() (string, error) { return client.RepositoryToken(t.Context(), "acme", "widgets") }
+		token := func(ctx context.Context) (string, error) { return client.RepositoryToken(ctx, "acme", "widgets") }
 		messages, made, err := fetchCommitMessagesWithToken(t.Context(), noPageWaits{}, client, token, "acme", "widgets", h.number, historyOptions{head: h.headSHA(), base: h.base})
 		var incomplete *commitListIncompleteError
 		if !errors.As(err, &incomplete) || incomplete.Final || incomplete.Got != 0 || messages != nil {
@@ -421,7 +422,7 @@ func TestAPullRequestThatNamesNoCountGivesNoCount(t *testing.T) {
 	}
 	serveHistory(t, fake, h)
 	client := fake.newTestClient()
-	token := func() (string, error) { return client.RepositoryToken(t.Context(), "acme", "widgets") }
+	token := func(ctx context.Context) (string, error) { return client.RepositoryToken(ctx, "acme", "widgets") }
 	_, _, err := fetchCommitMessagesWithToken(t.Context(), noPageWaits{}, client, token, "acme", "widgets", h.number, historyOptions{head: h.headSHA()})
 	var incomplete *commitListIncompleteError
 	if !errors.Is(err, errCommitListIncomplete) || !errors.As(err, &incomplete) {
@@ -467,7 +468,7 @@ func TestAHistoryAtGitHubsCountCapIsNeverWhole(t *testing.T) {
 			fake := newFakeGitHub(t)
 			calls := serveHistory(t, fake, h)
 			client := fake.newTestClient()
-			token := func() (string, error) { return client.RepositoryToken(t.Context(), "acme", "widgets") }
+			token := func(ctx context.Context) (string, error) { return client.RepositoryToken(ctx, "acme", "widgets") }
 			messages, made, err := fetchCommitMessagesWithToken(t.Context(), noPageWaits{}, client, token, "acme", "widgets", h.number,
 				historyOptions{head: h.headSHA(), base: h.base})
 			if messages != nil || !errors.Is(err, errHistoryAtCap) || !historyRefusedForGood(err) {
@@ -577,5 +578,88 @@ func TestAnIntakeWhoseHistoryReadPassesItsDeadlineWritesTheRowIncomplete(t *test
 	if head := readHead(t, ctx, pool, "acme/gadgets", number); complete || head.CheckedAt != nil || head.IssueKey != nil || head.HeadSHA != h.headSHA() {
 		t.Fatalf("the head of #%d is at %s, complete = %t, read at %v and credited to %q; want it at %s, incomplete, unread and crediting nobody",
 			number, head.HeadSHA, complete, head.CheckedAt, creditedTo(head.IssueKey), h.headSHA())
+	}
+}
+
+func TestAnIntakesLateHistoryTokenMintEndsAtTheHistoryDeadline(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	clock := fakeIntakeClock()
+	tuning := tuningFor(t)
+	tuning.clock = clock
+	fake := newFakeGitHub(t)
+	minting := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	fake.handle("POST /app/installations/1/access_tokens", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Errorf("read the token mint request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if fake.tokenMints.Add(1) == 1 {
+			w.WriteHeader(http.StatusCreated)
+			mustEncode(t, w, map[string]any{"token": "ghs_fake_1_1", "expires_at": time.Now().Add(time.Minute)})
+			return
+		}
+		close(minting)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	})
+	h := &servedHistory{repo: "acme/gadgets", number: 6154, base: fmt.Sprintf("%040d", 0), title: "Tidy the build", branch: "topic",
+		history: historyOfLength(6154, 300, func(i int) string { return fmt.Sprintf("step %d", i) })}
+	h.fail = func(_ http.ResponseWriter, _ *http.Request, what string, page int) bool {
+		if what == "list" && page == 1 {
+			clock.Advance(tuning.historyTimeout() - time.Second)
+		}
+		return false
+	}
+	calls := serveHistory(t, fake, h)
+	intake := newIntake(tuning, nil, pool, deliveryTestLeases(t, pool), fake.newHoldingClient(), events.NewBroker(), nil, NewAttributor())
+	handling, cancel := clock.WithTimeout(ctx, tuning.messageTimeout)
+	defer cancel()
+	envelope := envelopePayload(t, map[string]any{"action": "opened", "repository": map[string]any{"full_name": h.repo}, "pull_request": h.pullJSON(false)})
+	handled := make(chan error, 1)
+	started := clock.Now()
+	go func() {
+		_, err := intake.handlePullRequestEnvelope(handling, nil, envelope)
+		handled <- err
+	}()
+	testwait.Receive(t, "the second history page's token mint", minting)
+	if got := [3]int32{calls.pull.Load(), calls.list.Load(), calls.compare.Load()}; got != [3]int32{0, 1, 0} {
+		t.Fatalf("the held mint follows pull/list/compare calls %v, want [0 1 0]: it must be list page 2's token", got)
+	}
+	if made := fake.tokenMints.Load(); made != 2 {
+		t.Fatalf("the held mint is number %d, want 2", made)
+	}
+	if elapsed := clock.Now().Sub(started); elapsed != tuning.historyTimeout()-time.Second {
+		t.Fatalf("the held mint started %s into the history read, want %s", elapsed, tuning.historyTimeout()-time.Second)
+	}
+	clock.Advance(time.Second)
+	err, ended := testwait.Within(handled, 2*time.Second)
+	if !ended {
+		cancel()
+		testwait.Receive(t, "the old token callback to stop after its handler is canceled", handled)
+		t.Fatal("the history's late token mint outlived its own deadline")
+	}
+	if err != nil {
+		t.Fatalf("handle the envelope: %v", err)
+	}
+	if handling.Err() != nil {
+		t.Fatalf("the handler ended with %v before its head write", handling.Err())
+	}
+	var complete, wholeRead bool
+	if err := pool.QueryRow(ctx, `select attribution_complete, attribution_whole_read_at is not null
+		from pull_request_heads where repo = $1 and number = $2`, h.repo, h.number).Scan(&complete, &wholeRead); err != nil {
+		t.Fatalf("read the head row: %v", err)
+	}
+	head := readHead(t, ctx, pool, h.repo, h.number)
+	if complete || wholeRead || head.CheckedAt != nil || head.IssueKey != nil || head.HeadSHA != h.headSHA() {
+		t.Fatalf("the head is %+v, complete %t, whole %t; want the envelope's head incomplete, unread and uncredited", head, complete, wholeRead)
+	}
+	if got := [3]int32{calls.pull.Load(), calls.list.Load(), calls.compare.Load()}; got != [3]int32{0, 1, 0} {
+		t.Errorf("the read made pull/list/compare calls %v, want [0 1 0]: the failed token mint counts no page", got)
 	}
 }

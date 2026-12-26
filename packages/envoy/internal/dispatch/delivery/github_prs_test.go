@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -555,9 +556,9 @@ func TestAPullRequestsWholeHistoryIsRead(t *testing.T) {
 			calls := serveHistory(t, fake, h)
 			client := fake.newTestClient()
 			var asks atomic.Int32
-			token := func() (string, error) {
+			token := func(ctx context.Context) (string, error) {
 				asks.Add(1)
-				return client.RepositoryToken(t.Context(), "acme", "widgets")
+				return client.RepositoryToken(ctx, "acme", "widgets")
 			}
 			options := historyOptions{head: h.headSHA()}
 			if row.known {

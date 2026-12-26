@@ -237,7 +237,7 @@ func (m *historyMeter) add(spent time.Duration) {
 }
 
 func fetchCommitMessages(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, number int, options historyOptions) ([]string, error) {
-	token := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
+	token := func(ctx context.Context) (string, error) { return client.RepositoryToken(ctx, owner, repo) }
 	messages, _, err := fetchCommitMessagesWithToken(ctx, waits, client, token, owner, repo, number, options)
 	return messages, err
 }
@@ -252,7 +252,7 @@ func comparePagesWide(ctx context.Context) int {
 	return 1
 }
 
-func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, options historyOptions) (messages []string, calls int, err error) {
+func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *githubapp.Client, token func(context.Context) (string, error), owner, repo string, number int, options historyOptions) (messages []string, calls int, err error) {
 	repoFull := owner + "/" + repo
 	if options.logger != nil {
 		defer func() {
@@ -290,7 +290,8 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 			}
 		}()
 	}
-	list, calls, err := client.PullRequestCommitList(ctx, owner, repo, number, maxCommitPages, commitPageLimit, token, pageRetry(waits))
+	pageToken := func() (string, error) { return token(ctx) }
+	list, calls, err := client.PullRequestCommitList(ctx, owner, repo, number, maxCommitPages, commitPageLimit, pageToken, pageRetry(waits))
 	capped := errors.Is(err, githubapp.PageLimitError(maxCommitPages))
 	if err != nil && !capped {
 		return nil, calls, err
@@ -343,7 +344,7 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 		return body, status, header, err
 	}
 	commits, pages, err := client.CompareCommitList(ctx, owner, repo, pull.base, pull.head, comparePageSize, maxHistoryCommits, comparePagesWide(ctx), commitPageLimit,
-		token, countedRetry, func(total, pagesLeft int) error {
+		pageToken, countedRetry, func(total, pagesLeft int) error {
 			if total >= githubCommitCap {
 				return fmt.Errorf("the history of PR #%d at %s...%s may be cut: its comparison counts %d commits, and GitHub counts none past its cap of %d: %w",
 					number, pull.base, pull.head, total, githubCommitCap, errHistoryAtCap)
@@ -436,7 +437,7 @@ func (m *CommitMessageReads) logger() *slog.Logger {
 	return m.Logger
 }
 
-func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, options historyOptions) ([]string, error) {
+func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *githubapp.Client, token func(context.Context) (string, error), owner, repo string, number int, options historyOptions) ([]string, error) {
 	if m == nil {
 		messages, _, err := fetchCommitMessagesWithToken(ctx, waits, client, token, owner, repo, number, options)
 		return messages, err
@@ -533,9 +534,9 @@ func (m *CommitMessageReads) forget(drop func(), still func() bool) {
 	}
 }
 
-func (m *CommitMessageReads) pullRequest(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) (pullRequestPayload, int, error) {
+func (m *CommitMessageReads) pullRequest(ctx context.Context, waits pageClock, client *githubapp.Client, token func(context.Context) (string, error), owner, repo string, number int) (pullRequestPayload, int, error) {
 	fetch := func() (pullRequestPayload, int, error) {
-		current, err := token()
+		current, err := token(ctx)
 		if err != nil {
 			return pullRequestPayload{}, 0, fmt.Errorf("mint installation token for %s/%s PR #%d: %w", owner, repo, number, err)
 		}

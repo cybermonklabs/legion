@@ -123,6 +123,7 @@ SERVICES = {
         label = "//bazel/clickhouse:server_migrated",
         env = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_migrated.native}",
+            "TELEMETRY_CLICKHOUSE_SERVICE": "@@//bazel/clickhouse:server_migrated",
             "TELEMETRY_CLICKHOUSE_STATE": "migrated",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_migrated.http}",
         },
@@ -132,6 +133,7 @@ SERVICES = {
         label = "//bazel/clickhouse:server_volume_migrated",
         env = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_migrated.native}",
+            "TELEMETRY_CLICKHOUSE_SERVICE": "@@//bazel/clickhouse:server_volume_migrated",
             "TELEMETRY_CLICKHOUSE_STATE": "migrated",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_migrated.http}",
         },
@@ -141,6 +143,7 @@ SERVICES = {
         label = "//bazel/clickhouse:server_volume_ci_wait_volume",
         env = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_ci_wait_volume.native}",
+            "TELEMETRY_CLICKHOUSE_SERVICE": "@@//bazel/clickhouse:server_volume_ci_wait_volume",
             "TELEMETRY_CLICKHOUSE_STATE": "migrated, CI volume filled",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_ci_wait_volume.http}",
         },
@@ -150,6 +153,7 @@ SERVICES = {
         label = "//bazel/clickhouse:server_before_starting_state",
         env = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_starting_state.native}",
+            "TELEMETRY_CLICKHOUSE_SERVICE": "@@//bazel/clickhouse:server_before_starting_state",
             "TELEMETRY_CLICKHOUSE_STATE": "before 20261224013000",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_starting_state.http}",
         },
@@ -159,6 +163,7 @@ SERVICES = {
         label = "//bazel/clickhouse:server_before_unknown_intervals",
         env = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_unknown_intervals.native}",
+            "TELEMETRY_CLICKHOUSE_SERVICE": "@@//bazel/clickhouse:server_before_unknown_intervals",
             "TELEMETRY_CLICKHOUSE_STATE": "before 20261222150227",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_unknown_intervals.http}",
         },
@@ -168,6 +173,7 @@ SERVICES = {
         label = "//bazel/clickhouse:server_volume_before_check_attempts",
         env = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_before_check_attempts.native}",
+            "TELEMETRY_CLICKHOUSE_SERVICE": "@@//bazel/clickhouse:server_volume_before_check_attempts",
             "TELEMETRY_CLICKHOUSE_STATE": "before 20261222150341",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_before_check_attempts.http}",
         },

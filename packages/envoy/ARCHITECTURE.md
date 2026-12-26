@@ -57,6 +57,7 @@ The three share one module, which pins their dependency versions, and one image;
   The delivery reconcile retries unproven merged parent pull requests through the fork's installation after transient history or pull-request failures.
   A refusal of the history, pull request or repository can end that retry without proving the credit.
   A read whose history went unanswered leaves the row unread for a pass to read again, but an open parent row stays stamped, since the parent pull requests step reads every open parent row again once its last read is old enough, whatever that read left.
+  Its failure time records that this stamped read was not a refusal, so a results read can try the row again before the parent step's next read; a later answer or refusal clears it.
   For a source a history can change, the whole-read trigger caps an unmarked complete write's attribution rule at the previous release's version, below this build's: a row that previous release writes at its own rule is offered for recovery by this build, not again by that release's rule arm.
 
 - A results read takes a record of a commit's answered pull requests as an answer only where the record holds its marker.
@@ -68,7 +69,7 @@ The three share one module, which pins their dependency versions, and one image;
   The history read asks for more commits a comparison page than the 100 GitHub documents, because GitHub answers more, and sizes its pages from what page 1 holds, so a GitHub that serves 100 costs more pages, never a cut history.
   A history that does not add up is refused for good only for a pull request that is not open, since a merged one's base and head never move again and a closed one's do not while it stays closed; a short list that ends at another head than the caller's is no final answer, since a later read names the new head.
   GitHub's list of a commit's pull requests carries no count of a pull request's commits, so a history read of a pull request learned from that list reads the pull request itself where it needs the count.
-  The intake's own history read runs for at most two thirds of the handler's message timeout, counted from the read's start, so the head write that follows keeps the rest of the message's timeout, less what the handler spent before the read.
+  The intake's own history read runs for at most two thirds of the handler's message timeout, counted from the read's start, so the head write that follows keeps the rest of the message's timeout, less what the handler spent before the read; each installation-token mint of that read is bounded by the same deadline.
   A merge completion whose history read fails or is incomplete writes nothing, since a delivery row completed from what was read would record its sessions and commit-message keys short for good.
 
 - A Dispatch process keeps at most 88 GitHub calls of four components in flight, under GitHub's documented 100 concurrent requests: 64 of its results reads, 8 of the job intake, 8 of the delivery reconcile and 8 of the pull-request intake.

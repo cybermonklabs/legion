@@ -63,7 +63,7 @@ const REPO_LAYOUTS: Readonly<Record<RepoLayoutMode, RepoLayout>> = {
     placeText: "inline-flex w-full min-w-0",
   },
   "page-details": {
-    box: "w-full min-w-0 [&::-webkit-calendar-picker-indicator]:hidden",
+    box: "w-full min-w-0 [&::-webkit-calendar-picker-indicator]:hidden [&::-webkit-calendar-picker-indicator]:w-0",
     clear: "inline-flex min-h-11 min-w-11 md:min-h-7 md:min-w-8",
     line: "w-full min-w-0 max-w-full flex-wrap",
     place: "flex w-full min-w-0 max-w-full flex-wrap gap-y-1",

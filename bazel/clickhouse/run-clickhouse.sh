@@ -3,12 +3,15 @@ set -euo pipefail
 
 runfiles=${RUNFILES_DIR:-${TEST_SRCDIR:?}}
 dir="${TEST_TMPDIR:?}/clickhouse-${CLICKHOUSE_HTTP_PORT:?}"
+if [[ -n ${CLICKHOUSE_STATE:-} && -z $LEGION_REPLICA ]]; then
+  dir=$(mktemp -d "$dir.XXXXXX")
+fi
 export CLICKHOUSE_DATA="$dir/data/"
 export CLICKHOUSE_ACCESS="$dir/access/"
 export CLICKHOUSE_KEEPER_LOG="$dir/keeper/log"
 export CLICKHOUSE_KEEPER_SNAPSHOTS="$dir/keeper/snapshots"
 mkdir -p "$dir/config.d" "$dir/users.d"
-if [[ -n ${CLICKHOUSE_STATE:-} ]]; then
+if [[ -n ${CLICKHOUSE_STATE:-} && -z $LEGION_REPLICA ]]; then
   cp -RL "$runfiles/$CLICKHOUSE_STATE/." "$dir/"
   chmod -R u+w "$dir"
 fi

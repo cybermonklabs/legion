@@ -307,6 +307,52 @@ for (const width of [READING_PANE_WIDTH, 1024]) {
   }
 }
 
+for (const moved of [false, true]) {
+  const focus = moved ? "preserves the reader's focus outside the list" : "keeps the list's focus";
+  // SLOW(>=2s): hold the real review and Inbox read across the last approval's removal.
+  test(`Request changes on the last approval at 1280 px ${focus} when the empty read answers`, async ({
+    page,
+  }) => {
+    await seedProject();
+    const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
+    const artifact = issue.primary_artifact_id;
+    const { ask } = withOpenedAsk(await requestApproval(artifact, {}, asSession()));
+    await page.goto("/");
+    const head = await askControls(page, ask.id);
+    await head.getByRole("button", { exact: true, name: "Request changes" }).press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Request changes" });
+    await dialog.getByRole("textbox").fill("Name the rollback step.");
+    const submit = dialog.getByRole("button", { exact: true, name: "Request changes" });
+    const read = await holdRequests(page, "GET", /\/api\/v1\/inbox(?:\?|$)/);
+    try {
+      await pressAndRelease(submit, "POST", new RegExp(`/api/v1/artifacts/${artifact}/reviews$`));
+      await expect.poll(read.count).toBeGreaterThan(0);
+      await expect(dialog).toHaveCount(0);
+      await expect(paneScroller(page)).toHaveCount(0);
+      await expect(inboxRow(page, ask.id), "the held read still lists the approval").toHaveCount(1);
+      const list = page.getByRole("region", { exact: true, name: "Inbox list" });
+      await expectHandoff(list, "Inbox list before its empty read answers");
+      const retainedList = await captureControl(list, "Inbox list before its empty read answers");
+      const search = page.getByRole("searchbox", { name: "Search asks" });
+      if (moved) {
+        await search.focus();
+        await expect(search).toBeFocused();
+      }
+      await read.release();
+      await expect(inboxRow(page, ask.id)).toHaveCount(0);
+      expect(
+        await retainedList.evaluate((node) => node.isConnected),
+        "the list's focus stop survives the empty read"
+      ).toBe(true);
+      await afterPress(page);
+      if (moved) await expect(search).toBeFocused();
+      else await expectHandoff(list, "the retained Inbox list");
+    } finally {
+      await read.release();
+    }
+  });
+}
+
 async function expectInboxLanding(
   page: Page,
   askId: string,

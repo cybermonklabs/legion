@@ -231,8 +231,8 @@ func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githu
 }
 
 func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, repoFull string, number int, history historyOptions) (attributionFacts, string, int, error) {
-	tokenSource := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
-	token, err := tokenSource()
+	tokenSource := func(ctx context.Context) (string, error) { return client.RepositoryToken(ctx, owner, repo) }
+	token, err := tokenSource(ctx)
 	if err != nil {
 		return attributionFacts{}, "", 0, fmt.Errorf("mint installation token for %s PR #%d: %w", repoFull, number, err)
 	}

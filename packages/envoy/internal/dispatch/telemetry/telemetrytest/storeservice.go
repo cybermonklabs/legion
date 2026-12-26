@@ -40,6 +40,18 @@ func serviceReplicaRequest(t testing.TB, name, action, signal string) {
 	default:
 		t.Fatalf("no managed ClickHouse replica named %q", name)
 	}
+	serviceControllerRequest(t, service, action, signal)
+}
+
+func restartPrebuiltStore(t testing.TB, service string, server helper.Server) {
+	t.Helper()
+	serviceControllerRequest(t, service, "kill", "SIGTERM")
+	serviceControllerRequest(t, service, "start", "")
+	awaitServiceReplica(t, server)
+}
+
+func serviceControllerRequest(t testing.TB, service, action, signal string) {
+	t.Helper()
 	params := url.Values{"service": {service}}
 	if signal != "" {
 		params.Set("signal", signal)

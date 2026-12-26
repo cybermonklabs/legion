@@ -226,7 +226,7 @@ A read at the present time that names no commit can also read again, once each, 
 It reads the whole history where that history can decide the credit and the process's memo does not hold it (`resolveUnproven`, `internal/dispatch/api/results_unproven.go`).
 A pulls read planned before an earlier application of the same read learns a head at that commit is discarded when applied and still counts.
 It compares each result commit against the default branch if a fresh stored branch answer does not place it.
-For a check CI proves it reads the newest pull request head in scope.
+For a check CI proves it reads every open pull request head in scope, or the final head of the last matching merge when none is open.
 A run of ci-ok's (`ci-ok`, or `ci-ok (<why>)`) whose `started_at` is at or after 2026-12-19T02:00:00Z, or that carries none, derives no result and reads `absent` (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`):
 ci-ok is a roll-up of every job, so from then a check names the job or target that proves it, never ci-ok.
 Of a head's runs of ci-ok's, those that started before then decide, by the selection that decides every check CI proves (`cichecks`), whatever later run of the name the head holds, such as the plain `ci-ok` a label event's run posts at a head it tested before.

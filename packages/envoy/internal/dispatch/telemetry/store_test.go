@@ -58,9 +58,11 @@ func migratedStoreWith(t *testing.T, options telemetrytest.Options) *telemetryte
 
 func TestStoreFixtureResetsTheDatabaseAndStreams(t *testing.T) {
 	options := telemetrytest.EnvOptions()
-	probe := func(t *testing.T, store *telemetrytest.Store) (string, uint64, bool) {
+	prebuilt := os.Getenv("TELEMETRY_CLICKHOUSE_STATE") != ""
+	probe := func(t *testing.T, store *telemetrytest.Store) (string, string, uint64, bool) {
 		t.Helper()
 		tables := store.Query(t, telemetrytest.Admin, "SELECT count() FROM system.tables WHERE (database, name) IN (('events', 'fixture_probe'), ('control', 'fixture_probe'))")
+		users := store.Query(t, telemetrytest.Admin, "SELECT count() FROM system.users WHERE name = '"+telemetrytest.Reader.User+"'")
 		notifications, err := store.JS.StreamInfo(testnatsstream.NotificationsStream)
 		if err != nil {
 			t.Fatal(err)
@@ -69,30 +71,58 @@ func TestStoreFixtureResetsTheDatabaseAndStreams(t *testing.T) {
 		if err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
 			t.Fatal(err)
 		}
-		return tables, notifications.State.Msgs, err == nil
+		return tables, users, notifications.State.Msgs, err == nil
 	}
-	var clickHouseURL, natsURL string
+	publish := func(t *testing.T, store *telemetrytest.Store) {
+		t.Helper()
+		if _, err := store.JS.Publish("notifications.legion.fixture-probe.state", []byte("fixture probe")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const versionsQuery = "SELECT * FROM events.legion_schema_versions FINAL ORDER BY version"
+	var clickHouseURL, natsURL, versions string
 	if !t.Run("dirty", func(t *testing.T) {
 		store := sharedStore.Start(t, options)
 		clickHouseURL, natsURL = store.URL, store.NATSURL
+		if prebuilt {
+			versions = store.Query(t, telemetrytest.Admin, versionsQuery)
+			if versions == "" {
+				t.Fatal("the prebuilt store holds no migration history")
+			}
+		}
 		store.CreateControlDatabase(t)
 		for _, sql := range []string{
 			"CREATE TABLE events.fixture_probe (n UInt8) ENGINE = Memory",
 			"CREATE TABLE control.fixture_probe (n UInt8) ENGINE = Memory",
+			"CREATE USER " + telemetrytest.Reader.User + " IDENTIFIED WITH sha256_password BY 'fixture-probe'",
 		} {
 			if err := store.Client(telemetrytest.Admin).Exec(t.Context(), sql); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if _, err := store.JS.Publish("notifications.legion.fixture-probe.state", []byte("fixture probe")); err != nil {
-			t.Fatal(err)
+		publish(t, store)
+		if tables, users, messages, ci := probe(t, store); tables != "2" || users != "1" || messages != 1 || !ci {
+			t.Fatalf("control did not see the planted state: %s tables, %s users, %d messages, CI stream present: %t", tables, users, messages, ci)
 		}
-		if tables, messages, ci := probe(t, store); tables != "2" || messages != 1 || !ci {
-			t.Fatalf("control did not see the planted state: %s tables, %d messages, CI stream present: %t", tables, messages, ci)
-		}
-		t.Log("control saw both planted tables, one retained notification and the CI stream")
+		t.Log("control saw both planted tables, the reader user, one retained notification and the CI stream")
 	}) {
 		t.Fatal("the dirty lease did not establish the control")
+	}
+	if prebuilt {
+		options.KeepStore = true
+		if !t.Run("kept", func(t *testing.T) {
+			store := sharedStore.Start(t, options)
+			if store.URL != clickHouseURL || store.NATSURL != natsURL {
+				t.Fatal("the kept lease started different servers")
+			}
+			if tables, users, messages, ci := probe(t, store); tables != "2" || users != "1" || messages != 0 || !ci {
+				t.Fatalf("KeepStore changed the planted state or retained the preceding stream: %s tables, %s users, %d messages, CI stream present: %t", tables, users, messages, ci)
+			}
+			publish(t, store)
+		}) {
+			t.Fatal("the kept lease did not preserve the control")
+		}
+		options.KeepStore = false
 	}
 	t.Run("clean", func(t *testing.T) {
 		options.WithoutCI = true
@@ -100,8 +130,13 @@ func TestStoreFixtureResetsTheDatabaseAndStreams(t *testing.T) {
 		if store.URL != clickHouseURL || store.NATSURL != natsURL {
 			t.Fatal("the new lease started different servers instead of resetting the existing ones")
 		}
-		if tables, messages, ci := probe(t, store); tables != "0" || messages != 0 || ci {
-			t.Errorf("new lease retained %s tables, %d messages, CI stream present: %t", tables, messages, ci)
+		if tables, users, messages, ci := probe(t, store); tables != "0" || users != "0" || messages != 0 || ci {
+			t.Errorf("new lease retained %s tables, %s users, %d messages, CI stream present: %t", tables, users, messages, ci)
+		}
+		if prebuilt {
+			if got := store.Query(t, telemetrytest.Admin, versionsQuery); got != versions {
+				t.Errorf("the independent lease changed the prebuilt migration history:\n%s\nwant:\n%s", got, versions)
+			}
 		}
 	})
 }

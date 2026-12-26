@@ -198,10 +198,18 @@ func (s *Store) startReaderProcess(t testing.TB, config, clickHouse string, log 
 		_ = command.Process.Kill()
 		<-ended
 	}
+	owned := true
+	defer func() {
+		if owned {
+			stop(t)
+		}
+	}()
 	if err := awaitReader(t, address, ended, &waited); err != nil {
+		owned = false
 		stop(t)
 		t.Fatalf("start the reader %s: %v\nits log:\n%s", s.reader.binary, err, s.ReaderLog(t))
 	}
+	owned = false
 	return &runningReader{stop: stop, kill: kill, address: address}
 }
 
@@ -228,10 +236,18 @@ func (s *Store) startReaderContainer(t testing.TB, config, clickHouse string) *r
 	if started.Address != "" {
 		address = started.Address
 	}
+	owned := true
+	defer func() {
+		if owned {
+			stop(t)
+		}
+	}()
 	if err := awaitReader(t, address, nil, nil); err != nil {
+		owned = false
 		stop(t)
 		t.Fatalf("start the reader's container from %s: %v\nits log:\n%s", image, err, s.ReaderLog(t))
 	}
+	owned = false
 	return &runningReader{stop: stop, kill: kill, address: address}
 }
 

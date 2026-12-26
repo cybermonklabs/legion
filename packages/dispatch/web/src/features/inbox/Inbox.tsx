@@ -4981,7 +4981,11 @@ function InboxBody({
     return (
       <>
         {headerLineOf(mode === "reading" && emptySubject !== undefined)}
-        {page(empty, emptySubject, credentialElementTiming)}
+        {page(
+          <IndependentReadTogether>{empty}</IndependentReadTogether>,
+          emptySubject,
+          credentialElementTiming
+        )}
         {failureOnly && header.kind === "page" ? <InboxWithoutFirstScreenContent /> : null}
       </>
     );
@@ -5118,7 +5122,7 @@ function InboxBody({
         "aria-label": "Inbox list",
         className: `focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${
           mode === "columns"
-            ? "-ml-4 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-4"
+            ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-5"
             : phonePage
               ? ""
               : "pb-[var(--inbox-selection-bar-top,0px)]"

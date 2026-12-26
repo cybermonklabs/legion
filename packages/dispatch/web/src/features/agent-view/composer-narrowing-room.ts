@@ -8,9 +8,9 @@ export interface ComposerNarrowingRoom {
 
 function reserveComposerRoom(pane: HTMLElement): ComposerNarrowingRoom | null {
   const input = pane.querySelector<HTMLTextAreaElement>("textarea[data-agent-message]");
-  if (input === null || input.value === "") return null;
-  const height = input.getBoundingClientRect().height;
-  if (height <= 0) return null;
+  if (input === null) return null;
+  const footer = pane.querySelector<HTMLElement>("[data-agent-footer]");
+  const floors: HeldFloor[] = [];
   const width = window.innerWidth;
   const windowHeight = window.innerHeight;
   const visual = window.visualViewport;
@@ -21,41 +21,49 @@ function reserveComposerRoom(pane: HTMLElement): ComposerNarrowingRoom | null {
   let listening: AbortController | undefined;
   let frame = 0;
   const pointers = new Set<number>();
-  const stop = () => {
+  const release = () => {
     released = true;
     listening?.abort();
     listening = undefined;
     cancelAnimationFrame(frame);
     frame = 0;
     pointers.clear();
+    for (const floor of floors) floor.release();
   };
-  const floor = new HeldFloor({
-    watchedElements: (box) => new Set<Element>([box, pane]),
-    mutationRoot: () => pane,
-    mutationOptions: {
-      attributes: true,
-      attributeFilter: ["class", "style", "data-keyboard", "data-pane", "inert"],
-      childList: true,
-      subtree: true,
-    },
-    shouldRelease: (box) => {
-      const nextMaximum = Number.parseFloat(getComputedStyle(box).maxHeight);
-      const ended =
-        !box.isConnected ||
-        pane.getAttribute("data-pane") !== "left" ||
-        pane.closest("[hidden],[inert]") !== null ||
-        window.innerWidth !== width ||
-        window.innerHeight !== windowHeight ||
-        visual?.width !== visualWidth ||
-        visual?.height !== visualHeight ||
-        (Number.isFinite(nextMaximum) && (!Number.isFinite(maximum) || nextMaximum < maximum));
-      if (ended) stop();
-      return ended;
-    },
-  });
-  const release = () => {
-    stop();
-    floor.release();
+  for (const box of [input.value === "" ? null : input, footer]) {
+    if (box === null) continue;
+    const height = box.getBoundingClientRect().height;
+    if (height <= 0) continue;
+    const floor = new HeldFloor({
+      watchedElements: (held) => new Set<Element>([held, pane]),
+      mutationRoot: () => pane,
+      mutationOptions: {
+        attributes: true,
+        attributeFilter: ["class", "style", "data-keyboard", "data-pane", "inert"],
+        childList: true,
+        subtree: true,
+      },
+      shouldRelease: (held) => {
+        const nextMaximum = Number.parseFloat(getComputedStyle(input).maxHeight);
+        const ended =
+          !held.isConnected ||
+          pane.getAttribute("data-pane") !== "left" ||
+          pane.closest("[hidden],[inert]") !== null ||
+          window.innerWidth !== width ||
+          window.innerHeight !== windowHeight ||
+          visual?.width !== visualWidth ||
+          visual?.height !== visualHeight ||
+          (Number.isFinite(nextMaximum) && (!Number.isFinite(maximum) || nextMaximum < maximum));
+        if (ended) release();
+        return ended;
+      },
+    });
+    floor.hold(box, height);
+    floors.push(floor);
+  }
+  if (floors.length === 0) return null;
+  const check = () => {
+    for (const floor of floors) floor.check();
   };
   const afterClick = () => {
     if (frame !== 0) return;
@@ -64,7 +72,6 @@ function reserveComposerRoom(pane: HTMLElement): ComposerNarrowingRoom | null {
       if (pointers.size === 0) release();
     });
   };
-  floor.hold(input, height);
   return {
     release,
     commit: (caused) => {
@@ -105,9 +112,9 @@ function reserveComposerRoom(pane: HTMLElement): ComposerNarrowingRoom | null {
         options
       );
       document.addEventListener("click", afterClick, options);
-      visual?.addEventListener("resize", () => floor.check(), { signal: listening.signal });
-      floor.watch();
-      floor.check();
+      visual?.addEventListener("resize", check, { signal: listening.signal });
+      for (const floor of floors) floor.watch();
+      check();
     },
   };
 }

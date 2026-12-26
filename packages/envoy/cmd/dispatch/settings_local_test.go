@@ -36,10 +36,11 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for _, invalid := range []string{"2027-01-01", "2027-01-01T00:00:00", "next year"} {
 			refusedWith(t, map[string]string{"DISPATCH_API_V1_END": invalid}, fmt.Sprintf("DISPATCH_API_V1_END=%q is not an RFC 3339 time", invalid))
 		}
+		people := peopleStore(t)
 		unknownPathUnder := func(end time.Time) *httptest.ResponseRecorder {
 			boot := resolveWith(t, map[string]string{"DISPATCH_API_V1_END": end.Format(time.RFC3339)})
 			response := httptest.NewRecorder()
-			routerFor(t, boot, routes.AppContextOptions{}).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/no-such-route", nil))
+			routerFor(t, boot, routes.AppContextOptions{People: people}).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/no-such-route", nil))
 			return response
 		}
 		ahead := time.Now().Add(24 * time.Hour).Truncate(time.Second)
@@ -120,12 +121,13 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Error("DISPATCH_TEST_HOOKS=true: hooks on, want only 1 to mount them")
 		}
 		t.Run("router", func(t *testing.T) {
+			people := peopleStore(t)
 			for _, hook := range []string{"/api/v1/live/_test/disconnect", "/api/v1/live/_test/rotate"} {
 				for value, want := range map[string]int{"1": http.StatusOK, "": http.StatusNotFound} {
 					request := signedIn(t, httptest.NewRequest(http.MethodPost, hook, nil), "alice")
 					request.Header.Set("Sec-Fetch-Site", "same-origin")
 					response := httptest.NewRecorder()
-					routerFor(t, resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": value}), routes.AppContextOptions{}).ServeHTTP(response, request)
+					routerFor(t, resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": value}), routes.AppContextOptions{People: people}).ServeHTTP(response, request)
 					if response.Code != want {
 						t.Errorf("DISPATCH_TEST_HOOKS=%q: POST %s answered %d %s, want %d", value, hook, response.Code, response.Body.String(), want)
 					}
@@ -136,6 +138,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			if boot := resolveWith(t, map[string]string{}); boot.SafeDeleteHooks != nil {
 				t.Error("without DISPATCH_TEST_HOOKS the boot holds switches of the safe delete, want production's nil")
 			}
+			people := peopleStore(t)
 			for value, want := range map[string]int{"1": http.StatusNoContent, "": http.StatusNotFound} {
 				boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": value})
 				request := signedIn(t, httptest.NewRequest(http.MethodPut, "/api/v1/artifacts/_test/safe-delete",
@@ -143,7 +146,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				request.Header.Set("Sec-Fetch-Site", "same-origin")
 				request.Header.Set("Content-Type", "application/json")
 				response := httptest.NewRecorder()
-				routerFor(t, boot, routes.AppContextOptions{}).ServeHTTP(response, request)
+				routerFor(t, boot, routes.AppContextOptions{People: people}).ServeHTTP(response, request)
 				if response.Code != want {
 					t.Errorf("DISPATCH_TEST_HOOKS=%q: PUT /api/v1/artifacts/_test/safe-delete answered %d %s, want %d", value, response.Code, response.Body.String(), want)
 				}

@@ -181,11 +181,13 @@ function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unkn
 }
 
 const demandedPairs: TreePair[] = [];
+const demandedPairsV2: TreePair[] = [];
 
 const withTrees = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
 const ajv = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
 for (const contract of contracts) {
-  const demanded = demandingTrees(contract.document, "", contract === v1 ? demandedPairs : []);
+  const pairs = contract === v1 ? demandedPairs : demandedPairsV2;
+  const demanded = demandingTrees(contract.document, "", pairs);
   withTrees.addSchema({ $id: `trees-${contract.id}`, ...(demanded as Record<string, unknown>) });
   ajv.addSchema({ $id: contract.id, ...contract.document });
 }
@@ -731,7 +733,6 @@ describe("every committed recording answers what the generated contract declares
     write.read.request = { ...write.read.request, method: "PATCH" };
     expect(() => checkContract(write.har, boardRow)).toThrow("reads alone of /api/v2");
 
-    // `/api/v1` records its writes; a mint under `/api/v2` already fails the reads-alone check.
     const minted = boardRecording();
     minted.har.log.entries.push(
       answered("POST", `${recordedOrigin}/api/v1/me/agent-tokens`, 201, MINTED)
@@ -745,8 +746,6 @@ describe("every committed recording answers what the generated contract declares
     const live = "http://127.0.0.1:4319";
     const write = (path: string) =>
       normalise({ log: { entries: [answered("POST", `${live}${path}`, 201, MINTED)] } }, live);
-    // `/api/v1` records its writes, so the normaliser refuses the mint; `/api/v2` records its
-    // reads alone, so the mint never reaches the refusal.
     expect(() => write("/api/v1/me/agent-tokens")).toThrow("minted token in plaintext");
     expect(write("/api/v2/me/agent-tokens").log.entries).toEqual([]);
   });
@@ -838,9 +837,76 @@ describe("every committed recording answers what the generated contract declares
 
 describe("every committed recording answers the display tree of every stored text", () => {
   test("the contract declares which stored texts carry a tree", () => {
-    expect(demandedPairs.map(({ schema, field }) => `${schema}.${field}`).sort()).toEqual([
-      ...TREE_PAIRS,
-    ]);
+    expect(demandedPairs.map(({ schema, field }) => `${schema}.${field}`).sort()).toEqual(
+      TREE_PAIRS.filter((pair) => pair !== "GoingRequest.words")
+    );
+  });
+
+  test("the versioned contracts declare which stored texts carry a tree", () => {
+    const pairs = [...demandedPairs, ...demandedPairsV2].map(
+      ({ schema, field }) => `${schema}.${field}`
+    );
+    expect([...new Set(pairs)].sort()).toEqual(
+      [
+        ...TREE_PAIRS,
+        "AgentMessageV2.body",
+        "ArtifactReferenceV2.excerpt",
+        "ArtifactV2.markdown",
+        "AskV2.question",
+        "AskWriteV2.question",
+        "AskWriteV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
+        "CheckV2.text",
+        "CommentReadV2.body",
+        "CommentWriteResponseWithWriteAdvice.body",
+        "IssueMessageResponseWithWriteAdvice.body",
+        "IssueTreeNode.text",
+        "MeInboxAsk.question",
+        "MessageReadV2.body",
+        "MessageThreadV2.body",
+        "PostCorrectionV2.body",
+        "ReferenceRowV2.name",
+      ].sort()
+    );
+  });
+
+  test("a Going request still requires its words tree on the v2 create response", () => {
+    const path = "/api/v2/going-requests";
+    const pointer = schemaPointer(`trees-${v2.id}`, path, "post", "201");
+    const validate = withTrees.getSchema(pointer);
+    expect(validate, pointer).toBeDefined();
+    const request = {
+      author: { kind: "user", id: "alice" },
+      created_at: "2026-12-24T00:00:00Z",
+      ends_at: "2026-12-24T00:20:00Z",
+      id: "00000000-0000-4000-8000-000000000001",
+      project: "",
+      words: "Which **risk** comes first?",
+    };
+    const wordsTree = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "Which " },
+            { type: "text", text: "risk", marks: [{ type: "strong" }] },
+            { type: "text", text: " comes first?" },
+          ],
+        },
+      ],
+    };
+    expect(validate?.({ ...request, words_tree: wordsTree })).toBe(true);
+    expect(validate?.(request)).toBe(false);
+    expect(validate?.({ ...request, words_tree: { type: "doc", content: [] } })).toBe(false);
+    const har: Har = {
+      log: {
+        entries: [
+          answered("POST", `${recordedOrigin}${path}`, 201, { ...request, words_tree: wordsTree }),
+        ],
+      },
+    };
+    expect(() => checkContract(har, "going-request.har")).toThrow("reads alone of /api/v2");
+    expect(normalise(har, recordedOrigin).log.entries).toEqual([]);
   });
 
   test("every condition on a demand names a pair the contract declares", () => {

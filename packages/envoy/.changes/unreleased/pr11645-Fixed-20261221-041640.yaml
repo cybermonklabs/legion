@@ -46,6 +46,8 @@ body: |-
   the delivery reconcile and 8 of the pull-request intake; token mints, installation lookups,
   grant reads, each result's record's read-through and the process's other GitHub calls, those
   of the CI and merge window reconciles among them, come on top (`packages/envoy/ARCHITECTURE.md`).
+  The intake's history deadline also bounds a late installation-token mint, leaving the handler
+  time to write the incomplete head after that mint ends.
 
   A results read whose caller leaves before its 40 s deadline, as the Legion daemon's 10 s reads
   do, keeps the answers of the reads of its result commits' pull requests that were under way: they
@@ -97,9 +99,11 @@ body: |-
   lease and however many rows keep failing, those rows no longer hold back the rest, and failing
   unread rows no longer take the turn of the rows a raised rule offers. This build's next write that
   starts the row's reads anew clears the failure (an upsert that lays a later read time or another
-  head, a stamp, or a mark that leaves the row unread); a write that lays no new read time keeps
-  it, a stamp of the release before ends it through the read time it writes, and a rate limit
-  writes none. A refusal of the history, pull request or repository can end that retry without
+  head, a refusal stamp, or a mark that leaves the row unread); a write that lays no new read time
+  keeps it, a stamp of the release before ends it through the read time it writes, and a rate limit
+  writes none. An open parent's transient failure keeps its failure time beside its checked time,
+  so a results read can retry it before the parent's hourly background read without treating it
+  as a refusal. A refusal of the history, pull request or repository can end that retry without
   proving the credit. A previous-release write at rule 18 is not selected again solely by
   that release's rule arm. Neither the up files of the migrations `20261224055601` to
   `20261224055605` nor a

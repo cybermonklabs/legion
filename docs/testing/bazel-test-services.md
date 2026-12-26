@@ -53,7 +53,13 @@ Without either opt-in, `tests3` keeps its container route.
 
 `clickhouse_migrated` starts the event store's ClickHouse server from `//bazel/clickhouse:state_migrated`, the directories of a server to which a build action, `telemetrytest/cmd/storestate`, applied the store's migrations, once for each set of migrations.
 `clickhouse_before_starting_state` does the same with the migrations older than one version.
-Each sets `TELEMETRY_CLICKHOUSE_STATE`, so the first `telemetrytest.Start` in the test binary keeps that store instead of clearing it, and its `Migrate` applies nothing that the state holds.
-The server starts once around the whole binary, so a later `Start` in it, such as a repeat under `-test.count`, clears and makes the store as on an empty server.
+Each sets `TELEMETRY_CLICKHOUSE_STATE` and the concrete `TELEMETRY_CLICKHOUSE_SERVICE` it owns.
+Independent leases of a prebuilt service keep its declared snapshot's schema and migration history, but no table, user or other change from a preceding lease.
+The fixture holds one lease until its test cleanup ends; an overlapping direct or shared-store lease is refused before it can reset either server or streams.
+Later independent leases stop and start the owned single-server service through its controller, on the same endpoints and a fresh private copy of the snapshot.
+Each lease recreates the notification streams; `WithoutCI` leaves the CI stream absent.
+For a prebuilt service, `KeepStore` explicitly keeps the preceding ClickHouse state instead of restoring the snapshot, without keeping its NATS streams.
+`EmptyStore` instead resets ClickHouse to an empty schema with no migration history; a proof of applying every version uses it rather than inheriting already-recorded versions.
 The built state turns off `fsync_after_insert` and `fsync_part_directory`, which the migrations set on each of the store's tables so that production acknowledges only rows a crash keeps: no test of the state crashes its server, and on a build node whose disk other pods keep busy each of those syncs waits behind their writes.
 `clickhouse` starts an empty server, on which each test applies the migrations itself.
+Empty-server and two-replica fault restarts retain their data and never restore a snapshot.

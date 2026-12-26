@@ -91,16 +91,19 @@ func TestALegacyWaitForAnAgentIsHeldOverTheDeployAndStartsOnceItsAgentIsFree(t *
 	waited := time.Now().Add(-time.Hour).UTC()
 	version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: architect, GivenAt: waited.Add(-time.Hour)}
-	running := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+	running := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
 	tasks := []record.PlanTask{
 		{Issue: key, Generation: 1, Task: "x", PlanVersion: 1, BlockText: "Do x.", State: record.TaskRunning, Place: running},
 		{Issue: key, Generation: 1, Task: "y", PlanVersion: 1, BlockText: "Do y.", State: record.TaskRunning, Place: running},
 		{Issue: key, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Do z.", Needs: []string{"x", "y"}, State: record.TaskWaiting},
 	}
 	steps := record.NameAgents(nil, []record.KeyName{{Name: "k", AgentKey: "k", Generation: 1}}, nil, []record.PlanStep{
-		{Issue: key, Generation: 1, Task: "x", Position: 1, Role: "tester", AgentKey: "k", Type: planmodel.TypeTesting},
-		{Issue: key, Generation: 1, Task: "y", Position: 1, Role: "tester", AgentKey: "k", Type: planmodel.TypeTesting},
-		{Issue: key, Generation: 1, Task: "z", Position: 1, Role: "reviewer", Type: planmodel.TypeReview},
+		{Issue: key, Generation: 1, Task: "x", Position: 1, Role: "implementer", Type: planmodel.TypeImplementation},
+		{Issue: key, Generation: 1, Task: "x", Position: 2, Role: "tester", AgentKey: "k", Type: planmodel.TypeTesting},
+		{Issue: key, Generation: 1, Task: "y", Position: 1, Role: "implementer", Type: planmodel.TypeImplementation},
+		{Issue: key, Generation: 1, Task: "y", Position: 2, Role: "tester", AgentKey: "k", Type: planmodel.TypeTesting},
+		{Issue: key, Generation: 1, Task: "z", Position: 1, Role: "implementer", Type: planmodel.TypeImplementation},
+		{Issue: key, Generation: 1, Task: "z", Position: 2, Role: "reviewer", Type: planmodel.TypeReview},
 	})
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
@@ -122,6 +125,23 @@ func TestALegacyWaitForAnAgentIsHeldOverTheDeployAndStartsOnceItsAgentIsFree(t *
 			}
 			if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets",
 				Number: 44 + i, Task: task, Generation: 1, Branch: branch, HeadSHA: "head-" + task, Failing: []string{}}); err != nil {
+				return err
+			}
+			preparation := stored.Steps[task][0]
+			worker, err := claim.AgentToken(project, key, preparation.AgentName())
+			if err != nil {
+				return err
+			}
+			preparedAt := waited.Add(-time.Minute)
+			run, err := records.StartRun(ctx, tx, row.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1},
+				record.RunStart{Claim: worker, StartedAt: preparedAt, Record: func(ref record.StepRef) record.StepRecord {
+					return record.StepRecord{ID: workflow.StepID(key, 1, ref.Place(), ref.Starts()), Task: task, Step: 1, Kind: record.PlaceStep,
+						Role: preparation.Role, Type: string(preparation.Type), Agent: string(worker), Generation: 1, StartedAt: &preparedAt}
+				}})
+			if err != nil {
+				return err
+			}
+			if _, _, err := records.EndRun(ctx, tx, run.Ref, "head-"+task); err != nil {
 				return err
 			}
 		}
@@ -165,7 +185,7 @@ func TestALegacyWaitForAnAgentIsHeldOverTheDeployAndStartsOnceItsAgentIsFree(t *
 	stepWait, mark := wait()
 	var opened int
 	if err := pool.QueryRow(ctx, `select count(*) from core_live_obligations where core = $1 and issue = $2 and generation = 1 and kind = 'start'
-		and subject = $3 and episode = $4`, workflowcore.Name, key, key+"/y/1/tester/agent-wait", mark).Scan(&opened); err != nil {
+		and subject = $3 and episode = $4`, workflowcore.Name, key, key+"/y/2/tester/agent-wait", mark).Scan(&opened); err != nil {
 		t.Fatalf("read the start obligation of y's wait: %v", err)
 	}
 	if stepWait != string(record.StepWaitAgent) || starts() != 0 || mark <= 0 || opened != 1 {

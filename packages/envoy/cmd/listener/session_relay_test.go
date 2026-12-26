@@ -1366,6 +1366,7 @@ func testPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T, pauseAtLea
 	standIn.claim(frames[2], otherKey)
 	standIn.reply(frames[4], bus.RelayReplyDone)
 	standIn.claim(frames[4], otherKey)
+	t.Logf("claim first handling for the retired publication: sequence=%d event_id=%s", target.seq, target.item.EventID)
 	standIn.claim(frames[1], claimKey)
 	lookup, cancel := context.WithTimeout(ctx, time.Second)
 	at, event, err := client.DirectSendReceivedAt(lookup, sessionID, target.message, 1, claimKey, targetToken)

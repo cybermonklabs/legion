@@ -132,6 +132,8 @@ export interface SurfaceSession {
   restart(): Promise<void>;
   moveAwayAndBack(): Promise<void>;
   settled(): Promise<void>;
+  release(): Promise<void>;
+  contextTiming(): Promise<{ readonly at: number }>;
   entries(): Promise<string[]>;
   shellRecord(): Promise<ShellCommandRecord[]>;
   until<T>(what: string, probe: () => T | undefined | Promise<T | undefined>): Promise<T>;
@@ -173,6 +175,8 @@ async function startSession(
     teardown
   );
   const shellRecordFile = path.join(root, "shell-record.jsonl");
+  const contextObserver = path.join(root, "context-timer-observer.ts");
+  const contextTimerRecord = path.join(root, "context-timer-record.jsonl");
   await prepare?.({ home, workspace });
 
   const turns: Turn[] = [];
@@ -231,6 +235,52 @@ async function startSession(
   await writeStandinProfile(home, base, config, {
     registered: noWindowModel ? [NO_WINDOW_MODEL.provider] : [],
   });
+  await Bun.write(
+    contextObserver,
+    `import { appendFileSync } from "node:fs";
+import { recordTimers } from ${JSON.stringify(import.meta.resolve("@legion/test-fixtures/timer-record"))};
+
+export default function (pi) {
+  let timer;
+  let at;
+  const write = (pending) => appendFileSync(
+    ${JSON.stringify(contextTimerRecord)},
+    JSON.stringify({ pending, at }) + "\\n"
+  );
+  const completed = (refreshed, completedTimer) => {
+    if (refreshed) at = Date.now();
+    if (timer === completedTimer) timer = undefined;
+    write(timer !== undefined);
+  };
+  const stopRecording = recordTimers(
+    [${JSON.stringify(path.join(import.meta.dir, "..", "extensions"))}],
+    (step) => {
+      if ("timer" in step && /\\bat refreshAgentStreamContext\\b/.test(new Error().stack ?? "")) {
+        timer = step.timer;
+        write(true);
+      } else if ("fired" in step && step.fired === timer) {
+        const fired = timer;
+        queueMicrotask(() => completed(true, fired));
+      }
+    }
+  );
+  const clear = globalThis.clearTimeout;
+  globalThis.clearTimeout = (handle) => {
+    const stack = new Error().stack ?? "";
+    const refreshed = /\\bat refreshAgentStreamContext\\b/.test(stack);
+    if (refreshed || /\\bat forgetAgentStreamContext\\b/.test(stack)) {
+      const cleared = timer;
+      queueMicrotask(() => completed(refreshed, cleared));
+    }
+    return clear(handle);
+  };
+  pi.on("session_shutdown", () => {
+    globalThis.clearTimeout = clear;
+    stopRecording();
+  });
+}
+`
+  );
 
   const responses = new Map<string, PromiseWithResolvers<Record<string, unknown>>>();
   const closed: { error?: unknown } = {};
@@ -239,6 +289,7 @@ async function startSession(
       binary,
       {
         extensions: [
+          ...(env.ENVOY_CONTEXT_FRAME_INTERVAL_MS === undefined ? [] : [contextObserver]),
           path.join(import.meta.dir, "..", "extensions", "envoy.ts"),
           ...(noWindowModel ? [path.join(import.meta.dir, "no-window-provider.ts")] : []),
         ],
@@ -495,6 +546,31 @@ async function startSession(
         closed
       );
     },
+    async release() {
+      const response = await session.command({ type: "get_state" });
+      if (!RpcStateSchema.parse(response.data).isSettled) {
+        for (const turn of turns) turn.reply([text("Case over.")]);
+        await session.until("the released session to settle", async () => {
+          for (const turn of turns) turn.reply([text("Case over.")]);
+          const state = await session.command({ type: "get_state" });
+          return RpcStateSchema.parse(state.data).isSettled ? true : undefined;
+        });
+      }
+      taken = turns.length;
+    },
+    async contextTiming() {
+      return await session.until("the context publisher's trailing callback to finish", async () => {
+        if (!(await Bun.file(contextTimerRecord).exists())) return undefined;
+        const record = await readFile(contextTimerRecord, "utf8");
+        if (!record.endsWith("\n")) return undefined;
+        const last = record.trimEnd().split("\n").at(-1);
+        if (last === undefined || last === "") return undefined;
+        const timing = z
+          .object({ pending: z.boolean(), at: z.number().optional() })
+          .parse(JSON.parse(last));
+        return !timing.pending && timing.at !== undefined ? { at: timing.at } : undefined;
+      });
+    },
     async entries() {
       const response = await session.command({ type: "get_state" });
       const file = RpcStateSchema.parse(response.data).sessionFile;
@@ -570,20 +646,19 @@ export async function framesFor(
 }
 
 export async function settledReading(session: SurfaceSession): Promise<Reading | undefined> {
-  await span(
-    CONTEXT_INTERVAL_MS,
-    "the timer a held reading arms falls due up to an interval after that reading, and its run " +
-      "sends no frame when the reading is unchanged: the publisher runs in the omp child, which " +
-      "reports no state for it, and no later action shows a frame it did not send"
-  );
-  await session.command({ type: "get_state" });
-  await session.command({ type: "get_state" });
-  await span(
-    CONTEXT_INTERVAL_MS,
-    "the interval that timer's run opened ends with no event: nothing the session publishes or " +
-      "answers marks it, and the only action whose effect shows it is the next reading, which is " +
-      "the caller's to take"
-  );
-  await session.flushed();
-  return contextFrames(session.frames).at(-1);
+  for (;;) {
+    const timing = await session.contextTiming();
+    const left = timing.at + CONTEXT_INTERVAL_MS - Date.now();
+    if (left > 0) {
+      await span(
+        left,
+        "the context publisher's observed run opened an interval whose end has no event; " +
+          "the next reading must arrive after that interval to publish immediately"
+      );
+    }
+    await session.flushed();
+    if ((await session.contextTiming()).at === timing.at) {
+      return contextFrames(session.frames).at(-1);
+    }
+  }
 }

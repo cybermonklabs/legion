@@ -484,7 +484,7 @@ export function AgentConversationPage({
           viewer={viewer?.kind === "user" ? viewer.login : undefined}
         />
       </ErrorBoundary>
-      <div className={`shrink-0 ${HIDDEN_WITH_KEYBOARD}`} ref={footerRef}>
+      <div className={`shrink-0 ${HIDDEN_WITH_KEYBOARD}`} data-agent-footer="" ref={footerRef}>
         {}
         <div
           className="mt-2 flex items-center gap-2 text-xs"

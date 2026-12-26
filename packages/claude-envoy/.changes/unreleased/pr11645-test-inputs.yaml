@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The Codex no-proc test target no longer creates empty selector targets for hook cases that
+  already run from separate test files. The remaining no-proc cases run together without the
+  obsolete name filters.
+time: 2026-12-26T03:30:00Z
+custom:
+  Issue: pr11645

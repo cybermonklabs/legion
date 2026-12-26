@@ -918,6 +918,29 @@ test("a scroll of the reader's that leaves an open panel less room than its leas
   }
 });
 
+test("an open panel stays inside the window when layout moves its anchor below it", async () => {
+  const user = userEvent.setup();
+  const view = render(<FlooredPanel parts />);
+  const trigger = screen.getByRole("button", { name: "Labels" });
+  const layout = { height: 900, pageEnd: 400, top: 350 };
+  const laid = layOutWindow(trigger, layout, true);
+  try {
+    await user.click(trigger);
+    const panel = screen.getByRole("dialog", { name: "Labels" });
+    layout.top = 1500;
+    view.rerender(<FlooredPanel parts />);
+    const top = Number.parseFloat(panel.style.top);
+    expect(trigger.getBoundingClientRect().top).toBeGreaterThan(window.innerHeight);
+    expect(top).toBeGreaterThanOrEqual(8);
+    expect(top + panel.offsetHeight).toBeLessThanOrEqual(window.innerHeight - 8);
+    expect(laid.page()).toBe(0);
+    expect(screen.getByRole("button", { name: "lab-12" })).toBeInTheDocument();
+  } finally {
+    laid.restore();
+    view.unmount();
+  }
+});
+
 function SplitFocusPanel({ separate }: { separate: boolean }) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLDivElement>(null);
