@@ -464,6 +464,15 @@ jobs:
   worker_image:
     if: github.event_name == 'push' || github.ref != 'refs/heads/main'
     runs-on: ubuntu-24.04
+    # The safety timeout, unchanged: it stops a hung run and is never raised. The retry ladder
+    # packages/daemon/docker/worker.Dockerfile installs (INFRA-1545 R1) is budgeted against it as
+    # follows, from events.ci_jobs_public over the last 7 days: this job's own maximum is 1364 s
+    # (22m44s) and its recent runs are 807-1137 s, so 1800 s leaves 436 s of headroom at the worst
+    # run measured. R1's case is recovery from about a minute of fast failures, which costs only
+    # the ladder's waits before the attempt that succeeds: 10, 30, 70 or 150 s, so the worst
+    # measured run plus a full set of waits is 1514 s and still fits. Exhausting a ladder is the
+    # other case and is not budgeted to fit: the longest, apk add at 5 x (420 + 5) + 150 = 2275 s,
+    # is only reached when a host stays down for that long, and this timeout is what ends it.
     timeout-minutes: 30
     permissions:
       contents: read
