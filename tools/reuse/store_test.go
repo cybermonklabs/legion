@@ -2,6 +2,8 @@ package reuse
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -1019,8 +1021,6 @@ func TestRecordSetOfKeepsItsOwnCopyOfTheRecordsItWasGiven(t *testing.T) {
 const (
 	scheduleStepBudget   = 400
 	maxSchedulePositions = 64
-	minSchedulePositions = 8
-	minAskedPositions    = 5
 	damagedRecordName    = "damaged.json"
 	scheduleAnswerHash   = "h"
 	scheduleOtherHash    = "x"
@@ -1073,6 +1073,7 @@ func (s *stepper) step(name string) {
 type scheduleFixture struct {
 	store  Store
 	damage func()
+	landed func() []string
 }
 
 type scheduleStore struct {
@@ -1099,36 +1100,84 @@ var scheduleStores = []scheduleStore{
 			return scheduleFixture{
 				store:  held,
 				damage: func() { writeRecordFile(t, root, damagedRecordName, "{not json") },
+				landed: func() []string { return filesOfTheUnit(t, root) },
 			}
 		},
 	},
 }
 
-type scheduleWorld struct {
-	name      string
-	holding   int
-	other     int
-	prior     bool
-	damaged   bool
-	questions []Question
+// recordShape is what a record read: each question, answered as the schedule's world answers it,
+// except the one at the place moved, which it answers otherwise. A shape that moves no read holds,
+// and one that reads nothing always does.
+type recordShape struct {
+	reads []Question
+	moved int
 }
 
-var (
-	oneRead  = []Question{fileQ}
-	twoReads = []Question{fileQ, declQ}
-)
+func holding(reads ...Question) recordShape { return recordShape{reads: reads, moved: -1} }
+
+func movedAtTheLast(reads ...Question) recordShape {
+	return recordShape{reads: reads, moved: len(reads) - 1}
+}
+
+func (s recordShape) record(run string) Record {
+	reads := make([]Read, 0, len(s.reads))
+	for i, q := range s.reads {
+		hash := scheduleAnswerHash
+		if i == s.moved {
+			hash = scheduleOtherHash
+		}
+		reads = append(reads, Read{Question: q, Answer: Answer{Hash: hash}})
+	}
+	return NewRecord(testUnit(), Result{Kind: ResultPass}, run, "commit-"+run, "full-suite", reads, true)
+}
+
+type scheduleWorld struct {
+	name    string
+	records []recordShape
+	prior   bool
+	damaged bool
+}
+
+var envQ = Question{Kind: "env", Name: fileQ.Name}
 
 var scheduleWorlds = []scheduleWorld{
-	{name: "one record that holds", holding: 1, questions: oneRead},
-	{name: "two records that hold and one that does not", holding: 2, other: 1, questions: oneRead},
-	{name: "two records an earlier cause withdrew", holding: 2, prior: true, questions: oneRead},
-	{name: "two records and a file the store cannot read", holding: 2, damaged: true, questions: oneRead},
-	{name: "two records that hold, each reading two questions", holding: 2, questions: twoReads},
+	{name: "one record that holds", records: []recordShape{holding(fileQ)}},
+	{name: "two records that hold and one that does not", records: []recordShape{holding(fileQ), holding(fileQ), movedAtTheLast(fileQ)}},
+	{name: "two records an earlier cause withdrew", records: []recordShape{holding(fileQ), holding(fileQ)}, prior: true},
+	{name: "two records and a file the store cannot read", records: []recordShape{holding(fileQ), holding(fileQ)}, damaged: true},
+	{name: "two records that hold, each reading two questions", records: []recordShape{holding(fileQ, declQ), holding(fileQ, declQ)}},
+	{name: "one record that read nothing", records: []recordShape{holding()}},
+	{name: "a record of each length, the longest of which does not hold at a question of the same name",
+		records: []recordShape{holding(), holding(fileQ), movedAtTheLast(fileQ, envQ)}},
+}
+
+func (w scheduleWorld) questions() []Question {
+	var all []Question
+	for _, shape := range w.records {
+		for _, q := range shape.reads {
+			if !slices.Contains(all, q) {
+				all = append(all, q)
+			}
+		}
+	}
+	return all
+}
+
+func (w scheduleWorld) late(moved bool) recordShape {
+	switch reads := w.questions(); {
+	case !moved:
+		return holding(reads...)
+	case len(reads) == 0:
+		return movedAtTheLast(fileQ)
+	default:
+		return movedAtTheLast(reads...)
+	}
 }
 
 func scheduleAnswers(world scheduleWorld) AnswerMap {
 	answers := AnswerMap{}
-	for _, q := range world.questions {
+	for _, q := range world.questions() {
 		answers[q] = Answer{Hash: scheduleAnswerHash}
 	}
 	return answers
@@ -1139,16 +1188,15 @@ type scheduleVariant struct {
 	cancel bool
 	atAsk  bool
 	every  bool
-	hash   string
-	least  int
+	moved  bool
 }
 
 var scheduleVariants = []scheduleVariant{
-	{name: "a record that holds arrives", hash: scheduleAnswerHash, least: minSchedulePositions},
-	{name: "a record that does not hold arrives", hash: scheduleOtherHash, least: minSchedulePositions},
-	{name: "the context is cancelled and a record that holds arrives", cancel: true, hash: scheduleAnswerHash, least: minSchedulePositions},
-	{name: "a record that holds arrives at every later step of that boundary", every: true, hash: scheduleAnswerHash, least: minSchedulePositions},
-	{name: "the context is cancelled at the first question and a record that holds arrives", atAsk: true, hash: scheduleAnswerHash, least: minAskedPositions},
+	{name: "a record that holds arrives"},
+	{name: "a record that does not hold arrives", moved: true},
+	{name: "the context is cancelled and a record that holds arrives", cancel: true},
+	{name: "a record that holds arrives at every later step of that boundary", every: true},
+	{name: "the context is cancelled at the first question and a record that holds arrives", atAsk: true},
 }
 
 type scheduleResult struct {
@@ -1188,17 +1236,14 @@ func runSchedule(t *testing.T, kind scheduleStore, world scheduleWorld, variant 
 	}
 	fix := kind.open(t, root, run.step)
 	holds := map[RecordID]bool{}
-	fixtureRecord := func(name, hash string) Record {
-		rec := recordReading(name, hash, world.questions...)
-		holds[rec.ID] = hash == scheduleAnswerHash
+	fixtureRecord := func(name string, shape recordShape) Record {
+		rec := shape.record(name)
+		holds[rec.ID] = shape.moved < 0
 		return rec
 	}
 	existing := []Record{}
-	for i := range world.holding {
-		existing = append(existing, fixtureRecord("held-"+strconv.Itoa(i), scheduleAnswerHash))
-	}
-	for i := range world.other {
-		existing = append(existing, fixtureRecord("other-"+strconv.Itoa(i), scheduleOtherHash))
+	for i, shape := range world.records {
+		existing = append(existing, fixtureRecord("held-"+strconv.Itoa(i), shape))
 	}
 	mustAdd(t, fix.store, existing...)
 	unreadable := 0
@@ -1239,7 +1284,7 @@ func runSchedule(t *testing.T, kind scheduleStore, world scheduleWorld, variant 
 		if variant.cancel && !stop(step) {
 			return
 		}
-		rec := fixtureRecord("late-"+strconv.Itoa(len(added)), variant.hash)
+		rec := fixtureRecord("late-"+strconv.Itoa(len(added)), world.late(variant.moved))
 		if err := fix.store.Add(writing, rec); err != nil {
 			fail("the record that arrives at that step: %v", err)
 			return
@@ -1256,6 +1301,15 @@ func runSchedule(t *testing.T, kind scheduleStore, world scheduleWorld, variant 
 	marked, err := fix.store.Invalidate(ctx, testUnit(), asking, secondScheduleCause)
 	run.armed = false
 	res.fired, res.boundary, res.trace = run.fired, run.boundary, run.trace
+	placed := scheduled{records: slices.Clone(existing), holds: holds, files: unreadable, cancelAt: cancelled, atAsk: variant.atAsk}
+	for range existing {
+		placed.arrival = append(placed.arrival, -1)
+	}
+	placed.records = append(placed.records, added...)
+	placed.arrival = append(placed.arrival, addedAt...)
+	if want := placed.steps(); !run.over && !slices.Equal(run.trace, want) {
+		fail("it stepped through\n%v, want\n%v", run.trace, want)
+	}
 	if run.fired == 0 {
 		return res
 	}
@@ -1353,12 +1407,110 @@ func runSchedule(t *testing.T, kind scheduleStore, world scheduleWorld, variant 
 			fail("the store no longer holds the record of %s", rec.Run)
 		}
 	}
-	for _, q := range world.questions {
+	for _, q := range world.questions() {
 		if asked := answers.asked[q]; asked > 1 || (finished && asked != 1) {
-			fail("it asked the question %s of the records %d times, want once", q.Name, asked)
+			fail("it asked the question %+v of the records %d times, want once", q, asked)
+		}
+	}
+	if fix.landed != nil {
+		want := []string{}
+		for _, rec := range slices.Concat(existing, added) {
+			want = append(want, string(rec.ID)+".json")
+		}
+		for id := range inv {
+			want = append(want, "invalid/"+string(id)+".json")
+		}
+		if world.damaged {
+			want = append(want, damagedRecordName)
+		}
+		slices.Sort(want)
+		if got := fix.landed(); !slices.Equal(got, want) {
+			fail("the files under its root are %v, want %v, each beside the records of the unit", got, want)
 		}
 	}
 	return res
+}
+
+type scheduled struct {
+	records  []Record
+	arrival  []int
+	holds    map[RecordID]bool
+	files    int
+	cancelAt int
+	atAsk    bool
+}
+
+// steps is the whole trace an invalidation must leave under one schedule, worked out from what the
+// schedule placed and never from the trace: a scan and a listing for each pass, a read for each
+// file listed, an answer for each record not seen before, and a withdrawal for each of those that
+// holds, until a pass finds no new record, the passes are used up, or the context is cancelled.
+func (s scheduled) steps() []string {
+	trace := []string{}
+	cancelled, asked := false, false
+	emit := func(name string) {
+		cancelled = cancelled || !s.atAsk && len(trace) == s.cancelAt
+		trace = append(trace, name)
+	}
+	pass := func(seen map[RecordID]bool) (again bool) {
+		emit(stepScan)
+		listed := []Record{}
+		for i, rec := range s.records {
+			if s.arrival[i] < len(trace) {
+				listed = append(listed, rec)
+			}
+		}
+		slices.SortFunc(listed, func(a, b Record) int { return strings.Compare(string(a.ID), string(b.ID)) })
+		emit(stepListed)
+		for range len(listed) + s.files {
+			emit(stepRead)
+		}
+		withdraw := 0
+		for _, rec := range listed {
+			if cancelled || seen[rec.ID] {
+				continue
+			}
+			seen[rec.ID], again = true, true
+			if s.atAsk && !asked && len(rec.Reads) > 0 {
+				asked, cancelled = true, true
+			}
+			emit(stepAnswered)
+			if s.holds[rec.ID] {
+				withdraw++
+			}
+		}
+		for range withdraw {
+			if !cancelled {
+				emit(stepWithdraw)
+			}
+		}
+		return again && !cancelled
+	}
+	seen := map[RecordID]bool{}
+	for passes := 0; passes <= invalidationRescans && pass(seen); passes++ {
+	}
+	emit(stepReturn)
+	return trace
+}
+
+func filesOfTheUnit(t *testing.T, root string) []string {
+	t.Helper()
+	name := sha256.Sum256([]byte(`test|//pkg:target|pkg|TestX`))
+	home := hex.EncodeToString(name[:])
+	held := filepath.Join(root, home[:2], home)
+	files := []string{}
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		under, err := filepath.Rel(held, path)
+		files = append(files, filepath.ToSlash(under))
+		return err
+	})
+	if err != nil {
+		t.Fatalf("the files under %s: %v", root, err)
+	}
+	slices.Sort(files)
+	return files
 }
 
 type cancellingAnswers struct {
@@ -1399,7 +1551,10 @@ func TestInvalidateUnderEverySchedule(t *testing.T) {
 				continue
 			}
 			for _, variant := range scheduleVariants {
-				positions := 0
+				if variant.atAsk && len(world.questions()) == 0 {
+					continue
+				}
+				positions, ends := 0, 0
 				var last []string
 				for at := range maxSchedulePositions {
 					total++
@@ -1413,6 +1568,7 @@ func TestInvalidateUnderEverySchedule(t *testing.T) {
 						seen[name] = true
 					}
 					if res.fired == 0 {
+						ends = len(res.trace)
 						break
 					}
 					if at > 0 && !slices.Equal(last[:at], res.trace[:at]) {
@@ -1431,9 +1587,9 @@ func TestInvalidateUnderEverySchedule(t *testing.T) {
 					violations = append(violations, fmt.Sprintf("%s: %s, %s: the walk stopped at its cap of %d positions, so it enumerated no boundary past that",
 						kind.name, world.name, variant.name, maxSchedulePositions))
 				}
-				if positions < variant.least {
-					violations = append(violations, fmt.Sprintf("%s: %s, %s: the walk enumerated %d schedules, want at least %d",
-						kind.name, world.name, variant.name, positions, variant.least))
+				if finished := positions < maxSchedulePositions; finished && positions != ends {
+					violations = append(violations, fmt.Sprintf("%s: %s, %s: the walk blocked %d steps of an invalidation that takes %d",
+						kind.name, world.name, variant.name, positions, ends))
 				}
 			}
 		}

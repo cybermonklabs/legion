@@ -13,6 +13,9 @@
 // carries is held to the records and the unreadable names it was built from, in that order, so a
 // set that hands back fewer records than it was given cannot quietly shrink the bound.
 //
+// One tier is read from the types and not named here: Fields holds the requests that differ from
+// a few starting ones in one place, for every place the type of a request has.
+//
 // Each freshness value of the bound carries the verdict R12 gives it, written here from the
 // requirement one value at a time, so the harness and the decision cannot agree by sharing a
 // reading of it. A value marked stricter is one R12's words do not refuse and the decision does,
@@ -67,6 +70,11 @@ const (
 	// Misbehaving holds every ordered pair of record classes under each caller that changes what
 	// it handed over, answers one question twice differently, or hands over nothing.
 	Misbehaving = Callers * Classes * Classes
+	// Fields holds the starting requests of fields.go and each request that differs from one of
+	// them in one place: a field, an element more or less of a list or a map, an element beside a
+	// changed copy of itself, or two neighbours swapped. The places are read from the type of a
+	// request, so the count moves with the types, and a type that gains a field moves it.
+	Fields = 8236
 	// Triples holds every ordered triple of record classes, over three questions.
 	Triples = 2 * Classes * Classes * Classes
 	// Empty holds every request with no record at all, over every world of the three questions,
@@ -77,7 +85,7 @@ const (
 	// Pairs holds every request with two records, over a reduced space of one record.
 	Pairs = 2 * PairWorlds * PairShapes * PairShapes
 
-	Product = Refused + Misbehaving + Triples + Empty + Singles + Pairs
+	Product = Refused + Misbehaving + Fields + Triples + Empty + Singles + Pairs
 )
 
 const (
@@ -96,7 +104,7 @@ type freshness struct {
 var (
 	kinds = []reuse.UnitKind{reuse.UnitTest, reuse.UnitModuleBuild, reuse.UnitPipelineStage, reuse.UnitAnalysisStep}
 
-	questions = []reuse.Question{{Kind: "decl", Name: "q0"}, {Kind: "decl", Name: "q1"}, {Kind: "decl", Name: "q2"}}
+	questions = []reuse.Question{{Kind: "decl", Name: "q0"}, {Kind: "file", Name: "q0"}, {Kind: "decl", Name: "q1"}}
 
 	answers = []reuse.Answer{
 		{Absent: true},
@@ -126,7 +134,7 @@ var (
 		{value: reuse.Freshness{Newest: decided.Add(-eightDays - time.Nanosecond), Complete: true, Now: decided}},
 		{value: reuse.Freshness{Newest: decided.Add(time.Nanosecond), Complete: true, Now: decided}, stricter: true},
 		{value: reuse.Freshness{Newest: decided, Complete: false, Now: decided}},
-		{value: reuse.Freshness{Newest: decided.Add(-time.Hour), Complete: true, Now: noTime}, stricter: true},
+		{value: reuse.Freshness{Newest: decided, Complete: true, Now: noTime}, stricter: true},
 		noRun,
 	}
 	tierFreshnesses = []freshness{oneRun, noRun}
@@ -143,8 +151,10 @@ type Walker struct {
 	pairs       [2][]candidate
 	classes     [3][]candidate
 	refused     map[reuse.UnitKind][]reuse.Record
-	refusedByID map[reuse.RecordID]reuse.Record
+	refusedByID map[reuse.RecordID][]reuse.Record
 	holding     map[reuse.UnitKind]reuse.Record
+	fields      [][]reuse.Request
+	content     map[reuse.RecordID]reuse.Record
 
 	faults sync.Mutex
 	fault  error
@@ -156,14 +166,15 @@ type Walker struct {
 func New() (*Walker, error) {
 	w := &Walker{
 		refused:     map[reuse.UnitKind][]reuse.Record{},
-		refusedByID: map[reuse.RecordID]reuse.Record{},
+		refusedByID: map[reuse.RecordID][]reuse.Record{},
 		holding:     map[reuse.UnitKind]reuse.Record{},
+		content:     map[reuse.RecordID]reuse.Record{},
 	}
 	for _, kind := range kinds {
 		w.singles = append(w.singles, w.space(kind, "run-0", results, readLists(answers, 2)))
 		w.refused[kind] = w.refusedRecords(kind)
 		for _, bad := range w.refused[kind] {
-			w.refusedByID[bad.ID] = bad
+			w.refuse(bad)
 		}
 		w.holding[kind] = w.build(asked(kind), results[0], "run-9", "commit", trustedWriter, nil, true)
 	}
@@ -173,7 +184,8 @@ func New() (*Walker, error) {
 	for at := range w.classes {
 		w.classes[at] = w.classRecords(fmt.Sprintf("run-%d", at))
 	}
-	return w, errors.Join(w.fault, checkFreshnesses(), w.checkAxes(), w.checkStoredForm())
+	w.fields = w.fieldRequests()
+	return w, errors.Join(w.fault, checkFreshnesses(), w.checkAxes(axes{callers: callers, tierFreshnesses: tierFreshnesses}), w.checkStoredForm())
 }
 
 func (w *Walker) failed(err error) {
@@ -239,7 +251,16 @@ func straddlesTheLimit() bool {
 	return false
 }
 
-func (w *Walker) checkAxes() error {
+type axes struct {
+	callers         []func(*reuse.Request)
+	tierFreshnesses []freshness
+}
+
+func (w *Walker) checkAxes(held axes) error {
+	changed := 0
+	for _, group := range w.fields {
+		changed += len(group)
+	}
 	gaps := []error{
 		distinct("unit kinds", kinds),
 		sized("unit kinds", len(kinds), Kinds),
@@ -251,8 +272,8 @@ func (w *Walker) checkAxes() error {
 		sized("answers of a pair", len(pairAnswers), PairAnswers),
 		distinct("results", results),
 		sized("results", len(results), Results),
-		distinct("tier freshness values", values(tierFreshnesses)),
-		sized("tier freshness values", len(tierFreshnesses), TierFreshnesses),
+		distinct("tier freshness values", values(held.tierFreshnesses)),
+		sized("tier freshness values", len(held.tierFreshnesses), TierFreshnesses),
 		distinct("worlds", keys(worlds(answers), worldKey)),
 		distinct("worlds of three questions", keys(worldsOfThree(answers), worldKey)),
 		distinct("read lists", keys(readLists(answers, 2), readsLine)),
@@ -261,8 +282,9 @@ func (w *Walker) checkAxes() error {
 		sized("worlds of three questions", len(worldsOfThree(answers)), ThreeWorlds),
 		sized("read lists", len(readLists(answers, 2)), ReadLists),
 		sized("read lists of a pair", len(readLists(pairAnswers, 1)), PairReadLists),
-		distinct("misbehaving callers", w.callerKeys()),
-		sized("misbehaving callers", len(callers), Callers),
+		distinct("misbehaving callers", w.callerKeys(held.callers)),
+		sized("misbehaving callers", len(held.callers), Callers),
+		sized("requests that differ from a starting one in one place", changed, Fields),
 	}
 	for _, kind := range kinds {
 		gaps = append(gaps, distinct("record units of a "+string(kind), keys(recordUnits(kind), unitKey)),
@@ -346,7 +368,7 @@ func (w *Walker) Walk(visit func(reuse.Request) bool) (int, error) {
 		stopped = !visit(req)
 		return !stopped
 	}
-	_ = w.walkRefused(send) && w.walkMisbehaving(send) && w.walkTriples(send) &&
+	_ = w.walkRefused(send) && w.walkMisbehaving(send) && w.walkFields(send) && w.walkTriples(send) &&
 		w.walkEmpty(send) && w.walkSingles(send) && w.walkPairs(send)
 	if !stopped && visited != Product {
 		return visited, fmt.Errorf("the walk visited %d requests, the bound declares %d", visited, Product)
@@ -784,7 +806,7 @@ var callers = []func(*reuse.Request){
 	},
 }
 
-func (w *Walker) callerKeys() []string {
+func (w *Walker) callerKeys(callers []func(*reuse.Request)) []string {
 	all := make([]string, 0, len(callers))
 	for _, misbehave := range callers {
 		req := w.request(reuse.UnitTest, oneRun, everyAnswer("h0"), w.classes[0][0], w.classes[1][0])

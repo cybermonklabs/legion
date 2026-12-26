@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/sjawhar/legion/tools/reuse"
 )
@@ -17,7 +18,8 @@ import (
 // `absent`, or `#` and the answer's hash, so no hash is read as the absent answer. A record is
 // `<complete>:<result kind>~<result hash>:<reads>`, and records are joined by `;`. Every value a
 // request carries is escaped before it is written, so none can hold a character that separates
-// one field from the next: each such character becomes `%` and a letter of its own.
+// one field from the next: each such character becomes `%` and a letter of its own. A byte that is
+// no part of a UTF-8 character, which the oracle could not read, becomes `%b` and its two digits.
 func (w *Walker) Line(req reuse.Request) string {
 	var records []string
 	for _, rec := range w.presented(req) {
@@ -48,8 +50,7 @@ func (w *Walker) readable(req reuse.Request) bool {
 		return false
 	}
 	return !slices.ContainsFunc(req.Records.Records(), func(rec reuse.Record) bool {
-		bad, named := w.refusedByID[rec.ID]
-		return named && sameRecord(bad, rec)
+		return slices.ContainsFunc(w.refusedByID[rec.ID], func(bad reuse.Record) bool { return sameRecord(bad, rec) })
 	})
 }
 
@@ -73,7 +74,7 @@ func testPass(rec reuse.Record) bool {
 
 func (w *Walker) insideLimit(value reuse.Freshness) bool {
 	for _, f := range freshnesses {
-		if f.value == value {
+		if f.value.Complete == value.Complete && f.value.Newest == value.Newest && f.value.Now == value.Now {
 			return f.inside
 		}
 	}
@@ -180,18 +181,22 @@ func token(a reuse.Answer) string {
 }
 
 func escape(field string) string {
-	if !strings.ContainsAny(field, delimiters) {
+	if !strings.ContainsAny(field, delimiters) && utf8.ValidString(field) {
 		return field
 	}
 	var escaped strings.Builder
 	escaped.Grow(2 * len(field))
-	for i := range len(field) {
-		if at := strings.IndexByte(delimiters, field[i]); at >= 0 {
+	for i := 0; i < len(field); {
+		char, size := utf8.DecodeRuneInString(field[i:])
+		if char == utf8.RuneError && size == 1 {
+			fmt.Fprintf(&escaped, "%%b%02x", field[i])
+		} else if at := strings.IndexByte(delimiters, field[i]); at >= 0 {
 			escaped.WriteByte('%')
 			escaped.WriteByte(escapes[at])
-			continue
+		} else {
+			escaped.WriteString(field[i : i+size])
 		}
-		escaped.WriteByte(field[i])
+		i += size
 	}
 	return escaped.String()
 }
@@ -203,7 +208,7 @@ func (w *Walker) Describe(req reuse.Request) string {
 		req.Unit, req.Freshness, trustedBy(req.Trust), req.Answers, worldLine(req), req.Records.Unreadable())
 	for _, rec := range req.Records.Records() {
 		_, withdrawn := req.Invalid[rec.ID]
-		_, refused := w.refusedByID[rec.ID]
+		refused := slices.ContainsFunc(w.refusedByID[rec.ID], func(bad reuse.Record) bool { return sameRecord(bad, rec) })
 		fmt.Fprintf(&b, "\n  record unit=%q result=%s~%q complete=%t writer=%q withdrawn=%t refused=%t reads=[%s]",
 			rec.Unit, rec.Result.Kind, rec.Result.Hash, rec.Complete, rec.Writer, withdrawn, refused, readsLine(rec.Reads))
 	}

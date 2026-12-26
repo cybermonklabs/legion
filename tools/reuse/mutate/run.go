@@ -28,7 +28,7 @@ type Snapshot struct {
 	Dir   string
 	Files map[string]string
 }
-
+var snapshotPackages = []string{"reuse", "reuse/internal/fields", "reuse/proof", "reuse/proof/enum", "reuse/mutate"}
 var snapshotPackages = []string{"reuse", "reuse/proof", "reuse/proof/enum", "reuse/mutate"}
 
 func takeSnapshot(root, dir string) (*Snapshot, error) {

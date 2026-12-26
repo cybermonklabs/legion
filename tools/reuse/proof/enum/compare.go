@@ -22,11 +22,19 @@ var ErrDisagree = errors.New("the shipped decision and the proved rule disagree"
 // Comparison is what a comparison saw. Requests is how many requests of its partition it decided
 // and Walked how many the walk visited, which is every request of the bound whatever the
 // partition. Reasons is how many requests each reason answered, counted from the decisions made.
+// Classes is how many requests sent a line of each class, counted from the lines read back and
+// never from the requests; a line that holds no record counts under NoRecordSent.
 type Comparison struct {
 	Requests int
 	Walked   int
 	Reasons  map[reuse.Reason]int
+	Classes  map[string]int
 	Proved   map[string]Outcome
+}
+
+type instruments struct {
+	line   func(reuse.Request) string
+	decide func(reuse.Request) reuse.Decision
 }
 
 type sighting struct {
@@ -77,12 +85,22 @@ func (p Part) Requests() int {
 // is what the tier before it leaves; the partition says which of them this comparison decides.
 // It fails when the partition did not hold the number of requests it declares, so a walk that
 // visits another number of requests than the bound declares cannot pass as a partition of it.
+//
+// Each line is read back and held to the request it was rendered from, and the class it gives to
+// the class of that request, so a line that leaves out or changes what its request holds fails
+// here, also where the proved rule and the decision would still agree over it.
 func (w *Walker) Compare(part Part, known map[string]Outcome, prove func(lines []string) ([]Outcome, error)) (Comparison, error) {
+	return w.compare(instruments{line: w.Line, decide: reuse.Decide}, part, known, prove)
+}
+
+func (w *Walker) compare(using instruments, part Part, known map[string]Outcome, prove func(lines []string) ([]Outcome, error)) (Comparison, error) {
 	if part.Of < 1 || part.Index < 1 || part.Index > part.Of {
 		return Comparison{}, fmt.Errorf("part %d of %d is no partition of the bound", part.Index, part.Of)
 	}
 	unproved := map[sighting]string{}
 	reasons := map[reuse.Reason]int{}
+	classes := map[string]int{}
+	inputs := map[string]lineInput{}
 	var fault error
 	at, decided := 0, 0
 	walked, err := w.Walk(func(req reuse.Request) bool {
@@ -91,12 +109,12 @@ func (w *Walker) Compare(part Part, known map[string]Outcome, prove func(lines [
 			return true
 		}
 		decided++
-		line := w.Line(req)
+		line := using.line(req)
 		early := ""
 		if editsWhatItHandedOver(req) {
 			early = w.Describe(req)
 		}
-		decision, err := w.Decide(req)
+		decision, err := w.decideBy(using.decide, req)
 		describe := func() string {
 			if early != "" {
 				return early
@@ -108,6 +126,20 @@ func (w *Walker) Compare(part Part, known map[string]Outcome, prove func(lines [
 			return false
 		}
 		reasons[decision.Reason]++
+		input, held := inputs[line]
+		if !held {
+			if input, err = readLine(line); err == nil {
+				inputs[line] = input
+			}
+		}
+		if err == nil {
+			err = w.matches(input, req)
+		}
+		if err != nil {
+			fault = fmt.Errorf("the line %q is not the line of its request: %w\n%s", line, err, describe())
+			return false
+		}
+		classes[input.class]++
 		outcome := outcomeOf(decision)
 		if proved, answered := known[line]; answered {
 			if outcome != proved {
@@ -120,7 +152,7 @@ func (w *Walker) Compare(part Part, known map[string]Outcome, prove func(lines [
 		}
 		return true
 	})
-	seen := Comparison{Requests: decided, Walked: walked, Reasons: reasons}
+	seen := Comparison{Requests: decided, Walked: walked, Reasons: reasons, Classes: classes}
 	if err := errors.Join(err, w.failure(), fault); err != nil {
 		return seen, err
 	}

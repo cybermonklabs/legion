@@ -73,13 +73,13 @@ func TestControlHonestRestated(t *testing.T) {
 
 // TestControlReadsOnlyTheLastRecord is the negative control the approved check names: a decision
 // changed to read only the last record. It takes the first request of the bound that carries
-// more than one readable record under a caller that neither moves what it answers nor edits what
-// it handed over, and holds the comparison's own check of a decision to refusing the decision
-// that such a reader gives — the shipped decision over a store holding the last record and no
-// other, which is what Decide returns once its loop over the records is cut to the last one —
-// while it accepts the shipped decision for that same request. The comparison calls that check
-// on every request it decides, so a decision that skips the records before the last one cannot
-// walk the bound unnoticed.
+// several readable records, the last of them another than the first, under a caller that neither
+// moves what it answers nor edits what it handed over, and holds the comparison's own check of a
+// decision to refusing the decision that such a reader gives — the shipped decision over a store
+// holding the last record and no other, which is what Decide returns once its loop over the
+// records is cut to the last one — while it accepts the shipped decision for that same request.
+// The comparison calls that check on every request it decides, so a decision that skips the
+// records before the last one cannot walk the bound unnoticed.
 func TestControlReadsOnlyTheLastRecord(t *testing.T) {
 	t.Parallel()
 	walker, err := enum.New()
@@ -99,7 +99,7 @@ func TestControlReadsOnlyTheLastRecord(t *testing.T) {
 		t.Fatalf("the walk of the bound: %v", err)
 	}
 	if place == 0 {
-		t.Fatal("no request of the bound carries more than one readable record, so the control has nothing to read")
+		t.Fatal("no request of the bound carries two readable records that differ, so the control has nothing to read")
 	}
 	if err := walker.CheckDecision(found, reuse.Decide(found)); err != nil {
 		t.Fatalf("the comparison refuses the shipped decision of the request at place %d of the walk: %v", place, err)
@@ -115,7 +115,7 @@ func TestControlReadsOnlyTheLastRecord(t *testing.T) {
 
 func severalRecordsAndPlainCaller(req reuse.Request) bool {
 	records := req.Records.Records()
-	if len(records) < 2 || len(req.Records.Unreadable()) > 0 {
+	if len(records) < 2 || records[0].ID == records[len(records)-1].ID || len(req.Records.Unreadable()) > 0 {
 		return false
 	}
 	if slices.ContainsFunc(records, func(rec reuse.Record) bool { return rec.Valid() != nil }) {

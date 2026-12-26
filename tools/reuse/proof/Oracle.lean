@@ -18,7 +18,8 @@ hash joined by `~`, and `<reads>` has the shape of `<world>`.
 
 A kind, a name and a hash are written escaped: each character that separates one field from the
 next — `%`, tab, newline, `,`, `=`, `;`, `:`, `~`, `_` — is written as `%` and a letter of its
-own. This program holds every field to that form and refuses a line that is not in it, so a
+own, and a byte that is no part of a UTF-8 character as `%b` and its two hexadecimal digits. This
+program holds every field to that form and refuses a line that is not in it, so a
 renderer and this parser that drift apart fail here instead of agreeing on a case neither of them
 was given.
 
@@ -35,8 +36,16 @@ def unescaped (c : Char) : Option Char := escapes.lookup c
 
 def separator (c : Char) : Bool := escapes.any (fun e => e.2 == c)
 
+def digit (c : Char) : Option Nat := "0123456789abcdef".toList.idxOf? c
+
 def unescapes : List Char → Option (List Char)
   | [] => some []
+  | '%' :: 'b' :: high :: low :: rest => do
+    let byte := (← digit high) * 16 + (← digit low)
+    if byte < 128 then none
+    else do
+      let tail ← unescapes rest
+      some (Char.ofNat byte :: tail)
   | '%' :: c :: rest => do
     let held ← unescaped c
     let tail ← unescapes rest

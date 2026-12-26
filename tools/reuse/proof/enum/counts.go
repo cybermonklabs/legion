@@ -15,7 +15,17 @@ const (
 )
 
 // RequiredClasses are the classes of case that each need ClassFloor cases.
-var RequiredClasses = []string{"reused", "answer-differs", "incomplete", "no-record", "no-record-of-the-unit"}
+var RequiredClasses = []string{classReused, classDiffers, classIncomplete, "no-record", "no-record-of-the-unit"}
+
+// NoRecordSent is the class of a line that holds no record. The line does not say why it holds
+// none; its request does.
+const NoRecordSent = "no-record-sent"
+
+const (
+	classReused     = "reused"
+	classDiffers    = "answer-differs"
+	classIncomplete = "incomplete"
+)
 
 // RequiredCombos are the combinations of which each must occur.
 var RequiredCombos = []string{
@@ -141,11 +151,11 @@ func (w *Walker) Class(req reuse.Request) string {
 	case len(presented) == 0:
 		return "gated"
 	case winner(req, presented) >= 0:
-		return "reused"
+		return classReused
 	case slices.ContainsFunc(presented, func(rec reuse.Record) bool { return rec.Complete }):
-		return "answer-differs"
+		return classDiffers
 	default:
-		return "incomplete"
+		return classIncomplete
 	}
 }
 

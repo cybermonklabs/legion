@@ -453,7 +453,7 @@ var requestType = reflect.TypeOf(Request{})
 func copyFixture() (Request, Record) {
 	differing := passRecord([]Read{{Question: qFile, Answer: Answer{Hash: "gone"}}}, "weekly", true, "r-stale")
 	invalidated := passRecord([]Read{{Question: qFile, Answer: Answer{Hash: "f1"}}}, "weekly", true, "r-invalidated")
-	holding := passRecord([]Read{{Question: qFile, Answer: Answer{Hash: "f1"}}}, "full-suite", true, "r-holding")
+	holding := passRecord(holdingReads(), "full-suite", true, "r-holding")
 	req := baseRequest(differing, invalidated, holding)
 	req.Trust = TrustedWriters{"weekly", "full-suite"}
 	req.Invalid = Invalidations{invalidated.ID: {Run: "weekly-9", Reason: "withdrawn under the decision"}}
@@ -482,12 +482,12 @@ var trustShapes = []struct {
 	}},
 }
 
-// TestEveryCallerValueIsCopied changes everything behind each field of a request from inside the
-// first callback a decision makes into its caller, once from its first question and once from the
-// first writer it asks the trust about, and holds the decision to the one the request as given
-// decides. Two fields are the caller's to move from inside a trust, and the test holds the
-// decision to following them: the answers, which a decision asks after the trust and does not
-// copy, and the trust itself, which may move its answer for the next writer.
+// TestEveryCallerValueIsCopied changes everything behind each field of a request from inside each
+// call a decision makes into its caller, at each question it asks and each writer it asks the
+// trust about, and holds the decision to the one the request as given decides. Two fields are the
+// caller's to move, and the test holds the decision to following them: the answers of a question
+// not asked yet, which a decision asks when it needs them and does not copy, and the trust of a
+// writer not asked about yet.
 func TestEveryCallerValueIsCopied(t *testing.T) {
 	t.Parallel()
 	for _, shape := range trustShapes {
@@ -532,22 +532,29 @@ func everyCallerValueIsCopied(t *testing.T, shape func(Request) Request) {
 				t.Fatalf("%s changed before the decision still decides %s, so a decision that read the caller's value could not fail this subtest", field.Name, decisionText(blind))
 			}
 			for _, driver := range copyDrivers {
-				req := shape(firstReturn(copyFixture()))
-				fired := driver.install(&req, heldField(&req, i))
-				got := Decide(req)
-				if !fired() {
-					t.Fatalf("the decision never asked %s, so nothing changed %s while it ran", driver.name, field.Name)
+				counted := shape(firstReturn(copyFixture()))
+				count := driver.install(&counted, 0, nil)
+				Decide(counted)
+				calls := count()
+				if calls < 2 {
+					t.Fatalf("the decision calls %s %d times, so no call comes after another one's edit", driver.name, calls)
 				}
-				if slices.Contains(driver.reaches, field.Name) {
-					if reflect.DeepEqual(got, want) {
-						t.Fatalf("%s changed %s while the decision ran and it still decides %s, so %s no longer has to be left out of what a decision copies",
-							driver.name, field.Name, decisionText(got), field.Name)
+				for call := 1; call <= calls; call++ {
+					req := shape(firstReturn(copyFixture()))
+					target := heldField(&req, i)
+					driver.install(&req, call, func() { changeBehind(target, "") })
+					got := Decide(req)
+					if driver.follows(field.Name, call == calls) {
+						if reflect.DeepEqual(got, want) {
+							t.Fatalf("call %d of %s changed %s while the decision ran and it still decides %s, so %s no longer has to be left out of what a decision copies",
+								call, driver.name, field.Name, decisionText(got), field.Name)
+						}
+						continue
 					}
-					continue
-				}
-				if !reflect.DeepEqual(got, want) {
-					t.Fatalf("%s changed %s while the decision ran and it decides %s, want %s, the decision of the request it was given",
-						driver.name, field.Name, decisionText(got), decisionText(want))
+					if !reflect.DeepEqual(got, want) {
+						t.Fatalf("call %d of %s changed %s while the decision ran and it decides %s, want %s, the decision of the request it was given",
+							call, driver.name, field.Name, decisionText(got), decisionText(want))
+					}
 				}
 			}
 		})
@@ -557,50 +564,109 @@ func everyCallerValueIsCopied(t *testing.T, shape func(Request) Request) {
 func firstReturn(req Request, _ Record) Request { return req }
 
 type mutatingAnswers struct {
-	from    Answers
-	target  reflect.Value
-	mutated bool
+	from  Answers
+	call  int
+	calls int
+	edit  func()
 }
 
 func (m *mutatingAnswers) Answer(q Question) Answer {
 	answer := m.from.Answer(q)
-	if !m.mutated {
-		m.mutated = true
-		changeBehind(m.target, "")
+	m.calls++
+	if m.calls == m.call {
+		m.edit()
 	}
 	return answer
 }
 
+// copyDrivers are the calls a decision makes into its caller. follows names the fields that an
+// edit made from inside a call still moves, given whether the call is the last of its kind: the
+// answers of the questions not asked yet, and the trust of the writers not asked about yet.
 var copyDrivers = []struct {
 	name    string
-	install func(req *Request, target reflect.Value) func() bool
-	reaches []string
+	install func(req *Request, call int, edit func()) (calls func() int)
+	follows func(field string, last bool) bool
 }{
-	{name: "the answers", install: func(req *Request, target reflect.Value) func() bool {
-		midway := &mutatingAnswers{from: req.Answers, target: target}
+	{name: "the answers", install: func(req *Request, call int, edit func()) func() int {
+		midway := &mutatingAnswers{from: req.Answers, call: call, edit: edit}
 		req.Answers = midway
-		return func() bool { return midway.mutated }
-	}},
-	{name: "the trust", reaches: []string{"Answers", "Trust"}, install: func(req *Request, target reflect.Value) func() bool {
-		midway := &mutatingTrust{from: req.Trust, target: target}
+		return func() int { return midway.calls }
+	}, follows: func(field string, last bool) bool { return field == "Answers" && !last }},
+	{name: "the trust", install: func(req *Request, call int, edit func()) func() int {
+		midway := &mutatingTrust{from: req.Trust, call: call, edit: edit}
 		req.Trust = midway
-		return func() bool { return midway.mutated }
-	}},
+		return func() int { return midway.calls }
+	}, follows: func(field string, last bool) bool { return field == "Answers" || field == "Trust" && !last }},
 }
 
 type mutatingTrust struct {
-	from    Trust
-	target  reflect.Value
-	mutated bool
+	from  Trust
+	call  int
+	calls int
+	edit  func()
 }
 
 func (m *mutatingTrust) Trusted(writer string) bool {
 	trusted := m.from.Trusted(writer)
-	if !m.mutated {
-		m.mutated = true
-		changeBehind(m.target, "")
+	m.calls++
+	if m.calls == m.call {
+		m.edit()
 	}
 	return trusted
+}
+
+type nilTakingTrust struct{ writers []string }
+
+func (n *nilTakingTrust) Trusted(writer string) bool {
+	return n != nil && slices.Contains(n.writers, writer)
+}
+
+type nilTakingAnswers struct{ world AnswerMap }
+
+func (n *nilTakingAnswers) Answer(q Question) Answer {
+	if n == nil {
+		return Answer{Hash: "f1"}
+	}
+	return n.world.Answer(q)
+}
+
+// TestANilPointerBehindATrustOrAnAnswersNeverGivesAReuse hands a decision an interface that is not
+// nil and holds a nil pointer, which is its caller's error: one whose methods take a nil receiver,
+// a trust that then trusts nobody and answers that then answer truly, and one whose methods do
+// not. A decision that runs the unit and one that panics both hold; a reuse is wrong. The record
+// read a question as absent, so a decision that took the nil pointer for no answers would reuse it,
+// as the last case shows it does for an interface that is nil.
+func TestANilPointerBehindATrustOrAnAnswersNeverGivesAReuse(t *testing.T) {
+	t.Parallel()
+	rec := passRecord([]Read{{Question: qFile, Answer: Answer{Absent: true}}}, "full-suite", true, "r1")
+	for name, tc := range map[string]struct {
+		change func(*Request)
+		reuse  bool
+	}{
+		"a trust that takes a nil receiver":      {change: func(req *Request) { req.Trust = (*nilTakingTrust)(nil) }},
+		"a trust that does not":                  {change: func(req *Request) { req.Trust = (*TrustedWriters)(nil) }},
+		"answers that take a nil receiver":       {change: func(req *Request) { req.Answers = (*nilTakingAnswers)(nil) }},
+		"answers that do not":                    {change: func(req *Request) { req.Answers = (*AnswerMap)(nil) }},
+		"both, neither of which takes one":       {change: func(req *Request) { req.Trust, req.Answers = (*TrustedWriters)(nil), (*AnswerMap)(nil) }},
+		"no answers at all, which reads absent":  {change: func(req *Request) { req.Answers = nil }, reuse: true},
+		"a trust and answers that hold a record": {change: func(*Request) {}, reuse: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			req := baseRequest(rec)
+			req.Answers = AnswerMap{}
+			tc.change(&req)
+			dec, panicked := Decision{}, any(nil)
+			func() {
+				defer func() { panicked = recover() }()
+				dec = Decide(req)
+			}()
+			if dec.Reuse != tc.reuse {
+				t.Errorf("the decision is reuse=%t for %q, want reuse=%t", dec.Reuse, dec.Reason, tc.reuse)
+			}
+			t.Logf("reuse=%t for %q, panic: %v", dec.Reuse, dec.Reason, panicked)
+		})
+	}
 }
 
 func decisionText(dec Decision) string {

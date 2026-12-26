@@ -14,6 +14,10 @@ import (
 // what it handed over, is put back as the walk made it, so one request may be decided more than
 // once and each decision sees what the walk sent.
 func (w *Walker) Decide(req reuse.Request) (reuse.Decision, error) {
+	return w.decideBy(reuse.Decide, req)
+}
+
+func (w *Walker) decideBy(decide func(reuse.Request) reuse.Decision, req reuse.Request) (reuse.Decision, error) {
 	if moving, ok := req.Answers.(*movingAnswers); ok {
 		clear(moving.asked)
 	}
@@ -24,7 +28,7 @@ func (w *Walker) Decide(req reuse.Request) (reuse.Decision, error) {
 		editing.edited = false
 	}
 	if !editsWhatItHandedOver(req) {
-		decision := reuse.Decide(req)
+		decision := decide(req)
 		return decision, w.CheckDecision(req, decision)
 	}
 	unit := slices.Clone(req.Unit.Name)
@@ -37,7 +41,7 @@ func (w *Walker) Decide(req reuse.Request) (reuse.Decision, error) {
 		rec.Reads = slices.Clone(rec.Reads)
 		held[i] = rec
 	}
-	decision := reuse.Decide(req)
+	decision := decide(req)
 	copy(req.Unit.Name, unit)
 	restoreTrust(req.Trust, trust)
 	if req.Invalid != nil {
