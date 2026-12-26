@@ -73,7 +73,11 @@ export function useReadingViewLanding({
   reach: (element: HTMLElement, act: (element: HTMLElement) => void) => void;
   viewRef: RefObject<HTMLElement | null>;
 }): (id: string, target?: ReadingViewTarget) => void {
-  const pending = useLeavingWatch<{ id: string; target: ReadingViewTarget }>();
+  const pending = useLeavingWatch<{
+    id: string;
+    target: ReadingViewTarget;
+    scroller?: HTMLElement;
+  }>();
   const [, requestLanding] = useState(0);
   useLayoutEffect(() => {
     const want = pending.held();
@@ -90,6 +94,7 @@ export function useReadingViewLanding({
       if (
         active !== null &&
         active !== document.body &&
+        active !== want.scroller &&
         closestMatching(active, ROW_SELECTOR) === null
       ) {
         pending.take();
@@ -111,7 +116,17 @@ export function useReadingViewLanding({
   });
   return (id, target = READING_VIEW_SCROLLER) => {
     if (!columns || target.kind === "option") {
-      pending.start({ id, target }, (node) => {
+      const active = document.activeElement;
+      const scroller =
+        id === openId &&
+        target.kind === "option" &&
+        active instanceof HTMLElement &&
+        active.matches(PANE_SCROLLER_SELECTOR) &&
+        viewRef.current?.contains(active)
+          ? active
+          : undefined;
+      pending.start({ id, target, scroller }, (node) => {
+        if (node === scroller) return true;
         const row = node instanceof Element ? closestMatching(node, ROW_SELECTOR) : null;
         return row !== null && (!columns || row.getAttribute("data-inbox-row") === id);
       });

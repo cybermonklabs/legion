@@ -3152,11 +3152,14 @@ function InboxBody({
           : (closestMatching(document.activeElement, "[data-ask-card]") ?? answerHand());
   const pendingOptionAsk = () => {
     const id = paneSelection.paneId;
-    return mode === "columns" &&
+    const onSelectedStop =
+      mode === "reading"
+        ? document.activeElement === paneScroller()
+        : mode === "columns" && focusedRow()?.dataset.inboxRow === id;
+    return onSelectedStop &&
       !composing &&
       id !== undefined &&
       !paneIsBehind() &&
-      focusedRow()?.dataset.inboxRow === id &&
       inHand(PANE_DOCUMENT_LOADING_SELECTOR) !== null &&
       focusedOptionCount() > 0
       ? id

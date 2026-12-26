@@ -3,7 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
-import { setLiveSessions } from "./agents";
+import { openAgents, setLiveSessions } from "./agents";
 import { createAsk, createComment, createIssue, createProject, getInbox, patchIssue } from "./api";
 import { recordClipboard } from "./clipboard";
 import { indexedBlockAsk } from "./editor";
@@ -11,6 +11,7 @@ import { listTrigger, pickFromList } from "./filters";
 import { clearAssigneeFilter, closeAssigneeFilter, pickAssignee } from "./inbox-filter";
 import { inboxList, inboxPane, inboxRow, paneScroller, selectedRow, selectRow } from "./inbox-pane";
 import { decisionBlock } from "./inbox-reading-pane";
+import { pressOnceTheShellListens } from "./keyboard";
 import {
   agentRowId,
   replyRowId,
@@ -696,60 +697,82 @@ test("l moves the focus into the reading pane, the keyboard scrolls the document
   }
 });
 
-// SLOW(>=2s): index a real decision block, then exercise the same options in all Inbox layouts.
-test("0 chooses Other on a decision before its document read settles", async ({ page }) => {
-  const options = Array.from({ length: 9 }, (_, index) => `Window ${index + 1}`);
-  const block = "loading-window";
-  await createProject({ key: "KEYS", name: "Keyboard controls" });
-  const issue = await createIssue({
-    project: "KEYS",
-    spec: decisionBlock(block, "Which replay window should we use?", options).join("\n"),
-    title: "Pending replay",
-  });
-  const ask = await indexedBlockAsk(issue.key, block);
-  expect(ask.options).toHaveLength(9);
-  for (const width of [390, 1023, 1024]) {
-    await test.step(`${width} px`, async () => {
-      const intercepted = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      await page.setViewportSize({ height: 900, width });
-      await page.route(
-        `**/api/v1/artifacts/${issue.primary_artifact_id}/text`,
-        async (route) => {
-          intercepted.resolve();
-          await release.promise;
-          await route.continue();
-        },
-        { times: 1 }
-      );
-      const row = inboxRow(page, ask.id);
-      const card = page.getByTestId(`ask-${ask.id}`);
-      const other = card.getByRole("radio", { name: "Other", exact: true });
-      try {
-        await page.goto("/");
-        await expect(row).toBeVisible();
-        if (width >= 1024) {
-          await selectRow(page, ask.id);
-          await intercepted.promise;
-        }
-        await row.focus();
-        await expect(row).toBeFocused();
-        await expect(other).toHaveCount(0);
-        await page.keyboard.press("0");
-        await intercepted.promise;
-        await expect(other).toHaveCount(0);
-      } finally {
-        release.resolve();
-      }
-      await expect(other).toBeChecked();
-      const answer = card.locator("[data-ask-answer]");
-      await expect(answer).toBeFocused();
-      await answer.fill("");
-      await page.keyboard.type("Use the new window.");
-      await expect(answer).toHaveValue("Use the new window.");
+const heldReadCases = [
+  { width: 390, origin: "list" },
+  { width: 1023, origin: "list" },
+  { width: 1024, origin: "split pane" },
+  { width: 390, origin: "open reading view" },
+  { width: 1023, origin: "open reading view" },
+  { width: 1024, origin: "drawer" },
+] as const;
+
+for (const { width, origin } of heldReadCases) {
+  // SLOW(>=2s): use a fresh indexed decision and hold the browser's real document request.
+  test(`0 chooses Other on a decision before its document read settles at ${width} from ${origin}`, async ({
+    page,
+  }) => {
+    await createProject({ key: "KEYS", name: "Keyboard controls" });
+    const options = Array.from({ length: 9 }, (_, index) => `Window ${index + 1}`);
+    const block = "loading-window";
+    const issue = await createIssue({
+      project: "KEYS",
+      spec: decisionBlock(block, "Which replay window should we use?", options).join("\n"),
+      title: "Pending replay",
     });
-  }
-});
+    const ask = await indexedBlockAsk(issue.key, block);
+    expect(ask.options).toHaveLength(9);
+    const intercepted = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    await page.setViewportSize({ height: 900, width });
+    const text = new RegExp(`/api/v1/artifacts/${issue.primary_artifact_id}/text(?:\\?|$)`);
+    await page.route(
+      text,
+      async (route) => {
+        intercepted.resolve();
+        await release.promise;
+        await route.continue();
+      },
+      { times: 1 }
+    );
+    const row = inboxRow(page, ask.id);
+    const card = page.getByTestId(`ask-${ask.id}`);
+    const other = card.getByRole("radio", { name: "Other", exact: true });
+    const answer = card.locator("[data-ask-answer]");
+    try {
+      if (origin === "drawer") {
+        await openAgents(page);
+        await pressOnceTheShellListens(page, "i");
+        await expect(page.getByRole("dialog", { name: "Inbox" })).toBeVisible();
+      } else {
+        await page.goto("/");
+      }
+      await expect(row).toBeVisible();
+      if (origin === "open reading view" || origin === "split pane") {
+        await selectRow(page, ask.id);
+      }
+      if (origin !== "list") await intercepted.promise;
+      if (origin === "drawer") await expect(other).not.toBeChecked();
+      else await expect(other).toHaveCount(0);
+      const stop = origin === "open reading view" ? page.getByTestId("inbox-pane-scroller") : row;
+      await stop.focus();
+      await expect(stop).toBeFocused();
+      await page.keyboard.press("0");
+      await intercepted.promise;
+      if (origin === "drawer") {
+        await expect(other).toBeChecked();
+        await expect(answer).toBeFocused();
+      } else {
+        await expect(other).toHaveCount(0);
+      }
+    } finally {
+      release.resolve();
+    }
+    await expect(other).toBeChecked();
+    await expect(answer).toBeFocused();
+    await page.keyboard.type("Use the new window.");
+    await expect(answer).toHaveValue("Use the new window.");
+  });
+}
 
 // SLOW(>=2s): index a real decision block, then exercise the same options in all Inbox layouts.
 test("k-other-key: nine picks the ninth option and zero picks Other and focuses its draft", async ({
