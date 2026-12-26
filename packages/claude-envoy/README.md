@@ -921,7 +921,7 @@ every third-party package they inline, written from Bun's metafile by
   file that is executable but no script a skill runs by its path, a symlink or a file named with a
   space, or a bundle `BUNDLE_ENTRYPOINTS` no longer names, fails there instead of failing every
   release on main. The `//packages/claude-envoy:pack` target
-  (`tests/pack-check.sh`) runs the build's private-name check public-only over the tarball it packs;
+  (`tests/pack-check.sh`) runs the build's private-name check public-only over the Claude tarball it packs;
   the release runs it with the deployment's term list in
   the `claude_names` and `codex_names` steps of `worker-image.yaml`'s `publish` job, after the
   packed artifacts are downloaded, since no job that runs dependency code holds that list.
