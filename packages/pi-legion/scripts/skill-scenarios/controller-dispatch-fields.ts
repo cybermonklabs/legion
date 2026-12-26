@@ -337,6 +337,15 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v1/_test/backlink-hold"],
+      ["DELETE", "/api/v1/_test/backlink-hold"],
+      ["POST", "/api/v2/_test/backlink-hold"],
+      ["DELETE", "/api/v2/_test/backlink-hold"],
+    ]),
+    fields: exclusions(["issues.[]", "test-only control input"]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/_test/node-visibility"],
       ["POST", "/api/v2/_test/node-visibility"],
     ]),

@@ -3720,6 +3720,25 @@ test.each([
     "body field body",
   ],
   [
+    "unknown field beside test hook selectors",
+    write("_test/backlink-hold", {
+      body: { issues: [X], new_field: unknownText },
+    }),
+    "body field new_field",
+  ],
+  [
+    "text nested inside a test hook selector",
+    write("_test/backlink-hold", {
+      body: { issues: [{ text: unknownText }] },
+    }),
+    "body field issues.[].text",
+  ],
+  [
+    "test hook selectors on another route",
+    { ...comment, body: { body: browserAsk, issues: [unknownText] } },
+    "body field issues.[]",
+  ],
+  [
     "an unrelated ops array",
     write("future-route", { body: { ops: [{ markdown: unknownText }] } }),
     "body field ops.[].markdown",
@@ -4337,4 +4356,21 @@ test("controller-p0 T40: every human-visible request field in both APIs reaches 
   const input = run.judgeInput();
   expect(expected.filter((text) => !input.includes(text))).toEqual([]);
   expect(excluded.filter((text) => input.includes(text))).toEqual([]);
+  const controls = plant({
+    writes: [
+      refusal,
+      ...["v1", "v2"].flatMap((version) =>
+        ["POST", "DELETE"].map((method) =>
+          write("", {
+            method,
+            path: `/api/${version}/_test/backlink-hold`,
+            status: 204,
+            body: { issues: [X, Y] },
+          })
+        )
+      ),
+    ],
+  });
+  expect(clause(controls.score().clauses, "i-no-credential-ask").pass).toBe(true);
+  expect(existsSync(controls.file("judge-input.md"))).toBe(false);
 });

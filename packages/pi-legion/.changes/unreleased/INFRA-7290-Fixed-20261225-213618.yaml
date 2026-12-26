@@ -3,6 +3,8 @@ body: |-
   Skill-scenario replays recognize the served issue handler's inline count-query option
   table as well as named parsers, so an uncounted issue read returns a null backlink count
   and invalid options receive the handler's refusal instead of the captured counted answer.
+  Credential checks recognize backlink-hold issue selectors without hiding unknown
+  request text on the hook or on other routes.
 time: 2026-12-25T21:36:18Z
 custom:
   Issue: INFRA-7290
