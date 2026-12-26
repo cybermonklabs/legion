@@ -2,6 +2,14 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":defs.bzl", "postgres_server")
 
+exports_files(
+    [
+        "pg_ready.sh",
+        "pg_server.sh",
+    ],
+    visibility = ["//bazel/tools:__pkg__"],
+)
+
 alias(
     name = "postgres",
     actual = select({
@@ -88,13 +96,17 @@ sh_binary(
     data = [
         ":locale",
         ":postgres",
+        "//bazel/sh:runtime",
     ],
 )
 
 sh_binary(
     name = "pg_ready",
     srcs = ["pg_ready.sh"],
-    data = [":postgres"],
+    data = [
+        ":postgres",
+        "//bazel/sh:runtime",
+    ],
 )
 
 postgres_server(

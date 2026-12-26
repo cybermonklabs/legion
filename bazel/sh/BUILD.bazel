@@ -1,5 +1,6 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load(":runtime.bzl", "bash_runtime")
 
 exports_files(
     [
@@ -12,6 +13,15 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+bash_runtime(
+    name = "runtime",
+    bash = select({
+        "@platforms//os:linux": "@dispatch_script_shells//:bash",
+        "//conditions:default": None,
+    }),
+    visibility = ["//visibility:public"],
+)
+
 exports_files(
     ["test-path.sh"],
     visibility = ["//bazel/tools:__pkg__"],
@@ -20,12 +30,17 @@ exports_files(
 sh_binary(
     name = "test_path",
     srcs = ["test-path.sh"],
+    data = [":runtime"],
 )
 
 sh_binary(
     name = "test_path_ci",
     srcs = ["test-path.sh"],
-    data = [":test_path_refuse"],
+    data = [
+        ":runtime",
+        ":test_path_refuse",
+    ],
+    visibility = ["//bazel/tools:__pkg__"],
 )
 
 cc_binary(

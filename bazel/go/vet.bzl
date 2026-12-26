@@ -287,6 +287,7 @@ def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, ta
         data = tag_sources + [
             "//bazel/go:go_build_tags.py",
             "//bazel/go:vet-tag-sets.sh",
+            "//bazel/sh:runtime",
         ],
     )
     with_tools_test(

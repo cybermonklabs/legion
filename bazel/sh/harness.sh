@@ -1,4 +1,13 @@
-#!/usr/bin/env bash
+#!/bin/sh
+# shellcheck shell=bash
+legion_runfiles=${TEST_SRCDIR:-${RUNFILES_DIR:-$0.runfiles}}
+if [ -n "${TEST_SRCDIR:-}${RUNFILES_DIR:-}${TEST_TARGET:-}${RUNFILES_MANIFEST_FILE:-}" ] || [ -d "$legion_runfiles" ]; then
+  # shellcheck source=/dev/null
+  . "$legion_runfiles/_main/bazel/sh/runtime.sh" || exit
+  legion_bash_bootstrap "$@"
+elif [ -z "${BASH_VERSION:-}" ] || [ "${BASH##*/}" = sh ]; then
+  exec bash "$0" "$@"
+fi
 set -euo pipefail
 
 usage='usage: harness.sh [--parts <list flag> [--deadline <NAME>]] <harness from the root> [<argument>...]'

@@ -44,6 +44,11 @@
 #
 # Usage (the target's args):
 #   wrapper.sh [--tagged <tagged-tests> <tag> <package directory>] [--shard <index> <count>] [--check <check>] <inner> [<argument>...]
+legion_runfiles=${TEST_SRCDIR:-${RUNFILES_DIR:-$0.runfiles}}
+if [ -n "${TEST_SRCDIR:-}${RUNFILES_DIR:-}${TEST_TARGET:-}${RUNFILES_MANIFEST_FILE:-}" ] || [ -d "$legion_runfiles" ]; then
+  # shellcheck source=/dev/null
+  . "$legion_runfiles/_main/bazel/sh/runtime.sh" || exit
+fi
 set -eu
 
 usage='usage: wrapper.sh [--tagged <tagged-tests> <tag> <package directory>] [--shard <index> <count>] [--check <check>] [--native <adapter runfile>] <inner> [<argument>...]'

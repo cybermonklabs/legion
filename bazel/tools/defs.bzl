@@ -288,14 +288,14 @@ def tools_refusal(tools):
     return ""
 
 def tool_attributes(tools):
-    """Returns the data and env with which with-tools.sh runs the named tools. Two named tools
+    """Returns the shared entry runtime and the data and env for the named tools. Two named tools
     that set one variable (PGBIN, which postgresql and postgresql_server both set) are refused:
     the later would silently win, and both bin/ directories would be on PATH. So is a tool named
     without the tools its struct requires (tools_refusal)."""
     refusal = tools_refusal(tools)
     if refusal:
         fail(refusal)
-    data = []
+    data = ["//bazel/sh:runtime"]
     path = []
     files = {}
     dirs = {}

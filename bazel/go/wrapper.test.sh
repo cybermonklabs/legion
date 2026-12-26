@@ -6,6 +6,14 @@ wrapper=$script_dir/wrapper.sh
 work=$(mktemp -d "${TEST_TMPDIR:-/tmp}/wrapper.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
+mkdir -p "$work/_main/bazel/sh"
+ln -s "${TEST_SRCDIR:?}/_main/bazel/sh/runtime.sh" "$work/_main/bazel/sh/runtime.sh"
+for entry in "$TEST_SRCDIR"/*; do
+  [ "${entry##*/}" = _main ] || ln -s "$entry" "$work/${entry##*/}"
+done
+if [ -d "$TEST_SRCDIR/_main/bazel/sh/runtime" ]; then
+  ln -s "$TEST_SRCDIR/_main/bazel/sh/runtime" "$work/_main/bazel/sh/runtime"
+fi
 mkdir "$work/clock" "$work/outputs"
 mkfifo "$work/ready" "$work/hold"
 exec 3<>"$work/ready" 4<>"$work/hold"
@@ -123,3 +131,18 @@ if filter_wrapper '' '-test.run=^TestDoesNotExist$' >"$work/filter.out" 2>"$work
   exit 1
 fi
 grep -qxF 'wrapper.sh: //fixture:go_test: no tests matched filter ^TestDoesNotExist$' "$work/filter.err"
+
+if [ "$(uname -s)" = Linux ]; then
+  runtime_wrapper=$(readlink -f "$work/_main/bazel/sh/runtime/bin/bash")
+  export EXPECTED_BASH_ELF="${runtime_wrapper%/bin/bash}/root/usr/bin/bash"
+  cat >"$work/bash-env" <<'SH'
+if [ ! /proc/$$/exe -ef "$EXPECTED_BASH_ELF" ]; then
+  printf 'check used the host Bash\n' >&2
+  exit 91
+fi
+SH
+  env PATH=/usr/bin:/bin BASH_ENV="$work/bash-env" TEST_TIMEOUT=30 \
+    "$wrapper" "$work/inner"
+  env PATH=/usr/bin:/bin BASH_ENV="$work/bash-env" TEST_TIMEOUT=30 \
+    "$wrapper" --check "$work/check" "$work/inner"
+fi

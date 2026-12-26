@@ -4,4 +4,5 @@ body: |-
   By-hand database measurements are separate run targets, and the native test Job identifies their selectors without counting them as ordinary CI coverage.
   Cipher's job-control tests observe child stop reports under tracing, and the broker reread helper uses the shared deadline reserve.
   Cipher renewal scenarios have a separate normal-budget test part, and approver revocation fixtures omit unrelated pending requests.
+  Shared Bazel launchers activate declared Bash before deadlines, services and post-test checks.
 time: 2026-12-25T21:15:00Z

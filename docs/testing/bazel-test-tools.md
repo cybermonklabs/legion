@@ -161,6 +161,21 @@ Tool declaration alone does not install or start a service.
 With `--config=ci`, cacheable tests start with a fixed system path.
 `bazel/sh/test-path.sh` prevents managed tool names from resolving to the runner's copies; targets declare those tools to put their runfiles first.
 An `external` test can inherit the caller's path because Bazel does not reuse its result.
+
+The shared `//bazel/sh:test_path` and `test_path_ci` launchers start with a POSIX bootstrap.
+On Linux, `//bazel/sh:runtime` resolves the existing checksum-pinned `@dispatch_script_shells//:bash` from declared runfiles, puts its launcher first on `PATH`, and runs each Bash entry under that interpreter.
+The shared deadline, tools, harness, checkout, Python-test, Go-service and PostgreSQL startup/readiness entries carry the same runtime for independent launches, including an alternate `--run_under`.
+The POSIX Go public wrapper keeps its interpreter and activates that `PATH` before it runs its binary or checks.
+The CI path sentinel still selects the undeclared-tool refusals; the declared Bash directory stays ahead of them, and service and backend checks inherit it.
+The Debian Bash launcher starts with `/bin/sh` and execs its pinned Bash directly, so it does not look itself up through `env bash`; the other Debian tools retain their existing `argv[0]` handling.
+The `DISPATCH_TEST_BASH` and `DISPATCH_TEST_BUSYBOX` tool variables still name their original pinned runfiles.
+Only Linux selects that runtime: Darwin retains its existing Bash from `PATH` and resolves no Linux ELF.
+Source-script invocations outside a Bazel or runfiles environment retain the caller's Bash from `PATH`.
+A test or runfiles environment with no declared bootstrap or launcher fails instead of falling back to host Bash.
+Bazel's own test setup precedes this `--run_under` boundary and is unchanged.
+The initial POSIX shell and the pinned Bash's compatible host loader and libraries are still host prerequisites.
+`host-runtime.json` records the resolved host-library byte digests; it does not copy those libraries or provide a self-contained runtime or a new glibc compatibility guarantee.
+
 Declare what a cacheable test reads as a Bazel input, and use test-owned services for servers it needs.
 Connection addresses configure connections; they do not establish that a server belongs to the test.
 

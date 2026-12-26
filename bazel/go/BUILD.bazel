@@ -138,7 +138,10 @@ sh_test(
     name = "wrapper_test",
     size = "small",
     srcs = ["wrapper.test.sh"],
-    data = ["wrapper.sh"],
+    data = [
+        "wrapper.sh",
+        "//bazel/sh:runtime",
+    ],
 )
 
 exports_files(

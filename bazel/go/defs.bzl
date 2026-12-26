@@ -458,7 +458,7 @@ def model_go_case_cap(name, case_caps):
             "LEGION_MODELS_GO_EXEC": "$(rlocationpath %s)" % _GO_WRAPPER,
             "LEGION_GO_CASE_ADAPTER": "$(rlocationpath %s)" % adapter,
         },
-        [_GO_WRAPPER, adapter],
+        [_GO_WRAPPER, adapter, "//bazel/sh:runtime"],
         case_caps,
     )
 

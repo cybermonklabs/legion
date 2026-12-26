@@ -11,8 +11,7 @@
 # `check`'s PASS/FAIL line is this script's own stdout — the CI log; the last case runs the guard
 # over that captured log.
 #
-# Run from anywhere: .github/scripts/check-private-names.test.sh
-# CI runs it as the Bazel test //:check_private_names_test.
+# Run with Bazel's declared runfiles: bazel test //:check_private_names_test.
 set -euo pipefail
 shopt -s inherit_errexit
 # No tracing: a traced run would print the placeholder terms the library sets.
@@ -504,6 +503,14 @@ runfiles="$work/runfiles"
 runroot="$runfiles/_main"
 run_tmp="$work/run-tmp"
 mkdir -p "$runroot/.github/scripts" "$runroot/docs" "$run_tmp"
+mkdir -p "$runroot/bazel/sh"
+ln -s "${TEST_SRCDIR:?}/_main/bazel/sh/runtime.sh" "$runroot/bazel/sh/runtime.sh"
+if [ -d "$TEST_SRCDIR/_main/bazel/sh/runtime" ]; then
+  ln -s "$TEST_SRCDIR/_main/bazel/sh/runtime" "$runroot/bazel/sh/runtime"
+fi
+for entry in "$TEST_SRCDIR"/*; do
+  [ "${entry##*/}" = _main ] || ln -s "$entry" "$runfiles/${entry##*/}"
+done
 printf 'A clean %s.\n' "$company" > "$work/clean.md"
 printf 'Use listener.%s.%s for the service.\n' "$internal" "$private_host_suffix" > "$work/planted.md"
 ln -s "$check_script" "$runroot/.github/scripts/check-private-names.sh"
