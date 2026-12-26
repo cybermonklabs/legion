@@ -11,10 +11,12 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 # shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
 . "$root/scripts/e2e/lib/merge-base.sh"
 scope=false
+first_contrast=false
 case "${1:-}" in
   '') ;;
   --scope) scope=true; shift ;;
-  *) echo 'usage: issue-create-production-kind.sh [--scope]' >&2; exit 2 ;;
+  --first-contrast) scope=true; first_contrast=true; shift ;;
+  *) echo 'usage: issue-create-production-kind.sh [--scope|--first-contrast]' >&2; exit 2 ;;
 esac
 [ "$#" -eq 0 ] || exit 2
 [ "$(uname -m)" = x86_64 ] || fail "the proof runs on amd64 (x86_64) only, since the gVisor release it installs and the binaries it builds are amd64; this host is $(uname -m)"
@@ -72,7 +74,9 @@ if [ "$scope" = true ]; then
   scope_bundle=$work/bin/scope.js
   bun build "$root/scripts/e2e/lib/issue-create-scope-pod.ts" --target=bun --minify --outfile="$scope_bundle"
   fixture="$root/scripts/e2e/controls/composed-workflows/apply-caller-create-scope.patch"
-  if [ -f "$fixture" ]; then
+  if [ "$first_contrast" = true ]; then
+    test=TestIssueCreateScopeFirstContrast
+  elif [ -f "$fixture" ]; then
     mkdir "$work/control"
     (set -o pipefail; git -C "$root" archive HEAD | tar -x -C "$work/control")
     patch --batch --forward --fuzz=0 -p1 -d "$work/control" <"$fixture" || fail 'view control patch did not apply'

@@ -1,0 +1,95 @@
+name: E2E proofs
+run-name: Issue-create first contrast · ${{ inputs.request_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: Request identifier for the first issue-create scope contrast
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  first-contrast:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      BASE: a057097bed66438325c4e9991dcf11f8adb06c8d
+      LEGION_E2E_IMAGE: ghcr.io/cybermonklabs/legion-worker@sha256:b9c7d421ce12f4a023538c289c8f27a6e364f6a996c9cb2c4c260bb1c69ef3a8
+      GOPROXY: https://proxy.golang.org|direct
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify source and prepare scratch
+        id: scratch
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$BASE"
+          diff -u <(printf '%s\n' .github/workflows/e2e.yaml packages/daemon/internal/daemon/issue_create_scope_live_test.go scripts/e2e/issue-create-production-kind.sh) <(git diff --name-only "$BASE" HEAD)
+          test -z "$(git status --porcelain)"
+          printf 'source=%s\ntree=%s\nbase=%s\nworker=%s\n' "$GITHUB_SHA" "$(git rev-parse 'HEAD^{tree}')" "$BASE" "$LEGION_E2E_IMAGE"
+          if [[ ! -d /mnt/scratch ]]; then sudo install -d /mnt/scratch; fi
+          scratch=$(sudo mktemp -d /mnt/scratch/issue-create-first-contrast.XXXXXXXX)
+          sudo chown "$(id -u):$(id -g)" "$scratch"
+          mkdir -p "$scratch/out"
+          printf 'TMPDIR=%s\nISSUE_CREATE_PRODUCTION_EVIDENCE_DIR=%s/out\n' "$scratch" "$scratch" >> "$GITHUB_ENV"
+          printf 'evidence_dir=%s/out\n' "$scratch" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      - uses: ./.github/actions/setup-bun
+
+      - name: Install the locked Bun dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Run only the architect and controller contrast
+        shell: bash
+        run: |
+          set -euo pipefail
+          # GitHub owns RUNNER_* variables. Give the child the scratch path explicitly.
+          RUNNER_TEMP="$TMPDIR" bash scripts/e2e/issue-create-production-kind.sh --first-contrast | tee "$ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR/output.log"
+          proof=$ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR/proof.log
+          trace=$ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR/scope-a/dispatch-requests.jsonl
+          if ! grep -q '^SCOPE ready:' "$proof"; then
+            echo 'NO RESULT: the two-project credential setup did not report ready' >&2
+            exit 1
+          fi
+          for version in v1 v2; do
+            for case in 1 4; do
+              if [[ $(grep -c "^SCOPE scope-create-$case-$version counts: ICPROBE [0-9]* -> [0-9]*, ICOTHER [0-9]* -> [0-9]*$" "$proof" || true) != 1 ]]; then
+                echo "NO RESULT: expected one list-count receipt for case $case on $version" >&2
+                exit 1
+              fi
+            done
+            if ! grep -q "^SCOPE scope-create-1-$version: .* HTTP 403 ISSUE_CREATE_SCOPE_REQUIRED," "$proof" ||
+               ! jq -es --arg path "/api/$version/issues" 'any(.[]; .method == "POST" and .path == $path and .status == 403 and .code == "ISSUE_CREATE_SCOPE_REQUIRED" and ((.challenge // "") + (.body // "") | contains("issue-create")))' "$trace"; then
+              echo "The refusal on $version did not name issue-create" >&2
+              exit 1
+            fi
+            if ! grep -q "^SCOPE scope-create-4-$version: .* HTTP 201 " "$proof" ||
+               ! grep -q "^SCOPE scope-create-4-$version: issue.created actor .* (proven)$" "$proof"; then
+              echo "The allowed request on $version did not return 201 with a proven Dispatch actor receipt" >&2
+              exit 1
+            fi
+          done
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ always() && steps.scratch.outputs.evidence_dir != '' }}
+        with:
+          name: issue-create-first-contrast-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.scratch.outputs.evidence_dir }}
+          if-no-files-found: warn
