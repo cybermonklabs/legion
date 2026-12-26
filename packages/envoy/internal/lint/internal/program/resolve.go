@@ -61,6 +61,15 @@ func (c *CallSite) argument(index int, funcs []*Func) {
 
 func (c *CallSite) Site() report.Site { return c.Func.Package.Site(c.Call.At) }
 
+// Receivers is the leading receiver slot of an unbound method value, or zero for a bound or
+// direct-normalized call. Called and target parameter counts come from function types, not AST arity.
+func (c *CallSite) Receivers(target *Func) int {
+	if target.Function.Receiver != "" && c.Call.Parameters == target.Function.Parameters+1 {
+		return 1
+	}
+	return 0
+}
+
 func (c *CallSite) Runs() iter.Seq[*Func] {
 	return func(yield func(*Func) bool) {
 		for _, lists := range [2][]*Func{c.Named, c.Stored} {
@@ -312,7 +321,7 @@ func (p *Program) returnedFrom(site *CallSite, depth int, params bool) []*Func {
 		}
 		if params {
 			for _, param := range body.Function.ReturnParams {
-				returned = appendNew(returned, p.argumentFrom(site, param, depth-1, params)...)
+				returned = appendNew(returned, p.argumentFrom(site, param+site.Receivers(body), depth-1, params)...)
 			}
 		}
 		for _, index := range body.Function.ReturnCalls {

@@ -27,13 +27,13 @@
 // may make, each with its reason.
 //
 // A statement sent through an interface that may hold a pool (an Exec, a Query or a QueryRow of
-// an interface that has no Commit, such as api's queryer) is judged the same way on each keyed
+// an interface that has no Commit method, such as api's queryer) is judged the same way on each keyed
 // path where a pool, or a value the rule cannot place, reaches that interface. Where it is sent on
 // a parameter of its function that the function never assigns, the rule follows that parameter up
-// each reached call of the function: a variable or field there whose type has a Commit, a
-// transaction, runs it inside itself and leaves that path nothing to judge; a parameter of the
+// each reached call of the function: a variable, field or tuple result there whose type has a Commit
+// method runs it inside a transaction and leaves that path nothing to judge; a parameter of the
 // caller of an interface that may hold a pool is followed further; any other value (a pool, a
-// struct that embeds one, a local, a call's result) may be the pool, and so may a call the rule
+// struct that embeds one, a local, a single call result) may be the pool, and so may a call the rule
 // cannot follow: a function it is handed as a value runs where the parameter it is handed through
 // is called, and where the rule cannot follow that parameter to every call of it (a parameter
 // stored, a callee it cannot read), the function's statements are judged where they are sent. Its
@@ -491,7 +491,7 @@ func (g *Guard) report(pass *analysis.Pass, functions []*program.Func, refusal s
 						case s.call.Call.Flags&program.ReadArgs == 0:
 							refuse(s.fn, s.call.Call.At, "a call of %s, which runs the statement its argument %d names on a bare pool, and the program summary holds no argument of this call: teach package program to read it", fn.Name, statement.SQL.Param)
 						default:
-							argument := argumentOf(s.call, statement.SQL.Param)
+							argument := argumentOf(s.call, statement.SQL.Param+s.call.Receivers(fn))
 							judge(s.fn, s.call.Call.At, argument.Text, argument.Known, "statement for "+fn.Name)
 						}
 					}
@@ -530,7 +530,7 @@ func (g *Guard) callSites(reached []*program.Func) map[*program.Func][]site {
 				sites[callee] = append(sites[callee], site{fn: fn, call: call})
 			}
 			for _, argument := range call.Arguments {
-				calls, followed := g.parameterCalls(callees, argument.Index, map[parameterOf]bool{})
+				calls, followed := g.parameterCalls(call, argument.Index, map[parameterOf]bool{})
 				for _, value := range argument.Funcs {
 					if !followed {
 						sites[value] = append(sites[value], site{fn: fn, call: call, passed: true})
@@ -548,20 +548,20 @@ type parameterOf struct {
 	index int
 }
 
-func (g *Guard) parameterCalls(callees []*program.Func, index int, seen map[parameterOf]bool) ([]site, bool) {
-	if len(callees) == 0 {
-		return nil, false
-	}
+func (g *Guard) parameterCalls(call *program.CallSite, index int, seen map[parameterOf]bool) ([]site, bool) {
+	found := false
 	var calls []site
-	for _, callee := range callees {
-		use := useOf(callee, index)
+	for callee := range call.Runs() {
+		found = true
+		formal := index - call.Receivers(callee)
+		use := useOf(callee, formal)
 		if use == nil {
 			return nil, false
 		}
-		if seen[parameterOf{callee, index}] {
+		if seen[parameterOf{callee, formal}] {
 			continue
 		}
-		seen[parameterOf{callee, index}] = true
+		seen[parameterOf{callee, formal}] = true
 		if !use.Followed {
 			return nil, false
 		}
@@ -569,14 +569,14 @@ func (g *Guard) parameterCalls(callees []*program.Func, index int, seen map[para
 			calls = append(calls, site{fn: callee, call: callee.Calls[at]})
 		}
 		for _, hand := range use.Hands {
-			more, through := g.parameterCalls(slices.Collect(callee.Calls[hand.Call].Runs()), hand.Arg, seen)
+			more, through := g.parameterCalls(callee.Calls[hand.Call], hand.Arg, seen)
 			if !through {
 				return nil, false
 			}
 			calls = append(calls, more...)
 		}
 	}
-	return calls, true
+	return calls, found
 }
 
 func useOf(fn *program.Func, index int) *program.ParameterUse {
@@ -610,7 +610,7 @@ func (g *Guard) throughInterface(fn *program.Func, statement program.InterfaceSt
 		sent
 	}
 	named := func(s site, statement sent) sent {
-		argument := argumentOf(s.call, statement.carried)
+		argument := argumentOf(s.call, statement.carried+s.call.Receivers(statement.fn))
 		return sent{judgment{s.fn, s.call.Call.At, argument.Text, argument.Known, "statement for " + statement.fn.Name}, argument.Param}
 	}
 	var judged []judgment
@@ -660,14 +660,15 @@ func (g *Guard) throughInterface(fn *program.Func, statement program.InterfaceSt
 				judged = append(judged, next.sent.judgment)
 				continue
 			}
+			receiver := next.receiver + s.call.Receivers(next.fn)
 			statement := next.sent
 			if statement.carried >= 0 {
 				statement = named(s, statement)
 			}
-			if slices.Contains(s.call.Call.Inside, next.receiver) {
+			if slices.Contains(s.call.Call.Inside, receiver) {
 				continue
 			}
-			if held := slices.IndexFunc(s.call.Call.Holds, func(held program.Held) bool { return held.Arg == next.receiver }); held >= 0 {
+			if held := slices.IndexFunc(s.call.Call.Holds, func(held program.Held) bool { return held.Arg == receiver }); held >= 0 {
 				queue = append(queue, path{s.fn, s.call.Call.Holds[held].Param, statement})
 				continue
 			}

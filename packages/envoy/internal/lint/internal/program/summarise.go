@@ -6,6 +6,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"iter"
 	"maps"
 	"regexp"
 	"slices"
@@ -109,7 +110,7 @@ type node struct {
 
 type call struct {
 	expr      *ast.CallExpr
-	args      []ast.Expr
+	args      suppliedArguments
 	node      *node
 	flags     Flags
 	first     int
@@ -125,6 +126,38 @@ type call struct {
 	index     int
 	returning []argCall
 	contexts  []contextArg
+}
+
+type supplied struct {
+	expr ast.Expr
+	typ  types.Type
+}
+
+type suppliedArguments struct {
+	expressions []ast.Expr
+	tuple       *types.Tuple
+	offset      int
+}
+
+func (args suppliedArguments) all(info *types.Info) iter.Seq2[int, supplied] {
+	return func(yield func(int, supplied) bool) {
+		if args.tuple != nil {
+			for at := args.offset; at < args.tuple.Len(); at++ {
+				if !yield(at-args.offset, supplied{typ: args.tuple.At(at).Type()}) {
+					return
+				}
+			}
+			return
+		}
+		if args.offset >= len(args.expressions) {
+			return
+		}
+		for at, expression := range args.expressions[args.offset:] {
+			if !yield(at, supplied{expr: expression, typ: info.TypeOf(expression)}) {
+				return
+			}
+		}
+	}
 }
 
 type target struct {
@@ -329,27 +362,41 @@ func (b *builder) resolveCall(c *call) {
 		c.variable = object.Origin()
 	}
 	c.args = b.arguments(c.expr)
-	for at, argument := range c.args {
-		for _, passed := range b.functionValue(argument) {
+	for at, argument := range c.args.all(info) {
+		for _, passed := range b.functionValue(argument.expr) {
 			c.passed = append(c.passed, passed)
 			c.passedAt = append(c.passedAt, at)
 		}
-		if variable := b.functionVariable(argument); variable != nil {
+		if variable := b.functionVariable(argument.expr); variable != nil {
 			c.handed = append(c.handed, variable)
 			c.handedAt = append(c.handedAt, at)
 		}
 	}
 }
 
-func (b *builder) arguments(c *ast.CallExpr) []ast.Expr {
-	selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
-	if !ok || len(c.Args) == 0 {
-		return c.Args
+func (b *builder) arguments(c *ast.CallExpr) suppliedArguments {
+	args := suppliedArguments{expressions: c.Args, offset: b.receiverArgument(c)}
+	if len(c.Args) == 1 {
+		args.tuple, _ = b.pass.TypesInfo.TypeOf(c.Args[0]).(*types.Tuple)
 	}
-	if selection, ok := b.pass.TypesInfo.Selections[selector]; ok && selection.Kind() == types.MethodExpr {
-		return c.Args[1:]
+	return args
+}
+
+func (b *builder) receiverArgument(c *ast.CallExpr) int {
+	if selector, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr); ok {
+		if selection, ok := b.pass.TypesInfo.Selections[selector]; ok && selection.Kind() == types.MethodExpr {
+			return 1
+		}
 	}
-	return c.Args
+	return 0
+}
+
+func (b *builder) callSignature(c *ast.CallExpr) *types.Signature {
+	if typ := b.pass.TypesInfo.TypeOf(c.Fun); typ != nil && !b.pass.TypesInfo.Types[c.Fun].IsType() {
+		signature, _ := typ.Underlying().(*types.Signature)
+		return signature
+	}
+	return nil
 }
 
 func withoutInstance(expression ast.Expr) ast.Expr {
@@ -658,6 +705,11 @@ func (b *builder) record() {
 		}
 		fn := n.function
 		fn.Name, fn.Receiver, fn.At = n.name, n.receiver, b.pos(n.at)
+		if n.params != nil {
+			for _, field := range n.params.List {
+				fn.Parameters += max(1, len(field.Names))
+			}
+		}
 		if n.declaring != nil {
 			fn.Declaring = n.declaring.index + 1
 		}
@@ -718,7 +770,10 @@ func (b *builder) recordCalls(n *node) []Call {
 	}
 	calls := make([]Call, len(kept))
 	for index, c := range kept {
-		record := Call{At: b.pos(c.expr.Pos()), Flags: c.flags, Arity: len(c.args)}
+		record := Call{At: b.pos(c.expr.Pos()), Flags: c.flags, Parameters: -1}
+		if signature := b.callSignature(c.expr); signature != nil {
+			record.Parameters = signature.Params().Len() - b.receiverArgument(c.expr)
+		}
 		if c.first < 0 {
 			record.Flags |= Unordered
 		}
@@ -754,36 +809,29 @@ func (b *builder) recordCalls(n *node) []Call {
 		record.After = runs(before)
 		if b.readsArguments(c) {
 			record.Flags |= ReadArgs
-			for at, argument := range c.args {
-				if !isString(b.pass.TypesInfo.TypeOf(argument)) {
+			for at, argument := range c.args.all(b.pass.TypesInfo) {
+				if argument.expr == nil || !isString(argument.typ) {
 					continue
 				}
-				text, known := b.fold.Text(argument)
+				text, known := b.fold.Text(argument.expr)
 				param := -1
-				if index, ok := b.parameter(n, argument); ok && !n.assigned[index] {
+				if index, ok := b.parameter(n, argument.expr); ok && !n.assigned[index] {
 					param = index
 				}
 				record.Args = append(record.Args, Arg{Index: at, Text: sqltext.Collapse(text), Known: known, Param: param})
 			}
 		}
-		if len(c.expr.Args) == 1 {
-			if tuple, ok := b.pass.TypesInfo.TypeOf(c.expr.Args[0]).(*types.Tuple); ok {
-				offset := len(c.expr.Args) - len(c.args)
-				for at := offset; at < tuple.Len(); at++ {
-					if runsInside(tuple.At(at).Type()) {
-						record.Inside = append(record.Inside, at-offset)
-					}
-				}
+		for at, argument := range c.args.all(b.pass.TypesInfo) {
+			typ := argument.typ
+			if argument.expr != nil {
+				typ = b.staticType(argument.expr)
 			}
-		}
-		for at, argument := range c.args {
-			typ := b.staticType(argument)
 			switch {
 			case typ == nil:
 			case runsInside(typ):
 				record.Inside = append(record.Inside, at)
 			case mayHoldPool(typ):
-				if index, ok := b.parameter(n, argument); ok && !n.assigned[index] {
+				if index, ok := b.parameter(n, argument.expr); ok && !n.assigned[index] {
 					record.Holds = append(record.Holds, Held{Arg: at, Param: index})
 				}
 			}

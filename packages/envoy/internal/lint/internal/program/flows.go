@@ -117,9 +117,13 @@ func (b *builder) indexFlows() {
 			return true
 		})
 		for _, c := range n.calls {
-			for at, argument := range c.args {
-				inner, ok := ast.Unparen(argument).(*ast.CallExpr)
-				if !ok || !isFunction(info.TypeOf(argument)) {
+			for at, argument := range c.args.all(info) {
+				expression := argument.expr
+				if expression == nil && isFunction(argument.typ) {
+					expression = c.expr.Args[0]
+				}
+				inner, ok := ast.Unparen(expression).(*ast.CallExpr)
+				if !ok || !isFunction(argument.typ) {
 					continue
 				}
 				if held := b.callOf[inner]; held != nil {
@@ -226,7 +230,7 @@ func (b *builder) readFlows(n *node) {
 	})
 	for _, c := range n.calls {
 		if context, ok := b.beginsOnSharedPool(c.expr); ok {
-			n.begins = append(n.begins, beginOf{at: c.expr.Pos(), origins: b.beginContextOrigins(n, c.expr, context)})
+			n.begins = append(n.begins, beginOf{at: c.expr.Pos(), origins: b.contextArgumentOrigins(n, c.expr, context, map[*types.Var]bool{})})
 		}
 	}
 }
@@ -265,11 +269,11 @@ func (b *builder) beginsOnSharedPool(c *ast.CallExpr) (ast.Expr, bool) {
 	return context, true
 }
 
-func (b *builder) beginContextOrigins(n *node, c *ast.CallExpr, context ast.Expr) []*origin {
+func (b *builder) contextArgumentOrigins(n *node, c *ast.CallExpr, context ast.Expr, visiting map[*types.Var]bool) []*origin {
 	if context != nil {
-		return b.contextOrigins(n, context, map[*types.Var]bool{})
+		return b.contextOrigins(n, context, visiting)
 	}
-	return []*origin{{kind: FromNothing, at: c.Pos(), in: n.declared(), what: "a database call's context the summary cannot read"}}
+	return []*origin{{kind: FromNothing, at: c.Pos(), in: n.declared(), what: "a call's context argument the summary cannot read"}}
 }
 
 func poolBegin(receiver types.Type, name string) bool {
@@ -369,16 +373,11 @@ func (b *builder) readCallContexts() {
 }
 
 func (b *builder) callContextArguments(n *node, c *ast.CallExpr, visiting map[*types.Var]bool) []contextArg {
-	info := b.pass.TypesInfo
-	var signature *types.Signature
-	if typ := info.TypeOf(c.Fun); typ != nil && !info.Types[c.Fun].IsType() {
-		signature, _ = typ.Underlying().(*types.Signature)
-	}
-	args := b.arguments(c)
-	offset := len(c.Args) - len(args)
+	signature := b.callSignature(c)
+	offset := b.receiverArgument(c)
 	var contexts []contextArg
-	for index, argument := range args {
-		context := isContext(info.TypeOf(argument))
+	for index, argument := range b.arguments(c).all(b.pass.TypesInfo) {
+		context := isContext(argument.typ)
 		if !context && signature != nil {
 			parameters := signature.Params()
 			at := index + offset
@@ -391,7 +390,7 @@ func (b *builder) callContextArguments(n *node, c *ast.CallExpr, visiting map[*t
 			}
 		}
 		if context {
-			contexts = append(contexts, contextArg{index: index, origins: b.contextOrigins(n, argument, visiting)})
+			contexts = append(contexts, contextArg{index: index, origins: b.contextArgumentOrigins(n, c, argument.expr, visiting)})
 		}
 	}
 	return contexts

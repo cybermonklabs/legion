@@ -29,7 +29,8 @@ func mayHoldPool(t types.Type) bool {
 
 func runsInside(t types.Type) bool {
 	commit, _, _ := types.LookupFieldOrMethod(t, true, nil, "Commit")
-	return commit != nil
+	_, ok := commit.(*types.Func)
+	return ok
 }
 
 func (b *builder) staticType(expression ast.Expr) types.Type {
@@ -131,8 +132,8 @@ func (b *builder) parameterUses(n *node) []parameterUse {
 				use.calls = append(use.calls, c)
 				followed++
 			}
-			for at, argument := range c.args {
-				if names(argument) {
+			for at, argument := range c.args.all(b.pass.TypesInfo) {
+				if names(argument.expr) {
 					use.hands = append(use.hands, handOn{call: c, arg: at})
 					followed++
 				}
@@ -168,8 +169,8 @@ func (b *builder) markCarriers() {
 				continue
 			}
 			for _, c := range n.calls {
-				for at, argument := range c.args {
-					index, ok := b.parameter(n, argument)
+				for at, argument := range c.args.all(b.pass.TypesInfo) {
+					index, ok := b.parameter(n, argument.expr)
 					if !ok || n.carries[index] || n.assigned[index] || !b.carriesArgument(c, at) {
 						continue
 					}

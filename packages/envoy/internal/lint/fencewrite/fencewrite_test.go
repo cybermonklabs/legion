@@ -281,6 +281,9 @@ func TestRelevantDatabaseSelectionsAreRefused(t *testing.T) {
 		at("api/method_selections.go", 259, "api.server.postTupleInvocations", "a transaction of the shared pool on a context that is not the request's"),
 		at("api/method_selections.go", 260, "api.server.postTupleInvocations", "a transaction of the shared pool on a context that is not the request's"),
 		at("api/method_selections.go", 264, "api.server.postTupleInvocations", "a bare statement for api.regressionInterfaceSQL whose SQL the rule cannot read"),
+		at("api/method_selections.go", 292, "api.regressionWorker.send", "a bare write: update regression_unbound_receiver set written = true"),
+		at("api/method_selections.go", 333, "api.server.postReceiverAlignment", "a bare statement for api.regressionInterfaceSQL whose SQL the rule cannot read"),
+		at("api/method_selections.go", 341, "api.regressionContextSlotStart", "a transaction of the shared pool on a context that is not the request's"),
 	}
 	slices.Sort(want)
 	linttest.Expect(t, got, want...)

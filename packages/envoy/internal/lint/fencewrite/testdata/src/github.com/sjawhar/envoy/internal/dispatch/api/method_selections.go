@@ -285,3 +285,66 @@ func regressionInterfaceArgs(pool regressionHolds) (context.Context, regressionH
 func regressionInterfaceTxArgs() (context.Context, regressionTxHolds, string) {
 	return context.Background(), nil, "update regression_interface_tx_tuple set written = true"
 }
+
+type regressionWorker struct{ pgx.Tx }
+
+func (regressionWorker) send(dst regressionHolds) {
+	_ = dst.Exec(context.Background(), "update regression_unbound_receiver set written = true")
+}
+
+func (regressionWorker) sendSafe(dst regressionHolds) {
+	_ = dst.Exec(context.Background(), "update regression_safe_receiver set written = true")
+}
+
+func regressionWorkerArgs(dst regressionHolds) (regressionWorker, regressionHolds) {
+	return regressionWorker{}, dst
+}
+
+func regressionWorkerTxArgs() (regressionWorker, regressionTxHolds) {
+	return regressionWorker{}, nil
+}
+
+func regressionUnbound(callback func(regressionWorker, regressionHolds), pool regressionHolds) {
+	callback(regressionWorkerArgs(pool))
+}
+
+func regressionUnboundSafe(callback func(regressionWorker, regressionHolds)) {
+	callback(regressionWorkerTxArgs())
+}
+
+type regressionCommitField struct {
+	*store.Pool
+	Commit bool
+}
+
+func regressionCommitFieldArgs(pool *store.Pool) (context.Context, regressionCommitField, string) {
+	return context.Background(), regressionCommitField{Pool: pool}, "update regression_commit_field set written = true"
+}
+
+func (s *server) postReceiverAlignment(w http.ResponseWriter, r *http.Request) {
+	regressionUnbound(regressionWorker.send, s.pool)
+	regressionUnboundSafe(regressionWorker.sendSafe)
+	var tx regressionTxHolds
+	worker := regressionWorker{}
+	worker.sendSafe(tx)
+	bound := worker.sendSafe
+	bound(tx)
+	regressionWorker.sendSafe(worker, tx)
+	regressionInterfaceSQL(regressionCommitFieldArgs(s.pool))
+}
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/receiver-alignment", Handler: s.postReceiverAlignment, Scope: scopeProject, Versions: onlyV2}
+})
+
+func regressionContextSlotStart(pool *store.Pool, ctx context.Context) {
+	commit(pool.Begin(ctx))
+}
+
+func (s *server) postContextSlot(w http.ResponseWriter, r *http.Request) {
+	regressionContextSlotStart(regressionBeginArgs(s.pool))
+}
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/context-slot", Handler: s.postContextSlot, Scope: scopeProject, Versions: onlyV2}
+})

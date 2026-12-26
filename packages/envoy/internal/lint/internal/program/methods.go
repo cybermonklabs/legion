@@ -94,7 +94,7 @@ func (b *builder) readDatabaseCall(n *node, c *ast.CallExpr) {
 	}
 	if method.begin {
 		context, _ := b.invocationArgument(c, offset)
-		n.begins = append(n.begins, beginOf{at: c.Pos(), origins: b.beginContextOrigins(n, c, context)})
+		n.begins = append(n.begins, beginOf{at: c.Pos(), origins: b.contextArgumentOrigins(n, c, context, map[*types.Var]bool{})})
 	}
 	statementSQL := SQL{Param: -1}
 	if method.statement {

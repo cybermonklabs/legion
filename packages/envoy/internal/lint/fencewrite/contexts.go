@@ -54,7 +54,7 @@ func newContexts(p *program.Program, guard *keyedwrite.Guard, reached []*program
 			}
 			for callee := range site.Runs() {
 				for _, index := range indices {
-					key := param{callee, index}
+					key := param{callee, index - site.Receivers(callee)}
 					for _, handed := range p.Argument(site, index) {
 						if !slices.Contains(c.values[key], handed) {
 							c.values[key] = append(c.values[key], handed)
@@ -92,7 +92,7 @@ func (c *contexts) mark() {
 						continue
 					}
 					for _, target := range c.targets(site) {
-						key := param{target, argument.Index}
+						key := param{target, argument.Index - site.Receivers(target)}
 						if c.notRequest[key] == nil {
 							c.notRequest[key] = map[*program.Func]*root{}
 						}

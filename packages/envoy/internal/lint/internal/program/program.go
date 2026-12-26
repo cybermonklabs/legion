@@ -110,6 +110,7 @@ type Import struct {
 type Function struct {
 	Name           string
 	Receiver       string
+	Parameters     int
 	Declaring      int
 	At             Pos
 	Calls          []Call
@@ -140,26 +141,27 @@ type Value struct {
 	Method    int
 }
 
-// Call's arguments count the callee's parameters, excluding a direct method expression's receiver.
+// Call's argument indices follow its called signature, excluding a direct method expression's
+// receiver. Parameters is that signature's parameter count, or -1 when no signature is available.
 type Call struct {
-	At        Pos
-	Names     Value
-	Var       int
-	Expr      string
-	Passed    []Value
-	PassedAt  []int
-	Handed    []int
-	HandedAt  []int
-	Field     int
-	Flags     Flags
-	After     []int
-	Args      []Arg
-	Arity     int
-	Inside    []int
-	Holds     []Held
-	Through   ParamRef
-	Returning []ArgCall
-	Contexts  []ContextArg
+	At         Pos
+	Names      Value
+	Var        int
+	Expr       string
+	Passed     []Value
+	PassedAt   []int
+	Handed     []int
+	HandedAt   []int
+	Field      int
+	Flags      Flags
+	After      []int
+	Args       []Arg
+	Parameters int
+	Inside     []int
+	Holds      []Held
+	Through    ParamRef
+	Returning  []ArgCall
+	Contexts   []ContextArg
 }
 
 type Held struct {
@@ -216,9 +218,9 @@ const (
 	FromRequest OriginKind = iota + 1
 	// FromNothing is a context made from no request, What saying how: a call of a function of
 	// no body in the module that takes no context (context.Background), a package variable, a
-	// variable no assignment fills, a struct literal that sets no embedded context,
-	// store.WithFenceStep with a step that is no request's, or an expression the summary does not
-	// follow.
+	// variable no assignment fills, a struct literal that sets no embedded context, an argument
+	// supplied by a tuple result whose expression is unavailable, store.WithFenceStep with a step
+	// that is no request's, or an expression the summary does not follow.
 	FromNothing
 	// FromParam is a parameter of a function of the package, Param, named What.
 	FromParam

@@ -71,7 +71,10 @@ body: |-
   saved reads, transaction openers, initializers and unreachable declarations. Methods on statically
   known transactions and savepoints, ordinary module callbacks and context derivation remain
   supported.
-  Ordinary named and callback calls read context provenance from their formal context parameters.
+  Ordinary named and callback calls align SQL, context and transaction facts with the resolved
+  target's ordinary parameters, excluding an unbound method receiver. A tuple-supplied context
+  whose expression cannot be read remains unknown. A Commit field alone does not exempt a
+  pool-capable receiver.
   Every SQL-carrier parameter is checked at its actual invocation, so a later SELECT cannot hide
   an earlier write and handing a callback over is not mistaken for calling it.
   Unresolvable interface-valued route callbacks are reported as unreadable; `fencewriter` reports
