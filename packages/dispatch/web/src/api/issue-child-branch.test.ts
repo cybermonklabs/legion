@@ -17,9 +17,24 @@ function keysOf(event: DispatchEvent): string[] {
 }
 
 describe("the child branches a live event reads again", () => {
-  test("a move reads every branch again, since the event names only the chain it joined", () => {
+  test("a move reads the chain it joined and the branch whose pages still hold it", () => {
     const moved = issueUpdated({ ancestors: ["CORE-2"], changed: ["parent", "rank"] });
-    expect(keysOf(moved)).toEqual([JSON.stringify(childBranchKey)]);
+    const targets = refreshChildIssuePages(moved);
+    expect(targets.filter(({ when }) => when === undefined).map(({ queryKey }) =>
+      JSON.stringify(queryKey)
+    )).toEqual([
+      JSON.stringify([...childBranchKey, "CORE-3"]),
+      JSON.stringify([...childBranchKey, "CORE-2"]),
+    ]);
+    const pagesOf = (child: string) => ({ pages: [{ nodes: [{ child: { key: child } }] }] });
+    const chooses = (data: unknown) =>
+      targets.some(({ queryKey, when }) =>
+        JSON.stringify(queryKey) === JSON.stringify(childBranchKey) &&
+        when?.(data, undefined as never) === true
+      );
+    expect(chooses(pagesOf("CORE-3"))).toBe(true);
+    expect(chooses(pagesOf("CORE-9"))).toBe(false);
+    expect(chooses(undefined)).toBe(false);
   });
 
   test("a change that is not a move reads the issue and the chain above it", () => {

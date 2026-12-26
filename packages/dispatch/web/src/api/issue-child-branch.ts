@@ -48,6 +48,14 @@ export function useChildIssuePages(owner: string, parent: string, enabled = true
   };
 }
 
+function pagesHold(data: unknown, key: string): boolean {
+  return (
+    (data as { pages: IssueTreeRead[] } | undefined)?.pages.some((page) =>
+      page.nodes.some(({ child }) => child?.key === key)
+    ) === true
+  );
+}
+
 export function refreshChildIssuePages(event: DispatchEvent): RefreshTarget[] {
   const key = event.issue_key;
   if (
@@ -60,9 +68,10 @@ export function refreshChildIssuePages(event: DispatchEvent): RefreshTarget[] {
   ) {
     return [];
   }
-  // A move names the chain the issue now sits in, so the branch it left is in no list here.
+  // A move names the chain the issue now sits in, so the branch it left is in no list here. It is
+  // the one whose pages still hold the issue, which its own cache says without naming any parent.
   const changed = event.payload.changed;
-  if (Array.isArray(changed) && changed.includes("parent")) return [{ queryKey: childBranchKey }];
+  const moved = Array.isArray(changed) && changed.includes("parent");
   const ancestors = event.payload.ancestors;
   if (!Array.isArray(ancestors)) return [{ queryKey: childBranchKey }];
   const parents = new Set([
@@ -72,6 +81,12 @@ export function refreshChildIssuePages(event: DispatchEvent): RefreshTarget[] {
   const targets: RefreshTarget[] = [...parents].map((parent) => ({
     queryKey: [...childBranchKey, parent],
   }));
+  if (moved) {
+    targets.push({
+      queryKey: childBranchKey,
+      when: (data) => pagesHold(data, key),
+    });
+  }
   if (event.type === "issue.updated" || event.type === "issue.closed") {
     targets.push({
       queryKey: childBranchKey,
