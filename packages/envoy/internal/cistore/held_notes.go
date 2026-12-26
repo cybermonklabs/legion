@@ -23,9 +23,9 @@ func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.
 // its suite's workflow run the job ran in, under the job's id (State.JobAttempts), onto every
 // record the store holds of the job's commit, as RecordHeld writes a delivery that names no pull
 // request: it keeps each record's webhook mark, and answers kvwatch.ErrRefilling while the copy
-// cannot be served. A job's attempt is no fact a settlement names, so the write moves neither the
-// snapshot nor the quiet period; it lets a re-run suite count the job in its newest attempt
-// (suitesWhole). A job of attempt 1 is no write: the rule reads attempt 1 as a run placed nowhere.
+// cannot be served. Resolving current-attempt membership can change the reporting snapshot and
+// restart settlement's quiet period. A job of attempt 1 is no write: the rule reads attempt 1
+// as a run placed nowhere.
 // Where the store holds no record of the commit, the attempt is kept in the commit's pending entry,
 // which a record of the commit takes in once it is made (notePending, takePendingJobs), and is then
 // written onto every record the stream's leader holds of the commit by now (recordsOnLeader): one of
@@ -72,9 +72,9 @@ func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) er
 // (contracts.ReviewerVerdictDecision) under its suite (State.DroppedRuns), so the suite still
 // counts the run (suitesWhole): onto the record of the run's pull request, made where there is
 // none, or, for a run that names no pull request (Number empty), onto every record the store holds
-// of its commit, as RecordHeld writes it. It keeps each record's webhook mark, moves neither the
-// snapshot nor the quiet period, and gives way at a record's bounds as NoteJobAttempt does. A run
-// that names no suite is no write, nor is one of an App whose suite cannot hold a head
+// of its commit, as RecordHeld writes it. It keeps each record's webhook mark and gives way at the
+// record's bounds as NoteJobAttempt does. Completing membership can change the reporting snapshot.
+// A run that names no suite is no write, nor is one of an App whose suite cannot hold a head
 // (contracts.GithubSuiteCanHold), which no suite the rule counts can hold.
 func (s *Store) NoteDroppedRun(ctx context.Context, observation contracts.CIObservation) error {
 	if observation.SuiteID == "" || observation.CheckRunID == 0 || !contracts.GithubSuiteCanHold(observation.AppID) {

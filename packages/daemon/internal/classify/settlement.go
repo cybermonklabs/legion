@@ -18,14 +18,15 @@ const (
 )
 
 type SettlementCandidate struct {
-	Head       string                `json:"head"`
-	CheckRuns  []record.AttemptRun   `json:"checkRuns"`
-	Generation int64                 `json:"generation"`
-	Snapshot   string                `json:"snapshot"`
-	Failing    []string              `json:"failing"`
-	Cancelled  []string              `json:"cancelled"`
-	Concluded  []record.AttemptRun   `json:"concluded,omitempty"`
-	Statuses   []record.CommitStatus `json:"statuses,omitempty"`
+	Head       string                 `json:"head"`
+	CheckRuns  []record.AttemptRun    `json:"checkRuns"`
+	Generation int64                  `json:"generation"`
+	Snapshot   string                 `json:"snapshot"`
+	Report     *record.CheckRunReport `json:"report,omitempty"`
+	Failing    []string               `json:"failing"`
+	Cancelled  []string               `json:"cancelled"`
+	Concluded  []record.AttemptRun    `json:"concluded,omitempty"`
+	Statuses   []record.CommitStatus  `json:"statuses,omitempty"`
 }
 
 type CiOutcome struct {
@@ -177,4 +178,19 @@ func concludedBy(fence []record.AttemptRun, outcome CiOutcome) CiOutcome {
 		return kept
 	}
 	return CiOutcome{Failing: names(outcome.Failing, record.RunFailed), Cancelled: names(outcome.Cancelled, record.RunCancelled)}
+}
+
+func acceptedReport(in SettlementCandidate, previous *record.CheckRunReport) *record.CheckRunReport {
+	if in.Report == nil && previous == nil {
+		return nil
+	}
+	report := in.Report.Clone()
+	if report == nil {
+		report = &record.CheckRunReport{Unknown: true}
+	}
+	report.Head, report.Generation, report.Snapshot = in.Head, in.Generation, in.Snapshot
+	if report.Unknown || len(report.Details) == 0 {
+		report.Unknown, report.Details = true, nil
+	}
+	return report
 }

@@ -260,3 +260,236 @@ func TestDecodeChecksPreservesContradictorySameNamedRunDetails(t *testing.T) {
 		t.Fatalf("legacy policy projection changed: runs %+v, failing %v", checks.CheckRuns, checks.Failing)
 	}
 }
+
+type observedCheckReport struct {
+	Head       string `json:"head"`
+	Generation int64  `json:"generation"`
+	Snapshot   string `json:"snapshot"`
+	Unknown    bool   `json:"unknown"`
+	Details    []struct {
+		Name          string `json:"name"`
+		ID            int64  `json:"id"`
+		Status        string `json:"status"`
+		Conclusion    string `json:"conclusion"`
+		Group         string `json:"group"`
+		Disposition   string `json:"disposition"`
+		Workflow      string `json:"workflow"`
+		WorkflowRunID string `json:"workflow_run_id"`
+	} `json:"details"`
+}
+
+func observedReport(t *testing.T, checks PullRequestChecks) *observedCheckReport {
+	t.Helper()
+	encoded, err := json.Marshal(checks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var observed struct {
+		Report *observedCheckReport
+	}
+	if err := json.Unmarshal(encoded, &observed); err != nil {
+		t.Fatal(err)
+	}
+	return observed.Report
+}
+
+func contradictoryRunDetails() []map[string]any {
+	return []map[string]any{
+		{"name": "test", "id": 101, "status": "completed", "conclusion": "failure", "group": "failed", "disposition": "current",
+			"app_id": 15368, "check_suite_id": "501", "workflow": "experiment-tests", "workflow_run_id": "701"},
+		{"name": "test", "id": 102, "status": "completed", "conclusion": "success", "group": "passed", "disposition": "current",
+			"app_id": 15368, "check_suite_id": "502", "workflow": "grade-tests", "workflow_run_id": "702"},
+	}
+}
+
+func TestDecodeChecksRunEvidenceUnknown(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		details any
+	}{
+		{"absent", nil},
+		{"empty", []any{}},
+		{"null", json.RawMessage("null")},
+		{"unreadable", "all green"},
+		{"unreadable details and counts", map[string]any{"id": 101}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := settlementPayload([]record.AttemptRun{{Name: "test", ID: 102}}, nil, nil)
+			payload["passed"] = checkGroup([]string{"test"})
+			payload["run_counts"] = map[string]any{"passed": 20, "failed": 0, "cancelled": 0, "skipped": 0, "queued": 0, "running": 0, "unresolved": 0}
+			if tc.details != nil {
+				payload["check_run_details"] = tc.details
+			}
+			if tc.name == "unreadable details and counts" {
+				payload["run_counts"] = "twenty passed"
+			}
+			checks := settledChecks(t, decodeSettlement(t, payload))
+			report := observedReport(t, checks)
+			if report == nil || !report.Unknown || len(report.Details) != 0 || report.Head != statusesHead ||
+				report.Generation != 3 || report.Snapshot != "snapshot-3" {
+				t.Fatalf("report = %+v, want unknown evidence at this head and version despite green legacy fields and positive counters", report)
+			}
+			if len(checks.CheckRuns) != 1 || checks.CheckRuns[0].ID != 102 || len(checks.Failing) != 0 {
+				t.Fatalf("legacy policy observation changed: %+v", checks)
+			}
+		})
+	}
+}
+
+func TestDecodeChecksDetailsSurviveUnreadableCounts(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		counts any
+	}{
+		{"absent", nil},
+		{"null", json.RawMessage("null")},
+		{"string", "two passed"},
+		{"unreadable member", map[string]any{"passed": "two", "failed": 0}},
+		{"negative member", map[string]any{"passed": 2, "failed": -1}},
+		{"inconsistent readable counts", map[string]any{"passed": 100, "failed": 0, "cancelled": 0, "skipped": 0, "queued": 0, "running": 0, "unresolved": 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := settlementPayload([]record.AttemptRun{{Name: "test", ID: 102}}, nil, nil)
+			payload["passed"] = checkGroup([]string{"test"})
+			payload["check_run_details"] = contradictoryRunDetails()
+			if tc.counts != nil {
+				payload["run_counts"] = tc.counts
+			}
+			report := observedReport(t, settledChecks(t, decodeSettlement(t, payload)))
+			if report == nil || report.Unknown || len(report.Details) != 2 {
+				t.Fatalf("report with counts %s = %+v, want complete readable details independently of the counters", tc.name, report)
+			}
+			first, second := report.Details[0], report.Details[1]
+			if first.ID != 101 || first.Group != "failed" || first.Conclusion != "failure" || first.WorkflowRunID != "701" ||
+				second.ID != 102 || second.Group != "passed" || second.Conclusion != "success" || second.WorkflowRunID != "702" {
+				t.Fatalf("report = %+v, want failed 101/701 and passed 102/702", report)
+			}
+		})
+	}
+}
+
+func TestDecodeChecksRejectsIncompleteOrContradictoryRunDetails(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		change func([]map[string]any) any
+	}{
+		{"no name", func(details []map[string]any) any { details[0]["name"] = ""; return details }},
+		{"no run id", func(details []map[string]any) any { details[0]["id"] = 0; return details }},
+		{"duplicate run id", func(details []map[string]any) any { details[1]["id"] = 101; return details }},
+		{"bad status", func(details []map[string]any) any { details[0]["status"] = "finished"; return details }},
+		{"bad conclusion", func(details []map[string]any) any { details[0]["conclusion"] = "not a conclusion"; return details }},
+		{"no conclusion", func(details []map[string]any) any { delete(details[0], "conclusion"); return details }},
+		{"wrong group", func(details []map[string]any) any { details[0]["group"] = "passed"; return details }},
+		{"bad disposition", func(details []map[string]any) any { details[0]["disposition"] = "superseded"; return details }},
+		{"no disposition", func(details []map[string]any) any { delete(details[0], "disposition"); return details }},
+		{"bad app", func(details []map[string]any) any { details[0]["app_id"] = -1; return details }},
+		{"bad suite", func(details []map[string]any) any { details[0]["check_suite_id"] = "suite"; return details }},
+		{"bad workflow run", func(details []map[string]any) any { details[0]["workflow_run_id"] = 701; return details }},
+		{"bad attempt", func(details []map[string]any) any { details[0]["run_attempt"] = 0; return details }},
+		{"null member", func(details []map[string]any) any { return []any{details[0], nil} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := settlementPayload([]record.AttemptRun{{Name: "test", ID: 102}}, nil, nil)
+			payload["passed"] = checkGroup([]string{"test"})
+			payload["check_run_details"] = tc.change(contradictoryRunDetails())
+			decoded := decodeSettlement(t, payload)
+			report := observedReport(t, settledChecks(t, decoded))
+			if report == nil || !report.Unknown || len(report.Details) != 0 {
+				t.Fatalf("report = %+v, want the complete result unknown rather than a readable prefix or green legacy result", report)
+			}
+			if len(decoded.Unread) == 0 {
+				t.Fatal("the malformed detail list was not reported unread")
+			}
+		})
+	}
+}
+
+func TestDecodeChecksRetainsUnresolvedRunIdentity(t *testing.T) {
+	t.Parallel()
+	payload := settlementPayload([]record.AttemptRun{{Name: "test", ID: 102}}, nil, nil)
+	details := contradictoryRunDetails()
+	details[0]["disposition"] = "unresolved"
+	delete(details[0], "workflow")
+	delete(details[0], "workflow_run_id")
+	payload["check_run_details"] = details
+	report := observedReport(t, settledChecks(t, decodeSettlement(t, payload)))
+	if report == nil || report.Unknown || len(report.Details) != 2 || report.Details[0].ID != 101 ||
+		report.Details[0].Disposition != "unresolved" || report.Details[0].Conclusion != "failure" {
+		t.Fatalf("report = %+v, want unresolved run 101 inspectable without turning it into a current failure", report)
+	}
+}
+
+func TestDecodeChecksReadsAnUnknownConclusionAsFailedAsTheListenerGroupsIt(t *testing.T) {
+	t.Parallel()
+	payload := settlementPayload([]record.AttemptRun{{Name: "test", ID: 102}}, nil, nil)
+	details := contradictoryRunDetails()
+	details[0]["conclusion"] = "exploded"
+	payload["check_run_details"] = details
+	report := observedReport(t, settledChecks(t, decodeSettlement(t, payload)))
+	if report == nil || report.Unknown || len(report.Details) != 2 || report.Details[0].Group != "failed" {
+		t.Fatalf("report = %+v, want the run of a conclusion no table names kept as the failure the listener groups it", report)
+	}
+}
+
+func TestDecodeChecksRetainsPendingAndNoResultRunDetails(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ status, conclusion, group string }{
+		{"queued", "", "queued"},
+		{"in_progress", "", "running"},
+		{"completed", "", "running"},
+		{"completed", "skipped", "skipped"},
+		{"completed", "neutral", "skipped"},
+	} {
+		t.Run(tc.status+"/"+tc.conclusion, func(t *testing.T) {
+			payload := settlementPayload([]record.AttemptRun{{Name: "test", ID: 102}}, nil, nil)
+			details := contradictoryRunDetails()
+			details[0]["status"], details[0]["conclusion"], details[0]["group"] = tc.status, tc.conclusion, tc.group
+			if tc.conclusion == "" {
+				delete(details[0], "conclusion")
+			}
+			payload["check_run_details"] = details
+			report := observedReport(t, settledChecks(t, decodeSettlement(t, payload)))
+			if report == nil || report.Unknown || len(report.Details) != 2 || report.Details[0].Status != tc.status ||
+				report.Details[0].Conclusion != tc.conclusion || report.Details[0].Group != tc.group {
+				t.Fatalf("report = %+v, want the pending or no-result run kept without inventing a successful execution", report)
+			}
+		})
+	}
+}
+
+func TestEmittedDistinctRunFixtureKeepsTheLegacyDecoderCompatible(t *testing.T) {
+	t.Parallel()
+	encoded, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "checks-settlement", "distinct-workflow-runs.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Settlement map[string]json.RawMessage `json:"settlement"`
+	}
+	if err := json.Unmarshal(encoded, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	runs, unread, defect := rawCheckRuns(fixture.Settlement["check_runs"])
+	if defect != "" || len(unread) != 0 || len(runs) != 1 || runs[0].Name != "test" || runs[0].ID != 102 {
+		t.Fatalf("the emitted legacy check_runs decode to %+v, unread %v, defect %q; want the deployed decoder's one successful name-level run 102", runs, unread, defect)
+	}
+	var details []record.CheckRunDetail
+	if err := json.Unmarshal(fixture.Settlement["check_run_details"], &details); err != nil || len(details) != 2 {
+		t.Fatalf("the emitted details = %+v, %v, want both planted runs", details, err)
+	}
+	duplicateNames, err := json.Marshal(details)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, defect := rawCheckRuns(duplicateNames); defect == "" {
+		t.Fatal("the legacy decoder accepted repeated names; the compatibility proof no longer exercises its deployed refusal")
+	}
+	report, unread := rawCheckReport(fixture.Settlement["check_run_details"], statusesHead, 1, "emitted")
+	if report.Unknown || len(report.Details) != 2 || len(unread) != 0 || report.Details[0].ID != 101 ||
+		report.Details[0].WorkflowRunID != "701" || report.Details[1].ID != 102 || report.Details[1].WorkflowRunID != "702" {
+		t.Fatalf("the emitted run-level view = %+v, unread %v, want failed 101/701 and passed 102/702 alongside its compatible projection", report, unread)
+	}
+}

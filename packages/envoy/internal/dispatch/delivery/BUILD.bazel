@@ -352,6 +352,7 @@ go_test(
         "xid_window_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-closed-merged.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-opened.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-synchronize.json",  # keep

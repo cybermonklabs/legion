@@ -374,21 +374,25 @@ const (
 		`"failed":{"count":1,"checks":["lint"]},"running":{"count":0,"checks":[]},"passed":{"count":1,"checks":["build"]},` +
 		`"queued":{"count":0,"checks":[]},"cancelled":{"count":1,"checks":["image"]},"skipped":{"count":1,"checks":["docs"]},` +
 		`"failing_checks":[{"name":"lint","url":"https://github.com/acme/widgets/runs/lint"}]}`
-	todaysLine = "checks settled on acme/widgets#7 @ 0123456: 1 passed, 1 failed, 1 cancelled, 1 skipped; failing: lint (re-settled)"
 )
 
-// If this test fails because it is brittle, delete it.
 func TestASettlementNamesStatusesAndKeepsTodaysFields(t *testing.T) {
-	t.Run("a head with no status settles in today's bytes", func(t *testing.T) {
+	t.Run("a head with no status keeps its name-level fields", func(t *testing.T) {
 		env, err := settlementEnvelope(todaysHead(), 1)
 		if err != nil {
 			t.Fatalf("settlement: %v", err)
 		}
-		if env.Payload != todaysPayload {
-			t.Fatalf("the settlement of a head with no status is\n%s\nwant today's\n%s", env.Payload, todaysPayload)
+		var payload, legacy map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(env.Payload), &payload); err != nil {
+			t.Fatal(err)
 		}
-		if env.PayloadSummary != todaysLine {
-			t.Fatalf("the settlement of a head with no status reads %q, want today's %q", env.PayloadSummary, todaysLine)
+		if err := json.Unmarshal([]byte(todaysPayload), &legacy); err != nil {
+			t.Fatal(err)
+		}
+		delete(payload, "check_run_details")
+		delete(payload, "run_counts")
+		if !reflect.DeepEqual(payload, legacy) {
+			t.Fatalf("the settlement's name-level fields are\n%s\nwant\n%s", env.Payload, todaysPayload)
 		}
 	})
 
@@ -433,26 +437,11 @@ func TestASettlementNamesStatusesAndKeepsTodaysFields(t *testing.T) {
 		}
 		delete(payload, "statuses")
 		delete(payload, "snapshot")
+		delete(payload, "check_run_details")
+		delete(payload, "run_counts")
 		delete(todays, "snapshot")
 		if !reflect.DeepEqual(payload, todays) {
 			t.Fatalf("with statuses, every other field of the settlement is not today's:\n%s\nwant\n%s", env.Payload, todaysPayload)
-		}
-		full := "checks settled on acme/widgets#7 @ 0123456: 1 passed, 1 failed, 1 cancelled, 1 skipped; failing: lint; statuses: 1 passed, 2 failed; failing statuses: ci/license, test (re-settled)"
-		if want := contracts.OneLineSummary(full); env.PayloadSummary != want {
-			t.Fatalf("the settlement reads %q, want %q", env.PayloadSummary, want)
-		}
-		short := Summary{
-			Repo: "a/w", Number: "7", SHA: "0123456789abcdef", Passed: group([]string{"build"}), Failed: group([]string{"lint"}),
-			SupersededSettlement: "true", Statuses: []StatusRef{{"ci/preview", "success", "2026-11-17T06:01:00Z"}, {"x", "error", "2026-11-17T06:01:00Z"}},
-		}
-		if got, want := settledPayloadSummary(short), "checks settled on a/w#7 @ 0123456: 1 passed, 1 failed, 0 cancelled, 0 skipped; failing: lint; statuses: 1 passed, 1 failed; failing statuses: x (re-settled)"; got != want {
-			t.Fatalf("a settlement of a passed and a failed status reads %q, want %q", got, want)
-		}
-		passing := todaysHead()
-		passing.EmittedCount = 0
-		passing.Statuses = map[string]Status{"ci/preview": {Context: "ci/preview", State: "success"}}
-		if got, want := settledPayloadSummary(SummaryOf(passing)), "checks settled on acme/widgets#7 @ 0123456: 1 passed, 1 failed, 1 cancelled, 1 skipped; failing: lint; statuses: 1 passed, 0 failed"; got != want {
-			t.Fatalf("a settlement of a passed status alone reads %q, want %q", got, want)
 		}
 	})
 

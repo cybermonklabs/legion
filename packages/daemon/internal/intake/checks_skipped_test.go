@@ -314,7 +314,8 @@ func TestDecodeChecksReadsASettlementWithNoSkippedGroupOrConclusionWordAsToday(t
 	t.Parallel()
 	runs := []record.AttemptRun{{Name: "unit", ID: 12}, {Name: "build", ID: 11}, {Name: "docs", ID: 13}}
 	want := PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: statusesHead, CheckRuns: byName(runs), Generation: 3,
-		Snapshot: "snapshot-3", Failing: []string{"unit"}, Cancelled: []string{}}
+		Snapshot: "snapshot-3", Failing: []string{"unit"}, Cancelled: []string{},
+		Report: &record.CheckRunReport{Head: statusesHead, Generation: 3, Snapshot: "snapshot-3", Unknown: true}}
 	for _, tc := range []struct {
 		name  string
 		group any

@@ -532,6 +532,7 @@ type SuiteEventObservation struct {
 	Owner, Repo, Number, SHA string
 	SuiteID                  string
 	Event                    string
+	Name                     string
 	Path                     string
 	RunID                    string
 	Attempt                  int
@@ -552,6 +553,7 @@ func GithubSuiteEventObservations(event string, body map[string]any) []SuiteEven
 		SuiteID:      nestedNumberString(run, "check_suite_id"),
 		Event:        truncateWithEllipsis(stringValue(run["event"]), maxEnvelopeTextRunes),
 		Path:         stringValue(run["path"]),
+		Name:         truncateWithEllipsis(cmp.Or(stringValue(mapValue(body["workflow"])["name"]), stringValue(run["name"])), maxEnvelopeTextRunes),
 		RunID:        nestedNumberString(run, "id"),
 		RunStartedAt: truncateWithEllipsis(stringValue(run["run_started_at"]), maxEnvelopeTextRunes),
 	}

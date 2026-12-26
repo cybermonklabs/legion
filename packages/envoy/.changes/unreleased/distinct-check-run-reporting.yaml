@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Check settlements retain distinct current same-named runs, report run-level
+  counts and failed-run links, and wait for hidden running jobs and incomplete
+  newest attempts. Workflow replacement requires complete groups and strictly
+  later recorded starts; copied partial-rerun jobs remain visible. Legacy
+  name-level fields and required-check decisions keep their existing policy.

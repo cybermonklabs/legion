@@ -91,6 +91,25 @@ func TestAPlacementOutlivesALaterWrite(t *testing.T) {
 			t.Fatalf("the listing placed both runs named test: %d settlements, want 1", got)
 		}
 	})
+	t.Run("two runs of one name recorded at attempt 1", func(t *testing.T) {
+		r, h := newMissedRig(t), missedHead(59)
+		r.attempt(h, "59001", 1, "2026-11-19T15:30:00Z")
+		failed := actionsRun(h, "test", 300, "59001", "2026-11-19T15:31:00Z", "2026-11-19T15:35:00Z")
+		failed.Conclusion = "failure"
+		r.record(failed, actionsRun(h, "test", 301, "59001", "2026-11-19T15:31:00Z", "2026-11-19T15:36:00Z"),
+			completedSuite(h, "59001", 2, "2026-11-19T15:37:00Z"))
+		if got := r.settle(h); got != 1 {
+			t.Fatalf("attempt 1 holding both runs named test: %d settlements, want 1", got)
+		}
+		sum := r.settled()
+		if len(sum.CheckRunDetails) != 2 || sum.CheckRunDetails[0].ID != 300 || sum.CheckRunDetails[1].ID != 301 ||
+			sum.RunCounts.Failed != 1 || sum.RunCounts.Passed != 1 {
+			t.Fatalf("attempt 1's same-named runs settled as %+v with counts %+v", sum.CheckRunDetails, sum.RunCounts)
+		}
+		if len(sum.CheckRuns) != 1 || sum.CheckRuns[0].ID != 301 {
+			t.Fatalf("the legacy projection changed: %+v", sum.CheckRuns)
+		}
+	})
 }
 
 // A run the verdict rule dropped counts in the attempt its job ran in: a re-run whose attempt 2

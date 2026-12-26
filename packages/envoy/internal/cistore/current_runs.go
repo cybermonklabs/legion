@@ -1,0 +1,253 @@
+package cistore
+
+import (
+	"cmp"
+	"hash"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+)
+
+type projectedRun struct {
+	Check
+	unresolved bool
+}
+
+type actionsSuite struct {
+	path, event string
+	attempt     int
+	known       bool
+	whole       bool
+}
+
+func (s actionsSuite) sourced() bool {
+	return s.path != "" && s.event != ""
+}
+
+func currentRuns(st State) []projectedRun {
+	all := distinctRuns(st)
+	suites := reportingSuites(st, all)
+	selected := make([]projectedRun, 0, len(all))
+	newest := map[[2]string]int{}
+	for _, run := range all {
+		if run.AppID == "" {
+			selected = append(selected, projectedRun{Check: run})
+			continue
+		}
+		if run.AppID != contracts.GithubActionsAppID {
+			key := [2]string{run.Name, run.AppID}
+			if i, held := newest[key]; held {
+				selected[i].Check = run
+				continue
+			}
+			newest[key] = len(selected)
+			selected = append(selected, projectedRun{Check: run})
+			continue
+		}
+		suite := suites[run.SuiteID]
+		outside := suite.attempt > 1 && placedAttempt(st, run) != suite.attempt
+		if outside && suite.whole {
+			continue
+		}
+		selected = append(selected, projectedRun{Check: run, unresolved: outside})
+	}
+	slices.SortFunc(selected, func(a, b projectedRun) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.CheckRunID, b.CheckRunID))
+	})
+	kept := selected[:0]
+	for start := 0; start < len(selected); {
+		end := start + 1
+		for end < len(selected) && selected[end].Name == selected[start].Name {
+			end++
+		}
+		kept = append(kept, currentOfName(suites, selected[start:end])...)
+		start = end
+	}
+	return kept
+}
+
+func distinctRuns(st State) []Check {
+	count := len(st.Checks)
+	for _, runs := range st.Runs {
+		count += len(runs)
+	}
+	all := make([]Check, 0, count)
+	for name, check := range st.Checks {
+		check.Name = cmp.Or(check.Name, name)
+		all = append(all, check)
+	}
+	for name, runs := range st.Runs {
+		for _, run := range runs {
+			if run.CheckRunID == 0 {
+				continue
+			}
+			run.Name = cmp.Or(run.Name, name)
+			all = append(all, run)
+		}
+	}
+	slices.SortFunc(all, func(a, b Check) int {
+		return cmp.Or(checkOrderByID(a, b), cmp.Compare(a.Name, b.Name))
+	})
+	return slices.CompactFunc(all, func(a, b Check) bool {
+		return a.CheckRunID != 0 && a.CheckRunID == b.CheckRunID
+	})
+}
+
+func checkOrderByID(a, b Check) int {
+	return cmp.Or(cmp.Compare(a.CheckRunID, b.CheckRunID), checkOrder(b, a))
+}
+
+func reportingSuites(st State, all []Check) map[string]actionsSuite {
+	runs := map[string][]Check{}
+	for _, run := range all {
+		if run.AppID == contracts.GithubActionsAppID {
+			runs[run.SuiteID] = append(runs[run.SuiteID], run)
+		}
+	}
+	suites := make(map[string]actionsSuite, len(runs))
+	for id, members := range runs {
+		facts := st.SuiteFacts[id]
+		n := newestAttemptOf(st, id, members)
+		known := n > 1 || len(facts.Attempts) > 0 ||
+			slices.ContainsFunc(members, func(run Check) bool { return placedAttempt(st, run) > 0 })
+		suite, held := st.Suites[id]
+		suites[id] = actionsSuite{
+			path: facts.Path, event: facts.Event, attempt: n, known: known,
+			whole: known && held && suite.Status == "completed" && !suiteHolds(suite) && suite.LatestRuns > 0 &&
+				(n == 1 || completionCurrent(st, suite, n, members)) &&
+				heldInAttempt(st, id, n, members) >= suite.LatestRuns,
+		}
+	}
+	return suites
+}
+
+func currentOfName(suites map[string]actionsSuite, runs []projectedRun) []projectedRun {
+	if len(runs) == 1 {
+		return runs
+	}
+	groups := map[string][]int{}
+	for i, run := range runs {
+		if run.AppID == contracts.GithubActionsAppID {
+			groups[run.SuiteID] = append(groups[run.SuiteID], i)
+		}
+	}
+	unsourced := false
+	unknownApp := false
+	for i, run := range runs {
+		if run.AppID == "" {
+			unknownApp = true
+			runs[i].unresolved = true
+		}
+	}
+	for id := range groups {
+		unsourced = unsourced || !suites[id].sourced()
+	}
+	for id, members := range groups {
+		if unknownApp || (len(groups) > 1 && unsourced) || (len(members) > 1 && !suites[id].known) {
+			for _, i := range members {
+				runs[i].unresolved = true
+			}
+		}
+	}
+	replaced := make([]bool, len(runs))
+	for oldID, old := range groups {
+		for nextID, next := range groups {
+			if oldID == nextID || !replaces(suites[nextID], suites[oldID]) || !startsAfter(runs, next, old) {
+				continue
+			}
+			for _, i := range old {
+				replaced[i] = true
+			}
+		}
+	}
+	kept := make([]projectedRun, 0, len(runs))
+	for i, run := range runs {
+		if !replaced[i] {
+			kept = append(kept, run)
+		}
+	}
+	return kept
+}
+
+func replaces(next, old actionsSuite) bool {
+	return next.whole && old.whole && next.sourced() && next.path == old.path && next.event == old.event
+}
+
+func startsAfter(runs []projectedRun, next, old []int) bool {
+	var last time.Time
+	for _, i := range old {
+		start, read := readTime(runs[i].StartedAt)
+		if !read || runs[i].unresolved {
+			return false
+		}
+		if start.After(last) {
+			last = start
+		}
+	}
+	for _, i := range next {
+		start, read := readTime(runs[i].StartedAt)
+		if !read || runs[i].unresolved || classify(runs[i].Check) == catSkipped || !start.After(last) {
+			return false
+		}
+	}
+	return true
+}
+
+func waitsOnRun(runs []projectedRun) bool {
+	return slices.ContainsFunc(runs, func(run projectedRun) bool {
+		category := classify(run.Check)
+		return category == catRunning || category == catQueued
+	})
+}
+
+func hasCheckRunID(runs []projectedRun) bool {
+	return slices.ContainsFunc(runs, func(run projectedRun) bool { return run.CheckRunID > 0 })
+}
+
+func hashCurrentRuns(h hash.Hash, st State, runs []projectedRun) {
+	for _, run := range runs {
+		if run.MergeWindow || run.MergeBot || (!run.unresolved && hashedByName(st, run.Check)) {
+			continue
+		}
+		disposition := dispositionCurrent
+		if run.unresolved {
+			disposition = dispositionUnresolved
+		}
+		h.Write([]byte("current run\x00" + run.Name + "\x00" + strconv.FormatUint(uint64(run.CheckRunID), 10) + "\x00" + run.Status + "\x00" + run.Conclusion + "\x00" + disposition + "\x01"))
+	}
+}
+
+func hashedByName(st State, run Check) bool {
+	if st.Checks[run.Name].CheckRunID == run.CheckRunID {
+		return true
+	}
+	held, found := st.ChecksByApp[run.Name][run.AppID]
+	return found && run.AppID != contracts.GithubActionsAppID && held.CheckRunID == run.CheckRunID &&
+		held.Status == run.Status && held.Conclusion == run.Conclusion
+}
+
+func supersededActionRuns(st State, reported map[checkRunID]bool) map[checkRunID]bool {
+	var superseded map[checkRunID]bool
+	for run := range st.eachRun() {
+		if run.AppID == contracts.GithubActionsAppID && run.CheckRunID > 0 && !reported[run.CheckRunID] {
+			if superseded == nil {
+				superseded = map[checkRunID]bool{}
+			}
+			superseded[run.CheckRunID] = true
+		}
+	}
+	return superseded
+}
+
+func supersededActionRun(st State, id checkRunID) bool {
+	actions := false
+	for run := range st.eachRun() {
+		if run.CheckRunID == id && run.AppID == contracts.GithubActionsAppID {
+			actions = true
+			break
+		}
+	}
+	return actions && !slices.ContainsFunc(currentRuns(st), func(run projectedRun) bool { return run.CheckRunID == id })
+}

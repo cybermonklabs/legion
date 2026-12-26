@@ -86,6 +86,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		if !b.apply(&st, true, rev != 0) {
 			return nil
 		}
+		s.rearmChangedReport(&st, beforeHash)
 		checks = len(st.Checks)
 		buf, err := sealRecord(key, &st, rev != 0, beforeHash, generation)
 		var bounded boundWrite
@@ -154,6 +155,14 @@ func sealRecord(key string, st *State, existing bool, hash string, generation ui
 	return buf, nil
 }
 
+func (s *Store) rearmChangedReport(st *State, before string) {
+	if st.Hash() != before {
+		rearm(st)
+		st.SettledHash = ""
+		st.LastEventAt = s.clock.Now().UnixMilli()
+	}
+}
+
 type boundWrite struct {
 	buf             []byte
 	refused         error
@@ -202,6 +211,7 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 		if !b.apply(&st, false, existing) {
 			return nil, nil
 		}
+		s.rearmChangedReport(&st, hash)
 		return sealRecord(key, &st, existing, hash, generation)
 	}
 	if len(bounded.refusedStatuses) > 0 || len(bounded.refusedNotes) > 0 {

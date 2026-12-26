@@ -144,6 +144,12 @@ The daemon is one pipeline, and each stage has one home:
 
 - A CI settlement relays conclusions to the workers and moves no issue.
   A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
+  A separate optional run-level report keeps distinct same-named runs and their own outcomes without entering that ordering fence or required-check policy.
+  Its accepted head, generation, snapshot, details, and explicit unknown state survive persistence, replay, and released-worker wakes.
+  An accepted newer settlement without readable details makes the report unknown; stale settlements and another head's report cannot replace it.
+  Notice counts come from complete readable nonempty details, not supplied counters or green legacy groups.
+  Only successful current entries in such a list support an all-passed claim.
+  Bounded notices put failed, cancelled, and unresolved runs before successful runs and count omitted runs by outcome; commit statuses remain separate.
 
 - The daemon submits no pull request merge and changes no merge setting: the merger merges its issue's pull requests at the head it read, under the repository's own rules.
   The merging agent closes the issue's other open pull requests that its merge made obsolete and reports those closes.

@@ -14,8 +14,9 @@ The Legion daemon's implementation is the reference: `CompareAttemptSets`, `Clas
 
 - Each `check_runs` entry is `{name, id, conclusion, app_id}`.
   `conclusion` is GitHub's own word for that run (`success`, `skipped`, `neutral`, `timed_out` and the rest, and a word GitHub adds later), absent where the record holds none and from every entry a listener of an earlier release sends.
-  `app_id` is the id of the GitHub App that posted the run. It is absent where the record names none and from every entry a listener of an earlier release sends.
-  Show a check by its word, and order and decide by the ids and the status groups.
+  `app_id` is the id of the GitHub App that posted the run.
+  It is absent where the record names none and from every entry a listener of an earlier release sends.
+  These ids and groups order settlements and decide legacy check policy; the run-level report below determines what to tell a worker.
   The `skipped` group names each check whose run GitHub concluded `skipped` or `neutral`; neither proves a pass.
   A `skipped` run ran nothing on the commit, and a `neutral` run ran and proved nothing: read the word to tell them apart.
   A listener of an earlier release puts a `neutral` run in `passed`.
@@ -25,16 +26,52 @@ The Legion daemon's implementation is the reference: `CompareAttemptSets`, `Clas
   A listener of an earlier release sends none.
 
 - `check_runs_by_app`: the newest run of each check name by each App, as `{name, id, conclusion, app_id}`, sorted by name and then by `app_id`.
-  Use this field to judge the runs a base branch's rules pin to specific Apps (`integration_id`). Require a passing run from each named App. A newer run from another App can hide a named App's run in `check_runs`.
-  Use `check_runs` when `check_runs_by_app` is absent. A listener omits the field when it would repeat `check_runs`. An earlier listener sends none.
+  Use this field to judge the runs a base branch's rules pin to specific Apps (`integration_id`).
+  Require a passing run from each named App.
+  A newer run from another App can hide a named App's run in `check_runs`.
+  Use `check_runs` when `check_runs_by_app` is absent.
+  A listener omits the field when it would repeat `check_runs`.
+  An earlier listener sends none.
   Keep the highest id for each name and App across every settlement, even one that is stale by the attempt set.
 
 - A head publishes only when at least one check has a positive run id.
-  A legacy check without one is in the status groups and `failing_checks`, never in `check_runs`.
+  A legacy check without one can appear in the status groups, never in `check_runs` or the run-level census.
 
 - `statuses`: each commit status the record holds, as `{context, state, created_at}`.
   The listener records each `success`, `failure` or `error` status that the webhook of its own App (`ENVOY_MERGE_WINDOW_APP_ID`) delivers, on every record it holds of the status's commit; it records no `pending` status and no status of another webhook.
   A status alone never makes a head publish.
+
+## Report distinct runs
+
+Read `check_run_details` before choosing notice wording or counts.
+The name-level fields above can hide a failure behind a same-named success.
+Each detail identifies one run by `name`, `id`, `status`, `group`, and `disposition` (`current` or `unresolved`).
+`conclusion` is GitHub's recorded word, absent when none is recorded.
+Use that detail's own conclusion and group, not a name-only lookup.
+Recorded metadata includes `app_id`, `check_suite_id`, `url`, `workflow`, `workflow_path`, `workflow_run_id`, `workflow_event`, and `run_attempt`.
+`workflow` is the recorded name; `workflow_path` is the file path.
+A renderer falls back to the path, then App and suite ids, without inventing a workflow name.
+
+Derive `run_counts` from the complete readable nonempty detail list, even when supplied counts are absent, null, unreadable, or inconsistent.
+Count current entries by their result groups and unresolved entries separately.
+Unreadable counts do not invalidate readable details.
+Absent, empty, null, or unreadable details mean unknown run-level counts and result, even when legacy groups are green or supplied counts are positive.
+Only a complete readable nonempty list of successful current entries supports an all-passed claim.
+A skipped run ran nothing; a neutral run proved nothing; an unresolved run has ambiguous membership.
+List failed, cancelled, and unresolved runs before successful ones within the notice budget, and count omitted runs by outcome.
+Keep commit statuses separate from the run census.
+
+Known members of an incomplete newest Actions attempt are current; other recorded runs of that suite are unresolved.
+Settlement waits for the newest attempt's completion and complete membership, including copied jobs.
+Across workflow runs, replacement needs one workflow file and trigger event, whole groups, every replacing start strictly later than every replaced start, and no skipped replacing member.
+Missing, equal, or overlapping starts prove no replacement; workflow run ids prove no execution order.
+Missing attempt or workflow-source facts can leave runs unresolved.
+
+Keep the report separate from the name-level ordering fence and required-check decisions.
+Persist its head, generation, snapshot, details, and unknown state through replay and wakes.
+An accepted newer settlement without readable details makes that version's report unknown: retain neither stale details nor an all-passed legacy claim.
+Never attach one head's report to another head.
+Older readers ignore these additive fields; older listeners send no run-level evidence.
 
 ## Order settlements of one commit
 
@@ -59,7 +96,9 @@ Compare the check-run ids of the names both attempt sets share; a name only the 
   with a different `snapshot`, drop it as a conflict, since only a recreated record reuses a generation.
 
 - Order two statuses of one context by `created_at`, and keep the later.
-  A settlement that is otherwise stale, a duplicate or a conflict still applies a status entry with a later `created_at`. It does not move the attempt set. The per-App run history is separate.
+  A settlement that is otherwise stale, a duplicate or a conflict still applies a status entry with a later `created_at`.
+  It does not move the attempt set.
+  The per-App run history is separate.
 
 ## Apply a live settlement
 

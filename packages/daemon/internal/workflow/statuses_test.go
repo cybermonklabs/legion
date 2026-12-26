@@ -237,24 +237,27 @@ func TestTheWakeTaskNamesAFailedStatus(t *testing.T) {
 		return fact
 	}
 	for _, shape := range []struct {
-		name   string
-		fact   intake.PullRequestChecks
-		detail string
+		name     string
+		fact     intake.PullRequestChecks
+		statuses []string
 	}{
-		{"a failed check run", checks([]string{"build"}, nil, status("deploy", "success", 1), status("ci", "failure", 1)),
-			"head1 failed build; failed commit status ci"},
-		{"a cancelled check run", checks(nil, []string{"build"}, status("sched-suite", "error", 1), status("ci/untested-draft", "failure", 1)),
-			"head1 had build cancelled; failed commit statuses ci/untested-draft, sched-suite"},
-		{"no failed check run", checks(nil, nil, status("ci/untested-draft", "failure", 1)),
-			"head1 passed every check run; failed commit status ci/untested-draft"},
+		{"a failed check run", checks([]string{"build"}, nil, status("deploy", "success", 1), status("ci", "failure", 1)), []string{"ci"}},
+		{"a cancelled check run", checks(nil, []string{"build"}, status("sched-suite", "error", 1), status("ci/untested-draft", "failure", 1)), []string{"ci/untested-draft", "sched-suite"}},
+		{"no failed check run", checks(nil, nil, status("ci/untested-draft", "failure", 1)), []string{"ci/untested-draft"}},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
-			if got := settlementDetail(shape.fact); got != shape.detail {
-				t.Fatalf("settlementDetail = %q, want %q", got, shape.detail)
+			got := settlementDetail(shape.fact)
+			for _, context := range shape.statuses {
+				if !strings.Contains(got, context) || !strings.Contains(got, "failed commit status") {
+					t.Fatalf("settlementDetail = %q, want failed status %q identified separately", got, context)
+				}
+			}
+			if strings.Contains(got, "passed every check") {
+				t.Fatalf("settlementDetail = %q, want no complete pass from a legacy observation", got)
 			}
 			rig := newWakeRig(t)
 			rig.apply("settled", shape.fact)
-			oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "The wake is a CI settlement on your pull request's head: "+shape.detail)
+			oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, shape.statuses...)
 		})
 	}
 	t.Run("a list the daemon could not read", func(t *testing.T) {
@@ -267,23 +270,8 @@ func TestTheWakeTaskNamesAFailedStatus(t *testing.T) {
 		unread := checks(nil, nil)
 		unread.Generation, unread.Snapshot, unread.StatusesUnread = 2, "head1-2", true
 		rig.apply("settled", unread)
-		oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks,
-			"The wake is a CI settlement on your pull request's head: head1 passed every check run; failed commit status ci")
+		oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "unknown", "failed commit status ci")
 	})
-	for _, today := range []struct {
-		name   string
-		fact   intake.PullRequestChecks
-		detail string
-	}{
-		{"no failed status", checks(nil, nil, status("deploy", "success", 1)), "head1 passed every check"},
-		{"no status", checks(nil, nil), "head1 passed every check"},
-		{"a failed check run and no failed status", checks([]string{"build"}, nil, status("deploy", "success", 1)), "head1 failed build"},
-		{"a cancelled check run and no status", checks(nil, []string{"build"}), "head1 had build cancelled"},
-	} {
-		if got := settlementDetail(today.fact); got != today.detail {
-			t.Errorf("%s: settlementDetail = %q, want today's %q", today.name, got, today.detail)
-		}
-	}
 }
 
 func TestAnOlderCheckRunSetChangesItsNewerStatusesAlone(t *testing.T) {

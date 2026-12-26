@@ -741,6 +741,7 @@ type PullRequestChecks struct {
 	CheckRuns      []record.AttemptRun
 	Generation     int64
 	Snapshot       string
+	Report         *record.CheckRunReport
 	Failing        []string
 	Cancelled      []string
 	Concluded      []record.AttemptRun

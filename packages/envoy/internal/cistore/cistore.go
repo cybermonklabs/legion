@@ -178,6 +178,7 @@ const (
 // workflow_run delivery (Store.RecordSuiteEvent) or a listing of the head's workflow runs
 // (Writer.RecordWorkflowRuns) gave of it, or that such a listing did not give it.
 type SuiteFacts struct {
+	Name     string    `json:"name,omitempty"`
 	Path     string    `json:"path,omitempty"`
 	Event    string    `json:"event,omitempty"`
 	RunID    string    `json:"run_id,omitempty"`
@@ -346,10 +347,20 @@ func (s State) Hash() string {
 }
 
 func (s State) snapshot() [sha256.Size]byte {
+	return s.snapshotOf(currentRuns(s))
+}
+
+func (s State) snapshotOf(runs []projectedRun) [sha256.Size]byte {
 	h := sha256.New()
+	reported := make(map[checkRunID]bool, len(runs))
+	for _, run := range runs {
+		reported[run.CheckRunID] = true
+	}
+	superseded := supersededActionRuns(s, reported)
 	checkNames := make([]string, 0, len(s.Checks))
 	for name, check := range s.Checks {
-		if !check.MergeWindow && !check.MergeBot {
+		if !check.MergeWindow && !check.MergeBot &&
+			(check.AppID != contracts.GithubActionsAppID || reported[check.CheckRunID]) {
 			checkNames = append(checkNames, name)
 		}
 	}
@@ -357,7 +368,7 @@ func (s State) snapshot() [sha256.Size]byte {
 	for _, name := range checkNames {
 		check := s.Checks[name]
 		h.Write([]byte("check\x00" + name + "\x00" + strconv.FormatUint(uint64(check.CheckRunID), 10) + "\x00" + check.Status + "\x00" + check.Conclusion + "\x01"))
-		if check.Concluded != (ConcludedRun{}) {
+		if check.Concluded != (ConcludedRun{}) && !superseded[check.Concluded.CheckRunID] {
 			h.Write([]byte("concluded\x00" + name + "\x00" + strconv.FormatUint(uint64(check.Concluded.CheckRunID), 10) + "\x00" + check.Concluded.Conclusion + "\x01"))
 		}
 	}
@@ -365,6 +376,9 @@ func (s State) snapshot() [sha256.Size]byte {
 		runs := s.ChecksByApp[name]
 		for _, app := range slices.Sorted(maps.Keys(runs)) {
 			run := runs[app]
+			if app == contracts.GithubActionsAppID && superseded[run.CheckRunID] {
+				continue
+			}
 			h.Write([]byte("app run\x00" + name + "\x00" + app + "\x00" + strconv.FormatUint(uint64(run.CheckRunID), 10) + "\x00" + run.Status + "\x00" + run.Conclusion + "\x01"))
 		}
 	}
@@ -380,6 +394,7 @@ func (s State) snapshot() [sha256.Size]byte {
 	for _, name := range statusContexts(s.Statuses) {
 		h.Write([]byte("status\x00" + name + "\x00" + s.Statuses[name].State + "\x01"))
 	}
+	hashCurrentRuns(h, s, runs)
 	var snapshot [sha256.Size]byte
 	h.Sum(snapshot[:0])
 	return snapshot
@@ -1672,7 +1687,7 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 		}
 	}
 	defer func() {
-		if changed && st.reconcileCIAppRuns(key, current, s.ownCheckApp(key)) {
+		if changed && st.reconcileCIAppRuns(key, current, s.ownCheckApp(key)) && !supersededActionRun(*st, id) {
 			st.LastEventAt = s.clock.Now().UnixMilli()
 			rearm(st)
 			st.SettledHash = ""
@@ -1748,6 +1763,9 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 		}
 	}
 	st.Checks[key] = next
+	if supersededActionRun(*st, id) {
+		return true
+	}
 	st.LastEventAt = s.clock.Now().UnixMilli()
 	if next.MergeBot && (!held || current.MergeBot) {
 		return true
@@ -1961,6 +1979,7 @@ func applySuiteEvent(st *State, observation contracts.SuiteEventObservation) boo
 	}
 	held := st.SuiteFacts[observation.SuiteID]
 	next := SuiteFacts{
+		Name:     cmp.Or(cutPath(observation.Name), held.Name),
 		Path:     cmp.Or(held.Path, cutPath(observation.Path)),
 		Event:    cmp.Or(held.Event, observation.Event),
 		RunID:    cmp.Or(held.RunID, observation.RunID),
@@ -1969,7 +1988,7 @@ func applySuiteEvent(st *State, observation contracts.SuiteEventObservation) boo
 	if observation.Attempt > 0 {
 		next.Attempts = withAttempt(held.Attempts, Attempt{Number: observation.Attempt, StartedAt: observation.RunStartedAt})
 	}
-	if !held.Listed && next.Path == held.Path && next.Event == held.Event && next.RunID == held.RunID && slices.Equal(next.Attempts, held.Attempts) {
+	if !held.Listed && next.Name == held.Name && next.Path == held.Path && next.Event == held.Event && next.RunID == held.RunID && slices.Equal(next.Attempts, held.Attempts) {
 		return false
 	}
 	if st.SuiteFacts == nil {
@@ -2248,6 +2267,7 @@ func MergeStates(states ...State) State {
 
 func mergeFacts(a, b SuiteFacts) SuiteFacts {
 	merged := SuiteFacts{
+		Name:     eitherText(a.Name, b.Name),
 		Path:     eitherText(a.Path, b.Path),
 		Event:    eitherText(a.Event, b.Event),
 		RunID:    eitherText(a.RunID, b.RunID),
@@ -2803,26 +2823,4 @@ func suiteHolds(suite Suite) bool {
 		return awaitsApproval(suite)
 	}
 	return contracts.GithubSuiteCanHold(suite.AppID)
-}
-
-func hasCheckRunID(st State) bool {
-	for _, check := range st.Checks {
-		if check.CheckRunID > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-func terminal(st State) bool {
-	if len(st.Checks) == 0 {
-		return false
-	}
-	for _, check := range st.Checks {
-		switch classify(check) {
-		case catRunning, catQueued:
-			return false
-		}
-	}
-	return true
 }

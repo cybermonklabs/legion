@@ -126,6 +126,18 @@ and every `legion-verdict` run: the App's suite is the empty one GitHub makes on
 another App is no verdict, so it is dropped too. A commit status named `legion-verdict` is no check
 run: it stays in the settlement's `statuses` as an entry of its own.
 
+The payload's `check_run_details` lists distinct current or unresolved check runs, including runs with the same name.
+Each detail keeps its own outcome, check-run id, App, suite, URL, and recorded workflow identity.
+`run_counts` counts current outcomes and unresolved membership; `failing_checks` links current failed runs.
+The short summary uses the run-level census.
+The existing `check_runs`, status groups, `check_runs_by_app`, and `concluded_runs` remain name-level compatibility data, not evidence that every run passed.
+
+Derive counts from complete readable nonempty details, even when supplied counts are unreadable.
+Absent, empty, null, or unreadable details mean unknown run-level counts and result, even beside green legacy fields.
+Only successful current entries in a complete readable nonempty detail list support an all-passed report.
+An incomplete newest Actions attempt holds settlement until its completion and membership are known.
+The [settlement contract](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/README.md#ci-check-settlement) defines current membership, workflow replacement, and the additive fields.
+
 A `merge_group` payload has `kind`, `action`, `repo`, `head_sha`, `head_ref`,
 `base_sha` and `base_ref`. Its action is `checks_requested` or `destroyed`.
 A `destroyed` payload also has `reason`, why GitHub destroyed the group: `dequeued`,

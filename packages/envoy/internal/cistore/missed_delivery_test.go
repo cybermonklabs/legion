@@ -3,6 +3,8 @@ package cistore
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -130,6 +132,145 @@ func awaitRowAtStored(t *testing.T, s *Store, h head) {
 
 func missedHead(n int) head {
 	return head{"example-org", "example-repo", fmt.Sprint(60 + n), fmt.Sprintf("%040x", 0xa60+n)}
+}
+
+func TestSettlementsPreserveContradictorySameNamedWorkflowRuns(t *testing.T) {
+	for _, conclusion := range []string{"failure", "cancelled"} {
+		for _, reverse := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/reverse=%t", conclusion, reverse), func(t *testing.T) {
+				r, h := newMissedRig(t), missedHead(20)
+				first := actionsRun(h, "test", 101, "501", "2026-11-19T15:40:00Z", "2026-11-19T15:45:00Z")
+				first.Conclusion = conclusion
+				second := actionsRun(h, "test", 102, "502", "2026-11-19T15:40:00Z", "2026-11-19T15:46:00Z")
+				runs := []contracts.CIObservation{first, second}
+				if reverse {
+					slices.Reverse(runs)
+				}
+				for _, run := range runs {
+					recordRunDelivery(t, r, h, run)
+					name, workflowID := "experiment-tests", 701
+					if run.CheckRunID == 102 {
+						name, workflowID = "grade-tests", 702
+					}
+					recordWorkflowDelivery(t, r, h, run.SuiteID, name, workflowID, 1)
+					r.record(completedSuite(h, run.SuiteID, 1, "2026-11-19T15:50:00Z"))
+				}
+				if got := r.settle(h); got != 1 {
+					t.Fatalf("complete workflows published %d settlements, want 1", got)
+				}
+				var payload struct {
+					Details []struct {
+						Name          string `json:"name"`
+						ID            uint64 `json:"id"`
+						Conclusion    string `json:"conclusion"`
+						Disposition   string `json:"disposition"`
+						Workflow      string `json:"workflow"`
+						WorkflowRunID string `json:"workflow_run_id"`
+						URL           string `json:"url"`
+					} `json:"check_run_details"`
+					Counts map[string]int `json:"run_counts"`
+				}
+				env := r.pub.last()
+				saveEmittedEnvelope(t, env)
+				if err := json.Unmarshal([]byte(env.Payload), &payload); err != nil {
+					t.Fatalf("decode published payload: %v", err)
+				}
+				if len(payload.Details) != 2 {
+					t.Fatalf("published %d details, want both runs 101 and 102: %s", len(payload.Details), env.Payload)
+				}
+				for i, want := range []struct {
+					id                               uint64
+					conclusion, workflow, workflowID string
+				}{{101, conclusion, "experiment-tests", "701"}, {102, "success", "grade-tests", "702"}} {
+					got := payload.Details[i]
+					if got.ID != want.id || got.Name != "test" || got.Conclusion != want.conclusion ||
+						got.Workflow != want.workflow || got.WorkflowRunID != want.workflowID || got.Disposition != "current" ||
+						got.URL != fmt.Sprintf("https://example-host/runs/%d", want.id) {
+						t.Fatalf("detail %d = %+v, want %+v", i, got, want)
+					}
+				}
+				group := "failed"
+				if conclusion == "cancelled" {
+					group = "cancelled"
+				}
+				if payload.Counts["passed"] != 1 || payload.Counts[group] != 1 || payload.Counts["unresolved"] != 0 {
+					t.Fatalf("published run counts = %v, want one passed and one %s", payload.Counts, group)
+				}
+				legacy := r.settled()
+				if len(legacy.CheckRuns) != 1 || legacy.CheckRuns[0].ID != 102 || legacy.Passed.Count != 1 {
+					t.Fatalf("legacy projection changed: %+v", legacy)
+				}
+				if conclusion == "failure" && (len(legacy.FailingChecks) != 1 || legacy.FailingChecks[0].URL != first.URL) {
+					t.Fatalf("failing checks lost run 101: %+v", legacy.FailingChecks)
+				}
+				if !strings.Contains(env.PayloadSummary, "1 passed") || !strings.Contains(env.PayloadSummary, "1 "+group) {
+					t.Fatalf("published headline lost the contradictory outcomes: %s", env.PayloadSummary)
+				}
+			})
+		}
+	}
+}
+
+func recordRunDelivery(t *testing.T, r *missedRig, h head, run contracts.CIObservation) {
+	t.Helper()
+	body := map[string]any{
+		"action":     "completed",
+		"repository": map[string]any{"name": h.repo, "owner": map[string]any{"login": h.owner}},
+		"check_run": map[string]any{
+			"id": run.CheckRunID, "name": run.CheckName, "head_sha": h.sha,
+			"status": run.Status, "conclusion": run.Conclusion, "html_url": run.URL,
+			"started_at": run.StartedAt, "completed_at": run.CompletedAt,
+			"app": map[string]any{"id": 15368}, "check_suite": map[string]any{"id": run.SuiteID},
+			"pull_requests": []any{map[string]any{"number": h.number}},
+		},
+	}
+	observations := contracts.GithubCIObservations("check_run", body, "")
+	if len(observations) != 1 {
+		t.Fatalf("webhook mapped to %d runs, want 1", len(observations))
+	}
+	r.record(observations...)
+}
+
+func recordWorkflowDelivery(t *testing.T, r *missedRig, h head, suite, name string, id, attempt int) {
+	t.Helper()
+	body := map[string]any{
+		"repository": map[string]any{"name": h.repo, "owner": map[string]any{"login": h.owner}},
+		"workflow":   map[string]any{"name": name},
+		"workflow_run": map[string]any{
+			"id": id, "name": name, "check_suite_id": suite, "head_sha": h.sha,
+			"event": "pull_request", "path": ".github/workflows/" + name + ".yaml",
+			"run_attempt": attempt, "run_started_at": "2026-11-19T15:39:00Z",
+			"pull_requests": []any{map[string]any{"number": h.number}},
+		},
+	}
+	observations := contracts.GithubSuiteEventObservations("workflow_run", body)
+	if len(observations) != 1 {
+		t.Fatalf("workflow delivery mapped to %d facts, want 1", len(observations))
+	}
+	if err := r.store.RecordSuiteEvent(t.Context(), observations[0]); err != nil {
+		t.Fatalf("record workflow delivery: %v", err)
+	}
+}
+
+func saveEmittedEnvelope(t *testing.T, env contracts.Envelope) {
+	t.Helper()
+	raw, err := json.MarshalIndent(env, "", "  ")
+	if err != nil {
+		t.Fatalf("encode published envelope: %v", err)
+	}
+	t.Logf("published envelope: %s", raw)
+	outputs := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if outputs == "" {
+		outputs = os.Getenv("LEGION_GO_JOB_ARTIFACTS")
+	}
+	if outputs == "" {
+		return
+	}
+	path := filepath.Join(outputs, strings.ReplaceAll(t.Name(), "/", "-")+".json")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatalf("save published envelope: %v", err)
+	}
+	t.Logf("published envelope artifact: %s", path)
 }
 
 // A head whose check runs all finished settles only once each suite that can hold it is whole: the

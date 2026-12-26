@@ -320,6 +320,7 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 		return nil, nil
 	}
 	fact.Failing, fact.Cancelled, fact.Statuses = settled.Failing, settled.Cancelled, keptStatuses(settled, fact.HeadSHA)
+	fact.Generation, fact.Snapshot, fact.Report = settled.Generation, settled.Snapshot, settled.Report
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return nil, err
@@ -470,6 +471,14 @@ func settlementDetail(fact intake.PullRequestChecks) string {
 const summaryLeftOut = " and %d more"
 
 func describeSettlement(fact intake.PullRequestChecks, name func(string) string) string {
+	head := fact.HeadSHA
+	if len(head) > 12 {
+		head = head[:12]
+	}
+	pr := record.PullRequest{CheckedHead: fact.HeadSHA, Generation: fact.Generation, Snapshot: fact.Snapshot, Report: fact.Report}
+	if report := pr.CurrentReport(); report != nil {
+		return describeReport(report, head, fact.Statuses, name)
+	}
 	budget := wakeChecksBytes
 	bounded := func(list []string, write func(string) string) string {
 		written := make([]string, 0, len(list))
@@ -490,10 +499,6 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 	}
 	named := func(list []string) string {
 		return bounded(list, name)
-	}
-	head := fact.HeadSHA
-	if len(head) > 12 {
-		head = head[:12]
 	}
 	var failed []string
 	for _, status := range fact.Statuses {
@@ -524,12 +529,8 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 		detail = head + " failed " + named(fact.Failing)
 	case len(fact.Cancelled) > 0:
 		detail = head + " had " + named(fact.Cancelled) + " cancelled"
-	case len(skipped) > 0 || len(neutral) > 0:
-		detail = head + " had no failed or cancelled check"
-	case len(failed) > 0:
-		detail = head + " passed every check run"
 	default:
-		return head + " passed every check"
+		detail = head + " " + runResultUnknown
 	}
 	if len(skipped) > 0 {
 		detail += "; skipped " + quoted(skipped) + ": " + skippedRanNothing
@@ -567,6 +568,9 @@ func checksListed(pr record.PullRequest, statusesUnread bool) string {
 }
 
 func ciListed(pr record.PullRequest, statusesUnread bool) (checks, statuses string) {
+	if report := pr.CurrentReport(); report != nil {
+		return detailedCIListed(pr, report, statusesUnread)
+	}
 	view := settledViewOf(pr)
 	runs := make(map[string]record.AttemptRun, len(pr.CheckRuns))
 	for _, run := range pr.CheckRuns {
@@ -656,6 +660,7 @@ func ciListed(pr record.PullRequest, statusesUnread bool) (checks, statuses stri
 	if left := len(names) - len(listedChecks); left > 0 {
 		checks += fmt.Sprintf(listedLeftOut, left)
 	}
+	checks += "; " + runResultUnknown
 	if len(kept) > 0 {
 		statuses = listedStatusesLead + strings.Join(listedStatuses, ", ")
 	}

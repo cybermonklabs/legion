@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Document the additive check_run_details and run_counts settlement fields, with
+  current and unresolved membership, workflow identity, unknown-evidence handling
+  and rolling-release behavior. A shared emitted fixture preserves contradictory
+  same-named workflow results beside the unchanged legacy projection.

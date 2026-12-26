@@ -1,6 +1,7 @@
 package cistore
 
 import (
+	"encoding/hex"
 	"slices"
 	"sort"
 	"strconv"
@@ -93,6 +94,8 @@ type Summary struct {
 	FailingChecks        []FailingCheck    `json:"failing_checks"`
 	Statuses             []StatusRef       `json:"statuses,omitempty"`
 	ConcludedRuns        []ConcludedRunRef `json:"concluded_runs,omitempty"`
+	CheckRunDetails      []CheckRunDetail  `json:"check_run_details,omitempty"`
+	RunCounts            *RunCounts        `json:"run_counts,omitempty"`
 }
 
 type ConcludedRunRef struct {
@@ -145,12 +148,17 @@ func SummaryOf(s State) Summary {
 		}
 		category := classify(check)
 		groups[category] = append(groups[category], name)
-		if category == catFailed {
-			failingChecks = append(failingChecks, FailingCheck{Name: name, URL: check.URL})
-		}
 		if check.Status == "completed" && cievidence.Conclusion(check.Conclusion).RanNothing() && check.Concluded != (ConcludedRun{}) {
 			concluded := Check{Status: "completed", Conclusion: check.Concluded.Conclusion}
 			concludedRuns = append(concludedRuns, ConcludedRunRef{Name: name, ID: uint64(check.Concluded.CheckRunID), Conclusion: check.Concluded.Conclusion, Group: classify(concluded).name()})
+		}
+	}
+	runs := currentRuns(s)
+	details := runDetails(s, runs)
+	snapshot := s.snapshotOf(runs)
+	for _, run := range runs {
+		if !run.unresolved && classify(run.Check) == catFailed {
+			failingChecks = append(failingChecks, FailingCheck{Name: run.Name, URL: run.URL})
 		}
 	}
 	sort.Slice(failingChecks, func(i, j int) bool {
@@ -172,7 +180,7 @@ func SummaryOf(s State) Summary {
 		CheckRuns:        checkRuns,
 		CheckRunsByApp:   s.summaryAppRuns(checkRuns),
 		Generation:       s.Generation,
-		Snapshot:         s.Hash(),
+		Snapshot:         hex.EncodeToString(snapshot[:]),
 		Failed:           failed,
 		Running:          group(groups[catRunning]),
 		Passed:           group(groups[catPassed]),
@@ -181,6 +189,8 @@ func SummaryOf(s State) Summary {
 		Skipped:          group(groups[catSkipped]),
 		FailingChecks:    failingChecks,
 		ConcludedRuns:    concludedRuns,
+		CheckRunDetails:  details,
+		RunCounts:        countsOf(details),
 	}
 	if contexts := statusContexts(s.Statuses); contexts != nil {
 		sum.Statuses = make([]StatusRef, len(contexts))

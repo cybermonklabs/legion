@@ -12,6 +12,15 @@ The three share one module, which pins their dependency versions, and one image;
   Its durable state lives in NATS JetStream, in key-value buckets and the notification stream; the process keeps copies and short-lived records that a restart may lose.
   WhatsApp comes in through the MCP bridge (`cmd/mcp`) from an MCP server, not through a listener webhook.
 
+- CI settlements separate a run-level census from name-level compatibility fields, because distinct workflows can use the same check name.
+  One conservative current-run projection supplies reporting, readiness, waiting, and semantic publication identity.
+  Known members of an incomplete newest Actions attempt are current and other recorded runs of its suite are unresolved; publication waits for completion and complete membership, including copied jobs.
+  Across workflow runs, replacement requires whole groups of one check name, workflow file, and trigger event, strictly later starts for every replacing member, and no skipped replacing member.
+  Workflow run ids never order execution, and missing facts create no GitHub read.
+  Label-only facts, unchanged redelivery, and superseded-execution news do not rearm settlement; existing record and payload bounds refuse overflow instead of truncating structured details.
+  `check_runs`, the status groups, `check_runs_by_app`, and `concluded_runs` retain their name-level policy, while `check_run_details` and derived `run_counts` report distinct runs.
+  Empty or unreadable run evidence proves neither zero failures nor all passed, and unreadable supplied counts do not discard readable details.
+
 - The webhook intake receiver (`cmd/intake-receiver`, `internal/intake/`) verifies raw GitHub and Slack webhook requests and stores each delivery in NATS JetStream before it answers, in the receipt form `internal/intake/delivery` writes and reads back; it delivers nothing to a session.
   `cmd/intake-receiver/README.md` holds its closed settings table, metrics, logs and lifecycle.
   It reads bodies against the body budget the listener also uses (`internal/bodybudget`) and boots through Envoy's service settings table (`internal/serviceboot`), and it links no listener, broker, CI store, Dispatch or GitHub client code.

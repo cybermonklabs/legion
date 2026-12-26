@@ -1132,8 +1132,11 @@ func (r *idleWakeRig) publishSettlement(issue idleRigIssue) {
 	group := func() map[string]any { return map[string]any{"names": []string{}, "truncated": false} }
 	payload, err := json.Marshal(map[string]any{
 		"kind": "checks", "repo": liveRepo, "number": strconv.Itoa(idleRigPullNumber(issue.key)), "sha": idleRigHead(issue.key),
-		"check_runs": []map[string]any{{"name": "build", "id": 1}}, "generation": 1,
-		"snapshot": issue.key + "-settled", "settled_at": time.Now().UnixMilli(),
+		"check_runs": []map[string]any{{"name": "build", "id": 1, "conclusion": "success"}}, "generation": 1,
+		"check_run_details": []map[string]any{{"name": "build", "id": 1, "status": "completed", "conclusion": "success", "group": "passed",
+			"disposition": "current", "app_id": 15368, "check_suite_id": "1"}},
+		"run_counts": map[string]any{"passed": 1, "failed": 0, "cancelled": 0, "skipped": 0, "running": 0, "queued": 0, "unresolved": 0},
+		"snapshot":   issue.key + "-settled", "settled_at": time.Now().UnixMilli(),
 		"failed": group(), "passed": group(), "running": group(), "queued": group(), "cancelled": group(), "skipped": group(),
 	})
 	if err != nil {

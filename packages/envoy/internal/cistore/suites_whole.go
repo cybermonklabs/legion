@@ -49,7 +49,11 @@ func settlementReady(st State, verdictApp string) bool {
 }
 
 func readyButSuites(st State) bool {
-	if st.Overflowed || !terminal(st) || !hasCheckRunID(st) {
+	return readyWithRuns(st, currentRuns(st))
+}
+
+func readyWithRuns(st State, runs []projectedRun) bool {
+	if st.Overflowed || waitsOnRun(runs) || !hasCheckRunID(runs) {
 		return false
 	}
 	for _, suite := range st.Suites {
@@ -80,7 +84,7 @@ func suiteGaps(st State, verdictApp string) []suiteGap {
 		switch {
 		case n > 1 && !completionCurrent(st, suite, n, runs[id]):
 			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteRunning})
-		case heldInAttempt(st, id, n, runs[id]) < suite.LatestRuns:
+		case n > 1 && suite.LatestRuns <= 0 || heldInAttempt(st, id, n, runs[id]) < suite.LatestRuns:
 			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteShort})
 		}
 	}

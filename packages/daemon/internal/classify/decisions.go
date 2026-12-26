@@ -528,7 +528,7 @@ func SettlementFor(pr record.PullRequest, candidate SettlementCandidate) (record
 
 func fenceEntry(pr record.PullRequest) record.Settlement {
 	return record.Settlement{Head: pr.CheckedHead, CheckRuns: clone(pr.CheckRuns), Generation: pr.Generation, Snapshot: pr.Snapshot,
-		Failing: clone(pr.Failing), Cancelled: clone(pr.Cancelled), Statuses: clone(pr.Statuses)}
+		Failing: clone(pr.Failing), Cancelled: clone(pr.Cancelled), Statuses: clone(pr.Statuses), Report: pr.Report.Clone()}
 }
 
 func withFence(pr record.PullRequest, entry record.Settlement) record.PullRequest {
@@ -536,6 +536,7 @@ func withFence(pr record.PullRequest, entry record.Settlement) record.PullReques
 	pr.Failing, pr.Cancelled = append([]string{}, entry.Failing...), append([]string{}, entry.Cancelled...)
 	pr.CheckRuns, pr.Statuses = clone(entry.CheckRuns), clone(entry.Statuses)
 	pr.Generation, pr.Snapshot = entry.Generation, entry.Snapshot
+	pr.Report = entry.Report.Clone()
 	return pr
 }
 
@@ -706,6 +707,7 @@ func ApplySettlement(pr record.PullRequest, candidate SettlementCandidate) (reco
 	if candidate.Head == pr.CheckedHead {
 		pr.Generation = candidate.Generation
 		pr.Snapshot = candidate.Snapshot
+		pr.Report = acceptedReport(candidate, pr.Report)
 		pr.Statuses = mergedStatuses(pr, candidate, SettlementNewer)
 	}
 	pr.Failing = append([]string(nil), outcome.Failing...)

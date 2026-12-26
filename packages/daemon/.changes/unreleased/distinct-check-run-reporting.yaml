@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  CI notices and released-worker wakes report distinct same-named check runs with
+  their own outcomes and workflow identities. Run details survive persistence and
+  replay separately from the existing check-ordering policy. Missing or unreadable
+  details report unknown instead of all passed, and malformed supplied counts no
+  longer hide readable failures.

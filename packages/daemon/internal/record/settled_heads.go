@@ -18,6 +18,7 @@ type storedFence struct {
 	Head      *struct{}     `json:"head,omitempty"`
 	CheckRuns []fenceRun    `json:"checkRuns"`
 	Statuses  []fenceStatus `json:"statuses"`
+	Report    *fenceReport  `json:"report,omitempty"`
 }
 
 type fenceRun struct {
@@ -27,6 +28,11 @@ type fenceRun struct {
 
 type fenceStatus struct {
 	CommitStatus
+	Head *string `json:"head,omitempty"`
+}
+
+type fenceReport struct {
+	CheckRunReport
 	Head *string `json:"head,omitempty"`
 }
 
@@ -56,7 +62,11 @@ func eachOf[T, U any](items []T, f func(T) U) []U {
 }
 
 func fenceOfEntry(entry Settlement) storedFence {
-	return storedFence{Settlement: entry,
+	var report *fenceReport
+	if entry.Report != nil {
+		report = &fenceReport{CheckRunReport: *entry.Report, Head: storedHead(entry.Report.Head, entry.Head)}
+	}
+	return storedFence{Settlement: entry, Report: report,
 		CheckRuns: eachOf(entry.CheckRuns, func(run AttemptRun) fenceRun {
 			return fenceRun{AttemptRun: run, Head: storedHead(run.Head, entry.Head)}
 		}),
@@ -72,6 +82,10 @@ func entryOfFence(head string, fence []byte) (Settlement, error) {
 	}
 	entry := stored.Settlement
 	entry.Head = head
+	if stored.Report != nil {
+		entry.Report = stored.Report.CheckRunReport.Clone()
+		entry.Report.Head = readHead(stored.Report.Head, head)
+	}
 	entry.CheckRuns = eachOf(stored.CheckRuns, func(run fenceRun) AttemptRun {
 		run.AttemptRun.Head = readHead(run.Head, head)
 		return run.AttemptRun

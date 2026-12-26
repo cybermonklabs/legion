@@ -14,8 +14,9 @@ import (
 
 func mkChecks(spec map[string][2]string) map[string]Check {
 	out := make(map[string]Check, len(spec))
-	for name, sc := range spec {
-		out[name] = Check{CheckRunID: 1, Status: sc[0], Conclusion: sc[1]}
+	for i, name := range slices.Sorted(maps.Keys(spec)) {
+		sc := spec[name]
+		out[name] = Check{CheckRunID: checkRunID(i + 1), Status: sc[0], Conclusion: sc[1]}
 	}
 	return out
 }

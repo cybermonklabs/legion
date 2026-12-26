@@ -484,13 +484,11 @@ func (line owedLine) headFields() []slog.Attr {
 
 func logHeld(logger *logging.Logger, line owedLine, st State, verdictApp string) {
 	running := make([]string, 0)
-	for name, check := range st.Checks {
-		switch classify(check) {
+	runs := currentRuns(st)
+	for _, check := range runs {
+		switch classify(check.Check) {
 		case catRunning, catQueued:
-			if check.Name != "" {
-				name = check.Name
-			}
-			running = append(running, name+":"+check.Status)
+			running = append(running, check.Name+":"+check.Status)
 		}
 	}
 	sort.Strings(running)
@@ -530,7 +528,7 @@ func logHeld(logger *logging.Logger, line owedLine, st State, verdictApp string)
 		slog.Int("running_count", runningCount),
 		slog.Any("suites", suites),
 		slog.Any("held", held),
-		slog.Bool("no_run_id", !hasCheckRunID(st)),
+		slog.Bool("no_run_id", !hasCheckRunID(runs)),
 	)...)
 }
 
@@ -690,13 +688,24 @@ func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error)
 }
 
 func settledPayloadSummary(sum Summary) string {
-	summary := fmt.Sprintf(
-		"checks settled on %s#%s @ %s: %d passed, %d failed, %d cancelled, %d skipped",
-		sum.Repo, sum.Number, sha7(sum.SHA), sum.Passed.Count, sum.Failed.Count,
-		sum.Cancelled.Count, sum.Skipped.Count,
-	)
-	if sum.Failed.Count > 0 {
-		summary += "; failing: " + strings.Join(sum.Failed.Checks, ", ")
+	summary := fmt.Sprintf("checks settled on %s#%s @ %s: ", sum.Repo, sum.Number, sha7(sum.SHA))
+	counts := countsOf(sum.CheckRunDetails)
+	if counts == nil {
+		summary += "check-run result unknown"
+	} else {
+		summary += fmt.Sprintf("%d passed, %d failed, %d cancelled, %d skipped", counts.Passed, counts.Failed, counts.Cancelled, counts.Skipped)
+		if counts.Unresolved > 0 {
+			summary += fmt.Sprintf("; %d unresolved (incomplete)", counts.Unresolved)
+		}
+		if counts.Failed > 0 {
+			var failing []string
+			for _, detail := range sum.CheckRunDetails {
+				if detail.Disposition == "current" && detail.Group == "failed" {
+					failing = append(failing, detail.Name)
+				}
+			}
+			summary += "; failing: " + strings.Join(failing, ", ")
+		}
 	}
 	if len(sum.Statuses) > 0 {
 		var failing []string

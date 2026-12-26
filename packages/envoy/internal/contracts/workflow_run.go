@@ -13,6 +13,7 @@ func GithubWorkflowRunObservation(owner, repo string, run map[string]any) (Suite
 		SHA:          stringValue(run["head_sha"]),
 		SuiteID:      nestedNumberString(run, "check_suite_id"),
 		Event:        truncateWithEllipsis(stringValue(run["event"]), maxEnvelopeTextRunes),
+		Name:         truncateWithEllipsis(stringValue(run["name"]), maxEnvelopeTextRunes),
 		Path:         stringValue(run["path"]),
 		RunID:        nestedNumberString(run, "id"),
 		RunStartedAt: truncateWithEllipsis(stringValue(run["run_started_at"]), maxEnvelopeTextRunes),

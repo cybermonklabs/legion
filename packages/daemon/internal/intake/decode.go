@@ -1357,6 +1357,12 @@ func decodeChecks(subject string, repository ghrepo.Repository, links *linkIndex
 	unread = append(unread, unreadConcluded...)
 	checks := PullRequestChecks{Repo: linkName(links, repository, number), Number: number, HeadSHA: headSHA, CheckRuns: runs, Generation: generation,
 		Snapshot: snapshot, Failing: failed, Cancelled: cancelled, Concluded: concluded}
+	report, unreadReport := rawCheckReport(raw["check_run_details"], headSHA, generation, snapshot)
+	checks.Report = report
+	unread = append(unread, unreadReport...)
+	if defect := rawRunCounts(raw["run_counts"]); defect != "" {
+		unread = append(unread, "run_counts "+defect+": readable run details alone determine the counts")
+	}
 	statuses, defect := rawStatuses(raw["statuses"])
 	if defect != "" {
 		checks.StatusesUnread = true

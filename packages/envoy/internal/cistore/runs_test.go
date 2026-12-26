@@ -47,11 +47,6 @@ func rewriteAsEarlierBuild(t *testing.T, s *Store, edit func(st *State)) {
 	}
 }
 
-// Each run of a name is kept with its suite, start and end: Checks holds the run of the highest
-// id, as the listener settles from it, and Runs every other run of the name, of every App and
-// suite, sorted by id. A run older than the one Checks holds lands in Runs without moving the
-// listener's settlement or its quiet period, and a later observation of a run in Runs replaces it
-// there by the rule an observation of the run in Checks meets.
 func TestEachRunOfANameIsKeptWithItsSuite(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -97,8 +92,8 @@ func TestEachRunOfANameIsKeptWithItsSuite(t *testing.T) {
 	if runs[1].SuiteID != "131569176232" || runs[1].Concluded != (ConcludedRun{}) {
 		t.Fatalf("the run Checks held before is kept as %+v, want it with its suite and no concluded run", runs[1])
 	}
-	if st.Hash() != before.Hash() || st.Generation != before.Generation || st.LastEventAt != before.LastEventAt {
-		t.Fatalf("an older run moved the settlement or the quiet period: before %+v, after %+v", before, st)
+	if st.Hash() == before.Hash() || st.Generation <= before.Generation || st.LastEventAt != fake.Now().UnixMilli() {
+		t.Fatalf("a distinct retained current run did not move publication identity: before %+v, after %+v", before, st)
 	}
 }
 

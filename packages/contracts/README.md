@@ -277,6 +277,46 @@ A page built before the type existed reads it as an unknown event and offers a r
 `notifications.github.{owner}.{repo}.pr.{number}.checks` publishes once a commit of the pull request has its recorded checks and suites settle after the quiet period, whether or not that commit is still the head.
 The payload's `sha` names the commit, and a consumer decides which commit a settlement stands for.
 
+`check_run_details` is the run-level census, sorted by check name and then check-run id.
+Distinct ids remain separate when workflows use the same check name.
+Each entry carries `name`, `id`, `status`, result `group`, and `disposition` (`current` or `unresolved`).
+`conclusion` is GitHub's recorded word and is absent when none is recorded, such as on a pending run.
+Other recorded metadata includes `app_id`, `check_suite_id`, `url`, `workflow`, `workflow_path`, `workflow_run_id`, `workflow_event`, and `run_attempt`.
+`workflow` is the recorded workflow name; `workflow_path` is the file path.
+A renderer falls back to the path, then App and suite ids, without inventing a workflow name.
+Missing metadata is not inferred from ids or timestamps.
+
+`run_counts` counts current runs in `passed`, `failed`, `cancelled`, `skipped`, `running`, and `queued`, and counts unresolved membership separately in `unresolved`.
+The short summary uses this census, and `failing_checks` links each current failed run.
+A consumer derives counts from complete, readable, nonempty details rather than trusting supplied counts.
+Absent, empty, null, or unreadable details leave run-level counts and the complete result unknown, even beside green legacy fields or positive supplied counts.
+Unreadable `run_counts` does not invalidate readable details.
+An all-passed report requires a complete, readable, nonempty list containing only successful current runs.
+Skipped, neutral, and unresolved runs do not prove successful execution.
+
+For Actions, recorded members of the newest attempt are current.
+While that attempt's membership or completion is incomplete, other recorded runs of its suite are unresolved and settlement waits.
+Once the attempt is complete and whole, its members include copied jobs from a partial rerun and exclude earlier attempts.
+When recorded facts show only attempt 1, every distinct run id remains current.
+Across workflow runs of one file and trigger event, a whole group of one check name replaces another only when every replacing start is strictly later than every replaced start and the replacing group has no skipped member.
+Missing, equal, or overlapping starts do not establish replacement; workflow run ids never establish execution order.
+Missing attempt or workflow-source facts leave ambiguous runs unresolved until later observations supply them.
+For other Apps, the newest run per check name and App is current.
+Reporting adds no GitHub read.
+
+Current-result and membership changes rearm settlement and change its snapshot and generation.
+Unchanged redelivery, label-only improvements, and superseded-execution news create no new settlement.
+The existing record and settlement bounds refuse overflow rather than truncating structured details.
+`fixtures/checks-settlement/distinct-workflow-runs.json` holds an emitted settlement with a same-named failed and successful run.
+
+`check_runs`, the six status groups, `check_runs_by_app`, and `concluded_runs` remain name-level compatibility fields.
+Their ordering and required-check policy do not use the run-level report, and they do not prove that every current run passed.
+The daemon persists the report separately with its accepted head, generation, and snapshot through replay and released-worker wakes.
+An accepted newer legacy-only settlement makes that version's run-level report unknown, rather than retaining stale details or claiming all passed.
+Older settlements and another head's report cannot replace it.
+Older readers ignore the added fields; older listeners omit them.
+Complete reporting requires updated listener, Dispatch writer, and daemon builds, without a coordinated rollout.
+
 The payload's `check_runs` names the latest run of each check that has a run id, as `{name, id, conclusion, app_id}`, sorted by name.
 `conclusion` is GitHub's own word for that run (`success`, `failure`, `neutral`, `cancelled`, `skipped`, `timed_out`, `action_required`, `startup_failure` or `stale`), passed on as GitHub gave it, a word GitHub adds later included;
 `fixtures/checks-settlement/listener-rules.json` holds one, `a_conclusion_github_adds_later`.
