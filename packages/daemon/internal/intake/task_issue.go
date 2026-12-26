@@ -191,7 +191,7 @@ type taskClosedPeriod struct {
 // WithTaskClosedPeriod proves the recovered interval to the local defect writer.
 func WithTaskClosedPeriod(ctx context.Context, recovered TaskReopenRecovery) context.Context {
 	return context.WithValue(ctx, taskClosedPeriodKey{}, taskClosedPeriod{
-		issue: recovered.Issue.Key, closedAt: recovered.ClosedAt, closeRevision: recovered.CloseRevision, reopen: recovered.Reopen.Revision,
+		issue: recovered.Reopen.Issue, closedAt: recovered.ClosedAt, closeRevision: recovered.CloseRevision, reopen: recovered.Reopen.Revision,
 	})
 }
 
@@ -206,6 +206,18 @@ var errVerifiedTaskCloseUnavailable = errors.New("the recorded verified close is
 
 // ReadTaskReopenRecovery reads a complete issue history from the recorded close through the roster revision.
 func ReadTaskReopenRecovery(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, cursor, through int64, closedAt time.Time) (TaskReopenRecovery, error) {
+	recovered, err := ReadTaskReopenProgress(ctx, read, issue, cursor, through, closedAt)
+	if err != nil {
+		return TaskReopenRecovery{}, err
+	}
+	if recovered.Hint.Event == 0 {
+		return TaskReopenRecovery{}, fmt.Errorf("Dispatch history of %s through revision %d has no authorized admission after reopen", issue, through)
+	}
+	return recovered, nil
+}
+
+// ReadTaskReopenProgress reads through the close-clearing event even if the root is still parked.
+func ReadTaskReopenProgress(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, cursor, through int64, closedAt time.Time) (TaskReopenRecovery, error) {
 	if cursor <= 0 || through <= cursor || closedAt.IsZero() {
 		return TaskReopenRecovery{}, fmt.Errorf("no readable verified close and reopen interval for %s at revisions %d–%d", issue, cursor, through)
 	}
@@ -263,11 +275,14 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 				if err != nil {
 					return TaskReopenRecovery{}, err
 				}
+				if change.Parked || change.RemovedLabel || fact.Parent != "" {
+					recovered.Hint, recovered.Issue, recovered.Change = IssueHint{}, DispatchIssue{}, TaskIssueLifecycle{}
+				}
 				if !fact.StatusChanged {
 					continue
 				}
-				if recovered.Hint.Event != 0 || !fact.HandedOver || fact.Parent != "" {
-					return TaskReopenRecovery{}, fmt.Errorf("status at revision %d of %s does not continue its authorized reopen", event.Seq, issue)
+				if fact.Parent != "" {
+					return TaskReopenRecovery{}, fmt.Errorf("status at revision %d of %s does not continue its authorized root reopen", event.Seq, issue)
 				}
 				hint := IssueHint{Issue: issue, Revision: event.Seq, Event: event.ID, Kind: event.Type, Lifecycle: true}
 				if recovered.Reopen.Event == 0 {
@@ -275,15 +290,16 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 					if err != nil {
 						return TaskReopenRecovery{}, err
 					}
-					clearsClose := change.Reopened || change.Parked && slices.Contains(payload.Changed, "closed_at")
+					authorized := personOf(dispatch.Actor(event.Actor)) != "" || payload.StatusRole == "controller"
+					clearsClose := change.Reopened || authorized && taskIssueParked(payload.Status) && slices.Contains(payload.Changed, "closed_at")
 					if !clearsClose {
 						return TaskReopenRecovery{}, fmt.Errorf("status at revision %d of %s does not authorize reopening its verified close", event.Seq, issue)
 					}
 					recovered.Reopen = hint
 				}
-				if change.Resumed {
+				if change.Resumed && fact.HandedOver {
 					recovered.Hint, recovered.Issue, recovered.Change = hint, fact, change
-				} else if !change.Parked {
+				} else if !change.Parked && !change.RemovedLabel {
 					return TaskReopenRecovery{}, fmt.Errorf("status at revision %d of %s does not continue its authorized reopen", event.Seq, issue)
 				}
 			case event.Type == "result.retracted":
@@ -317,7 +333,7 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 	if recovered.CloseRevision == 0 {
 		return TaskReopenRecovery{}, fmt.Errorf("%s: %w", issue, errVerifiedTaskCloseUnavailable)
 	}
-	if recovered.Hint.Event == 0 {
+	if recovered.Reopen.Event == 0 {
 		return TaskReopenRecovery{}, fmt.Errorf("Dispatch history of %s through revision %d has no authorized reopen", issue, through)
 	}
 	return recovered, nil

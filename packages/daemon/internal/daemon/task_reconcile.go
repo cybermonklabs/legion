@@ -511,30 +511,65 @@ func (q *taskIssueQueue) recoverTaskRootReopen(ctx context.Context, snapshot dis
 	if err != nil {
 		return nil, false, err
 	}
+	if err := q.applyRecoveredTaskClosedPeriod(ctx, closed, recovered); err != nil {
+		return nil, false, err
+	}
+	resumed, err := q.applyTaskLifecycle(ctx, snapshot, recovered.Hint, recovered.Change, recovered.Issue, true)
+	return nil, resumed, err
+}
+
+func (q *taskIssueQueue) applyRecoveredTaskClosedPeriod(ctx context.Context, closed intake.TaskCloseObservation, recovered intake.TaskReopenRecovery) error {
 	if closed.Event != 0 {
 		if err := q.applyTaskCloseFact(ctx, closed.Event, closed.Fact); err != nil {
-			return nil, false, err
+			return err
 		}
 	}
 	proof := intake.WithTaskClosedPeriod(ctx, recovered)
 	for _, failed := range recovered.Failures {
 		if err := q.applyTaskCloseFactFrom(proof, "dispatch-closed-check-recovery", failed.Event, failed.Fact); err != nil {
-			return nil, false, err
+			return err
 		}
 	}
 	for _, retraction := range recovered.Retractions {
 		if err := q.applyTaskCloseFactFrom(proof, "dispatch-closed-check-recovery", retraction.Event, retraction.Fact); err != nil {
-			return nil, false, err
+			return err
 		}
 	}
-	resumed, err := q.applyTaskLifecycle(ctx, snapshot, recovered.Hint, recovered.Change, recovered.Issue, true)
-	return nil, resumed, err
+	return nil
+}
+
+func (q *taskIssueQueue) recoverVerifiedCloseBeforeTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through int64) error {
+	issue, err := store.ReadOnly(ctx, q.work.pool, "read a root before its stop", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+		return q.work.records.Issue(ctx, tx, snapshot.Issue)
+	})
+	if err != nil || issue == nil || issue.VerifiedClosedRoot() || !issue.VerifyingRootNeedsHistory(through) {
+		return err
+	}
+	closed, err := intake.ReadUnobservedTaskClose(ctx, q.work.dispatch.EventsPage, issue.Key, issue.LastDispatchSeq, through)
+	if err != nil || closed.Event == 0 {
+		return err
+	}
+	fact := closed.Fact.(intake.DispatchIssue)
+	recovered, err := intake.ReadTaskReopenProgress(ctx, q.work.dispatch.EventsPage, issue.Key, fact.Seq, through, *fact.VerifiedCloseAt)
+	if err != nil {
+		return err
+	}
+	return q.applyRecoveredTaskClosedPeriod(ctx, closed, recovered)
+}
+
+func taskLifecycleStops(snapshot dispatch.WorkflowSnapshot, change intake.TaskIssueLifecycle) bool {
+	return change.RemovedLabel && !snapshot.Labeled || change.Parked && (dispatch.Parked(snapshot.Status) || snapshot.Status == "triage")
 }
 
 func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) (bool, error) {
 	change, fact, err := intake.ReadTaskIssueLifecycle(ctx, q.work.dispatch.IssueEvent, hint)
 	if err != nil {
 		return false, err
+	}
+	if snapshot.Open && snapshot.Parent == nil && taskLifecycleStops(snapshot, change) {
+		if err := q.recoverVerifiedCloseBeforeTaskStop(ctx, snapshot, hint.Revision); err != nil {
+			return false, err
+		}
 	}
 	if change.Resumed && snapshot.Open && snapshot.Parent == nil && !dispatch.Parked(snapshot.Status) && snapshot.Status != "triage" {
 		history, resumed, err := q.recoverTaskRootReopen(ctx, snapshot, hint.Revision)
@@ -548,7 +583,7 @@ func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.W
 
 func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, change intake.TaskIssueLifecycle, fact intake.DispatchIssue, recovered bool) (bool, error) {
 	parked := dispatch.Parked(snapshot.Status) || snapshot.Status == "triage"
-	stop := change.RemovedLabel && !snapshot.Labeled || change.Parked && parked
+	stop := taskLifecycleStops(snapshot, change)
 	resume := change.Resumed && !parked
 	if !snapshot.Open || !stop && !resume {
 		return false, nil
