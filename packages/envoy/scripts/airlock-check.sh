@@ -1393,7 +1393,7 @@ check_k6() {
 k7_dotfiles() {
 	local d="$WORK_DIR/k7/dotfiles" path
 	mkdir -p "$d/scripts" "$d/shims" "$d/gws"
-	for path in scripts/gh-agent-config scripts/public-text-gate shims/gh gws/accounts.json; do
+	for path in scripts/gh-agent-config scripts/public-text-gate scripts/leak-check-gate.sh shims/gh gws/accounts.json; do
 		gh api "repos/sjawhar/dotfiles/contents/$path" -H 'Accept: application/vnd.github.raw' >"$d/$path" || {
 			echo "airlock-check: sjawhar/dotfiles $path could not be fetched" >&2
 			return 1
