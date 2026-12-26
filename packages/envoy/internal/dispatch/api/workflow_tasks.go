@@ -1022,6 +1022,14 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 		if err := requireTaskArchitect(ctx, write.tx, write.issue, launch.Session, a); err != nil {
 			return nil, err
 		}
+		teamIssue := a.TeamIssue
+		if teamIssue == "" {
+			teamIssue = write.issue
+		}
+		target := runReportTarget{issue: write.issue, run: write.run}
+		if err := requireUnstoppedTaskLaunch(ctx, write.tx, target, launch.Number, teamIssue); err != nil {
+			return nil, err
+		}
 	}
 	if refused := report.ValidateRating(a.Definition.Role == "retro", facts); refused != nil {
 		return nil, errorf(apicode.RunReportInput, "%s", refused.Message)
