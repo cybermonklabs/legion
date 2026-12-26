@@ -22,7 +22,7 @@ export function useDraftReveal(
   }, [target]);
   useEffect(() => {
     if (!done) return undefined;
-    const wait = settledDrawn ? (placeReady ? 0 : SETTLE_HOLD_MS) : SETTLE_WAIT_MS;
+    const wait = 0;
     const release = window.setTimeout(() => setShown(undefined), wait);
     return () => window.clearTimeout(release);
   }, [done, settledDrawn, placeReady]);
