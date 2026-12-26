@@ -628,8 +628,33 @@ test("l moves the focus into the reading pane, the keyboard scrolls the document
     const rows = page.locator("[data-inbox-row]");
     await goToRow(page, 0);
 
-    await page.keyboard.press("l");
     const scroller = paneScroller(page);
+    await expect
+      .poll(() => scroller.evaluate((node) => node.scrollHeight - node.clientHeight))
+      .toBeGreaterThan(1000);
+    const start = await scroller.evaluate((node) => ({
+      height: node.clientHeight,
+      top: node.scrollTop,
+    }));
+    await page.keyboard.press("Space");
+    const down = await scroller.evaluate((node) => node.scrollTop);
+    expect(down - start.top).toBeGreaterThanOrEqual(start.height / 2);
+    expect(down - start.top).toBeLessThanOrEqual(start.height);
+    await expect(rows.nth(0)).toBeFocused();
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.approvalAskId);
+    await page.keyboard.press("Shift+Space");
+    expect(await scroller.evaluate((node) => node.scrollTop)).toBeCloseTo(start.top, 0);
+    await page.keyboard.press("Shift+G");
+    expect(
+      await scroller.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop)
+    ).toBeLessThanOrEqual(1);
+    await page.keyboard.press("g");
+    await page.keyboard.press("g");
+    expect(await scroller.evaluate((node) => node.scrollTop)).toBe(0);
+    await expect(rows.nth(0)).toBeFocused();
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.approvalAskId);
+
+    await page.keyboard.press("l");
     await expect(scroller).toBeFocused();
     const body = inboxPane(page).getByRole("region", { name: "Question body" });
     await expect(body).toHaveCount(1);

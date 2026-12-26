@@ -14,7 +14,7 @@ import {
   textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
-import { ChevronIcon } from "../DisclosureToggle";
+import { DisclosureToggle } from "../DisclosureToggle";
 
 export const HAND_OFF_CONTAINER_ATTRIBUTE = "data-hand-off-container";
 
@@ -173,16 +173,13 @@ export function ListGroupRow(props: TableGroupRow | ListGroupHeading): ReactNode
       <li className={`flex h-9 items-center rounded-md px-2 ${surfaceMutedBg}`}>
         {/* biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently */}
         <h2 className={`min-w-0 text-xs font-semibold tracking-wide uppercase ${textMutedOnCanvas}`}>
-          <button
-            aria-expanded={expanded}
-            className="bar-control flex max-w-full items-center gap-1 text-left"
-            data-list-group-toggle=""
-            onClick={onToggle}
-            type="button"
-          >
-            <span className="truncate">{label}</span>
-            <ChevronIcon expanded={expanded} />
-          </button>
+          <DisclosureToggle
+            compact
+            expanded={expanded}
+            label={label}
+            onToggle={onToggle}
+            textClassName={textMutedOnCanvas}
+          />
         </h2>
       </li>
     );

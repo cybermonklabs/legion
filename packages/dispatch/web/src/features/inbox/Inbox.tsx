@@ -238,6 +238,7 @@ import {
   useInboxOwnSend,
 } from "./own-send-landing";
 import { PaneDivider } from "./PaneDivider";
+import { PANE_READER_MOVE } from "./pane-placement";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
 import { usePaneSelection } from "./pane-selection";
@@ -2800,6 +2801,12 @@ function InboxBody({
    *  only while the focus is in the list beside it. */
   const arrowsMove = keysOnShownRow ? focusInList : () => focusedRow() !== null;
   const arrowsWhen = keysOnShownRow ? "the focus is in the list" : "a row is focused";
+  const documentScrollKeys = [
+    { id: "scroll-down", keys: "Space", label: "Scroll the reading pane down" },
+    { id: "scroll-up", keys: "Shift+Space", label: "Scroll the reading pane up" },
+    { id: "scroll-top", keys: "g g", label: "Scroll to the start of the reading pane" },
+    { id: "scroll-end", keys: "Shift+G", label: "Scroll to the end of the reading pane" },
+  ] as const;
   /** The row the keys act on: the one the column is showing, or the one holding the focus. */
   const handRow = (): InboxListRow | undefined => {
     const id = keysOnShownRow ? paneSelection.selectedNow.current : focusedRow()?.dataset.inboxRow;
@@ -3253,6 +3260,42 @@ function InboxBody({
       run: (event) => move(event.key === "ArrowDown" ? 1 : -1, event),
       when: arrowsMove,
     },
+    ...documentScrollKeys.map(
+      ({ id, keys, label }): KeyBinding => ({
+        effect: "moves the reader",
+        id,
+        keys,
+        label,
+        palette: false,
+        run: () => {
+          const scroller = paneScroller();
+          if (scroller === null) return;
+          scroller.dispatchEvent(new Event(PANE_READER_MOVE));
+          switch (id) {
+            case "scroll-down":
+              scroller.scrollTop += scroller.clientHeight * 0.875;
+              break;
+            case "scroll-up":
+              scroller.scrollTop -= scroller.clientHeight * 0.875;
+              break;
+            case "scroll-top":
+              scroller.scrollTop = 0;
+              break;
+            case "scroll-end":
+              scroller.scrollTop = scroller.scrollHeight;
+              break;
+          }
+        },
+        when: () =>
+          keysOnShownRow &&
+          paneScroller() !== null &&
+          (focusInList() || document.activeElement === document.body) &&
+          (id === "scroll-top" ||
+            id === "scroll-end" ||
+            document.activeElement?.matches("button, a[href], summary, input, [aria-haspopup]") !==
+              true),
+      })
+    ),
     {
       // Below 1280 px with no row open, the focused row holds no answer box: Enter opens its
       // reading view, the keyboard's way to the pick a click makes, and the box is there.
@@ -5149,7 +5192,7 @@ function InboxBody({
   return (
     <>
       {headerLineOf(listControls)}
-      {page(list, selectedRow)}
+      {page(<IndependentReadTogether>{list}</IndependentReadTogether>, selectedRow)}
     </>
   );
 }

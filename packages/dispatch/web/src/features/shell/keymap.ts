@@ -428,7 +428,7 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       altKey: event.altKey,
       code: event.code,
       ctrlKey: event.ctrlKey,
-      key: event.key,
+      key: event.key === " " ? "Space" : event.key,
       metaKey: event.metaKey,
       shiftKey: event.shiftKey,
     };

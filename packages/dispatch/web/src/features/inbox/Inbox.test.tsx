@@ -3192,6 +3192,7 @@ test("a caller supplying onFilterChange (the Inbox drawer) keeps the filter loca
 });
 
 test("Show more in the Dismissed view keeps the focus while the next page is read", async () => {
+  const restoreViewport = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
   const user = userEvent.setup();
   const answer = Promise.withResolvers<MyRepliesResponse>();
   const firstPage = {
@@ -3221,6 +3222,7 @@ test("Show more in the Dismissed view keeps the focus while the next page is rea
   } finally {
     await act(async () => answer.resolve({ ...firstPage, offset: 1, rows: [replyRow("c2")] }));
     view.unmount();
+    restoreViewport();
     view.queryClient.clear();
     read.mockRestore();
     getInbox.mockRestore();

@@ -14,9 +14,9 @@ import {
 installInboxApiMocks();
 
 test.each([
-  { active: "inbox-reading-view", hiddenList: true, inactive: "inbox-pane", width: 1023 },
-  { active: "inbox-pane", hiddenList: false, inactive: "inbox-reading-view", width: 1024 },
-])("at $width px the opened item belongs to $active", async ({ active, hiddenList, inactive, width }) => {
+  { hiddenList: true, width: 1023 },
+  { hiddenList: false, width: 1024 },
+])("at $width px the opened item and list occupy the expected layout", async ({ hiddenList, width }) => {
   const restoreWidth = setInboxViewport({ width });
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
   const reads = [
@@ -36,9 +36,9 @@ test.each([
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
     expect(screen.getByTestId("inbox-list").closest("[hidden]") !== null).toBe(hiddenList);
-    const inside = await screen.findByTestId(active);
-    expect(within(inside).getByTestId("ask-ask-a")).toBeTruthy();
-    expect(screen.queryByTestId(inactive)).toBeNull();
+    const pane = await screen.findByTestId("inbox-pane");
+    expect(pane.closest('[data-testid="inbox-reading-view"]') !== null).toBe(hiddenList);
+    expect(within(pane).getByTestId("ask-ask-a")).toBeTruthy();
   } finally {
     unmount();
     restoreWidth();
