@@ -1,4 +1,0 @@
-{
-  "natsUrls": [],
-  "issues": ["envoy.natsUrls.0: must not be empty"]
-}
