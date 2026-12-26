@@ -772,7 +772,7 @@ note "Postgres: $rig_postgres, on 127.0.0.1:$port_pg; NATS: $rig_nats, on $nats_
 
 provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats"
 
-(cd "$root" && "$bun_bin" install --frozen-lockfile --ignore-scripts >/dev/null)
+(cd "$root" && "$realbin/bun" install --frozen-lockfile --ignore-scripts >/dev/null)
 dispatch_identity_start
 dispatch_broker_start
 start_listener
@@ -782,7 +782,7 @@ dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Claude b
 dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
 
 
-"$bun_bin" "$root/packages/claude-envoy/scripts/build.ts" --out "$work/claude-envoy" >/dev/null
+"$realbin/bun" "$root/packages/claude-envoy/scripts/build.ts" --out "$work/claude-envoy" >/dev/null
 
 
 

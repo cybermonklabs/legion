@@ -1892,8 +1892,13 @@ function evaluateParam(walk: Walk, file: string, text: string, part: Node, shell
     get(part, "Slice") === undefined &&
     get(part, "Repl") === undefined &&
     get(part, "Names") === undefined;
-  if (!plain)
-    return unknown(`\${${name}…} transforms its value in a way this scan does not follow`);
+  if (!plain) {
+    const why = unknown(`\${${name}…} transforms its value in a way this scan does not follow`);
+    // `${!prefix@}` gives names, each with that prefix.
+    return part.Names === undefined
+      ? why
+      : { ...why, shape: `${escapeShape(name)}.*` };
+  }
   const special =
     name === "0" ||
     name === "BASH_SOURCE" ||
@@ -1956,6 +1961,7 @@ function evaluateParam(walk: Walk, file: string, text: string, part: Node, shell
   if (exp === undefined) return base;
   const op = str(exp, "Op");
   if (op === "?" || op === ":?") return base;
+  if (op === ":+" && base.kind === "text" && base.text === "") return base;
   // `${NAME:-WORD}` and `${NAME-WORD}`: the variable's value where it has one, else the word.
   // A variable the walk has not bound takes its value from the environment, which may set it,
   // unless the scan was told it is unset.

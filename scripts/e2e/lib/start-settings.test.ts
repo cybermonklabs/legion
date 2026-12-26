@@ -33,6 +33,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative } from "node:path";
@@ -655,10 +656,7 @@ function texts(word: ShellNode, quoted = false): readonly (readonly Token[])[] |
 }
 const plainTexts = once((word) => readTexts(word, false));
 const quotedTexts = once((word) => readTexts(word, true));
-function readTexts(
-  word: ShellNode,
-  quoted: boolean
-): readonly (readonly Token[])[] | undefined {
+function readTexts(word: ShellNode, quoted: boolean): readonly (readonly Token[])[] | undefined {
   if (!holdsEquals(word)) return [tokens(word, quoted)];
   let made: Token[][] = [[]];
   for (const token of tokens(word, quoted)) {
@@ -795,9 +793,29 @@ function absorb(into: Taint, from: Taint): boolean {
 }
 
 /** The programs that run text as shell, by the name a command word gives them. */
-const shells = /^(?:.*\/)?(?:bash|sh|dash|zsh|ksh|mksh)$/;
-const runsText = (name: string): boolean =>
-  shells.test(name) || ["eval", "trap", "mapfile", "readarray", "xargs"].includes(name);
+const shellNames = ["bash", "sh", "dash", "zsh", "ksh", "mksh"];
+const textRunners = [...shellNames, "eval", "trap", "mapfile", "readarray", "xargs"];
+const shells = new RegExp(`^(?:.*/)?(?:${shellNames.join("|")})$`);
+const runsText = (name: string): boolean => shells.test(name) || textRunners.includes(name);
+
+/** The name a command word gives its program: what follows the last `/` of its text. */
+function programName(word: ShellNode): readonly Token[] {
+  const text = tokens(word);
+  return text.slice(text.findLastIndex((token) => "char" in token && token.char === "/") + 1);
+}
+
+/** Whether an expansion may complete the written part of a command word's name to one that runs
+ *  text: any text may stand where the expansion is. A name with no written part is read by what
+ *  its variables hold. */
+function mayCompleteToRunner(word: ShellNode): boolean {
+  const name = programName(word);
+  const written = name.filter((token) => "char" in token).length;
+  if (written === 0 || written === name.length) return false;
+  const shape = name
+    .map((token) => ("char" in token ? token.char.replace(/\W/, "\\$&") : ".*"))
+    .join("");
+  return textRunners.some((runner) => new RegExp(`^${shape}$`).test(runner));
+}
 
 /** One piece of shell text the reader reads: a scanned file, or a command string that a command
  *  of one hands the shell, with the line its text starts on. */
@@ -1474,6 +1492,12 @@ function programsOf(args: readonly ShellNode[]): Program[] {
   const first = commandAt(literals);
   if (first === undefined) return [];
   const found: Program[] = [];
+  const nameAt = (at: number): string | undefined => {
+    const name = programName(args[at] as ShellNode);
+    return name.every((token) => "char" in token)
+      ? name.map((token) => ("char" in token ? token.char : "")).join("")
+      : undefined;
+  };
   const candidates: number[] = [];
   for (let at = first; at < args.length; ) {
     candidates.push(at);
@@ -1512,15 +1536,15 @@ function programsOf(args: readonly ShellNode[]): Program[] {
       if (/[oO]/.test(option)) next++;
     }
     const operand = args[next];
-    const command = literals[at] ?? "a command word that may be a shell, with";
+    const command = literals[at] ?? nameAt(at) ?? "a command word that may be a shell, with";
     if (string && operand !== undefined)
       found.push({ kind: "string", command, text: operand, args: args.slice(next + 1), own: true });
     else if (!string && (stdin || operand === undefined)) found.push({ kind: "stdin", command });
   };
   for (const at of candidates) {
     const word = args[at] as ShellNode;
-    const name = (literals[at] ?? "").replace(/^.*\//, "");
-    if (literals[at] === undefined) {
+    const name = nameAt(at);
+    if (name === undefined) {
       found.push({ kind: "word", word });
       // A command word the reader cannot read may be a shell: a `-c` after it gives its text.
       if (/^-[A-Za-z]*c/.test(literals[at + 1] ?? "")) shellAt(at);
@@ -1961,7 +1985,10 @@ function readCommand(reading: Reading, unit: Unit, call: ShellNode, scope: strin
   }
   for (const program of programsOf(args)) {
     if (program.kind === "word") {
-      if (taintOfWord(reading, unit, program.word, scope).runs)
+      if (
+        mayCompleteToRunner(program.word) ||
+        taintOfWord(reading, unit, program.word, scope).runs
+      )
         refused.push(
           `"${sourceOf(unit.text, program.word)}": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read`
         );
@@ -2009,31 +2036,77 @@ function readCommand(reading: Reading, unit: Unit, call: ShellNode, scope: strin
 
 /** What the scan takes as given about the environment the scripts run in: LEGION_E2E_KIND names
  *  the kind binary to run (lib/kind-sandbox.sh), so `"$kind_bin" create cluster` is that program
- *  and not `source` of a file named create. */
-const assumptions = { programs: ["LEGION_E2E_KIND"] } as const;
+ *  and not `source` of a file named create. Bazel sets TEST_SRCDIR to a copy of these files, so a
+ *  script is read as it runs outside Bazel. */
+const assumptions = { programs: ["LEGION_E2E_KIND"], unset: ["TEST_SRCDIR"] } as const;
 
-/** The source scan of `tree` (`./source-scan`), once per tree: every script of its scripts/e2e and
- *  scripts/e2e/lib, and every file a source in one of them reaches, wherever in the tree, read as
- *  the shell reads it. A start that leaks lives as readily in a sourced library as in the script,
- *  so the scan reads what the scripts reach and not only the scripts. The tree is the checkout
- *  unless a control names one of its own. */
-const scans = new Map<string, SourceScan>();
-function scanOf(tree: string): SourceScan {
-  let found = scans.get(tree);
-  if (found === undefined) {
-    // The files that are there, not the tracked ones: a script added and not yet committed runs
-    // like any other, so the scan reads it too. They are read in the order of their names, which
-    // is the same on every machine, and not in the order the file system lists them.
-    const scripts = [join(tree, "scripts", "e2e"), join(tree, "scripts", "e2e", "lib")]
-      .flatMap((dir) =>
-        readdirSync(dir)
-          .sort()
-          .map((name) => join(dir, name))
-      )
-      .filter((path) => path.endsWith(".sh"));
-    found = scanSources(tree, scripts, assumptions);
-    scans.set(tree, found);
+/** The files outside scripts/e2e that a source command of `units` names by the text that ends its
+ *  word, read from the tree's root and from the directory of the unit's file. The source scan
+ *  follows a source only where it sees the command run, so a library sourced in a function that
+ *  only a computed name calls, or in a command string, would go unread. */
+function librariesNamed(tree: string, units: readonly Unit[]): string[] {
+  const named = new Set<string>();
+  const outside = (path: string): boolean =>
+    !relative(tree, path).startsWith("..") &&
+    relative(join(tree, "scripts", "e2e"), path).startsWith("..") &&
+    (statSync(path, { throwIfNoEntry: false })?.isFile() ?? false);
+  for (const unit of units)
+    commandsOf(unit, (node) => {
+      if (node.Type !== "CallExpr") return;
+      const args = nodes(node, "Args");
+      const at = commandAt(args.map(literalWord));
+      if (at === undefined || !/^(\.|source)$/.test(literalWord(args[at]) ?? "")) return;
+      const file = args[at + (literalWord(args[at + 1]) === "--" ? 2 : 1)];
+      if (file === undefined) return;
+      let end = "";
+      for (const token of tokens(file)) end = "char" in token ? end + token.char : "";
+      for (const from of [tree, dirname(join(tree, unit.file))])
+        if (outside(join(from, end))) named.add(join(from, end));
+    });
+  return [...named];
+}
+
+/** The scan of one tree: what the source scan (`./source-scan`) read and refused, the units of
+ *  every file read, and the files that do not parse. */
+interface TreeScan extends SourceScan {
+  units: Unit[];
+  unparsed: { file: string; why: string }[];
+}
+
+/** The scan of `tree`, once per tree: every script under its scripts/e2e, every file a source in
+ *  one of them reaches, wherever in the tree, read as the shell reads it, and every library that a
+ *  source line only names (librariesNamed). A start that leaks lives as readily in a sourced
+ *  library as in the script, so the scan reads what the scripts reach and not only the scripts.
+ *  The tree is the checkout unless a control names one of its own. */
+const scans = new Map<string, TreeScan>();
+function scanOf(tree: string): TreeScan {
+  const known = scans.get(tree);
+  if (known !== undefined) return known;
+  const found: TreeScan = { read: [], refused: [], units: [], unparsed: [] };
+  // The files that are there, not the tracked ones: a script added and not yet committed runs
+  // like any other, so the scan reads it too. They are read in the order of their names, which
+  // is the same on every machine, and not in the order the file system lists them.
+  let scripts = readdirSync(join(tree, "scripts", "e2e"), { recursive: true, encoding: "utf8" })
+    .filter((name) => name.endsWith(".sh"))
+    .sort()
+    .map((name) => join(tree, "scripts", "e2e", name));
+  while (scripts.length > 0) {
+    const scan = scanSources(tree, scripts, assumptions);
+    const files: { file: string; text: string; tree: ShellNode }[] = [];
+    for (const path of scan.read) {
+      if (found.read.includes(path)) continue;
+      found.read.push(path);
+      const file = relative(tree, path);
+      const parsed = parseShellFile(path);
+      if ("error" in parsed) found.unparsed.push({ file, why: parsed.error });
+      else files.push({ file, text: parsed.text, tree: parsed.tree });
+    }
+    found.refused.push(...scan.refused.filter((each) => !found.refused.includes(each)));
+    const units = unitsOf(files);
+    found.units.push(...units);
+    scripts = librariesNamed(tree, units).filter((path) => !found.read.includes(path));
   }
+  scans.set(tree, found);
   return found;
 }
 
@@ -2056,15 +2129,11 @@ const clearedIn = new Map<string, ReadonlySet<string>>();
 function scannedCommands(tree: string): { at: string; reading: CommandReading }[] {
   const known = commandReadings.get(tree);
   if (known !== undefined) return known;
-  const found: { at: string; reading: CommandReading }[] = [];
-  const files: { file: string; text: string; tree: ShellNode }[] = [];
-  for (const path of scanned(tree)) {
-    const parsed = parseShellFile(path);
-    if ("error" in parsed)
-      found.push({ at: relative(tree, path), reading: { names: [], refused: [parsed.error] } });
-    else files.push({ file: relative(tree, path), text: parsed.text, tree: parsed.tree });
-  }
-  const units = unitsOf(files);
+  const { units, unparsed } = scanOf(tree);
+  const found: { at: string; reading: CommandReading }[] = unparsed.map(({ file, why }) => ({
+    at: file,
+    reading: { names: [], refused: [why] },
+  }));
   const reading = readWrites(units);
   for (const [at, refused] of reading.refused) found.push({ at, reading: { names: [], refused } });
   for (const unit of units)
@@ -2125,7 +2194,9 @@ function docSection(heading: string): string {
 /** The doc's no-credential list, as `file:line: FINDING`. */
 function noCredentialSettings(): string[] {
   return [
-    ...docSection(noCredentialHeading).matchAll(/^\| `([^`]+:\d+)` \| `([A-Z_][A-Z0-9_]*(?: \(through [^`]+\))?)` \| \S/gm),
+    ...docSection(noCredentialHeading).matchAll(
+      /^\| `([^`]+:\d+)` \| `([A-Z_][A-Z0-9_]*(?: \(through [^`]+\))?)` \| \S/gm
+    ),
   ].map(([, at, finding]) => `${at}: ${finding}`);
 }
 
@@ -2161,9 +2232,9 @@ function withoutLines(entries: readonly string[]): string[] {
 
 /** The text of an array refusal that comes before the words that reach the array, as
  *  readCommand writes it: `"$x": an array whose words come at run time, from "$a" "${!b}"`. */
-const arrayOrigins = ": an array whose words come at run time, from ";
+const origins = /: (?:an array|a substitution|a replacement) whose words come at run time, from /;
 
-/** `entry` with the words its array refusal names after `from` (arrayOrigins) sorted, and every
+/** `entry` with the words its refusal names after `from` (origins) sorted, and every
  *  other byte kept; an entry with no such list stays as it is. The reader keeps those words in a
  *  set (Taint.unread), in the order its rounds reached them, so their order says nothing about
  *  the checkout, and an edit to another file can move it. Sorting both sides of a comparison
@@ -2172,9 +2243,9 @@ const arrayOrigins = ": an array whose words come at run time, from ";
  *  list that is not those words joined by one space each throws, naming the entry, rather than
  *  lose a word. */
 function withOriginsSorted(entry: string): string {
-  const at = entry.indexOf(arrayOrigins);
-  if (at === -1) return entry;
-  const head = entry.slice(0, at + arrayOrigins.length);
+  const from = origins.exec(entry);
+  if (from === null) return entry;
+  const head = entry.slice(0, from.index + from[0].length);
   const list = entry.slice(head.length);
   const source = `: ${list}`;
   const parsed = parseShellText(`start-settings-origins:${list}`, source);
@@ -2183,12 +2254,12 @@ function withOriginsSorted(entry: string): string {
   const text = Buffer.from(source);
   const statements = nodes(parsed.tree, "Stmts");
   const call = child(statements[0], "Cmd");
-  const origins = nodes(call, "Args")
+  const words = nodes(call, "Args")
     .slice(1)
     .map((word) => sourceOf(text, word));
-  if (statements.length !== 1 || call?.Type !== "CallExpr" || origins.join(" ") !== list)
+  if (statements.length !== 1 || call?.Type !== "CallExpr" || words.join(" ") !== list)
     throw new Error(`the words of ${entry} are not shell words joined by one space each`);
-  return `${head}${origins.sort().join(" ")}`;
+  return `${head}${words.sort().join(" ")}`;
 }
 
 /** A fresh tree for each control, laid out as the checkout is. A control written in the checkout
@@ -2234,12 +2305,28 @@ function inTree(
   body(tree);
 }
 
+/** The rows that read the checkout itself. BUILD.bazel gives them a target of their own, which
+ *  selects them by name and sets START_SETTINGS_CHECKOUT_ROWS: such a run fails where its pattern
+ *  leaves one out. */
+const checkoutRows = { written: 0, ran: 0 };
+function checkoutTest(name: string, body: () => void): void {
+  checkoutRows.written++;
+  test(name, () => {
+    checkoutRows.ran++;
+    body();
+  });
+}
+afterAll(() => {
+  if (process.env.START_SETTINGS_CHECKOUT_ROWS !== undefined)
+    expect(checkoutRows.ran).toBe(checkoutRows.written);
+});
+
 describe("every start of an e2e script keeps its secrets out of its arguments", () => {
   // A scan that enumerated nothing answers "no start leaks" exactly as a clean tree does, so what
   // it read is checked before what it found: the files it must have reached, by name, and a floor
   // under the count. Without this a wrong directory, a filter that selects nothing or a walk that
   // ends at the first file all read green.
-  test("the scan reads the scripts and the libraries they reach", () => {
+  checkoutTest("the scan reads the scripts and the libraries they reach", () => {
     const read = scanned().map((path) => relative(repoRoot, path));
     for (const name of [
       "scripts/e2e/lib/rig.sh",
@@ -2257,7 +2344,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // the checkout is a plant: one a killed run left behind, or one a later test wrote there. It is
   // named here as a plant, rather than read as a script of the tree whose start or source the rows
   // below then report as real.
-  test("no file the scan reads in the checkout is a test's planted control", () => {
+  checkoutTest("no file the scan reads in the checkout is a test's planted control", () => {
     expect(
       scanned()
         .filter((path) => readFileSync(path, "utf8").includes(controlPlantMark))
@@ -2270,13 +2357,13 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // scan to that list exactly: a listed site the scan no longer finds fails it, and so does a
   // secret-named setting in a process's arguments that the list does not name.
   // A site matches by its file and complete finding, not by its line (withoutLines).
-  test("no start writes a secret-named setting in the arguments it gives, but for the doc's no-credential list", () => {
+  checkoutTest("no start writes a secret-named setting in the arguments it gives, but for the doc's no-credential list", () => {
     const listed = noCredentialSettings();
     expect(listed.length).toBeGreaterThan(0);
     expect(withoutLines(secretSettingsFound())).toEqual(withoutLines(listed));
   });
 
-  test("every cleared write of the doc stands where the doc says", () => {
+  checkoutTest("every cleared write of the doc stands where the doc says", () => {
     expect(clearedWrites().size).toBeGreaterThan(0);
     expect(clearedWritesNotMet()).toEqual([]);
   });
@@ -2320,10 +2407,10 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // A new refusal, or an exception no longer refused, fails this row. All files share one
   // namespace, so each group names where its unread words originate.
   // A refusal matches by its file, word and reason (withoutLines): a line written below says
-  // where it was found when it was named, and the row does not check it. In an array's refusal,
-  // the words named after `from` match in any order, each as many times as it is named
+  // where it was found when it was named, and the row does not check it. In a refusal, the
+  // words named after `from` match in any order, each as many times as it is named
   // (withOriginsSorted).
-  test("every start's settings can be read, but for the words named here", () => {
+  checkoutTest("every start's settings can be read, but for the words named here", () => {
     const exceptions: { why: string; refused: string[] }[] = [
       {
         why: "The Go Job forms TESTNATS_SERVER_<release> from a validated numeric release. Its value is the path to the digest-checked server executable, not a credential.",
@@ -2332,15 +2419,33 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "process-tree.sh:822-839 assigns local batch fixed single-quoted shell text. The sh -c at :908 takes procs_naming as argv[0], then -e patterns and environment-file paths as positional inputs, not shell source. NAMING_SNAP holds the fixed local snap awk program (:844-852), or the literal BEGIN { exit } (:859), and NAMING_MOVED holds the fixed local moved awk program (:853-854). No caller text is interpolated into shell or awk source; these settings hold programs, not credentials.",
+        why: "dispatch-compose-credential.sh asks [ whether dev-stack.sh exported each of six names, ENVOY_TOKEN among them. [ is a builtin, so no process holds the value in its arguments.",
         refused: [
-          'scripts/e2e/lib/process-tree.sh:908: sh "$batch": a command string that is not literal text, which this reader does not read',
+          'scripts/e2e/dispatch-compose-credential.sh:118: "${!required:-}": an expansion whose variable this reader cannot name',
         ],
       },
       {
-        why: "mode-switch.sh sets arch_arm_env to LEGION_E2E_MODE_SWITCH_ARM. arch_check_main limits arm to check or keys of arch_mutated; neither the setting's name nor its value is a credential.",
+        why: "The runner-steps test gives the client --env NAME=x for each name the runner sets in a step, and expects a refusal. Every value is the letter x.",
         refused: [
-          'scripts/e2e/lib/architect-checks.sh:89: "$arch_arm_env=$arm": a declaration whose name this reader cannot read, of a tainted value',
+          'scripts/e2e/lib/daemon-go-job-script-runner-steps.test.sh:75: refused "$name=x": a setting whose name is a variable, known only at run time',
+        ],
+      },
+      {
+        why: "await_start runs the readiness command after its first four arguments. The one shell among its callers' commands is results-many-heads.sh:273's bash -c, whose text reads a listener's /healthz at the URL it is given.",
+        refused: [
+          'scripts/e2e/lib/rig.sh:254: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+        ],
+      },
+      {
+        why: "The shared review's run takes a label and a command. Its callers (proof.sh:44-99) run git, python3 and cat on the fixture's own files.",
+        refused: [
+          'scripts/e2e/testdata/shared-review/proof.sh:26: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+        ],
+      },
+      {
+        why: "process-tree.sh:822-839 assigns local batch fixed single-quoted shell text. The sh -c at :908 takes procs_naming as argv[0], then -e patterns and environment-file paths as positional inputs, not shell source. NAMING_SNAP holds the fixed local snap awk program (:844-852), or the literal BEGIN { exit } (:859), and NAMING_MOVED holds the fixed local moved awk program (:853-854). No caller text is interpolated into shell or awk source; these settings hold programs, not credentials.",
+        refused: [
+          'scripts/e2e/lib/process-tree.sh:908: sh "$batch": a command string that is not literal text, which this reader does not read',
         ],
       },
       {
@@ -2442,12 +2547,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         why: "isolated_exec (envoy-session-delivery.sh:669-679) exports the settings before -- (:676), then execs the remaining words (:678). The word that reads as a shell is bash, the name of Oh My Pi's tool in --tools bash (:1487), which start_pi passes to omp after -- setsid $omp (:1493-1494): an argument of omp, not a program. The settings reach the process through the export, not its arguments; this exception covers the forwarding site, not arbitrary programs run through it.",
         refused: [
           'scripts/e2e/envoy-session-delivery.sh:678: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
-        ],
-      },
-      {
-        why: "dispatch_driver_log_check shifts a step label and runs the remaining arguments. dispatch_task_form_check and dispatch_witness_check pass dispatch_driver_in_dir, dispatch_driver_fetch_history, dispatch_driver_playwright, dispatch_driver_keep_results, dispatch_task_form_playwright, dispatch_task_form_keep_results, dispatch_task_form_archive_base, dispatch_task_form_strict, dispatch_task_form_start_pg, dispatch_task_form_no_go_skips, dispatch_witness_prepare_source, go_tests_passed, cp, pg_ctl, env with bun and lib/witness-closure.ts, or bash with packages/envoy/scripts/build-dispatch-build.sh. These programs and functions run bun, bunx, go, git, jq, tar, find and cp with paths, revisions, test names and non-secret settings; no secret-named setting is in those arguments. The reader combines the forwarded positions rather than reconstructing the shell program they may name. dispatch_driver_in_dir's forwarding is read through its callers' literal bun, bunx, go and env programs and needs no exception entry.",
-        refused: [
-          'scripts/e2e/lib/dispatch-driver.sh:49: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
       },
       {
@@ -2826,15 +2925,21 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // as shell text, to split it into words.
   // host-tools.sh's host_tool runs "$program" only after host_tool_end answers a path whose last
   // component is mise, so it names neither `source` nor `.` and asks mise which program a shim names.
-  // dispatch-spec-job-container.sh is the Job's `bash -c` body, run from the checked-out tree's root.
-  // Its relative ci-tools.sh path belongs to that working directory, with no script file of its own
-  // there to name that path by.
+  // pinned-toolchain.sh runs in a Job at the checked-out tree's root, which its relative
+  // ci-tools.sh path belongs to. dispatch-spec-job.sh gives it to the Job as `bash -c` text, with no
+  // script file there to name that path by.
+  // daemon-go-job.sh's retry runs the command its callers write: kubectl, daemon_go_gcloud or
+  // daemon_go_io.
+  // rig.sh's start_process runs "$bun_bin" for dispatch-broker.sh:20. pinned_bun (rig.sh:29) prints
+  // it, and only an absolute path.
   // tmux-proof.sh's scenario runs the one check function each of its callers' calls names, after
   // `--`; every call names a function of the calling script, and none names `source` or `.`.
-  test("every library a script of scripts/e2e sources can be read, but for the sources named here", () => {
+  checkoutTest("every library a script of scripts/e2e sources can be read, but for the sources named here", () => {
     expect(withoutLines(unreadable())).toEqual(
       withoutLines([
-        "scripts/e2e/lib/dispatch-spec-job-container.sh:110: . .github/scripts/ci-tools.sh: a relative path reads the working directory",
+        'scripts/e2e/daemon-go-job.sh:30: "$@" 2>&1 1>&3 3>&-: its name may be `source`: the arguments here are not known',
+        "scripts/e2e/lib/pinned-toolchain.sh:20: . .github/scripts/ci-tools.sh: a relative path reads the working directory",
+        'scripts/e2e/lib/rig.sh:265: "$@" </dev/null >>"$evidence/logs/$name.log" 2>&1 &: its name may be `source`: a command substitution this scan does not run',
         'scripts/e2e/lib/host-tools.sh:40: "$program" which "${candidate##*/}" 2>/dev/null: its name may be `source`: a command substitution this scan does not run',
         'scripts/e2e/lib/tmux-proof.sh:501: "$@": its name may be `source`: the arguments here are not known',
         'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this scan does not parse, which may source a library',
@@ -2898,6 +3003,51 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         expect(startsWithSecretArguments(tree)).toEqual([]);
       }
     );
+  });
+
+  test("control: a script in a subfolder of scripts/e2e is scanned and named", () => {
+    inTree(
+      [
+        {
+          path: "scripts/e2e/proof/steps/run.sh",
+          text: 'start_process dispatch env -i PATH="$PATH" DATABASE_URL="$url" true',
+        },
+      ],
+      (tree) =>
+        expect(startsWithSecretArguments(tree)).toEqual([
+          "scripts/e2e/proof/steps/run.sh:2: DATABASE_URL",
+        ])
+    );
+  });
+
+  test("control: a library of another package is scanned where only its source line names it", () => {
+    const leaking = "packages/envoy/scripts/lib/leaking.sh";
+    const plants = {
+      "a function nothing is seen to call": `load() { . "$root/${leaking}"; }\n"$step"`,
+      "a command string": `bash -c '. "$1/${leaking}"' _ "$root"`,
+      "a path from the script's own directory": `load() { . "$here/../../${leaking}"; }`,
+      "another library that such a line names":
+        'load() { . "$root/packages/envoy/scripts/lib/between.sh"; }',
+    };
+    for (const [plant, line] of Object.entries(plants))
+      inTree(
+        [
+          {
+            path: leaking,
+            text: 'start_process dispatch env -i PATH="$PATH" DATABASE_URL="$url" true',
+          },
+          {
+            path: "packages/envoy/scripts/lib/between.sh",
+            text: 'load_next() { . "${BASH_SOURCE[0]%/*}/leaking.sh"; }',
+          },
+          { path: "scripts/e2e/sourced-scan.sh", text: `${bindRoot}\n${line}` },
+        ],
+        (tree) =>
+          expect({ plant, found: startsWithSecretArguments(tree) }).toEqual({
+            plant,
+            found: [`${leaking}:2: DATABASE_URL`],
+          })
+      );
   });
 
   // A path that reaches a directory is not a file the scan read. Taken for one, the walk queued
@@ -3791,6 +3941,27 @@ describe("start settings controls", () => {
       names: [],
       refused: [
         '2: ""$1"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+      ],
+    },
+    {
+      title: "a shell program: a name that an expansion completes",
+      lines: [
+        '"${x}al" "$text"',
+        'command "ba$x" <<<"env DATABASE_URL=$t true"',
+        '"$dir/built-$x" run',
+      ],
+      names: [],
+      refused: [
+        '2: ""${x}al"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+        '3: ""ba$x"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+      ],
+    },
+    {
+      title: "a shell program: a shell in a directory an expansion names",
+      lines: ['"$dir/bash" <<<"env DATABASE_URL=$t true"', '"$dir/bash" "$script"'],
+      names: [],
+      refused: [
+        "2: bash: a shell that reads its program from standard input, which this reader does not read",
       ],
     },
     {

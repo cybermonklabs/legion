@@ -275,6 +275,19 @@ describe("a variable holds at a source what the shell gives it there", () => {
 
   // `read`, `for`, `printf -v` and `getopts` give a variable a value no text of the script holds.
   // The same word in text a command prints gives nothing.
+  test("a variable the scan is told is unset gives no alternate value", () => {
+    const plants = [
+      entry(
+        "root=${ROOT_FROM_ENVIRONMENT:+$ROOT_FROM_ENVIRONMENT/tree}",
+        'root=${root:-$(cd "$(dirname "$0")/../.." && pwd)}',
+        '. "$root/scripts/e2e/lib/demo.sh"'
+      ),
+      library("scripts/e2e/lib/demo.sh"),
+    ];
+    expect(scan(plants, { unset: ["ROOT_FROM_ENVIRONMENT"] }).refused).toEqual([]);
+    expect(scan(plants).refused).toHaveLength(1);
+  });
+
   test("a value given by read, for, printf -v or getopts is not known, and the word read in text gives none", () => {
     for (const second of [
       "read -r dir </dev/null",
@@ -653,6 +666,32 @@ describe("every shape that hides a source from a line reader is read or refused"
   // A double-quoted trap text is expanded where the trap is set. An expansion that is one shell
   // word, as `printf %q` and `mktemp` print, cannot end a command in it, so the text is read with
   // that word in its place; any other expansion may, so the trap is refused.
+  test("a trap a shared library sets is walked in each script that sources it", () => {
+    for (const set of [
+      "trap '. \"$dir/demo.sh\"' EXIT",
+      "on_exit() { trap '. \"$dir/demo.sh\"' EXIT; }\non_exit",
+    ]) {
+      const script = (name: string) => ({
+        ...entry(
+          bindRoot,
+          `dir=$root/scripts/e2e/${name}`,
+          '. "$root/scripts/e2e/lib/shared.sh"'
+        ),
+        path: `scripts/e2e/${name}.sh`,
+      });
+      const { read, refused } = scan([
+        script("first"),
+        script("second"),
+        library("scripts/e2e/lib/shared.sh", set),
+        library("scripts/e2e/first/demo.sh"),
+        library("scripts/e2e/second/demo.sh"),
+      ]);
+      expect({ set, refused }).toEqual({ set, refused: [] });
+      expect(read).toContain("scripts/e2e/first/demo.sh");
+      expect(read).toContain("scripts/e2e/second/demo.sh");
+    }
+  });
+
   test("a trap's text holding a printf %q or mktemp word is read, and one holding any other expansion is refused", () => {
     const opaque = scan([
       entry(
@@ -688,6 +727,18 @@ describe("every shape that hides a source from a line reader is read or refused"
     const open = scan([entry(...sweep(false)), library("scripts/e2e/lib/demo.sh")]);
     expect(open.refused).toEqual([
       'scripts/e2e/entry.sh:6: . "$root/scripts/e2e/lib/demo.sh": names no regular file',
+    ]);
+  });
+
+  test("an unset of every variable with one prefix leaves the variables of other names", () => {
+    const refused = (prefix: string) =>
+      scan([
+        entry(bindRoot, `unset "\${!${prefix}@}"`, '. "$root/scripts/e2e/lib/demo.sh"'),
+        library("scripts/e2e/lib/demo.sh"),
+      ]).refused;
+    expect(refused("GIT_")).toEqual([]);
+    expect(refused("ro")).toEqual([
+      'scripts/e2e/entry.sh:4: . "$root/scripts/e2e/lib/demo.sh": names no regular file',
     ]);
   });
 

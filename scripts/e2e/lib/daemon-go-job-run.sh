@@ -480,9 +480,9 @@ daemon_go_main() {
   local -a race=() go_flags=() go_test=() setup_failed_steps=() comparison_env=()
   local fixtures_dir=$scratch/fixtures comparison_notice=''
   # shellcheck disable=SC1091
-  source "$(dirname "$0")/report-port.sh"
+  source "$(dirname "${BASH_SOURCE[0]}")/report-port.sh"
   # shellcheck disable=SC1091
-  source "$(dirname "$0")/pinned-toolchain.sh"
+  source "$(dirname "${BASH_SOURCE[0]}")/pinned-toolchain.sh"
   if ! mkdir -p "$out/artifacts" "$scratch/bin" "$scratch/nats" "$fixtures_dir"; then
     daemon_go_setup_error "$fixtures_dir" "The Job could not create its setup directories."
     return 3
