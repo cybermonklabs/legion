@@ -7,4 +7,6 @@ log.txt	text/plain	c-text
 change.patch	application/octet-stream	c-text
 latin1.txt	text/plain	c-text
 utf8.txt	text/plain	c-text
+report.pdf	application/pdf	c-pdf
+truncated.pdf	application/pdf	c-pdf
 not-a-table.json	application/json	c-logged-table
