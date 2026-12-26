@@ -71,7 +71,7 @@ const (
 	dispatchStopGraceSeconds = 30
 )
 
-const dispatchConnectionsPerPod = 138
+const dispatchConnectionsPerPod = 142
 
 var (
 	autopilotPodMinCPU              = big.NewRat(1, 2)
@@ -105,9 +105,6 @@ func isSecretKey(key string) bool {
 	return len(key) <= 253 && secretKeyChars.MatchString(key) && key != "." && key != ".." && !strings.HasPrefix(key, "..")
 }
 
-// DispatchArgs are the inputs of an envoy-infra:gcp:Dispatch. Every field of a plain Go type is a
-// value the consumer's program knows when it runs; the pulumi.*Input fields may come from another
-// resource or stack.
 type DispatchArgs struct {
 	Region          string               `pulumi:"region"`
 	Hostname        string               `pulumi:"hostname"`
@@ -265,7 +262,6 @@ type DispatchArgs struct {
 	AzureFederationAudience *string            `pulumi:"azureFederationAudience,optional"`
 }
 
-// Annotate supplies descriptions for the inline inputs; infer does not read field comments.
 func (a *DispatchArgs) Annotate(an infer.Annotator) {
 	an.Describe(&a.SharedAgentToken,
 		"Whether to give Dispatch a shared agent token. "+
@@ -286,15 +282,11 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 			"Requires named oidcIssuer entries and oidcAudience. Unset or empty admits no session move consumers.")
 }
 
-// DispatchClusterArgs name the GKE cluster existingCluster runs Dispatch in, as the gcp provider's
-// getCluster takes it: the cluster's name and its location.
 type DispatchClusterArgs struct {
 	Name     string `pulumi:"name"`
 	Location string `pulumi:"location"`
 }
 
-// Annotate names the type gcp:DispatchCluster in the schema, for the reason NATSUserArgs's
-// gives.
 func (c *DispatchClusterArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchCluster") }
 
 // DispatchConnectionBudgetArgs are connectionBudget's terms: the instance's connections, each
@@ -323,15 +315,12 @@ type DispatchProcessArgs struct {
 // Annotate names the type gcp:DispatchProcess in the schema, for the reason NATSUserArgs's gives.
 func (p *DispatchProcessArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchProcess") }
 
-// DispatchLegionStateTokenArgs is one project's Legion state reader token (legionStateTokens).
 type DispatchLegionStateTokenArgs struct {
 	Project  string             `pulumi:"project"`
 	StateURL string             `pulumi:"stateUrl"`
 	Secret   pulumi.StringInput `pulumi:"secret" provider:"secret"`
 }
 
-// Annotate names the type gcp:DispatchLegionStateToken in the schema, for the reason
-// NATSUserArgs's gives.
 func (t *DispatchLegionStateTokenArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "DispatchLegionStateToken")
 }
@@ -598,10 +587,6 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	return "", false
 }
 
-// Dispatch is Dispatch on GKE with Cloud SQL: on an Autopilot cluster of its own, or in the
-// cluster existingCluster names, and on a Cloud SQL instance of its own, or on the one
-// existingDatabaseInstance names, the two choices independent of each other. It is reached over a
-// tailnet, at a public origin the deployment's own entrance serves, or inside its cluster alone.
 type Dispatch struct {
 	pulumi.ResourceState
 	Url                       pulumi.StringOutput `pulumi:"url"`
@@ -2432,31 +2417,6 @@ func mebibytes(bytes *big.Rat) string {
 	return new(big.Rat).Quo(bytes, new(big.Rat).SetInt64(1<<20)).FloatString(0) + "Mi"
 }
 
-// NewDispatch registers a Dispatch component after resolving all plain inputs, requiring the
-// providers its network, cluster, database, generated secrets, and Kubernetes resources use, and
-// looking up the cluster existingCluster names, when it names one. The cluster is then that one,
-// which the component registers nothing for, or else the component's own; and the Cloud SQL
-// instance is the one existingDatabaseInstance names, for which the component registers no
-// DatabaseInstance, Database or User, or else the component's own. Whichever they are, the
-// component registers its network, unless existingNetwork names the network both run on, for which
-// it registers nothing (newDispatchNetwork).
-//
-// An apply that creates or updates the app's Deployment waits for its rollout up to that
-// Deployment's Create and Update timeouts: terminationGracePeriodSeconds, 300 seconds of
-// cloud-sql-proxy startup, envoy-dispatch's startup bound (1,800 seconds, or 60 with migrateStep)
-// and a 600-second margin, 2,735 seconds with the default grace period, 995 with migrateStep, and
-// longer with a longer grace period. With migrateStep the app's Deployment depends on the migrate
-// Job, so the apply first waits for the Job, up to its own Create and Update timeouts, which equal
-// its activeDeadlineSeconds (migrateDeadlineSeconds, 1,800 seconds by default), and the two waits
-// add up: 2,795 seconds with the default grace period and deadline. With replaceUnderHold true,
-// heldReplacement gives the app's Deployment pulumi.com/skipAwait: the timeouts stay registered,
-// but the apply does not wait for its readiness. The margin covers scheduling, image pulls,
-// readiness and any minReadySeconds, and in a roll above one replica the pods after the first,
-// which run no migration; it does not grow with the replica count. A consumer's job deadline must
-// budget for these waits plus its Preview, its other work and the reserves it keeps after the
-// apply. Nothing bounds the rest of an apply, so a job with a finite deadline can still stop
-// Pulumi in the middle of another operation and leave the stack's lock held. A delete of the app's
-// Deployment, and every other Deployment, keeps the provider's default timeout.
 func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...pulumi.ResourceOption) (*Dispatch, error) {
 	if bus.HoldsSeed(name) {
 		return nil, fmt.Errorf("%s: %w", dispatchType, core.SeedRefusal("the component's name"))

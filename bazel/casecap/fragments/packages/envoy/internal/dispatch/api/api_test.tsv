@@ -4117,7 +4117,6 @@
 ["TestTheIssuesOwnPriorityDecidesTheP0Check"]	300
 ["TestTheKeyLayerNeverRunsTheHandlerOfARefusedRun"]	300
 ["TestTheKeyedLayerKeeps503CheckStatesUnsettledAndReleasesAnyOther503"]	300
-["TestTheKeywordFillPausesWhileTheAnswersReadIsSlow"]	300
 ["TestTheKeywordFillWritesWhileTheServerAnswers"]	300
 ["TestTheKeywordTableHoldsEachVersionOfEachItem"]	300
 ["TestTheKindsReadTheConditionOnce"]	300

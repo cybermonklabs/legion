@@ -168,6 +168,8 @@ type startupLeases struct {
 	legionIntake            delivery.DurableLeases
 	ciIntake                delivery.DurableLeases
 	textVersions            *pgxpool.Pool
+	upkeep                  *pgxpool.Pool
+	embeddingQueue          *pgxpool.Pool
 	pushSender              *pgxpool.Pool
 }
 
@@ -185,6 +187,7 @@ type startupWakes struct {
 	mergeGroupCancel                                  <-chan struct{}
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
+	upkeep                                            <-chan struct{}
 	pushEvents, pushReleased                          <-chan struct{}
 	searchItemsEvents                                 <-chan struct{}
 	taskProgressOwed, taskProgressMembership          <-chan struct{}

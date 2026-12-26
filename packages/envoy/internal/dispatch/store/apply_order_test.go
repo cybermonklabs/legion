@@ -769,6 +769,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"search_text_versions.body_from":        {meets: "search_text_versions_body_from_check", literal: "'row'"},
 	"search_text_versions.kind":             {meets: "search_text_versions_kind_check", literal: "'issue'"},
 	"search_text_versions_spec.spec_vector": {meets: "search_text_versions_spec_spec_vector_check", literal: "'row'"},
+	"search_upkeep_enqueues.write_xid":      {meets: "the type xid8, which the seed has no rule for", literal: "pg_current_xact_id()"},
 	"server_processes.owner_lock_protocol":  {meets: "server_processes_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221082654_owner_lock_gate_retired", literal: "1"},
 	"spec_check_results.commit_sha":         {meets: "spec_check_results_commit_sha_check", literal: seedCommitSHA},
 	"spec_check_results.verdict":            {meets: "spec_check_results_verdict_check", literal: "'pass'"},
@@ -1328,17 +1329,6 @@ func requireNoSeedLine(t *testing.T, lines []string, text string) {
 	}
 }
 
-// The seed of the real set writes at least one row into every table of the head's schema but
-// schema_migrations, so a reordered migration of a pull request meets rows in each table it reads
-// or writes: an empty table hides an order difference, an `insert … select` from it among them.
-// The test fails naming each table the seed leaves with no row, with the constraint, trigger or
-// type that refused it. A table that already holds rows when the seed reaches it, rows its
-// migration or a trigger wrote, needs no entry in applyOrderSeedValues, and nor does a later row
-// that the table's own unique or check constraint refuses, which the seed drops; a pull request
-// whose table, constraint, trigger or column type refuses any other row, and so leaves a table
-// with no row, adds its entry (seedEveryTable, seedRows). The crafted rows hold the seed to its
-// rules on tables of their own, each in an empty database and named by no entry, so each refusal
-// comes from the crafted tables themselves.
 func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 	t.Parallel()
 	t.Run("the real set", func(t *testing.T) {
@@ -1684,13 +1674,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 	})
 }
 
-// The base the run's tree lands onto and the run's head agree in both orders over the seed's rows.
-// The base is DISPATCH_MIGRATION_BASE where a caller sets it, else the change base's migrations
-// that @dispatch_migrations_base holds (changeBaseMigrations). The head is DISPATCH_MIGRATION_HEAD
-// where set, else the migrations this binary embeds, the tree the run tests. A commit either
-// variable names is read with git from the real checkout, not Bazel's runfiles tree. Bazel passes
-// neither, so its run reads declared inputs alone and its key holds the two sets, not the base's
-// commit id.
 func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 	t.Parallel()
 	migrationsAt := func(which, revision string, historical bool) (fs.FS, string) {
@@ -1795,11 +1778,6 @@ func changeBaseMigrations(t *testing.T) (fs.FS, string) {
 	return files, "the change base's migrations in @dispatch_migrations_base"
 }
 
-// The divergent pair of the spec: the base creates t (n) and doubles n at a higher version, and
-// the head adds n + 1 at a lower one, over the seeded row n = 1. A deployed database doubles first
-// and leaves 3, a fresh one adds first and leaves 4. The comparison finds the one pair, and its
-// difference names both files, the table and both rows. The table is created empty and the row
-// is the seed's own, so a comparison that skipped the seed would find both orders empty.
 func TestTheApplyOrderTestFindsADivergentPair(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{
@@ -1814,8 +1792,6 @@ func TestTheApplyOrderTestFindsADivergentPair(t *testing.T) {
 		"t: row 1 of its rows in the order of their text is (3) in the deployed order and (4) in the fresh order")
 }
 
-// A commuting pair, n + 1 added below the base's n + 2, leaves 4 in both orders: the comparison
-// finds the one pair and no difference.
 func TestTheApplyOrderTestPassesACommutingPair(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{
@@ -1831,11 +1807,6 @@ func TestTheApplyOrderTestPassesACommutingPair(t *testing.T) {
 	}
 }
 
-// What the runner records of each migration is left out: one order applied to two clones of one
-// seeded database records each migration at another time (applied_at), and PostgreSQL 18's pg_dump
-// with no --restrict-key draws another key for each dump, yet the comparison finds the two
-// databases equal. The control reads both differences, so the test shows the comparison leaves
-// them out rather than finding none to leave.
 func TestTheApplyOrderTestLeavesOutTheBookkeeping(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1884,14 +1855,6 @@ func TestTheApplyOrderTestLeavesOutTheBookkeeping(t *testing.T) {
 	}
 }
 
-// Each order's applied_checksum is held to the text that order applied, not to the other order's.
-// The head adds 0002 below the base's 0003 and holds a prose-only edit of 0003, a changed comment
-// with its replaces line naming the base's file, as the pre-merge check's statement rule allows: a
-// deployed database applied the base's text of 0003 and a fresh one applies the head's, so the two
-// record one identity and two applied checksums, each its own text's, and the comparison passes. A
-// wrong applied_checksum written into the clones of one order once they are migrated fails the
-// comparison, naming that order, the version, the file and both checksums, and not the other
-// order.
 func TestTheApplyOrderTestChecksEachAppliedChecksumAgainstItsOwnText(t *testing.T) {
 	t.Parallel()
 	const baseText = "-- Adds two to each n.\nupdate t set n = n + 2"
@@ -1952,10 +1915,6 @@ func TestTheApplyOrderTestChecksEachAppliedChecksumAgainstItsOwnText(t *testing.
 	}
 }
 
-// A column a migration fills with now() differs between two runs of one order, so the comparison
-// reads it on whether it is null: the head adds n + 1 below the base's added column
-// seen_at timestamptz not null default now(), both orders leave n = 2 and a seen_at that is set,
-// and the comparison logs t.seen_at as run-varying and finds no difference.
 func TestTheApplyOrderTestPassesACommutingRunVaryingPair(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{
@@ -1974,11 +1933,6 @@ func TestTheApplyOrderTestPassesACommutingRunVaryingPair(t *testing.T) {
 	}
 }
 
-// A run-varying column is still compared on whether each value is null. Over the rows n = 1 and
-// n = 2 with a null seen_at, the head adds `set n = 3 where n = 1` below the base's
-// `set seen_at = now() where n = 1`: the deployed order sets seen_at on the row that becomes 3,
-// the fresh order on no row. t.seen_at is run-varying, and the difference names both files, the
-// table and the row 3, set in the deployed order and null in the fresh one.
 func TestTheApplyOrderTestComparesARunVaryingColumnOnNull(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{
@@ -1996,11 +1950,6 @@ func TestTheApplyOrderTestComparesARunVaryingColumnOnNull(t *testing.T) {
 		"t: row 2 of its rows in the order of their text is (3,f) in the deployed order and (3,t) in the fresh order")
 }
 
-// The pairs come from the base, not from the migrations merged since the pull request's
-// divergence point. A branch that adds 20261130120828_issues_due_date can diverge from main after
-// 20261201075933_graph_supertags_plan_role merged: no migration merges after it diverges, yet
-// every deployed database applied the later version first. Here the base is that divergence
-// point, and the comparison finds the pair.
 func TestTheApplyOrderTestFindsAPairTheDivergencePointAlreadyHeld(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{
@@ -2016,10 +1965,6 @@ func TestTheApplyOrderTestFindsAPairTheDivergencePointAlreadyHeld(t *testing.T) 
 	}
 }
 
-// A pair whose orders leave the same rows and different schemas fails on the schema: the head
-// sets t.c's default to 1 below the base's default 2, so a deployed database ends with 1 and a
-// fresh one with 2, while the seeded row keeps its c. A comparison of the rows alone passes this
-// pair; the difference names each side's line of the dump.
 func TestTheApplyOrderTestFindsAPairWhoseOrdersLeaveDifferentSchemas(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{
@@ -2034,10 +1979,6 @@ func TestTheApplyOrderTestFindsAPairWhoseOrdersLeaveDifferentSchemas(t *testing.
 		"\n-    c integer DEFAULT 1\n", "\n+    c integer DEFAULT 2\n")
 }
 
-// Where the head adds two migrations, the pair-by-pair search names the pair that diverges and
-// not the one that commutes: 0002 adds to u, a table of its own, and 0003 adds to t below the
-// base's 0004, which doubles t. Both pairs are found, and the difference names 0003 and 0004
-// alone.
 func TestTheApplyOrderTestNamesTheDivergentPairAmongTwo(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{
@@ -2058,15 +1999,6 @@ func TestTheApplyOrderTestNamesTheDivergentPairAmongTwo(t *testing.T) {
 	}
 }
 
-// The real path, at a head that adds no migration: the base is the set this binary embeds without
-// 20261125163551_asks_node_index (its up and down files), as a branch that added that migration
-// before every later one merged would see it, and the head is the whole set.
-// The pairs are that migration and every later one,
-// and the comparison runs over the seed of the real prefix's tables, a non-transactional index in
-// the runner, and the dumps and digests of every real table, and finds both orders equal.
-// Both sides leave out the set's baselines (pgmigrate.WithoutBaselines): its subject is one pair of
-// ordinary files, and a base that lacks a file a baseline covers is a set Load refuses, while a
-// baseline in the head alone would be one more added migration, paired with every file above it.
 func TestTheApplyOrderTestAgreesOnARealPairOfTheSet(t *testing.T) {
 	t.Parallel()
 	const added, addedVersion = "20261125163551_asks_node_index.up.sql", 20261125163551
@@ -2085,12 +2017,6 @@ func TestTheApplyOrderTestAgreesOnARealPairOfTheSet(t *testing.T) {
 	}
 }
 
-// An empty prefix and a head that adds a baseline: the base holds 0002_t and 0003_u, and the head
-// adds 0001_v below them and 0004_baseline, which covers all three. The fresh order starts from the
-// baseline on a version table that records nothing, and records every row in the baseline's one
-// transaction; the deployed order applies the three files, each in a transaction of its own, and
-// records the baseline. The comparison finds the two databases equal. Its control is the same head
-// with a baseline that creates no v: the comparison finds the schemas differ, naming the table.
 func TestTheApplyOrderTestComparesTheBaselinePathWithTheDeployedPath(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{
@@ -2188,8 +2114,6 @@ func compareOverABaselineBase(t *testing.T, base map[string]string, hook afterAp
 	return result
 }
 
-// A migration added over a base whose prefix holds a baseline: the seeded database starts from the
-// baseline, both orders move it forward file by file, and the one pair commutes.
 func TestTheApplyOrderTestPassesAMigrationAddedOverABaseThatHoldsABaseline(t *testing.T) {
 	t.Parallel()
 	base, _ := applyOrderBaselineBase(t, false)
@@ -2198,12 +2122,6 @@ func TestTheApplyOrderTestPassesAMigrationAddedOverABaseThatHoldsABaseline(t *te
 	}
 }
 
-// A file a baseline covers, edited after the cut as the edit rule permits, keeps the applied text
-// the baseline pinned in a database the baseline built: the seeded database recorded the version
-// from the baseline's covers line, and the edited file accepts that text, so each clone is held to
-// it rather than to the file's own text, and the comparison passes. The control holds the same
-// clones to each version's own file, the rule before a baseline could build the prefix: it reports
-// version 3 in each clone, with the pinned text and the edited file's.
 func TestTheApplyOrderTestHoldsACoveredRowToItsPinnedText(t *testing.T) {
 	t.Parallel()
 	base, pinned := applyOrderBaselineBase(t, true)

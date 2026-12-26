@@ -2,6 +2,14 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "g
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
+# keep
+POSTGRES = [
+    "TestTheHeadsPendingWorkCountsTheItemsTheWorkerWouldQueue",
+    "TestTheLoadSignalCountsTransactionsNotConnections",
+    "TestTheWindowEndBurstEditsTheSameIssuesWithTheSameTexts",
+    "TestTheWindowEndReadingIsTakenAtTheWindowsEnd",
+]
+
 # gazelle:build_tags bazel
 # gazelle:exclude loopseed_db_test.go
 # gazelle:exclude replay_seed_db_test.go
@@ -74,7 +82,9 @@ go_library(
         "relay.go",
         "replay_anchor.go",
         "replay_bundle.go",
+        "replay_burst.go",
         "replay_check.go",
+        "replay_compare.go",
         "replay_dump.go",
         "replay_edit.go",
         "replay_fetch.go",
@@ -84,6 +94,7 @@ go_library(
         "replay_reconstruct.go",
         "replay_record.go",
         "replay_run.go",
+        "replay_sample.go",
         "replay_seed.go",
         "replay_seed_asks.go",
         "replay_seed_ids.go",
@@ -108,8 +119,10 @@ go_library(
         "stepcheck.go",
         "stubembed.go",
         "tables.go",
+        "upkeepapplied.go",
         "util.go",
         "vmsample.go",
+        "windowstatement.go",
         "xactsampler.go",
     ],
     embedsrcs = [
@@ -134,6 +147,8 @@ go_library(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/listenerwire",
@@ -250,7 +265,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"]),
+        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"] + POSTGRES),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "cluster/manifests/oidc-issuer.yaml",  # keep
@@ -460,6 +475,73 @@ go_test(
     ],
 )
 
+# gazelle:exclude replay_burst_test.go
+# gazelle:exclude replay_compare_test.go
+# gazelle:exclude replay_sample_test.go
+# gazelle:exclude upkeepapplied_test.go
+# gazelle:exclude windowstatement_test.go
+# keep
+go_test(
+    name = "loadtest_comparison_test",
+    size = "small",
+    srcs = [
+        "replay_burst_test.go",
+        "replay_compare_test.go",
+        "replay_sample_test.go",
+        "upkeepapplied_test.go",
+        "windowstatement_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(POSTGRES + ["TestTheDurableProbeReadsTheRowsCommitFromPostgres"]),
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/kepttriggers",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/upkeep",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_comparison_postgres_test",
+    of = "loadtest_comparison_test",
+    args = [
+        "-test.run",
+        anchored(POSTGRES),
+    ],
+    services = ["postgres"],
+)
+
+# keep
+tool_harness_test(
+    name = "compare_prepare_test",
+    size = "small",
+    src = "jobs/compare-prepare.test.sh",
+    data = [
+        "jobs/compare-replay.sh",
+        "jobs/prepare-debt.sql",
+        "jobs/prepare-diagnostics.sh",
+        "jobs/prepare-log.jq",
+        "jobs/prepare-metadata.jq",
+        ":common_scripts",
+    ],
+    deadline = 60,
+    tags = ["x86_64"],
+    tools = ["tar"],
+)
+
 # keep
 harness_test(
     name = "stack_test",
@@ -504,7 +586,6 @@ go_test(
     ],
 )
 
-# If this test fails because it is brittle, delete it.
 # keep
 tool_harness_test(
     name = "cluster_test",
@@ -539,7 +620,6 @@ go_test(
     embed = [":loadtest_lib"],
 )
 
-# If this test fails because it is brittle, delete it.
 # keep
 tool_harness_test(
     name = "vm_test",
