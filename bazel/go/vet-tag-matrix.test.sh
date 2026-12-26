@@ -15,6 +15,11 @@
 # | words | the refusal runs from the evaluation, not the words of the constraint |
 # | header | the header read stops inside a `/* ... */` block |
 # | plain | a tag no package declares is refused instead of read as off |
+# | token-able | `//go:buildable` is read as a directive |
+# | token-nospace | `//go:build<expression>`, with no space, is read as a directive |
+# | token-space | `// go:build`, with a space after the slashes, is read as a directive |
+# | token-block | a directive-looking line inside a `/* ... */` block is read as a directive |
+# | token-decoy | a line that only looks like the directive hides the real one below it |
 set -euo pipefail
 script_dir=$(cd "$(dirname "$0")" && pwd)
 scanner=${LEGION_VET_TAG_MATRIX:-$script_dir/vet_tag_matrix.py}
@@ -127,6 +132,29 @@ check plain \
   "(none)" \
   "$(matrix "$five" "")"
 
+# The directive is the comment whose text is exactly `go:build` followed by a space or the end of
+# the line. Each file below carries the same undecidable name, so the reading either refuses it or
+# does not, and the cases say which is right.
+payload='(amd64 || arm64) || goexperiment.regabiargs'
+
+token() { # <case> <file text> <expected>
+  local dir=$work/$1
+  mkdir -p "$dir"
+  printf '%b' "$2" > "$dir/file.go"
+  check "$1" "$3" "$(matrix "$dir" smoke)"
+}
+
+# token-able: a look-alike must not become the directive. Read as one, its text would be the
+# expression `able`, a name no package declares, so the file would build nowhere and ask for no
+# set; read as the comment it is, the real directive below it asks for the set with smoke off.
+token token-able "//go:buildable\n//go:build !smoke\n\npackage x\n" "smoke
+(none)"
+token token-nospace "//go:build$payload\n\npackage x\n" "smoke"
+token token-space "// go:build $payload\n\npackage x\n" "smoke"
+token token-block "/*\n//go:build $payload\n*/\n\npackage x\n" "smoke"
+token token-decoy "//go:buildable goexperiment.regabiargs\n//go:build $payload\n\npackage x\n" \
+  "REFUSED: names an undecidable built-in"
+
 [ -z "${LEGION_VET_TAG_MATRIX:-}" ] || { echo "cases that failed:$failed"; exit "$status"; }
 [ "$status" -eq 0 ] || exit "$status"
 
@@ -160,6 +188,11 @@ mutate release 'text.replace("return 1 <= int(rest) <= release", "return int(res
 mutate words 'text.replace("        refuse_undecidable(tree, first)\n", "")'
 mutate future 'text.replace("return 1 <= int(rest) <= release", "return 1 <= int(rest)")'
 mutate header 'text.replace("in_block, rest = True, rest[2:].strip()", "rest = \"\"")'
+mutate token-able 'text.replace("    if rest and rest[0] not in (\" \", \"\\t\"):\n        return None\n", "")'
+mutate token-nospace 'text.replace("    if rest and rest[0] not in (\" \", \"\\t\"):\n        return None\n", "")'
+mutate token-decoy 'text.replace("    if rest and rest[0] not in (\" \", \"\\t\"):\n        return None\n", "")'
+mutate token-space 'text.replace("    if not line.startswith(_DIRECTIVE):\n        return None\n    rest = line[len(_DIRECTIVE):]", "    line = \"//\" + line[2:].strip() if line.startswith(\"//\") else line\n    if not line.startswith(_DIRECTIVE):\n        return None\n    rest = line[len(_DIRECTIVE):]")'
+mutate token-block 'text.replace("        if not in_block:\n            if line.startswith(\"//\"):\n                out.append(line)", "        if True:\n            if line.startswith(\"//\"):\n                out.append(line)")'
 mutate plain 'text.replace("    if \".\" not in name:\n        return True", "    if \".\" not in name:\n        return name in tags")'
 
 exit "$status"

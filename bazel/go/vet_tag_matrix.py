@@ -22,6 +22,11 @@ takes the toolchain's default, since nothing here sets GOAMD64 or GOARM64; and a
 declares is off, so a file under one asks for no set and `go_build_tags.py --covers` is what
 names it. A file's own name suffix (`_linux`, `_amd64`, `_linux_amd64`) is read too.
 
+The directive itself is matched as go/build matches it: the comment whose text is exactly
+`go:build` followed by a space or the end of the line. So `//go:buildable` and `// go:build x`
+are ordinary comments, which neither become a directive nor hide the real one below them, and a
+directive-looking line inside a `/* ... */` block is no directive either.
+
 Anything else the go command supplies itself, such as a `goexperiment.<name>` or an architecture
 feature this does not model, stops the read (Unmodelled, refuse_undecidable). The refusal reads
 the whole expression, not the part an evaluation would reach: `linux || goexperiment.<name>` is
@@ -307,14 +312,34 @@ def header_lines(text: str) -> list:
     return out
 
 
+_DIRECTIVE = "//go:build"
+
+
+def build_expression(line: str):
+    """The expression of a `//go:build` directive on `line`, or None where the line carries none.
+
+    go/build takes the comment whose text is exactly `go:build` followed by a space or the end of
+    the line, so `//go:buildable` is an ordinary comment, and so is `// go:build x`, whose text
+    starts with a space. A line that only looks like the directive must neither become one nor
+    hide the real one below it.
+    """
+    if not line.startswith(_DIRECTIVE):
+        return None
+    rest = line[len(_DIRECTIVE):]
+    if rest and rest[0] not in (" ", "\t"):
+        return None
+    return rest.strip()
+
+
 def constraint(path: Path):
     """The file's whole constraint, as go/build reads its header: its `//go:build` line where it
     has one, else its `// +build` lines anded, and no constraint at all where it has neither."""
     new, olds = None, []
     for line in header_lines(path.read_text(encoding="utf-8-sig", errors="replace")):
-        if line.startswith("//go:build"):
+        expression = build_expression(line)
+        if expression is not None:
             if new is None:
-                new = line[len("//go:build"):].strip()
+                new = expression
         elif line[2:].strip().startswith("+build"):
             olds.append(line[2:].strip()[len("+build"):].strip())
     if new is not None:
