@@ -20,6 +20,7 @@ import (
 const (
 	bazelGraph       = "e1d913cca477f8dc94e99aa99fec09691b0d4e78"
 	bazelGraphSource = "LEGION_TEST_BAZEL_GRAPH"
+	bazelGraphRepo   = "legion"
 )
 
 type nativeCheckout struct {

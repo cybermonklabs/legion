@@ -20,6 +20,10 @@ import (
 	"time"
 
 	"github.com/bazelbuild/buildtools/build"
+	buildpb "github.com/bazelbuild/buildtools/build_proto"
+	"github.com/bazelbuild/buildtools/labels"
+	"github.com/bazelbuild/buildtools/lang"
+	"github.com/bazelbuild/buildtools/tables"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/sealedbazel"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
@@ -134,6 +138,9 @@ func TestNativeClockCarry(t *testing.T) {
 	cached := sealedbazel.Cached(t, cache)
 
 	c := newNative(t)
+	if got, err := nativeClockModuleIdentity([]byte(testrepo.Read(t, c.dir, "MODULE.bazel"))); err != nil || got != bazelGraphRepo {
+		t.Fatalf("fixture MODULE.bazel repository identity = %q (%v), want pinned %q", got, err, bazelGraphRepo)
+	}
 	code, backend, stderr := c.bazel("info", "release", "repository_cache")
 	if code != 0 {
 		t.Fatalf("bazel info release repository_cache in the fixture: exit %d\n%s", code, tail(stderr))
@@ -261,6 +268,53 @@ func TestNativeClockCarry(t *testing.T) {
 	}
 	nativeClockWrite(t, resultsOut, append(data, '\n'))
 	nativeClockRequireNoDownload(t, cache, cached)
+}
+
+func nativeClockModuleIdentity(data []byte) (string, error) {
+	file, err := build.ParseModule("MODULE.bazel", data)
+	if err != nil {
+		return "", err
+	}
+	modules := file.Rules("module")
+	if len(modules) != 1 {
+		return "", fmt.Errorf("MODULE.bazel must declare exactly one module, got %d", len(modules))
+	}
+	module := modules[0]
+	name, ok := module.Attr("name").(*build.StringExpr)
+	if !ok || name.Value == "" {
+		return "", errors.New("module.name must be a nonempty string literal")
+	}
+	if value := module.Attr("repo_name"); value != nil {
+		repo, ok := value.(*build.StringExpr)
+		if !ok || repo.Value == "" {
+			return "", errors.New("module.repo_name must be a nonempty string literal")
+		}
+		return repo.Value, nil
+	}
+	return name.Value, nil
+}
+
+func TestNativeClockModuleIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, want string
+	}{
+		{"default module name", `module(name = "fixture")`, "fixture"},
+		{"explicit repository name", `module(name = "fixture", repo_name = "fixture_repo")`, "fixture_repo"},
+		{"missing module", `bazel_dep(name = "outside", version = "1.0")`, ""},
+		{"multiple modules", "module(name = \"one\")\nmodule(name = \"two\")", ""},
+		{"computed name", `module(name = fixture_name)`, ""},
+		{"computed repository name", `module(name = "fixture", repo_name = fixture_repo)`, ""},
+		{"empty module name", `module(name = "")`, ""},
+		{"empty repository name", `module(name = "fixture", repo_name = "")`, ""},
+		{"invalid syntax", `module(name =`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := nativeClockModuleIdentity([]byte(tc.source))
+			if got != tc.want || (err != nil) != (tc.want == "") {
+				t.Fatalf("repository identity = %q (%v), want %q", got, err, tc.want)
+			}
+		})
+	}
 }
 
 func nativeClockDerive(t *testing.T, c *nativeCheckout, base, head string) ([]string, error) {
@@ -576,9 +630,10 @@ func TestNativeClockCompatibilityPatch(t *testing.T) {
 		return fmt.Sprintf("diff --git a/%s b/%s\n%s", from, to, headers)
 	}
 	for _, tc := range []struct {
-		name, diff string
-		diagnostic []string
-		allowed    bool
+		name, diff    string
+		diagnostic    []string
+		notDiagnostic []string
+		allowed       bool
 	}{
 		{
 			name: "README rename",
@@ -780,6 +835,104 @@ func TestNativeClockCompatibilityPatch(t *testing.T) {
 			diff: hunk("BUILD.bazel", "-package(default_visibility = visibility)\n+package(default_visibility = [])\n"),
 		},
 		{
+			name:       "semantic named self repository addition",
+			diff:       hunk("consumer/BUILD.bazel", " go_library(\n     name = \"consumer\",\n     deps = [\n+        \"@legion//packages/envoy/internal/clock\",\n     ],\n )\n"),
+			diagnostic: []string{"consumer/BUILD.bazel changes a line naming a carried label: \"@legion//packages/envoy/internal/clock\","},
+		},
+		{
+			name:       "semantic named self repository deletion",
+			diff:       hunk("consumer/BUILD.bazel", " go_library(\n     name = \"consumer\",\n     deps = [\n-        \"@legion//packages/envoy/internal/clock\",\n     ],\n )\n"),
+			diagnostic: []string{"consumer/BUILD.bazel changes a line naming a carried label: \"@legion//packages/envoy/internal/clock\","},
+		},
+		{
+			name:       "semantic bare deps addition",
+			diff:       hunk("packages/envoy/internal/clock/BUILD.bazel", " go_test(\n     name = \"clock_test\",\n     deps = [\n+        \"clock\",\n     ],\n )\n"),
+			diagnostic: []string{"packages/envoy/internal/clock/BUILD.bazel changes a line in a carried-repository label context: \"clock\","},
+		},
+		{
+			name:       "semantic bare deps deletion",
+			diff:       hunk("packages/envoy/internal/clock/BUILD.bazel", " go_test(\n     name = \"clock_test\",\n     deps = [\n-        \"clock\",\n     ],\n )\n"),
+			diagnostic: []string{"packages/envoy/internal/clock/BUILD.bazel changes a line in a carried-repository label context: \"clock\","},
+		},
+		{
+			name:       "semantic bare embed addition",
+			diff:       hunk("packages/envoy/internal/clock/BUILD.bazel", " go_test(\n     name = \"clock_test\",\n     embed = [\n+        \"clock\",\n     ],\n )\n"),
+			diagnostic: []string{"packages/envoy/internal/clock/BUILD.bazel changes a line in a carried-repository label context: \"clock\","},
+		},
+		{
+			name:       "semantic bare embed deletion",
+			diff:       hunk("packages/envoy/internal/clock/BUILD.bazel", " go_test(\n     name = \"clock_test\",\n     embed = [\n-        \"clock\",\n     ],\n )\n"),
+			diagnostic: []string{"packages/envoy/internal/clock/BUILD.bazel changes a line in a carried-repository label context: \"clock\","},
+		},
+		{
+			name:       "semantic bare part of addition",
+			diff:       hunk("packages/envoy/internal/clock/BUILD.bazel", " go_test_part(\n     name = \"clock_group_test\",\n-    of = \"other_test\",\n+    of = \"clock_test\",\n     args = [],\n )\n"),
+			diagnostic: []string{"packages/envoy/internal/clock/BUILD.bazel changes a line in a carried-repository label context: of = \"clock_test\","},
+		},
+		{
+			name:       "semantic bare part of deletion",
+			diff:       hunk("packages/envoy/internal/clock/BUILD.bazel", " go_test_part(\n     name = \"clock_group_test\",\n-    of = \"clock_test\",\n+    of = \"other_test\",\n     args = [],\n )\n"),
+			diagnostic: []string{"packages/envoy/internal/clock/BUILD.bazel changes a line in a carried-repository label context: of = \"clock_test\","},
+		},
+		{
+			name:       "semantic explicit macro forwarding addition",
+			diff:       hunk("packages/envoy/internal/clock/defs.bzl", " def clock_test(name, deps = []):\n     go_test(\n         name = name,\n-        deps = deps,\n+        deps = deps + [\"clock\"],\n     )\n"),
+			diagnostic: []string{"packages/envoy/internal/clock/defs.bzl changes a line in a carried-repository label context: deps = deps + [\"clock\"],"},
+		},
+		{
+			name:       "semantic explicit macro forwarding deletion",
+			diff:       hunk("packages/envoy/internal/clock/defs.bzl", " def clock_test(name, deps = []):\n     go_test(\n         name = name,\n-        deps = deps + [\"clock\"],\n+        deps = deps,\n     )\n"),
+			diagnostic: []string{"packages/envoy/internal/clock/defs.bzl changes a line in a carried-repository label context: deps = deps + [\"clock\"],"},
+		},
+		{
+			name:          "semantic missing label context",
+			diff:          "diff --git a/packages/envoy/internal/clock/BUILD.bazel b/packages/envoy/internal/clock/BUILD.bazel\nindex 1234567..89abcde 100644\n--- a/packages/envoy/internal/clock/BUILD.bazel\n+++ b/packages/envoy/internal/clock/BUILD.bazel\n@@ -10,3 +10,3 @@\n     [\n-        \"outside\",\n+        \"clock\",\n     ]\n",
+			diagnostic:    []string{"packages/envoy/internal/clock/BUILD.bazel", "label context", "\"clock\","},
+			notDiagnostic: []string{"changes a line naming a carried label", "string boundary"},
+		},
+		{
+			name:          "semantic unknown macro attribute",
+			diff:          hunk("packages/envoy/internal/clock/BUILD.bazel", " load(\"@example//:defs.bzl\", \"opaque_rule\")\n \n opaque_rule(\n     name = \"consumer\",\n-    setting = \"outside\",\n+    setting = \"clock\",\n )\n"),
+			diagnostic:    []string{"packages/envoy/internal/clock/BUILD.bazel", "label context", "setting = \"clock\","},
+			notDiagnostic: []string{"changes a line naming a carried label", "string boundary"},
+		},
+		{
+			name:          "semantic hunk gap omits attribute",
+			diff:          hunk("packages/envoy/internal/clock/BUILD.bazel", "-# before\n+# after\n go_test(\n     name = \"clock_test\",\n     deps =\n") + "@@ -10,3 +10,3 @@\n     [\n-        \"outside\",\n+        \"clock\",\n     ]\n",
+			diagnostic:    []string{"packages/envoy/internal/clock/BUILD.bazel", "label context", "\"clock\","},
+			notDiagnostic: []string{"changes a line naming a carried label", "string boundary"},
+		},
+		{
+			name:    "semantic external named repository dependency",
+			diff:    hunk("consumer/BUILD.bazel", " go_library(\n     name = \"consumer\",\n     deps = [\n-        \"@example//packages/envoy/internal/clock:old\",\n+        \"@example//packages/envoy/internal/clock:clock\",\n     ],\n )\n"),
+			allowed: true,
+		},
+		{
+			name:    "semantic normal tags cleanup",
+			diff:    hunk("packages/envoy/internal/clock/BUILD.bazel", " go_test(\n     name = \"clock_test\",\n-    tags = [\"clock\", \"no-sandbox\", \"requires-network\"],\n+    tags = [\"clock\"],\n )\n"),
+			allowed: true,
+		},
+		{
+			name:    "semantic unrelated module configuration string",
+			diff:    hunk("MODULE.bazel", " local_path_override(\n     module_name = \"outside\",\n-    path = \"old-cache\",\n+    path = \"clock\",\n )\n"),
+			allowed: true,
+		},
+		{
+			name:    "semantic Go importpath string",
+			diff:    hunk("packages/envoy/internal/clock/BUILD.bazel", " go_library(\n     name = \"clock\",\n-    importpath = \"example.com/outside/clock\",\n+    importpath = \"clock\",\n )\n"),
+			allowed: true,
+		},
+		{
+			name:    "semantic context only self and bare labels",
+			diff:    hunk("packages/envoy/internal/clock/BUILD.bazel", " go_test(\n     name = \"clock_test\",\n     deps = [\"@legion//packages/envoy/internal/clock\", \"clock\"],\n-    tags = [\"no-sandbox\"],\n+    tags = [],\n )\n"),
+			allowed: true,
+		},
+		{
+			name:    "semantic nonlabel Go options",
+			diff:    hunk("packages/envoy/internal/clock/BUILD.bazel", " go_test(\n     name = \"clock_test\",\n-    args = [\"old\"],\n+    args = [\"clock\"],\n )\n"),
+			allowed: true,
+		},
+		{
 			name: "carried label",
 			diff: hunk("BUILD.bazel", "-    deps = [\"@example//:old\"],\n+    deps = [\"//packages/envoy/internal/clock\"],\n"),
 		},
@@ -915,8 +1068,18 @@ func TestNativeClockCompatibilityPatch(t *testing.T) {
 			allowed: true,
 		},
 		{
-			name:    "raw escape remains external text",
-			diff:    hunk("BUILD.bazel", "-deps = [r'\\x2f\\x2fold']\n+deps = [r'\\x2f\\x2fnew']\n"),
+			name:       "raw escape in a local dependency context",
+			diff:       hunk("BUILD.bazel", "-deps = [r'\\x2f\\x2fold']\n+deps = [r'\\x2f\\x2fnew']\n"),
+			diagnostic: []string{"BUILD.bazel changes a line in a carried-repository label context:", `deps = [r'\x2f\x2fnew']`},
+		},
+		{
+			name:    "raw escape remains literal in tags",
+			diff:    hunk("BUILD.bazel", "-tags = [r'\\x2f\\x2fold']\n+tags = [r'\\x2f\\x2fnew']\n"),
+			allowed: true,
+		},
+		{
+			name:    "raw external repository dependency",
+			diff:    hunk("BUILD.bazel", "-deps = [r'@example//:old']\n+deps = [r'@example//:new']\n"),
 			allowed: true,
 		},
 		{
@@ -998,6 +1161,11 @@ func TestNativeClockCompatibilityPatch(t *testing.T) {
 					t.Errorf("guard diagnostic must contain %q; problems: %v", want, problems)
 				}
 			}
+			for _, unwanted := range tc.notDiagnostic {
+				if slices.ContainsFunc(problems, func(problem string) bool { return strings.Contains(problem, unwanted) }) {
+					t.Errorf("guard diagnostic must not contain %q; problems: %v", unwanted, problems)
+				}
+			}
 		})
 	}
 	t.Run("binary sections", func(t *testing.T) {
@@ -1014,7 +1182,7 @@ func TestNativeClockCompatibilityPatch(t *testing.T) {
 
 var (
 	nativeClockFolded        = regexp.MustCompile(`github\.com/sjawhar/(envoy|legion/daemon|legion/tools)\b|(^|[^\w./-])census(/|"|\s|$)`)
-	nativeClockCarriedLabel  = regexp.MustCompile(`(^|[\s"'(\[{},=])(@@?//|//|:)[^\s"')\]},]+`)
+	nativeClockCarriedLabel  = regexp.MustCompile(`(^|[\s"'(\[{},=])(@@?[^/\s"'(\[{},=]*//|//|:)[^\s"')\]},]+`)
 	nativeClockIdentity      = regexp.MustCompile(`\b(name|visibility|default_visibility)\s*=`)
 	nativeClockPatchMetadata = regexp.MustCompile(`^((old mode|new mode|new file mode|deleted file mode) [0-7]{6}|(dis)?similarity index ([0-9]{1,2}|100)%|index [0-9a-f]+\.\.[0-9a-f]+( [0-7]{6})?)$`)
 	nativeClockQuotedPath    = regexp.MustCompile(`^"([^"\\]|\\([abfnrtv\\"]|[0-3][0-7]{2}))*"$`)
@@ -1024,6 +1192,133 @@ var (
 type nativeClockPatchLine struct {
 	text    string
 	changed bool
+}
+
+type nativeClockLabelContext uint8
+
+const (
+	nativeClockUnknownContext nativeClockLabelContext = iota
+	nativeClockLabelValue
+	nativeClockStringValue
+)
+
+func nativeClockPatchContexts(file, source string) map[int]nativeClockLabelContext {
+	contexts := map[int]nativeClockLabelContext{}
+	record := func(parsed *build.File, first int) {
+		build.Walk(parsed, func(expr build.Expr, stack []build.Expr) {
+			value, ok := expr.(*build.StringExpr)
+			if !ok {
+				return
+			}
+			context := nativeClockUnknownContext
+			for i := len(stack) - 1; i >= 0; i-- {
+				switch parent := stack[i].(type) {
+				case *build.AssignExpr:
+					attr, ok := parent.LHS.(*build.Ident)
+					if !ok {
+						break
+					}
+					kind := ""
+					if i > 0 {
+						if call, ok := stack[i-1].(*build.CallExpr); ok {
+							kind = build.NewRule(call).Kind()
+						}
+					}
+					context = nativeClockPatchAttrContext(file, kind, attr.Name)
+					if context == nativeClockUnknownContext {
+						return
+					}
+				case *build.KeyValueExpr:
+					if parent.Key == expr && i > 1 {
+						if call, ok := stack[i-2].(*build.CallExpr); ok && build.NewRule(call).Kind() == "select" {
+							context = nativeClockLabelValue
+						}
+					}
+				case *build.CallExpr:
+					kind := build.NewRule(parent).Kind()
+					switch {
+					case kind == "Label":
+						context = nativeClockLabelValue
+					case path.Base(file) == "MODULE.bazel" && kind == "use_repo":
+						context = nativeClockStringValue
+					case kind != "select":
+						return
+					}
+				case *build.LoadStmt:
+					return
+				}
+				if context != nativeClockUnknownContext {
+					break
+				}
+			}
+			if context == nativeClockUnknownContext {
+				return
+			}
+			start, _ := value.Span()
+			offset := first + start.Byte
+			if previous, ok := contexts[offset]; !ok || previous == context {
+				contexts[offset] = context
+			} else {
+				contexts[offset] = nativeClockUnknownContext
+			}
+		})
+	}
+	if parsed, err := build.Parse(file, []byte(source)); err == nil {
+		record(parsed, 0)
+		return contexts
+	}
+	first := 0
+	for line := range strings.SplitAfterSeq(source, "\n") {
+		begin := first + len(line) - len(strings.TrimLeft(line, " \t"))
+		if begin < first+len(line) {
+			end := begin
+			for part := range strings.SplitAfterSeq(source[begin:], "\n") {
+				end += len(part)
+				body := strings.TrimSpace(source[begin:end])
+				if body == "" {
+					continue
+				}
+				parsed, err := build.Parse(file, []byte("_(\n"+body+"\n)"))
+				if err != nil || len(parsed.Stmt) != 1 {
+					continue
+				}
+				call, ok := parsed.Stmt[0].(*build.CallExpr)
+				if !ok || len(call.List) != 1 {
+					break
+				}
+				if _, ok := call.List[0].(*build.AssignExpr); !ok {
+					break
+				}
+				call.X = &build.Ident{}
+				record(parsed, begin-3)
+				break
+			}
+		}
+		first += len(line)
+	}
+	return contexts
+}
+
+func nativeClockPatchAttrContext(file, kind, attr string) nativeClockLabelContext {
+	if tables.IsLabelArg[attr] && !tables.LabelDenylist[kind+"."+attr] || slices.Contains([]string{"embed", "embedsrcs", "cdeps"}, attr) {
+		return nativeClockLabelValue
+	}
+	if attr == "tags" {
+		return nativeClockStringValue
+	}
+	if !slices.Contains([]string{"go_library", "go_binary", "go_test", "go_test_part", "go_tagged_test", "go_analysis_test"}, kind) && path.Base(file) != "MODULE.bazel" {
+		return nativeClockUnknownContext
+	}
+	if attr == "importpath" || attr == "importmap" {
+		return nativeClockStringValue
+	}
+	switch lang.TypeOf[attr] {
+	case buildpb.Attribute_LABEL, buildpb.Attribute_LABEL_LIST, buildpb.Attribute_LABEL_LIST_DICT, buildpb.Attribute_LABEL_DICT_UNARY, buildpb.Attribute_LABEL_KEYED_STRING_DICT:
+		return nativeClockLabelValue
+	case buildpb.Attribute_STRING, buildpb.Attribute_STRING_LIST, buildpb.Attribute_STRING_DICT, buildpb.Attribute_STRING_LIST_DICT:
+		return nativeClockStringValue
+	}
+	return nativeClockUnknownContext
 }
 
 func nativeClockPatchLabels(file string, lines []nativeClockPatchLine, atStart bool) []string {
@@ -1036,6 +1331,11 @@ func nativeClockPatchLabels(file string, lines []nativeClockPatchLine, atStart b
 		source.WriteByte('\n')
 	}
 	text := source.String()
+	contexts := nativeClockPatchContexts(file, text)
+	pkg := path.Dir(file)
+	if pkg == "." {
+		pkg = ""
+	}
 	type boundary struct {
 		quote  byte
 		triple bool
@@ -1051,10 +1351,11 @@ func nativeClockPatchLabels(file string, lines []nativeClockPatchLine, atStart b
 			}
 		}
 	}
-	carried, uncertain := make([]int, len(lines)), make([]bool, len(lines))
+	carried, local := make([]int, len(lines)), make([]int, len(lines))
+	uncertain, missingContext := make([]bool, len(lines)), make([]bool, len(lines))
 	valid := 0
 	for _, initial := range boundaries {
-		found, unknown, ok := nativeClockPatchStrings(text, len(lines), initial.quote, initial.triple, initial.raw)
+		found, bare, unresolved, unknown, ok := nativeClockPatchStrings(text, len(lines), initial.quote, initial.triple, initial.raw, pkg, contexts)
 		if !ok {
 			continue
 		}
@@ -1063,6 +1364,10 @@ func nativeClockPatchLabels(file string, lines []nativeClockPatchLine, atStart b
 			if found[i] {
 				carried[i]++
 			}
+			if bare[i] {
+				local[i]++
+			}
+			missingContext[i] = missingContext[i] || unresolved[i]
 			uncertain[i] = uncertain[i] || unknown[i]
 		}
 	}
@@ -1076,14 +1381,19 @@ func nativeClockPatchLabels(file string, lines []nativeClockPatchLine, atStart b
 			problems = append(problems, file+" changes a line naming a carried label: "+strings.TrimSpace(line.text))
 		case valid == 0 || uncertain[i] || carried[i] > 0:
 			problems = append(problems, file+" cannot establish the string boundary of a changed line: "+strings.TrimSpace(line.text))
+		case local[i] == valid:
+			problems = append(problems, file+" changes a line in a carried-repository label context: "+strings.TrimSpace(line.text))
+		case missingContext[i] || local[i] > 0:
+			problems = append(problems, file+" cannot establish label context of a changed line: "+strings.TrimSpace(line.text))
 		}
 	}
 	return problems
 }
 
-func nativeClockPatchStrings(source string, count int, quote byte, triple, raw bool) ([]bool, []bool, bool) {
-	found, unknown := make([]bool, count), make([]bool, count)
-	check := func(body string, line int, raw, openHead, openTail bool) bool {
+func nativeClockPatchStrings(source string, count int, quote byte, triple, raw bool, pkg string, contexts map[int]nativeClockLabelContext) ([]bool, []bool, []bool, []bool, bool) {
+	found, local := make([]bool, count), make([]bool, count)
+	unresolved, unknown := make([]bool, count), make([]bool, count)
+	check := func(body string, line, start int, raw, openHead, openTail, comment bool) bool {
 		var value strings.Builder
 		var origins []int
 		prefix := ""
@@ -1102,9 +1412,30 @@ func nativeClockPatchStrings(source string, count int, quote byte, triple, raw b
 			line += strings.Count(part, "\n")
 		}
 		text := value.String()
+		labelStart := false
 		for _, match := range nativeClockCarriedLabel.FindAllStringSubmatchIndex(text, -1) {
+			label := labels.ParseRelative(text[match[4]:match[1]], pkg)
+			labelStart = labelStart || match[4] == 0
+			if label.Repository != "" && label.Repository != bazelGraphRepo {
+				continue
+			}
 			for _, origin := range origins[match[4]:match[1]] {
 				found[origin] = true
+			}
+		}
+		if !comment && !labelStart && text != "" && !openHead && !openTail {
+			label := labels.ParseRelative(text, pkg)
+			if label.Repository == "" || label.Repository == bazelGraphRepo {
+				switch contexts[start] {
+				case nativeClockLabelValue:
+					for _, origin := range origins {
+						local[origin] = true
+					}
+				case nativeClockUnknownContext:
+					for _, origin := range origins {
+						unresolved[origin] = true
+					}
+				}
 			}
 		}
 		if openHead {
@@ -1125,15 +1456,16 @@ func nativeClockPatchStrings(source string, count int, quote byte, triple, raw b
 		}
 		return true
 	}
-	line, offset := 0, 0
+	line, offset, token := 0, 0, 0
 	openHead := quote != 0
 	for offset < len(source) {
 		if quote == 0 {
+			token = offset
 			switch c := source[offset]; {
 			case c == '#':
 				end := strings.IndexByte(source[offset:], '\n') + offset
-				if !check(source[offset:end], line, true, false, false) {
-					return nil, nil, false
+				if !check(source[offset:end], line, offset, true, false, false, true) {
+					return nil, nil, nil, nil, false
 				}
 				offset = end
 				continue
@@ -1173,14 +1505,14 @@ func nativeClockPatchStrings(source string, count int, quote byte, triple, raw b
 			offset++
 			if c == '\n' {
 				if !triple {
-					return nil, nil, false
+					return nil, nil, nil, nil, false
 				}
 				line++
 			}
 			previous = [3]byte{previous[1], previous[2], c}
 			if c == '\\' {
 				if offset == len(source) {
-					return nil, nil, false
+					return nil, nil, nil, nil, false
 				}
 				if source[offset] == '\n' {
 					line++
@@ -1200,14 +1532,14 @@ func nativeClockPatchStrings(source string, count int, quote byte, triple, raw b
 				end -= 2
 			}
 		} else if !openHead {
-			return nil, nil, false
+			return nil, nil, nil, nil, false
 		}
-		if !check(source[start:end], firstLine, raw, openHead, !closed) {
-			return nil, nil, false
+		if !check(source[start:end], firstLine, token, raw, openHead, !closed, false) {
+			return nil, nil, nil, nil, false
 		}
 		quote, openHead = 0, false
 	}
-	return found, unknown, true
+	return found, local, unresolved, unknown, true
 }
 
 func nativeClockPatchProblems(diff string) []string {

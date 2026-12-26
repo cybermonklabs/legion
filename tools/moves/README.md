@@ -697,6 +697,9 @@ It classifies both paths of each compatibility-patch entry, including metadata-o
 Both paths must name BUILD, module, `.bzl` or Go files; binary content whose changed lines cannot be checked is refused.
 It fails on a changed line that names a folded module's path or a carried label, a changed `module`, `replace` or `tool` line of a module file, or a changed line of a BUILD or `.bzl` file that sets or passes `name`, `visibility` or `default_visibility`.
 It decodes Starlark string literals before checking labels, including raw and multiline strings, and checks labels in build directives.
+It checks the fixture's repository identity from its pinned `MODULE.bazel` and treats that repository's named labels as self-references.
+Bare target names are labels only in established label-valued argument or assignment contexts; tag and outside-module configuration strings keep their own meaning.
+It refuses changed strings whose possible label context cannot be established from the supplied hunk.
 It refuses a changed fragment whose string boundaries cannot be established from its hunk.
 
 The carried commits are pushed once to a tag of this repository, `fixtures/native-clock-carried-<n>`: the map commit on the fixture's head, and the output on it.
