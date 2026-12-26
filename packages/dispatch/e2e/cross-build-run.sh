@@ -14,5 +14,4 @@ export DISPATCH_PREVIOUS_BUILD="$dir"
 export DISPATCH_E2E_PG_BIN="$PGBIN"
 export DISPATCH_E2E_BINARY_B="$dir/envoy-dispatch"
 export DISPATCH_E2E_WEB_DIST_B="$dir/web"
-exec bun run e2e:multiprocess:run -- \
-  --project=chromium --output "$TEST_UNDECLARED_OUTPUTS_DIR/test-results" e2e/cross-build.multiprocess.e2e.ts
+exec bun e2e/browser-run89-preflight.ts
