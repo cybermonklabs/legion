@@ -65,6 +65,55 @@ test("the browser plays the synthetic tone directly @firefox @webkit", async ({ 
   });
 });
 
+// SLOW(>=2s): plays identical synthetic bytes in a stock element and the uploaded file view.
+test("the stock audio element and the uploaded file play the same waveform @firefox @webkit", async ({
+  browser,
+}) => {
+  const tone = testTone(3);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Synthetic audio comparison" });
+  const file = await uploadIssueFile(issue.key, {
+    name: "comparison.wav",
+    contentType: "audio/wav",
+    bytes: new Uint8Array(tone),
+  });
+  await withAlice(browser, async (page) => {
+    await page.setContent("<audio controls></audio>");
+    const stock = page.locator("audio");
+    await stock.evaluate(
+      (element: HTMLAudioElement, bytes: number[]) => {
+        element.src = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "audio/wav" }));
+      },
+      [...tone]
+    );
+    await expect
+      .poll(() => stock.evaluate((element: HTMLAudioElement) => element.duration))
+      .toBeCloseTo(3, 1);
+    await stock.evaluate(async (element: HTMLAudioElement) => {
+      element.muted = true;
+      await element.play();
+    });
+    await expect
+      .poll(() => stock.evaluate((element: HTMLAudioElement) => element.currentTime))
+      .toBeGreaterThan(0.1);
+    await stock.evaluate((element: HTMLAudioElement) => URL.revokeObjectURL(element.src));
+
+    await page.goto(filePage(issue.key, file.artifact.slug));
+    const viewed = page.getByRole("region", { name: "comparison.wav version 1" }).locator("audio");
+    await expect(viewed).toHaveAttribute("data-file-view-drawn", "");
+    await expect
+      .poll(() => viewed.evaluate((element: HTMLAudioElement) => element.duration))
+      .toBeCloseTo(3, 1);
+    await viewed.evaluate(async (element: HTMLAudioElement) => {
+      element.muted = true;
+      await element.play();
+    });
+    await expect
+      .poll(() => viewed.evaluate((element: HTMLAudioElement) => element.currentTime))
+      .toBeGreaterThan(0.1);
+  });
+});
+
 // Each engine's media decoding; the WebKit build on Linux may not decode VP8.
 // SLOW(>=2s): waits for playback to advance.
 test("a video can be sought and played @firefox", async ({ browser }) => {
@@ -141,6 +190,21 @@ test("undecodable media shows the error line @firefox @webkit", async ({ browser
   const file = await uploadFixture(issue.key, "garbage.mp4");
   await withAlice(browser, async (page) => {
     await page.addInitScript(() => {
+      const created: string[] = [];
+      const revoked: string[] = [];
+      Reflect.set(window, "invalidMediaUrls", created);
+      Reflect.set(window, "invalidMediaRevoked", revoked);
+      const create = URL.createObjectURL.bind(URL);
+      const revoke = URL.revokeObjectURL.bind(URL);
+      URL.createObjectURL = (value) => {
+        const url = create(value);
+        if (value instanceof Blob && value.type === "video/mp4") created.push(url);
+        return url;
+      };
+      URL.revokeObjectURL = (url) => {
+        revoked.push(url);
+        revoke(url);
+      };
       document.addEventListener(
         "error",
         (event) => {
@@ -158,6 +222,11 @@ test("undecodable media shows the error line @firefox @webkit", async ({ browser
       .poll(() => page.evaluate(() => Reflect.get(window, "syntheticMediaError")))
       .toBeGreaterThan(0);
     await expect(view.locator("video")).toHaveCount(0);
+    const created = await page.evaluate(() => Reflect.get(window, "invalidMediaUrls") as string[]);
+    expect(created).toHaveLength(1);
+    await expect
+      .poll(() => page.evaluate(() => Reflect.get(window, "invalidMediaRevoked") as string[]))
+      .toContain(created[0]);
   });
 });
 
