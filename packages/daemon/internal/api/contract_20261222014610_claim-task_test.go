@@ -24,5 +24,6 @@ var claimTaskGolden = ClaimTaskResponse{Task: "Test LEGION-208's head.", Deliver
 // The answer this entry adds, written from the body its answer row above records: claim-task.json
 // is a claim answered its pending task, with the delivery's id.
 func TestClaimTaskAnswerGolden(t *testing.T) {
+	t.Parallel()
 	golden(t, "claim-task.json", claimTaskGolden)
 }

@@ -55,14 +55,8 @@ export type ProjectRoute =
 
 export type DispatchRoute = IssueRoute | ProjectRoute;
 
-export const PROJECT_TABS = [
-  "architecture",
-  "issues",
-  "documents",
-  "delivery",
-  "pipeline",
-  "access",
-] as const;
+export const PROJECT_TABS = ["architecture", "issues", "documents", "access"] as const;
+const RETIRED_PROJECT_TABS: readonly string[] = ["delivery", "pipeline"];
 export type ProjectTab = (typeof PROJECT_TABS)[number];
 export type ProjectDocumentRoute = Extract<ProjectRoute, { kind: "document" }>;
 
@@ -82,7 +76,7 @@ export const ISSUE_TABS = [
   "dashboard",
   "collaborators",
 ] as const;
-export type IssueTab = (typeof ISSUE_TABS)[number];
+export type IssueTab = Exclude<(typeof ISSUE_TABS)[number], "steps">;
 
 export const ISSUE_DOCUMENT_SEGMENTS = ["artifacts", "artifact"] as const;
 
@@ -119,6 +113,9 @@ export function issueTabForRoute(
   route: IssueRoute,
   artifact: Pick<Artifact, "kind" | "primary"> | undefined
 ): IssueTab {
+  if (route.kind === "steps") {
+    return "plan";
+  }
   if (isPlainIssueRoute(route)) {
     return route.kind;
   }
@@ -300,6 +297,15 @@ export function routeProjectOf(pathname: string): string | undefined {
     parseProjectPath(pathname)?.project ??
     (issueKey === undefined ? undefined : issueProject(issueKey))
   );
+}
+
+export function retiredProjectTabRedirect(pathname: string): string | undefined {
+  const match = pathname.match(projectPathPattern);
+  const project = match?.[1];
+  if (project === undefined || !RETIRED_PROJECT_TABS.includes(match?.[2] ?? "")) {
+    return undefined;
+  }
+  return buildProjectPath({ kind: "issues", project });
 }
 
 export function buildIssuePath(route: IssueRoute): string {

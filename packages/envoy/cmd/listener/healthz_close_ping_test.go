@@ -26,6 +26,7 @@ type checkedBucket struct {
 
 func (c checkedBucket) WatchErr() error { return nil }
 func (c checkedBucket) Ping() error     { return c.watcher.Check() }
+func (c checkedBucket) ReadErr() error  { return nil }
 
 func TestAKVPingARunningClientsCloseCutOffIsUnhealthy(t *testing.T) {
 	t.Parallel()

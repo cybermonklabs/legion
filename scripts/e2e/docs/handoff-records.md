@@ -52,7 +52,8 @@ The issue's phase therefore differs from every claim's completion phase.
 The `completion head` step's completions are the real `findHandoffReport` itself, run under bun by `completion-head.ts` as a pane's `handoff_complete` asks it.
 The program reads the issue's record for the claim from the daemon (`GET /legion/v1/issues/<KEY>/record?claim=<token>`) with the shipped daemon client (`createLegionDaemonClient`, stating the contract this checkout's pi-legion speaks).
 It reads as the operator, with the bearer of the file `LEGION_E2E_DAEMON_TOKEN_FILE` names (the daemon's `operator_token_file`) and no claim named, since every record read presents a credential of the daemon and the retired claims hold no registration secret.
-It passes that record, with `stepCopy`'s step where the record lists tasks, and the report the file it is given holds, to `paneHandoffReport`, as pi-legion's extension makes the call.
+The program uses `handoffRecordFields` with the issue record, claim token, role and report text to select the fields it passes to `paneHandoffReport`.
+The Legion phase operation uses the same helper.
 So the phase each completion is of is the `completionPhase` the daemon selects for that claim, never one the role or the issue's phase gives, and its commit is the head the report names.
 The program prints the completion that call would send as one line of JSON.
 

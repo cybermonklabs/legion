@@ -571,7 +571,12 @@ function listening(agents: readonly Agent[]): void {
 const ASK_ID = "2a7f1c90-1f4e-4a2b-9c3d-5e6f70819a2b";
 const ASK = `dispatch://CORE-1/ask/${ASK_ID}`;
 
-const COMMENT: TextSource = { id: "comment-1", issue: "CORE-1", kind: "comment" };
+const COMMENT: TextSource = {
+  document: undefined,
+  id: "comment-1",
+  issue: "CORE-1",
+  kind: "comment",
+};
 
 const shipIt = {
   answers: [],
@@ -743,14 +748,14 @@ test("a role neither the registry nor the record's issue's collaborators record 
         <MarkdownBody
           taskComments={WHOLE_TEXT}
           markdown={`Ask dispatch://role/${STOPPED_ROLE}.`}
-          source={{ id: "comment-2", issue: "CORE-2", kind: "comment" }}
+          source={{ document: null, id: "comment-2", issue: "CORE-2", kind: "comment" }}
         />
       </div>
       <div data-testid="no-issue">
         <MarkdownBody
           taskComments={WHOLE_TEXT}
           markdown={`Ask dispatch://role/${STOPPED_ROLE}.`}
-          source={{ id: "message-2", issue: undefined, kind: "message" }}
+          source={{ document: null, id: "message-2", issue: undefined, kind: "message" }}
         />
       </div>
     </>,

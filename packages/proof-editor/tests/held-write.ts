@@ -1,8 +1,9 @@
 import { spyOn } from "bun:test";
+import { settled } from "@legion/test-fixtures/wait";
 import { IDBObjectStore } from "fake-indexeddb";
 
 export interface HeldWrite {
-  readonly running: Promise<void>;
+  reached(row: string): Promise<void>;
   refuse(): void;
   restore(): void;
 }
@@ -32,6 +33,7 @@ export function holdWrite(matches: (row: { update?: Uint8Array }) => boolean): H
     return request;
   });
   return {
+    reached: (row) => settled(`${row}'s write reaching its hold`, running.promise),
     refuse() {
       refused = true;
     },
@@ -39,6 +41,5 @@ export function holdWrite(matches: (row: { update?: Uint8Array }) => boolean): H
       refused = true;
       spy.mockRestore();
     },
-    running: running.promise,
   };
 }

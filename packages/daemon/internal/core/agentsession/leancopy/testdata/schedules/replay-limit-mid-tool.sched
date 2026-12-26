@@ -1,0 +1,17 @@
+# A cost limit fed while a call runs. The call's unfenced result commits between the limit and the
+# limit's cancel_applied, so the holder and a replay must apply that result the same way: the stop
+# applies at the cancel_applied for both. The result at 7 takes a model call that joins the waiting
+# wake input 6, and the cancel_applied at 8 ends the turn before that call's reply: the driver
+# aborts the call and writes no model_reply, the turn's end lists input 1 alone, and input 6 stays
+# pending and starts turn 2.
+input 1 wake
+turn_started 2 1
+reply 3 1 1 more none "c1" executor
+tool_planned 4 "c1"
+tool_started 5 "c1"
+input 6 wake
+limit_reached 1
+tool_result 7 "c1" ok
+cancel_applied 8 1 cost_limit
+turn_ended 9 1 cost_limit
+turn_started 10 2

@@ -21,9 +21,17 @@ type releaseFenceRow struct {
 	generation uint64
 	lingers    bool
 	status     string
-	by         supervise.SuspendSource
+	released   bool
 	started    bool
 	why        string
+}
+
+func markReleaseStopped(t *testing.T, pool *pgxpool.Pool, token claim.Token) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), `update claims set state = $2, release_stopped = true where token = $1`,
+		string(token), string(supervise.StateQueued)); err != nil {
+		t.Fatalf("mark the claim %s stopped by the project release: %v", token, err)
+	}
 }
 
 func seedReleaseFenceRow(t *testing.T, pool *pgxpool.Pool, row releaseFenceRow) {
@@ -35,7 +43,10 @@ func seedReleaseFenceRow(t *testing.T, pool *pgxpool.Pool, row releaseFenceRow) 
 		member.Status, member.DispatchStatus = row.status, row.status
 	}
 	putIssue(t, pool, member)
-	putWorkerClaim(t, pool, row.root, row.key, claim.RoleTester, 1, supervise.StateSuspended, row.by)
+	tester := putWorkerClaim(t, pool, row.root, row.key, claim.RoleTester, 1, supervise.StateQueued)
+	if row.released {
+		markReleaseStopped(t, pool, tester)
+	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), row.key, record.SuperviseRequest{Op: "start",
 			Tree: row.root, Role: claim.RoleTester, Generation: 1, Phase: phase.Testing, Task: "Test the change at its head.",
@@ -80,26 +91,25 @@ func TestAHeldStartWhosePhaseOrGenerationTheIssueLeftStillStartsTheClaimTheProje
 	t.Parallel()
 	rows := []releaseFenceRow{
 		{name: "a tester the project release stopped", root: "LEGION-910", key: "LEGION-911", generation: 1,
-			by: supervise.SuspendedByProjectRelease, started: true,
+			released: true, started: true,
 			why: "the held start was the stopped tester's one start, which the outbox's phase fence would have run as a start with no task"},
-		{name: "a tester the daemon suspended", root: "LEGION-920", key: "LEGION-921", generation: 1,
-			by:  supervise.SuspendedByDaemon,
-			why: "this row changes the claim's source alone: the outbox's phase fence finishes the start of a claim no project release stopped"},
+		{name: "a tester whose session the daemon ended", root: "LEGION-920", key: "LEGION-921", generation: 1,
+			why: "this row changes the claim's release mark alone: the outbox's phase fence finishes the start of a claim no project release stopped"},
 		{name: "a tester of a tree that lingers", root: "LEGION-930", key: "LEGION-931", generation: 1, lingers: true,
-			by:  supervise.SuspendedByProjectRelease,
-			why: "this row changes the root's own record alone, to the one a park left: the boot leaves a lingering tree's claims to the first run after its re-admission, which starts every role of a mid-phase member (returnOwedMembers)"},
+			released: true,
+			why:      "this row changes the root's own record alone, to the one a park left: the boot leaves a lingering tree's claims to the first run after its re-admission, which starts every role of a mid-phase member (returnOwedMembers)"},
 		{name: "a tester of an issue that left the workflow", root: "LEGION-940", key: "LEGION-941", generation: 1, status: "backlog",
-			by:  supervise.SuspendedByProjectRelease,
-			why: "this row changes the member's status alone: the boot leaves the claims of an issue out of the workflow to its close, and the outbox starts nothing for such an issue"},
+			released: true,
+			why:      "this row changes the member's status alone: the boot leaves the claims of an issue out of the workflow to its close, and the outbox starts nothing for such an issue"},
 		{name: "a tester's start of an earlier generation", root: "LEGION-950", key: "LEGION-951", generation: 2,
-			by: supervise.SuspendedByProjectRelease, started: true,
+			released: true, started: true,
 			why: "this row changes the member's generation alone: a next change left the stopped tester's start of the generation before it its one start, which the outbox's generation fence would have run as a start with no task"},
 		{name: "a tester's start of an earlier generation, of a tree that lingers", root: "LEGION-980", key: "LEGION-981", generation: 2,
-			lingers: true, by: supervise.SuspendedByProjectRelease,
+			lingers: true, released: true,
 			why: "this row changes the root's own record alone, to the one a park left: the boot leaves a lingering tree's claims to its re-admission, whatever the row's generation"},
-		{name: "a tester's start of an earlier generation, whose claim the daemon suspended", root: "LEGION-990", key: "LEGION-991",
-			generation: 2, by: supervise.SuspendedByDaemon,
-			why: "this row changes the claim's source alone: the outbox's generation fence finishes the start of a claim no project release stopped"},
+		{name: "a tester's start of an earlier generation, whose session the daemon ended", root: "LEGION-990", key: "LEGION-991",
+			generation: 2,
+			why:        "this row changes the claim's release mark alone: the outbox's generation fence finishes the start of a claim no project release stopped"},
 	}
 	pool := migratedPool(t)
 	capFiller(t, pool, "LEGION-900", "LEGION-901")
@@ -142,7 +152,8 @@ func TestAHeldStartOfAKeyedAgentWhosePhaseLeftNamesThatClaim(t *testing.T) {
 	member.Phase, member.Hold = phase.Held, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}
 	putIssue(t, pool, member)
 	worker := agentToken(t, key, "worker-a")
-	seedStoredClaim(t, pool, root, key, worker, claim.RoleImplementer, string(supervise.StateSuspended), string(supervise.SuspendedByProjectRelease))
+	seedStoredClaim(t, pool, root, key, worker, claim.RoleImplementer, string(supervise.StateQueued))
+	markReleaseStopped(t, pool, worker)
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPhase(context.Background(), tx,
 			record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: worker, StepTask: "a", StepPlace: 2, Entry: seededEntry}); err != nil {
@@ -172,9 +183,11 @@ func TestAHeldStartThatNamesNoClaimStartsItsRolesOwnClaimBesideAKeyedWorker(t *t
 	member := issue(t, pool, key)
 	member.Phase, member.Hold = phase.Held, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}
 	putIssue(t, pool, member)
-	putWorkerClaim(t, pool, root, key, claim.RoleTester, 1, supervise.StateSuspended, supervise.SuspendedByProjectRelease)
+	tester := putWorkerClaim(t, pool, root, key, claim.RoleTester, 1, supervise.StateQueued)
+	markReleaseStopped(t, pool, tester)
 	worker := agentToken(t, key, "worker-a")
-	seedStoredClaim(t, pool, root, key, worker, claim.RoleImplementer, string(supervise.StateSuspended), string(supervise.SuspendedByProjectRelease))
+	seedStoredClaim(t, pool, root, key, worker, claim.RoleImplementer, string(supervise.StateQueued))
+	markReleaseStopped(t, pool, worker)
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPhase(context.Background(), tx,
 			record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: worker, StepTask: "a", StepPlace: 2, Entry: seededEntry}); err != nil {
