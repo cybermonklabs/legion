@@ -69,7 +69,11 @@ export function DeferredTooltip({
           enter(event.currentTarget, 0);
         },
         onKeyDown: (event) => {
-          if (event.key === "Escape") dismiss();
+          if (event.key !== "Escape" || !open || event.nativeEvent.isComposing) return;
+          // The first Escape belongs to the tooltip, before the Inbox's list shortcut.
+          event.preventDefault();
+          event.stopPropagation();
+          dismiss();
         },
         onPointerEnter: (event) => {
           if (event.pointerType === "mouse") enter(event.currentTarget, OPEN_DELAY_MS);

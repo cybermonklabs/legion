@@ -7,7 +7,7 @@ export interface TooltipPopupProps {
   readonly anchor?: HTMLElement;
   readonly id: string;
   readonly label: string;
-  readonly shortcut?: string;
+  readonly shortcut?: string | undefined;
   readonly onPointerEnter?: PointerEventHandler<HTMLDivElement>;
   readonly onPointerLeave?: PointerEventHandler<HTMLDivElement>;
 }
