@@ -16,7 +16,7 @@ case ${1-} in
   measure)
     modules=(pg_test stream_test measure_test quality_run_test quality_score_test
              quality_rerank_test quality_outcome_test quality_gate_test
-             quality_leave_out_test quality_candidates_test dispatch_read_test)
+             quality_leave_out_test quality_output_test quality_candidates_test dispatch_read_test)
     ;;
   *)
     echo 'usage: unittest.test.sh --list | judge | copy | measure' >&2

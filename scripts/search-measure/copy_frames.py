@@ -36,6 +36,7 @@ from datetime import datetime, timedelta, timezone
 from functools import partial
 
 from dispatch_read import require_under_tmpdir
+from quality_output import PublicOutput, fields, phrase, token
 
 MAX_LINE_BYTES = 8_000
 
@@ -156,8 +157,13 @@ class FrameWriter:
         self._count += 1
         self._digest.update(checksum.encode("ascii"))
 
-    def heartbeat(self):
-        self.write({"kind": "heartbeat", "at": self._now().isoformat()})
+    def heartbeat(self, *, public=False):
+        at = self._now().isoformat()
+        if public:
+            self.write(PublicOutput().record(fields(kind=phrase("heartbeat"),
+                                                    at=token(at, "heartbeat time", "timestamp"))))
+        else:
+            self.write({"kind": "heartbeat", "at": at})
 
     def error(self, message, **fields):
         self.write({**fields, "kind": "error", "message": message})
@@ -170,13 +176,16 @@ class FrameWriter:
                 self._ended = True
 
 
-def start_heartbeat(writer, *, event=None):
+def start_heartbeat(writer, *, event=None, public=False):
     """Start a heartbeat every 300 seconds. Call the returned function to stop it."""
     stopped = threading.Event() if event is None else event
 
     def beat():
         while not stopped.wait(_HEARTBEAT_SECONDS):
-            writer.heartbeat()
+            if public:
+                writer.heartbeat(public=True)
+            else:
+                writer.heartbeat()
 
     thread = threading.Thread(target=beat, daemon=True)
     thread.start()

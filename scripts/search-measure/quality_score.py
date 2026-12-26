@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from itertools import islice
 
 from quality_run import standing_request
-from quality_set import CLASSES, item_key, item_owner
+from quality_output import choice, join, message, phrase
+from quality_set import CLASSES, Diagnostic, diagnostic_id, item_key, item_owner, with_diagnostics
 
 TOP = 10
 GAINS = (0, 1, 3, 7)
@@ -31,6 +32,7 @@ class UngradedItems(ScoreRefused):
         if held_out:
             lines.append(f"Ungraded items, held-out: {held_out}")
         super().__init__("\n".join(lines))
+        with_diagnostics(self, Diagnostic("judgments", f"Ungraded items ({len(self.pairs)})"))
 
 
 @dataclass(frozen=True)
@@ -61,6 +63,8 @@ class ScoredSide:
 
 def query_half_summary(query_set, query_ids):
     """List tuning IDs in order and count held-out IDs without naming them."""
+    v3 = query_set.version >= 3
+    tuning_ids = {query.id for query in query_set.queries if not query.held_out} if v3 else ()
     tuning, held_out = [], 0
     for query in query_set.queries:
         if query.id in query_ids:
@@ -68,7 +72,8 @@ def query_half_summary(query_set, query_ids):
                 held_out += 1
             else:
                 tuning.append(query.id)
-    return {"tuning": sorted(tuning), "held_out": held_out}
+    return {"tuning": [diagnostic_id(qid, blind_gate=v3, query_ids=tuning_ids) for qid in sorted(tuning)],
+            "held_out": held_out}
 
 
 def group_failure_counts(query_set, failed_queries):
@@ -86,7 +91,23 @@ def format_failed_counts(counts):
     return ", ".join(f"{label + ' ' if label else ''}failed {count}" for label, count in counts)
 
 
-def print_run_details(label, degraded, agreement):
+def public_failed_counts(counts):
+    return join(message("{} failed {}", label, count) if label else message("failed {}", count)
+                for label, count in counts)
+
+
+def tuning_ids_text(ids):
+    return join(ids) if ids else phrase("none")
+
+
+
+def print_run_details(label, degraded, agreement, *, out=None):
+    if out is not None:
+        out.line(message("  {}: degraded {}", label, degraded))
+        for field, (relevant, total) in agreement.items():
+            out.line(message("  {} {} items graded 2 or 3: {} of {} graded", label,
+                             choice(field, ("opened", "named"), "item count"), relevant, total))
+        return
     print(f"  {label}: degraded {degraded}")
     for field, (relevant, total) in agreement.items():
         print(f"  {label} {field} items graded 2 or 3: {relevant} of {total} graded")
@@ -106,7 +127,7 @@ def weighted_kappa(a, b):
 
 
 def bootstrap_summary(version, seed):
-    return f"Set version {version}, bootstrap seed {seed}, {BOOTSTRAP_RESAMPLES} resamples"
+    return message("Set version {}, bootstrap seed {}, {} resamples", version, seed, BOOTSTRAP_RESAMPLES)
 
 
 def boot_ci(values, *, seed=7):
@@ -154,19 +175,24 @@ class PreparedRankings:
         return pairs
 
 
-def validate_run_queries(query_set, runs):
+def validate_run_queries(query_set, runs, *, blind_gate=False):
     """Require every run, including each baseline mode, to cover the scored set."""
     query_ids = {query.id for query in query_set.queries}
     errors = []
+    diagnostics = []
     for label, run in runs.items():
-        answer_ids = {line["id"] for line in run.lines}
-        for qid in sorted(answer_ids - query_ids):
-            errors.append(f"{label}: answer for query {qid} not in the set")
-        missing = sorted(query_ids - answer_ids)
+        answer_rows = {line["id"]: number for number, line in enumerate(run.lines, 2)}
+        for qid in sorted(answer_rows.keys() - query_ids):
+            display_id = diagnostic_id(qid, blind_gate=blind_gate)
+            errors.append(f"{label}: answer for query {display_id} not in the set")
+            diagnostics.append(Diagnostic("saved run", "answer not in the set", row=answer_rows[qid], query_id=qid))
+        missing = sorted(query_ids - answer_rows.keys())
         if missing:
-            errors.append(f"{label}: missing queries: {', '.join(missing)}")
+            missing_ids = ", ".join(diagnostic_id(qid, blind_gate=blind_gate) for qid in missing)
+            errors.append(f"{label}: missing queries: {missing_ids}")
+            diagnostics.extend(Diagnostic("saved run", "missing answer", query_id=qid) for qid in missing)
     if errors:
-        raise ScoreRefused("\n".join(errors))
+        raise with_diagnostics(ScoreRefused("\n".join(errors)), *diagnostics)
 
 
 def keep_items(runs, removed_owners, owner_of=None):

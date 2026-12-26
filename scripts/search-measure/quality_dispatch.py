@@ -6,13 +6,34 @@ import os
 import re
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from dispatch_read import DispatchRefused, ReadOnlyDispatch, SEARCH_USER_AGENT
-from quality_set import REFERENCE_SET_ISSUE, SetRefused, item_key, item_owner, jsonl_object_lines, read_set, read_set_header
+from dispatch_read import DispatchRefused, DispatchUnanswered, ReadOnlyDispatch, SEARCH_USER_AGENT
+from quality_set import (REFERENCE_SET_ISSUE, Diagnostic, SetRefused, item_key, item_owner, jsonl_object_lines,
+                         read_set, read_set_header, with_diagnostics)
+
+
+def read_versioned_set(data, issue, version=None, *, meta=None, blind_gate=False):
+    """Check the expected version before validating rows from local or Dispatch files."""
+    if meta is None:
+        meta = read_set_header(data)
+    declared = meta.get("version")
+    source = f"set-v{version}.jsonl.gz" if version is not None else "local set"
+    if version is not None and (type(declared) is not int or declared != version):
+        reason = (f"header declares set version {declared}" if type(declared) is int
+                  else "header version must be an integer")
+        raise with_diagnostics(SetRefused(f"{source}: {reason}"), Diagnostic(source, reason), blind=blind_gate)
+    try:
+        return read_set(data, issue)
+    except SetRefused as error:
+        if not blind_gate or (type(declared) is int and declared in (1, 2)):
+            raise
+        rows = [replace(detail, source=source) for detail in getattr(error, "safe_diagnostics", ())]
+        raise with_diagnostics(SetRefused(f"{source}: invalid frozen set"),
+                               Diagnostic(source, "invalid frozen set"), *rows, blind=True) from None
 
 
 class SetArtifacts:
@@ -25,7 +46,8 @@ class SetArtifacts:
         try:
             artifacts = self.client.get(self.path)
         except DispatchRefused as error:
-            raise DispatchRefused(error.status, f"{issue}: {error.body}") from error
+            detail = Diagnostic("set artifacts", "could not list artifacts", http_status=error.status)
+            raise with_diagnostics(DispatchRefused(error.status, f"{issue}: {error.body}"), detail) from error
         self.documents = {row["name"]: row["id"] for row in artifacts if row["kind"] == "doc"}
         self.files = {row.get("name"): row["slug"] for row in artifacts if row["kind"] == "file"}
         self._histories = {
@@ -72,38 +94,56 @@ class SetArtifacts:
             return b"", None
         return self._download(slug), self.file_token(name)
 
-    def _newest_frozen(self, min_version):
+    def _newest_frozen_input(self, min_version, *, blind_gate=False):
         candidates = []
         for slug in self.versions:
             match = re.fullmatch(r"set-v([1-9][0-9]*)-jsonl-gz", slug)
             if match and int(match[1]) >= min_version:
                 candidates.append((int(match[1]), slug))
         for version, slug in sorted(candidates, reverse=True):
-            data = self._download(slug)
-            if "frozen_at" in read_set_header(data):
-                return data, self._read(data, version)
+            try:
+                data = self._download(slug)
+                meta = read_set_header(data)
+            except (SetRefused, DispatchRefused, DispatchUnanswered, OSError) as error:
+                if not blind_gate or version < 3:
+                    raise
+                source = f"set-v{version}.jsonl.gz"
+                detail = Diagnostic(source, "could not read frozen set", http_status=getattr(error, "status", None))
+                raise with_diagnostics(SetRefused(detail.render()), detail, blind=True) from None
+            if "frozen_at" in meta:
+                return data, version, meta
         return None
 
-    def _read(self, data, version):
-        query_set = read_set(data, self.issue)
-        if query_set.version != version:
-            raise SetRefused(f"header version: expected {version} from the artifact slug, got {query_set.version}")
-        return query_set
+    def _newest_frozen(self, min_version, *, blind_gate=False):
+        chosen = self._newest_frozen_input(min_version, blind_gate=blind_gate)
+        if chosen is None:
+            return None
+        data, version, meta = chosen
+        return data, read_versioned_set(data, self.issue, version, meta=meta, blind_gate=blind_gate)
 
-    def read_input(self, version=None):
-        """Return the exact gzip bytes and their validated set."""
+    def frozen_version(self):
+        """Check the selected artifact's header when formatting a rejected invocation."""
+        chosen = self._newest_frozen_input(1)
+        if chosen is None:
+            return None
+        _, version, meta = chosen
+        declared = meta.get("version")
+        return version if type(declared) is int and declared == version else None
+
+    def read_input(self, version=None, *, blind_gate=False):
+        """Return the gzip bytes and validated set, with opaque row errors for a blind gate."""
         if version is not None:
             slug = f"set-v{version}-jsonl-gz"
             data = self.read_file(slug)
-            return data, self._read(data, version)
-        frozen = self._newest_frozen(min_version=1)
+            return data, read_versioned_set(data, self.issue, version, blind_gate=blind_gate)
+        frozen = self._newest_frozen(min_version=1, blind_gate=blind_gate)
         if frozen is None:
             raise SetRefused(f"{self.issue}: no frozen set")
         return frozen
 
-    def read(self, version=None):
+    def read(self, version=None, *, blind_gate=False):
         """Read an explicit set version or the newest frozen set."""
-        return self.read_input(version)[1]
+        return self.read_input(version, blind_gate=blind_gate)[1]
 
     def read_context(self):
         """Read the newest frozen set with context, if the issue has one."""
@@ -372,12 +412,13 @@ def _block_excerpt(text, blocks, block_id):
     return text[start:start + 1500]
 
 
-def write_artifact(issue, name, path, *, token=None):
-    """Upload a new file version using the Dispatch CLI."""
+def write_artifact(issue, name, path, *, token=None, quiet=False):
+    """Upload a file version. Protected callers suppress the child's two output streams."""
     command = [os.environ.get("DISPATCH_BIN") or "dispatch", "artifact",
                "--issue", issue, "--name", name, "--path", str(path), "--force"]
     if token is not None:
         command.extend(("--precondition-json", json.dumps({"document": token})))
-    result = subprocess.run(command, check=False)
+    streams = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL} if quiet else {}
+    result = subprocess.run(command, check=False, **streams)
     if result.returncode:
         raise RuntimeError(f"{name}: dispatch artifact exited {result.returncode}")

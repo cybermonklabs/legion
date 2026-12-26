@@ -11,13 +11,15 @@ import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
 from itertools import pairwise
 from pathlib import Path
 
-from dispatch_read import DispatchRefused, ReadOnlyDispatch, SEARCH_USER_AGENT
-from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, reference_tree, require_issue, write_artifact
+from dispatch_read import DispatchRefused, DispatchUnanswered, ReadOnlyDispatch, SEARCH_USER_AGENT
+from quality_dispatch import (ItemReads, SetArtifacts, read_seeded_items, read_versioned_set, reference_tree,
+                              require_issue, write_artifact)
 from quality_gate import RUN_LABEL as _RUN_LABEL
 from quality_gate import compare as compare_gate
 from quality_gate import (
@@ -26,17 +28,22 @@ from quality_gate import (
 )
 from quality_judge import (
     JudgingResult, JudgingSetup, KeptJudgments, add_judge_arguments, check_judging, grade_runs, is_set_judge,
-    kappa_text, load_prompt, parse_models_under_test, pool_grades, prepare_judgments, read_known_grades, sample_grades,
+    kappa_text, load_prompt, model_family, parse_models_under_test, pool_grades, prepare_judgments, read_known_grades,
+    sample_grades,
+)
+from quality_output import (
+    OutputRefused, PublicOutput, choice, commit as checked_commit, join, message, phrase, position, prompt_hash, token,
 )
 from quality_outcome import date_exclusions, later_label, report_outcome
 from quality_run import (
     MODES, RunRefused, baseline_label, check_search_query, check_search_url, read_baseline_answers,
-    read_baseline_data, read_saved_run, read_search_token, run_set, write_saved_run,
+    read_baseline_data, read_saved_run, read_search_token, run_set, write_comparison_run, write_saved_run,
 )
-from quality_score import (ScoreRefused, UngradedItems, bootstrap_summary, format_failed_counts, group_failure_counts,
-                           keep_items, merge_candidate, paired_differences, prepare_rankings, query_half_summary,
-                           score_runs, validate_run_queries)
-from quality_set import CLASSES, HALF_CHOICES, REFERENCE_SET_ISSUE, SetRefused, read_set, select_half
+from quality_score import (MEASURES, ScoreRefused, UngradedItems, bootstrap_summary, format_failed_counts,
+                           group_failure_counts, keep_items, merge_candidate, paired_differences, prepare_rankings,
+                           public_failed_counts, query_half_summary, score_runs, tuning_ids_text, validate_run_queries)
+from quality_set import (CLASSES, HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, PrivateArgumentParser, SetRefused,
+                         diagnostic_id, format_diagnostic, read_set, select_half, with_diagnostics, worker_error_record)
 
 
 def _answers_name(label):
@@ -65,8 +72,11 @@ def _print_counts(query_set):
 def _sample_summary(query_set, data):
     model, sample = sample_grades(data)
     if model is None:
-        return ["Second judge: no sample"]
+        return [phrase("Second judge: no sample")]
     grades = pool_grades(query_set)
+    if query_set.version >= 3:
+        missing = len(sample.keys() - grades.keys())
+        return [message("Second judge agreement: {}", kappa_text(grades, sample)), message("Pairs not found: {}", missing)]
     return [f"Second judge: {model}; {kappa_text(grades, sample)}",
             *(f"Pair not found: {qid}|{key}" for qid, key in sample if (qid, key) not in grades)]
 
@@ -86,16 +96,33 @@ def _attach_context(query_set, path, artifacts, issue):
 def _read_set(args):
     artifacts = None
     if args.file:
-        query_set = read_set(args.file.read_bytes(), args.issue)
-        if args.set_version is not None and args.set_version != query_set.version:
-            raise SetRefused(f"header version: expected {args.set_version}, got {query_set.version}")
+        filename = re.fullmatch(r"set-v([1-9][0-9]*)\.jsonl\.gz", args.file.name)
+        version = int(filename[1]) if filename else args.set_version
+        if args.set_version is not None and args.set_version != version:
+            raise SetRefused("--set-version does not match the set filename")
+        try:
+            data = args.file.read_bytes()
+        except OSError as error:
+            raise with_diagnostics(SetRefused(str(error)), Diagnostic("--file", "cannot read local set"),
+                                   blind=True) from None
+        query_set = read_versioned_set(data, args.issue, version, blind_gate=True)
     else:
         artifacts = SetArtifacts(args.issue)
-        query_set = artifacts.read(args.set_version)
+        query_set = artifacts.read(args.set_version, blind_gate=True)
+    args.blind_gate = query_set.version >= 3
     if args.show_prompt:
         query = next((query for query in query_set.queries if query.id == args.show_prompt), None)
         if query is None:
-            raise SetRefused(f"unknown query id: {args.show_prompt}")
+            raise with_diagnostics(SetRefused(f"unknown query id: {args.show_prompt}"),
+                                   Diagnostic("--show-prompt", "query ID not in the set"))
+        if args.blind_gate and query.held_out:
+            reason = "cannot show a held-out prompt"
+            raise with_diagnostics(SetRefused(reason), Diagnostic("--show-prompt", reason))
+        if args.blind_gate:
+            label = diagnostic_id(query.id, blind_gate=True, query_ids={query.id})
+            PublicOutput(print).line(message("Prompt hash for {}: {}", label,
+                                             prompt_hash(query_set.meta["judge_prompt_hash"])))
+            return
         if artifacts is None:
             artifacts = SetArtifacts(args.issue)
         prompt = load_prompt(artifacts, query_set.meta["judge_prompt"])
@@ -111,7 +138,11 @@ def _read_set(args):
     if agreement is None:
         agreement = _sample_summary(query_set, artifacts.read_sample(query_set) if artifacts else None)
     _print_counts(query_set)
-    print(*agreement, sep="\n")
+    if args.blind_gate:
+        for line in agreement:
+            PublicOutput(print).line(line)
+    else:
+        print(*agreement, sep="\n")
     if query_set.version == 1:
         found = sum(bool(query.context and query.context["found"]) for query in query_set.queries)
         print(f"Context attached: {found} of {len(query_set.queries)} queries")
@@ -135,17 +166,30 @@ def _scoring_set(args, client):
     local_set = read_set(path.read_bytes(), args.set_issue) if path else None
     artifacts = None if _offline(args, local_set) else SetArtifacts(args.set_issue, client=client)
     if local_set is None:
-        local_set = artifacts.read(getattr(args, "set_version", None))
+        local_set = artifacts.read(getattr(args, "set_version", None), blind_gate=True)
+    _report_set(args, local_set)
     return local_set, artifacts
 
 
-def _read_run(path, label, *, mode=None, query_set=None):
+def _report_set(args, query_set):
+    args.blind_gate = query_set.version >= 3
+    if args.blind_gate:
+        args.query_ids = {query.id for query in query_set.queries}
+
+
+
+def _read_run(path, label, *, mode=None, query_set=None, blind_gate=False):
     try:
-        run = read_saved_run(path, query_set=query_set)
-    except (OSError, RunRefused) as error:
-        raise RunRefused(f"{label}: {error}") from error
+        run = read_saved_run(path, query_set=query_set, blind_gate=blind_gate, source=label)
+    except OSError as error:
+        reason = "missing saved run" if isinstance(error, FileNotFoundError) else "cannot read saved run"
+        raise with_diagnostics(RunRefused(f"{label}: {error}"), Diagnostic(label, reason)) from error
+    except RunRefused as error:
+        details = getattr(error, "safe_diagnostics", (Diagnostic(label, "invalid saved run"),))
+        raise with_diagnostics(RunRefused(f"{label}: {error}"), *details) from error
     if mode is not None and run.mode != mode:
-        raise RunRefused(f"{label}: expected mode {mode}, got {run.mode}")
+        reason = f"expected mode {mode}"
+        raise with_diagnostics(RunRefused(f"{label}: {reason}, got {run.mode}"), Diagnostic(label, reason))
     return run
 
 
@@ -170,7 +214,7 @@ def _judging_for(args, query_set, artifacts, *, promptless=False):
                          set_issue=args.set_issue,
                          models_under_test=args.model_under_test, no_judge=args.no_judge,
                          gateway_url=args.gateway_url, gateway_token_file=args.gateway_token_file,
-                         workers=args.judge_workers)
+                         workers=args.judge_workers, blind_gate=args.blind_gate)
 
 
 def _grade_runs(args, query_set, items, judging, *, groups, keep_item, baseline_runs=(), run_removals=None):
@@ -198,11 +242,11 @@ class _Scoring:
     def print_judging(self, query_set, seed, *, production=False):
         self.judged.report(query_set, production=production)
         if not production:
-            print(f"{bootstrap_summary(query_set.version, seed)}, 95% intervals")
+            PublicOutput(print).line(message("{}, 95% intervals", bootstrap_summary(query_set.version, seed)))
 
     def print_unknown_owners(self, *, list_items=False):
         if self.unknown_owners:
-            print(f"Items kept because no read gave their owner: {len(self.unknown_owners)}")
+            PublicOutput(print).line(message("Items kept because no read gave their owner: {}", len(self.unknown_owners)))
             if list_items:
                 for key in sorted(self.unknown_owners):
                     print(f"  {key}")
@@ -269,13 +313,13 @@ def _score(args):
         paths[label] = Path(path)
     if not paths and not args.baseline:
         raise ScoreRefused("give at least one --run or --baseline")
-    client = query_set = artifacts = None
-    if args.half == "tuning":
-        client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
-        canonical, artifacts = _scoring_set(args, client)
-        query_set = select_half(canonical, args.half)
-    runs = {label: _read_run(path, f"--run {label}", query_set=query_set) for label, path in paths.items()}
-    baseline = read_baseline_answers(args.baseline, query_set=query_set) if args.baseline else {}
+    client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
+    query_set, artifacts = _scoring_set(args, client)
+    query_set = select_half(query_set, args.half)
+    selected_set = query_set if args.half == "tuning" else None
+    runs = {label: _read_run(path, "saved run" if args.blind_gate else f"--run {label}",
+                            query_set=selected_set, blind_gate=args.blind_gate) for label, path in paths.items()}
+    baseline = read_baseline_answers(args.baseline, query_set=selected_set) if args.baseline else {}
     for mode, run in baseline.items():
         label = baseline_label(mode)
         if label in runs:
@@ -283,9 +327,6 @@ def _score(args):
         runs[label] = run
     if args.compare and (args.compare[0] == args.compare[1] or any(label not in runs for label in args.compare)):
         raise ScoreRefused("--compare requires two distinct run labels")
-    if query_set is None:
-        client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
-        query_set, artifacts = _scoring_set(args, client)
     for label in paths:
         version = runs[label].header["set_version"]
         if version != query_set.version:
@@ -296,13 +337,11 @@ def _score(args):
     else:
         groups = [selected] if selected else []
         groups.extend({label: run} for label, run in runs.items() if label not in selected)
-    validate_run_queries(query_set, runs)
+    validate_run_queries(query_set, runs, blind_gate=args.blind_gate)
     if paths and not args.no_save and args.set_file:
         require_issue(client, args.set_issue)
     judging = _judging_for(args, query_set, artifacts)
     if args.no_save:
-
-
         judging = replace(judging, store=KeptJudgments(judging.store, _cache_dir(args) / "judgments" / args.set_issue))
     inputs = _scoring_inputs(args, query_set, artifacts, client, judging)
     scoring = _prepare_scoring(args, query_set, inputs, runs, groups,
@@ -319,32 +358,84 @@ def _score(args):
         raise UngradedItems(missing, held_out_ids={query.id for query in query_set.queries if query.held_out})
     scoring.print_judging(query_set, args.seed)
     failure_counts = {label: group_failure_counts(query_set, side.failed_queries) for label, side in scored.items()}
-    for label in runs:
-        side = scored[label]
-        print(f"{label}: degraded {side.degraded}, failed {side.failed}")
-        failures = query_half_summary(query_set, side.failed_queries.keys())
-        print(f"  Failed queries, tuning: {', '.join(failures['tuning']) or 'none'}")
-        if query_set.half == "all":
-            print(f"  Failed queries, held-out: {failures['held_out']}")
-        for field, (relevant, total) in side.agreement.items():
-            print(f"{field.capitalize()} items graded 2 or 3: {relevant} of {total} graded")
-        _print_measures(side.summarize(query_set), [("", failure_counts[label])])
-    if args.compare:
-        a, b = args.compare
-        print(f"Paired difference: {b} minus {a}")
-        _print_measures(paired_differences(query_set, scored[a], scored[b]), [(a, failure_counts[a]), (b, failure_counts[b])])
-    scoring.print_unknown_owners(list_items=True)
-    if not args.no_save:
+    if args.blind_gate:
+        _public_score(query_set, runs, scored, failure_counts, args.compare)
+    else:
+        for label, side in scored.items():
+            print(f"{label}: degraded {side.degraded}, failed {side.failed}")
+            failures = query_half_summary(query_set, side.failed_queries.keys())
+            print(f"  Failed queries, tuning: {', '.join(failures['tuning']) or 'none'}")
+            if query_set.half == "all":
+                print(f"  Failed queries, held-out: {failures['held_out']}")
+            for field, (relevant, total) in side.agreement.items():
+                print(f"{field.capitalize()} items graded 2 or 3: {relevant} of {total} graded")
+            _print_measures(side.summarize(query_set), [("", failure_counts[label])])
+        if args.compare:
+            a, b = args.compare
+            print(f"Paired difference: {b} minus {a}")
+            _print_measures(paired_differences(query_set, scored[a], scored[b]),
+                            [(a, failure_counts[a]), (b, failure_counts[b])])
+    scoring.print_unknown_owners(list_items=not args.blind_gate)
+    if not args.no_save and args.blind_gate:
+        with tempfile.TemporaryDirectory() as directory:
+            saved = []
+            for index, label in enumerate(paths, 1):
+                name = position("run", index, separator="-")
+                path = Path(directory) / _answers_name(name)
+                run = runs[label]
+                if args.half == "tuning":
+                    run = replace(run, header={**run.header, "half": "tuning"})
+                write_comparison_run(path, run, name)
+                saved.append(path)
+            for path in saved:
+                write_artifact(args.set_issue, path.name, path, quiet=True)
+    elif not args.no_save:
         if query_set.half == "tuning":
             with tempfile.TemporaryDirectory() as directory:
                 for label in paths:
                     path = Path(directory) / _answers_name(label)
                     run = runs[label]
                     write_saved_run(path, {**run.header, "half": "tuning"}, run.lines)
-                    write_artifact(args.set_issue, _answers_name(label), path)
+                    write_artifact(args.set_issue, path.name, path)
         else:
             for label, path in paths.items():
                 write_artifact(args.set_issue, _answers_name(label), path)
+
+
+def _public_score(query_set, runs, scored, failure_counts, compare):
+    writer = PublicOutput(print)
+    labels = {label: position("run", index) for index, label in enumerate(runs, 1)}
+
+    def measures(groups, counts):
+        for (part, query_class, half), estimates in groups.items():
+            group = message("Part ({})", choice(part, ("a", "b", "c")))
+            if query_class:
+                group = message("{} {}", group, choice(query_class, CLASSES))
+            estimates_text = []
+            for name, value in estimates.items():
+                interval = (phrase("n/a") if value.mean is None else
+                            message("{:.3f} [{:.3f}, {:.3f}]", value.mean, value.lo, value.hi))
+                estimates_text.append(message("{} {} (n={})", choice(name, MEASURES), interval, value.n))
+            failed = public_failed_counts((label, rows[part, query_class, half]) for label, rows in counts)
+            writer.line(message("{} {}: {}", group, choice(half, ("held-out", "tuning", "whole")),
+                                join([*estimates_text, failed], sep="; ")))
+
+    for label in labels:
+        side = scored[label]
+        writer.line(message("{}: degraded {}, failed {}", labels[label], side.degraded, side.failed))
+        failures = query_half_summary(query_set, side.failed_queries)
+        writer.line(message("  Failed queries, tuning: {}", tuning_ids_text(failures["tuning"])))
+        if query_set.half == "all":
+            writer.line(message("  Failed queries, held-out: {}", failures["held_out"]))
+        for field, (relevant, total) in side.agreement.items():
+            name = phrase("Opened") if field == "opened" else phrase("Named")
+            writer.line(message("{} items graded 2 or 3: {} of {} graded", name, relevant, total))
+        measures(side.summarize(query_set), [(None, failure_counts[label])])
+    if compare:
+        a, b = compare
+        writer.line(message("Paired difference: {} minus {}", labels[b], labels[a]))
+        measures(paired_differences(query_set, scored[a], scored[b]),
+                 [(labels[a], failure_counts[a]), (labels[b], failure_counts[b])])
 
 
 def _run(args):
@@ -392,49 +483,61 @@ def _report_outcome(args, query_set, later, baseline, version_one, grading_set, 
     report_outcome(query_set, version_one, runs, scoring.judged.judge_id, scoring.judged.grades,
                    keep_item=scoring.keep_item, run_removals=scoring.run_removals, seed=args.seed)
     scoring.print_judging(query_set, args.seed, production=True)
-    print(f"Post-baseline items removed from later answers: {scoring.late_count}")
+    writer = PublicOutput(print)
+    writer.line(message("Post-baseline items removed from later answers: {}", scoring.late_count))
     if scoring.unknown_dates:
-        print(f"Later items kept because Dispatch gave no creation time: {len(scoring.unknown_dates)}")
+        writer.line(message("Later items kept because Dispatch gave no creation time: {}", len(scoring.unknown_dates)))
     scoring.print_unknown_owners()
 
 
 def _outcome(args):
-    later = {"full": _read_run(args.later_full, "--later-full", mode="full"),
-             "keywords_only": _read_run(args.later_keywords, "--later-keywords", mode="keywords_only")}
-    baseline = read_baseline_answers(args.baseline) if args.baseline else None
     client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
     query_set, artifacts = _scoring_set(args, client)
+    later = {mode: _read_run(path, "saved run" if args.blind_gate else label, mode=mode, blind_gate=args.blind_gate)
+             for mode, path, label in (("full", args.later_full, "--later-full"),
+                                       ("keywords_only", args.later_keywords, "--later-keywords"))}
+    baseline = read_baseline_answers(args.baseline) if args.baseline else None
     _validate_later(query_set, later)
     judging = _judging_for(args, query_set, artifacts)
     inputs = _outcome_inputs(args, query_set, artifacts, client, judging, baseline)
     _report_outcome(args, query_set, later, *inputs)
 
 
-def _print_production_times(runs):
+def _print_production_times(runs, *, protected=False):
     starts = []
-    for run in runs.values():
+    for mode, run in runs.items():
         header = run.header
         start, end = (datetime.fromisoformat(header[field].replace("Z", "+00:00"))
                       for field in ("started_at", "ended_at"))
-        print(f"{header['label']}: {header['started_at']} to {header['ended_at']} ({(end - start).total_seconds():.3f} s)")
+        if protected:
+            PublicOutput(print).line(message("production-{}: {} to {} ({:.3f} s)", choice(mode, MODES),
+                                             token(header["started_at"], "started_at", "timestamp"),
+                                             token(header["ended_at"], "ended_at", "timestamp"),
+                                             (end - start).total_seconds()))
+        else:
+            print(f"{header['label']}: {header['started_at']} to {header['ended_at']} ({(end - start).total_seconds():.3f} s)")
         starts.extend(datetime.fromisoformat(request["at"].replace("Z", "+00:00"))
                       for line in run.lines for request in line["requests"])
     gap = min(((b - a).total_seconds() for a, b in pairwise(starts)), default=None)
-    print(f"Smallest gap between search starts: {f'{gap:.6f} s' if gap is not None else 'n/a'}")
+    period = message("{:.6f} s", gap) if gap is not None else phrase("n/a")
+    PublicOutput(print).line(message("Smallest gap between search starts: {}", period))
 
 
 def _production(args):
     if not math.isfinite(args.pace) or args.pace < 1:
-        raise RunRefused("production --pace must be at least 1 second and finite")
+        reason = "production --pace must be at least 1 second and finite"
+        raise with_diagnostics(RunRefused(reason), Diagnostic("production", reason))
     url, bearer_file = os.environ.get("DISPATCH_URL"), os.environ.get("DISPATCH_TOKEN_FILE")
     if not url or not bearer_file:
-        raise RunRefused("production requires DISPATCH_URL and DISPATCH_TOKEN_FILE")
+        reason = "production requires DISPATCH_URL and DISPATCH_TOKEN_FILE"
+        raise with_diagnostics(RunRefused(reason), Diagnostic("production", reason))
     check_search_url(url, "DISPATCH_URL")
     token = read_search_token(bearer_file, "DISPATCH_TOKEN_FILE")
     baseline = read_baseline_answers(args.baseline) if args.baseline else None
     client = ReadOnlyDispatch(base=url, token=token, user_agent=SEARCH_USER_AGENT)
     artifacts = SetArtifacts(args.set_issue, client=client)
-    data, query_set = artifacts.read_input(args.set_version)
+    data, query_set = artifacts.read_input(args.set_version, blind_gate=True)
+    _report_set(args, query_set)
     if "frozen_at" not in query_set.meta:
         raise SetRefused(f"set version {query_set.version} is not frozen")
     for query in query_set.queries:
@@ -454,8 +557,11 @@ def _production(args):
             name = _answers_name(label)
             path = scratch / name
             later[mode] = run_set(set_path, url, bearer_file, mode, args.pace, label, path, set_issue=args.set_issue)
-            write_artifact(args.set_issue, name, path)
-        _print_production_times(later)
+            if args.blind_gate:
+                write_comparison_run(path, later[mode], message("production-{}", choice(mode, MODES)))
+            options = {"quiet": True} if args.blind_gate else {}
+            write_artifact(args.set_issue, name, path, **options)
+        _print_production_times(later, protected=args.blind_gate)
         _report_outcome(args, query_set, later, *inputs)
 
 
@@ -472,64 +578,128 @@ def _gate_groups(args):
     if not whole:
         raise RunRefused("dry run requires both builds' saved runs in at least one mode")
     steps = {}
-    for option in args.step:
+    for row, option in enumerate(args.step, 1):
         name, sep, value = option.partition("=")
         files = value.split(",")
         if not sep or len(files) != len(MODES):
             raise RunRefused("--step requires NAME=FULL,KEYWORDS")
-        check_step_name(name)
+        try:
+            check_step_name(name)
+        except RunRefused as error:
+            raise with_diagnostics(error, Diagnostic("gate step", "invalid or reserved step name", row=row)) from None
         if name in steps:
-            raise RunRefused(f"duplicate step: {name}")
+            raise with_diagnostics(RunRefused(f"duplicate step: {name}"),
+                                   Diagnostic("gate step", "duplicate step", row=row))
         step = {mode: {"main": paths[mode]["main"], "change": Path(file)}
                 for mode, file in zip(MODES, files) if mode in whole and file}
         if not step or (not args.dry_run and step.keys() != whole.keys()):
-            raise RunRefused(f"step {name}: supply a saved run for each required mode")
+            problem = "supply a saved run for each required mode"
+            raise with_diagnostics(RunRefused(f"step {name}: {problem}"),
+                                   Diagnostic("gate step", problem, row=row))
         steps[name] = step
     return whole, steps
 
 
-def _upload_gate_runs(args, whole_paths, step_paths):
+def _upload_gate_runs(args, whole, steps, whole_paths, step_paths):
     change_key = (args.record_issue if args.dry_run else args.issue).lower()
-
-    def upload(side, mode, path):
-        name = _answers_name(f"gate-{change_key}-{side}-{mode}")
-        write_artifact(args.set_issue, name, path)
-
-    for mode, pair in whole_paths.items():
-        for side, path in pair.items():
-            upload(side, mode, path)
-    for name, modes in step_paths.items():
-        for mode, pair in modes.items():
-            upload(name, mode, pair["change"])
-
+    uploads = [(side, mode, path, whole[mode][side])
+               for mode, pair in whole_paths.items() for side, path in pair.items()]
+    uploads.extend((name, mode, pair["change"], steps[name][mode]["change"])
+                   for name, modes in step_paths.items() for mode, pair in modes.items())
+    if not args.blind_gate:
+        for side, mode, path, _ in uploads:
+            write_artifact(args.set_issue, _answers_name(f"gate-{change_key}-{side}-{mode}"), path)
+        return
+    with tempfile.TemporaryDirectory() as directory:
+        paths = []
+        for side, mode, _, run in uploads:
+            name = _answers_name(f"gate-{change_key}-{side}-{mode}")
+            path = Path(directory) / name
+            label = choice(side, ("main", "change")) if side in ("main", "change") else token(side, "step label", "step")
+            write_comparison_run(path, run, label)
+            paths.append((name, path))
+        for name, path in paths:
+            write_artifact(args.set_issue, name, path, quiet=True)
 
 
 _CASES_REFERENCE = re.compile(r"([A-Z][A-Z0-9]*-[0-9]+)/([^/@\s]+)@([1-9][0-9]*)")
+_DEFAULT_LEAVE_OUT_CASES = "INFRA-8556/ruling-search-cases.json@1"
+_RULING_CASE_WORDINGS = 104
 
 
 def _cases_references(values):
     """Parse each --leave-out-cases value before anything is read."""
     references = []
-    for value in values:
+    for row, value in enumerate(values, 1):
         match = _CASES_REFERENCE.fullmatch(value)
         if not match:
-            raise ScoreRefused(f"--leave-out-cases: expected ISSUE/FILE@VERSION, got {value!r}")
+            problem = "expected ISSUE/FILE@VERSION"
+            raise with_diagnostics(ScoreRefused(f"--leave-out-cases: {problem}, got {value!r}"),
+                                   Diagnostic("--leave-out-cases", problem, row=row))
         references.append((value, match[1], match[2], int(match[3])))
     return references
 
 
-def _leave_out(args, artifacts, client, references):
+@contextmanager
+def _source_read(source, problem, *, blind_gate):
+    """Name a broken source without repeating its rows in blind gate diagnostics."""
+    try:
+        yield
+    except (SetRefused, DispatchRefused, DispatchUnanswered) as error:
+        if not blind_gate:
+            raise
+        status = getattr(error, "status", None)
+        if type(status) is int and 100 <= status <= 599:
+            raise with_diagnostics(SetRefused(f"{source}: {problem} (HTTP {status})"),
+                                   Diagnostic(source, problem, http_status=status)) from None
+        reason = "missing or invalid" if isinstance(error, SetRefused) else "no response"
+        raise with_diagnostics(SetRefused(f"{source}: {problem} ({reason})"),
+                               Diagnostic(source, f"{problem} ({reason})")) from None
+
+
+def _leave_out(versions, artifacts, client, references, *, defaults, blind_gate):
     """Read each (label, [(id, text), ...]) that a measurement scored, for leave_out_queries."""
     sources = []
-    for version in args.leave_out_set_version:
-        prior = artifacts.read(version)
-        sources.append((f"set version {version}", [(query.id, query.text) for query in prior.queries]))
-    for label, issue, name, version in references:
-        cases = SetArtifacts(issue, client=client)
-        if name not in cases.files:
-            raise SetRefused(f"{issue}: no {name} file")
-        sources.append((label, case_wordings(cases.read_file(cases.files[name], version), label)))
+    for version in versions:
+        label = f"set-v{version}.jsonl.gz" if blind_gate else f"{artifacts.issue}/set-v{version}.jsonl.gz"
+        with _source_read(label, "required frozen set", blind_gate=blind_gate):
+            prior = artifacts.read(version)
+        if defaults and not prior.meta.get("frozen_at"):
+            raise with_diagnostics(SetRefused(f"{label}: expected a frozen set"),
+                                   Diagnostic(label, "expected a frozen set"))
+        display = message("set version {}", version) if blind_gate else f"set version {version}"
+        sources.append((display, [(query.id, query.text) for query in prior.queries]))
+    for number, (label, issue, name, version) in enumerate(references, 1):
+        source = f"leave-out cases file {number}" if blind_gate and label != _DEFAULT_LEAVE_OUT_CASES else label
+        with _source_read(source, "required cases file", blind_gate=blind_gate):
+            cases = SetArtifacts(issue, client=client)
+            if name not in cases.files:
+                raise SetRefused(f"{issue}: no {name} file")
+            data = cases.read_file(cases.files[name], version)
+        expected = _RULING_CASE_WORDINGS if blind_gate and label == _DEFAULT_LEAVE_OUT_CASES else None
+        if blind_gate:
+            source_label = (phrase("INFRA-8556/ruling-search-cases.json@1") if label == _DEFAULT_LEAVE_OUT_CASES
+                            else message("leave-out {}", position("cases file", number)))
+        else:
+            source_label = source
+        sources.append((source_label, case_wordings(data, source, expected_wordings=expected)))
     return sources
+
+def _gate_options(args):
+    """Preserve validation order and look up the split policy for unsafe option errors."""
+    try:
+        return _cases_references(args.leave_out_cases), _gate_groups(args)
+    except (RunRefused, ScoreRefused) as error:
+        if getattr(error, "safe_diagnostics", ()):
+            args.blind_gate = True
+            try:
+                client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
+                version = SetArtifacts(args.set_issue, client=client).frozen_version()
+            except (DispatchRefused, OSError, RuntimeError, KeyError, ValueError):
+                pass
+            else:
+                args.blind_gate = version is None or version >= 3
+        raise
 
 
 def _gate(args):
@@ -538,14 +708,25 @@ def _gate(args):
         raise ScoreRefused("a dry run requires --record-issue")
     if not args.dry_run and args.record_issue:
         raise ScoreRefused("--record-issue is only for a dry run")
-    references = _cases_references(args.leave_out_cases)
-    whole_paths, step_paths = _gate_groups(args)
+    references, (whole_paths, step_paths) = _gate_options(args)
     client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
     query_set, artifacts = _scoring_set(args, client)
-    if query_set.version in args.leave_out_set_version:
+    blind_gate = args.blind_gate
+    versions = args.leave_out_set_version
+    if query_set.version in versions:
         raise ScoreRefused(f"--leave-out-set-version {query_set.version}: that is the set version the gate scores, "
                            "so it would leave out every query")
-    left_out, leave_out_numbers = leave_out_queries(query_set, _leave_out(args, artifacts, client, references))
+    defaults = blind_gate and not (versions or references)
+    if defaults:
+        versions = (2,)
+        references = _cases_references([_DEFAULT_LEAVE_OUT_CASES])
+    sources = _leave_out(versions, artifacts, client, references, defaults=defaults, blind_gate=blind_gate)
+    left_out, leave_out_numbers = leave_out_queries(query_set, sources)
+    if blind_gate:
+        token(args.issue.upper(), "change issue", "issue")
+        if args.dry_run:
+            token(args.record_issue.upper(), "record issue", "issue")
+        step_paths = {position("step", row, separator="-"): paths for row, paths in enumerate(step_paths.values(), 1)}
 
     meta = query_set.meta
     set_prompt = meta["judge_prompt"]
@@ -570,7 +751,7 @@ def _gate(args):
         for side, path in pair.items():
             key = (mode, path)
             if key not in runs:
-                run = _read_run(path, f"{label} {side}", mode=mode)
+                run = _read_run(path, f"{label} {side}", mode=mode, blind_gate=blind_gate)
                 if run.header["set_version"] != query_set.version:
                     raise RunRefused(f"{label} {side}: set version {run.header['set_version']} "
                                      f"does not match frozen version {query_set.version}")
@@ -581,10 +762,11 @@ def _gate(args):
         return sides
 
     whole = {mode: read_pair(mode, pair, "whole change") for mode, pair in whole_paths.items()}
-    steps = {name: {mode: read_pair(mode, pair, f"step {name}") for mode, pair in modes.items()}
-             for name, modes in step_paths.items()}
+    steps = {name: {mode: read_pair(mode, pair, f"step {index if blind_gate else name}")
+                    for mode, pair in modes.items()}
+             for index, (name, modes) in enumerate(step_paths.items(), 1)}
     named_runs = {f"{mode} run {path}": run for (mode, path), run in runs.items()}
-    validate_run_queries(query_set, named_runs)
+    validate_run_queries(query_set, named_runs, blind_gate=blind_gate)
     inputs = _scoring_inputs(args, query_set, grading_artifacts, client, judging)
     scoring = _prepare_scoring(args, query_set, inputs, named_runs, groups)
     judged = scoring.judged
@@ -605,23 +787,29 @@ def _gate(args):
     step_numbers = {name: comparisons(pairs) for name, pairs in steps.items()}
     if missing:
         raise UngradedItems(missing, held_out_ids={query.id for query in query_set.queries if query.held_out})
-    _upload_gate_runs(args, whole_paths, step_paths)
     record = build_record(dry_run=args.dry_run, commit=args.commit, named=named, first=first, count=count,
-                          query_set=query_set, judge=judged.judge_id, seed=args.seed, modes=modes, steps=step_numbers,
+                          query_set=query_set, judged=judged, seed=args.seed, modes=modes, steps=step_numbers,
                           leave_out=leave_out_numbers)
-    save_record(target, record)
+    _upload_gate_runs(args, whole, steps, whole_paths, step_paths)
+    save_record(target, record, protected=blind_gate)
     scoring.print_judging(query_set, args.seed)
     print_aims(first, record["gate_runs"])
     if named != first:
-        print(f"Aimed classes for this submission: {', '.join(named) or 'none'}")
-    print_leave_out(leave_out_numbers)
+        names = join(choice(name, CLASSES) for name in named) if named else phrase("none")
+        PublicOutput(print).line(message("Aimed classes for this submission: {}", names))
+    print_leave_out(leave_out_numbers, query_set, left_out)
     for label, comparisons_by_mode in [("Whole change", modes), *step_numbers.items()]:
         for mode, numbers in comparisons_by_mode.items():
-            print(f"{label}: {mode}")
-            print_comparison(numbers)
+            if blind_gate:
+                display = phrase("Whole change") if label == "Whole change" else token(label, "step label", "step")
+                PublicOutput(print).line(message("{}: {}", display, choice(mode, MODES)))
+            else:
+                print(f"{label}: {mode}")
+            print_comparison(numbers, protected=blind_gate)
     scoring.print_unknown_owners()
     verdict = record["verdict"]
-    print(f"{'Dry run' if args.dry_run else 'Gate'} verdict: {verdict}")
+    selection = phrase("Dry run") if args.dry_run else phrase("Gate")
+    PublicOutput(print).line(message("{} verdict: {}", selection, choice(verdict, ("pass", "fail"))))
     return 0 if verdict == "pass" else 1
 
 
@@ -643,9 +831,12 @@ def _outcome_arguments(parser, *, allow_local_set=False):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    argv = sys.argv[1:] if argv is None else argv
+    parser = PrivateArgumentParser(description=__doc__, private_errors=True)
+    parser.set_defaults(blind_gate=True)
     commands = parser.add_subparsers(dest="command", required=True)
-    read = commands.add_parser("read-set", help="validate a set and print its counts and second-judge agreement")
+    read = commands.add_parser("read-set", private_errors=True,
+                               help="validate a set and print its counts and second-judge agreement")
     read.add_argument("--issue", default=REFERENCE_SET_ISSUE)
     read.add_argument("--set-version", type=int)
     read.add_argument("--file", type=Path, help="read a local gzipped set")
@@ -653,7 +844,7 @@ def main(argv=None):
     read.add_argument("--context-file", type=Path, help="read context for a version-1 set from this later set")
     read.add_argument("--show-prompt", metavar="QID", help="print only the user prompt for this query")
 
-    run = commands.add_parser("run", help="run searches and save ranked answers")
+    run = commands.add_parser("run", private_errors=True, help="run searches and save ranked answers")
     run.add_argument("--set", required=True, type=Path)
     run.add_argument("--url", required=True)
     run.add_argument("--bearer-file", required=True, type=Path)
@@ -667,8 +858,9 @@ def main(argv=None):
     run.add_argument("--out", required=True, type=Path)
     run.add_argument("--commit")
     run.add_argument("--settings")
+    run.add_argument("--worker-diagnostics", action="store_true", help=argparse.SUPPRESS)
 
-    score = commands.add_parser("score", help="score saved answers and compare two runs")
+    score = commands.add_parser("score", private_errors=True, help="score saved answers and compare two runs")
     score.add_argument("--set-issue", default=REFERENCE_SET_ISSUE)
     source = score.add_mutually_exclusive_group()
     source.add_argument("--set-version", type=int)
@@ -688,16 +880,23 @@ def main(argv=None):
                             "keep the grades in --cache for the next --no-save run")
     score.add_argument("--seed", type=int, default=7)
 
-    outcome = commands.add_parser("outcome", help="compare saved answers with the baseline without searching")
+    outcome = commands.add_parser("outcome", private_errors=True,
+                                  help="compare saved answers with the baseline without searching")
     _outcome_arguments(outcome, allow_local_set=True)
     outcome.add_argument("--later-full", type=Path, required=True)
     outcome.add_argument("--later-keywords", type=Path, required=True)
 
-    production = commands.add_parser("production", help="run both production search modes and report the outcome")
+    production = commands.add_parser("production", private_errors=True,
+                                     help="run both production search modes and report the outcome")
     _outcome_arguments(production)
     production.add_argument("--pace", type=float, default=1.0)
 
-    gate = commands.add_parser("gate", help="score a build against main and record the no-loss verdict")
+    gate = commands.add_parser(
+        "gate", help="score a build against main and record the no-loss verdict",
+        private_errors=True,
+        description="From set version 3, the leave-out report prints query IDs for tuning queries only. "
+                    "It reports the held-out counts and a SHA-256 of the scored held-out IDs.",
+    )
     gate.add_argument("--issue", required=True)
     gate.add_argument("--commit", required=True)
     gate.add_argument("--aim", action="append", choices=CLASSES, default=[])
@@ -714,19 +913,33 @@ def main(argv=None):
     gate.add_argument("--cache", type=Path)
     gate.add_argument("--seed", type=int, default=7)
     gate.add_argument("--leave-out-set-version", type=int, action="append", default=[], metavar="VERSION",
-                      help="leave out of scoring each query of this set version, by id or folded text")
+                      help="leave out each query of this set version by id or folded text. From set version 3, "
+                           "with neither leave-out flag, set version 2 is required")
     gate.add_argument("--leave-out-cases", action="append", default=[], metavar="ISSUE/FILE@VERSION",
-                      help="leave out of scoring each scored wording of this ruling-search cases file")
+                      help="leave out each scored wording of this cases file. From set version 3, with neither "
+                           f"leave-out flag, {_DEFAULT_LEAVE_OUT_CASES} is required")
     add_judge_arguments(gate)
 
-    check = commands.add_parser("gate-check", help="read the kept classes and count without scoring")
+    check = commands.add_parser("gate-check", private_errors=True, help="read the kept classes and count without scoring")
     check.add_argument("--issue", required=True)
     check.add_argument("--aim", action="append", choices=CLASSES, default=[])
 
     args = parser.parse_args(argv)
     try:
+        if getattr(args, "commit", None) is not None:
+            try:
+                args.commit = checked_commit(args.commit)
+            except OutputRefused as error:
+                raise with_diagnostics(error, Diagnostic("--commit", "expected a 40-hex SHA")) from None
         if hasattr(args, "model_under_test"):
-            args.model_under_test = parse_models_under_test(args.model_under_test)
+            args.model_under_test = parse_models_under_test(args.model_under_test, blind_gate=True)
+        for field, option in (("judge_model", "--judge-model"), ("second_judge", "--second-judge")):
+            if (selected := getattr(args, field, None)) is not None:
+                try:
+                    model_family(selected)
+                except ScoreRefused as error:
+                    raise with_diagnostics(error, Diagnostic(option, "expected a known judge model"),
+                                           blind=True) from None
         if args.command in ("score", "outcome"):
             if args.set_file and not args.sample:
                 raise ScoreRefused("--set-file needs --sample, the second-judge sample file")
@@ -739,9 +952,20 @@ def main(argv=None):
         else:
             {"read-set": _read_set, "run": _run, "score": _score, "outcome": _outcome,
              "production": _production}[args.command](args)
-    except (SetRefused, ScoreRefused, RunRefused, DispatchRefused, OSError, RuntimeError,
-            json.JSONDecodeError) as error:
-        print(error, file=sys.stderr)
+    except Exception as error:
+        if getattr(args, "worker_diagnostics", False):
+            PublicOutput(lambda line: print(line, file=sys.stderr)).line(worker_error_record(error))
+        elif isinstance(error, OutputRefused):
+            PublicOutput(lambda line: print(line, file=sys.stderr)).line(format_diagnostic(
+                error, blind=True, source=args.command))
+        elif getattr(args, "blind_gate", False) or getattr(error, "blind_diagnostic", False):
+            PublicOutput(lambda line: print(line, file=sys.stderr)).line(format_diagnostic(
+                error, blind=True, source=args.command, query_ids=getattr(args, "query_ids", None)))
+        elif isinstance(error, (SetRefused, ScoreRefused, RunRefused, DispatchRefused, OSError, RuntimeError,
+                                json.JSONDecodeError)):
+            print(str(error), file=sys.stderr)
+        else:
+            raise
         return 1
     return 0
 

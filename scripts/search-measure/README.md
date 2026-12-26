@@ -260,10 +260,18 @@ Tuning scoring requires exact coverage after known held-out lines are removed; i
 They print the offending query IDs to stderr, exit non-zero, and report no scores or verdict.
 A saved run's last request for each query must be HTTP 200 or 5xx.
 Otherwise, the reader refuses the run and reports each affected query ID with its last status or transport error class.
+Version 3 comparison reports and public records accept checked values through one writer.
+It refuses arbitrary descriptions, raw record keys and values, nonfinite numbers, malformed commits and prompt hashes, and unknown judge models.
+Builds use their positions in the original spec, and comparison steps and custom cases files use their input positions.
+The writer names valid tuning query IDs and uses markers for held-out, unknown, and invalid IDs.
+Refused and unjudged tuning pairs retain their attribution, and reports omit the stored free-form reasons.
+`read-set --show-prompt` reports only the prompt hash for an allowed v3 tuning query and refuses a held-out query.
+The worker emits checked status and coordinate fields for search failures. Protected bootstrap failures report the phase and exit status.
+Ranking files retain the data needed to reproduce a score, including the selected query IDs and ranked items. They have checked headers, omit raw labels, and are distinct from public summary records.
 A final HTTP 5xx with no successful request scores as an empty answer.
 Each measure line gives the failed-query count for its group.
 `score` and `gate` list failed tuning query IDs and give only the count for held-out queries.
-`production` and `outcome` list all failed queries and the error or HTTP status of each attempt.
+For version 3 or later, `production` and `outcome` report held-out failures and retries by count. Older reports include individual failures.
 If `--no-judge` refuses a run for missing grades, `Ungraded items` gives the total number of missing pairs.
 `score` and `gate`, including a dry run, list only tuning pairs and give a count for any held-out pairs.
 `production` and `outcome` list all ungraded pairs.
@@ -271,16 +279,25 @@ If `--no-judge` refuses a run for missing grades, `Ungraded items` gives the tot
 For each compared mode, the gate reads the verdict once with failed queries scored as misses.
 It reads the verdict again without any query that failed on either side.
 The record keeps both readings, and the gate passes only if both pass in every compared mode.
+From version 3, each reading fails if neither people's part has a paired held-out nDCG@10 score.
 The class minimum is 20 scored held-out agent queries (the held-out queries of the class that no leave-out list removes), even if fewer have a paired nDCG@10.
 The report and record show both the class size and the number of scored pairs.
-With `--leave-out-set-version N` (repeatable) and `--leave-out-cases ISSUE/FILE@VERSION` (repeatable), the gate leaves out of its scoring each query whose id, or whose folded text, matches a query of that set version or a scored wording of that ruling-search cases file (every case that is not a control, its queries numbered `<case id>.1`, `.2`, ...).
+The gate leaves out a query whose id or folded text matches a query in a source set or a scored wording in a source cases file.
+From set version 3, the default sources are frozen set version 2 and `INFRA-8556/ruling-search-cases.json@1`.
+The gate stops before grading or saving results if a required source is missing or the pinned cases fail schema validation or contain a count other than 104 scored wordings.
+Supply either repeatable option, `--leave-out-set-version N` or `--leave-out-cases ISSUE/FILE@VERSION`, to use only the sources named by the options.
+Versions 1 and 2 use an empty list unless the caller names a source.
+The cases reader skips controls and numbers each scored case's wordings `<case id>.1`, `.2`, and so on.
 Folding is Unicode NFKC, then case folding, then removing every character of the Unicode categories P (punctuation) and S (symbols, such as a backtick, `$`, `+` or `|`), then making each run of white space one space, with none at either end.
 It computes the list when it runs; the set's rows carry no mark.
 A left-out query counts in no paired difference, class size, failed-query count or lost first hit.
 Before it judges, uploads or writes anything, the gate refuses `--leave-out-set-version` of the version it scores, and a list that leaves no held-out query to score.
+From set version 3, at least one held-out query from part (b) or (c) must remain after exclusions.
 The gate prints, and the record keeps under `numbers.leave_out`, the sources, the number of queries left out, and the scored held-out queries: their number in each part and a sha256, both read before any nDCG or failed-query filter.
+Reports and saved gate records label custom cases files and comparison steps by their position in the input.
 The sha256 is of the scored held-out ids sorted by code point and joined by a line feed, with no line feed after the last, encoded as UTF-8.
-The held-out ids themselves are not printed.
+From set version 3, the gate prints the left-out and scored tuning ids before metric and failed-query filters.
+For held-out queries, it prints only the counts and checksum.
 
 From set version 3, each row carries `asked_at` (a real UTC time such as `2026-12-01T10:00:00Z`) and `source` (where the query was read from, not blank), and the header carries `judge_prompt_hash`, the 12 lowercase hex digits of `quality_judge.JudgePrompt.hash` that the judgments of its pool carry.
 
@@ -428,10 +445,10 @@ Before reading pods or logs, it checks that the manager's assigned worker matche
 It refuses the run if the names differ or the metadata read fails.
 Pod and live log reads use this pod's in-cluster `kubectl`.
 If the pod is gone, the command reads only that worker's logs from Cloud Logging.
-It prints the Job name and the path of the raw log under `TMPDIR`.
+It prints the Job name and the path of the raw log under `TMPDIR` for ordinary runs. Protected comparisons display a Job fingerprint and the generated log basename.
 It deletes the Job after following the log, including on failure or interrupt.
 `check-log` checks frame checksums, sequence numbers, and the final frame count without contacting Kubernetes.
-It prints the count of each record kind, then the step and message of each error record.
+It prints record counts and checked failure coordinates when available.
 For a refused set run, the Job logs the build, mode, and refusal (query ID and failure class or status), with no other runner output.
 The Job logs each build's `/healthz` status, commits, and schema version in a `healthz` frame and requires HTTP 200 and matching commits.
 
@@ -479,17 +496,19 @@ The command leaves these placeholders for the Job:
 | `rates_issue` | Issue holding the newest `embedder-rates.json` and `copy-run-times.json`. Required for export runs. A seeded run without it uses the default restore time and has no measured rates. |
 | `set` | `{"issue":"ACME-1","version":null}` picks the newest frozen set. An integer selects that set version. Omit the field or use `null` for runs without a set. |
 | `models_under_test` | List of model names under test. Required when `set` is not `null`, and not allowed otherwise. Use `["none"]` if the run tests no model. |
+| `judge_model`, `second_judge` | Required for a gate or dry run on set version 3 or later. Use `openai/gpt-6.2-sol` when `models_under_test` includes Claude and `claude-opus-5-5` otherwise. Use `kimi-k3.1-pro` as the second judge for both. |
 | `builds` | List of objects with `name`, `commit`, `rows`, `mark`, `production_model`, and `scripts`. Defaults to `[]`. |
 | `cache` | `null` or `{"mode":"cache","upstreams":[URL, ...]}`. Use `passthrough` to count calls without caching. |
 | `gateway_token` | `null` or `{"period_seconds":1200}`. A build row with `{gateway_token_file}` also requests the token writer. The period defaults to 1,200 seconds. |
 | `test` | Test-only settings such as `no_textsearch`, `omit_table`, `token_source`, `rate_items_per_minute`, and `unmatched_embedder`. Defaults to `{}`. Export runs cannot set test settings. |
 | `deadline_seconds` | Optional probe-only integer from 1 to 43,200. Sets the Job and pod deadlines. |
 | `probe` | Optional object. `action` is `check` (the default), `oom`, or `deadline`. `memory_limit` sets the probe's memory request and limit, for example `"512Mi"`. |
-| `gate` | Optional `{"issue":"ACME-3","aim":["short"],"main":"main","change":"change","steps":{"ranking":"step-1"}}`. The command checks the change's gate before it contacts Kubernetes. |
+| `gate` | Optional `{"issue":"ACME-3","aim":["short"],"main":"main","change":"change","steps":{"ranking":"step-1"}}`. Use `baseline_commit` to pin the comparison's baseline to a full commit SHA. The named `main` build's resolved commit must match that pin, or the current main tip when the pin is omitted. |
 | `dry_run` | Optional comparison with the same fields as `gate`. It writes its aims and verdict to `record_issue` without counting a gate run. |
 
 For runs with a set, the command runs the scorer's judge check before it contacts Kubernetes.
-It uses the sample's second judge if present, or the scorer's default second judge otherwise.
+When a comparison specifies its judges, the same model names go to preflight and the scorer.
+For runs that use the defaults, the second judge comes from the sample or the scorer's default when there is no sample.
 The two judges must be from different model families, and neither family may match a model under test.
 The set's issue must contain the judge prompt document.
 Set `ANTHROPIC_BASE_URL` in the environment where you run the command.
@@ -633,6 +652,7 @@ The command compares the two top-10 item sets for each query, without regard to 
 It excludes hits for rows the restore deleted or items Dispatch says were created or changed after the cutoff.
 The cutoff is the earlier of the export night at 02:00 UTC and the production run's start.
 It reports removed hits, queries without two successful answers, and items for which it could not read a time.
+Projected v3 comparison receipts give only aggregate keyword counts and do not contain the evidence `keyword-agreement` needs. The command refuses those receipts.
 
 ## A run, end to end
 
