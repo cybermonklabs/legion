@@ -19,9 +19,7 @@ import (
 // serves a fetch, at URL, the root a conflict worker takes as its origin (URL()+"/o/r.git" is o/r).
 // It holds each upload-pack request that wants an object Stall named, and the first that wants an
 // object StallOnce or HoldOnce named: it reads the request and answers nothing, not a byte, until
-// Release, an individual release, or until the client hangs up, as GitHub answered the lazy blob
-// fetches of the merge window's four requests at a new base of cybermonklabs/legion on 2026-12-22. Every other request
-// it serves.
+// Release, an individual release, or the client hangs up. Every other request it serves.
 type StallingOrigin struct {
 	URL string
 

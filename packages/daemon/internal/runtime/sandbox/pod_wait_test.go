@@ -45,7 +45,7 @@ func refusalContext(t *testing.T, g *rig) context.Context {
 func podBuiltBeforeCoder(t *testing.T, g *rig) runtime.Locator {
 	t.Helper()
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
-	if err := g.r.Suspend(g.ctx, loc); err != nil {
+	if err := g.r.Stop(g.ctx, loc); err != nil {
 		t.Fatal(err)
 	}
 	g.store.plan(testTree, map[claim.Agent]claim.Role{"coder": "coder"})

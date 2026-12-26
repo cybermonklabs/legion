@@ -104,6 +104,11 @@ func TestAPassSendsItsDeadlineAndAsksAgainWhatTheWorkerDidNotAnswer(t *testing.T
 // request after the four already in flight.
 func TestAPassSendsNoRequestTheWorkerCannotWorkOn(t *testing.T) {
 	t.Parallel()
+	t.Run("large_question_model", checkChurnQuestionCount)
+	t.Run("pass_deadline", checkPassSendsNoRequestTheWorkerCannotWorkOn)
+}
+
+func checkPassSendsNoRequestTheWorkerCannotWorkOn(t *testing.T) {
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	var prs []mergewindow.PullRequest
@@ -152,6 +157,42 @@ func TestAPassSendsNoRequestTheWorkerCannotWorkOn(t *testing.T) {
 	}
 }
 
+func checkChurnQuestionCount(t *testing.T) {
+	const (
+		open     = 1026
+		inFlight = 2
+		holders  = 14
+		top      = open - inFlight
+	)
+	bot := &mergewindow.BotFacts{Takes: make(map[int]mergewindow.BotTake, holders)}
+	prs := make([]mergewindow.PullRequest, 0, open)
+	for n := 1; n <= open; n++ {
+		head := fmt.Sprintf("%040x", n)
+		switch {
+		case n > top:
+			prs = append(prs, pull(n, issueAt("ACME", open-n+1), atHead(head)))
+			bot.InFlight = append(bot.InFlight, mergewindow.HeadRef{Number: n, Head: head})
+		case n > top-holders:
+			prs = append(prs, pull(n, issueAt("ACME", open-n+1), atHead(head)))
+			bot.Takes[n] = mergewindow.BotTake{Take: true}
+		default:
+			prs = append(prs, pull(n, issueAt("ACME", 100+n), atHead(head), changesRequested))
+		}
+	}
+	s := window(prs...)
+	s.Repo, s.BaseSHA, s.Bot = mergewindowtest.Repo, strings.Repeat("b", 40), bot
+	// Everyone asks about each other in-flight head. Lower-ranked subjects ask about all the
+	// ranked holders, and each pair of ranked holders contributes one more question.
+	const want = inFlight*(open-1) + (top-holders)*holders + holders*(holders-1)/2
+	if n := len(mergewindow.Needed(s)); n != want {
+		t.Fatalf("a pass for %d open pull requests asks %d questions, want %d", open, n, want)
+	}
+}
+
+// Each pass must finish without advancing the evaluator to its deadline, even when the origin
+// holds its lazy fetch. The next base is installed while older conflict work is paused, after
+// the origin has held that fetch. Pass seven also installs an intermediate base before the hold.
+// Gaps between passes are on the evaluator's clock; only the test watchdog can end a stuck pass.
 func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -186,10 +227,15 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	}
 	commits := []mergewindowtest.ImportedCommit{{Parent: o.SHA("main"), Message: "churn", Files: map[string]string{"churn.txt": churn(0, "")}}}
 	for k := 1; k <= len(gaps)+1; k++ {
+		if k == beforeStall+1 {
+			commits = append(commits, mergewindowtest.ImportedCommit{Parent: fmt.Sprintf("#%d", len(commits)-1),
+				Message: "base before the lazy fetch stalls", Files: map[string]string{"intermediate.txt": "an independent base\n"}})
+		}
 		message := fmt.Sprintf("base %d", k)
-		commits = append(commits, mergewindowtest.ImportedCommit{Parent: fmt.Sprintf("#%d", k-1), Message: message,
+		commits = append(commits, mergewindowtest.ImportedCommit{Parent: fmt.Sprintf("#%d", len(commits)-1), Message: message,
 			Files: map[string]string{"churn.txt": churn(k, message)}})
 	}
+	firstHead := len(commits)
 	for n := 1; n <= wide; n++ {
 		content := fmt.Sprintln(n)
 		files := map[string]string{fmt.Sprintf("f/%d.txt", n): content}
@@ -213,8 +259,10 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	}
 	work := h.Work()
 	shas := o.Import(t, work, commits...)
-	bases, heads := shas[1:len(gaps)+2], shas[len(gaps)+2:]
 	o.Push(t, work, shas[1:]...)
+	bases, heads := shas[1:firstHead], shas[firstHead:]
+	earlyBase := bases[beforeStall]
+	bases = slices.Delete(bases, beforeStall, beforeStall+1)
 	origin := o.ServeStalling(t)
 	blobRefs := make([]string, len(bases))
 	for k, base := range bases {
@@ -247,12 +295,19 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 			mu.Unlock()
 			return
 		}
-		if !p.beforeStall {
-			pausing = nil
+		var startFetch <-chan struct{}
+		select {
+		case <-p.paused:
+			startFetch = p.startFetch
+		default:
+			close(p.paused)
+			if p.startFetch == nil {
+				pausing = nil
+			}
 		}
-		p.ready.Do(func() { close(p.paused) })
 		mu.Unlock()
 		select {
+		case <-startFetch:
 		case <-p.release:
 		case <-testEnd.Done():
 		}
@@ -358,22 +413,39 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	t.Cleanup(moverServer.Close)
 	mover := conflicts.NewClient(moverServer.URL, moverServer.Client())
 	giveUp := testwait.Context(t)
-	move := func(at int) {
+	bothBefore := func(a, b, end <-chan struct{}) bool {
+		for a != nil || b != nil {
+			select {
+			case <-a:
+				a = nil
+			case <-b:
+				b = nil
+			case <-end:
+				return false
+			case <-giveUp.Done():
+				return false
+			}
+		}
+		return true
+	}
+	installed := 0
+	move := func(base string, at int) {
 		t.Helper()
 		q := conflicts.Question{Head: heads[1], Protected: heads[0]}
-		res, err := mover.Conflicts(giveUp, conflicts.Request{Repo: mergewindowtest.Repo, Base: bases[at], Questions: []conflicts.Question{q}})
+		res, err := mover.Conflicts(giveUp, conflicts.Request{Repo: mergewindowtest.Repo, Base: base, Questions: []conflicts.Question{q}})
 		if err != nil {
-			t.Fatalf("the mover's comparison at base %d: %v", at+1, err)
+			t.Fatalf("the mover's comparison at base %d: %v", at, err)
 		}
 		stats, _ := conflicts.Stats(worker, mergewindowtest.Repo)
-		if moves := stats.BaseMoves; len(moves) != at+1 || moves[at].Error != "" {
-			t.Fatalf("after the request at base %d the worker records the base moves %+v, want %d, the last with no error", at+1, moves, at+1)
+		if moves := stats.BaseMoves; len(moves) != installed+1 || moves[installed].Error != "" {
+			t.Fatalf("after the request at base %d the worker records the base moves %+v, want %d, the last with no error", at, moves, installed+1)
 		}
+		installed++
 		if a := res.Answers[0]; a.Question != q || a.Verdict != conflicts.VerdictConflict || !slices.Equal(a.Files, []string{"mover.txt"}) {
-			t.Fatalf("the mover compared #%d with #%d at base %d: %+v, want a conflict in mover.txt", 2, 1, at+1, a)
+			t.Fatalf("the mover compared #%d with #%d at base %d: %+v, want a conflict in mover.txt", 2, 1, at, a)
 		}
 	}
-	move(0)
+	move(bases[0], 1)
 
 	var previouslyMissing []int
 	var previousLateJudged bool
@@ -386,7 +458,10 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		}
 		var p *pausedWork
 		if pass < len(bases) {
-			p = &pausedWork{base: at, beforeStall: pass == beforeStall, paused: make(chan struct{}), release: make(chan struct{})}
+			p = &pausedWork{base: at, paused: make(chan struct{}), release: make(chan struct{})}
+			if pass == beforeStall {
+				p.startFetch = make(chan struct{})
+			}
 			mu.Lock()
 			pausing = p
 			mu.Unlock()
@@ -404,31 +479,19 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 			defer close(done)
 			h.Pass()
 		}()
-		await := func(event <-chan struct{}, witness string) bool {
-			select {
-			case <-event:
-				return true
-			case <-giveUp.Done():
-				return false
-			case <-done:
-				t.Fatalf("pass %d ended before %s", pass, witness)
-				return false
-			}
-		}
-		awaitFetch := func() bool {
-			if !await(hold, "its lazy fetch was held") {
-				return false
-			}
+		releaseHeldFetch := func() {
 			if release := releaseFetch[k]; release != nil {
 				close(release)
 			}
-			return true
 		}
 		if p != nil {
 			func() {
 				defer close(p.release)
-				if p.beforeStall {
-					if !await(p.paused, "its conflict work paused") {
+				if p.startFetch != nil {
+					if !bothBefore(p.paused, nil, done) {
+						if giveUp.Err() == nil {
+							t.Fatalf("pass %d ended before its conflict work paused", pass)
+						}
 						return
 					}
 					select {
@@ -436,43 +499,42 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 						t.Fatalf("pass %d held its lazy fetch before the independent comparison at base %d", pass, pass+1)
 					default:
 					}
-					t.Logf("pass %d: starting the independent comparison at base %d before its lazy fetch stalls", pass, pass+1)
-				} else if !awaitFetch() {
-					return
-				}
-				paused := false
-				select {
-				case <-p.paused:
-					paused = true
-				default:
-				}
-				move(k + 1)
-				if !paused {
-					t.Fatalf("pass %d: the request at base %d started with no conflict work paused", pass, pass+1)
-				}
-				select {
-				case <-done:
-					t.Fatalf("pass %d ended without waiting for its paused conflict work", pass)
-				default:
-				}
-				if p.beforeStall {
+					t.Logf("pass %d: starting the independent comparison at base %d before its lazy fetch stalls (intermediate %s)", pass, pass+1, earlyBase)
+					move(earlyBase, pass+1)
 					select {
 					case <-hold:
 						t.Fatalf("pass %d held its lazy fetch before the independent comparison at base %d finished", pass, pass+1)
 					default:
 					}
 					t.Logf("pass %d: independent comparison finished before its lazy fetch stalled", pass)
+					// Keep the first request paused for the second move; another can now fetch.
+					close(p.startFetch)
+				}
+				if !bothBefore(hold, p.paused, done) {
+					if giveUp.Err() == nil {
+						t.Fatalf("pass %d ended before the origin held its lazy fetch while its conflict work was paused", pass)
+					}
+					return
+				}
+				releaseHeldFetch()
+				move(bases[k+1], pass+1)
+				select {
+				case <-done:
+					t.Fatalf("pass %d ended without waiting for its paused conflict work", pass)
+				default:
 				}
 				t.Logf("pass %d: independent comparison installed base %d (%s) while the earlier request was paused", pass, pass+1, bases[k+1])
 			}()
-		}
-		if p == nil || p.beforeStall {
-			awaitFetch()
+		} else if bothBefore(hold, nil, done) {
+			releaseHeldFetch()
+		} else if giveUp.Err() == nil {
+			t.Fatalf("pass %d ended before its lazy fetch was held", pass)
 		}
 		timedOut := waitForChurnPass(giveUp, done, func() { h.Clock.Advance(5 * time.Minute) })
 		held := origin.Held() - heldBefore
 		took := time.Since(started)
 		mu.Lock()
+		pausing = nil
 		exchanges := requests[base]
 		mu.Unlock()
 		asked := map[conflicts.Question]bool{}
@@ -574,6 +636,9 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 			h.Clock.Advance(gaps[k] * time.Second)
 		}
 	}
+	if installed != len(bases)+1 {
+		t.Fatalf("the worker installed %d bases, want %d including the intermediate base before the hold", installed, len(bases)+1)
+	}
 }
 
 func waitForChurnPass(watchdog context.Context, done <-chan struct{}, advanceClock func()) bool {
@@ -588,9 +653,8 @@ func waitForChurnPass(watchdog context.Context, done <-chan struct{}, advanceClo
 }
 
 type pausedWork struct {
-	base        string
-	beforeStall bool
-	ready       sync.Once
-	paused      chan struct{}
-	release     chan struct{}
+	base       string
+	startFetch chan struct{} // if set, later requests wait here before starting the held fetch
+	paused     chan struct{}
+	release    chan struct{}
 }
