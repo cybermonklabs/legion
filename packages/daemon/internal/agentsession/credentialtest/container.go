@@ -5,6 +5,9 @@
 // PostgreSQL service, pass its LEGION_TEST_PG_DSN in the guest's environment: the
 // container shares loopback with the service, under the CI test Docker's network
 // restrictions. It does not bind-mount the runner or inherit its environment.
+// WithCgroups and WithSystemdInit are opt-in runner probes; ordinary credential
+// tests keep their unprivileged sleep container. Privileged probes require a
+// disposable runner and its isolated test Docker, never a production daemon.
 package credentialtest
 
 import (
