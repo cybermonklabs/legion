@@ -20,10 +20,9 @@ func TestEachProjectRetiresItsOwnStoredParkedAnswerCopies(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		const oldApprovalRetirement = 20261222185553
-		const oldAnswerRetirement = 20261225151321
+		const seedThrough = 20261224053600
 		base := slices.DeleteFunc(all, func(m migrations.Migration) bool {
-			return m.Version == oldApprovalRetirement || m.Version == oldAnswerRetirement
+			return m.Version > seedThrough
 		})
 		if _, err := st.migrate(ctx, base); err != nil {
 			t.Fatal(err)
@@ -186,8 +185,10 @@ func TestEachProjectRetiresItsOwnStoredParkedAnswerCopies(t *testing.T) {
 		if len(peerBefore) != 10 {
 			t.Fatalf("the other project has %d seeded rows, want 10", len(peerBefore))
 		}
-		if _, err := st.Migrate(ctx); err != nil {
+		if applied, err := st.Migrate(ctx); err != nil {
 			t.Fatal(err)
+		} else if applied == 0 {
+			t.Fatal("schema upgrade applied no migrations")
 		}
 		if got := rowsAsText(t, st, peerRows); !slices.Equal(got, peerBefore) {
 			t.Fatalf("schema upgrade changed the other project: got %q, want %q", got, peerBefore)
