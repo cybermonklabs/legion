@@ -53,7 +53,11 @@ func (h *mergeBotRuntime) jobID(run runtimeRun, name string) int64 {
 
 func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 	jobs := []any{}
-	for _, name := range h.jobNames {
+	names := h.jobNames
+	if run.Event == "pull_request" {
+		names = []string{mergebot.CICheck}
+	}
+	for i, name := range names {
 		conclusion := "success"
 		step := "Judge every job of this run"
 		switch name {
@@ -85,8 +89,8 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 				}
 			}
 		}
-		id := h.jobID(run, name)
-		job := map[string]any{"id": id, "name": name, "head_sha": run.SHA, "check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", h.githubURL, runtimeRepo, id), "status": "completed", "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": "completed", "conclusion": conclusion}}}
+		id := run.ID*100 + int64(i)
+		job := map[string]any{"id": id, "name": name, "head_sha": run.SHA, "run_attempt": run.Attempt, "check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", h.githubURL, runtimeRepo, id), "status": "completed", "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": "completed", "conclusion": conclusion}}}
 		jobs = append(jobs, job)
 	}
 	return jobs
