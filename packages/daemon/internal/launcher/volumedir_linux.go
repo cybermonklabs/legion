@@ -74,13 +74,19 @@ func openElementAt(parent int, name, path string) (int, error) {
 }
 
 func removeEntryAt(dir *os.File, name string, names []byte) error {
-	removal := treeRemoval{names: names}
-	return removal.remove(int(dir.Fd()), name)
+	removal := treeRemoval{names: names, beforeRemoveDir: nil}
+	return removal.removeAt(dir, name)
 }
 
 type treeRemoval struct {
-	names      []byte
-	orderNames func([]string)
+	names                []byte
+	betweenUnlinkAndOpen func(name string)
+	beforeRemoveDir      func(name string) error
+	orderNames           func([]string)
+}
+
+func (r *treeRemoval) removeAt(dir *os.File, name string) error {
+	return r.remove(int(dir.Fd()), name)
 }
 
 func (r *treeRemoval) remove(parent int, name string) error {
@@ -90,8 +96,8 @@ func (r *treeRemoval) remove(parent int, name string) error {
 	if err := unlinkRetrying(parent, name, 0); err == nil || errors.Is(err, syscall.ENOENT) {
 		return nil
 	}
-	if betweenUnlinkAndOpen != nil {
-		betweenUnlinkAndOpen(name)
+	if r.betweenUnlinkAndOpen != nil {
+		r.betweenUnlinkAndOpen(name)
 	}
 	fd, err := openElementAt(parent, name, name)
 	switch {
@@ -110,10 +116,6 @@ func (r *treeRemoval) remove(parent int, name string) error {
 	return under(name, err)
 }
 
-var beforeRemoveDir func(name string) error
-
-var betweenUnlinkAndOpen func(name string)
-
 const volumeRemovalPasses = 2
 
 var errStillFilling = fmt.Errorf("names were still appearing in it after %d passes over its names", volumeRemovalPasses)
@@ -129,8 +131,8 @@ func (r *treeRemoval) removeDir(parent int, name string, fd int) error {
 			if refused != nil {
 				return &quotedPathError{op: "unlinkat", err: refused}
 			}
-			if beforeRemoveDir != nil {
-				err = beforeRemoveDir(name)
+			if r.beforeRemoveDir != nil {
+				err = r.beforeRemoveDir(name)
 			}
 			if err == nil {
 				err = unlinkRetrying(parent, name, unix.AT_REMOVEDIR)

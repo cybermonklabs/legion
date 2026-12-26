@@ -95,7 +95,7 @@ func (k *controllerKeeper) keep() error {
 	token := k.token()
 	m, release, created, err := k.supervisor.Create(ctx, supervise.Claim{
 		Token: token, Project: k.project, Role: claim.RoleController, State: supervise.StateQueued,
-	}, "")
+	})
 	if err != nil {
 		return fmt.Errorf("create the controller's claim: %w", err)
 	}

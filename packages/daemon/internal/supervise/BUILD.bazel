@@ -68,6 +68,7 @@ go_library(
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
         "//packages/daemon/internal/workerevent",
+        "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "@com_github_google_uuid//:uuid",
     ],

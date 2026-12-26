@@ -51,6 +51,11 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err := e.closeCheckOfARunThatLeft(ctx, tx, issue, status); err != nil {
 		return err
 	}
+	if record.VerificationParked(issue) {
+		if err := e.resumeChecks(ctx, tx, issue); err != nil {
+			return err
+		}
+	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		if issue.Lingers() {
 			plan, err := e.retroAtClose(ctx, tx, issue, status)

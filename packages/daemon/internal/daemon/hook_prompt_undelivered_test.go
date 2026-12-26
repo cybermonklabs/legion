@@ -113,7 +113,7 @@ func failedClaim(t *testing.T, sup *supervisor, role claim.Role) {
 	t.Helper()
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role),
 		Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: role, Generation: 1, ServingGeneration: 1,
-		State: supervise.StateFailed}, ""); err != nil {
+		State: supervise.StateFailed}); err != nil {
 		t.Fatalf("create the failed %s's claim: %v", role, err)
 	}
 }
@@ -122,7 +122,7 @@ func requireSays(t *testing.T, body string, words ...string) {
 	t.Helper()
 	for _, word := range words {
 		if !strings.Contains(body, word) {
-			t.Fatalf("the message on the issue is\n\t%s\nwant it to say %q", body, word)
+			t.Fatalf("the comment on the issue is\n\t%s\nwant it to say %q", body, word)
 		}
 	}
 }
@@ -150,7 +150,7 @@ func TestAHookPromptNoSessionHoldsWaitsForTheRoleInsideTheHour(t *testing.T) {
 		t.Fatalf("the row's last error is %q, want the wait for a session to hold the role", waited)
 	}
 	if posted := issueMessages(t, pool); len(posted) != 0 {
-		t.Fatalf("messages on the issue = %q, want none inside the hour", posted)
+		t.Fatalf("comments on the issue = %q, want none inside the hour", posted)
 	}
 }
 
@@ -169,9 +169,9 @@ func TestAHookPromptNoSessionHeldForAnHourEndsWithAMessageOnTheIssue(t *testing.
 	}
 	held := heldMessages(t, pool)
 	if len(held) != 1 {
-		t.Fatalf("messages on the issue = %+v, want one", held)
+		t.Fatalf("comments on the issue = %+v, want one", held)
 	}
-	t.Logf("the message on the issue: %s", held[0].body)
+	t.Logf("the comment on the issue: %s", held[0].body)
 	requireSays(t, held[0].body, "Legion hook prompts to the implementer of LEGION-208 were not delivered.",
 		"Legion hook back-to-implementing fired at 3 moves back: reviewing to implementing.",
 		"the hour after the hook fired passed and no session of the implementer took it", firedHook.Prompt,
@@ -227,7 +227,7 @@ func TestAHookPromptToARoleThatIsNotComingEndsAtOnceWithAMessageOnTheIssue(t *te
 				t.Fatalf("hook-prompt rows left = %d, want the row finished at once", left)
 			}
 			if len(posted) != 1 {
-				t.Fatalf("messages on the issue = %q, want one", posted)
+				t.Fatalf("comments on the issue = %q, want one", posted)
 			}
 			requireSays(t, posted[0], "Legion hook back-to-implementing", "LEGION-208",
 				"the implementer's claim "+tc.ended+", so no session of it will hold the role again", firedHook.Prompt)
@@ -284,9 +284,9 @@ func TestTheHookPromptsOfOneRoleThatEndWithinAnHourShareOneMessage(t *testing.T)
 
 	drainAt(t, restarted, 61*time.Minute, "the end of the implementer's hour")
 	if len(posted.messages) != 1 {
-		t.Fatalf("Dispatch was posted %d messages at the end of the implementer's hour, want one: %q", len(posted.messages), posted.messages)
+		t.Fatalf("Dispatch was posted %d comments at the end of the implementer's hour, want one: %q", len(posted.messages), posted.messages)
 	}
-	t.Logf("the message posted on the issue: %s", posted.messages[0])
+	t.Logf("the comment posted on the issue: %s", posted.messages[0])
 	requireSays(t, posted.messages[0], "Legion hook prompts to the implementer of LEGION-208 were not delivered.",
 		"Legion hook back-to-implementing fired", firedHook.Prompt, "Legion hook review-loop fired", loopHook.Prompt)
 	if held = heldMessages(t, pool); len(held) != 1 || !strings.Contains(held[0].body, testerHook.Prompt) {
@@ -303,6 +303,46 @@ func TestTheHookPromptsOfOneRoleThatEndWithinAnHourShareOneMessage(t *testing.T)
 		t.Fatalf("the outbox holds %+v, want the tester's message and a new one for the implementer naming its third prompt alone", held)
 	}
 	requireDueAt(t, held[1], third.Add(time.Hour), "the implementer's second message")
+}
+
+func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	runner, _, pool, publisher, topic := unheldHookRunner(t)
+	recordedQueuedClaim(t, runner, claim.RoleImplementer)
+	hookRowMadeAt(t, runner, pool, firedHook, time.Now().Add(-time.Minute))
+
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("the row's first attempt: %v", err)
+	}
+	if attempts, _ := publisher.snapshot(); attempts != 0 {
+		t.Fatalf("the first attempt published %d times, want none: it wakes the released pod and waits", attempts)
+	}
+	for step := 1; step <= 2; step++ {
+		drainAt(t, runner, time.Duration(step)*time.Minute, "a retry before the claim")
+		if attempts, delivered := publisher.snapshot(); attempts != step || len(delivered) != 0 {
+			t.Fatalf("after retry %d: %d publishes, %d delivered; want %d refused publishes", step, attempts, len(delivered), step)
+		}
+		if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 1 {
+			t.Fatalf("after retry %d: hook-prompt rows left = %d, want the row still waiting", step, left)
+		}
+	}
+	publisher.setAbsent()
+	drainAt(t, runner, 3*time.Minute, "the attempt after the claim")
+
+	attempts, delivered := publisher.snapshot()
+	if attempts != 3 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != firedHook.Message("LEGION-208") {
+		t.Fatalf("%d publishes delivered %+v, want the prompt delivered once to %s on the third", attempts, delivered, topic)
+	}
+	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
+		t.Fatalf("hook-prompt rows left = %d, want the row finished", left)
+	}
+	if posted := issueMessages(t, pool); len(posted) != 0 {
+		t.Fatalf("comments on the issue = %q, want none: the prompt was delivered", posted)
+	}
+	if resumes := podResumes(t, pool, "LEGION-208"); resumes != 1 {
+		t.Fatalf("recorded resumes = %d, want the one wake the row's first attempt took", resumes)
+	}
 }
 
 func undeliveredNotices(t *testing.T, pool *store.Pool, publisher *holderPublisher) []string {
@@ -455,4 +495,13 @@ func TestARestartedDaemonKeepsARefusedWorkBackInsideItsHour(t *testing.T) {
 			})
 		}
 	}
+}
+
+func podResumes(t *testing.T, pool *store.Pool, issue string) int {
+	t.Helper()
+	var resumes int
+	if err := pool.QueryRow(context.Background(), `select count(*) from pod_resumes where issue = $1`, issue).Scan(&resumes); err != nil {
+		t.Fatalf("read the resumes of %s: %v", issue, err)
+	}
+	return resumes
 }

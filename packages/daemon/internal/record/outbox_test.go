@@ -1527,6 +1527,16 @@ func TestAPostWritesEachPartyAddressSoItMentionsNobody(t *testing.T) {
 		{"Read [notes](dispatch://agent/ses_a/artifact/notes-md).", "Read [notes](dispatch://agent/ses_a/artifact/notes-md)."},
 		{"Open https://example.test/next?to=dispatch://agent/ses_a now.", "Open https://example.test/next?to=dispatch://agent/ses_a now."},
 		{"`dispatch://agent/ses_a and <b title=\"dispatch://role/r\">", "`dispatch\\://agent/ses_a and <b title=\"dispatch\\://role/r\">"},
+		{"Ask [@O'Connor](dispatch://person/o'connor@example.co.uk)now.", `Ask [@O'Connor](dispatch\://person/o'connor@example.co.uk)now.`},
+		{"Ask [O'Connor](dispatch://person/o'connor@example.co.uk).", `Ask [O'Connor](dispatch\://person/o'connor@example.co.uk).`},
+		{"Bad [@O'Connor](dispatch://person/o'connor@example.co.uk.)", `Bad [@O'Connor](dispatch\://person/o'connor@example.co.uk.)`},
+		{"[@O'Connor](dispatch://person/o'connor@example.co.uk) and [@D'Arcy](dispatch://person/d'arcy@example.co.uk)",
+			`[@O'Connor](dispatch\://person/o'connor@example.co.uk) and [@D'Arcy](dispatch\://person/d'arcy@example.co.uk)`},
+		{"Ask dispatch://person/o'connor@example.co.uk now.", "Ask dispatch://person/o'connor@example.co.uk now."},
+		{"Ask [@O'Connor](dispatch://person/o'connor@example.co.uk \"x\").", "Ask [@O'Connor](dispatch://person/o'connor@example.co.uk \"x\")."},
+		{"Bad [@O'Connor](dispatch://person/o'connor@example.co.uk", "Bad [@O'Connor](dispatch://person/o'connor@example.co.uk"},
+		{"(ask [@Alice](dispatch://person/alice@example.com)'s)", `(ask [@Alice](dispatch\://person/alice@example.com)'s)`},
+		{"[@A](dispatch://person/alice@example.com's)", `[@A](dispatch\://person/alice@example.com's)`},
 	} {
 		marker := messageSeparator + MessageMarker(7)
 		if got := (MessagePost{Body: tc.body}).Posted(7); got != tc.want+marker {

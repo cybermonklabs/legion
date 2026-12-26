@@ -2897,6 +2897,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	switch payload.Op {
 	case "start":
+		if checkerStart(payload) && record.VerificationParked(issue) {
+			r.log.Info("outbox checker start of an issue parked in verifying; finished without acting", "row", row.ID,
+				"issue", issue.Key, "status", issue.Status, "role", payload.Role, "look", payload.CheckLook)
+			return r.owedRowDropped(ctx, issue.Key, payload)
+		}
 		if workflowStart(payload) {
 			if record.OutOfWorkflow(issue.Status) {
 				r.log.Info("outbox start of an issue that has left the workflow; finished without acting", "row", row.ID,
@@ -3007,13 +3012,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			var releaseCreated func()
 			machine, releaseCreated, _, err = r.supervisor.Create(ctx, supervise.Claim{
 				Token: token, Project: r.project, Tree: issue.Tree, Issue: issue.Key, Role: payload.Role, State: supervise.StateQueued,
-			}, "")
+			})
 			if err != nil {
 				return r.checkLookStartError(ctx, row, issue, check, fmt.Errorf("create claim %s: %w", token, err))
 			}
 			defer releaseCreated()
-			if workflowStart(payload) {
-				left, err := r.leftWithUnstartedClaims(ctx, issue.Key)
+			if workflowStart(payload) || checkerStart(payload) {
+				left, err := r.leftWithUnstartedClaims(ctx, issue.Key, checkerStart(payload))
 				if err != nil {
 					return err
 				}
@@ -3298,13 +3303,18 @@ func (r *outbox) claimsOfIssueWhere(issue string, keeps func(supervise.Claim) bo
 	return machines
 }
 
-func (r *outbox) leftWithUnstartedClaims(ctx context.Context, issue string) (bool, error) {
+func (r *outbox) leftWithUnstartedClaims(ctx context.Context, issue string, checker bool) (bool, error) {
 	unstarted := r.claimsOfIssueWhere(issue, supervise.Claim.Unstarted)
 	if len(unstarted) == 0 {
 		return false, nil
 	}
 	var stands bool
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if checker {
+			at, status, found, err := store.IssuePhaseAndStatusForShare(ctx, tx, issue)
+			stands = found && !record.VerificationParked(record.Issue{Phase: at, Status: status})
+			return err
+		}
 		var err error
 		stands, err = store.StandsForUnstartedClaim(ctx, tx, issue, record.OutOfWorkflow)
 		return err

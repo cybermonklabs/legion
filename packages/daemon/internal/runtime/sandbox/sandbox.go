@@ -849,6 +849,17 @@ func (r *Runtime) stopFrame(generation uint64) shimwire.LauncherStop {
 	}
 }
 
+const issueRoleReleaseGrace = 3 * time.Second
+
+func (r *Runtime) releaseStop(s runtime.SandboxLocator) shimwire.LauncherStop {
+	stop := r.stopFrame(s.Generation)
+	if s.Container == runtime.IssuePodContainer {
+		stop.ID = "release-" + stop.ID
+		stop.GraceMs = min(stop.GraceMs, int(issueRoleReleaseGrace.Milliseconds()))
+	}
+	return stop
+}
+
 const daemonSuspendedAct = "the daemon suspended the pod's sandbox"
 
 const daemonDeletedAct = "the daemon deleted the pod's sandbox"

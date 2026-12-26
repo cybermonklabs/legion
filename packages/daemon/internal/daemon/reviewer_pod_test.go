@@ -204,7 +204,7 @@ func TestHeldRoleMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 			live := liveClaim(1, token, sup.deps.PluginContract)
 			live.Token, live.Project, live.Tree, live.Issue, live.Role = token, "legion", "LEGION-208", "LEGION-208", role
 			live.State, live.ReviewLaunchHead, live.ReviewLaunchGeneration = supervise.StateIdle, "sha-2", live.Generation
-			if _, _, err := createPinnedForTest(t, sup, t.Context(), live, ""); err != nil {
+			if _, _, err := createPinnedForTest(t, sup, t.Context(), live); err != nil {
 				t.Fatal(err)
 			}
 			message := record.RoleMessage{Role: string(token), Body: "Review the current head sha-2."}
@@ -238,7 +238,7 @@ func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 	failed := liveClaim(1, token, sup.deps.PluginContract)
 	failed.Token, failed.Project, failed.Tree, failed.Issue, failed.Role = token, "legion", "LEGION-208", "LEGION-208", "critic"
 	failed.State = supervise.StateFailed
-	if _, _, err := createPinnedForTest(t, sup, t.Context(), failed, ""); err != nil {
+	if _, _, err := createPinnedForTest(t, sup, t.Context(), failed); err != nil {
 		t.Fatal(err)
 	}
 	message := record.RoleMessage{Role: string(token), Body: "Review the current head sha-2."}
@@ -339,7 +339,7 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 	live := liveClaim(1, numbered, sup.deps.PluginContract)
 	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = numbered, "legion", key, key, "critic", supervise.StateIdle
 	live.ReviewLaunchHead, live.ReviewLaunchGeneration = "sha-1", live.Generation
-	machine, _, err := createPinnedForTest(t, sup, ctx, live, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, live)
 	if err != nil {
 		t.Fatalf("create critic-2's claim: %v", err)
 	}

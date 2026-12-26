@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	cutoverNewSchema = 20261224143259
+	cutoverNewSchema = 20261226031330
 	cutoverRoot      = "LEGION-880"
 	cutoverLauncher  = "LEGION-881"
 	cutoverRoles     = "LEGION-882"
@@ -222,6 +222,24 @@ func (r *sandboxCutoverUpgrade) upgrade() {
 	if err := r.st.Pool().QueryRow(ctx, `select exists (select 1 from schema_version where version = $1::bigint)`,
 		cutoverNewSchema).Scan(&applied); err != nil || !applied {
 		r.t.Fatalf("cutover migration %d is recorded = %t (error: %v)", cutoverNewSchema, applied, err)
+	}
+	for _, tc := range []struct {
+		issue string
+		want  []string
+	}{
+		{cutoverLauncher, []string{"issue_suspend"}},
+		{cutoverRoles, []string{"supervise", "supervise", "issue_suspend"}},
+	} {
+		rows, err := r.st.Pool().Query(ctx, `select kind from outbox where issue = $1
+			and payload->>'podUid' = $2
+			and (kind = 'issue_suspend' or kind = 'supervise' and payload->>'op' = 'end_session')
+			order by id`, tc.issue, cutoverPod(tc.issue))
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		if got, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || !slices.Equal(got, tc.want) {
+			r.t.Fatalf("before boot, %s has converted close rows %q (read error %v), want %q", tc.issue, got, err, tc.want)
+		}
 	}
 	if err := r.st.RetireAtBoot(ctx, "LEGION"); err != nil {
 		r.t.Fatalf("retire the project's own obsolete work at its boot: %v", err)

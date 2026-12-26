@@ -46,7 +46,7 @@ func TestProjectReleaseDeletesThePodOfAnIdleReviewerAndOfAReviewerInATurnAtTheBo
 			token := mustClaimToken(t, issue, claim.RoleReviewer)
 			if _, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{Token: token, Project: "legion",
 				Tree: issue, Issue: issue, Role: claim.RoleReviewer, Generation: 1, Session: "ses_reviewer",
-				State: state, Locator: workingPane(token), ActivityAt: time.Now()}, ""); err != nil {
+				State: state, Locator: workingPane(token), ActivityAt: time.Now()}); err != nil {
 				t.Fatal(err)
 			}
 			pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: pod, Kind: runtime.ProjectSandboxIssue,
@@ -84,7 +84,7 @@ func TestProjectReleaseWaitsForATurnThatStartsDuringItsActivityReadUntilTheRoleI
 		token := mustClaimToken(t, issue, role)
 		if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion",
 			Tree: issue, Issue: issue, Role: role, Generation: 1, Session: "ses_" + string(role),
-			State: supervise.StateReady, Locator: workingPane(token), ActivityAt: reported}, ""); err != nil {
+			State: supervise.StateReady, Locator: workingPane(token), ActivityAt: reported}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -157,7 +157,7 @@ func TestProjectReleaseDeletesThePodOfAStoppedClaimThatFailedOrRetired(t *testin
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 			if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
-				Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: ended}, ""); err != nil {
+				Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: ended}); err != nil {
 				t.Fatal(err)
 			}
 			records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1),
@@ -187,7 +187,7 @@ func TestAFinishedProjectReleaseKeepsItsMarkHeld(t *testing.T) {
 	ctx := context.Background()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleImplementer), Project: "legion",
-		Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
+		Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, State: supervise.StateQueued}); err != nil {
 		t.Fatal(err)
 	}
 	mark := &projectRelease{}
@@ -223,7 +223,7 @@ func releaseTheController(t *testing.T, records *releaseRecord, pods *releasePod
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	controller := claim.ControllerToken("legion")
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: controller, Project: "legion", Role: claim.RoleController,
-		Session: "ses_controller", State: supervise.StateQueued, ProjectReleaseStopped: true}, ""); err != nil {
+		Session: "ses_controller", State: supervise.StateQueued, ProjectReleaseStopped: true}); err != nil {
 		t.Fatal(err)
 	}
 	records.claims = sup.deps.Store.(*outboxClaimStore)
@@ -364,7 +364,7 @@ func TestProjectReleaseKeepsAFarSidesErrorTextAsTheStoreKeepsIt(t *testing.T) {
 				sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 				token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 				if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
-					Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateQueued}, ""); err != nil {
+					Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateQueued}); err != nil {
 					t.Fatal(err)
 				}
 				records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1),
