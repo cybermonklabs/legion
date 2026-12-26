@@ -220,15 +220,17 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 			return false, err
 		}
 		return true, e.everyClaim(ctx, tx, issue, "end_session", true, fmt.Sprintf("%s is %s", issue.Key, fact.Status))
-	case record.VerificationParked(issue) && fact.Status == "todo" && fact.ActorSession == "":
-		issue.Status = PhaseStatus(phase.Verifying)
-		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
-			return false, err
+	case resumesPark(issue, fact):
+		if fact.Status == "todo" {
+			issue.Status = PhaseStatus(phase.Verifying)
+			if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
+				return false, err
+			}
+			if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
+				return false, err
+			}
 		}
 		if err := e.store.OpenFlowRun(ctx, tx, issue, e.now(), "resume", false); err != nil {
-			return false, err
-		}
-		if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
 			return false, err
 		}
 		if err := e.resumeChecks(ctx, tx, issue); err != nil {
@@ -237,6 +239,10 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		return true, e.askCloseRead(ctx, tx, issue)
 	}
 	return false, nil
+}
+
+func resumesPark(issue record.Issue, fact intake.DispatchIssue) bool {
+	return record.VerificationParked(issue) && fact.Status != "" && !record.OutOfWorkflow(fact.Status)
 }
 
 func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
@@ -252,6 +258,9 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 			return false, err
 		}
 	} else {
+		if resumesPark(issue, fact) {
+			return false, nil
+		}
 		waiting := claim.IsTreeRoot(issue.Key, issue.Tree) && issue.AwaitingPerson() && !issue.Lingers()
 		if admitted, err := record.TreeRunning(ctx, e.store, tx, issue, e.cfg.Steps); err != nil || !admitted && !waiting {
 			return false, err

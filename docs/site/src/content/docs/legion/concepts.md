@@ -97,7 +97,8 @@ The daemon also wakes it when an admission slot frees and on a timer, every
 `controller_wake_interval_seconds` (an hour by default), and on its first turn of each UTC day the
 controller posts a report on what Legion finished, closed and is running. That same timer runs the
 daemon's status repair, which puts back the Dispatch status of any issue Legion works whose status
-is not the status of the phase it stands in, so a longer interval slows that repair as well. A free
+is not the status of the phase it stands in, except a status of an issue in `verifying` that the
+daemon took as it is, so a longer interval slows that repair as well. A free
 slot is never a reason for the controller to take an issue: it takes only what a person hands over
 and the clear defects Legion's agents report.
 
@@ -1205,9 +1206,10 @@ Work that is owed after the merge and is no defect is a check of the Verificatio
 Legion keeps no second list.
 When merged work awaits verification, Legion sets back an agent session's `done`, `backlog`,
 `icebox` or `triage`, even when that session has no claim in the tree. The controller can pause
-verification with `backlog` or `icebox`. The pause keeps the agreed checks, and `todo` resumes
-verification. A controller cannot mark merged work done. The owning architect's `done` on a merged
-child is also set back.
+verification with `backlog` or `icebox`. The pause keeps the agreed checks, and `todo`, or any
+move to another status of the workflow that Legion does not set back, resumes verification; that
+other status stands. A controller cannot mark merged work done. The owning architect's `done` on a
+merged child is also set back.
 A child held with its task stopped before its merge does not await its merge, so the merge moves it
 nowhere, and its owning architect's `done` then stands it in `verifying` at that merge, where its
 checks decide its close.
@@ -1396,6 +1398,9 @@ A requirement observed as not met is a `fail`.
 A check closed as not run is no pass, so the issue stays open, and its owning architect is told
 once.
 After that, each result recorded for a check without a pass opens one more look.
+While the controller has paused verification with `backlog` or `icebox`, no look starts.
+A last look that ends during the pause leaves the check open rather than closing it as not run.
+`todo`, or any other move out of the pause, such as a person's `done` or `triage`, then starts the look the pause held back, woken by a result recorded during the pause if one came; a wake or bound the pause dropped comes due again.
 `legion state` prints how many checks
 are open and the oldest of them, with when its next look is due.
 
