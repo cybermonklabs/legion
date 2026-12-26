@@ -76,6 +76,11 @@ func storedClaimIn(ctx context.Context, tx pgx.Tx, claims *store.Store, project 
 	return c, found, nil
 }
 
+func (w *workflowRuntime) finalWriteStarted(key record.LaunchKey) bool {
+	r := w.outboxWake.Load()
+	return r != nil && r.supervisor != nil && r.supervisor.finals.started(key)
+}
+
 const noTotalsLine = "workflow: a read of an agent's calls gave no totals"
 
 func (w *workflowRuntime) openTotals(ctx context.Context) workflow.TotalsWindow {
@@ -165,12 +170,16 @@ func (w *workflowRuntime) readTotalsWithin(clock supervise.Clock, agents []claim
 			pending[write.key] = true
 		}
 		for _, launch := range launches {
-			key := record.LaunchKey{Claim: launch.token, Generation: launch.generation}
 			switch {
 			case launch.err != nil:
+				generation := launch.totals.Generation
+				if generation == 0 {
+					generation = launch.generation
+				}
 				reason := totalsFailure(launch.err)
-				w.logNoTotals(launch.token, launch.generation, reason, launch.at.Sub(started))
+				w.logNoTotals(launch.token, generation, reason, launch.at.Sub(started))
 				if finalsFollow(launch.err) {
+					key := record.LaunchKey{Claim: launch.token, Generation: generation}
 					if !pending[key] {
 						follow = append(follow, sup.finals.expect(key))
 					}
@@ -178,9 +187,8 @@ func (w *workflowRuntime) readTotalsWithin(clock supervise.Clock, agents []claim
 				} else if reason == "no connection" {
 					gone = append(gone, launch.token)
 				}
-			case launch.totals.Generation != launch.generation:
-				w.logNoTotals(launch.token, launch.generation, "another launch answered", launch.at.Sub(started))
 			default:
+				key := record.LaunchKey{Claim: launch.token, Generation: launch.totals.Generation}
 				reads[key] = record.LaunchRead{Totals: launch.totals.Totals, At: launch.at}
 			}
 		}

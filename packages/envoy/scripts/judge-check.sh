@@ -9,6 +9,8 @@ ENVOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 . "$SCRIPT_DIR/lib/exec-env.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/rig-banner.sh
 . "$SCRIPT_DIR/lib/rig-banner.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/await.sh
+. "$SCRIPT_DIR/lib/await.sh"
 CHECK_NAME=judge-check
 # shellcheck source-path=SCRIPTDIR source=lib/check-stack.sh
 . "$SCRIPT_DIR/lib/check-stack.sh"
@@ -92,10 +94,7 @@ cleanup() {
 		echo "judge-check: stop it with kill $STACK_PID, which drops its databases" >&2
 		return
 	fi
-	if [ -n "$STACK_PID" ] && kill -0 "$STACK_PID" 2>/dev/null; then
-		kill "$STACK_PID" 2>/dev/null || true
-		wait "$STACK_PID" 2>/dev/null || true
-	fi
+	stack_stop
 	if [ "$KEEP_STACK" = true ]; then
 		echo "judge-check: work directory kept at $WORK_DIR" >&2
 	else
@@ -186,9 +185,8 @@ stop_stack() {
 	EXTRA_BROKER_PIDS=()
 	if [ -n "$STACK_PID" ] && kill -0 "$STACK_PID" 2>/dev/null; then
 		echo "judge-check: stopping the stack..." >&2
-		kill "$STACK_PID" 2>/dev/null || true
-		wait "$STACK_PID" 2>/dev/null || true
 	fi
+	stack_stop
 	STACK_PID=""
 }
 
@@ -505,7 +503,7 @@ forge_judged_approval() {
 }
 
 airlock_refusal_holds() {
-	BROKER_LOG_LINE="$(jq -Rc --arg text "$1" 'fromjson? | select(.message == "broker: answer refused" and .caller_class == "airlock" and ((.reason // "") | contains($text)))' "${BROKER_LOGS[@]}" 2>/dev/null | tail -n 1 | tr -d '\n' || true)"
+	BROKER_LOG_LINE="$(jq -Rc --arg text "$1" 'fromjson? | objects | select(.message == "broker: answer refused" and .caller_class == "airlock" and ((.reason // "") | contains($text)))' "${BROKER_LOGS[@]}" 2>/dev/null | tail -n 1 | tr -d '\n' || true)"
 	[ -n "$BROKER_LOG_LINE" ]
 }
 
@@ -1650,7 +1648,7 @@ k8j_reread() {
 }
 
 k8j_refused() {
-	jq -Rc --arg s "$1" 'fromjson? | select(.message == "agent secret policy refused" and ((.name // "") | endswith($s)))' "${BROKER_LOGS[@]}" 2>/dev/null | tail -n 1 || true
+	jq -Rc --arg s "$1" 'fromjson? | objects | select(.message == "agent secret policy refused" and ((.name // "") | endswith($s)))' "${BROKER_LOGS[@]}" 2>/dev/null | tail -n 1 || true
 }
 
 k8j_judged() { curl -sS "$AGENT_SECRETS_URL/v1/settings" | jq -r --arg n "$1" '.judge_keys[$n].seconds // ""'; }

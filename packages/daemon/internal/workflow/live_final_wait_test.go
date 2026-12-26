@@ -363,3 +363,141 @@ func TestAClosingFactReadsAWorkerWhoseRunAppearsAfterSampling(t *testing.T) {
 		})
 	}
 }
+
+func TestAnEndFactAwaitsTheFinalOfALaunchSupersededAfterSampling(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := migratedPool(t)
+	const issue = "LEGION-208"
+	seedAt(t, pool, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: issue, Project: "LEGION", Title: "root", Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
+	agent := seedPhaseWorker(t, pool, issue, claim.RoleImplementer, "")
+	run := claimRunOf(t, pool, issue, 1, agent)
+	seedPR(t, pool, record.PullRequest{Issue: issue, Repo: "acme/widgets", Number: 42, Branch: run.Branch,
+		State: record.PullRequestOpen, HeadSHA: headOne, CheckedHead: headOne})
+
+	records := record.NewStore()
+	launch := func(generation uint64) record.LaunchKey {
+		return record.LaunchKey{Claim: agent, Generation: generation}
+	}
+	read := func(sequence uint64, after time.Duration, counts ...shimwire.ModelCount) record.LaunchRead {
+		totals := totalsOf(modelA, counts...)
+		totals.Read = sequence
+		return record.LaunchRead{Totals: *totals, At: run.StartedAt.Add(after)}
+	}
+	baseline := read(1, 0, calls(modelA, 1))
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		if err := records.KeepStartTotals(ctx, tx, run.Ref, record.StartTotals{
+			Generation: 2, Live: true, Read: &baseline, FromZero: 3,
+		}); err != nil {
+			return err
+		}
+		if err := records.KeepRead(ctx, tx, launch(2), baseline); err != nil {
+			return err
+		}
+		if err := records.KeepFinal(ctx, tx, launch(2), read(2, time.Second, calls(modelA, 1)), ""); err != nil {
+			return err
+		}
+		if err := records.KeepLaunch(ctx, tx, launch(3), ""); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update claims set generation = 3, locator = '{}'::jsonb where token = $1`, string(agent))
+		return err
+	})
+
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine.cfg.Clock = func() time.Time { return run.StartedAt.Add(time.Minute) }
+	var snapshot record.LaunchRead
+	sampled := false
+	engine.cfg.ReadTotals = func(ctx context.Context, agents []claim.Token) (FactReads, FactPendingFinals) {
+		if sampled || !slices.Contains(agents, agent) {
+			t.Fatalf("fact sampler called again (%t) or missing its worker %s in %v", sampled, agent, agents)
+		}
+		sampled = true
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			current, err := records.AgentLaunchNow(ctx, tx, agent)
+			if err != nil {
+				return err
+			}
+			middle := current.At(3)
+			if current.Generation != 3 || !current.Live || middle == nil || middle.Newest != nil || middle.Final != nil {
+				return fmt.Errorf("at sampling the worker held %+v, want live launch 3 with no kept read or final", current)
+			}
+			snapshot = read(1, 2*time.Second, calls(modelA, 1))
+			if _, err := tx.Exec(ctx, `update claims set generation = 4 where token = $1`, string(agent)); err != nil {
+				return err
+			}
+			return records.KeepFinal(ctx, tx, launch(4), read(1, 3*time.Second), "")
+		})
+		return FactReads{launch(3): snapshot}, nil
+	}
+	got := complete(t, pool, engine, "superseded-final-end", intake.HandoffComplete{
+		Issue: issue, Generation: run.Ref.Generation(), Task: run.Ref.Task().String(), Role: run.Role, Claim: agent,
+		Entry: run.Entry.Entry, Commit: headOne, HandoffRecord: "implementation", HandoffVersion: 1,
+	})
+	if got.Refusal != nil || got.Duplicate || !sampled {
+		t.Fatalf("settle the implementation handoff: result %+v, sampled worker %t", got, sampled)
+	}
+
+	stepID := run.Kept.ID
+	writes := func() []record.StepRecord {
+		return slices.DeleteFunc(stepWrites(t, pool, issue), func(write record.StepRecord) bool {
+			return write.ID != stepID
+		})
+	}
+	before := writes()
+	if len(before) != 1 || !isEnd(before[0]) {
+		t.Fatalf("handoff wrote %+v, want one end of step %s", before, stepID)
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		stored, err := records.AgentLaunches(ctx, tx, agent, 2)
+		if err != nil {
+			return err
+		}
+		middle := stored.At(3)
+		if stored.Generation != 4 || middle == nil || !reflect.DeepEqual(middle.Newest, &snapshot) || middle.Final != nil {
+			return fmt.Errorf("after settlement at launch %d, launch 3 is %+v, want current launch 4 and the sampled read without a final",
+				stored.Generation, middle)
+		}
+		return nil
+	})
+	var awaited []int64
+	err := pool.QueryRow(ctx, `select awaits from step_late_counts where id = $1 and issue = $2 and agent = $3`,
+		stepID, issue, string(agent)).Scan(&awaited)
+	if err != nil && err != pgx.ErrNoRows {
+		t.Fatalf("read the late count of step %s: %v", stepID, err)
+	}
+	if !slices.Equal(awaited, []int64{3}) {
+		t.Errorf("step %s awaits launches %v after settlement with answers %v, want only launch 3",
+			stepID, awaited, before[0].Answers)
+	}
+
+	if err := store.Transact(ctx, pool, engine.CountLateFinal); err != nil {
+		t.Fatalf("count with only launches 2 and 4 finalized: %v", err)
+	}
+	if got := writes(); len(got) != 1 {
+		t.Errorf("finals for launches 2 and 4 left %d writes of step %s while launch 3 was still missing, want only the end",
+			len(got), stepID)
+	}
+
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return records.KeepFinal(ctx, tx, launch(3), read(2, 4*time.Second, calls(modelA, 2)), "")
+	})
+	if err := store.Transact(ctx, pool, engine.CountLateFinal); err != nil {
+		t.Fatalf("count the late final of launch 3: %v", err)
+	}
+	after := writes()
+	want := answered(record.ModelCalls{Model: modelA, Calls: 2})
+	if len(after) != 2 {
+		t.Errorf("after launch 3's two-call final, step %s has %d outbox writes, want its end and a correction", stepID, len(after))
+	} else if !reflect.DeepEqual(after[1].Answers, want) {
+		t.Errorf("the correction of step %s has answers %v, want %v", stepID, after[1].Answers, want)
+	}
+	var remaining int
+	if err := pool.QueryRow(ctx, `select count(*) from step_late_counts where id = $1`, stepID).Scan(&remaining); err != nil {
+		t.Fatalf("read the remaining late counts of step %s: %v", stepID, err)
+	}
+	if remaining != 0 {
+		t.Errorf("step %s has %d late counts after launch 3's final, want none", stepID, remaining)
+	}
+}
