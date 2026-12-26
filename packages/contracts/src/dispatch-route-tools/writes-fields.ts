@@ -37,6 +37,7 @@ export const issueFieldWrites = ({
   [
     {
       name: "dispatch_issue",
+      order: 100,
       example: { project: "DSP", title: "Native workspace" },
       description:
         "Create a native Dispatch issue for newly tracked work. Search first with dispatch search; if potentially duplicate issues exist, this returns 409 POSSIBLE_DUPLICATE unless --force is set after reading them, or, when the refusal cannot be recorded, creates the issue and names the near copy to read in the result. " +
@@ -141,6 +142,7 @@ export const issueFieldWrites = ({
     },
     {
       name: "dispatch_issue_update",
+      order: 200,
       example: {
         issue: "DSP-1",
         priority: 1,
@@ -369,6 +371,7 @@ export const issueFieldWrites = ({
     },
     {
       name: "dispatch_issue_blocker_add",
+      order: 300,
       example: { issue: "DSP-1", blocked_by: ["DSP-2"] },
       description:
         "Add the named blocked-by links to an issue; it changes only those links, and every other " +
@@ -394,6 +397,7 @@ export const issueFieldWrites = ({
     },
     {
       name: "dispatch_issue_blocker_remove",
+      order: 400,
       example: { issue: "DSP-1", blocked_by: ["DSP-2"] },
       description:
         "Remove the named blocked-by links from an issue; it changes only those links, and every " +
@@ -417,6 +421,7 @@ export const issueFieldWrites = ({
     },
     {
       name: "dispatch_claim",
+      order: 500,
       example: { issue: "DSP-1" },
       description:
         "Claim a Dispatch issue before you start implementing it, so no other session takes the same work, " +
@@ -466,6 +471,7 @@ export const askFollowerWrites = ({
   [
     {
       name: "dispatch_follow",
+      order: 1200,
       example: { ask: "01234567-0000-4000-8000-000000000001" },
       description:
         "Follow an ask or a comment thread, so what is written in it reaches this session directly. " +
@@ -482,6 +488,7 @@ export const askFollowerWrites = ({
     },
     {
       name: "dispatch_unfollow",
+      order: 1300,
       example: { comment: "01234567-0000-4000-8000-000000000001" },
       description:
         "Unfollow an ask, or leave a comment thread. " +

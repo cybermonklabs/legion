@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -23,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/modelreplay"
 	"github.com/sjawhar/envoy/rolelease"
 )
+
+func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 
 var replaySeeds = []string{"0x7348", "0x6722"}
 
@@ -72,32 +75,34 @@ func TestTheRoleEpochCodeFollowsTheOneHolderModelLeaseRest(t *testing.T) {
 }
 
 func replayLegacy(t *testing.T, quint modelreplay.QuintRunner, main string) {
-	seedCounts := make([]map[string]int, len(replaySeeds))
+	seedCounts := make([][]map[string]int, len(replaySeeds))
 	if !t.Run("seeds", func(t *testing.T) {
 		for i, seed := range replaySeeds {
 			t.Run(seed, func(t *testing.T) {
 				t.Parallel()
-				_, url := testnats.Start(t)
-				counts := map[string]int{}
 				opts := modelreplay.RunOptions{Main: main, Module: focusModule("legacy"), Seed: seed, Traces: replayTraces, Samples: replayTraces, Steps: replaySteps}
 				t.Logf("Quint replay %s seed=%s, traces=%d, samples=%d, steps=%d", opts.Module, opts.Seed, opts.Traces, opts.Samples, opts.Steps)
-				for _, trace := range quint.Run(t, opts) {
-					if !t.Run(trace.Name, func(t *testing.T) {
-						replayTrace(t, url, decodeTrace(t, trace), counts)
-					}) {
-						return
-					}
-				}
+				traces := quint.Run(t, opts)
+				counts := make([]map[string]int, len(traces))
 				seedCounts[i] = counts
+				for j, trace := range traces {
+					t.Run(trace.Name, func(t *testing.T) {
+						t.Parallel()
+						counts[j] = map[string]int{}
+						replayTrace(t, testnats.URL(t), decodeTrace(t, trace), counts[j])
+					})
+				}
 			})
 		}
 	}) {
 		return
 	}
 	taken := map[string]int{}
-	for _, counts := range seedCounts {
-		for action, count := range counts {
-			taken[action] += count
+	for _, traces := range seedCounts {
+		for _, counts := range traces {
+			for action, count := range counts {
+				taken[action] += count
+			}
 		}
 	}
 	for _, action := range replayedActions {

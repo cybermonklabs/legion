@@ -1058,6 +1058,22 @@
       "canonical": "{\"protocol\":1,\"outcome\":\"refused\",\"reason\":\"unknown_kind\"}"
     },
     {
+      "name": "a page whose field no outcome names nests the answer 10,000 levels deep, the answer's own object the first and 9,999 arrays in the field, is taken without that field",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[],\"continuation\":null,\"x\":{{[*9999}}{{]*9999}}}",
+      "bytes": 20064,
+      "decoded": {
+        "outcome": "page",
+        "rows": [],
+        "continuation": null
+      },
+      "canonical": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[],\"continuation\":null}"
+    },
+    {
       "name": "a retry_after_ms beside a page is not read",
       "request": {
         "kind": "chain",
@@ -1315,6 +1331,16 @@
         "continuation": "Q2hhaW4tcGFnZS0y"
       },
       "encoded": "{\"protocol\":1,\"outcome\":\"restart\"}{}"
+    },
+    {
+      "name": "a page whose field no outcome names nests the answer 10,001 levels deep, 10,000 arrays in the field, past encoding/json's depth",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[],\"continuation\":null,\"x\":{{[*10000}}{{]*10000}}}",
+      "bytes": 20066
     },
     {
       "name": "a retry_after_ms of -0",

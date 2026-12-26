@@ -11,6 +11,8 @@ body: |-
   SEND admissions keep replay answers for 72 hours from the first committed conditional decision
   to return the outcome to an authorized caller, and until settlement. Retries preserve that
   horizon, and missing answer evidence prevents purge.
+  Model holding cases run one focus each, and independent legacy replay traces use isolated
+  accounts in parallel without changing their model bounds or test deadlines.
 time: 2026-12-24T19:00:00Z
 custom:
   Issue: INFRA-8535

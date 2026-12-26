@@ -7,9 +7,10 @@ load(":test_groups.bzl", "GROUPS", "listener_test_parts")  # keep
 # gazelle:build_tags serverchange
 
 # keep
-EVENT_STORE = [
-    "TestOneRecordThroughTheListener",
-]
+_EVENT_STORE_PARTS = 8
+
+# keep
+EVENT_STORE = ["TestOneRecordThroughTheListenerPart%d" % (part + 1) for part in range(_EVENT_STORE_PARTS)]
 
 # keep
 _GROUP4_RECONNECT = ["TestFirstRegistrationsAfterAHeldHubReconnectAnswer200"]
@@ -1236,25 +1237,39 @@ go_test_part(
 
 # keep
 go_test_part(
-    name = "event_store_containers_test",
-    size = "medium",
-    timeout = "moderate",
+    name = "event_store_containers_test_part_1",
+    size = "small",
+    timeout = "short",
     of = "listener_test",
     args = [
         "-test.run",
-        anchored(EVENT_STORE),
+        anchored(EVENT_STORE[:1]),
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/event_store_containers_test.tsv",
     data = _LISTENER_TEST_DATA,
-    deadline = 180,
+    deadline = 60,
     env = {
         "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,
     },
     services = [
-        "clickhouse",
+        "clickhouse_migrated",
         "nats_event_store",
     ],
+    shared_inner = True,
 )
+
+# keep
+[
+    go_test_part(
+        name = "event_store_containers_test_part_%d" % (part + 1),
+        of = "event_store_containers_test_part_1",
+        args = [
+            "-test.run",
+            anchored([EVENT_STORE[part]]),
+        ],
+        shared = True,
+    )
+    for part in range(1, _EVENT_STORE_PARTS)
+]
 
 # keep
 exports_files(

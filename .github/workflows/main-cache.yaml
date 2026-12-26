@@ -44,7 +44,6 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.event.after }}
           fetch-depth: 1
           filter: blob:none
           persist-credentials: false
@@ -298,6 +297,12 @@ jobs:
         timeout-minutes: 4
         run: |
           set -euo pipefail
+          capture_cache_access() {
+            [[ "$GITHUB_JOB" == ci ]] || return 0
+            bash .github/actions/setup-bazel/remote-cache.sh capture ||
+              printf '%s\n' '::warning::Could not record the Bazel cache access trace.'
+          }
+          trap capture_cache_access EXIT
           export BEP_DIR="$RUNNER_TEMP/bazel-bep"
           # Run after a failure or step timeout as well as after a successful Bazel exit.
           if [[ -s "$RUNNER_TEMP/oom-kills-before" ]]; then

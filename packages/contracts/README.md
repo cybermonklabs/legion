@@ -40,7 +40,7 @@ Change the source and regenerate; never edit these by hand.
   `listenerwire/legion_project_token_generated.go` (`LegionProjectToken` and
   `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`) and
   `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go`,
-  `roles_generated.go` and `role_chain_generated.go` (the words and bounds of
+  `roles_generated.go`, `role_chain_generated.go` and `marks_generated.go` (the words and bounds of
   `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`), and here
   `src/block-schema.generated.ts`, `src/envelope.generated.ts`
   and `schemas/role-claim.schema.json` (from the zod schemas of `src/role-claim.ts`).

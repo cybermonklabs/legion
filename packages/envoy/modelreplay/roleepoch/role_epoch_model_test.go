@@ -162,9 +162,9 @@ var wantFaults = map[string]struct{ property, focus string }{
 	"refusal-earns-delivery-credit":             {"refusalEarnsNoCredit", "refusal"},
 }
 
-const holdingGroups, faultGroups = 4, 4
+const holdingGroups, faultGroups = 12, 4
 
-func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt(t *testing.T) {
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci1(t *testing.T) {
 	t.Parallel()
 	eachCheckHasAFocus(t)
 	holds(t, 0)
@@ -183,6 +183,46 @@ func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci3(t *testing.T) {
 func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci4(t *testing.T) {
 	t.Parallel()
 	holds(t, 3)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci5(t *testing.T) {
+	t.Parallel()
+	holds(t, 4)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci6(t *testing.T) {
+	t.Parallel()
+	holds(t, 5)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci7(t *testing.T) {
+	t.Parallel()
+	holds(t, 6)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci8(t *testing.T) {
+	t.Parallel()
+	holds(t, 7)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci9(t *testing.T) {
+	t.Parallel()
+	holds(t, 8)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci10(t *testing.T) {
+	t.Parallel()
+	holds(t, 9)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci11(t *testing.T) {
+	t.Parallel()
+	holds(t, 10)
+}
+
+func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFoci12(t *testing.T) {
+	t.Parallel()
+	holds(t, 11)
 }
 
 func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItFaults1(t *testing.T) {

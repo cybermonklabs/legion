@@ -167,7 +167,7 @@ func (r *recordReader) roleChainRow(i int, value []byte) RoleChainRow {
 			row.fail("effective_end is not a Nats-Time-Stamp")
 		}
 	}
-	out.State = row.matching("state", func(state string) bool { return slices.Contains(roleChainStates, state) }, "a state")
+	out.State = row.word("state", roleChainStates)
 	return out
 }
 
@@ -200,15 +200,23 @@ func checkRoleChainPage(r *recordReader, a RoleChainAnswer, req RoleChainRequest
 	}
 }
 
+func checkRoleChainAnswered(req RoleChainRequest) error {
+	if req == (RoleChainRequest{}) {
+		return nil
+	}
+	if _, err := EncodeRoleChainRequest(req); err != nil {
+		return fmt.Errorf("native: role chain answer: the request it answers: %w", err)
+	}
+	return nil
+}
+
 func DecodeRoleChainAnswer(raw []byte, req RoleChainRequest) (RoleChainAnswer, error) {
+	if err := checkRoleChainAnswered(req); err != nil {
+		return RoleChainAnswer{}, err
+	}
 	r := readRecord("role chain answer", raw, RoleChainAnswerMaxBytes)
-	if protocol := r.integer("protocol", JSONSequenceMax); r.failed() == nil && protocol != RoleChainProtocol {
-		r.fail("unknown protocol version %d", protocol)
-	}
-	var answer RoleChainAnswer
-	if r.decode("outcome", &answer.Outcome, "a string") && !slices.Contains(roleChainOutcomes, answer.Outcome) {
-		r.fail("unknown outcome %q", answer.Outcome)
-	}
+	r.protocol(RoleChainProtocol)
+	answer := RoleChainAnswer{Outcome: r.word("outcome", roleChainOutcomes)}
 	if r.failed() == nil {
 		switch answer.Outcome {
 		case RoleChainOutcomePage:
@@ -232,9 +240,7 @@ func DecodeRoleChainAnswer(raw []byte, req RoleChainRequest) (RoleChainAnswer, e
 			answer.StreamID = r.matching("stream_id", isRandomID, "32 lowercase hexadecimal characters")
 			answer.Sequence = r.integer("sequence", JSONSequenceMax)
 		case RoleChainOutcomeUnavailable:
-			if answer.RetryAfterMs = r.integer("retry_after_ms", JSONSequenceMax); r.failed() == nil && answer.RetryAfterMs < 1 {
-				r.fail("retry_after_ms is 0")
-			}
+			answer.RetryAfterMs = r.integerWithin("retry_after_ms", 1, JSONSequenceMax)
 		case RoleChainOutcomeRefused:
 			r.decode("reason", &answer.Reason, "a string")
 		}
@@ -263,7 +269,7 @@ func EncodeRoleChainAnswer(a RoleChainAnswer, req RoleChainRequest) ([]byte, err
 		return nil, fmt.Errorf("native: role chain answer: unknown outcome %q", a.Outcome)
 	}
 	if err := roleChainFieldBeside("answer", a.Outcome, fields, []roleChainField{
-		{"rows", len(a.Rows) != 0},
+		{"rows", a.Rows != nil},
 		{"continuation", a.Continuation != ""},
 		{"stream_id", a.StreamID != ""},
 		{"sequence", a.Sequence != 0},
@@ -320,16 +326,5 @@ func RoleChainRowBytes(row RoleChainRow) (int, error) {
 }
 
 func RoleChainPageTake(rowBytes []int) int {
-	used, taken := RoleChainPageMetadataMaxBytes, 0
-	for _, bytes := range rowBytes {
-		next := used + bytes
-		if taken > 0 {
-			next++
-		}
-		if next > RoleChainAnswerMaxBytes {
-			break
-		}
-		used, taken = next, taken+1
-	}
-	return taken
+	return pageTake(rowBytes, RoleChainPageMetadataMaxBytes, RoleChainAnswerMaxBytes, len(rowBytes))
 }

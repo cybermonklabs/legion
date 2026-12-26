@@ -27,7 +27,7 @@ go_test(
         "//tests/models:manifest.json",  # keep
         "//tests/models:role_epoch_model",  # keep
     ],
-    shards = 11,  # keep
+    shards = 19,  # keep
     tags = [
         "cpu:5",
         "resources:memory:6000",

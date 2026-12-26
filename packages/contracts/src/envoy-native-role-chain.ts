@@ -6,7 +6,7 @@ import {
   isSubjectToken,
   roleMailboxSubject,
 } from "./envoy-native-subjects";
-import { isRandomId, wholeNumberText } from "./envoy-native-text";
+import { isRandomId, pageTake, wholeNumberText } from "./envoy-native-text";
 
 export const ROLE_CHAIN_PROTOCOL = 1;
 export const ROLE_CHAIN_KINDS = ["chain", "sweep_watermark"] as const;
@@ -200,10 +200,20 @@ function checkPage(
   });
 }
 
+function checkAnswered(request: RoleChainRequest | null): void {
+  if (request === null) return;
+  try {
+    encodeRoleChainRequest(request);
+  } catch (error) {
+    throw new TypeError(`${ANSWER}: the request it answers: ${(error as Error).message}`);
+  }
+}
+
 export function decodeRoleChainAnswer(
   body: string | Uint8Array,
   request: RoleChainRequest | null
 ): RoleChainAnswer {
+  checkAnswered(request);
   const reader = RecordReader.parse(ANSWER, body, ROLE_CHAIN_ANSWER_MAX_BYTES);
   reader.protocol(ROLE_CHAIN_PROTOCOL);
   const outcome = reader.oneOf("outcome", ROLE_CHAIN_OUTCOMES);
@@ -287,13 +297,5 @@ export function roleChainRowBytes(row: RoleChainRow): number {
 }
 
 export function roleChainPageTake(rowBytes: readonly number[]): number {
-  let used = ROLE_CHAIN_PAGE_METADATA_MAX_BYTES;
-  let taken = 0;
-  for (const bytes of rowBytes) {
-    const next = used + bytes + (taken === 0 ? 0 : 1);
-    if (next > ROLE_CHAIN_ANSWER_MAX_BYTES) break;
-    used = next;
-    taken += 1;
-  }
-  return taken;
+  return pageTake(rowBytes, ROLE_CHAIN_PAGE_METADATA_MAX_BYTES, ROLE_CHAIN_ANSWER_MAX_BYTES);
 }
