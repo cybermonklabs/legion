@@ -13,10 +13,10 @@ body: |-
   read the page after a full page that came back from a `304`, and a listing that fails at its page
   cap fails there behind such a page too. An empty continuation probe preserves a commit list's
   first-page head proof while still counting as a request, so a repeated list of exactly 100
-  commits completes attribution without an unnecessary comparison; a later page with commits
-  still requires the head-specific comparison. The GitHub proxy and the merge window's branch rules, whose callers
-  keep their own
-  validators, and the merge-group cancel's repository reads and run listings stay unconditional;
+  commits completes attribution without an unnecessary comparison; for an unmerged pull request,
+  a later page with commits still requires the head-specific comparison. The GitHub proxy and
+  the merge window's branch rules, whose callers keep their own validators, and the merge-group
+  cancel's repository reads and run listings stay unconditional;
   every App client of the process keeps its answers in the one cache. The rate
   reading's core reads are conditional too and read the core counter off a `304`'s own
   rate-limit headers; only its `GET /rate_limit`, which GitHub does not count, stays
