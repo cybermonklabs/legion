@@ -3,7 +3,7 @@
 load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
 load(":dispatch_pins.bzl", "parse_pins", "read_dispatch_pins")
-load(":dispatch_release_archives.bzl", "DISPATCH_CI_ARCHIVE_FLOOR", "DISPATCH_CI_ARCHIVE_ROOT", "DISPATCH_CI_ARCHIVES")
+load(":dispatch_release_archives.bzl", "DISPATCH_CI_ARCHIVES", "DISPATCH_CI_ARCHIVE_FLOOR", "DISPATCH_CI_ARCHIVE_ROOT")
 
 _FETCH = """
 set -euo pipefail
