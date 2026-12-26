@@ -8,9 +8,8 @@ The first word of an error is the answer. FAILED: a claim rests on another axiom
 included. UNKNOWN: the list or a name in it cannot be checked.
 -/
 import Lean
-import CipherProof.Proof.Bridge
 import CipherProof.Proof.Subset
-import CipherProof.Statements.Compile
+import CipherProof.Controls.Instances
 
 open Lean
 

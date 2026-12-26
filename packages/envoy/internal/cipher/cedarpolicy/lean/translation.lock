@@ -1,0 +1,61 @@
+# What the theorems about the Go are theorems about.
+#
+# A theorem over `Envoy.Code...cedarpolicy.scopeCanMatch` is a theorem about whatever Go the
+# generator read. This file binds that: the Go source it read, the generators, the toolchain, and
+# the Lean the generators wrote. `translation-check.sh` runs the generators again at these pins and
+# refuses when any digest moves.
+#
+# Measured by build Job infra-cipherproof-p7-hnhcw, pod infra-cipherproof-p7-hnhcw-rhccb; its
+# generated trees are kept at
+# gs://theorem-build-io/out/infra/cipherproof-p7/infra-cipherproof-p7-hnhcw-rhccb/generated.tar.gz
+# and the per-theorem axiom readout in that pod's res/6.log.
+
+[source]
+repository = "cybermonklabs/legion"
+commit = "3ca160eb83f6341b9de64fbd5319e0f30cbb84bb"
+package = "packages/envoy/internal/cipher/cedarpolicy"
+
+# Every non-test file of the package, from `git show <commit>:<path> | sha256sum`.
+[source.sha256]
+"annotations.go" = "acb2938cc61087d9f850419a6459f0c0b55214b404550dd2d927eb7dfa4ff959"
+"decide.go" = "5c90d61afa71817f0300bc3aab93b39366f0326fa6d827a43487cc3fc36f4070"
+"doc.go" = "0517cba001753c539a40877c27619d28e240e4bdbb80779754fbd45dd73293fc"
+"entities.go" = "b2440698eea8fe67945cda89fef8adcefff66d8542c916364cb7490409bac728"
+"label.go" = "82c036bba3c131a492489e83b9d7f740f8577f1e0fd9a63f3414e0d4b951e117"
+"parse.go" = "bc798e42b7f3c1d27e9ca2907a3a7ecfe819d8300985b7244fc03eb0a3d8644d"
+"principalclasses.go" = "b8646ce0096c7a69bcb2a259223495fa6e91dce734952eef244eca360aa1f20a"
+"schema.cedarschema" = "576d85e8eb61897a5a98252f18283eb1acf1f1903ea3c51fbc8295e939be0740"
+"schema.go" = "20610034542c806ac90dd9246979f63cd31541d6af0d2c5024afdb1236e288bd"
+"snapshot.go" = "027bba13c0d24c789d9692f3f838d3e6879f6a027a28434f53dcca155db1c8cd"
+
+[generators]
+perennial = "24604b5c9a029cf90b704f82d77e6d650a203e43"
+go = "1.27.3"
+lean = "leanprover/lean4:v4.37.0"
+# A premise, not a measurement: Perennial's modelled standard library is Go 1.26.11, and the module
+# is built with 1.27.3. Discharging it means translating the library with 1.27.3, or pinning the
+# build to 1.26.11.
+modelled_stdlib_go = "1.26.11"
+
+# cedar-go, at the version packages/envoy/go.mod names, filtered to the declarations the statements
+# name. `translate = ["!*"]` keeps no function; `translate_types = true` keeps the structures.
+[generators.cedar_go]
+version = "v1.9.4"
+types_filter = 'translate = ["!*"], translate_types = true, imports = ["!*"]'
+ast_filter = 'translate = ["!*"], translate_types = true, imports = ["github.com/cedar-policy/cedar-go/types"]'
+envoy_filter = 'translate = ["scopeCanMatch"], translate_types = true, imports = ["github.com/cedar-policy/cedar-go/types", "github.com/cedar-policy/cedar-go/x/exp/ast"]'
+
+# What the generators wrote, and what the theorems are therefore about.
+[generated.sha256]
+"Envoy/Code/github_com/sjawhar/envoy/internal/cipher/cedarpolicy.lean" = "d216ea71604aa7143498e31a45f8603036687650c405d26cc0d74579e02e485f"
+"Envoy/GeneratedProof/github_com/sjawhar/envoy/internal/cipher/cedarpolicy.lean" = "2d98e82831580de8a9fe3248cc0426871ffe9713282b58de488c86f943616ba1"
+"Perennial/Code/github_com/cedar_policy/cedar_go/types.lean" = "e1ad9a767a3c452adaafd777b981937fc99033c403e56dbb1eec32eff6d78ef3"
+"Perennial/Code/github_com/cedar_policy/cedar_go/x/exp/ast.lean" = "92dab40e795fe2540d2b0bf668c29b4dea38e91825c76004bd538c1040844e3b"
+
+# The generated proofs carry declarations that `proofgen` wrote as `sorry`: twelve in the envoy
+# module and eight in cedar-go's types. No claim of expected-claims.txt rests on one — build
+# infra-cipherproof-p7-hnhcw request 6 printed [propext, Classical.choice, Quot.sound] for each —
+# and AxiomCheck.lean is what keeps that true as the proofs grow.
+[generated.sorry_declarations]
+"Envoy/GeneratedProof/github_com/sjawhar/envoy/internal/cipher/cedarpolicy.lean" = 12
+"Perennial/GeneratedProof/github_com/cedar_policy/cedar_go/types.lean" = 8

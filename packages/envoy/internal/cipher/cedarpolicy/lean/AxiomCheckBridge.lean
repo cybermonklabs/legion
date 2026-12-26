@@ -1,0 +1,51 @@
+/-
+Check each name of expected-claims.txt in the environment that the imports below build: it is a
+theorem, and it rests on `propext`, `Classical.choice` and `Quot.sound` alone.
+
+A build log cannot show this. It can be cut short, and it is silent about a claim that is missing.
+
+The first word of an error is the answer. FAILED: a claim rests on another axiom, `sorryAx`
+included. UNKNOWN: the list or a name in it cannot be checked.
+-/
+import Lean
+import CipherProof.Proof.Bridge
+import CipherProof.Statements.Compile
+
+open Lean
+
+namespace AxiomCheckBridge
+
+def admitted : List Name := [``propext, ``Classical.choice, ``Quot.sound]
+
+run_cmd Elab.Command.liftTermElabM do
+  let env ← getEnv
+  let path := (← IO.getEnv "CIPHER_EXPECTED").getD "expected-claims-bridge.txt"
+  unless ← System.FilePath.pathExists path do
+    throwError "UNKNOWN: there is no list at {path}"
+  let mut expected : Array Name := #[]
+  let mut unknown : Array String := #[]
+  let mut failed : Array String := #[]
+  for line in (← IO.FS.readFile path).splitOn "\n" do
+    if line.isEmpty || line.startsWith "#" then continue
+    let name := line.toName
+    if name.isAnonymous || name.toString (escape := false) != line then
+      unknown := unknown.push s!"{line}: not a name"
+    else if expected.contains name then
+      unknown := unknown.push s!"{line}: listed twice"
+    else
+      expected := expected.push name
+      match env.find? name with
+      | some (.thmInfo _) =>
+        let others := (← collectAxioms name).filter fun a => !admitted.contains a
+        unless others.isEmpty do
+          failed := failed.push s!"{line}: rests on {others.toList}"
+      | some _ => unknown := unknown.push s!"{line}: not a theorem"
+      | none => unknown := unknown.push s!"{line}: not in the environment"
+  if expected.isEmpty then
+    unknown := unknown.push s!"{path} lists no claim"
+  let report := "\n".intercalate (failed ++ unknown).toList
+  unless failed.isEmpty do throwError "FAILED\n{report}"
+  unless unknown.isEmpty do throwError "UNKNOWN\n{report}"
+  logInfo s!"PASSED: {expected.size} claims"
+
+end AxiomCheckBridge

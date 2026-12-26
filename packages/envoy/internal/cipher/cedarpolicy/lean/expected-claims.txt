@@ -1,38 +1,53 @@
-# Each claim of this project. AxiomCheck.lean checks that each is a theorem and rests on
-# propext, Classical.choice and Quot.sound alone.
+# The claims this project makes, in the half of it whose environment can hold them.
+#
+# Lean refuses to import both halves into one module: `Cedar.Thm.Data.List.Basic` and
+# `Iris.Std.List` each declare `List.Equiv`, and the second import fails with "environment already
+# contains 'List.Equiv'". So the Cedar-half claims are checked by AxiomCheck.lean, which imports
+# Cedar's theorems, and the claims about the Go by AxiomCheckBridge.lean, which imports Perennial.
+# Both run in the one project, against the same build.
 CipherProof.cipher_slice_sound
 CipherProof.cipher_slice_is_sound
 CipherProof.dropped_policy_evaluates_false
 CipherProof.cipher_slice_retains_exactly
 CipherProof.cipher_subset_sound
-Perennial.CipherBridge.EntityUIDHolds.inj
-Perennial.CipherBridge.EntityUIDHolds.fields_beq
-Perennial.CipherBridge.EntityUIDHolds.sample
-Perennial.CipherBridge.ScopeHolds.all_node
-Perennial.CipherBridge.ScopeHolds.eq_node
-Perennial.CipherBridge.ScopeHolds.in_node
-Perennial.CipherBridge.ScopeHolds.is_node
-Perennial.CipherBridge.ScopeHolds.isIn_node
-Perennial.CipherBridge.ActionScopeHolds.inSet_node
-Perennial.CipherBridge.all_ne_eq
-Perennial.CipherBridge.in_ne_eq
-Perennial.CipherBridge.inSet_ne_eq
-Perennial.CipherBridge.is_ne_eq
-Perennial.CipherBridge.isIn_ne_eq
-Perennial.CipherBridge.segmented_engineTypeNames
-Perennial.CipherBridge.segmented_of_engine
-Perennial.CipherBridge.GoScopeKeeps.nil
-Perennial.CipherBridge.GoScopeKeeps.of_ne
-Perennial.CipherBridge.GoScopeKeeps.eq_iff
-Perennial.CipherBridge.GoScopeKeeps.iff_canMatch
-Perennial.CipherBridge.GoScopeKeeps.iff_actionCanMatch
-Perennial.CipherBridge.GoScopeKeeps.iff_resourceCanMatch
-Perennial.CipherBridge.GoKeeps.iff_cipherKeeps
-Perennial.CipherBridge.RetainsExactlyGo.cedar
-Perennial.CipherBridge.effectiveView_of_none
-Perennial.CipherBridge.wp_scopeCanMatch
-Perennial.CipherBridge.wp_scopeCanMatch_action
-Perennial.CipherBridge.wp_scopeCanMatch_resource
-Perennial.CipherBridge.wp_scopeCanMatch_eq
-Perennial.CipherBridge.wp_scopeCanMatch_other
-Perennial.CipherBridge.wp_scopeCanMatch_nil
+CipherProof.Controls.allow_slice
+CipherProof.Controls.allow_full
+CipherProof.Controls.refuseMem_slice
+CipherProof.Controls.refuseMem_full
+CipherProof.Controls.refuseIsMem_slice
+CipherProof.Controls.refuseIsMem_full
+CipherProof.Controls.refuseActionIn_slice
+CipherProof.Controls.refuseActionIn_full
+CipherProof.Controls.errHit_slice
+CipherProof.Controls.errHit_full
+CipherProof.Controls.errMiss_slice
+CipherProof.Controls.errMiss_full
+CipherProof.Controls.permitThenErr_slice
+CipherProof.Controls.permitThenErr_full
+CipherProof.Controls.irrelevant_slice
+CipherProof.Controls.irrelevant_full
+CipherProof.Controls.otherPrincipal_slice
+CipherProof.Controls.otherPrincipal_full
+CipherProof.Controls.ownPrincipal_slice
+CipherProof.Controls.ownPrincipal_full
+CipherProof.Controls.keeps_permitEq
+CipherProof.Controls.keeps_permitAlice
+CipherProof.Controls.keeps_permitBob
+CipherProof.Controls.keeps_permitOther
+CipherProof.Controls.keeps_forbidMem
+CipherProof.Controls.keeps_forbidIsMem
+CipherProof.Controls.keeps_forbidActionIn
+CipherProof.Controls.keeps_errHit
+CipherProof.Controls.keeps_errMiss
+CipherProof.Controls.slice_allow
+CipherProof.Controls.slice_refuseMem
+CipherProof.Controls.slice_refuseIsMem
+CipherProof.Controls.slice_refuseActionIn
+CipherProof.Controls.slice_errMiss
+CipherProof.Controls.slice_permitThenErr
+CipherProof.Controls.slice_irrelevant
+CipherProof.Controls.slice_otherPrincipal
+CipherProof.Controls.slice_ownPrincipal
+CipherProof.Controls.nonvacuous_request
+CipherProof.Controls.nonvacuous_store
+CipherProof.Controls.nonvacuous_lists
