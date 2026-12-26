@@ -127,7 +127,7 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // made. A tick whose lease another process holds, or whose period that process has already served,
 // waits the full interval: that process is doing this work.
 func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.Leases) {
-	s.runBlockIndexReconciliation(ctx, leases, nil, BlockIndexReconcileInterval)
+	s.runBlockIndexReconciliation(ctx, leases, nil, time.Hour)
 }
 
 // RunBlockIndexReconciliationOnWake lets tests wake the same index pass and lease without
