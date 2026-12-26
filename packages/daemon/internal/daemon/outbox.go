@@ -962,8 +962,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		_, err := intake.ApplyFact(ctx, r.pool, "outbox", "wait-due:"+value.ID,
 			intake.WaitDue{Issue: row.Issue, ID: value.ID}, r.handlers...)
 		return err
-	case record.RetroBound:
-		return r.retroBound(ctx, row, value)
 	case record.PhaseEnded:
 		return r.phaseEnded(ctx, row, value)
 	case record.HookPrompt:
@@ -4462,23 +4460,6 @@ func (r *outbox) reopenTreeForRetro(ctx context.Context, row record.OutboxRow, i
 	if reopened {
 		r.log.Info("outbox retro start reopened the lifecycle of a tree past its linger", "row", row.ID, "issue", issue.Key,
 			"tree", issue.Tree, "epoch", lifecycle.Epoch)
-	}
-	return nil
-}
-
-func (r *outbox) retroBound(ctx context.Context, row record.OutboxRow, payload record.RetroBound) error {
-	retro, err := r.runRetro(ctx, row.Issue, payload.Generation)
-	if err != nil {
-		return err
-	}
-	if retro == nil || !retro.Open() {
-		r.log.Info("retro bound finishes without acting: the retro of no phase of the run is not open", "row", row.ID, "issue", row.Issue,
-			"run", payload.Generation)
-		return nil
-	}
-	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("retro-bound:%s:%d", row.Issue, payload.Generation),
-		intake.RetroBoundEnded{Issue: row.Issue, Generation: payload.Generation}, r.handlers...); err != nil {
-		return fmt.Errorf("end the retro of no phase of %s run %d at its bound: %w", row.Issue, payload.Generation, err)
 	}
 	return nil
 }

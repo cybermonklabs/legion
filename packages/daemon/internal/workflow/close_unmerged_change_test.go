@@ -104,7 +104,10 @@ func TestTheUnmergedHeadsChangeWaitsForOpenRuns(t *testing.T) {
 		t.Fatalf("the open runs of %s after the merge = %+v, want the retro beside the merge alone", key, open)
 	}
 
-	r.at(time.Hour + time.Minute)
+	mustTake(t, "the merger's completion", r.apply("merger-complete:"+key, intake.HandoffComplete{Issue: key,
+		Role: claim.RoleMerger, Claim: claim.Token(treeRoleToken(t, key, claim.RoleMerger)), Generation: 1,
+		Summary: "merged", Commit: headOne}))
+	r.at(time.Minute)
 	answer := answerOf(key, nil, passing("c-after", "merge-42"))
 	answer.Unmerged = []record.UnmergedHead{{Task: "t", Head: "h1"}}
 	r.apply("read-the-unmerged-head:"+key, intake.CloseChecksRead{Issue: key, Generation: 1, ReadAt: r.clock.now.Add(time.Second), Answer: &answer})
@@ -114,7 +117,7 @@ func TestTheUnmergedHeadsChangeWaitsForOpenRuns(t *testing.T) {
 			key, root.Generation, root.NextChange)
 	}
 
-	r.at(time.Hour + 2*time.Minute)
+	r.at(2 * time.Minute)
 	if result := r.report(t, key, 1); result.Refusal != nil {
 		t.Fatalf("the retro beside the merge's report was refused: %+v", result.Refusal)
 	}

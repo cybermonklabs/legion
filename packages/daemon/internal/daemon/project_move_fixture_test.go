@@ -93,7 +93,7 @@ func newProjectMove(t *testing.T) *projectMove {
 				return at
 			},
 		},
-		orphanSweep: 250 * time.Millisecond, entrySweep: 250 * time.Millisecond,
+		orphanSweep: 250 * time.Millisecond,
 		configure: func(cfg *config.Config) {
 			moveConfiguration(cfg)
 			cfg.PodUpdateGrace = 30 * time.Minute

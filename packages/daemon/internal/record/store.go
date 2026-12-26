@@ -913,7 +913,7 @@ var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle,
 	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
 	OutboxKindTaskAttestationRead,
-	OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue}
+	OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindWaitDue}
 
 var projectKindDueKinds = append(slices.Clone(lifecycleIndexKinds), laneKinds[LaneCorePoint]...)
 

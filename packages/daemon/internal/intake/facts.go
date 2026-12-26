@@ -1568,13 +1568,6 @@ type RetroReport struct {
 
 func (f RetroReport) namedIssue() (string, bool) { return f.Issue, true }
 
-type RetroBoundEnded struct {
-	Issue      string
-	Generation uint64
-}
-
-func (f RetroBoundEnded) namedIssue() (string, bool) { return f.Issue, true }
-
 type ListenerWake struct {
 	Kind    string
 	Role    string

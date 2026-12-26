@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -389,16 +390,13 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 		if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: worker.token}); err != nil {
 			t.Fatalf("retire the expiring retro's delivery: %v", err)
 		}
-		retro := runRetroRow(t, h, worker.issue, run)
-		if retro.BoundAt == nil {
-			t.Fatal("the open retro has no bound")
-		}
+		stoppedAt := time.Now().UTC().Truncate(time.Millisecond)
 		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := record.NewStore().EndRetroAfterClose(ctx, tx, worker.issue, run, *retro.BoundAt,
-				record.RetroOutcomeStopped, record.RetroEndBound)
+			_, _, err := record.NewStore().EndRetroAfterClose(ctx, tx, worker.issue, run, stoppedAt,
+				record.RetroOutcomeStopped, record.RetroEndAgentGone)
 			return err
 		}); err != nil {
-			t.Fatalf("end the retro at its bound: %v", err)
+			t.Fatalf("end the retro with its agent gone: %v", err)
 		}
 		stored, found, err := h.store.ReadClaim(context.Background(), worker.token)
 		if err != nil || !found {
@@ -412,8 +410,8 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 		wantCompletionRetroReport(t, body, "true")
 		refused(t, h.complete(retroReportBy(worker.grant(t))), http.StatusConflict, "RETRO_NOT_OPEN")
 		if retro := runRetroRow(t, h, worker.issue, run); retro.EndedAt == nil ||
-			!retro.EndedAt.Equal(*retro.BoundAt) || retro.Outcome != record.RetroOutcomeStopped || retro.EndedBy != record.RetroEndBound {
-			t.Fatalf("expired retro after the report = %+v, want its bound stop unchanged", retro)
+			!retro.EndedAt.Equal(stoppedAt) || retro.Outcome != record.RetroOutcomeStopped || retro.EndedBy != record.RetroEndAgentGone {
+			t.Fatalf("stopped retro after the report = %+v, want its stop unchanged", retro)
 		}
 		if got := ratedStepRecords(t, h, worker.issue); got != 0 {
 			t.Fatalf("rated step records after expiry = %d, want none", got)

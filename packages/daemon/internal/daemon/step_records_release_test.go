@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/hosttool"
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/envoy/testgo"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -209,6 +211,7 @@ func (r *stepRecordsRig) runPreviousRelease(legion string, tester claim.Token, e
 		t.Fatalf("build the OMP stand-in: %v", err)
 	}
 	wrapper, standinLog := standinOMP(t, home, previousReleaseContract, standin)
+	recorder, wire := r.ompRecordingThePromptsEachWorkerIsSent(home, wrapper, tester)
 	proxy, ca := loopbackGitHub(t, t.TempDir(), stepRecordsHead, r.previousReleaseGitHub())
 
 	listen, port := heldSocket(t)
@@ -238,8 +241,8 @@ github_apps:
   implement: {app_id: "1", token_command: %q}
   review: {app_id: "2", token_command: %q}
 `, r.cfg.Project, port, base, r.cfg.PostgresDSN, stateDir, r.cfg.OperatorTokenFile, r.cfg.DispatchURL, r.cfg.DispatchTokenFile,
-		r.cfg.EnvoyURL, r.cfg.NatsURLs[0], r.cfg.AdmissionCap, r.cfg.Project, wrapper, app("implement"), app("review")))
-	env := sharedScratchBroker().withDaemonIdentity(archivedDaemonEnv(home, stateDir, tmuxDir, legion, wrapper, proxy, ca))
+		r.cfg.EnvoyURL, r.cfg.NatsURLs[0], r.cfg.AdmissionCap, r.cfg.Project, recorder, app("implement"), app("review")))
+	env := sharedScratchBroker().withDaemonIdentity(archivedDaemonEnv(home, stateDir, tmuxDir, legion, recorder, proxy, ca))
 
 	logs := &syncBuffer{}
 	cmd := exec.Command(legion, "start", "--config", config)
@@ -296,7 +299,7 @@ github_apps:
 	if !testwait.Holds(previousReleaseStretch, time.Second, func() bool { return serving() && delivered() }) {
 		t.Fatalf("within %s %s started no turn of the tester's entry %d on a process of its own plugin:\n%s", previousReleaseStretch, previousReleaseVersion, entry, logs.String())
 	}
-	r.oneSendThroughTheReleasesOwnSweep(base, tester, entry, serving, logs)
+	r.oneSendThroughTheReleasesOwnSweep(base, tester, entry, serving, logs, wire)
 	stop()
 	killTmux()
 	t.Logf("%s ran over the store for %s and started the tester's entry %d on its own process", previousReleaseVersion, time.Since(from).Round(time.Second), entry)
@@ -380,15 +383,127 @@ func (r *stepRecordsRig) sentToTheTester(tester claim.Token) (string, int) {
 	return pending, r.testerStartsQueued() + r.testingStarts()
 }
 
+func (r *stepRecordsRig) ompRecordingThePromptsEachWorkerIsSent(home string, wrapper string, worker claim.Token) (string, *promptsOnTheWire) {
+	t := r.t
+	t.Helper()
+	tee, err := exec.LookPath("tee")
+	if err != nil {
+		t.Fatalf("the recording OMP of %s needs tee on PATH: %v", previousReleaseVersion, err)
+	}
+	wire := &promptsOnTheWire{t: t, dir: home, worker: worker, owners: map[string]claim.Token{}}
+	recorder := filepath.Join(t.TempDir(), "omp")
+	if err := testexec.WriteFile(recorder, []byte(`#!/bin/sh
+case "$1" in
+--version|--help|models)
+  exec `+shellQuote(wrapper)+` "$@"
+  ;;
+esac
+own=`+shellQuote(home)+`/omp-standin
+pwd >"$own-cwd.$$"
+rm -f "$own-stdin.$$"
+mkfifo "$own-stdin.$$" || exit 1
+exec 3<&0
+`+shellQuote(tee)+` -a "$own-prompts.$$.jsonl" >"$own-stdin.$$" 0<&3 &
+exec 3<&-
+exec `+shellQuote(wrapper)+` "$@" <"$own-stdin.$$"
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return recorder, wire
+}
+
+type promptsOnTheWire struct {
+	t      *testing.T
+	dir    string
+	worker claim.Token
+	owners map[string]claim.Token
+}
+
+func (w *promptsOnTheWire) read() []shimwire.Prompt {
+	w.t.Helper()
+	files, err := filepath.Glob(filepath.Join(w.dir, "omp-standin-prompts.*.jsonl"))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	var sent []shimwire.Prompt
+	for _, file := range files {
+		prompts := w.promptsIn(file)
+		pid := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(file), "omp-standin-prompts."), ".jsonl")
+		if len(prompts) != 0 && w.owner(pid) == w.worker {
+			sent = append(sent, prompts...)
+		}
+	}
+	return sent
+}
+
+func (w *promptsOnTheWire) promptsIn(file string) []shimwire.Prompt {
+	w.t.Helper()
+	body, err := os.ReadFile(file)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		w.t.Fatalf("read the frames an OMP process was sent (%s): %v", file, err)
+	}
+	var prompts []shimwire.Prompt
+	for line := range bytes.Lines(body) {
+		frame, err := shimwire.Decode(line)
+		if err != nil {
+			continue
+		}
+		if prompt, ok := frame.(shimwire.Prompt); ok {
+			prompts = append(prompts, prompt)
+		}
+	}
+	return prompts
+}
+
+func (w *promptsOnTheWire) owner(pid string) claim.Token {
+	w.t.Helper()
+	if token, held := w.owners[pid]; held {
+		return token
+	}
+	cwd, err := os.ReadFile(filepath.Join(w.dir, "omp-standin-cwd."+pid))
+	if err != nil {
+		w.t.Fatalf("the OMP process %s was sent prompts and recorded no working directory of its own: %v", pid, err)
+	}
+	path := filepath.Join(strings.TrimSpace(string(cwd)), "standin-"+pid+".json")
+	body, err := os.ReadFile(path)
+	if err != nil {
+		w.t.Fatalf("the OMP process %s was sent prompts and its own report %s cannot be read, so no count can say whose worker received them: %v", pid, path, err)
+	}
+	var report struct {
+		ClaimToken string `json:"claimToken"`
+	}
+	if err := json.Unmarshal(body, &report); err != nil || report.ClaimToken == "" {
+		w.t.Fatalf("the report %s of the OMP process %s names no claim (%v): %s", path, pid, err, body)
+	}
+	w.owners[pid] = claim.Token(report.ClaimToken)
+	return w.owners[pid]
+}
+
+func promptsOnTheWireAfter(sent []shimwire.Prompt, took int) string {
+	lines := make([]string, 0, len(sent))
+	for _, prompt := range sent[min(took, len(sent)):] {
+		lines = append(lines, fmt.Sprintf("%s of delivery %s: %.120q", prompt.ID, prompt.DeliveryID, prompt.Message))
+	}
+	return strings.Join(lines, "; ")
+}
+
 func (r *stepRecordsRig) oneSendThroughTheReleasesOwnSweep(base string, tester claim.Token, entry int64,
-	serving func() bool, logs *syncBuffer,
+	serving func() bool, logs *syncBuffer, wire *promptsOnTheWire,
 ) {
 	t := r.t
 	t.Helper()
 	held, rows := r.sentToTheTester(tester)
+	took := wire.read()
+	if len(took) == 0 {
+		t.Fatalf("%s started a turn of the tester's entry %d and the wire into its worker (the frames under %s) holds no prompt at all, so a count over that wire can read no send:\n%s",
+			previousReleaseVersion, entry, wire.dir, logs.String())
+	}
 	steady := func() (string, bool) {
 		got, count := r.sentToTheTester(tester)
-		switch {
+		switch sent := wire.read(); {
+		case len(sent) != len(took):
+			return fmt.Sprintf("its worker received %d prompts on its wire, want the %d it took: %s",
+				len(sent), len(took), promptsOnTheWireAfter(sent, len(took))), false
 		case got != held:
 			return fmt.Sprintf("the claim holds the task %s, want the one it took, %s", got, held), false
 		case count != rows:
@@ -410,10 +525,11 @@ func (r *stepRecordsRig) oneSendThroughTheReleasesOwnSweep(base string, tester c
 		}
 	}
 	if watched < window {
-		t.Logf("%s stopped serving after %s of the %s window, so it sent the tester nothing more over that much of it",
-			previousReleaseVersion, watched.Round(time.Second), window)
+		t.Logf("%s stopped serving after %s of the %s window, so its worker received none of the %d prompts it holds again over that much of it",
+			previousReleaseVersion, watched.Round(time.Second), window, len(took))
 	} else {
-		t.Logf("%s sent the tester nothing more over %s, its own sweep among it", previousReleaseVersion, window)
+		t.Logf("%s sent the tester's worker nothing over %s, its own sweep among it: the %d prompts on its wire stayed %d",
+			previousReleaseVersion, window, len(took), len(took))
 	}
 
 	again := api.DeliverRequest{Task: "Test the change again, under the release before."}
@@ -445,5 +561,23 @@ func (r *stepRecordsRig) oneSendThroughTheReleasesOwnSweep(base string, tester c
 		t.Fatalf("the count over %s's own window read the planted second delivery as no send at all; it can see none:\n%s",
 			previousReleaseVersion, logs.String())
 	}
-	t.Logf("the planted second delivery under %s was read as a send, so the count above can fail", previousReleaseVersion)
+	onTheWire := func() bool {
+		for _, prompt := range wire.read() {
+			if strings.Contains(prompt.Message, again.Task) {
+				return true
+			}
+		}
+		return false
+	}
+	if !testwait.Holds(previousReleaseStretch, 200*time.Millisecond, onTheWire) {
+		t.Fatalf("within %s the planted second delivery to %s reached no prompt of the wire into its worker (the frames under %s), which holds %s: the window above watched a wire that carries no send:\n%s",
+			previousReleaseStretch, tester, wire.dir, promptsOnTheWireAfter(wire.read(), 0), logs.String())
+	}
+	why, ok := steady()
+	if ok || !strings.Contains(why, "prompts on its wire") {
+		t.Fatalf("with the planted second delivery on the worker's wire the window's own check reads %q (steady %t), want it failing over the prompts the worker received:\n%s",
+			why, ok, logs.String())
+	}
+	t.Logf("the planted second delivery under %s reached the worker on its wire, and the window's own check read it as a send (%s), so that count can fail",
+		previousReleaseVersion, why)
 }

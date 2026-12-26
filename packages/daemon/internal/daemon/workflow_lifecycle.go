@@ -190,10 +190,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
-		w.tickEntrySweep(pg.Worker(running, pg.ClassSupervise))
-		return nil
-	})
-	group.Go(func() error {
 		w.tickWorkerLane(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})

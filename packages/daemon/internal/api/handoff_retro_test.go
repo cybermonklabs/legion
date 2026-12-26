@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 var retroStepStartedAt = time.Date(2026, 11, 25, 8, 0, 0, 0, time.UTC)
@@ -40,8 +39,7 @@ func seedRetroAfterClose(t *testing.T, h *harness, key string, agent claim.Token
 		if err := records.MarkRetroStarted(ctx, tx, key, run, retroStepStartedAt); err != nil {
 			return err
 		}
-		return records.OpenRetroAfterClose(ctx, tx, key, run, key, retroStepStartedAt.Add(time.Minute),
-			retroStepStartedAt.Add(workflow.RetroAfterCloseBound), agent, entry)
+		return records.OpenRetroAfterClose(ctx, tx, key, run, key, retroStepStartedAt.Add(time.Minute), agent, entry)
 	}); err != nil {
 		t.Fatalf("open the retro after the close of %s: %v", key, err)
 	}
@@ -208,8 +206,8 @@ func TestClaimOwedIsTheRetroAfterTheCloseItsAgentWorks(t *testing.T) {
 	implementer.owes(t, "the retro after the close of LEGION-208")
 
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, _, err := record.NewStore().EndRetroAfterClose(ctx, tx, "LEGION-208", run, retroStepStartedAt.Add(workflow.RetroAfterCloseBound),
-			record.RetroOutcomeStopped, record.RetroEndBound)
+		_, _, err := record.NewStore().EndRetroAfterClose(ctx, tx, "LEGION-208", run, retroStepStartedAt.Add(time.Hour),
+			record.RetroOutcomeStopped, record.RetroEndAgentGone)
 		return err
 	}); err != nil {
 		t.Fatalf("end the retro after the close of LEGION-208 at its bound: %v", err)

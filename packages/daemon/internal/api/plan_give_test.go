@@ -594,7 +594,7 @@ func TestAPlanVersionThatMovesTheMergeOfAClosedChildStartsItsWorkAndStopsNothing
 					if err := records.MarkRetroStarted(ctx, tx, key, 1, at); err != nil {
 						return err
 					}
-					if err := records.OpenRetroAfterClose(ctx, tx, key, 1, tree, at, at.Add(24*time.Hour), worker.token, 0); err != nil {
+					if err := records.OpenRetroAfterClose(ctx, tx, key, 1, tree, at, worker.token, 0); err != nil {
 						return err
 					}
 					_, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceRetro},

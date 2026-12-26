@@ -100,7 +100,6 @@ type idleRigIssue struct {
 
 type idleRigOptions struct {
 	orphanSweep              time.Duration
-	entrySweep               time.Duration
 	outboxSweep              time.Duration
 	podLoadSettle            time.Duration
 	noWakeJitter             bool
@@ -568,7 +567,7 @@ func (r *idleWakeRig) boot() {
 	o := overrides{
 		listen: heldSocketListen(r.apiSocket, r.cfg.Port), streamListen: heldSocketListen(r.streamSocket, r.cfg.WorkerStreamPort), runtime: r.newRuntime,
 		clock: r.clock, idleTick: idleRigTick, orphanSweep: r.options.orphanSweep,
-		entrySweep: r.options.entrySweep, outboxSweep: idleRigOutboxSweep,
+		outboxSweep: idleRigOutboxSweep,
 		workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: r.github(), owedRest: testOwedPassRest,
 		podStartClock: supervise.RealClock{},
 		podLoadSettle: r.options.podLoadSettle,

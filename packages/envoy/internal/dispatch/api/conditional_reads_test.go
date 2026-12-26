@@ -170,7 +170,7 @@ func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 	seedLegionProjects(t, handler, "CONDREAD")
-	nameLegionDaemon(t, handler, "CONDREAD", "http://legion-condread.internal:13370")
+	nameLegionDaemon(t, handler, "CONDREAD", "http://legion-condread.invalid:13370")
 	routes := served.routes()
 	for _, read := range []struct{ pattern, target string }{
 		{"/api/v2/projects/{key}/legion/daemon", "/api/v2/projects/CONDREAD/legion/daemon"},
@@ -209,7 +209,7 @@ func TestTheFourINFRA979ReadsOfR3CarryNoETag(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake})
 	seedMeasuresSettings(t, database)
 	seedLegionProjects(t, handler, "NOETAG")
-	nameLegionDaemon(t, handler, "NOETAG", "http://legion-noetag.internal:13370")
+	nameLegionDaemon(t, handler, "NOETAG", "http://legion-noetag.invalid:13370")
 	routes := served.routes()
 	for _, read := range []struct {
 		pattern, target string

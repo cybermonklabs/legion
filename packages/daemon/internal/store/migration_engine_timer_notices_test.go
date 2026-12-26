@@ -19,6 +19,7 @@ func TestMigrationDropsTheEngineTimersNoticesTheLookBoundsAndTheTicksLists(t *te
 	for _, row := range []struct{ kind, payload string }{
 		{"notice", `{"kind":"design-gate-overdue","role":"architect","treeGeneration":1,"reason":"overdue"}`},
 		{"controller_notice", `{"kind":"tree-stalled","reason":"LEGION-208 has stopped"}`},
+		{"retro_bound", `{"issue":"LEGION-208","generation":1}`},
 		{"controller_notice", `{"kind":"tick","silent":[{"issue":"LEGION-208","role":"implementer","lastStep":"2026-12-24T00:00:00Z","silent":"30m0s"}],"stalledMerges":[{"issue":"LEGION-208","task":"default","repo":"acme/widgets","number":7}]}`},
 		{"controller_notice", `{"kind":"tick","held":[]}`},
 		{"notice", `{"kind":"worker-died","role":"implementer"}`},

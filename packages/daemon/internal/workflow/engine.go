@@ -276,8 +276,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.checkBound(ctx, tx, fact)
 	case intake.RetroReport:
 		return e.retroReported(ctx, tx, fact)
-	case intake.RetroBoundEnded:
-		return e.retroBoundEnded(ctx, tx, fact)
 	case intake.ListenerWake:
 		return e.listenerWake(ctx, tx, fact)
 	case intake.WaitDeclared:

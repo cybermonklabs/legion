@@ -277,7 +277,7 @@ var IssueRecordFields = []RecordFieldDecision{
 	{Field: "NextChanges", Column: ColumnAgents, Keys: []string{"closeWait.nextChanges"},
 		Reason: "the count of the next changes the issue has started, which a reader of a waiting issue reads beside what the close waits for"},
 	{Field: "MergerCompletionOwed", Column: ColumnWithheld,
-		Reason: "the daemon's own record that the merger's completion of the merged generation has not landed, which holds a next change back until it lands or the hour after the merge passes: a reader acts on the change's start, which the `next-change` notice tells, and never on the mark"},
+		Reason: "the daemon's own record that the merger's completion of the merged generation has not landed, which holds a next change back until it lands or the issue is admitted again: a reader acts on the change's start, which the `next-change` notice tells, and never on the mark"},
 	{Field: "StandingToldAt", Column: ColumnWithheld,
 		Reason: "the mark that holds the daily notice of the terms that still hold the close to once a day: it is the daemon's own record of what it has already told the owning architect, and a reader is told the terms themselves"},
 	{Field: "Running", Column: ColumnAgents, Keys: []string{"tasks"},

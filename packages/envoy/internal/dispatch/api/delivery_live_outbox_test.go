@@ -24,7 +24,7 @@ func TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains(t *testin
 	t.Parallel()
 	rig := newHubRig(t, nil)
 	seedLegionProjects(t, rig.handler, "HUB")
-	nameLegionDaemon(t, rig.handler, "HUB", "http://legion-hub.internal:13370")
+	nameLegionDaemon(t, rig.handler, "HUB", "http://legion-hub.invalid:13370")
 	seedLegionBoard(t, rig.database, "HUB", rig.clock.Now())
 	frame := legionView("HUB")
 	conn := newFakeLiveConn()
@@ -78,7 +78,7 @@ func TestTheHubDrainsBeforeItReadsTheLog(t *testing.T) {
 		hub.dial = func(context.Context) (*pgx.Conn, error) { return nil, context.DeadlineExceeded }
 	})
 	seedLegionProjects(t, rig.handler, "HUB")
-	nameLegionDaemon(t, rig.handler, "HUB", "http://legion-hub.internal:13370")
+	nameLegionDaemon(t, rig.handler, "HUB", "http://legion-hub.invalid:13370")
 	now := rig.clock.Now()
 	seedLegionBoard(t, rig.database, "HUB", now)
 

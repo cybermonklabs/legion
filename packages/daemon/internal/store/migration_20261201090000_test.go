@@ -302,7 +302,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 			if err := records.MarkRetroStarted(ctx, tx, key, 1, given.Add(time.Hour)); err != nil {
 				return err
 			}
-			if err := records.OpenRetroAfterClose(ctx, tx, key, 1, key, given.Add(time.Hour), given.Add(25*time.Hour), agent(key), 0); err != nil {
+			if err := records.OpenRetroAfterClose(ctx, tx, key, 1, key, given.Add(time.Hour), agent(key), 0); err != nil {
 				return err
 			}
 			if seed.ended != "" {
@@ -334,17 +334,14 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 			key     string
 			payload record.OutboxPayload
 		}{
-			{"LEGION-214", record.RetroBound{Generation: 1}},
 			{"LEGION-214", record.SuperviseRequest{Op: "start", Tree: "LEGION-214", Role: claim.RoleMerger, Generation: 1, Phase: phase.Merging,
 				Task: "Merge LEGION-214."}},
 			{"LEGION-215", record.SuperviseRequest{Op: "start", Tree: "LEGION-215", Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing,
 				Task: "Implement LEGION-215."}},
 			{"LEGION-215", record.SuperviseRequest{Op: "start", Tree: "LEGION-215", Role: claim.RoleImplementer, Generation: 1, RetroRun: 1,
 				Task: "The retro beside the merge of LEGION-215."}},
-			{"LEGION-216", record.RetroBound{Generation: 1}},
 			{"LEGION-216", record.SuperviseRequest{Op: "start", Tree: "LEGION-216", Role: claim.RoleImplementer, Generation: 1, RetroRun: 1,
 				Task: "The retro after the close of LEGION-216."}},
-			{"LEGION-217", record.RetroBound{Generation: 1}},
 			{"LEGION-217", record.SuperviseRequest{Op: "start", Tree: "LEGION-217", Role: claim.RoleImplementer, Generation: 1, RetroRun: 1,
 				Task: "The retro after the close of LEGION-217's first run."}},
 		} {

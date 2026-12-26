@@ -129,18 +129,6 @@ func TestAFactsPassStartsAMissingRoleBehindItsEntry(t *testing.T) {
 	}
 }
 
-func TestTheEntrySweepTicksAtLeastEveryMinuteWithNoOverride(t *testing.T) {
-	t.Parallel()
-	if got := entrySweepPeriod(0); got <= 0 || got > time.Minute {
-		t.Fatalf("the minute ticker's period with no override = %s, want more than zero and at most %s",
-			got, time.Minute)
-	}
-	const override = 10 * time.Millisecond
-	if got := entrySweepPeriod(override); got != override {
-		t.Fatalf("the minute ticker's period with an override of %s = %s, want the override as given", override, got)
-	}
-}
-
 func TestAFactsPassSendsALiveRoleNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

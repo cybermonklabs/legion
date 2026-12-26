@@ -3249,7 +3249,7 @@ func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
 	seedLegionProjects(t, rig.handler, "INFRA")
-	nameLegionDaemon(t, rig.handler, "INFRA", "http://legion-infra.internal:13370")
+	nameLegionDaemon(t, rig.handler, "INFRA", "http://legion-infra.invalid:13370")
 	seedLegionBoard(t, rig.database, "INFRA", rig.clock.Now())
 
 	conn := newFakeLiveConn()

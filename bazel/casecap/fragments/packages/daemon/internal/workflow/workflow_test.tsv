@@ -694,7 +694,7 @@
 ["TestARunNamesItsStepsCommits"]	300
 ["TestARunOfATaskAnEarlierReleaseRemovedIsNoWorkOfTheTaskGivenAgain"]	300
 ["TestARunOnNoStepOfItsWalkEndsAtTheNextSettle"]	300
-["TestARunStillOpenAnHourAfterTheMergeHoldsTheNextChange"]	300
+["TestARunStillOpenAfterTheMergeHoldsTheNextChange"]	300
 ["TestARunThatLeftWithNoMergeClosesEachCheckOfItsEarlierRun"]	300
 ["TestARunWithNoPlanRowsTakesItsLinkedOwnPullRequestAsItsOwn"]	300
 ["TestARunWithNoPlanRowsWalksTodaysDefaultSteps"]	300

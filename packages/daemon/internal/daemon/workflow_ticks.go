@@ -45,27 +45,3 @@ func (w *workflowRuntime) tickController(ctx context.Context) {
 		}
 	}
 }
-
-const entrySweepInterval = time.Minute
-
-func entrySweepPeriod(override time.Duration) time.Duration {
-	if override > 0 {
-		return override
-	}
-	return entrySweepInterval
-}
-
-func (w *workflowRuntime) tickEntrySweep(ctx context.Context) {
-	ticker := time.NewTicker(entrySweepPeriod(w.entrySweep))
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			if err := w.queueOwedDesignNews(ctx); err != nil {
-				w.log.Warn("queue the reconcile of the news each tree is owed failed", "error", err)
-			}
-		}
-	}
-}

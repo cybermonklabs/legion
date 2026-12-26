@@ -1003,7 +1003,7 @@ func doneNotServed(key string, check *record.ProductionCheck, retro *record.RunR
 	says := strings.Join(whose, " ") + " Every other role has nothing to report here."
 	if len(whose) == 0 {
 		says = "It has no open production check and no open retro after its close, so there is nothing here for any role to report."
-		if retro != nil && retro.EndedBy == record.RetroEndBound {
+		if retro != nil && retro.EndedBy == record.RetroEndAgentGone {
 			says = fmt.Sprintf("It has no open production check, and the retro Legion ran after its close (of run %d) ended %s, so there is nothing here for any role to report.",
 				retro.Generation, retro.EndedHow())
 		}

@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-const MergerCompletionBound = time.Hour
-
 type ChangePlace struct {
 	Tree       string
 	Parent     *string
@@ -313,22 +311,8 @@ func unmergedHeadText(unmerged record.UnmergedHead) string {
 		"Merge that commit itself into the change: a cherry-pick or a rebase makes another commit, which does not count"
 }
 
-func (e *Engine) changeDue(issue record.Issue, view closeView) (time.Time, bool) {
-	if view.wait.Unread {
-		return time.Time{}, false
-	}
-	if !issue.MergerCompletionOwed {
-		return time.Time{}, true
-	}
-	merged := issue.Merge.MergedAt
-	if merged.IsZero() {
-		merged = view.facts.Entered
-	}
-	fallback := merged.UTC().Add(MergerCompletionBound)
-	if !e.now().Before(fallback) {
-		return time.Time{}, true
-	}
-	return fallback, false
+func changeDue(issue record.Issue, view closeView) bool {
+	return !view.wait.Unread && !issue.MergerCompletionOwed
 }
 
 func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
@@ -540,11 +524,7 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 	if len(reasons) == 0 {
 		return false, nil
 	}
-	at, due := e.changeDue(*issue, view)
-	if !due {
-		if !at.IsZero() {
-			return false, e.askCloseReadAt(ctx, tx, *issue, at)
-		}
+	if !changeDue(*issue, view) {
 		return false, nil
 	}
 	open, err := e.store.OpenRuns(ctx, tx, []string{key})

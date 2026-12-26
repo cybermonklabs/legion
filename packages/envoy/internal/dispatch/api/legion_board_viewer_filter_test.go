@@ -55,7 +55,7 @@ func newBoardNumbersRig(t *testing.T) http.Handler {
 		telemetry: telemetry.NewReader(telemetry.Config{URL: eventStore.URL, Read: telemetrytest.DispatchReader}),
 	})
 	seedLegionProjects(t, handler, "INFRA", "VAULT")
-	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.internal:13370")
+	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.invalid:13370")
 	by := model.Actor{Kind: "user", ID: "alice"}
 	accessWrite(t, database, "make VAULT private", func(tx pgx.Tx) error {
 		if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, "VAULT", by.ID, by); err != nil {

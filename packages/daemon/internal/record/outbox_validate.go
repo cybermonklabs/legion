@@ -426,10 +426,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.RecheckHold && (value.OpenedAt.IsZero() || !value.WakeAt.IsZero()) {
 			return fmt.Errorf("a check hold recheck must name its opening and no ordinary wake")
 		}
-	case RetroBound:
-		if value.Generation == 0 {
-			return fmt.Errorf("retro bound requires the run it bounds")
-		}
 	case PhaseEnded:
 		if !claim.IsRole(value.Role) || value.Role == claim.RoleArchitect {
 			return fmt.Errorf("a phase-ended message goes to the worker whose phase ended, never to an architect, which its awaiting-children notice tells; %q is neither", value.Role)

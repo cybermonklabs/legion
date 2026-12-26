@@ -524,6 +524,12 @@ func (r *outbox) mergerNewsUnrecorded(ctx context.Context, issue record.Issue) (
 	return unrecorded, nil
 }
 
+func (w *workflowRuntime) reconcileDesignNewsAtBoot(ctx context.Context, budget time.Duration) error {
+	bounded, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	return w.queueOwedDesignNews(bounded)
+}
+
 func (w *workflowRuntime) queueOwedDesignNews(ctx context.Context) error {
 	var owed []string
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

@@ -451,6 +451,9 @@ var writerRows = []writerRow{
 	onBarrierRig("boot: the recovery of the late counts (recoverLateCounts)", withWorkflowEngine, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.recoverLateCounts(ctx, time.Minute)
 	}),
+	onBarrierRig("boot: the reconcile of the design news each tree is owed (reconcileDesignNewsAtBoot)", nil, func(ctx context.Context, rig *barrierRig) error {
+		return rig.w.reconcileDesignNewsAtBoot(ctx, time.Minute)
+	}),
 	{name: "boot: the reconcile", prepare: reconciled},
 }
 
