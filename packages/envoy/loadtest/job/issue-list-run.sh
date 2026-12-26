@@ -338,7 +338,7 @@
 #                 loadtest, built at ISSUE_LIST_COMMIT, each run once against the Job's own
 #                 PostgreSQL 18 (start_test_pg, as check-stream's) with
 #                 DISPATCH_ISSUE_LIST_SCALE_TESTS=1, without which they skip: the api binary runs
-#                 the tests its BUILD.bazel names in ISSUE_LIST_SCALE, the seed binary
+#                 the tests named under test_membership/issue_list_scale/, the seed binary
 #                 TestTheProductionProfileHoldsProductionsShape and
 #                 TestTheScaleProfileHoldsOneProjectOfItsSize, and the loadtest binary
 #                 TestTheIssueListSeedWritesProductionsShape and
@@ -1331,7 +1331,9 @@ run_v1_same() {
 }
 
 api_scale_tests() {
-  awk '/^ISSUE_LIST_SCALE = \[/ { on = 1; next } on && /^\]/ { exit } on { gsub(/[",[:space:]]/, ""); if ($0 != "") print }' "$src/$api_rel/BUILD.bazel"
+  local dir=$src/$api_rel/test_membership/issue_list_scale
+  [ -d "$dir" ] || return 0
+  LC_ALL=C find "$dir" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort
 }
 
 run_scale_tests() {
@@ -1339,7 +1341,7 @@ run_scale_tests() {
   verdicts=$out/verdicts.tsv
   : >"$verdicts"
   mapfile -t api_tests < <(api_scale_tests)
-  ((${#api_tests[@]} > 0)) || fail "$api_rel/BUILD.bazel names no test in ISSUE_LIST_SCALE at $head_commit"
+  ((${#api_tests[@]} > 0)) || fail "$api_rel/test_membership/issue_list_scale names no test at $head_commit"
   start_test_pg
   mkdir -p -- "$work/bin"
   build_test_binary "$src" "$api_rel" "$work/bin/api.test" api || fail "the D/api test binary did not build at $head_commit (api.build.log)"

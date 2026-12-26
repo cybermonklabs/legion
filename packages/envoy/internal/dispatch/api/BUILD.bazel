@@ -150,27 +150,33 @@ go_library(
 
 NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_database_tests/*"])]
 
-DISPATCH_CLI = [
-    "TestAReadingIsAChildNodeOfTheDecisionItReads",
-    "TestNodeReadDescendantPlanIntegration",
-    "TestTheTesterAndReviewerRecordTheResultOfTheirCheckoutThroughDispatch",
-]
-
-ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
-
-ACCESS_CASES = [
-    "TestTheAccessCaseMarksIgnoreOnlySessionAnswerCursorTimestamps",
-    "TestTheAccessCaseMarksTellOneSeededRowFromAnother",
-    "TestTheAccessCasesReadAsTheLedgerSays",
-    "TestTheWaitingCountReadingTellsARefusalFromAMissingProject",
-]
-
-ARCHITECTURE_NOTES = ["TestTheHeadsNotesImportWithTheirKinds"]
-
-NORACE_COUNTED = [
-    "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
-    "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
-]
+# Put one empty file named for each top-level Go test in test_membership/<group>/.
+# The shard exclusions and dedicated parts use the same names.
+_TEST_MEMBERSHIP = {
+    group: [
+        path.removeprefix("test_membership/" + group + "/")
+        for path in glob(["test_membership/" + group + "/*"])
+    ]
+    for group in [
+        "access_cases",
+        "access_plan",
+        "alone",
+        "append_cost",
+        "architecture_notes",
+        "board_telemetry",
+        "dispatch_cli",
+        "issue_list_filters",
+        "issue_list_gathering",
+        "issue_list_key_sets",
+        "issue_list_reads",
+        "issue_list_scale",
+        "issue_list_totals",
+        "norace",
+        "norace_counted",
+        "pg_stat",
+        "source_guards",
+    ]
+}
 
 COUNTED_WALK_PACKAGES = [
     "github.com/sjawhar/envoy/internal/dispatch/api",
@@ -178,54 +184,6 @@ COUNTED_WALK_PACKAGES = [
     "sort",
     "maps",
 ]
-
-APPEND_COST = ["TestAnAppendWaitsAtMostOneFillBatchWithThePairStored"]
-
-BOARD_TELEMETRY = [
-    "TestALimitedMembersBoardShowsNoNumberOfAHiddenProject",
-]
-
-ISSUE_LIST_GATHERING = [
-    "TestTheV2PageAnswersWhatTheGatheringTextAnswered",
-    "TestTheV2PageAnswersWhatTheGatheringTextAnsweredInOneProject",
-]
-
-ISSUE_LIST_TOTALS = [
-    "TestEveryV2FormsTotalIsTheCountOfItsReadableIssues",
-    "TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnAccessTreeFilled",
-]
-
-ISSUE_LIST_READS = [
-    "TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeeps",
-    "TestAShortFirstV2PageCountsItsItemsAndAQPageCountsOnItsWalk",
-    "TestNoV2PageStatementReadsAnIssueOutsideItsPage",
-    "TestTheCutRootsReadTheCrossParentsIndex",
-    "TestTheV2PageReadsItsKeysThroughTheListOrderIndex",
-]
-
-ISSUE_LIST_FILTERS = [
-    "TestEachV2IssueFilterReadsOnlyItsOwnRows",
-]
-
-ISSUE_LIST_KEY_SETS = [
-    "TestPriorityAndAdvancesReadEachKeySetOnceOnAccessTree",
-]
-
-ISSUE_LIST_SCALE = [
-    "TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeepsOnProduction",
-    "TestEachV2IssueFilterReadsOnlyItsOwnRowsOnProduction",
-    "TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson0",
-    "TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson1",
-    "TestEveryV2FormsTotalIsTheCountOfItsReadableIssuesOnProductionAsPerson2",
-    "TestNoV2PageStatementReadsAnIssueOutsideItsPageOnProduction",
-    "TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue",
-    "TestTheCutRootsReadTheCrossParentsIndexAtProductionsSize",
-    "TestTheV2PageAnswersWhatTheGatheringTextAnsweredOnProductionAcrossProjects",
-    "TestTheV2PageAnswersWhatTheGatheringTextAnsweredOnProductionInOneProject",
-    "TestTheV2PageReadsItsKeysThroughTheListOrderIndexOnProduction",
-]
-
-ISSUE_LIST_CORPORA = ISSUE_LIST_GATHERING + ISSUE_LIST_TOTALS + ISSUE_LIST_READS + ISSUE_LIST_FILTERS + ISSUE_LIST_KEY_SETS + ISSUE_LIST_SCALE
 
 _API_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
@@ -237,7 +195,21 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY + ISSUE_LIST_CORPORA),
+        anchored(
+            NO_DATABASE +
+            _TEST_MEMBERSHIP["dispatch_cli"] +
+            _TEST_MEMBERSHIP["access_plan"] +
+            _TEST_MEMBERSHIP["access_cases"] +
+            _TEST_MEMBERSHIP["architecture_notes"] +
+            _TEST_MEMBERSHIP["append_cost"] +
+            _TEST_MEMBERSHIP["board_telemetry"] +
+            _TEST_MEMBERSHIP["issue_list_gathering"] +
+            _TEST_MEMBERSHIP["issue_list_totals"] +
+            _TEST_MEMBERSHIP["issue_list_reads"] +
+            _TEST_MEMBERSHIP["issue_list_filters"] +
+            _TEST_MEMBERSHIP["issue_list_key_sets"] +
+            _TEST_MEMBERSHIP["issue_list_scale"],
+        ),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -530,7 +502,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(ACCESS_PLAN),
+        anchored(_TEST_MEMBERSHIP["access_plan"]),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_access_plan_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -545,7 +517,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(ACCESS_CASES),
+        anchored(_TEST_MEMBERSHIP["access_cases"]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
@@ -561,7 +533,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(DISPATCH_CLI),
+        anchored(_TEST_MEMBERSHIP["dispatch_cli"]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = [
@@ -588,7 +560,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(ARCHITECTURE_NOTES),
+        anchored(_TEST_MEMBERSHIP["architecture_notes"]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = ["//:dispatch_architecture"],
@@ -605,7 +577,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(BOARD_TELEMETRY),
+        anchored(_TEST_MEMBERSHIP["board_telemetry"]),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_board_telemetry_containers_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -653,10 +625,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(APPEND_COST + [
-            "TestAnEditPastTheDecodeCapAnswersOverHTTP",
-            "TestTheReadRouteAnswersAndStopsTheJudgmentOfADocumentOfOneMebibyte",
-        ]),
+        anchored(_TEST_MEMBERSHIP["append_cost"] + _TEST_MEMBERSHIP["norace"]),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_norace_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
@@ -673,7 +642,7 @@ go_test_part(
     of = "api_norace_test",
     args = [
         "-test.run",
-        anchored(ISSUE_LIST_GATHERING),
+        anchored(_TEST_MEMBERSHIP["issue_list_gathering"]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 60,
@@ -692,7 +661,7 @@ go_test_part(
     of = "api_norace_test",
     args = [
         "-test.run",
-        anchored(ISSUE_LIST_TOTALS),
+        anchored(_TEST_MEMBERSHIP["issue_list_totals"]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 60,
@@ -711,7 +680,7 @@ go_test_part(
     of = "api_norace_test",
     args = [
         "-test.run",
-        anchored(ISSUE_LIST_READS),
+        anchored(_TEST_MEMBERSHIP["issue_list_reads"]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 60,
@@ -730,7 +699,7 @@ go_test_part(
     of = "api_norace_test",
     args = [
         "-test.run",
-        anchored(ISSUE_LIST_FILTERS),
+        anchored(_TEST_MEMBERSHIP["issue_list_filters"]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 60,
@@ -746,7 +715,7 @@ go_test_part(
     of = "api_norace_test",
     args = [
         "-test.run",
-        anchored(ISSUE_LIST_KEY_SETS),
+        anchored(_TEST_MEMBERSHIP["issue_list_key_sets"]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 60,
@@ -765,11 +734,7 @@ go_test_part(
     of = "api_norace_test",
     args = [
         "-test.run",
-        anchored([
-            "TestAPriorityListAnswersWhileAWriterHoldsItsTables",
-            "TestAPriorityListAnswersWithinItsBoundOnEveryPlan",
-            "TestTheListsBufferBoundFailsEachPlantedRead",
-        ]),
+        anchored(_TEST_MEMBERSHIP["alone"]),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_alone_test.tsv",
     deadline = 300,
@@ -810,12 +775,7 @@ go_test_part(
     of = "api_norace_test",
     args = [
         "-test.run",
-        anchored([
-            "TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill",
-            "TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns",
-            "TestThePrioritiesReadKeepsItsPlansWithAProjectNamed",
-            "TestThePrioritiesReadWalksIssuesOnceOnTheCorpus",
-        ]),
+        anchored(_TEST_MEMBERSHIP["pg_stat"]),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_pg_stat_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
@@ -837,7 +797,7 @@ go_test_part(
     of = "api_norace_test",
     args = [
         "-test.run",
-        anchored(NORACE_COUNTED),
+        anchored(_TEST_MEMBERSHIP["norace_counted"]),
     ],
     data = [":api_counted_walk_binary"],
     deadline = 60,
@@ -873,9 +833,7 @@ go_test_part(
     of = "api_norace_test",
     args = [
         "-test.run",
-        anchored([
-            "TestTheLockFunctionsAreTheLockWaitsAnalyzersList",
-        ]),
+        anchored(_TEST_MEMBERSHIP["source_guards"]),
     ],
     data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
     deadline = 60,

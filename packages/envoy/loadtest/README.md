@@ -5067,8 +5067,8 @@ mode, which the script's header describes in full:
 - `scale-tests`, the issue list's scale tests, which CI skips: the test binaries of
   `internal/dispatch/api`, `internal/dispatch/store/storetest/issuelistseed` and `loadtest`, built at
   `ISSUE_LIST_COMMIT`, each run once against the Job's own PostgreSQL 18, as `check-stream`'s, with
-  `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`: the api package's tests that its `BUILD.bazel` names in
-  `ISSUE_LIST_SCALE`, which read Production's corpus, and the seed's and the load client's tests of
+  `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`: the api package's tests under
+  `test_membership/issue_list_scale/`, which read Production's corpus, and the seed's and the load client's tests of
   Production's and `Scale(7558)`'s corpora. Each has a sibling that CI runs, on AccessTree's corpus
   or, for the load client's, on Tenth's, Production's shape at a tenth of its size.
   `scale-tests.md` gives each verdict, and the run passes only when each test passes.
@@ -6150,8 +6150,10 @@ its cores and working set from `cgroup.json`. It also holds:
 
 `up --dispatch-commit` resolves `ghcr.io/cybermonklabs/legion/envoy:<full sha>` by digest.
 If that production tag is missing, it tries `envoy:test-<full sha>`.
-To publish a branch image for a test, run `gh workflow run image-candidate-build.yaml --ref <branch>` on a branch other than `main`, then wait for its `Image Candidate` publisher.
 If neither tag is available, `up` refuses before creating resources and names the newest first-parent ancestor on `main` with an image.
+
+To publish images for a test, run `gh workflow run release.yaml --ref <branch-or-tag>` on the non-main ref with the loadtest code you want to run.
+Wait for the `Publish test images · <full sha>` run and use its `ghcr.io/cybermonklabs/legion/loadtest@sha256:…` digest for `cluster.sh run-job --image` on a ref that provides that command.
 
 ### Clean up after a killed run
 
