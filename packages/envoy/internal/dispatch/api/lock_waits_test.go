@@ -122,6 +122,39 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // the waits run under the test database role's default timeout.
+func TestCommandWorkerLocksWaitPastTheRolesDefault(t *testing.T) {
+	mux, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	id, _ := s7SignedInQueue(t, mux, database, served, "Read the timetable")
+	s7Exec(t, database, `insert into people (email, member_kind) values ('alice', 'full') on conflict do nothing`)
+	caller := goingBarCaller(model.Actor{Kind: "user", ID: "alice", Credential: personCredential, Proven: true}, true, id)
+	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
+		{
+			Name: "the command worker's member row",
+			Hold: func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `select 1 from people where email = 'alice' for update`)
+				return err
+			},
+			Wait: func(ctx context.Context, tx pgx.Tx) error {
+				return checkReleasedWorkerSources(ctx, tx, caller, id, "", true)
+			},
+		},
+		{
+			Name: "the command worker's cookie session row",
+			Hold: func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `select 1 from user_sessions where login = 'alice' for update`)
+				return err
+			},
+			Wait: func(ctx context.Context, tx pgx.Tx) error {
+				if _, refusal := holdGoingCookie(ctx, tx, id); refusal != nil {
+					return refusal
+				}
+				return nil
+			},
+		},
+	})
+}
+
 //nolint:paralleltest // it runs the move's wait under the 200 ms role default storetest.SetRoleDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestASessionMovesLockSentWithAPlainExecIsCutAtTheRolesDefault(t *testing.T) {
 	ctx := context.Background()

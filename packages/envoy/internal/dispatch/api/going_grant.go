@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 )
 
@@ -143,26 +144,32 @@ func (s *server) goingGrantCallerChecked(ctx context.Context, q queryer, run str
 	return goingBarCaller(person, true, run), nil
 }
 
-func holdGoingCookie(ctx context.Context, q queryer, run string) (*time.Time, *agentwire.Error) {
-	var matches bool
+func holdGoingCookie(ctx context.Context, tx pgx.Tx, run string) (*time.Time, *agentwire.Error) {
+	var matches *bool
 	var expires *time.Time
-	err := q.QueryRow(ctx, `
+	batch := store.NewWriteBatch(ctx)
+	batch.QueueLockWait("hold the command worker's cookie session", `
 		select coalesce(g.generation = (
 			select generation from user_sessions where login = g.login for share
 		), false), g.expires_at
 		from going_run_grants g where g.run_id = $1::uuid and g.kind = 'sign_in'
-	`, run).Scan(&matches, &expires)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return nil, nil
-	case err != nil:
+	`, run).QueryRow(func(row pgx.Row) error {
+		if err := row.Scan(&matches, &expires); !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		return nil
+	})
+	if err := batch.Send(ctx, tx); err != nil {
 		return nil, goingAgentFailed(agentwire.CallCall, err)
-	case !matches:
+	}
+	if matches == nil {
+		return nil, nil
+	}
+	if !*matches {
 		ended := goingGrantEnded{Reason: goingGrantSessionEnded}
 		return nil, &agentwire.Error{Code: agentwire.CodeGrantEnded, Reason: ended.Reason, Message: ended.Error()}
-	default:
-		return expires, goingCookieExpiry(expires)
 	}
+	return expires, goingCookieExpiry(expires)
 }
 
 func goingCookieExpiry(expires *time.Time) *agentwire.Error {

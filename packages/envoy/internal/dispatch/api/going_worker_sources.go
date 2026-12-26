@@ -188,12 +188,21 @@ func checkReleasedWorkerSources(ctx context.Context, tx pgx.Tx, caller resolvedC
 		}
 	}
 	if hold || needsFullMember {
-		lock := ""
-		if hold {
-			lock = " for share"
-		}
 		var memberKind string
-		if err := tx.QueryRow(ctx, `select member_kind from people where email = $1`+lock, model.CanonicalLogin(actor.ID)).Scan(&memberKind); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		readKind := func(row pgx.Row) error {
+			if err := row.Scan(&memberKind); !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			return nil
+		}
+		login := model.CanonicalLogin(actor.ID)
+		if hold {
+			batch := store.NewWriteBatch(ctx)
+			batch.QueueLockWait("hold the command worker's member row", `select member_kind from people where email = $1 for share`, login).QueryRow(readKind)
+			if err := batch.Send(ctx, tx); err != nil {
+				return err
+			}
+		} else if err := readKind(tx.QueryRow(ctx, `select member_kind from people where email = $1`, login)); err != nil {
 			return err
 		}
 		if needsFullMember && memberKind == string(model.MemberRestricted) {
