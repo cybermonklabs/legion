@@ -20,12 +20,11 @@ PLUGIN_SOURCES = [
     "//skills:tree",
 ]
 
-def plugin_pack(name, srcs = [], then = ""):
-    """Declares the directory holding both plugins' tarballs, after which `then` runs, with the directory as $1."""
+def plugin_pack(name):
     bun_output(
         name = name,
         testonly = True,
-        srcs = PLUGIN_SOURCES + ["//:bazel_pins"] + srcs,
+        srcs = PLUGIN_SOURCES + ["//:bazel_pins"],
         command = [
             "bash",
             "-ec",
@@ -35,7 +34,7 @@ for package in pi-envoy pi-legion; do
     mv "$tarball" "$1/$package.tgz"
     rmdir "$1/$package"
 done
-""" + then,
+""",
             name,
         ],
         tools = ["//bazel/tools:jq"],

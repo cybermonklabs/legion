@@ -2213,6 +2213,11 @@ func (g *rig) scriptedStartLauncherOver(
 				running = 0
 				_ = writer.WriteFrame(shimwire.LauncherStopResult{ID: command.ID, OK: true})
 				_ = writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: command.Generation, Code: 143, Signal: "terminated"}})
+			case shimwire.LauncherRefreshGitHub:
+				answers, _ := answerGeneration(frame, &running)
+				for _, answer := range answers {
+					_ = writer.WriteFrame(answer)
+				}
 			}
 		}
 	}()
