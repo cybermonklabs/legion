@@ -24,12 +24,24 @@ on direct dependencies alone, so a dep that imports the package reaches its file
 """
 
 load(":inner_archive.bzl", "go_archive", "inner_archive")
+load(":record.bzl", "RECORD_FLAG")
+
+def _as_written_impl(_settings, _attr):
+    return {RECORD_FLAG: False}
+
+# A host go reads the files a person wrote. Under //bazel/go:record a package's sources are the
+# recorder's rewritten copies, which are no source files and stand in a directory of their target's,
+# so without this the tree a test builds would hold no file of that package at all.
+_as_written = transition(implementation = _as_written_impl, inputs = [], outputs = [RECORD_FLAG])
 
 def _go_srcs_impl(ctx):
     external = {importpath: True for importpath in ctx.attr.external_importpaths}
     found = {}
     files = []
+    deps = []
     for dep in ctx.attr.deps:
+        deps.extend(dep if type(dep) == "list" else [dep])
+    for dep in deps:
         for package in go_archive("go_srcs", dep).transitive.to_list():
             if package.label.workspace_name:
                 if package.importpath not in external:
@@ -45,7 +57,7 @@ def _go_srcs_impl(ctx):
         DefaultInfo(files = files, runfiles = ctx.runfiles(transitive_files = files)),
         OutputGroupInfo(go_validation = depset(transitive = [
             dep[OutputGroupInfo]._validation
-            for dep in ctx.attr.deps
+            for dep in deps
             if OutputGroupInfo in dep and hasattr(dep[OutputGroupInfo], "_validation")
         ])),
     ]
@@ -55,12 +67,14 @@ go_srcs = rule(
     attrs = {
         "deps": attr.label_list(
             aspects = [inner_archive],
+            cfg = _as_written,
             mandatory = True,
             doc = "The Go targets whose sources are read, including wrapped go_test public labels.",
         ),
         "external_importpaths": attr.string_list(
             doc = "The import paths of packages of other modules that deps build with, whose sources are also read.",
         ),
+        "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
     },
     doc = "The repository's Go sources a host go build of deps reads, and those of the packages of " +
           "other modules external_importpaths names, compiling nothing.",
