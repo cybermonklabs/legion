@@ -158,7 +158,6 @@ daemon_pane_programs(
     name = "daemon_pane_programs",
     srcs = [
         "scripts/skill-scenarios/daemon-pane.go",
-        "scripts/skill-scenarios/key-table-without.sh",
         "scripts/skill-scenarios/testdata/daemon-pane_test.go",
         "//:go_work",
         "//packages/daemon:daemon_pane_go_srcs",

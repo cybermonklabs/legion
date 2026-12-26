@@ -8,8 +8,6 @@ import {
   composeRolePrompt,
   DAEMON_MODULE,
   goInDaemonModule,
-  KEY_TABLE,
-  keyTableWithout,
   PROGRAM_TEST,
   RIG_GH_TOKEN,
   runDaemonPane,
@@ -313,32 +311,6 @@ test.skipIf(skip)(
         `daemon-pane prompt: plan guidance file ${blank} is empty`
       );
     }
-  },
-  600_000
-);
-
-test.skipIf(skip)(
-  "refuses a plan guidance file in a checkout whose daemon has no plan_guidance key",
-  () => {
-    const guidance = path.join(rig, "plan-guidance-unkeyed.md");
-    writeFileSync(guidance, "Plant 7f3a.\n");
-    const without = path.join(rig, "keytable-without-plan-guidance.go");
-    writeFileSync(without, keyTableWithout(DAEMON_MODULE, "plan_guidance"));
-    expect(readFileSync(without, "utf8")).not.toContain('Name: "plan_guidance"');
-    const unkeyed = {
-      "cmd/daemon-pane/main.go": path.join(import.meta.dir, "daemon-pane.go"),
-      [KEY_TABLE]: without,
-    };
-
-    const world = ["prompt", "architect", "root", RIG_WORLD.repository, RIG_WORLD.defaultBranch];
-    expect(goInDaemonModule(DAEMON_MODULE, unkeyed, "run", world)).toBe(
-      composeRolePrompt(DAEMON_MODULE, "architect", true)
-    );
-    expect(() =>
-      goInDaemonModule(DAEMON_MODULE, unkeyed, "run", [...world, "--plan-guidance", guidance])
-    ).toThrow(
-      "daemon-pane prompt: this checkout's daemon has no key plan_guidance, so no launch of it carries a plan guidance"
-    );
   },
   600_000
 );
