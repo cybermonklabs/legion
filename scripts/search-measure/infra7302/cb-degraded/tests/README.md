@@ -1,6 +1,6 @@
 # cb-degraded behavior evidence
 
-The harness is pinned to search head `cec62c7d00bba768f7f602e178f810bfc998d88e`.
+The harness is pinned to joined preparation head `bb35e8a1b43db43a382793eb486e8e6938fd0277`.
 It adds measurement files only; it copies, edits and weakens no production test or fixture.
 
 `names.txt` selects all seven named behavior tests for the initial positive run.
@@ -92,7 +92,7 @@ Before native use, the parent must bind both wrappers to the integrated final so
 The pinned source above is not a replacement for that final-head binding.
 
 ```bash
-export HEAD_REF=cec62c7d00bba768f7f602e178f810bfc998d88e
+export HEAD_REF=bb35e8a1b43db43a382793eb486e8e6938fd0277
 export MEASURE_REF=THE_PUSHED_MEASUREMENT_COMMIT
 export RUNNER_SHA256=THE_REVIEWED_FULL_509b7a52_DIGEST
 bash scripts/search-measure/infra7302/cb-degraded/tests/launch.sh --dry-run
@@ -103,7 +103,7 @@ After unpacking artifacts into a writable copied view, select the execution cont
 
 ```bash
 python3 scripts/search-measure/infra7302/cb-degraded/tests/verify-rows.py /path/to/copied/affected/tests "$HEAD_REF" scripts/search-measure/infra7302/cb-degraded/tests --control-selection=affected
-python3 scripts/search-measure/infra7302/cb-degraded/tests/verify-rows.py /path/to/copied/all-seven/tests cec62c7d00bba768f7f602e178f810bfc998d88e scripts/search-measure/infra7302/cb-degraded/tests --control-selection=all
+python3 scripts/search-measure/infra7302/cb-degraded/tests/verify-rows.py /path/to/copied/all-seven/tests "$HEAD_REF" scripts/search-measure/infra7302/cb-degraded/tests --control-selection=all
 ```
 
 The verifier writes `rows.json` and `rows.md` into that view; do not point it at retained originals.

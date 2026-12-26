@@ -10,7 +10,7 @@ esac
 runner=${LEGION_REMOTE_TEST:?Set the reviewed deployment runner}
 : "${RUNNER_SHA256:?Set the SHA-256 of the reviewed runner; there is no default pin}"
 : "${MEASURE_REF:?Set the pushed measurement commit holding this harness and cb-totals}"
-head=cec62c7d00bba768f7f602e178f810bfc998d88e
+head=bb35e8a1b43db43a382793eb486e8e6938fd0277
 [[ $MEASURE_REF =~ ^[0-9a-f]{40}$ && $RUNNER_SHA256 =~ ^[0-9a-f]{64}$ && ${HEAD_REF:-$head} == "$head" ]] ||
   { printf 'MEASURE_REF must be a full commit, RUNNER_SHA256 a full digest, and HEAD_REF the pinned search head\n' >&2; exit 64; }
 [[ $(sha256sum "$runner" | cut -d' ' -f1) == "$RUNNER_SHA256" ]] ||

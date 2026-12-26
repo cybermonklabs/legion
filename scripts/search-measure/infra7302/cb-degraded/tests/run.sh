@@ -2,7 +2,7 @@
 set -uo pipefail
 export LC_ALL=C
 here=$(realpath -e -- "$(dirname "${BASH_SOURCE[0]}")") || exit 2
-head=cec62c7d00bba768f7f602e178f810bfc998d88e
+head=bb35e8a1b43db43a382793eb486e8e6938fd0277
 [[ $# == 2 && $1 == "$head" && $2 =~ ^[1-9][0-9]*$ ]] ||
   { printf 'usage: run.sh %s <Bazel memory MiB>\n' "$head" >&2; exit 64; }
 out=/work/out/tests

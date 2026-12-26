@@ -1,12 +1,12 @@
 --- a/packages/envoy/internal/dispatch/api/search_meaning_filtered.go
 +++ b/packages/envoy/internal/dispatch/api/search_meaning_filtered.go
-@@ -512,3 +512,3 @@
-     from ` + name + `_issues i
--    join search_items s on s.project_key = i.project_key and s.kind = '` + itemKind + `' and s.issue_key = i.key` + k.itemLive + `, q
-+    join search_items s on s.project_key = i.project_key and s.kind = '` + itemKind + `' and s.issue_key = i.key, q
-    where true` + author(false) + written(false) + `
+@@ -505,3 +505,3 @@
+       select s.project_key, s.id
+-        from search_items s` + k.itemLive + `, q
++        from search_items s, q
+        where s.project_key = i.project_key and s.kind = '` + itemKind + `' and s.issue_key = i.key` + author(false) + written(false) + `
 @@ -523,3 +523,3 @@
-   select s.project_key, s.id
--    from search_items s` + k.itemLive + `, q
-+    from search_items s, q
-    where ` + gate + ` and s.project_key = any(` + projects + `) and s.kind = '` + itemKind + `'` + author(true) + written(filters&meaningFilterAuthor == 0) + `
+       select s.project_key, s.id
+-        from search_items s` + k.itemLive + `, q
++        from search_items s, q
+        where ` + gate + ` and s.project_key = p.project_key and s.project_key = any(` + projects + `) and s.kind = '` + itemKind + `'` + author(true) + written(filters&meaningFilterAuthor == 0) + order + `
