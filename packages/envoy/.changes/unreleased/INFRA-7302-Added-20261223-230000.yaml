@@ -14,6 +14,9 @@ body: |-
   with its time and `ok`, `row_bound`, `timed_out` or `indexes_missing`. The pass reads three new
   btree indexes of `search_items`, which the search index build builds after the migrations, and
   `issues_project_status` on `issues`, which migration `20261223213700` builds concurrently.
+  The pass disables bitmap scans and sorts within its item savepoint to discourage eager source
+  reads ahead of its row allowance. The same batch restores both settings before later work uses
+  the connection; a failed pass rolls back its settings.
 time: 2026-12-23T23:00:00Z
 custom:
   Issue: INFRA-7302

@@ -1,7 +1,10 @@
 package api
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -21,6 +24,7 @@ import (
 // in the degraded counter.
 func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t *testing.T) {
 	t.Parallel()
+	t.Run("a pass restores its connection before later work", testFilteredPassRestoresConnectionBeforeLaterWork)
 	every := []string{filteredFar, ""}
 	t.Run("a slice at or below T is read by its codes", func(t *testing.T) {
 		t.Parallel()
@@ -274,5 +278,156 @@ func requireFilteredIndexesReady(t *testing.T, database *store.Store, ready bool
 	got, err := database.SearchIndexesReady(t.Context())
 	if err != nil || got != ready {
 		t.Fatalf("SearchIndexesReady answered %t, %v, want %t", got, err, ready)
+	}
+}
+
+func testFilteredPassRestoresConnectionBeforeLaterWork(t *testing.T) {
+	w := newFilteredWorld(t)
+	author := filteredBudgetFilter(t)
+	w.served.beforeMeaningItem = func(_ context.Context, seen meaningItemSeen) []string {
+		bitmap, sort := "on", "on"
+		switch seen.kind {
+		case meaningPassItem:
+			bitmap, sort = "off", "off"
+		case meaningWalkItem:
+			sort = "off"
+		}
+		return []string{fmt.Sprintf(`select 1 / case when current_setting('enable_bitmapscan') = '%s'
+			and current_setting('enable_sort') = '%s' then 1 else 0 end`, bitmap, sort)}
+	}
+	for _, arm := range meaningVectorFormArms {
+		for _, role := range []meaningRole{meaningConn0, meaningFirstHelper, meaningOtherHelper} {
+			for _, explain := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/explain=%t", arm.graph.Key, role, explain), func(t *testing.T) {
+					ctx := t.Context()
+					tx, err := w.database.Pool.BeginTx(ctx, presentSearchTx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+					bound := sharedWaitBound(t)
+					settings := append(searchScanSettings(searchMeaningScan, bound),
+						"set local enable_bitmapscan = on", "set local enable_sort = on")
+					if _, err := tx.Exec(ctx, strings.Join(settings, "; ")); err != nil {
+						t.Fatal(err)
+					}
+					var backend int
+					if err := tx.QueryRow(ctx, "select pg_backend_pid()").Scan(&backend); err != nil {
+						t.Fatal(err)
+					}
+					restored := func() {
+						t.Helper()
+						var pid int
+						var bitmap, sort string
+						if err := tx.QueryRow(ctx, `select pg_backend_pid(), current_setting('enable_bitmapscan'),
+							current_setting('enable_sort')`).Scan(&pid, &bitmap, &sort); err != nil {
+							t.Fatalf("reuse the pass's connection: %v", err)
+						}
+						if pid != backend || bitmap != "on" || sort != "on" {
+							t.Fatalf("connection after item: backend=%d bitmap=%s sort=%s, want backend=%d and both on", pid, bitmap, sort, backend)
+						}
+					}
+					parameters := w.prepare(t, filteredSearchOf{kind: arm.graph.Key, filter: author, exact: filteredAmpleRows}).parameters
+					q := w.served.newMeaningQueue(parameters, []*meaningVectorArmKind{arm}, nil, false,
+						w.clock.Now().Add(bound), filteredEmbedder{}.Identity(), nil)
+					q.explain = explain
+					q.setVector(ctx, queryVector())
+					pass := &meaningFilteredPassState{graph: arm.graph.Key, budget: w.served.meaningFilteredBudgetOf(arm),
+						slices: map[string]*meaningFilteredSlice{}}
+					for _, project := range []string{filteredFar, filteredNear} {
+						pass.slices[project] = &meaningFilteredSlice{pass: pass}
+					}
+					state := &meaningConnState{role: role}
+					item := &meaningItem{kind: meaningPassItem, arm: arm, pass: pass}
+					runPass := func() meaningItemAnswer {
+						t.Helper()
+						answer, err := q.runItem(ctx, tx, state, item)
+						if err != nil || !answer.flag || answer.rolledBack {
+							t.Fatalf("run the pass: flag=%t rolledBack=%t error=%v", answer.flag, answer.rolledBack, err)
+						}
+						var read meaningPassAnswer
+						if err := json.Unmarshal([]byte(answer.rows), &read); err != nil {
+							t.Fatal(err)
+						}
+						if read.Bounded || len(read.Projects) != 2 {
+							t.Fatalf("pass answered %+v, want complete counts for two projects", read)
+						}
+						for at, want := range []struct {
+							project string
+							count   int64
+						}{{filteredFar, 7}, {filteredNear, 3}} {
+							got := read.Projects[at]
+							if got.Project != want.project || got.Count != want.count || len(got.IDs) != int(want.count) {
+								t.Fatalf("pass project %d: %+v, want %s with %d windows and ids", at, got, want.project, want.count)
+							}
+						}
+						restored()
+						return answer
+					}
+					if err := q.recordPass(item, runPass()); err != nil {
+						t.Fatal(err)
+					}
+					runLater := func(walkPath meaningFilteredPath) {
+						t.Helper()
+						for _, project := range []string{filteredFar, filteredNear} {
+							for _, next := range []meaningItemKind{meaningCodeItem, meaningWalkItem} {
+								slice := pass.slices[project]
+								slice.path = meaningFilteredCode
+								want := []int{2, 7, 8, 200}
+								if next == meaningWalkItem {
+									slice.path, want = walkPath, []int{2, 7, 8}
+								}
+								if project == filteredNear {
+									want = []int{1, 2, 3}
+								}
+								answer, err := q.runItem(ctx, tx, state, &meaningItem{kind: next, arm: arm, project: project, filtered: slice})
+								if err != nil || !answer.flag || next == meaningWalkItem && !answer.held {
+									t.Fatalf("reuse the connection for %s in %s: flag=%t held=%t error=%v",
+										meaningItemMarker[next], project, answer.flag, answer.held, err)
+								}
+								var rows []meaningRow
+								if err := json.Unmarshal([]byte(answer.rows), &rows); err != nil {
+									t.Fatal(err)
+								}
+								var owners []string
+								for _, row := range rows {
+									owners = append(owners, row.Owner)
+								}
+								var wanted []string
+								for _, hamming := range want {
+									wanted = append(wanted, w.row(t, arm.graph.Key, project, hamming).id)
+								}
+								slices.Sort(owners)
+								slices.Sort(wanted)
+								if !slices.Equal(owners, wanted) {
+									t.Errorf("%s in %s answered owners %v, want %v", meaningItemMarker[next], project, owners, wanted)
+								}
+								restored()
+							}
+						}
+					}
+					runLater(meaningFilteredWalk)
+					recorded := len(q.plans)
+					pass.budget.passRows = -2
+					failed, err := q.runItem(ctx, tx, state, item)
+					if !store.ReadSQLState(err).Is("2201W") || !failed.rolledBack {
+						t.Fatalf("pass with a negative row limit: rolledBack=%t error=%v, want SQLSTATE 2201W and a recovered savepoint", failed.rolledBack, err)
+					}
+					if len(q.plans) != recorded {
+						t.Fatal("the failed pass recorded a successful executed plan")
+					}
+					restored()
+					pass.budget.passRows = filteredAmpleRows
+					runLater(meaningFilteredFallback)
+					wantPlans := 0
+					if explain {
+						wantPlans = 9
+					}
+					if len(q.plans) != wantPlans {
+						t.Errorf("recorded %d successful item plans, want %d", len(q.plans), wantPlans)
+					}
+				})
+			}
+		}
 	}
 }

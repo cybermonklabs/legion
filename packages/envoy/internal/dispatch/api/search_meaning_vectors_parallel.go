@@ -1181,6 +1181,9 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 			settings = append(settings, "hnsw.max_scan_tuples", strconv.Itoa(item.arm.graph.FilteredScanTuples))
 		}
 	}
+	if item.kind == meaningPassItem {
+		settings = append(settings, "enable_bitmapscan", "off", "enable_sort", "off")
+	}
 	for at := 0; at < len(settings); at += 2 {
 		queueLocalSetting(batch, settings[at], settings[at+1])
 	}
@@ -1205,6 +1208,11 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 		queueLocalSetting(batch, "enable_sort", "on")
 		queueLocalSetting(batch, "hnsw.ef_search", meaningWalkSearchRestored)
 		batch.Queue(meaningGraphCheckSQL[item.arm.graph.Key], item.project)
+		restores += 2
+	}
+	if item.kind == meaningPassItem {
+		queueLocalSetting(batch, "enable_sort", "on")
+		queueLocalSetting(batch, "enable_bitmapscan", "on")
 		restores += 2
 	}
 	if savepoint {
