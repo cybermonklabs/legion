@@ -460,8 +460,9 @@
 #                                 are fetched from in place of github.com/cybermonklabs/legion
 #                                 (owner-cases-run.ts): a test's or a pod's own copy
 #   SKILL_SCENARIOS_OWNER_CASES_LIST  the case list, in place of worlds/owner-cases/cases.json
-#                                 (run-names.ts OWNER_CASES, owner_cases_entry): the tests' own,
-#                                 testdata/owner-cases.json, which packages/pi-legion/.env.test sets
+#                                 (run-names/run-names.ts OWNER_CASES, owner_cases_entry): the
+#                                 tests' own, testdata/owner-cases.json, which
+#                                 packages/pi-legion/.env.test sets
 #   SKILL_SCENARIOS_TEXTS_BIN     the one directory label-texts.sh builds every tree's test binaries
 #                                 in, keyed by its commit and digest, in place of the work
 #                                 directory's label-texts/ (cmd_source_features) and each
@@ -3456,7 +3457,7 @@ is_scored_scenario() {
 
 run_scenario() {
   local scenario
-  scenario=$("$bun_bin" "$here/run-names.ts" scenario "$1" 2>&1) || fail "$scenario"
+  scenario=$("$bun_bin" "$here/run-names/run-names.ts" scenario "$1" 2>&1) || fail "$scenario"
   printf '%s\n' "$scenario"
 }
 
@@ -3804,7 +3805,7 @@ stored_run_fields() {
       const form = SCORED[fields.scenario].group === null ? "" : fields.case.split("-")[1];
       console.log([name, fields.scenario, fields.case, fields.label, form].join("\t"));
     }
-  ' "$here/run-names.ts" "$here/scored-scenarios.ts"
+  ' "$here/run-names/run-names.ts" "$here/scored-scenarios.ts"
 }
 
 cmd_check_stored() {
@@ -4210,7 +4211,7 @@ map_run() {
 
 run_name() {
   local name=$1${2:+-$2}-$3-$4 fields
-  fields=$("$bun_bin" "$here/run-names.ts" fields "$name") || fail "run-names.ts could not read the run name $name"
+  fields=$("$bun_bin" "$here/run-names/run-names.ts" fields "$name") || fail "run-names.ts could not read the run name $name"
   jq -e --arg s "$1" --arg c "$2" --arg l "$3" --arg n "$4" \
     '.scenario == $s and .case == $c and .label == $l and .n == ($n | tonumber)' <<<"$fields" >/dev/null ||
     fail "label $3 makes the run name $name, which run-names.ts reads as $(jq -r 'if . == null then "no run name" else "scenario \(.scenario), case \(if (.case // "") == "" then "none" else .case end), label \(.label) and number \(.n)" end' <<<"$fields"), not as scenario $1, case ${2:-none}, label $3 and number $4: give the label another name"

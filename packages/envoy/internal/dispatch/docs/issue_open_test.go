@@ -349,15 +349,23 @@ func TestABrowserAppendOnAClosedIssueIsRefusedWithoutItsNotification(t *testing.
 	connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
 }
 
+const closeCutTestMargin = time.Hour
+
 func newHeldAppendsService(t *testing.T, database *store.Store) (*Service, *httptest.Server) {
 	t.Helper()
+	return newHeldAppendsServiceWithCloseMargin(t, database, 0)
+}
+
+func newHeldAppendsServiceWithCloseMargin(t *testing.T, database *store.Store, margin time.Duration) (*Service, *httptest.Server) {
+	t.Helper()
 	service := New(Deps{
-		Store:     database,
-		Events:    events.NewBroker(),
-		Identity:  headerIdentity(database),
-		Origins:   testOrigins,
-		Settle:    time.Hour,
-		TestHooks: true,
+		Store:       database,
+		Events:      events.NewBroker(),
+		Identity:    headerIdentity(database),
+		Origins:     testOrigins,
+		Settle:      time.Hour,
+		CloseMargin: margin,
+		TestHooks:   true,
 	})
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
@@ -371,7 +379,7 @@ func TestABatchStraddlingTheIssuesCloseStoresWhatTheRoomTookInTime(t *testing.T)
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, server := newHeldAppendsService(t, database)
+	service, server := newHeldAppendsServiceWithCloseMargin(t, database, closeCutTestMargin)
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
 	var failed atomic.Bool
@@ -380,7 +388,7 @@ func TestABatchStraddlingTheIssuesCloseStoresWhatTheRoomTookInTime(t *testing.T)
 	alicesRoom := service.srv.GetDoc(artifactID)
 	head := storedHead(t, database, artifactID)
 
-	queued := queueAKeystrokeEachSideOfTheClose(t, database, service, alice, artifactID, "before", 3*closeMargin)
+	queued := queueAKeystrokeEachSideOfTheClose(t, database, service, artifactID, "before", closeCutTestMargin, func(old, text string) { typeOver(t, alice, old, text) })
 	if through, _, _ := service.roomBatchThrough(artifactID, queued[0], false); through != queued[1].seq {
 		t.Fatalf("the batch of the first keystroke runs through position %d, not the second keystroke's %d: the two are not one run", through, queued[1].seq)
 	}
@@ -407,11 +415,12 @@ func TestABatchStraddlingTheIssuesCloseStoresWhatTheRoomTookInTime(t *testing.T)
 	connectWithScope(t, server.URL, artifactID, "alice", "readonly", stored)
 }
 
-func queueAKeystrokeEachSideOfTheClose(t *testing.T, database *store.Store, service *Service, alice *docstest.Peer, artifactID, from string, hold time.Duration) []*queuedClass {
+func queueAKeystrokeEachSideOfTheClose(t *testing.T, database *store.Store, service *Service, artifactID, from string, margin time.Duration, keystroke func(old, text string)) []*queuedClass {
 	t.Helper()
-	if err := service.HoldRoomPersistenceUntilFlush(artifactID, hold); err != nil {
+	if err := service.HoldRoomPersistenceUntilFlush(artifactID, time.Hour); err != nil {
 		t.Fatalf("hold the room's appends: %v", err)
 	}
+	testcleanup.Add(t, func() { service.hooks.releaseFlushHold(artifactID) })
 	queuedOnRoom := func(want int) []*queuedClass {
 		var queued []*queuedClass
 		waitFor(t, roomWait(t), fmt.Sprintf("%d keystroke(s) to be queued on the room", want), func() bool {
@@ -423,14 +432,36 @@ func queueAKeystrokeEachSideOfTheClose(t *testing.T, database *store.Store, serv
 		})
 		return queued
 	}
-	typeOver(t, alice, from, "typed in time")
+	firstBefore := time.Now()
+	keystroke(from, "typed in time")
 	queuedOnRoom(1)
-	time.Sleep(closeMargin / 2)
-	typeOver(t, alice, "typed in time", "typed after the close")
+	firstAfter := time.Now()
+	secondBefore := time.Now()
+	keystroke("typed in time", "typed after the close")
 	queued := queuedOnRoom(2)
-	between := queued[0].observed.Add(queued[1].observed.Sub(queued[0].observed) / 2)
-	if _, err := database.Pool.Exec(context.Background(), `update issues set closed_at = $2 where key = $1`, "DOC-1", between.Add(-closeMargin)); err != nil {
-		t.Fatalf("close issue DOC-1 a close margin before the moment between its two keystrokes: %v", err)
+	secondAfter := time.Now()
+	state := service.lockExistingState(artifactID)
+	if state == nil {
+		t.Fatal("the room keeps no state while its appends are held, so it queued its two keystrokes on none")
+	}
+	inTime, late := queued[0].observed, queued[1].observed
+	inOrder := !inTime.IsZero() && !late.IsZero() && !inTime.After(late)
+	inBrackets := !inTime.Before(firstBefore) && !inTime.After(firstAfter) &&
+		!late.Before(secondBefore) && !late.After(secondAfter)
+	early := late.Add(-time.Hour)
+	if inOrder && inBrackets {
+		queued[0].observed = early
+	}
+	service.unlockState(artifactID, state)
+	if !inOrder {
+		t.Fatalf("the room observed its two keystrokes at %v and %v, want both set and in order: the gate compares those times with the close", inTime, late)
+	}
+	if !inBrackets {
+		t.Fatalf("the room observed its keystrokes at %v and %v, want within their send-to-queue intervals [%v, %v] and [%v, %v]",
+			inTime, late, firstBefore, firstAfter, secondBefore, secondAfter)
+	}
+	if _, err := database.Pool.Exec(context.Background(), `update issues set closed_at = $2 where key = $1`, "DOC-1", early.Add(-margin/2)); err != nil {
+		t.Fatalf("close issue DOC-1 half a close margin before the room observed its first keystroke: %v", err)
 	}
 	return queued
 }
@@ -457,13 +488,13 @@ func TestAJoinedFlushTheCloseCutsFailsAndMarksNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, server := newHeldAppendsService(t, database)
+	service, server := newHeldAppendsServiceWithCloseMargin(t, database, closeCutTestMargin)
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
 	head := storedHead(t, database, artifactID)
 
-	queued := queueAKeystrokeEachSideOfTheClose(t, database, service, alice, artifactID, "before", 4*closeMargin)
+	queued := queueAKeystrokeEachSideOfTheClose(t, database, service, artifactID, "before", closeCutTestMargin, func(old, text string) { typeOver(t, alice, old, text) })
 
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -511,7 +542,7 @@ func TestWritingIssueAskStatesOnARunTheCloseCutsStoresNothing(t *testing.T) {
 	database := storetest.Open(t)
 	serveTwoBuilds(t, database)
 	artifactID := createDocument(t, database, "before")
-	service, server := newHeldAppendsService(t, database)
+	service, server := newHeldAppendsServiceWithCloseMargin(t, database, closeCutTestMargin)
 	seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
 	settleCurrentGeneration(t, service, artifactID)
 	region := blockAskOn(t, service, artifactID, "region")
@@ -519,7 +550,7 @@ func TestWritingIssueAskStatesOnARunTheCloseCutsStoresNothing(t *testing.T) {
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", storedMarkdown(t, database, artifactID))
 	head := storedHead(t, database, artifactID)
 
-	queued := queueAKeystrokeEachSideOfTheClose(t, database, service, alice, artifactID, "Context", 4*closeMargin)
+	queued := queueAKeystrokeEachSideOfTheClose(t, database, service, artifactID, "Context", closeCutTestMargin, func(old, text string) { typeOver(t, alice, old, text) })
 
 	closer := model.Actor{Kind: "user", ID: "carol"}
 	err := joinedWrite(service, func(ctx context.Context) error {

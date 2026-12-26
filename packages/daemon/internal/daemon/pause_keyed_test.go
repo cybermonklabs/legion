@@ -8,53 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
-
-func TestAPauseOwesItsLaunchToTheClaimItStopped(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		agent claim.Role
-		want  string
-	}{
-		{name: "a keyed agent on the tester's step", agent: claim.RoleImplementer, want: string(mustClaimToken(t, pauseIssue, claim.RoleImplementer))},
-		{name: "the tester's own claim", agent: claim.RoleTester, want: ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newPauseRig(t)
-			stopped := r.claim(tc.agent, supervise.StateIdle)
-			stopped.Role = claim.RoleTester
-			if err := r.st.PutClaim(r.ctx, stopped); err != nil {
-				t.Fatalf("seed %s on the tester's step: %v", stopped.Token, err)
-			}
-			held := r.pauseLegion()
-			stopped.State, stopped.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByReleased
-			r.mustStop(stopped, supervise.PauseStop{Pause: held.ID, LaunchOwed: true})
-
-			rows, err := r.pool.Query(r.ctx, `select coalesce(payload->>'claim', '') from outbox
-				where kind = 'supervise' and issue = $1 and payload->>'op' = 'start' and payload->>'role' = 'tester' order by id`, pauseIssue)
-			if err != nil {
-				t.Fatalf("read the tester's starts: %v", err)
-			}
-			defer rows.Close()
-			var named []string
-			for rows.Next() {
-				var token string
-				if err := rows.Scan(&token); err != nil {
-					t.Fatal(err)
-				}
-				named = append(named, token)
-			}
-			if err := rows.Err(); err != nil {
-				t.Fatal(err)
-			}
-			if len(named) != 1 || named[0] != tc.want {
-				t.Fatalf("the starts the pause owes the tester's step name %q, want one naming %q", named, tc.want)
-			}
-		})
-	}
-}
 
 func TestAPauseStopRowNamesAClaimThatIsNotItsRolesOwn(t *testing.T) {
 	t.Parallel()

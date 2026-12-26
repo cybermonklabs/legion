@@ -181,11 +181,11 @@ func TestGrantAndTypeReadsTheTagsInTheLoadsOrder(t *testing.T) {
 // proxy-narrowed tag, a malformed max-grant, a malformed default-grant and an unknown type. Two
 // rows are of a dotted name, whose first label its proxy tag holds to its kind: one whose first
 // label is that kind, served, and one whose first label is another, refused; both are of the
-// namespace legion, which the file declares, and owned by shared. Three more rows are of a name the
-// load refuses by its name and its owner alone, before any proxy tag: a secret in another person's
-// namespace, a shared one in a namespace the file does not declare, and one of an access word's
-// shape. The test fails, rather than passing on nothing, if the load serves or refuses fewer rows
-// than it names.
+// namespace legion, which the file declares, and owned by shared. Four more rows are of a name the
+// load refuses by its name and its owner alone, before any proxy tag: a secret with no owner tag, a
+// secret in another person's namespace, a shared one in a namespace the file does not declare, and
+// one of an access word's shape. The test fails, rather than passing on nothing, if the load
+// serves or refuses fewer rows than it names.
 // If this test fails because it is brittle, delete it.
 func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 	profiles := policytest.Profiles(t, policytest.Declaring(policytest.KindsFile(), "legion"), daemonService)
@@ -223,8 +223,11 @@ func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 		policytest.Secret("slack.spend", policy.OwnerShared, policy.TierAgent, "v1"),
 		policytest.Secret("github.carol.read", "carol@example.com", policy.TierAgent, "v1"),
 	}
+	ownerless := plain("OWNERLESS_KEY")
+	delete(ownerless.Tags, policy.TagOwner)
+	rows = append(rows, ownerless)
 	wantServed := []string{"SWAP_KEY", "SIGN_KEY", "NARROW_KEY", "FED_KEY", "LOGIN_KEY", "SESSION_KEY", "BARE_KEY", "CAP_KEY", "github.legion"}
-	wantRefused := []string{"UNKNOWN_KEY", "WAY_KEY", "NARROWED_BAD_KEY", "GRANT_BAD_KEY", "BAD_MAX_GRANT", "DEFAULT_BAD_KEY", "TYPE_BAD_KEY", "slack.legion", "github.alice", "slack.spend", "github.carol.read"}
+	wantRefused := []string{"UNKNOWN_KEY", "WAY_KEY", "NARROWED_BAD_KEY", "GRANT_BAD_KEY", "BAD_MAX_GRANT", "DEFAULT_BAD_KEY", "TYPE_BAD_KEY", "slack.legion", "github.alice", "slack.spend", "github.carol.read", "OWNERLESS_KEY"}
 	loader := policytest.Loader(memory.New(rows...), daemonService)
 	loader.Profiles = profiles
 	set, err := loader.Load(t.Context())
@@ -261,7 +264,7 @@ func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 			t.Errorf("SecretOfTags(%s) refuses it %q, %q; the load serves it", name, reason, detail)
 			continue
 		}
-		if got.Proxy != served.Proxy || got.Way != served.Way || got.ProxyNarrowed != served.ProxyNarrowed || got.MaxGrant != served.MaxGrant ||
+		if got.Owner != served.Owner || got.Proxy != served.Proxy || got.Way != served.Way || got.ProxyNarrowed != served.ProxyNarrowed || got.MaxGrant != served.MaxGrant ||
 			got.SessionDefault != served.SessionDefault || got.Type() != served.Type() || got.ProfileDigest != served.ProfileDigest || got.Source != served.Source {
 			t.Errorf("SecretOfTags(%s) = %+v; the load serves %+v", name, got, served)
 		}

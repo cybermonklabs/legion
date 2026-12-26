@@ -40,7 +40,7 @@ export function askQuestionProse(
     event,
     "payload.question",
     event.payload.question,
-    textSourceOf("ask", event.payload.id, event.issue_key)
+    textSourceOf("ask", event.payload.id, event.issue_key, event.question_document)
   );
 }
 
@@ -58,7 +58,7 @@ export function askResolvedParts(
           event,
           "payload.resolution.reason",
           reason,
-          textSourceOf("ask", event.payload.id, event.issue_key)
+          textSourceOf("ask", event.payload.id, event.issue_key, event.question_document)
         ),
       ];
 }

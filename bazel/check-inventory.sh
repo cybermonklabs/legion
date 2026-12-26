@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+legacy_only=false
+if [[ ${1:-} == --legacy ]]; then
+  legacy_only=true
+  shift
+fi
+if (( $# != 0 )); then
+  echo 'usage: bazel/check-inventory.sh [--legacy]' >&2
+  exit 2
+fi
+
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 readonly COMPLETE='test inventory: complete'
 readonly LEGACY_INVENTORY=1a6cc7f95d18d1afc543820a2b5284c86caba3cd
@@ -69,6 +79,12 @@ def read_findings():
                     if match is None:
                         raise ValueError("malformed legacy error annotation")
                     file, message = match.groups()
+                    message = re.sub(
+                        r"^(\d+) of \d+ (test files are in no Bazel test target "
+                        r"\(Go \d+, Bun \d+, shell \d+, Python \d+\)); \d+ more are excluded with a reason$",
+                        r"\1 \2",
+                        message,
+                    )
                     yield {"file": file or "", "message": message}
         return
     with Path(records).open(encoding="utf-8") as stream:
@@ -160,28 +176,21 @@ unknown() {
 start=$SECONDS
 git diff --no-renames --name-only -z "$base" "$head" -- bazel/ | checker_paths > "$scratch/changed" ||
   unknown 'could not compare the committed checker paths'
-git diff --no-renames --name-only -z "$head" -- bazel/ | checker_paths >> "$scratch/changed" ||
-  unknown 'could not compare working checker paths'
-git ls-files -z --others --exclude-standard > "$scratch/untracked" || unknown 'could not enumerate untracked inputs'
-checker_paths < "$scratch/untracked" >> "$scratch/changed"
 checker_changed=false
-if [[ -s $scratch/changed ]]; then
+if [[ $legacy_only == true || -s $scratch/changed ]]; then
   checker_changed=true
   head_tree=$scratch/head-tree
   graph_for_head=$scratch/candidate.rules
   graph_for_base=$scratch/comparison.rules
   base_tree=$scratch/base-tree
-  snapshot=$(git -c user.name=inventory -c user.email=inventory@example.invalid stash create) ||
-    unknown 'could not snapshot the candidate'
-  git worktree add --quiet --detach "$head_tree" "${snapshot:-$head}" || unknown 'could not check out the candidate'
+  git worktree add --quiet --detach "$head_tree" "$head" || unknown 'could not check out the candidate'
   own_trees+=("$head_tree")
-  tar --null -T "$scratch/untracked" -cf - | tar -xf - -C "$head_tree" || unknown 'could not copy untracked input files'
   git worktree add --quiet --detach "$base_tree" "$base" || unknown 'could not check out the comparison base'
   own_trees+=("$base_tree")
   git show "$base:bazel/bazel_patterns.py" > "$scratch/base-graph-reader.py" ||
     unknown "the comparison base has no graph reader"
   graph_started=$SECONDS
-  capture_graph "$PWD" "$graph_for_head" > "$scratch/candidate-query.log" 2>&1 &
+  capture_graph "$head_tree" "$graph_for_head" > "$scratch/candidate-query.log" 2>&1 &
   replay_pids+=("$!")
   capture_graph "$base_tree" "$graph_for_base" > "$scratch/comparison-query.log" 2>&1 &
   replay_pids+=("$!")
@@ -194,11 +203,9 @@ if [[ -s $scratch/changed ]]; then
   if [[ -f bazel/bazel_patterns.py ]] && cmp -s bazel/bazel_patterns.py "$scratch/base-graph-reader.py"; then
     graph_compatible=true
   fi
-  {
-    git ls-tree -rz --name-only "$base" -- bazel/ &&
-      git ls-files -z --cached -- bazel/ &&
-      cat "$scratch/untracked"
-  } | checker_paths | LC_ALL=C sort -zu > "$scratch/checkers" || unknown 'could not enumerate checker paths'
+  { git ls-tree -rz --name-only "$base" -- bazel/ &&
+    git ls-tree -rz --name-only "$head" -- bazel/; } |
+    checker_paths | LC_ALL=C sort -zu > "$scratch/checkers" || unknown 'could not enumerate checker paths'
   while IFS= read -r -d '' path; do
     parent=$head_tree/${path%/*}
     while [[ $parent != "$head_tree" ]]; do
@@ -238,11 +245,15 @@ readonly checker_changed
 
 new_findings=
 if [[ $checker_changed == true ]]; then
+  replay_base=()
+  if grep -qF -- '--base-rules)' "$scratch/base-inventory"; then
+    replay_base=(--base-rules "$graph_for_base")
+  fi
   run_inventory "$head_tree" 'the candidate tree using the base checker' base-checker-tree "$base_format" "$scratch" \
-    --rules "$graph_for_head" > "$scratch/base-checker-tree.output" 2>&1 &
+    --rules "$graph_for_head" "${replay_base[@]}" > "$scratch/base-checker-tree.output" 2>&1 &
   replay_pids+=("$!")
   run_inventory "$base_tree" 'the comparison tree using the base checker' base-checker-base "$base_format" "$scratch" \
-    --rules "$graph_for_base" > "$scratch/base-checker-base.output" 2>&1 &
+    --rules "$graph_for_base" "${replay_base[@]}" > "$scratch/base-checker-base.output" 2>&1 &
   replay_pids+=("$!")
   replay_failed=0
   finish_jobs || replay_failed=1
@@ -251,17 +262,22 @@ if [[ $checker_changed == true ]]; then
   new_findings=$(LC_ALL=C comm -23 "$scratch/base-checker-tree-errors" "$scratch/base-checker-base-errors")
 fi
 readonly new_findings
-candidate_scratch=$(mktemp -d)
-head_arguments=()
-if [[ $checker_changed == true && $graph_compatible == true ]]; then
-  mv -- "$graph_for_head" "$graph_for_base" "$candidate_scratch/"
-  head_arguments=(--rules "$candidate_scratch/candidate.rules" --base-rules "$candidate_scratch/comparison.rules")
-fi
-run_inventory "$PWD" 'the candidate tree' head json "$candidate_scratch" "${head_arguments[@]}"
-head_status=$inventory_status
-if [[ $checker_changed == false ]]; then
-  printf 'test inventory: the checker is unchanged; elapsed %s s\n' "$((SECONDS - start))"
-  exit "$head_status"
+head_status=0
+if [[ $legacy_only == false ]]; then
+  candidate_scratch=$(mktemp -d)
+  head_arguments=()
+  if [[ $checker_changed == true && $graph_compatible == true ]]; then
+    mv -- "$graph_for_head" "$graph_for_base" "$candidate_scratch/"
+    head_arguments=(--rules "$candidate_scratch/candidate.rules" --base-rules "$candidate_scratch/comparison.rules")
+  fi
+  run_inventory "$PWD" 'the candidate tree' head json "$candidate_scratch" "${head_arguments[@]}"
+  head_status=$inventory_status
+  if [[ $checker_changed == false ]]; then
+    printf 'test inventory: the checker is unchanged; elapsed %s s\n' "$((SECONDS - start))"
+    exit "$head_status"
+  fi
+else
+  printf 'test inventory: used the historical checker for both trees\n'
 fi
 
 if [[ -n $new_findings ]]; then

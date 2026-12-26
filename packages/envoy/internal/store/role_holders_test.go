@@ -63,6 +63,20 @@ func (g gatedRoleClaims) Apply(entry kvwatch.Entry, read kvwatch.Read) {
 
 func (g gatedRoleClaims) CompleteRead(read kvwatch.Read) { roleCache{g.r}.CompleteRead(read) }
 
+func holdRoleView(t *testing.T, reg *Registry, held string) {
+	t.Helper()
+	gate := make(chan struct{})
+	t.Cleanup(func() { close(gate) })
+	reg.roleWatcher.Stop()
+	reg.roleWatcher = kvwatch.New("role claims", reg.roles(), gatedRoleClaims{r: reg, hold: func(key string) {
+		if key == held {
+			<-gate
+		}
+	}})
+	reg.roleWatcher.Start()
+	waitFor(t, func() bool { return servableView(reg) })
+}
+
 type stallFirstKV struct {
 	jetstream.KeyValue
 
@@ -474,6 +488,7 @@ func TestAClaimWhoseRequestEndsDuringItsCleanupSucceedsAndLogsNoFailure(t *testi
 	reg, kv := coldRegistry(t, conn)
 	reg.log = logger
 	putInterest(t, kv, Interest{SessionID: oldSession, MachineID: "example-host", Topics: []string{roleTopic, "notifications.slack.>"}}, reg.now)
+	registerBeforeClaim(t, reg, newSession, "example-host")
 	if _, err := reg.roleKV.Put(role, []byte(oldSession)); err != nil {
 		t.Fatalf("seed role claim: %v", err)
 	}
