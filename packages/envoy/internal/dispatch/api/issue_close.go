@@ -393,6 +393,11 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, re
 		inclusion, _, known := workflow.ReportMergeInclusion(attempt)
 		switch {
 		case inclusion.Merge == "":
+			if pull := workflow.AmbiguousLegacyPull(attempt); pull != nil {
+				reasons = append(reasons, fmt.Sprintf("For task %s, more than one attributed pull request matches %s#%d. Resolve the duplicate attribution before retrying.",
+					task.ID, pull.Repository, pull.Number))
+				continue
+			}
 			if attempt != nil {
 				if pull := workflow.ReportedPull(attempt); pull != nil && pull.DeliveryMerge() != "" {
 					reasons = append(reasons, fmt.Sprintf("For task %s, the identity of the reported pull request is not yet known.", task.ID))

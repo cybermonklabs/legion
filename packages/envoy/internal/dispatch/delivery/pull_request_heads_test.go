@@ -1340,6 +1340,92 @@ func requirePullProviderIDs(t *testing.T, ctx context.Context, pool *store.Pool,
 	}
 }
 
+func TestALegacyMergeEnvelopeLeavesAnIdentityRefreshDue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, state string
+		rule        int
+		known       bool
+	}{
+		{name: "row checked before the rule bump", state: "open", rule: 18},
+		{name: "same-time replay after a complete refresh", state: "merged", rule: AttributionRuleVersion, known: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 8)
+			const repo, number = "acme/widgets", 71
+			const headSHA = "1212121212121212121212121212121212121212"
+			const mergeCommit = "1313131313131313131313131313131313131313"
+			at := time.Now().UTC().Truncate(time.Microsecond)
+			previous := at
+			if tc.state == "open" {
+				previous = at.Add(-time.Minute)
+			}
+			head := PullRequestHead{
+				Repo: repo, Number: number, HeadSHA: headSHA, HeadRef: "legion/" + issue, BaseRef: "main",
+				State: tc.state, IssueKey: &issue, AttributionSource: "branch", AttributionComplete: true,
+				EventAt: &previous, CheckedAt: &previous, MergeCommitSHA: mergeCommit,
+			}
+			if tc.known {
+				head.PullRepositoryID, head.PullRequestID = 31, 7171
+			}
+			if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `update pull_request_heads set attribution_rule = $3 where repo = $1 and number = $2`, repo, number, tc.rule); err != nil {
+				t.Fatal(err)
+			}
+
+			fake := newFakeGitHub(t)
+			intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, nil, NewAttributor())
+			updated := at.Format(time.RFC3339Nano)
+			payload := map[string]string{
+				"kind": "pr", "action": "closed", "merged": "true", "repo": repo, "number": "71",
+				"title": issue, "head_repo": repo, "head_ref": "legion/" + issue, "head_sha": headSHA,
+				"base_ref": "main", "merge_commit_sha": mergeCommit, "updated_at": updated,
+			}
+			if _, err := intake.recordPullRequestHead(ctx, payload, number); err != nil {
+				t.Fatal(err)
+			}
+			read := readHead(t, ctx, pool, repo, number)
+			if read.State != "merged" || read.IssueKey == nil || *read.IssueKey != issue {
+				t.Fatalf("stored head = %+v, want a merged pull attributed to %s", read, issue)
+			}
+			var complete bool
+			if err := pool.QueryRow(ctx, `select attribution_complete from pull_request_heads where repo = $1 and number = $2`,
+				repo, number).Scan(&complete); err != nil || !complete {
+				t.Fatalf("stored attribution complete = %v, %v, want true", complete, err)
+			}
+			requirePullProviderIDs(t, ctx, pool, repo, number, 0, 0)
+			due, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
+			if err != nil || len(due) != 1 || due[0].Repo != repo || due[0].Number != number {
+				t.Fatalf("identity refresh offered %v, %v, want %s#%d still due", due, err, repo, number)
+			}
+			if read.attributionRule >= AttributionRuleVersion || read.CheckedAt == nil {
+				t.Fatalf("the complete legacy observation stored rule %d and read time %v, want an old rule with a read time",
+					read.attributionRule, read.CheckedAt)
+			}
+
+			fake.handle("GET /repos/acme/widgets/pulls/71", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, map[string]any{
+					"id": 7171, "number": number, "title": issue, "state": "closed", "merged": true, "updated_at": updated,
+					"merge_commit_sha": mergeCommit,
+					"head":             map[string]any{"ref": "legion/" + issue, "sha": headSHA, "repo": map[string]any{"full_name": repo}},
+					"base":             map[string]any{"ref": "main", "repo": map[string]any{"id": 31, "full_name": repo}},
+				})
+			})
+			if err := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor()).reconcilePullRequestHeads(ctx, at); err != nil {
+				t.Fatal(err)
+			}
+			requirePullProviderIDs(t, ctx, pool, repo, number, 31, 7171)
+			if due, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch); err != nil || len(due) != 0 {
+				t.Fatalf("identity refresh offered %v, %v, want no offer after it learned both IDs", due, err)
+			}
+		})
+	}
+}
+
 func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

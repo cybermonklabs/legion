@@ -656,10 +656,8 @@ func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {
 		return nil
 	}
 	if attempt.pullRepositoryID <= 0 || attempt.pullRequestID <= 0 {
-		if !attempt.identityChecked && attempt.pullRepositoryID == 0 && attempt.pullRequestID == 0 {
-			return w.legacyDeliveryPull(attempt)
-		}
-		return nil
+		pull, _ := w.legacyDeliveryPull(attempt)
+		return pull
 	}
 	var match *TaskPull
 	for i := range w.PullRequests {
@@ -674,10 +672,20 @@ func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {
 	return match
 }
 
-func (w *TaskWorkflow) legacyDeliveryPull(attempt *TaskAttempt) *TaskPull {
+// AmbiguousLegacyPull returns the reported repository and number when multiple attributed pulls match a legacy receipt.
+func (w *TaskWorkflow) AmbiguousLegacyPull(attempt *TaskAttempt) *report.ResultPullRequest {
+	_, ambiguous := w.legacyDeliveryPull(attempt)
+	return ambiguous
+}
+
+func (w *TaskWorkflow) legacyDeliveryPull(attempt *TaskAttempt) (*TaskPull, *report.ResultPullRequest) {
+	if attempt == nil || attempt.Report == nil || attempt.Report.Commit == "" ||
+		attempt.identityChecked || attempt.pullRepositoryID != 0 || attempt.pullRequestID != 0 {
+		return nil, nil
+	}
 	reported := attempt.ResultPullRequest()
-	if reported == nil || attempt.Report.Commit == "" {
-		return nil
+	if reported == nil {
+		return nil, nil
 	}
 	var match *TaskPull
 	for i := range w.PullRequests {
@@ -685,12 +693,15 @@ func (w *TaskWorkflow) legacyDeliveryPull(attempt *TaskAttempt) *TaskPull {
 		if pull.Number != reported.Number || !strings.EqualFold(pull.Repository, reported.Repository) {
 			continue
 		}
-		if match != nil || pull.repositoryID <= 0 || pull.pullRequestID <= 0 {
-			return nil
+		if match != nil {
+			return nil, reported
 		}
 		match = pull
 	}
-	return match
+	if match == nil || match.repositoryID <= 0 || match.pullRequestID <= 0 {
+		return nil, nil
+	}
+	return match, nil
 }
 
 func (attempt *TaskAttempt) ResultPullRequest() *report.ResultPullRequest {

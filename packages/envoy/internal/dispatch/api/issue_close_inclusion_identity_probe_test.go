@@ -122,7 +122,10 @@ func TestAVerifiedCloseUsesARefreshedPullForAnUpgradedReceipt(t *testing.T) {
 			attempt := rig.setup(t, closeRepo, tc.head, mergeCommit, inclusionPull)
 			receipt := rig.upgradeLegacyReceipt(t, attempt)
 			rig.requireAcceptedPullIDs(t, receipt, 0, 0)
-			wantCloseRefused(t, rig.requestClose(t), apicode.CloseDeliveryMissing, inclusionTask, "not yet known")
+			missing := wantCloseRefused(t, rig.requestClose(t), apicode.CloseDeliveryMissing)
+			if want := fmt.Sprintf("%s stays open: For task %s, the identity of the reported pull request is not yet known.", rig.issue, inclusionTask); missing.Reason != want {
+				t.Fatalf("missing identity reason = %q, want %q", missing.Reason, want)
+			}
 			rig.requireCompares(t, 0)
 
 			switch tc.identity {
@@ -135,7 +138,12 @@ func TestAVerifiedCloseUsesARefreshedPullForAnUpgradedReceipt(t *testing.T) {
 				alternate := strings.ToUpper(closeRepo)
 				writeKnownMergeOnBase(t, rig.database, alternate, inclusionPull, tc.head, rig.issue, "main", mergeCommit)
 				rig.setRepositoryID(t, alternate, inclusionRepoID+10)
-				wantCloseRefused(t, rig.requestClose(t), apicode.CloseDeliveryMissing, inclusionTask, "not yet known")
+				ambiguous := wantCloseRefused(t, rig.requestClose(t), apicode.CloseDeliveryMissing)
+				want := fmt.Sprintf("%s stays open: For task %s, more than one attributed pull request matches %s#%d. Resolve the duplicate attribution before retrying.",
+					rig.issue, inclusionTask, closeRepo, inclusionPull)
+				if ambiguous.Reason != want {
+					t.Fatalf("ambiguous identity reason = %q, want %q", ambiguous.Reason, want)
+				}
 				rig.requireDelivered(t, attempt, false)
 			default:
 				rig.requireDelivered(t, attempt, false)

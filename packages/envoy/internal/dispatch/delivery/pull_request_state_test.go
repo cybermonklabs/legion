@@ -362,7 +362,10 @@ func TestAReadInTheRowsOwnSecondThatDisagreesLeavesTheRowUnread(t *testing.T) {
 		intake.deliver(pull, pullRequestStateEvent(issue, "opened", "open", pull, "2026-11-23T21:00:00Z"))
 	}
 	intake.deliver(number, pullRequestStateEvent(issue, "closed", "closed", number, at))
-	intake.deliver(merged, pullRequestStateEvent(issue, "closed", "merged", merged, at))
+	finalized := envelopePayload(t, pullRequestStateEvent(issue, "closed", "merged", merged, at))
+	finalized["pull_repository_id"], finalized["pull_request_id"] = "31", strconv.Itoa(merged)
+	intake.deliverPayload(merged, finalized)
+	requirePullProviderIDs(t, intake.ctx, intake.pool, "acme/widgets", merged, 31, merged)
 	second := time.Date(2026, 11, 23, 21, 20, 0, 0, time.UTC)
 	readAt := time.Now()
 	for _, pull := range []int{number, merged} {
