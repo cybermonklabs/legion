@@ -434,9 +434,8 @@ rule.
 The build-service tester reads `failed-targets.json` from the accepted manifest of each failed part.
 The deployment pins a released writer for each architecture, and the part checks the archive's digest before using it to collect evidence from the staging checkout.
 Missing or unusable evidence leaves the cause unknown.
-The plan retains the complete target inventory. A test that no configured platform can run makes the group incomplete; listing it as incompatible does not give it a result.
-If the Build Service reports only a recognized infrastructure failure before any test attempt in the failed part, the bot records no result and retries the whole staging within its existing limit.
-A real compile or test failure still goes through failure attribution.
+The plan must account for every test before the bot prepares the part Jobs. If a test has no compatible runner or a part's Job template is missing or unusable, the bot records no result before creating any part Job. The record names the affected tests and retains the authenticated plan and target inventory.
+The bot also records no result when every failed part shows a recognized worker setup failure or a lost action result, with no evidence that a test ran in that part. The reason distinguishes a failure before the action was sent to the worker from loss of its result. The bot retries the whole staging within its existing limit; a real compile or test failure still goes through failure attribution.
 
 For a recorded split run, the reader uses `failed-targets.json` in each failed test leg's
 `bazel-failed-<check run id>` artifact. The file must explain the job's failed `Judge this leg`

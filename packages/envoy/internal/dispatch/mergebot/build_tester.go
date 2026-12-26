@@ -151,7 +151,15 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	}
 	plan := run.plan()
 	if plan == nil {
-		if err := t.launch(ctx, s, push.N, buildJobRequest{Role: BuildRolePlan, Arch: "amd64"}, now); err != nil {
+		job := preparedBuildJob{req: buildJobRequest{Role: BuildRolePlan, Arch: "amd64"}}
+		if err := t.Settings.bindJobRequest(s, push.N, &job.req); err != nil {
+			return BuildRead{}, err
+		}
+		job.body, err = t.Settings.renderJob(job.req)
+		if err != nil {
+			return BuildRead{}, err
+		}
+		if err := t.launch(ctx, s, push.N, &job, now); err != nil {
 			return BuildRead{}, err
 		}
 		return BuildRead{Moved: true}, nil
@@ -198,37 +206,44 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	if why != "" {
 		return t.lose(ctx, s, push.N, jobs, plan, why)
 	}
-	var p buildPlan
-	if err := json.Unmarshal(planEvidence.objects[BuildPlanObject], &p); err != nil {
-		return t.lose(ctx, s, push.N, jobs, plan, "plan.json does not decode: "+err.Error())
-	}
-	var inventory []buildTarget
-	if err := json.Unmarshal(planEvidence.objects[BuildInventoryObject], &inventory); err != nil {
-		return t.lose(ctx, s, push.N, jobs, plan, "target inventory does not decode: "+err.Error())
-	}
-	if planEvidence.manifest.TargetsSHA256 != p.TargetsSHA256 {
-		return t.abandon(ctx, s, push.N, jobs, "the plan's manifest gives another list digest than plan.json")
-	}
-	if why := checkPlan(s, t.Settings, p, inventory, t.Settings.Parts); why != "" {
-		read, err := t.abandon(ctx, s, push.N, jobs, "the plan is inconsistent: "+why)
+	rejectPlan := func(reason string) (BuildRead, error) {
+		read, err := t.abandon(ctx, s, push.N, jobs, reason)
 		if err == nil {
 			read.Evidence = []BuildEvent{t.evidenceOf(plan, planEvidence)}
 		}
 		return read, err
 	}
+	var p buildPlan
+	if err := json.Unmarshal(planEvidence.objects[BuildPlanObject], &p); err != nil {
+		return rejectPlan("plan.json does not decode: " + err.Error())
+	}
+	var inventory []buildTarget
+	if err := json.Unmarshal(planEvidence.objects[BuildInventoryObject], &inventory); err != nil {
+		return rejectPlan("target inventory does not decode: " + err.Error())
+	}
+	if planEvidence.manifest.TargetsSHA256 != p.TargetsSHA256 {
+		return rejectPlan("the plan's manifest gives another list digest than plan.json")
+	}
+	if why := checkPlan(s, t.Settings, p, inventory, t.Settings.Parts); why != "" {
+		return rejectPlan("the plan is inconsistent: " + why)
+	}
 	if len(parts) == 0 {
-		for _, part := range p.Parts {
-			switch {
-			case part.Arch == BuildArchArm && len(t.Settings.ArmJob) == 0:
-				return t.abandon(ctx, s, push.N, jobs, "the plan has an Arm part, and the deployment gives no Arm Job")
-			case part.Arch == BuildArchKata && len(t.Settings.KataJob) == 0:
-				return t.abandon(ctx, s, push.N, jobs, "the plan has a Kata part, and the deployment gives no Kata Job")
+		prepared := make([]preparedBuildJob, len(p.Parts))
+		for i, part := range p.Parts {
+			job := &prepared[i]
+			job.req = buildJobRequest{Role: BuildRolePart, Part: part.Part, Parts: len(p.Parts), Arch: part.Arch, PlanJob: plan.name,
+				Ref: push.Ref, TargetsSHA256: p.TargetsSHA256, Labels: part.Targets}
+			if err := t.Settings.bindJobRequest(s, push.N, &job.req); err != nil {
+				return BuildRead{}, err
+			}
+			job.body, err = t.Settings.renderJob(job.req)
+			if err != nil {
+				return rejectPlan(fmt.Sprintf("part %d (%s) cannot be rendered; affected tests %q: %v",
+					part.Part, part.Arch, buildPartTests(part, inventory), err))
 			}
 		}
-		for _, part := range p.Parts {
-			req := buildJobRequest{Role: BuildRolePart, Part: part.Part, Parts: len(p.Parts), Arch: part.Arch, PlanJob: plan.name,
-				Ref: push.Ref, TargetsSHA256: p.TargetsSHA256, Labels: part.Targets}
-			if err := t.launch(ctx, s, push.N, req, now); err != nil {
+		for i := range prepared {
+			if err := t.launch(ctx, s, push.N, &prepared[i], now); err != nil {
 				return BuildRead{}, err
 			}
 		}
@@ -260,7 +275,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	}
 	reports := []BuildTargetReport{}
 	var setupFailures, firstSetupPart int
-	var firstSetupClass string
+	var firstSetupClass, firstSetupPhase string
 	for i, j := range parts {
 		partIndex := slices.IndexFunc(p.Parts, func(pp buildPlanPart) bool { return pp.Part == j.part })
 		if partIndex < 0 {
@@ -281,7 +296,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 			failures.Jobs = append(failures.Jobs, FailedJob{Name: j.name, Evidence: outcome.evidence})
 			if outcome.setupClass != "" {
 				if setupFailures == 0 {
-					firstSetupPart, firstSetupClass = j.part, outcome.setupClass
+					firstSetupPart, firstSetupClass, firstSetupPhase = j.part, outcome.setupClass, outcome.setupPhase
 				}
 				setupFailures++
 			}
@@ -290,7 +305,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	}
 	if setupFailures > 0 && setupFailures == len(failures.Jobs) {
 		return BuildRead{State: BuildNoResult, Moved: moved, Evidence: recorded, Failures: failures,
-			Reason: fmt.Sprintf("part %d failed before any test attempt (%s)", firstSetupPart, firstSetupClass)}, nil
+			Reason: fmt.Sprintf("part %d failed before any test attempt (%s): %s", firstSetupPart, firstSetupClass, firstSetupPhase)}, nil
 	}
 	read := BuildRead{State: BuildPassed, Moved: moved, Evidence: recorded, TargetReports: buildTargetBatch(s, push.N, p.Targets, reports)}
 	if len(failures.Jobs) > 0 {
@@ -299,41 +314,30 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	return read, nil
 }
 
-func (t *BuildTester) launch(ctx context.Context, s Staging, push int, req buildJobRequest, now time.Time) error {
-	var stem string
-	var err error
-	switch {
-	case req.Role == BuildRolePlan:
-		if stem, err = buildJobStem("mbb-", s, push); err != nil {
-			return err
+func buildPartTests(part buildPlanPart, inventory []buildTarget) []string {
+	assigned := make(map[string]struct{}, len(part.Targets))
+	for _, label := range part.Targets {
+		assigned[label] = struct{}{}
+	}
+	var tests []string
+	for _, target := range inventory {
+		if _, ok := assigned[target.Label]; ok && target.Test {
+			tests = append(tests, target.Label)
 		}
-		req.Name = stem + "-plan"
-	case req.Arch == BuildArchKata:
-		if stem, err = buildJobStem("mbb-kata-", s, push); err != nil {
-			return err
-		}
-		req.Name = stem + fmt.Sprintf("-p%d", req.Part)
-	default:
-		req.Name = strings.TrimSuffix(req.PlanJob, "-plan") + fmt.Sprintf("-p%d", req.Part)
 	}
-	if req.Token, err = newBuildToken(); err != nil {
-		return err
-	}
-	req.Commit, req.Base = s.SHA, s.BaseSHA
-	if req.Parts == 0 {
-		req.Parts = t.Settings.Parts
-	}
-	job, err := t.Settings.renderJob(req)
-	if err != nil {
-		return err
-	}
+	slices.Sort(tests)
+	return tests
+}
+
+func (t *BuildTester) launch(ctx context.Context, s Staging, push int, job *preparedBuildJob, now time.Time) error {
+	req := &job.req
 	if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobIntent, Job: req.Name, Token: req.Token, Role: req.Role, Part: req.Part, Arch: req.Arch, At: now}); err != nil {
 		if errors.Is(err, ErrBuildJobIntentExists) {
 			return nil
 		}
 		return err
 	}
-	name, uid, err := t.Manager.CreateJob(ctx, job)
+	name, uid, err := t.Manager.CreateJob(ctx, job.body)
 	switch {
 	case err == nil && uid != "" && strings.HasPrefix(name, req.Name+"-"):
 		return t.append(ctx, s, push, BuildEvent{Kind: BuildJobCreated, Job: req.Name, Name: name, UID: uid, At: now})

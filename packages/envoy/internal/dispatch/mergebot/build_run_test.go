@@ -433,6 +433,82 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 			t.Fatalf("the staging ended %v, followers %v: want the third end with no result to end it and discard its follower", stagings.ended, stagings.followers)
 		}
 	})
+	t.Run("coverage_requires_reconciled_plan", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			edit func(*buildPlan, *[]buildTarget)
+			want string
+		}{
+			{
+				name: "all_unserved_tests",
+				want: "test //i:first_test has no compatible runner; test //i:second_test has no compatible runner; test //m:standalone_test is tagged manual; the full run would omit it",
+			},
+			{
+				name: "duplicate_drop",
+				edit: func(p *buildPlan, _ *[]buildTarget) { p.Dropped = append(p.Dropped, p.Dropped[1]) },
+				want: "the plan drops target //i:first_test twice",
+			},
+			{
+				name: "omitted_inventory_label",
+				edit: func(_ *buildPlan, inventory *[]buildTarget) {
+					*inventory = append(*inventory, buildTarget{Label: "//z:missing_test", Test: true})
+				},
+				want: `the plan omits targets in the inventory: ["//z:missing_test"]`,
+			},
+			{
+				name: "invented_partition_label",
+				edit: func(p *buildPlan, _ *[]buildTarget) {
+					p.Parts[1].Targets = append(p.Parts[1].Targets, "//z:invented_test")
+				},
+				want: "the plan's parts hold target //z:invented_test, which its list does not",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				r := newBuildRig(t)
+				p := r.plan()
+				p.Dropped = append(p.Dropped,
+					buildDropped{Label: "//i:first_test", Reason: droppedIncompatible},
+					buildDropped{Label: "//i:second_test", Reason: droppedIncompatible},
+					buildDropped{Label: "//m:standalone_test", Reason: droppedManual},
+					buildDropped{Label: "//m:wrapped_test", Reason: droppedManual},
+				)
+				inventory := append(slices.Clone(p.Targets),
+					buildTarget{Label: "//m:manual_library"},
+					buildTarget{Label: "//i:first_test", Test: true},
+					buildTarget{Label: "//i:second_test", Test: true},
+					buildTarget{Label: "//m:standalone_test", Test: true},
+					buildTarget{Label: "//m:wrapped_test", Test: true, Owners: []string{"//a:a_test"}},
+				)
+				if tc.edit != nil {
+					tc.edit(&p, &inventory)
+				}
+				data := map[string][]byte{BuildPlanObject: mustJSON(p), BuildInventoryObject: mustJSON(inventory)}
+				r.lostRun(jobRun{objects: data})
+				b, stagings := r.bot()
+				r.stepBot(b)
+				results := r.jr.kinds(BuildResult)
+				if len(results) != 1 || results[0].Result != "none" || results[0].Reason != "the plan is inconsistent: "+tc.want {
+					t.Fatalf("results %+v; want only the plan diagnosis %q", results, tc.want)
+				}
+				evidence := r.jr.kinds(BuildEvidence)
+				if len(evidence) != 1 || evidence[0].Digest == "" || len(evidence[0].Objects) != len(data) {
+					t.Fatalf("evidence %+v; want the bound plan and inventory", evidence)
+				}
+				for _, obj := range evidence[0].Objects {
+					if body, ok := data[obj.Name]; !ok || obj.Generation <= 0 || obj.SHA256 != sha256Hex(body) {
+						t.Fatalf("object %+v does not identify the authenticated bytes", obj)
+					}
+				}
+				if len(r.jobsOf(BuildRolePart)) != 0 || len(r.jr.kinds(BuildJobIntent)) != 1 || len(r.mgr.creates) != 1 ||
+					len(stagings.ended) != 0 || len(stagings.pushes) != 1 || len(r.publications) != 0 {
+					t.Fatalf("intents %+v, creates %v, ends %v, pushes %v, publications %v; want a retry without part Jobs or attribution",
+						r.jr.kinds(BuildJobIntent), r.mgr.creates, stagings.ended, stagings.pushes, r.publications)
+				}
+			})
+		}
+	})
 }
 
 const (
@@ -440,6 +516,8 @@ const (
 	rigEvictionDetail = `{"message":"remote cache lost the action output","spawn":{"code":"REMOTE_CACHE_EVICTED"}}`
 	rigWorkerClass    = "worker.NO_RESPONSE"
 	rigWorkerDetail   = `{"message":"worker stopped responding","worker":{"code":"NO_RESPONSE"}}`
+	rigPrepareClass   = "worker.PREPARE_FAILURE"
+	rigPrepareDetail  = `{"message":"could not prepare the worker","worker":{"code":"PREPARE_FAILURE"}}`
 	rigCompileLog     = "a/a.go:1: undefined: widget"
 	rigCompileDetail  = `{"message":"compile failed","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":1}}`
 )
@@ -520,7 +598,8 @@ func checkBuildServiceTransportRetry(t *testing.T, class, detail string, actionE
 			t.Fatalf("attempt %d: members %+v, publications %d, cancels %v; want unchanged members and no check result", n, r.s.Members, len(r.publications), stagings.cancels)
 		}
 		results := r.jr.kinds(BuildResult)
-		if len(results) != n || results[n-1].Result != "none" || !strings.Contains(results[n-1].Reason, class) ||
+		if len(results) != n || results[n-1].Result != "none" ||
+			results[n-1].Reason != "part 1 failed before any test attempt ("+class+"): action result lost" ||
 			len(results[n-1].FailedParts) != 1 || results[n-1].FailedParts[0].Job != parts[0] ||
 			results[n-1].TargetReportsDigest != "" {
 			t.Fatalf("attempt %d: results %+v; want %s and its failed part recorded without an accepted test result", n, results, class)
@@ -547,10 +626,11 @@ func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
 	const later = "//b:b_test"
 	compile := bepBuildFailure(target, "compile", rigCompileDetail)
 	eviction := bepBuildFailure(target, "cache", rigEvictionDetail)
+	prepare := bepBuildFailure(target, "worker", rigPrepareDetail)
 	for _, tc := range []struct {
-		name, events, writerClass string
-		otherPartFails, attempt   bool
-		verdict                   StagingVerdict
+		name, events, finish, writerClass string
+		otherPartFails, attempt           bool
+		verdict                          StagingVerdict
 	}{
 		{name: "compile", events: compile, writerClass: ownBuildFailureClass, verdict: StagingLeaves},
 		{name: "compile_before_eviction", events: compile + eviction, verdict: StagingSplits},
@@ -558,6 +638,43 @@ func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
 		{name: "compile_action", events: bepFailedAction(target, "compile", 1, rigCompileDetail) + eviction,
 			writerClass: rigEvictionClass, verdict: StagingSplits},
 		{name: "later_test_failure", events: eviction, writerClass: rigEvictionClass, otherPartFails: true, verdict: StagingSplits},
+		{name: "after_test_progress", events: prepare + `{"id":{"testProgress":{"label":"//a:a_test"}},"testProgress":{}}` + "\n",
+			writerClass: rigPrepareClass, verdict: StagingSplits},
+		{name: "after_cached_result", events: prepare + `{"id":{"testResult":{"label":"//a:a_test"}},"testResult":{"cachedLocally":true}}` + "\n",
+			writerClass: rigPrepareClass, verdict: StagingSplits},
+		{name: "after_executed_summary", events: prepare + bepSummary(target, "worker", "FAILED_TO_BUILD"),
+			writerClass: rigPrepareClass, verdict: StagingSplits},
+		{name: "after_cached_summary", events: prepare + `{"id":{"testSummary":{"label":"//a:a_test"}},"testSummary":{"overallStatus":"TOOL_HALTED_BEFORE_TESTING","totalNumCached":1}}` + "\n",
+			writerClass: rigPrepareClass, verdict: StagingSplits},
+		{name: "after_summary_attempt_count", events: prepare + `{"id":{"testSummary":{"label":"//a:a_test"}},"testSummary":{"overallStatus":"TOOL_HALTED_BEFORE_TESTING","attemptCount":1}}` + "\n",
+			writerClass: rigPrepareClass, verdict: StagingSplits},
+		{name: "halted_summary_with_unbound_completion", events: eviction + `{"id":{"testSummary":{"label":"//a:a_test"}},"testSummary":{"overallStatus":"TOOL_HALTED_BEFORE_TESTING"},"completed":{"success":true}}` + "\n",
+			writerClass: rigEvictionClass, verdict: StagingSplits},
+		{name: "successful_completion_before_prepare", events: bepCompletion(target, "other", true) + prepare,
+			writerClass: rigPrepareClass, verdict: StagingSplits},
+		{name: "successful_completion_after_prepare", events: prepare + bepCompletion(target, "other", true),
+			writerClass: rigPrepareClass, verdict: StagingSplits},
+		{name: "conflicting_action", events: bepFailedAction(target, "worker", 1, rigWorkerDetail) + prepare,
+			writerClass: rigPrepareClass, verdict: StagingSplits},
+		{name: "conflicting_finish", events: prepare, finish: `{"id":{"buildFinished":{}},"finished":{"exitCode":{"code":1},"failureDetail":` + rigWorkerDetail + `},"lastMessage":true}` + "\n",
+			writerClass: rigPrepareClass, verdict: StagingSplits},
+		{name: "unknown_worker", events: bepBuildFailure(target, "worker", `{"worker":{"code":"FUTURE_FAILURE"}}`),
+			writerClass: "worker.FUTURE_FAILURE", verdict: StagingSplits},
+		{name: "worker_request", events: bepBuildFailure(target, "worker", `{"worker":{"code":"REQUEST_FAILURE"}}`),
+			writerClass: "worker.REQUEST_FAILURE", verdict: StagingSplits},
+		{name: "worker_finish", events: bepBuildFailure(target, "worker", `{"worker":{"code":"FINISH_FAILURE"}}`),
+			writerClass: "worker.FINISH_FAILURE", verdict: StagingSplits},
+		{name: "worker_parse", events: bepBuildFailure(target, "worker", `{"worker":{"code":"PARSE_RESPONSE_FAILURE"}}`),
+			writerClass: "worker.PARSE_RESPONSE_FAILURE", verdict: StagingSplits},
+		{name: "worker_borrow", events: bepBuildFailure(target, "worker", `{"worker":{"code":"BORROW_FAILURE"}}`),
+			writerClass: "worker.BORROW_FAILURE", verdict: StagingSplits},
+		{name: "conflicting_categories", events: bepBuildFailure(target, "worker", `{"worker":{"code":"PREPARE_FAILURE"},"spawn":{"code":"REMOTE_CACHE_EVICTED"}}`),
+			writerClass: rigPrepareClass, verdict: StagingSplits},
+		{name: "duplicate_worker_code", events: bepBuildFailure(target, "worker", `{"worker":{"code":"BORROW_FAILURE","code":"PREPARE_FAILURE"}}`),
+			writerClass: rigPrepareClass, verdict: StagingSplits},
+		{name: "malformed_worker_detail", events: bepBuildFailure(target, "worker", `{"worker":{"code":"PREPARE_FAILURE","spawnExitCode":null}}`),
+			writerClass: rigPrepareClass, verdict: StagingSplits},
+		{name: "writer_with_no_class", events: prepare, verdict: StagingSplits},
 		{name: "after_test_attempt", events: eviction, writerClass: rigEvictionClass, attempt: true, verdict: StagingSplits},
 		{name: "writer_hint_only", events: bepBuildFailure(target, "cache", `{"message":"spawn.REMOTE_CACHE_EVICTED"}`),
 			writerClass: rigEvictionClass, verdict: StagingSplits},
@@ -576,7 +693,11 @@ func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
 			parts := r.toParts(jobRun{})
 			objects := r.partObjects(1, 1, map[string]string{target: "missing"})
 			bep := strings.TrimSuffix(string(objects[BuildBEPObject]), bepEnd(1))
-			objects[BuildBEPObject] = []byte(bep + tc.events + bepEnd(1))
+			finish := tc.finish
+			if finish == "" {
+				finish = bepEnd(1)
+			}
+			objects[BuildBEPObject] = []byte(bep + tc.events + finish)
 			log := "cache miss"
 			if tc.writerClass == ownBuildFailureClass {
 				log = rigCompileLog
@@ -599,6 +720,15 @@ func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
 			if !slices.Equal(stagings.ended, []StagingVerdict{tc.verdict}) || len(stagings.pushes) != 0 || len(stagings.cancels) != 0 {
 				t.Fatalf("ends %v, pushes %v, cancels %v; want %s without retry", stagings.ended, stagings.pushes, stagings.cancels, tc.verdict)
 			}
+			results := r.jr.kinds(BuildResult)
+			if len(results) != 1 || results[0].Result != "failed" ||
+				!slices.ContainsFunc(results[0].FailedParts, func(part BuildFailedPart) bool {
+					return part.Job == parts[0] && part.File != nil && slices.ContainsFunc(part.File.Targets, func(f FailedTarget) bool {
+						return f.Label == target && f.Status == "FAILED_TO_BUILD" && f.Class == tc.writerClass && f.Log == log
+					})
+				}) {
+				t.Fatalf("results %+v; want the original red record for %s", results, target)
+			}
 			if tc.verdict == StagingLeaves {
 				left := stagings.left[0]
 				if len(left) != 1 || left[0].Number != 1 || left[0].Head != r.s.Members[0].Head ||
@@ -607,8 +737,7 @@ func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
 				}
 			}
 			if tc.otherPartFails {
-				results := r.jr.kinds(BuildResult)
-				if len(results) != 1 || results[0].Result != "failed" || len(results[0].FailedParts) != 2 ||
+				if len(results[0].FailedParts) != 2 ||
 					!slices.ContainsFunc(results[0].FailedParts, func(part BuildFailedPart) bool {
 						return part.Job == parts[1] && part.File != nil && slices.ContainsFunc(part.File.Targets, func(f FailedTarget) bool {
 							return f.Label == later && f.Status == "FAILED"
@@ -639,6 +768,83 @@ func TestBuildServiceDoesNotUseAnUnboundTransportFailure(t *testing.T) {
 		len(r.jr.kinds(BuildEvidence)) != 0 || len(r.publications) != 0 || len(stagings.pushes) != 1 || len(stagings.ended) != 0 {
 		t.Fatalf("results %+v, evidence %+v, pushes %v, ends %v; want the lost-run retry without taking unbound evidence",
 			results, r.jr.kinds(BuildEvidence), stagings.pushes, stagings.ended)
+	}
+	t.Run("incomplete_bep", func(t *testing.T) {
+		r := newBuildRig(t)
+		parts := r.toParts(jobRun{})
+		objects := r.partObjects(1, 1, map[string]string{label: "missing"})
+		objects[BuildBEPObject] = []byte(bepIdentity(r.s.SHA, r.s.BaseSHA) + bepBuildFailure(label, "k8", rigPrepareDetail) +
+			`{"id":{"buildFinished":{}},"finished":{"exitCode":{"code":1}}}` + "\n")
+		objects[BuildFailedObject] = rigFailedTargetFile(label, "FAILED_TO_BUILD", rigPrepareClass, "worker prepare failed", true)
+		r.run(parts[0], jobRun{objects: objects})
+		r.run(parts[1], jobRun{objects: r.partObjects(2, 0, nil)})
+		b, stagings := r.bot()
+		r.stepBot(b)
+		results := r.jr.kinds(BuildResult)
+		if len(results) != 1 || results[0].Result != "none" || !strings.Contains(results[0].Reason, "BEP never reached its last message") ||
+			strings.Contains(results[0].Reason, rigPrepareClass) || len(results[0].FailedParts) != 0 ||
+			len(r.publications) != 0 || len(stagings.pushes) != 1 || len(stagings.ended) != 0 {
+			t.Fatalf("results %+v, pushes %v, ends %v; want a retry without a diagnosis from the incomplete stream", results, stagings.pushes, stagings.ended)
+		}
+	})
+	for _, tc := range []struct {
+		name, event string
+	}{
+		{name: "duplicate_build_finished", event: `{"id":{"buildFinished":{}},"finished":{"exitCode":{"code":1}}}`},
+		{name: "aborted_build_finished", event: `{"id":{"buildFinished":{}},"aborted":{"reason":"INCOMPLETE"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newBuildRig(t)
+			parts := r.toParts(jobRun{})
+			objects := r.partObjects(1, 1, map[string]string{label: "missing"})
+			finish, metrics, _ := strings.Cut(bepEnd(1), "\n")
+			objects[BuildBEPObject] = []byte(bepIdentity(r.s.SHA, r.s.BaseSHA) + bepBuildFailure(label, "k8", rigCompileDetail) +
+				finish + "\n" + tc.event + "\n" + metrics)
+			objects[BuildFailedObject] = rigFailedTargetFile(label, "FAILED_TO_BUILD", ownBuildFailureClass, rigCompileLog, false)
+			r.run(parts[0], jobRun{objects: objects})
+			r.run(parts[1], jobRun{objects: r.partObjects(2, 0, nil)})
+			b, stagings := r.bot()
+			b.StagingGitHub = memberChanges{changes: map[int]MemberChange{
+				1: {Number: 1, Files: []string{"a/a.go"}},
+				2: {Number: 2, Files: []string{"b/b.go"}},
+			}}
+			r.stepBot(b)
+			results := r.jr.kinds(BuildResult)
+			if len(results) != 1 || results[0].Result != "none" || !strings.Contains(results[0].Reason, "duplicate or malformed buildFinished") ||
+				len(results[0].FailedParts) != 0 || len(r.publications) != 0 || len(stagings.pushes) != 1 ||
+				len(stagings.ended) != 0 || len(stagings.left) != 0 {
+				t.Fatalf("results %+v, pushes %v, ends %v, departures %v; want a retry without blame from unusable finish events",
+					results, stagings.pushes, stagings.ended, stagings.left)
+			}
+		})
+	}
+	const attempt = `{"testResult":{"label":"//a:a_test","configuration":{"id":"k8"},"run":1,"shard":1,"attempt":1}}`
+	for _, tc := range []struct {
+		name, event, reason string
+		typed               bool
+	}{
+		{name: "announced_attempt_aborted", event: `{"id":` + attempt + `,"aborted":{"reason":"INCOMPLETE"}}` + "\n",
+			reason: "part 1 failed before any test attempt (worker.NO_RESPONSE): action result lost", typed: true},
+		{name: "missing_announced_attempt", reason: "the BEP is missing an announced action, target or test event"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newBuildRig(t)
+			parts := r.toParts(jobRun{})
+			objects := r.partObjects(1, 1, map[string]string{label: "missing"})
+			completion := strings.Replace(bepBuildFailure(label, "k8", rigWorkerDetail), `"completed":`, `"children":[`+attempt+`],"completed":`, 1)
+			objects[BuildBEPObject] = []byte(bepIdentity(r.s.SHA, r.s.BaseSHA) + completion + tc.event + bepEnd(1))
+			objects[BuildFailedObject] = rigFailedTargetFile(label, "FAILED_TO_BUILD", rigWorkerClass, "response lost", true)
+			r.run(parts[0], jobRun{objects: objects})
+			r.run(parts[1], jobRun{objects: r.partObjects(2, 0, nil)})
+			b, stagings := r.bot()
+			r.stepBot(b)
+			results := r.jr.kinds(BuildResult)
+			if len(results) != 1 || results[0].Result != "none" || !strings.Contains(results[0].Reason, tc.reason) ||
+				(strings.Contains(results[0].Reason, rigWorkerClass) != tc.typed) || (len(results[0].FailedParts) > 0) != tc.typed ||
+				len(r.publications) != 0 || len(stagings.pushes) != 1 || len(stagings.ended) != 0 {
+				t.Fatalf("results %+v, pushes %v, ends %v; want no result for %q", results, stagings.pushes, stagings.ended, tc.reason)
+			}
+		})
 	}
 }
 

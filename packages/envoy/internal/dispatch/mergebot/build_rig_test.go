@@ -204,6 +204,16 @@ func (b *fakeBucket) write(object string, data []byte) int64 {
 	return b.gen
 }
 
+func (b *fakeBucket) writeGeneration(object string, generation int64, data []byte) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.objects[object] == nil {
+		b.objects[object] = map[int64][]byte{}
+	}
+	b.objects[object][generation] = data
+	b.gen = max(b.gen, generation)
+}
+
 func (b *fakeBucket) replace(object string, data []byte) int64 {
 	b.mu.Lock()
 	b.objects[object] = nil
@@ -334,6 +344,7 @@ type buildRig struct {
 	now        time.Time
 	targets    []buildTarget
 	armTargets []string
+	baseFiles  map[string]string
 	podN       int
 
 	publications []buildReportPublication
@@ -346,9 +357,10 @@ func newBuildRig(t *testing.T) *buildRig {
 		t: t, mgr: newFakeManager(), wk: newFakeWorker(), bkt: newFakeBucket(), jr: &memJournal{},
 		s: Staging{Repo: "acme/widgets", ID: id, BaseSHA: strings.Repeat("b", 40), SHA: strings.Repeat("c", 40), Tester: TesterBuild,
 			Members: []Member{{Number: 1, Head: strings.Repeat("1", 40)}, {Number: 2, Head: strings.Repeat("2", 40)}}},
-		push:    StagingPush{N: 1, Ref: "automation/merge-bot-build/x/1"},
-		now:     time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC),
-		targets: []buildTarget{{Label: "//a:a_test", Test: true}, {Label: "//b:b_test", Test: true}},
+		push:      StagingPush{N: 1, Ref: "automation/merge-bot-build/x/1"},
+		now:       time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC),
+		targets:   []buildTarget{{Label: "//a:a_test", Test: true}, {Label: "//b:b_test", Test: true}},
+		baseFiles: map[string]string{"go.mod": strings.Repeat("d", 64)},
 	}
 	r.tester = &BuildTester{
 		Settings: BuildSettings{Namespace: "builds", Worker: rigWorker, TokenLabel: rigLabel, Bucket: "bucket", Prefix: "out/legion/",
@@ -510,7 +522,7 @@ func (r *buildRig) plan() buildPlan {
 		labels[i] = t.Label
 	}
 	p := buildPlan{Commit: r.s.SHA, Base: r.s.BaseSHA, BazelOptions: r.tester.Settings.BazelOptions,
-		BaseFiles: map[string]string{"go.mod": strings.Repeat("d", 64)}, TargetsSHA256: targetsSHA256(labels),
+		BaseFiles: r.baseFiles, TargetsSHA256: targetsSHA256(labels),
 		Targets: r.targets, Dropped: []buildDropped{{Label: "//m:manual_library", Reason: droppedManual}}}
 	for i := 1; i <= r.tester.Settings.Parts; i++ {
 		p.Parts = append(p.Parts, buildPlanPart{Part: i, Arch: "amd64", Targets: []string{}})
@@ -541,6 +553,7 @@ func (r *buildRig) armPart() int {
 
 type jobRun struct {
 	objects        map[string][]byte
+	upload         func(BuildPod) (manifest []byte, digest string)
 	manifest       func(*buildManifest)
 	foreign        func(buildManifest) []byte
 	pods           []runPod
@@ -617,14 +630,21 @@ func (r *buildRig) run(name string, run jobRun) {
 		}
 	}
 	m := buildManifest{Pod: publisher.Name, PodUID: publisher.UID, JobUID: workerUID, Commit: r.s.SHA, TargetsSHA256: r.plan().TargetsSHA256}
-	for _, objName := range slices.Sorted(maps.Keys(run.objects)) {
-		gen := r.bkt.write(r.tester.Settings.object(name, objName), run.objects[objName])
-		m.Objects = append(m.Objects, buildManifestObject{Name: objName, Generation: gen, Size: int64(len(run.objects[objName])), SHA256: sha256Hex(run.objects[objName])})
+	var data []byte
+	var digest string
+	if run.upload != nil {
+		data, digest = run.upload(publisher)
+	} else {
+		for _, objName := range slices.Sorted(maps.Keys(run.objects)) {
+			gen := r.bkt.write(r.tester.Settings.object(name, objName), run.objects[objName])
+			m.Objects = append(m.Objects, buildManifestObject{Name: objName, Generation: gen, Size: int64(len(run.objects[objName])), SHA256: sha256Hex(run.objects[objName])})
+		}
+		if run.manifest != nil {
+			run.manifest(&m)
+		}
+		data, _ = json.Marshal(m)
+		digest = sha256Hex(data)
 	}
-	if run.manifest != nil {
-		run.manifest(&m)
-	}
-	data, _ := json.Marshal(m)
 	if run.foreign != nil {
 		r.bkt.write(r.tester.Settings.object(name, BuildManifestObject), run.foreign(m))
 	} else {
@@ -637,7 +657,6 @@ func (r *buildRig) run(name string, run jobRun) {
 	if claim != "-" {
 		r.bkt.write(r.tester.Settings.object(name, BuildClaimObject), []byte(claim+" 2026-12-25T12:00:00Z"))
 	}
-	digest := sha256Hex(data)
 	msg := fmt.Sprintf("LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=%s\n", digest)
 	if run.message != nil {
 		msg = run.message(digest)

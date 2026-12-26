@@ -286,29 +286,24 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget
 		delete(inventory, target.Label)
 		listed[target.Label] = target.Test
 	}
-	dropped := map[string]bool{}
+	dropped := make(map[string]buildTarget, len(p.Dropped))
 	for _, d := range p.Dropped {
 		_, wasListed := listed[d.Label]
+		_, wasDropped := dropped[d.Label]
 		switch {
 		case d.Reason != droppedManual && d.Reason != droppedIncompatible:
 			return fmt.Sprintf("the plan drops target %s for the reason %q", d.Label, d.Reason)
 		case wasListed:
 			return fmt.Sprintf("the plan both lists and drops target %s", d.Label)
-		case dropped[d.Label]:
+		case wasDropped:
 			return fmt.Sprintf("the plan drops target %s twice", d.Label)
 		}
 		target, exists := inventory[d.Label]
 		if !exists {
 			return fmt.Sprintf("the plan drops target %s, which the inventory does not contain", d.Label)
 		}
-		if target.Test && d.Reason == droppedIncompatible {
-			return fmt.Sprintf("test %s has no compatible runner", d.Label)
-		}
-		if target.Test && d.Reason == droppedManual && !slices.ContainsFunc(target.Owners, func(owner string) bool { return listed[owner] }) {
-			return fmt.Sprintf("test %s is tagged manual; the full run would omit it", d.Label)
-		}
 		delete(inventory, d.Label)
-		dropped[d.Label] = true
+		dropped[d.Label] = target
 	}
 	if len(inventory) != 0 {
 		return fmt.Sprintf("the plan omits targets in the inventory: %q", slices.Sorted(maps.Keys(inventory)))
@@ -337,7 +332,20 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget
 	for l := range seen {
 		return fmt.Sprintf("the plan's parts hold target %s, which its list does not", l)
 	}
-	return ""
+	var coverage []string
+	for _, d := range p.Dropped {
+		target := dropped[d.Label]
+		if !target.Test {
+			continue
+		}
+		switch {
+		case d.Reason == droppedIncompatible:
+			coverage = append(coverage, fmt.Sprintf("test %s has no compatible runner", d.Label))
+		case !slices.ContainsFunc(target.Owners, func(owner string) bool { return listed[owner] }):
+			coverage = append(coverage, fmt.Sprintf("test %s is tagged manual; the full run would omit it", d.Label))
+		}
+	}
+	return strings.Join(coverage, "; ")
 }
 
 type buildTargetResult int
@@ -348,31 +356,67 @@ const (
 	buildTargetBlocked
 )
 
+type bepEventRef struct {
+	Label         string `json:"label"`
+	Aspect        string `json:"aspect"`
+	PrimaryOutput string `json:"primaryOutput"`
+	Configuration struct {
+		ID string `json:"id"`
+	} `json:"configuration"`
+	Run         int `json:"run"`
+	Shard       int `json:"shard"`
+	Attempt     int `json:"attempt"`
+	OpaqueCount int `json:"opaqueCount"`
+}
+
+type bepEventID struct {
+	TargetCompleted  *bepEventRef `json:"targetCompleted"`
+	TargetConfigured *bepEventRef `json:"targetConfigured"`
+	TestSummary      *bepEventRef `json:"testSummary"`
+	TestResult       *bepEventRef `json:"testResult"`
+	TestProgress     *bepEventRef `json:"testProgress"`
+	ActionCompleted  *bepEventRef `json:"actionCompleted"`
+	BuildFinished    *struct{}    `json:"buildFinished"`
+}
+
+type bepEvidenceKey struct {
+	kind string
+	ref  bepEventRef
+}
+
+// Track the announcements that can change the part verdict, not output file or metric events.
+func (id bepEventID) evidenceKey() (bepEvidenceKey, bool) {
+	switch {
+	case id.TargetCompleted != nil:
+		return bepEvidenceKey{"targetCompleted", *id.TargetCompleted}, true
+	case id.TargetConfigured != nil:
+		return bepEvidenceKey{"targetConfigured", *id.TargetConfigured}, true
+	case id.TestSummary != nil:
+		return bepEvidenceKey{"testSummary", *id.TestSummary}, true
+	case id.TestResult != nil:
+		return bepEvidenceKey{"testResult", *id.TestResult}, true
+	case id.TestProgress != nil:
+		return bepEvidenceKey{"testProgress", *id.TestProgress}, true
+	case id.ActionCompleted != nil:
+		return bepEvidenceKey{"actionCompleted", *id.ActionCompleted}, true
+	}
+	return bepEvidenceKey{}, false
+}
+
 type bepTargetEvent struct {
-	ID struct {
-		TargetCompleted *struct {
-			Label  string `json:"label"`
-			Aspect string `json:"aspect"`
-		} `json:"targetCompleted"`
-		TargetConfigured *struct {
-			Label string `json:"label"`
-		} `json:"targetConfigured"`
-		TestSummary *struct {
-			Label string `json:"label"`
-		} `json:"testSummary"`
-		TestResult *struct {
-			Label      string `json:"label"`
-			Run, Shard int
-		} `json:"testResult"`
-		TestProgress *struct{} `json:"testProgress"`
-	} `json:"id"`
+	ID        bepEventID   `json:"id"`
+	Children  []bepEventID `json:"children"`
 	Completed *struct {
 		Success       bool             `json:"success"`
 		FailureDetail bepFailureDetail `json:"failureDetail"`
 	} `json:"completed"`
 	TestSummary *struct {
-		OverallStatus string `json:"overallStatus"`
-		TotalRunCount int    `json:"totalRunCount"`
+		OverallStatus  string     `json:"overallStatus"`
+		TotalRunCount  int        `json:"totalRunCount"`
+		AttemptCount   int        `json:"attemptCount"`
+		TotalNumCached int        `json:"totalNumCached"`
+		Passed         []struct{} `json:"passed"`
+		Failed         []struct{} `json:"failed"`
 	} `json:"testSummary"`
 	Aborted *struct {
 		Reason      string `json:"reason"`
@@ -384,6 +428,7 @@ type bepTargetEvent struct {
 			CachedRemotely bool `json:"cachedRemotely"`
 		} `json:"executionInfo"`
 	} `json:"testResult"`
+	TestProgress *struct{} `json:"testProgress"`
 	Action *struct {
 		Success       bool             `json:"success"`
 		FailureDetail bepFailureDetail `json:"failureDetail"`
@@ -393,7 +438,7 @@ type bepTargetEvent struct {
 		Values map[string]string `json:"metadata"`
 	} `json:"buildMetadata"`
 	Finished *struct {
-		ExitCode struct {
+		ExitCode *struct {
 			Code int `json:"code"`
 		} `json:"exitCode"`
 		FailureDetail bepFailureDetail `json:"failureDetail"`
@@ -409,13 +454,15 @@ type bepRun struct {
 	filter        string
 	base          string
 	setupUnproven bool
+	setupActions  map[string]string
+	setupFinish   string
 }
 
 type bepTarget struct {
 	built, buildFailed, aborted   bool
 	passedSummary, failedSummary bool
 	status, failure              string
-	buildClass                   string
+	buildSetup                   bepSetupTransition
 	cached, ran                  bool
 	positions                    map[buildTestPosition]bool
 }
@@ -434,56 +481,129 @@ func (b bepTarget) result(test bool) buildTargetResult {
 	return 0
 }
 
-type bepFailureDetail map[string]json.RawMessage
+type bepSetupTransition struct {
+	class string
+	phase string
+}
 
-func (d bepFailureDetail) setupClass() string {
-	categories := len(d)
-	if _, hasMessage := d["message"]; hasMessage {
-		categories--
+type bepFailureDetail struct {
+	present bool
+	message string
+	setup   bepSetupTransition
+}
+
+func (d *bepFailureDetail) UnmarshalJSON(data []byte) error {
+	*d = bepFailureDetail{present: true}
+	fields, unique, err := bepFailureFields(data)
+	if err != nil {
+		return err
 	}
-	if categories != 1 {
-		return ""
+	if raw, ok := fields["message"]; ok {
+		var message *string
+		if json.Unmarshal(raw, &message) != nil || message == nil {
+			return nil
+		}
+		d.message = *message
+		delete(fields, "message")
 	}
-	for category, raw := range d {
-		if category != "spawn" && category != "worker" {
-			continue
+	if !unique || len(fields) != 1 {
+		return nil
+	}
+	for category, raw := range fields {
+		d.setup = bazel89SetupTransition(category, raw)
+	}
+	return nil
+}
+
+func bepFailureFields(data []byte) (map[string]json.RawMessage, bool, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	open, err := dec.Token()
+	if err != nil || open == nil {
+		return nil, false, err
+	}
+	if open != json.Delim('{') {
+		return nil, false, errors.New("a BEP failure detail is not an object")
+	}
+	fields := make(map[string]json.RawMessage)
+	unique := true
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return nil, false, err
 		}
-		var failure struct {
-			Code          string `json:"code"`
-			SpawnExitCode int32  `json:"spawnExitCode"`
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return nil, false, err
 		}
-		if json.Unmarshal(raw, &failure) == nil && failure.SpawnExitCode == 0 {
-			switch {
-			case category == "spawn" && failure.Code == "REMOTE_CACHE_EVICTED":
-				return "spawn.REMOTE_CACHE_EVICTED"
-			case category == "worker" && failure.Code == "NO_RESPONSE":
-				return "worker.NO_RESPONSE"
+		name := key.(string)
+		if _, found := fields[name]; found {
+			unique = false
+		}
+		fields[name] = raw
+	}
+	_, err = dec.Token()
+	return fields, unique, err
+}
+
+func bazel89SetupTransition(category string, raw json.RawMessage) bepSetupTransition {
+	if category != "worker" && category != "spawn" {
+		return bepSetupTransition{}
+	}
+	fields, unique, err := bepFailureFields(raw)
+	if err != nil || !unique {
+		return bepSetupTransition{}
+	}
+	var code string
+	if json.Unmarshal(fields["code"], &code) != nil {
+		return bepSetupTransition{}
+	}
+	switch category {
+	case "worker":
+		if len(fields) != 1 {
+			break
+		}
+		switch code {
+		case "PREPARE_FAILURE":
+			return bepSetupTransition{"worker.PREPARE_FAILURE", "before action dispatch"}
+		case "NO_RESPONSE":
+			return bepSetupTransition{"worker.NO_RESPONSE", "action result lost"}
+		}
+	case "spawn":
+		if code != "REMOTE_CACHE_EVICTED" {
+			break
+		}
+		delete(fields, "code")
+		for name, raw := range fields {
+			if (name != "spawnExitCode" || string(raw) != "0") && (name != "catastrophic" || string(raw) != "false") {
+				return bepSetupTransition{}
 			}
 		}
+		return bepSetupTransition{"spawn.REMOTE_CACHE_EVICTED", "action result lost"}
 	}
-	return ""
+	return bepSetupTransition{}
 }
 
 func (e bepTargetEvent) rulesOutSetupOnly() bool {
 	if e.Aborted != nil && e.Aborted.Reason != "SKIPPED" && e.Aborted.Reason != "INCOMPLETE" {
 		return true
 	}
-	if e.TestResult != nil || (e.Aborted == nil && (e.ID.TestProgress != nil || e.ID.TestResult != nil)) {
+	if e.TestResult != nil || e.TestProgress != nil || (e.Aborted == nil && (e.ID.TestProgress != nil || e.ID.TestResult != nil)) {
 		return true
 	}
 	if s := e.TestSummary; s != nil &&
-		(s.TotalRunCount != 0 || (s.OverallStatus != "FAILED_TO_BUILD" && s.OverallStatus != "TOOL_HALTED_BEFORE_TESTING")) {
+		(e.ID.TestSummary == nil || s.TotalRunCount != 0 || s.AttemptCount != 0 || s.TotalNumCached != 0 ||
+			len(s.Passed) != 0 || len(s.Failed) != 0 ||
+			(s.OverallStatus != "FAILED_TO_BUILD" && s.OverallStatus != "TOOL_HALTED_BEFORE_TESTING")) {
 		return true
 	}
-	if a := e.Action; a != nil && !a.Success && a.FailureDetail.setupClass() == "" {
-		return true
-	}
-	f := e.Finished
-	return f != nil && f.FailureDetail != nil && f.FailureDetail.setupClass() == ""
+	return (e.ID.ActionCompleted != nil && e.Action == nil && e.Aborted == nil) ||
+		(e.Completed != nil && (e.ID.TargetCompleted == nil || e.Aborted != nil ||
+			(e.Completed.Success && e.Completed.FailureDetail.present)))
 }
 
 func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 	results := map[string]bepTarget{}
+	seenEvidence := map[bepEvidenceKey]bool{}
 	var run bepRun
 	edit := func(label string, f func(*bepTarget)) {
 		label = strings.TrimPrefix(label, "@@")
@@ -505,9 +625,42 @@ func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 		if err := json.Unmarshal(line, &e); err != nil {
 			return nil, bepRun{}, fmt.Errorf("a BEP event does not decode: %w", err)
 		}
+		for _, child := range e.Children {
+			if key, relevant := child.evidenceKey(); relevant && !seenEvidence[key] {
+				seenEvidence[key] = false
+			}
+		}
+		if key, relevant := e.ID.evidenceKey(); relevant {
+			seenEvidence[key] = true
+		}
 		run.setupUnproven = run.setupUnproven || e.rulesOutSetupOnly()
-		if e.Finished != nil {
-			run.setupUnproven = run.setupUnproven || run.finished
+		if e.Action != nil && !run.setupUnproven {
+			class := e.Action.FailureDetail.setup.class
+			switch {
+			case e.Action.Success:
+				run.setupUnproven = e.Action.FailureDetail.present
+			case class == "" || e.ID.ActionCompleted == nil || e.Aborted != nil:
+				run.setupUnproven = true
+			default:
+				label := strings.TrimPrefix(e.ID.ActionCompleted.Label, "@@")
+				if run.setupActions == nil {
+					run.setupActions = map[string]string{}
+				}
+				if previous := run.setupActions[label]; previous != "" && previous != class {
+					run.setupUnproven = true
+				} else {
+					run.setupActions[label] = class
+				}
+			}
+		}
+		if e.Finished != nil || e.ID.BuildFinished != nil {
+			if run.finished || e.ID.BuildFinished == nil || e.Finished == nil || e.Finished.ExitCode == nil || e.Aborted != nil {
+				return nil, bepRun{}, errors.New("the BEP has a duplicate or malformed buildFinished event")
+			}
+			if detail := e.Finished.FailureDetail; detail.present {
+				run.setupFinish = detail.setup.class
+				run.setupUnproven = run.setupUnproven || run.setupFinish == ""
+			}
 			run.finished, run.exit = true, e.Finished.ExitCode.Code
 		}
 		if e.Metadata != nil {
@@ -584,28 +737,36 @@ func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 				if e.Completed.Success {
 					t.built = true
 				} else {
-					class := ""
+					var setup bepSetupTransition
 					if e.ID.TargetCompleted.Aspect == "" {
-						class = e.Completed.FailureDetail.setupClass()
-						if !t.buildFailed || class == "" || t.buildClass != "" {
-							t.failure = "not built"
-							var message string
-							if json.Unmarshal(e.Completed.FailureDetail["message"], &message) == nil && message != "" {
-								t.failure = message
+						detail := e.Completed.FailureDetail
+						setup = detail.setup
+						if !t.buildFailed || setup.class == "" || t.buildSetup.class != "" {
+							t.failure = detail.message
+							if t.failure == "" {
+								t.failure = "not built"
 							}
 						}
 					}
 					if !t.buildFailed {
-						t.buildClass = class
-					} else if t.buildClass != class {
-						t.buildClass = ""
+						t.buildSetup = setup
+					} else if t.buildSetup != setup {
+						t.buildSetup = bepSetupTransition{}
 					}
 					t.buildFailed = true
 				}
 			})
 		}
 	}
-	return results, run, sc.Err()
+	if err := sc.Err(); err != nil {
+		return nil, bepRun{}, err
+	}
+	for _, seen := range seenEvidence {
+		if !seen {
+			return nil, bepRun{}, errors.New("the BEP is missing an announced action, target or test event")
+		}
+	}
+	return results, run, nil
 }
 
 type buildPartOutcome struct {
@@ -613,6 +774,7 @@ type buildPartOutcome struct {
 	evidence   FailedTargetEvidence
 	reports    []BuildTargetReport
 	setupClass string
+	setupPhase string
 }
 
 func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool, objects map[string][]byte) (buildPartOutcome, string) {
@@ -677,11 +839,12 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 		if !planned[label] {
 			return buildPartOutcome{}, fmt.Sprintf("the plan left out target %s, which part %d built", label, part.Part)
 		}
-		if result.buildFailed && (result.buildClass == "" || result.built) {
+		if result.buildFailed && (result.buildSetup.class == "" || result.built) {
 			setupOnly = false
 		}
 	}
 	var out buildPartOutcome
+	var roots map[string]bool
 	hasTest := false
 	for _, label := range want {
 		hasTest = hasTest || tests[label]
@@ -691,13 +854,17 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 			return buildPartOutcome{}, fmt.Sprintf("target %s of part %d has no result", label, part.Part)
 		case buildTargetFailed, buildTargetBlocked:
 			out.failed = append(out.failed, label)
-			switch {
-			case target.buildClass != "":
-				if out.setupClass == "" {
-					out.setupClass = target.buildClass
+			if setupOnly {
+				switch {
+				case target.buildSetup.class != "":
+					if roots == nil {
+						roots = map[string]bool{}
+						out.setupClass, out.setupPhase = target.buildSetup.class, target.buildSetup.phase
+					}
+					roots[target.buildSetup.class] = true
+				case !target.aborted || (target.failedSummary && target.status != "TOOL_HALTED_BEFORE_TESTING"):
+					setupOnly = false
 				}
-			case !target.aborted:
-				setupOnly = false
 			}
 		}
 	}
@@ -720,15 +887,28 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 	default:
 		return buildPartOutcome{}, fmt.Sprintf("part %d's Bazel exit is %d", part.Part, exit)
 	}
+	if run.setupFinish != "" && !roots[run.setupFinish] {
+		setupOnly = false
+	}
+	for label, class := range run.setupActions {
+		if root := results[label].buildSetup.class; !roots[class] || (root != "" && root != class) {
+			setupOnly = false
+			break
+		}
+	}
 	if !setupOnly {
-		out.setupClass = ""
+		out.setupClass, out.setupPhase = "", ""
 	}
 	if len(out.failed) > 0 {
 		if data, ok := objects[BuildFailedObject]; ok {
-			out.evidence = checkPartFailedTargets(data, out.failed, results, tests, out.setupClass != "")
-			if out.setupClass != "" && !agreesWithSetupFailure(out.evidence, results) {
-				out.setupClass = ""
-				out.evidence = checkPartFailedTargets(data, out.failed, results, tests, false)
+			evidence := DecodeFailedTargets(data)
+			if out.setupClass != "" && !agreesWithSetupFailure(evidence, results) {
+				out.setupClass, out.setupPhase = "", ""
+			}
+			out.evidence = checkPartFailedTargets(evidence, out.failed, results, tests, out.setupClass != "")
+			if out.setupClass != "" && out.evidence.DecodeError != nil {
+				out.setupClass, out.setupPhase = "", ""
+				out.evidence = checkPartFailedTargets(evidence, out.failed, results, tests, false)
 			}
 		} else {
 			const reason = "the part stored no failed-target file"
@@ -754,13 +934,13 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 func agreesWithSetupFailure(e FailedTargetEvidence, results map[string]bepTarget) bool {
 	file := e.File
 	return file != nil && file.supportedVersion() && !slices.ContainsFunc(file.Targets, func(target FailedTarget) bool {
-		return target.Status != "FAILED_TO_BUILD" || target.Exit != 0 ||
-			(target.Class != "" && target.Class != results[target.Label].buildClass)
+		class := results[target.Label].buildSetup.class
+		return target.Status != "FAILED_TO_BUILD" || target.Exit != 0 || !target.Infrastructure ||
+			class == "" || target.Class != class
 	})
 }
 
-func checkPartFailedTargets(data []byte, failed []string, results map[string]bepTarget, tests map[string]bool, setupOnly bool) FailedTargetEvidence {
-	evidence := DecodeFailedTargets(data)
+func checkPartFailedTargets(evidence FailedTargetEvidence, failed []string, results map[string]bepTarget, tests map[string]bool, setupOnly bool) FailedTargetEvidence {
 	if evidence.File == nil {
 		return evidence
 	}

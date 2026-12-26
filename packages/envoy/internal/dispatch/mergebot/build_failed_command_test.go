@@ -54,17 +54,26 @@ test)
 		--test_output=*) test_output=${arg#*=} ;;
 		esac
 	done
-	jq -cn --argjson attempts "$SPECIMEN_ATTEMPTS" --arg commit "$commit" --arg base "$base" --arg output "$test_output" '
+	jq -cn --argjson attempts "$SPECIMEN_ATTEMPTS" --argjson failure "${SPECIMEN_FAILURE:-null}" \
+		--arg stderr "file://$SPECIMEN_LOGS/action.stderr" --arg commit "$commit" --arg base "$base" --arg output "$test_output" '
 		{"id":{"started":{}},"started":{"command":"test","workspaceDirectory":"."}},
 		{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":$commit}}},
-		{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":[{"optionName":"test_output","optionValue":$output},{"optionName":"repo_env","optionValue":$base},{"optionName":"remote_header","optionValue":"Authorization=specimen-credential"},{"optionName":"build_event_json_file","optionValue":"/temporary/runner/bep.json"}]}}]}},
+		{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":[{"optionName":"test_output","optionValue":$output},{"optionName":"repo_env","optionValue":("LEGION_BASE_SHA="+$base)},{"optionName":"remote_header","optionValue":"Authorization=specimen-credential"},{"optionName":"build_event_json_file","optionValue":"/temporary/runner/bep.json"}]}}]}},
 		{"id":{"targetConfigured":{"label":"//:gazelle_test"}},"configured":{"targetKind":"sh_test rule"}},
-		{"id":{"targetCompleted":{"label":"//:gazelle_test","configuration":{"id":"cfg"}}},"completed":{"success":true}},
-		($attempts[] | {
-			"id":{"testResult":{"label":"//:gazelle_test","configuration":{"id":"cfg"},"run":.run,"shard":.shard,"attempt":.attempt}},
-			"testResult":{"status":.status,"testActionOutput":[.uri | select(. != null) | {"name":"test.log","uri":.}]}}),
-		{"id":{"testSummary":{"label":"//:gazelle_test","configuration":{"id":"cfg"}}},"testSummary":{"overallStatus":"FAILED","totalRunCount":($attempts | length),"failed":[$attempts[].uri | select(. != null) | {"name":"test.log","uri":.}]}},
-		{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}},"lastMessage":true}' >"$bep"
+		(if $failure == null then
+			{"id":{"targetCompleted":{"label":"//:gazelle_test","configuration":{"id":"cfg"}}},"completed":{"success":true}},
+			($attempts[] | {
+				"id":{"testResult":{"label":"//:gazelle_test","configuration":{"id":"cfg"},"run":.run,"shard":.shard,"attempt":.attempt}},
+				"testResult":{"status":.status,"testActionOutput":[.uri | select(. != null) | {"name":"test.log","uri":.}]}}),
+			{"id":{"testSummary":{"label":"//:gazelle_test","configuration":{"id":"cfg"}}},"testSummary":{"overallStatus":"FAILED","totalRunCount":($attempts | length),"failed":[$attempts[].uri | select(. != null) | {"name":"test.log","uri":.}]}},
+			{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}},"lastMessage":true}
+		else
+			{"primaryOutput":"bazel-out/gazelle_test","label":"//:gazelle_test","configuration":{"id":"cfg"}} as $action |
+			{"id":{"actionCompleted":$action},"action":{"exitCode":1,"failureDetail":$failure,"stderr":{"uri":$stderr}}},
+			{"id":{"targetCompleted":{"label":"//:gazelle_test","configuration":{"id":"cfg"}}},"children":[{"actionCompleted":$action}],"completed":{"failureDetail":$failure}},
+			{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1},"failureDetail":$failure},"lastMessage":true}
+		end)' >"$bep"
+	[[ ${SPECIMEN_FAILURE:-null} == null ]] || exit 1
 	exit 3 ;;
 *) echo "unexpected bazel command: $command $*" >&2; exit 2 ;;
 esac
@@ -210,7 +219,7 @@ https://releases.example.invalid/merge-bot-check.tgz)
 			cmd.Env = append(partFixtureGitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp, "FAKE_UPLOADS="+uploads,
 				"SPECIMEN_LOGS="+logs, "SPECIMEN_ARCHIVE="+archive, "PROOF_POD_NAME=pod", "PROOF_POD_UID=uid-pod", "PROOF_JOB_UID=uid-job")
 			cmd.Env = append(cmd.Env, fmt.Sprintf("SPECIMEN_EMPTY_INPUTS=%t", tc.emptyInputs),
-				"SPECIMEN_ATTEMPTS="+string(mustJSON(attempts)))
+				"SPECIMEN_ATTEMPTS="+string(mustJSON(attempts)), "SPECIMEN_FAILURE=null")
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("the part command: %v\n%s", err, out)
 			}
@@ -223,6 +232,150 @@ https://releases.example.invalid/merge-bot-check.tgz)
 				paths, records = nil, nil
 			}
 			assertFailedPartUpload(t, uploads, tmp, req, tc.usable, paths, records)
+		})
+	}
+
+	for _, tc := range []struct {
+		name, class, detail, phase string
+		exit                       int32
+		verdict                    StagingVerdict
+	}{
+		{name: "worker_prepare_retries_same_staging", class: rigPrepareClass, detail: rigPrepareDetail, phase: "before action dispatch"},
+		{name: "returned_action_failure_is_attributed", class: ownBuildFailureClass, detail: rigCompileDetail, exit: 1, verdict: StagingLeaves},
+		{name: "ambiguous_worker_failure_is_red", class: "worker.REQUEST_FAILURE",
+			detail: `{"message":"request write failed","worker":{"code":"REQUEST_FAILURE"}}`, verdict: StagingSplits},
+		{name: "unknown_worker_failure_is_red", class: "worker.FUTURE_FAILURE",
+			detail: `{"message":"unrecognized worker transition","worker":{"code":"FUTURE_FAILURE"}}`, verdict: StagingSplits},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newBuildRig(t)
+			r.s.SHA = commit
+			r.targets = []buildTarget{{Label: "//:gazelle_test", Test: true}}
+			r.baseFiles = map[string]string{"go.mod": sha256Hex([]byte("base\n"))}
+			settings := &r.tester.Settings
+			settings.Parts = 1
+			settings.BazelOptions = []string{"--test_output=errors"}
+			settings.WriterPin = map[string]WriterPin{BuildArchNative: {URL: "https://releases.example.invalid/merge-bot-check.tgz", SHA256: digest}}
+			const label = "//:gazelle_test"
+			const actionLog = "input.txt:1: compiler rejected this action"
+			b, stagings := r.bot()
+			b.StagingGitHub = memberChanges{changes: map[int]MemberChange{
+				1: {Number: 1, Files: []string{"input.txt"}},
+				2: {Number: 2, Files: []string{"other.txt"}},
+			}}
+			prefix := "automation/merge-bot/" + r.s.ID.String() + "/"
+			r.push = StagingPush{N: 1, Run: 750, Ref: prefix + "1"}
+			members := slices.Clone(r.s.Members)
+			tries := 1
+			if tc.phase != "" {
+				tries = 3
+			}
+			for n := 1; n <= tries; n++ {
+				job := r.toParts(jobRun{})[0]
+				tmp, uploads, logs := t.TempDir(), t.TempDir(), t.TempDir()
+				writePartFixture(t, logs, "action.stderr", actionLog+"\n")
+				read := func(name string) []byte {
+					data, err := os.ReadFile(filepath.Join(uploads, name))
+					if err != nil {
+						t.Fatal(err)
+					}
+					return data
+				}
+				var manifestDigest string
+				r.run(job, jobRun{upload: func(pod BuildPod) ([]byte, string) {
+					req := buildJobRequest{Name: job, Role: BuildRolePart, Arch: BuildArchNative, Part: 1, Parts: 1, Commit: r.s.SHA, Base: r.s.BaseSHA}
+					cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(req))
+					cmd.Dir = checkout
+					cmd.Env = append(partFixtureGitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp,
+						"FAKE_UPLOADS="+uploads, "SPECIMEN_LOGS="+logs, "SPECIMEN_ARCHIVE="+archive,
+						"SPECIMEN_EMPTY_INPUTS=false", "SPECIMEN_ATTEMPTS=[]", "SPECIMEN_FAILURE="+tc.detail,
+						"PROOF_POD_NAME="+pod.Name, "PROOF_POD_UID="+pod.UID, "PROOF_JOB_UID="+pod.OwnerUID)
+					if out, err := cmd.CombinedOutput(); err != nil {
+						t.Fatalf("the part command: %v\n%s", err, out)
+					}
+					data := read(BuildManifestObject)
+					var manifest buildManifest
+					if err := json.Unmarshal(data, &manifest); err != nil {
+						t.Fatal(err)
+					}
+					for _, obj := range manifest.Objects {
+						r.bkt.writeGeneration(settings.object(job, obj.Name), obj.Generation, read(obj.Name))
+					}
+					receipt, err := os.ReadFile(filepath.Join(tmp, "legion-remote-test-manifest.sha256"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					manifestDigest = strings.TrimSpace(string(receipt))
+					return data, manifestDigest
+				}})
+				r.stepBot(b)
+				records := r.jr.kinds(BuildResult)
+				if len(records) != n || len(records[n-1].FailedParts) != 1 || records[n-1].FailedParts[0].Job != job {
+					t.Fatalf("results %+v; want the failed part %s on push %d", records, job, n)
+				}
+				result := records[n-1]
+				file := result.FailedParts[0].File
+				if file == nil || len(file.Targets) != 1 {
+					t.Fatalf("failed part %+v; want one pinned-writer target", result.FailedParts[0])
+				}
+				target := file.Targets[0]
+				if target.Label != label || target.Status != "FAILED_TO_BUILD" || target.Class != tc.class ||
+					target.Exit != tc.exit || target.Log != actionLog || target.Infrastructure != (tc.exit == 0) {
+					t.Fatalf("pinned-writer target %+v; want %s (%s), action exit %d and its stderr", target, label, tc.class, tc.exit)
+				}
+				writerDigest := sha256Hex(read(BuildFailedObject))
+				if !slices.ContainsFunc(r.jr.kinds(BuildEvidence), func(e BuildEvent) bool {
+					return e.Job == job && e.Push == n && e.Digest == manifestDigest && e.GroupExit == "1" &&
+						slices.ContainsFunc(e.Objects, func(obj BuildObjectRef) bool {
+							return obj.Name == BuildFailedObject && obj.Generation == 7 && obj.SHA256 == writerDigest
+						})
+				}) {
+					t.Fatalf("push %d lacks the original worker manifest and writer object: %+v", n, r.jr.kinds(BuildEvidence))
+				}
+				if tc.phase == "" {
+					if result.Result != "failed" || result.TargetReportsDigest == "" || len(stagings.pushes) != 0 ||
+						len(stagings.cancels) != 0 || !slices.Equal(stagings.ended, []StagingVerdict{tc.verdict}) {
+						t.Fatalf("result %+v, pushes %v, ends %v; want %s without retry", result, stagings.pushes, stagings.ended, tc.verdict)
+					}
+					left := stagings.left[0]
+					if tc.verdict == StagingLeaves {
+						if len(left) != 1 || left[0].Number != 1 || left[0].Head != members[0].Head ||
+							left[0].Reason != LeftOwnFailure || left[0].Test != label || left[0].Log != actionLog {
+							t.Fatalf("departures %+v; want only member #1 at the tested head with the real action's failure", left)
+						}
+					} else if len(left) != 0 {
+						t.Fatalf("ambiguous worker failure named members: %+v", left)
+					}
+					continue
+				}
+				if result.Result != "none" || result.Reason != "part 1 failed before any test attempt ("+tc.class+"): "+tc.phase ||
+					result.TargetReportsDigest != "" || len(r.publications) != 0 || len(stagings.unknown) != 0 ||
+					stagings.cancels[BuildServiceWork] != n ||
+					!slices.EqualFunc(r.s.Members, members, func(a, b Member) bool { return a.Number == b.Number && a.Head == b.Head }) {
+					t.Fatalf("push %d: result %+v, staging %+v, ends %v; want the bound setup diagnosis without attribution",
+						n, result, r.s, stagings.ended)
+				}
+				if n < tries {
+					if len(stagings.ended) != 0 || len(stagings.pushes) != n || len(stagings.left) != 0 {
+						t.Fatalf("push %d: ends %v, pushes %v, departures %v; want just one more push", n, stagings.ended, stagings.pushes, stagings.left)
+					}
+					next := stagings.pushes[n-1]
+					if next.N != n+1 || next.Reason != PushRunsAgain || next.Ref != fmt.Sprintf("%s%d", prefix, n+1) ||
+						stagings.pushParents[n-1] != (buildPushParent{r.s.Repo, r.s.ID, n, r.push.Run}) {
+						t.Fatalf("retry %+v of %+v is not the next push of the same staging", next, stagings.pushParents[n-1])
+					}
+					r.push = next
+				} else {
+					if len(stagings.pushes) != 2 || !slices.Equal(stagings.ended, []StagingVerdict{StagingCancelledThrice}) {
+						t.Fatalf("pushes %v, ends %v; the third no-result must not submit a fourth push", stagings.pushes, stagings.ended)
+					}
+					if len(stagings.left) != 1 || !slices.EqualFunc(stagings.left[0], members, func(l StagingLeft, m Member) bool {
+						return l.Number == m.Number && l.Head == m.Head && l.Reason == LeftCancelledThrice
+					}) {
+						t.Fatalf("departures %+v; want only the existing cancellation limit for the same members and heads", stagings.left)
+					}
+				}
+			}
 		})
 	}
 }

@@ -331,6 +331,163 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 	}
 }
 
+type buildCreateRecorder struct {
+	*fakeManager
+	attempts int
+}
+
+func (m *buildCreateRecorder) CreateJob(ctx context.Context, raw json.RawMessage) (string, string, error) {
+	m.attempts++
+	return m.fakeManager.CreateJob(ctx, raw)
+}
+
+func TestBuildServicePreflightsParts(t *testing.T) {
+	t.Parallel()
+	const armTest = "//r:arm_only_test"
+	const armLibrary = "//r:arm_library"
+	const incompatible = "//platform:unavailable_test"
+	for _, tc := range []struct {
+		name, reason string
+		armTemplate  json.RawMessage
+		placement    bool
+		badPartition bool
+		manifest     func(*buildManifest)
+		foreign      func(buildManifest) []byte
+		keepEvidence bool
+	}{
+		{name: "configured_arm", armTemplate: rigNativeJob},
+		{name: "missing_arm", reason: "gives no Arm Job", placement: true, keepEvidence: true},
+		{name: "rejected_arm", reason: "has no RT_RUN or RT_REF", placement: true, keepEvidence: true,
+			armTemplate: json.RawMessage(strings.Replace(string(rigNativeJob), `"name":"RT_REF"`, `"name":"OTHER_REF"`, 1))},
+		{name: "undecodable_arm", reason: "the Job template does not decode as a JSON object", placement: true, keepEvidence: true,
+			armTemplate: json.RawMessage(`{"template_value":1e77777777}`)},
+		{name: "lost_test_container", reason: `the Job template has no container "test"`, placement: true, keepEvidence: true,
+			armTemplate: json.RawMessage(strings.ReplaceAll(string(rigNativeJob), `"name":"RT_RUN","value":"legion-rt-template-run"`, `"name":"RT_RUN","value":"test"`))},
+		{name: "bad_later_partition", reason: "the plan's parts hold target //r:invented_target, which its list does not",
+			badPartition: true, keepEvidence: true},
+		{name: "wrong_plan_digest", reason: "another list digest than plan.json", keepEvidence: true,
+			manifest: func(m *buildManifest) { m.TargetsSHA256 = strings.Repeat("f", 64) }},
+		{name: "wrong_manifest_binding", reason: "not the staging commit",
+			manifest: func(m *buildManifest) { m.Commit = strings.Repeat("d", 40) }},
+		{name: "foreign_manifest", reason: "is not the termination message's",
+			foreign: func(m buildManifest) []byte { return append(mustJSON(m), '\n') }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			manager := &buildCreateRecorder{fakeManager: r.mgr}
+			r.tester.Manager = manager
+			r.tester.Settings.Parts = 1
+			r.tester.Settings.ArmJob = tc.armTemplate
+			r.push.Run = 750
+			r.armPart()
+			r.targets = append(r.targets, buildTarget{Label: armLibrary})
+			r.armTargets = append(r.armTargets, armLibrary)
+			r.read()
+			planJob := r.jobsOf(BuildRolePlan)[0]
+			objects := r.planObjects()
+			if tc.badPartition {
+				p := r.plan()
+				p.Dropped = append(p.Dropped, buildDropped{Label: incompatible, Reason: droppedIncompatible})
+				p.Parts[1].Targets = append(p.Parts[1].Targets, "//r:invented_target")
+				objects[BuildPlanObject] = mustJSON(p)
+				var inventory []buildTarget
+				if err := json.Unmarshal(objects[BuildInventoryObject], &inventory); err != nil {
+					t.Fatal(err)
+				}
+				objects[BuildInventoryObject] = mustJSON(append(inventory, buildTarget{Label: incompatible, Test: true}))
+			}
+			var witnessed buildManifest
+			r.run(planJob, jobRun{objects: objects, manifest: tc.manifest, foreign: tc.foreign,
+				afterPublish: func(_ *buildRig, _ string, m buildManifest) { witnessed = m }})
+
+			r.now = r.now.Add(r.tester.Settings.Interval)
+			read, err := r.tester.Read(t.Context(), r.s, r.push, r.now)
+			parts := r.jobsOf(BuildRolePart)
+			if tc.reason == "" {
+				if err != nil || read.State != BuildPending || len(parts) != 2 || manager.attempts != 3 || len(manager.creates) != 3 {
+					t.Fatalf("read = %+v, err = %v, part intents = %v, create attempts = %d, manager creates = %v; want native and Arm Jobs after the plan",
+						read, err, parts, manager.attempts, manager.creates)
+				}
+				for i, arch := range []string{"amd64", "arm64"} {
+					if intent := r.jobEvent(parts[i], BuildJobIntent); intent.Part != i+1 || intent.Arch != arch ||
+						r.jobName(parts[i]) != manager.creates[i+1] {
+						t.Fatalf("part %d: intent = %+v, manager create = %q; want created %s Job", i+1, intent, manager.creates[i+1], arch)
+					}
+				}
+				return
+			}
+			if len(parts) != 0 || manager.attempts != 1 || !slices.Equal(manager.creates, []string{r.jobName(planJob)}) {
+				t.Fatalf("part intents = %v, create attempts = %d, manager creates = %v, err = %v; want only the plan Job before refusal",
+					parts, manager.attempts, manager.creates, err)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantNoResult(t, read, tc.reason)
+			if tc.placement {
+				for _, detail := range []string{`part 2 (arm64)`, `affected tests ["` + armTest + `"]`} {
+					if !strings.Contains(read.Reason, detail) {
+						t.Errorf("refusal reason %q does not contain %q", read.Reason, detail)
+					}
+				}
+			} else if strings.Contains(read.Reason, armTest) || strings.Contains(read.Reason, "affected tests") {
+				t.Fatalf("refusal %q uses a coverage diagnosis without a valid bound plan", read.Reason)
+			}
+			for _, unexpected := range []string{incompatible, armLibrary, "//a:a_test", "//b:b_test", "1e77777777"} {
+				if strings.Contains(read.Reason, unexpected) {
+					t.Fatalf("refusal %q includes unrelated diagnostic input %q", read.Reason, unexpected)
+				}
+			}
+
+			b, stagings := r.bot()
+			b.Modes[r.s.Repo] = ModeLand
+			r.stepBot(b)
+			if parts := r.jobsOf(BuildRolePart); len(parts) != 0 || manager.attempts != 1 {
+				t.Fatalf("recording the refusal made part intents %v or extra create attempts (%d total)", parts, manager.attempts)
+			}
+			if len(stagings.pushes) != 1 || stagings.pushes[0].N != r.push.N+1 || stagings.pushes[0].Reason != PushRunsAgain ||
+				len(stagings.pushParents) != 1 || stagings.pushParents[0] != (buildPushParent{repo: r.s.Repo, staging: r.s.ID, n: r.push.N, run: r.push.Run}) ||
+				len(stagings.ended) != 0 || len(stagings.left) != 0 || len(stagings.unknown) != 0 || len(r.publications) != 0 {
+				t.Fatalf("pushes = %+v, parents = %+v, ends = %v, leaves = %+v, unknown = %v, reports = %d; want retry of the same staging with no verdict",
+					stagings.pushes, stagings.pushParents, stagings.ended, stagings.left, stagings.unknown, len(r.publications))
+			}
+			results := r.jr.kinds(BuildResult)
+			if len(results) != 1 || results[0].Result != "none" || results[0].Reason != read.Reason ||
+				results[0].Cause != nil || len(results[0].FailedParts) != 0 || results[0].TargetReportsDigest != "" {
+				t.Fatalf("results = %+v; want only the no-result reason %q", results, read.Reason)
+			}
+			recorded := r.jr.kinds(BuildEvidence)
+			for _, evidence := range []struct {
+				source string
+				events []BuildEvent
+			}{{"journal", recorded}, {"read", read.Evidence}} {
+				if !tc.keepEvidence {
+					if len(evidence.events) != 0 {
+						t.Fatalf("unbound plan has retained %s evidence: %+v", evidence.source, evidence.events)
+					}
+					continue
+				}
+				if len(evidence.events) != 1 || evidence.events[0].Job != planJob || evidence.events[0].Digest != sha256Hex(mustJSON(witnessed)) ||
+					!slices.Equal(evidence.events[0].Objects, witnessed.Objects) {
+					t.Fatalf("%s evidence = %+v; want the digest and exact object references of the witnessed plan", evidence.source, evidence.events)
+				}
+			}
+			if tc.keepEvidence {
+				for _, ref := range recorded[0].Objects {
+					key := r.tester.Settings.object(planJob, ref.Name)
+					r.bkt.write(key, []byte("a later generation"))
+					obj, found, err := r.bkt.Read(t.Context(), key, ref.Generation, ref.Size)
+					if err != nil || !found || ref.Generation <= 0 || obj.Generation != ref.Generation ||
+						sha256Hex(obj.Data) != ref.SHA256 || string(obj.Data) != string(objects[ref.Name]) {
+						t.Fatalf("recorded %s at generation %d did not recover the witnessed bytes: found=%t err=%v", ref.Name, ref.Generation, found, err)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestBuildServiceKeepsAuthenticatedInventoryWhenATestCannotRun(t *testing.T) {
 	t.Parallel()
 	r := newBuildRig(t)

@@ -146,6 +146,11 @@ type buildJobRequest struct {
 	Labels                  []string
 }
 
+type preparedBuildJob struct {
+	req  buildJobRequest
+	body json.RawMessage
+}
+
 func randomLower(n int) (string, error) {
 	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 	b := make([]byte, n)
@@ -173,6 +178,33 @@ func buildJobStem(prefix string, s Staging, push int) (string, error) {
 	}
 	id := strings.ReplaceAll(s.ID.String(), "-", "")
 	return fmt.Sprintf("%s%s-%d-%s", prefix, id[:8], push, r), nil
+}
+
+func (s BuildSettings) bindJobRequest(staging Staging, push int, req *buildJobRequest) error {
+	var stem string
+	var err error
+	switch {
+	case req.Role == BuildRolePlan:
+		if stem, err = buildJobStem("mbb-", staging, push); err != nil {
+			return err
+		}
+		req.Name = stem + "-plan"
+	case req.Arch == BuildArchKata:
+		if stem, err = buildJobStem("mbb-kata-", staging, push); err != nil {
+			return err
+		}
+		req.Name = stem + fmt.Sprintf("-p%d", req.Part)
+	default:
+		req.Name = strings.TrimSuffix(req.PlanJob, "-plan") + fmt.Sprintf("-p%d", req.Part)
+	}
+	if req.Token, err = newBuildToken(); err != nil {
+		return err
+	}
+	req.Commit, req.Base = staging.SHA, staging.BaseSHA
+	if req.Parts == 0 {
+		req.Parts = s.Parts
+	}
+	return nil
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
@@ -204,19 +236,19 @@ func (s BuildSettings) command(req buildJobRequest) string {
 }
 
 func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
-	template := s.NativeJob
+	template, runner := s.NativeJob, "native"
 	switch req.Arch {
 	case BuildArchArm:
-		template = s.ArmJob
+		template, runner = s.ArmJob, "Arm"
 	case BuildArchKata:
-		template = s.KataJob
+		template, runner = s.KataJob, "Kata"
 	}
 	if len(template) == 0 {
-		return nil, fmt.Errorf("build-service tester: no Job template for %s", req.Arch)
+		return nil, fmt.Errorf("build-service tester: the deployment gives no %s Job template", runner)
 	}
 	var job map[string]any
 	if err := json.Unmarshal(template, &job); err != nil {
-		return nil, fmt.Errorf("build-service tester: the Job template: %w", err)
+		return nil, errors.New("build-service tester: the Job template does not decode as a JSON object")
 	}
 	test, err := testContainer(job)
 	if err != nil {
@@ -265,7 +297,10 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 	if current, ok := podSpec["activeDeadlineSeconds"].(float64); !ok || int64(current) > deadline {
 		podSpec["activeDeadlineSeconds"] = deadline
 	}
-	test, _ = testContainer(job)
+	test, err = testContainer(job)
+	if err != nil {
+		return nil, err
+	}
 	set := map[string]string{"RT_REF": req.Commit, "RT_RUN": req.Name, "RT_CMD": s.command(req)}
 	if _, ok := old["RT_STORE_KEY"]; ok {
 		set["RT_STORE_KEY"] = req.Name
