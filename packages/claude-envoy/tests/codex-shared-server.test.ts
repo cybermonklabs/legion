@@ -79,6 +79,11 @@ function threadWhoami(
 test("the plugin cannot register or subscribe under a pod session Cipher has not registered", async () => {
   const run = await startSharedAppServer(1, { podSession: POD_SESSION, requestedSession: A })
   await run.record(B, "beta")
+  await run.until("Cipher to answer the token exchange", () => run.exchangeResponses.size > 0)
+  expect(run.exchangeResponses.get(A)).toEqual({
+    status: 400,
+    reason: "pod_session_not_registered",
+  })
   await run.until(
     "the plugin to report the refused trade or register",
     () => run.stderr().includes("pod_session_not_registered") || run.registrations.length > 0,

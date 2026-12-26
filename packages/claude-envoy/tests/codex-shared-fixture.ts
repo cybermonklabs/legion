@@ -141,6 +141,7 @@ async function startSharedAppServer(
   let exchangeAttempts = 0
   let tradedSession: string | null = null
   const refusedSessions: (string | null)[] = []
+  const exchangeResponses = new Map<string | null, { status: number; reason: string | undefined }>()
   const lookups: string[] = []
   const tokenFile = join(root, "projected-token")
   if (machineToken !== undefined) {
@@ -165,17 +166,24 @@ async function startSharedAppServer(
       ) {
         exchangeAttempts += 1
         const form = new URLSearchParams(await request.text())
-        if (form.get("subject_token") !== machineToken) {
-          return Response.json({ error: "invalid_grant" }, { status: 400 })
-        }
         const session = form.get("session")
-        if (session !== podSession) {
+        let response: Response
+        if (form.get("subject_token") !== machineToken) {
+          response = Response.json({ error: "invalid_grant" }, { status: 400 })
+        } else if (session !== podSession) {
           refusedSessions.push(session)
-          return unregisteredPodResponse(session ?? "")
+          response = unregisteredPodResponse(session ?? "")
+        } else {
+          tradedSession = session
+          if (accessToken === undefined) throw new Error("pod exchange has no access token")
+          response = cipherTokenResponse(accessToken, 900, "pod-credential")
         }
-        tradedSession = session
-        if (accessToken === undefined) throw new Error("pod exchange has no access token")
-        return cipherTokenResponse(accessToken, 900, "pod-credential")
+        const body = (await response.clone().json()) as { error_description?: string }
+        exchangeResponses.set(session, {
+          status: response.status,
+          reason: body.error_description?.split(":", 1)[0],
+        })
+        return response
       }
       if (
         podSession !== undefined &&
@@ -313,6 +321,7 @@ async function startSharedAppServer(
     deregistrations,
     lookups,
     exchangeAttempts: () => exchangeAttempts,
+    exchangeResponses,
     env: { ...codex.env, ...podEnv },
     hub,
     live,
