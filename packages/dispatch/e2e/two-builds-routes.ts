@@ -28,6 +28,10 @@ export const lazyPieces = {
     "the syntax highlighter's Web Worker (features/refs/code-highlighting.worker.ts), with its " +
     "engine, its two themes and the grammar of each language it is asked for, which a body " +
     "holding a fenced block of a known language starts (features/refs/code-highlighting.ts)",
+  compose:
+    "New Message's form (features/inbox/ComposeDialogBody.tsx), which the Inbox fetches at the " +
+    "reader's first act on it and the dialog that New message opens shows " +
+    "(features/inbox/ComposeDialog.tsx)",
   dashboard:
     "today's Dashboard tab, visible inside #issue-dashboard-panel (features/issue/IssuePage.tsx)",
   echarts: "the delivery timeline's chart, echarts (features/delivery/Timeline.tsx)",

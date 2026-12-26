@@ -34,6 +34,7 @@ export interface SwitchStatus {
   readonly reply?: {
     readonly body: string;
     readonly id: string;
+    readonly questionDocument: string | null | undefined;
     readonly tree: DisplayTree | undefined;
   };
 }
@@ -74,7 +75,12 @@ function storedAnswer(
   );
   if (reply !== undefined) {
     return {
-      reply: { body: reply.body, id: reply.id, tree: reply.body_tree },
+      reply: {
+        body: reply.body,
+        id: reply.id,
+        questionDocument: reply.question_document,
+        tree: reply.body_tree,
+      },
       words: "The session answered: ",
     };
   }

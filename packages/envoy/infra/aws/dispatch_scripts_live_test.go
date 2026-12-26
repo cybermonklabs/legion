@@ -11,56 +11,32 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
-	"io"
 	"math/big"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
 	"github.com/stretchr/testify/require"
-	"github.com/testcontainers/testcontainers-go"
-	tcexec "github.com/testcontainers/testcontainers-go/exec"
-	"github.com/testcontainers/testcontainers-go/network"
-	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The pinned images that the aws:Dispatch script tests load through Bazel.
-// PgvectorImage is PostgreSQL 16.15 with pgvector, the server; PostgresClientImage is
-// postgres:16.11-alpine and AWSCLIImage the AWS CLI image, each at the digest the component's
-// containers name (requireRenderedImage holds them to it).
-const PgvectorImage = "ghcr.io/cybermonklabs/legion/ci@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a"
-
 const PostgresClientImage = "ghcr.io/cybermonklabs/legion/ci@sha256:4327b9fd295502f326f44153a1045a7170ddbfffed1c3829798328556cfd09e2"
 
 const AWSCLIImage = "ghcr.io/cybermonklabs/legion/ci@sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4"
 
-func dispatchScriptImage(t *testing.T, variable, pin string) string {
-	t.Helper()
-	tag := os.Getenv(variable)
-	if tag == "" && os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "" {
-		return pin
-	}
-	repo, digest, _ := strings.Cut(pin, "@sha256:")
-	require.True(t, strings.HasPrefix(tag, repo+":") && strings.HasSuffix(tag, "-"+digest[:8]),
-		"%s must name the loaded tag of %s, got %q", variable, pin, tag)
-	return tag
-}
-
-// imagePath is the PATH each script runs under: the stand-ins of /work/bin first, then the
-// image's own directories.
-const imagePath = "/work/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-
-// The master and the two people's roles the oracle's server holds: the bootstrap's master
-// (masterUsername) and its connectRoles.
+// A managed server's master is not a superuser; trusted pgvector lets it install the extension.
+// The two connectRoles stand in for the people's logins.
 const (
 	masterRole   = "exampledb"
 	masterSecret = "master"
@@ -68,28 +44,20 @@ const (
 
 var connectRoles = []string{"exampledb_admin_iam", "exampledb_readonly"}
 
-// requireRenderedImage holds the image a rendered container runs to the copy a test runs it in:
-// the copy's digest, or the tag the backup's dump container names with that digest (the bootstrap
-// and the restore name the client image by its tag alone).
+// requireRenderedImage checks the digest, including when the bootstrap and restore name
+// only the tag whose digest the backup's dump container pins.
 func requireRenderedImage(t *testing.T, children map[string]pulumitest.Registration, c renderedContainer, copy string) {
 	t.Helper()
 	_, digest, _ := strings.Cut(copy, "@")
 	tag, dumpDigest, _ := strings.Cut(renderedContainerOf(t, children, "dispatch-backup-task", "dispatch-backup-dump").Image, "@")
 	require.True(t, strings.HasSuffix(c.Image, "@"+digest) || (dumpDigest == digest && c.Image == tag),
-		"%s runs %s, which the copy %s is not", c.Name, c.Image, copy)
+		"%s runs %s, which does not match %s", c.Name, c.Image, copy)
 }
 
-// rig is one PostgreSQL server on a network of its own, serving TLS as host pg under a CA of the
-// test's own, and one long-running container of each client image beside it, all sharing the
-// volumes /work and /dump; /work/test-ca.pem is the test's CA.
 type rig struct {
-	server, client, awscli testcontainers.Container
-}
-
-// limits is the host configuration every container of the rig runs under: two CPUs and 1 GiB.
-func limits(hc *container.HostConfig) {
-	hc.NanoCPUs = 2_000_000_000
-	hc.Memory = 1 << 30
+	root, bin, port string
+	bash, busybox   string
+	paths           *strings.Replacer
 }
 
 // testCA is a certificate authority of the test's own and the server certificate it issued for
@@ -124,90 +92,85 @@ func newTestCA(t *testing.T) testCA {
 	return testCA{ca: pemOf("CERTIFICATE", caDER), cert: pemOf("CERTIFICATE", serverDER), key: pemOf("PRIVATE KEY", keyDER)}
 }
 
-// newRigOn starts a rig whose server runs serverImage, after the shell commands prepare when they
-// are not empty and with initSQL run at its first start, and whose client runs clientImage.
-func newRigOn(t *testing.T, serverImage, clientImage, prepare, initSQL string) *rig {
+func newScriptRig(t *testing.T) *rig {
 	t.Helper()
-	ctx := context.Background()
-	net, err := network.New(ctx)
-	testcontainers.CleanupNetwork(t, net)
-	require.NoError(t, err)
-	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
-	work, dump := "scripts-work-"+suffix, "scripts-dump-"+suffix
-	mounts := testcontainers.ContainerMounts{
-		testcontainers.VolumeMount(work, "/work"),
-		testcontainers.VolumeMount(dump, "/dump"),
+	r := &rig{
+		root: t.TempDir(), bin: os.Getenv("PGBIN"),
+		bash: os.Getenv("DISPATCH_TEST_BASH"), busybox: os.Getenv("DISPATCH_TEST_BUSYBOX"),
 	}
-	ca := newTestCA(t)
-	start := func(req testcontainers.ContainerRequest, removeVolumes bool) testcontainers.Container {
-		t.Helper()
-		req.Networks = []string{net.Name}
-		req.HostConfigModifier = limits
-		c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{ContainerRequest: req, Started: true})
-		if removeVolumes {
-			testcontainers.CleanupContainer(t, c, testcontainers.RemoveVolumes(work, dump))
-		} else {
-			testcontainers.CleanupContainer(t, c)
-		}
-		require.NoError(t, err)
-		return c
+	require.Regexp(t, `^[/a-zA-Z0-9._-]+$`, r.root, "test directory paths are embedded in shell source")
+	require.True(t, filepath.IsAbs(r.bash), "DISPATCH_TEST_BASH must name the pinned executable")
+	require.True(t, filepath.IsAbs(r.busybox), "DISPATCH_TEST_BUSYBOX must name the pinned executable")
+	r.paths = strings.NewReplacer(
+		"/work/", r.root+"/work/",
+		"/dump", r.root+"/dump",
+		"/tmp/dispatch.", r.root+"/tmp/dispatch.",
+		"/tmp/rds-ca-bundle.pem", r.root+"/tmp/rds-ca-bundle.pem",
+		"/home/envoy", r.root+"/home/envoy",
+		"/usr/local/bin/envoy-dispatch", r.root+"/usr/local/bin/envoy-dispatch",
+		"/srv/dispatch-web", r.root+"/srv/dispatch-web",
+		" /assets", " "+r.root+"/assets",
+	)
+	require.NoError(t, os.Chmod(r.root, 0o700))
+	for _, dir := range []string{"work/bin", "work/s3", "dump", "tmp", "usr/local/bin"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(r.root, dir), 0o755))
 	}
-	idle := []string{"/bin/sh", "-c", "trap 'exit 0' TERM; while :; do sleep 1; done"}
-	tls := "/var/lib/postgresql/tls"
-	files := []testcontainers.ContainerFile{
-		{Reader: strings.NewReader(ca.cert), ContainerFilePath: "/certs/server.crt", FileMode: 0o644},
-		{Reader: strings.NewReader(ca.key), ContainerFilePath: "/certs/server.key", FileMode: 0o600},
-	}
-	if initSQL != "" {
-		files = append(files, testcontainers.ContainerFile{
-			Reader: strings.NewReader(initSQL), ContainerFilePath: "/docker-entrypoint-initdb.d/init.sql", FileMode: 0o644,
-		})
-	}
-	if prepare != "" {
-		prepare += " && "
-	}
-	r := &rig{}
-	r.server = start(testcontainers.ContainerRequest{
-		Image:          serverImage,
-		NetworkAliases: map[string][]string{net.Name: {"pg"}},
-		Env:            map[string]string{"POSTGRES_PASSWORD": "root"},
-		Tmpfs:          map[string]string{"/var/lib/postgresql/data": "rw"},
-		Entrypoint: []string{"/bin/sh", "-ec", prepare + "mkdir -p " + tls + " && cp /certs/server.crt /certs/server.key " + tls +
-			" && chown -R postgres " + tls + " && chmod 600 " + tls + "/server.key && exec docker-entrypoint.sh postgres" +
-			" -c ssl=on -c ssl_cert_file=" + tls + "/server.crt -c ssl_key_file=" + tls + "/server.key"},
-		Files:      files,
-		WaitingFor: wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(3 * time.Minute),
-	}, false)
-	// Cleanups run last first, so the client started first is removed after the other and removes
-	// the volumes once no container mounts them.
-	r.awscli = start(testcontainers.ContainerRequest{
-		Image: dispatchScriptImage(t, "DISPATCH_TEST_AWS_CLI_IMAGE", AWSCLIImage), Entrypoint: idle, Mounts: mounts,
-	}, true)
-	r.client = start(testcontainers.ContainerRequest{Image: clientImage, Entrypoint: idle, Mounts: mounts}, false)
-	r.run(t, r.client, []string{"/bin/sh", "-ec", "mkdir -p /work/bin /work/s3"}, nil)
-	require.NoError(t, r.client.CopyToContainer(ctx, []byte(ca.ca), "/work/test-ca.pem", 0o644))
 	return r
 }
 
-// newRig starts aws:Dispatch's rig: PostgreSQL 16 with pgvector. The server's master is
-// NOSUPERUSER CREATEROLE CREATEDB, as a managed server's master is, so it cannot SET ROLE to a role
-// it creates until the bootstrap's GRANT; pgvector is marked trusted, which lets that master create
-// the extension, as a managed server's master may; and the two people's roles exist. The client's
-// psql verifies the server through the test's CA (verifiedThroughTestCA), since the oracle's host is
-// an RDS host and the bootstrap verifies it against the region's RDS roots.
 func newRig(t *testing.T) *rig {
 	t.Helper()
+	r := newScriptRig(t)
+	require.NotEmpty(t, r.bin, "PGBIN must name the pinned PostgreSQL bin directory")
+	require.True(t, filepath.IsAbs(r.bin), "PGBIN must be absolute")
+	ca := newTestCA(t)
+	for path, text := range map[string]string{"work/test-ca.pem": ca.ca, "server.crt": ca.cert, "server.key": ca.key} {
+		require.NoError(t, os.WriteFile(filepath.Join(r.root, path), []byte(text), 0o600))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(r.root, "pgpass"), []byte("root\n"), 0o600))
+	r.pg(t, "initdb", "-D", "db", "-U", "postgres", "--pwfile=pgpass", "--auth-local=trust",
+		"--auth-host=scram-sha-256", "--locale=C", "-E", "UTF8", "--no-sync")
+	r.port = reservePostgresPort(t)
+	r.pg(t, "pg_ctl", "-D", filepath.Join(r.root, "db"), "-l", "postgres.log", "-w", "-t", "10", "start",
+		"-o", "-p "+r.port+" -c listen_addresses=127.0.0.1 -c unix_socket_directories= -c fsync=off -c jit=off -c dynamic_shared_memory_type=mmap"+
+			" -c ssl=on -c ssl_cert_file=../server.crt -c ssl_key_file=../server.key")
+	t.Cleanup(func() {
+		r.pg(t, "pg_ctl", "-D", filepath.Join(r.root, "db"), "-w", "-t", "10", "-m", "immediate", "stop")
+	})
 	var roles strings.Builder
 	fmt.Fprintf(&roles, "CREATE ROLE %s LOGIN CREATEROLE CREATEDB NOSUPERUSER PASSWORD '%s';\n", masterRole, masterSecret)
-	for _, r := range connectRoles {
-		fmt.Fprintf(&roles, "CREATE ROLE %s LOGIN PASSWORD '%s';\n", r, r)
+	for _, role := range connectRoles {
+		fmt.Fprintf(&roles, "CREATE ROLE %s LOGIN PASSWORD '%s';\n", role, role)
 	}
-	r := newRigOn(t,
-		dispatchScriptImage(t, "DISPATCH_TEST_PGVECTOR_IMAGE", PgvectorImage),
-		dispatchScriptImage(t, "DISPATCH_TEST_POSTGRES_CLIENT_IMAGE", PostgresClientImage),
-		"echo 'trusted = true' >> /usr/share/postgresql/16/extension/vector.control", roles.String())
+	r.sql(t, "postgres", roles.String())
 	r.stub(t, "psql", verifiedThroughTestCA("psql"))
 	return r
+}
+
+func reservePostgresPort(t *testing.T) string {
+	t.Helper()
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, syscall.IPPROTO_TCP)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, syscall.Close(fd)) })
+	require.NoError(t, syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1))
+	require.NoError(t, syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}))
+	addr, err := syscall.Getsockname(fd)
+	require.NoError(t, err)
+	return strconv.Itoa(addr.(*syscall.SockaddrInet4).Port)
+}
+
+func (r *rig) pg(t *testing.T, name string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command(filepath.Join(r.bin, name), args...)
+	cmd.Dir = r.root
+	cmd.Env = []string{"PATH=" + r.bin + ":/usr/bin:/bin", "LC_ALL=C", "TZ=UTC"}
+	out, err := cmd.CombinedOutput()
+	if err != nil && name == "pg_ctl" {
+		log, _ := os.ReadFile(filepath.Join(r.root, "postgres.log"))
+		t.Log(string(log))
+	}
+	require.NoError(t, err, "%s: %s", name, out)
+	return string(out)
 }
 
 // verifiedThroughTestCA is a stand-in for name, a client the rendered script runs, that records
@@ -226,53 +189,87 @@ for a do
   set -- "$@" "$a"
 done
 [ -n "${PGSSLROOTCERT-}" ] && export PGSSLROOTCERT=/work/test-ca.pem
-tee /work/` + name + `-stdin | /usr/local/bin/` + name + ` "$@"
+tee /work/` + name + `-stdin | "$PGBIN/` + name + `" "$@"
 `
 }
 
-// read is the file at path in c, or "" when there is none.
-func (r *rig) read(t *testing.T, c testcontainers.Container, path string) string {
-	t.Helper()
-	_, out := r.run(t, c, []string{"/bin/sh", "-c", "cat " + shellQuote(path) + " 2>/dev/null"}, nil)
-	return out
-}
-
-// run runs argv in c with env added and returns its exit code and its combined output.
-func (r *rig) run(t *testing.T, c testcontainers.Container, argv []string, env map[string]string) (int, string) {
-	t.Helper()
-	pairs := []string{"PATH=" + imagePath}
-	for k, v := range env {
-		pairs = append(pairs, k+"="+v)
+func (r *rig) command(ctx context.Context, argv []string, env map[string]string) *exec.Cmd {
+	args := make([]string, 0, len(argv)-1)
+	for _, arg := range argv[1:] {
+		args = append(args, r.paths.Replace(arg))
 	}
-	code, out, err := c.Exec(context.Background(), argv, tcexec.WithEnv(pairs), tcexec.Multiplexed())
-	require.NoError(t, err)
-	text, err := io.ReadAll(out)
-	require.NoError(t, err)
-	return code, string(text)
+	name := argv[0]
+	if name == "psql" || name == "pg_dump" {
+		name = filepath.Join(r.bin, name)
+	} else if name == "/bin/bash" {
+		name = r.bash
+	}
+	path := os.Getenv("PATH")
+	if r.bin != "" {
+		path = r.bin + ":" + path
+	}
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = r.root
+	cmd.Env = []string{
+		"PATH=" + filepath.Join(r.root, "work/bin") + ":" + path,
+		"TMPDIR=" + filepath.Join(r.root, "tmp"),
+		"HOME=" + r.root, "LC_ALL=C", "TZ=UTC", "PGBIN=" + r.bin,
+		"DISPATCH_TEST_BASH=" + r.bash,
+		"PGHOST=pg", "PGHOSTADDR=127.0.0.1", "PGPORT=" + r.port, "PGPASSWORD=root",
+	}
+	for k, v := range env {
+		cmd.Env = append(cmd.Env, k+"="+r.paths.Replace(v))
+	}
+	return cmd
 }
 
-// script runs a rendered container's command in c exactly as ECS runs it, its entry point and its
-// one command argument, with the container's rendered environment and the secrets ECS would add.
-func (r *rig) script(t *testing.T, c testcontainers.Container, rendered renderedContainer, env map[string]string) (int, string) {
+func (r *rig) run(t *testing.T, argv []string, env map[string]string) (int, string) {
+	t.Helper()
+	cmd := r.command(t.Context(), argv, env)
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return exit.ExitCode(), string(out)
+	}
+	require.NoError(t, err)
+	return 0, string(out)
+}
+
+func (r *rig) script(t *testing.T, rendered renderedContainer, env map[string]string) (int, string) {
 	t.Helper()
 	require.Len(t, rendered.Command, 1, "%s's command is one script", rendered.Name)
 	all := rendered.env()
 	for k, v := range env {
 		all[k] = v
 	}
-	return r.run(t, c, append(append([]string{}, rendered.EntryPoint...), rendered.Command[0]), all)
+	return r.run(t, append(r.scriptEntry(rendered), rendered.Command[0]), all)
+}
+
+func (r *rig) scriptEntry(rendered renderedContainer) []string {
+	entry := append([]string(nil), rendered.EntryPoint...)
+	if len(entry) == 0 || entry[0] != "/bin/sh" {
+		return entry
+	}
+	switch {
+	case strings.HasPrefix(rendered.Image, "postgres:"):
+		return append([]string{r.busybox, "sh"}, entry[1:]...)
+	case strings.HasPrefix(rendered.Image, "public.ecr.aws/aws-cli/"):
+		return append([]string{r.bash, "--posix"}, entry[1:]...)
+	default:
+		return entry
+	}
 }
 
 // stub writes an executable stand-in for a command under /work/bin.
 func (r *rig) stub(t *testing.T, name, body string) {
 	t.Helper()
-	require.NoError(t, r.client.CopyToContainer(context.Background(), []byte("#!/bin/sh\n"+body), "/work/bin/"+name, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(r.root, "work/bin", name), []byte("#!/bin/sh\n"+r.paths.Replace(body)), 0o755))
 }
 
 // sql runs statements on the server as its superuser in database db and returns the output.
 func (r *rig) sql(t *testing.T, db, statements string) string {
 	t.Helper()
-	code, out := r.run(t, r.server, []string{"psql", "-U", "postgres", "-d", db, "-v", "ON_ERROR_STOP=1", "--no-align", "--tuples-only", "-c", statements}, nil)
+	code, out := r.run(t, []string{"psql", "-X", "-U", "postgres", "-d", db, "-v", "ON_ERROR_STOP=1", "--no-align", "--tuples-only", "-c", statements}, nil)
 	require.Zero(t, code, out)
 	return strings.TrimSpace(out)
 }
@@ -280,7 +277,7 @@ func (r *rig) sql(t *testing.T, db, statements string) string {
 // credentials is the rendered login, with the database host replaced by the rig's server.
 type credentials struct{ username, password, url string }
 
-func renderedCredentials(t *testing.T, children map[string]pulumitest.Registration) credentials {
+func (r *rig) renderedCredentials(t *testing.T, children map[string]pulumitest.Registration) credentials {
 	t.Helper()
 	secret := children["dispatch-database-credentials-value"].Inputs["secretString"]
 	if secret.IsSecret() {
@@ -294,7 +291,7 @@ func renderedCredentials(t *testing.T, children map[string]pulumitest.Registrati
 	require.NoError(t, json.Unmarshal([]byte(secret.StringValue()), &c))
 	host := regexp.MustCompile(`@[^:/]+:5432/`)
 	require.Regexp(t, host, c.URL)
-	url := host.ReplaceAllString(c.URL, "@pg:5432/")
+	url := host.ReplaceAllString(c.URL, "@pg:"+r.port+"/")
 	return credentials{username: c.Username, password: c.Password, url: url}
 }
 
@@ -310,28 +307,29 @@ func bootstrapEnv(login credentials, db, user string) map[string]string {
 // connects reports whether role, with password, can run a query on database db.
 func (r *rig) connects(t *testing.T, role, password, db string) (bool, string) {
 	t.Helper()
-	code, out := r.run(t, r.client, []string{"psql", "-h", "pg", "-U", role, "-d", db, "-tAc", "SELECT current_user"},
+	code, out := r.run(t, []string{"psql", "-h", "pg", "-U", role, "-d", db, "-tAc", "SELECT current_user"},
 		map[string]string{"PGPASSWORD": password, "PGSSLMODE": "disable"})
 	return code == 0 && strings.TrimSpace(out) == role, out
 }
 
-// The database bootstrap, run as rendered against PostgreSQL 16 by a master that is no
+// The database bootstrap, run against PostgreSQL by a master that is no
 // superuser: it creates the login and a database the login owns, installs pgvector there, keeps
 // CONNECT from PUBLIC and grants it to the two people's roles, and runs again cleanly. It
 // completes from the state a failed first run left (the role made, the database not), refuses a
 // database another role owns without changing it, and fails naming a connect role that is gone.
 func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
+	t.Parallel()
 	children := renderedDispatch(t)
 	bootstrap := renderedContainerOf(t, children, "dispatch-bootstrap-task", "dispatch-database-bootstrap")
 	requireRenderedImage(t, children, bootstrap, PostgresClientImage)
-	login := renderedCredentials(t, children)
 	r := newRig(t)
+	login := r.renderedCredentials(t, children)
 	owner := func(db string) string {
 		return r.sql(t, "postgres", "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = '"+db+"'")
 	}
 
 	t.Run("a fresh server", func(t *testing.T) {
-		code, out := r.script(t, r.client, bootstrap, bootstrapEnv(login, "dispatch", login.username))
+		code, out := r.script(t, bootstrap, bootstrapEnv(login, "dispatch", login.username))
 		require.Zero(t, code, out)
 		require.Equal(t, login.username, owner("dispatch"))
 		require.Equal(t, "vector", r.sql(t, "dispatch", "SELECT extname FROM pg_extension WHERE extname = 'vector'"))
@@ -342,9 +340,9 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 			ok, out := r.connects(t, role, role, "dispatch")
 			require.True(t, ok, out)
 		}
-		code, out = r.script(t, r.client, bootstrap, bootstrapEnv(login, "dispatch", login.username))
+		code, out = r.script(t, bootstrap, bootstrapEnv(login, "dispatch", login.username))
 		require.Zero(t, code, "a second run: %s", out)
-		code, out = r.run(t, r.client, []string{"psql", login.url, "-tAc", "SELECT current_user"}, nil)
+		code, out = r.run(t, []string{"psql", login.url, "-tAc", "SELECT current_user"}, nil)
 		require.Zero(t, code, out)
 		require.Equal(t, login.username, strings.TrimSpace(out), "the service's percent-encoded URL logs in with the password the bootstrap set")
 		r.sql(t, "postgres", "CREATE ROLE stranger LOGIN PASSWORD 'stranger'")
@@ -356,7 +354,7 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 	t.Run("the state a failed first run left", func(t *testing.T) {
 		r.sql(t, "postgres", "SET ROLE "+masterRole+"; CREATE ROLE half_done LOGIN PASSWORD 'old'")
 		require.Empty(t, owner("half_done_db"))
-		code, out := r.script(t, r.client, bootstrap, bootstrapEnv(login, "half_done_db", "half_done"))
+		code, out := r.script(t, bootstrap, bootstrapEnv(login, "half_done_db", "half_done"))
 		require.Zero(t, code, out)
 		require.Equal(t, "half_done", owner("half_done_db"))
 		ok, out := r.connects(t, "half_done", login.password, "half_done_db")
@@ -367,7 +365,7 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 		r.sql(t, "postgres", "CREATE ROLE earlier LOGIN")
 		r.sql(t, "postgres", "CREATE DATABASE taken_db OWNER earlier STRATEGY file_copy")
 		r.sql(t, "postgres", testdb.WithoutJIT("taken_db"))
-		code, out := r.script(t, r.client, bootstrap, bootstrapEnv(login, "taken_db", "newcomer"))
+		code, out := r.script(t, bootstrap, bootstrapEnv(login, "taken_db", "newcomer"))
 		require.NotZero(t, code)
 		require.Contains(t, out, "Dispatch's database is owned by another role: databaseUser cannot change once the database exists")
 		require.Equal(t, "earlier", owner("taken_db"))
@@ -376,7 +374,7 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 
 	t.Run("a connect role that is gone", func(t *testing.T) {
 		r.sql(t, "postgres", "DROP OWNED BY "+connectRoles[1]+" CASCADE; DROP ROLE "+connectRoles[1])
-		code, out := r.script(t, r.client, bootstrap, bootstrapEnv(login, "dispatch", login.username))
+		code, out := r.script(t, bootstrap, bootstrapEnv(login, "dispatch", login.username))
 		require.NotZero(t, code)
 		require.Contains(t, out, `role "`+connectRoles[1]+`" does not exist`)
 	})
@@ -430,9 +428,10 @@ type dataRig struct {
 func newDataRig(t *testing.T) *dataRig {
 	t.Helper()
 	children := renderedDispatch(t)
+	r := newRig(t)
 	d := &dataRig{
-		rig:         newRig(t),
-		login:       renderedCredentials(t, children),
+		rig:         r,
+		login:       r.renderedCredentials(t, children),
 		dump:        renderedContainerOf(t, children, "dispatch-backup-task", "dispatch-backup-dump"),
 		upload:      renderedContainerOf(t, children, "dispatch-backup-task", "dispatch-backup"),
 		restore:     renderedContainerOf(t, children, "dispatch-restore-task", "dispatch-restore"),
@@ -445,7 +444,7 @@ func newDataRig(t *testing.T) *dataRig {
 	requireRenderedImage(t, children, d.upload, AWSCLIImage)
 	requireRenderedImage(t, children, d.assetUpload, AWSCLIImage)
 	bootstrap := renderedContainerOf(t, children, "dispatch-bootstrap-task", "dispatch-database-bootstrap")
-	code, out := d.script(t, d.client, bootstrap, bootstrapEnv(d.login, "dispatch", d.login.username))
+	code, out := d.script(t, bootstrap, bootstrapEnv(d.login, "dispatch", d.login.username))
 	require.Zero(t, code, out)
 	// The stand-in aws records each call's arguments and answers `s3 cp` by copying between the
 	// volume and /work/s3, failing when /work/s3-fails exists; apk installs nothing.
@@ -472,26 +471,27 @@ func (d *dataRig) state(t *testing.T) string { return d.sql(t, "dispatch", state
 // asService runs statements as Dispatch's login.
 func (d *dataRig) asService(t *testing.T, statements string) {
 	t.Helper()
-	code, out := d.run(t, d.client, []string{"psql", d.login.url, "-v", "ON_ERROR_STOP=1", "-c", statements}, nil)
+	code, out := d.run(t, []string{"psql", d.login.url, "-v", "ON_ERROR_STOP=1", "-c", statements}, nil)
 	require.Zero(t, code, out)
 }
 
 // awsCalls are the stand-in aws's calls since the last reset, and reset clears them.
 func (d *dataRig) awsCalls(t *testing.T) []string {
 	t.Helper()
-	_, out := d.run(t, d.client, []string{"/bin/sh", "-c", "cat /work/aws-calls 2>/dev/null; rm -f /work/aws-calls"}, nil)
+	_, out := d.run(t, []string{"/bin/sh", "-c", "cat /work/aws-calls 2>/dev/null; rm -f /work/aws-calls"}, nil)
 	if strings.TrimSpace(out) == "" {
 		return nil
 	}
+	out = strings.ReplaceAll(out, d.root+"/", "/")
 	return strings.Split(strings.TrimSpace(out), "\n")
 }
 
 // backupDump runs the backup's dump container as rendered and leaves its dump in /work as name.
 func (d *dataRig) backupDump(t *testing.T, name string) (int, string) {
 	t.Helper()
-	code, out := d.script(t, d.client, d.dump, map[string]string{"DATABASE_URL": d.login.url})
+	code, out := d.script(t, d.dump, map[string]string{"DATABASE_URL": d.login.url})
 	if code == 0 {
-		d.run(t, d.client, []string{"cp", "/dump/dispatch.dump", "/work/s3/" + name}, nil)
+		d.run(t, []string{"cp", "/dump/dispatch.dump", "/work/s3/" + name}, nil)
 	}
 	return code, out
 }
@@ -499,13 +499,14 @@ func (d *dataRig) backupDump(t *testing.T, name string) (int, string) {
 // restoreFrom runs the restore container as rendered, its RESTORE_S3_URI naming name.
 func (d *dataRig) restoreFrom(t *testing.T, name string) (int, string) {
 	t.Helper()
-	return d.script(t, d.client, d.restore, map[string]string{"DATABASE_URL": d.login.url, "RESTORE_S3_URI": "s3://" + name})
+	return d.script(t, d.restore, map[string]string{"DATABASE_URL": d.login.url, "RESTORE_S3_URI": "s3://" + name})
 }
 
 // The backup, run as rendered: the dump container dumps Dispatch's database and refuses a database
 // with no issues table; the upload container uploads the dump under a timestamped key and then
 // publishes its size, and refuses an empty dump, uploading and publishing nothing.
 func TestTheBackupAsRendered(t *testing.T) {
+	t.Parallel()
 	d := newDataRig(t)
 
 	t.Run("a database with no issues table", func(t *testing.T) {
@@ -523,7 +524,7 @@ func TestTheBackupAsRendered(t *testing.T) {
 		bytes := match[1]
 
 		d.awsCalls(t)
-		code, out = d.script(t, d.awscli, d.upload, nil)
+		code, out = d.script(t, d.upload, nil)
 		require.Zero(t, code, out)
 		env := d.upload.env()
 		calls := d.awsCalls(t)
@@ -540,8 +541,8 @@ func TestTheBackupAsRendered(t *testing.T) {
 	})
 
 	t.Run("an empty dump", func(t *testing.T) {
-		d.run(t, d.client, []string{"/bin/sh", "-c", ": > /dump/dispatch.dump"}, nil)
-		code, out := d.script(t, d.awscli, d.upload, nil)
+		d.run(t, []string{"/bin/sh", "-c", ": > /dump/dispatch.dump"}, nil)
+		code, out := d.script(t, d.upload, nil)
 		require.Equal(t, 1, code, out)
 		require.Contains(t, out, "refusing to upload an empty dump")
 		require.Empty(t, d.awsCalls(t), "nothing is uploaded or published")
@@ -549,9 +550,9 @@ func TestTheBackupAsRendered(t *testing.T) {
 
 	t.Run("an upload that fails", func(t *testing.T) {
 		d.backupDump(t, "again.dump")
-		d.run(t, d.client, []string{"touch", "/work/s3-fails"}, nil)
-		defer d.run(t, d.client, []string{"rm", "-f", "/work/s3-fails"}, nil)
-		code, out := d.script(t, d.awscli, d.upload, nil)
+		d.run(t, []string{"touch", "/work/s3-fails"}, nil)
+		defer d.run(t, []string{"rm", "-f", "/work/s3-fails"}, nil)
+		code, out := d.script(t, d.upload, nil)
 		require.NotZero(t, code, out)
 		calls := d.awsCalls(t)
 		require.Len(t, calls, 1, "no metric follows a failed upload")
@@ -564,6 +565,7 @@ func TestTheBackupAsRendered(t *testing.T) {
 // whole, a restore that fails after the large objects, a dump with no issues table and another
 // role's session on the database each leave the database as it was.
 func TestTheRestoreAsRendered(t *testing.T) {
+	t.Parallel()
 	d := newDataRig(t)
 	d.asService(t, beforeTheHop)
 	dumped := d.state(t)
@@ -573,7 +575,7 @@ func TestTheRestoreAsRendered(t *testing.T) {
 	require.Contains(t, d.state(t), "comments")
 
 	t.Run("a dump it cannot read whole", func(t *testing.T) {
-		d.run(t, d.client, []string{"/bin/sh", "-ec", `head -c "$(($(stat -c %s /work/s3/nightly.dump) - 1))" /work/s3/nightly.dump > /work/s3/cut.dump`}, nil)
+		d.run(t, []string{"/bin/sh", "-ec", `head -c "$(($(stat -c %s /work/s3/nightly.dump) - 1))" /work/s3/nightly.dump > /work/s3/cut.dump`}, nil)
 		migrated := d.state(t)
 		code, out := d.restoreFrom(t, "cut.dump")
 		require.NotZero(t, code)
@@ -592,7 +594,7 @@ func TestTheRestoreAsRendered(t *testing.T) {
 	})
 
 	t.Run("a dump with no issues table", func(t *testing.T) {
-		code, out := d.run(t, d.client, []string{"pg_dump", "--format=custom", "--schema=audit", "--file=/work/s3/audit.dump", d.login.url}, nil)
+		code, out := d.run(t, []string{"pg_dump", "--format=custom", "--schema=audit", "--file=/work/s3/audit.dump", d.login.url}, nil)
 		require.Zero(t, code, out)
 		migrated := d.state(t)
 		code, out = d.restoreFrom(t, "audit.dump")
@@ -607,8 +609,8 @@ func TestTheRestoreAsRendered(t *testing.T) {
 		defer cancel()
 		done := make(chan string, 1)
 		go func() {
-			code, _, err := d.server.Exec(ctx, []string{"psql", "-U", "postgres", "-d", "dispatch", "-c", held})
-			done <- fmt.Sprintf("exit %d, error %v", code, err)
+			out, err := d.command(ctx, []string{"psql", "-U", "postgres", "-d", "dispatch", "-c", held}, nil).CombinedOutput()
+			done <- fmt.Sprintf("%v: %s", err, out)
 		}()
 		testwait.UntilBeforeAnswer(t, "the other role's session in pg_stat_activity", "psql", done, func() (string, bool) {
 			count := d.sql(t, "dispatch", "SELECT count(*) FROM pg_stat_activity WHERE query = '"+held+"'")
@@ -637,36 +639,35 @@ func TestTheRestoreAsRendered(t *testing.T) {
 // copies all of it to the asset bucket with `s3 cp --recursive` (no size or time condition, so a
 // file of the same size is written again), and fails when the upload fails.
 func TestTheAssetCopyAsRendered(t *testing.T) {
+	t.Parallel()
 	d := newDataRig(t)
 	source := d.assetSource.Command[0]
 	match := regexp.MustCompile(`^cp -a (\S+)/assets/\. /assets$`).FindStringSubmatch(source)
 	require.NotNil(t, match, "the source container copies a web dist's assets: %q", source)
 	webDist := match[1]
-	// The source runs in Dispatch's image; its shell and cp are the client image's busybox here,
-	// which /assets mounts as the task's shared volume does.
-	code, out := d.run(t, d.client, []string{"/bin/sh", "-ec", "mkdir -p " + webDist + "/assets/nested /work/assets && " +
+	code, out := d.run(t, []string{"/bin/sh", "-ec", "mkdir -p " + webDist + "/assets/nested /work/assets && " +
 		"echo app > " + webDist + "/assets/app.js && echo map > " + webDist + "/assets/nested/app.js.map && " +
 		"echo hidden > " + webDist + "/assets/.vite && ln -sfn /work/assets /assets"}, nil)
 	require.Zero(t, code, out)
-	code, out = d.script(t, d.client, d.assetSource, nil)
+	code, out = d.script(t, d.assetSource, nil)
 	require.Zero(t, code, out)
-	_, listed := d.run(t, d.client, []string{"/bin/sh", "-c", "cd /work/assets && find . -type f | sort"}, nil)
+	_, listed := d.run(t, []string{"/bin/sh", "-c", "cd /work/assets && find . -type f | sort"}, nil)
 	require.Equal(t, "./.vite\n./app.js\n./nested/app.js.map\n", listed)
 
-	code, out = d.run(t, d.awscli, []string{"/bin/sh", "-ec", "ln -sfn /work/assets /assets"}, nil)
+	code, out = d.run(t, []string{"/bin/sh", "-ec", "ln -sfn /work/assets /assets"}, nil)
 	require.Zero(t, code, out)
 	d.awsCalls(t)
-	code, out = d.script(t, d.awscli, d.assetUpload, nil)
+	code, out = d.script(t, d.assetUpload, nil)
 	require.Zero(t, code, out)
 	calls := d.awsCalls(t)
 	require.Len(t, calls, 1)
 	require.NotEmpty(t, d.assetBucket)
 	require.Equal(t, "s3 cp --recursive /assets s3://"+d.assetBucket+"/assets --no-progress", calls[0])
-	_, uploaded := d.run(t, d.client, []string{"/bin/sh", "-c", "cd /work/s3/" + d.assetBucket + "/assets && find . -type f | sort"}, nil)
+	_, uploaded := d.run(t, []string{"/bin/sh", "-c", "cd /work/s3/" + d.assetBucket + "/assets && find . -type f | sort"}, nil)
 	require.Equal(t, listed, uploaded)
 
-	d.run(t, d.client, []string{"touch", "/work/s3-fails"}, nil)
-	code, out = d.script(t, d.awscli, d.assetUpload, nil)
+	d.run(t, []string{"touch", "/work/s3-fails"}, nil)
+	code, out = d.script(t, d.assetUpload, nil)
 	require.NotZero(t, code, "a failed upload fails the copy: %s", out)
 }
 
@@ -702,13 +703,14 @@ cat "$status"
 // token and sends no TokenRequest; a setup step that fails (the cluster CA does not decode) is
 // retried rather than ending the loop; and a TERM ends it with 0.
 func TestTheBrokerCallerLoopAsRendered(t *testing.T) {
+	t.Parallel()
 	children := renderedDispatch(t)
 	loop := renderedContainerOf(t, children, "dispatch-task", "broker-caller")
 	requireRenderedImage(t, children, loop, AWSCLIImage)
-	r := newRig(t)
+	r := newScriptRig(t)
 	writeFile := func(path, content string) {
 		t.Helper()
-		require.NoError(t, r.client.CopyToContainer(context.Background(), []byte(content), path, 0o644))
+		require.NoError(t, os.WriteFile(r.paths.Replace(path), []byte(content), 0o644))
 	}
 	r.stub(t, "aws", brokerStubs)
 	r.stub(t, "curl", curlStub)
@@ -728,6 +730,13 @@ func TestTheBrokerCallerLoopAsRendered(t *testing.T) {
 		pairs := ""
 		for k, v := range all {
 			pairs += k + "=" + shellQuote(v) + " "
+		}
+		entry := r.scriptEntry(loop)
+		for i, word := range entry {
+			entry[i] = shellQuote(word)
+			if i == 0 && word == r.bash {
+				entry[i] = `"$DISPATCH_TEST_BASH"`
+			}
 		}
 		driver := fmt.Sprintf(`set -eu
 mkdir -p /work/token
@@ -760,10 +769,10 @@ wait "$pid" || status=$?
 pid=
 echo "exit=$status"
 echo "mode=$(stat -c %%a /work/token) $(stat -c %%a /work/token/token 2>/dev/null)"
-echo "token=$(cat /work/token/token 2>/dev/null)"`, pairs, shellQuote(loop.EntryPoint[0]), shellQuote(loop.EntryPoint[1])+" "+shellQuote(loop.Command[0]), rounds, rounds)
-		code, out := r.run(t, r.awscli, []string{"/bin/bash", "-c", driver}, nil)
+echo "token=$(cat /work/token/token 2>/dev/null)"`, pairs, strings.Join(entry, " "), shellQuote(loop.Command[0]), rounds, rounds)
+		code, out := r.run(t, []string{"/bin/bash", "-c", driver}, nil)
 		require.Zero(t, code, out)
-		_, calls := r.run(t, r.client, []string{"/bin/sh", "-c", "cat /work/tr/calls 2>/dev/null; rm -rf /work/tr/calls /work/tr/count /work/eks/count"}, nil)
+		_, calls := r.run(t, []string{"/bin/sh", "-c", "cat /work/tr/calls 2>/dev/null; rm -rf /work/tr/calls /work/tr/count /work/eks/count"}, nil)
 		var exitCode, tokenLine string
 		var pauses []string
 		for _, line := range strings.Split(out, "\n") {
@@ -792,7 +801,7 @@ echo "token=$(cat /work/token/token 2>/dev/null)"`, pairs, shellQuote(loop.Entry
 	ca := "Q0EgQlVORExF"
 
 	t.Run("a mint", func(t *testing.T) {
-		r.run(t, r.client, []string{"/bin/sh", "-c", "rm -rf /work/eks /work/tr /work/token; mkdir -p /work/eks /work/tr"}, nil)
+		r.run(t, []string{"/bin/sh", "-c", "rm -rf /work/eks /work/tr /work/token; mkdir -p /work/eks /work/tr"}, nil)
 		writeFile("/work/eks/1.json", token(`"eks-bearer"`))
 		writeFile("/work/tr/1.json", token(`"sa-token-initial"`))
 		writeFile("/work/tr/1.status", "201")
@@ -820,7 +829,7 @@ echo "token=$(cat /work/token/token 2>/dev/null)"`, pairs, shellQuote(loop.Entry
 	})
 
 	t.Run("a mint that fails keeps the last token", func(t *testing.T) {
-		r.run(t, r.client, []string{"/bin/sh", "-c", "rm -rf /work/eks /work/tr; mkdir -p /work/eks /work/tr"}, nil)
+		r.run(t, []string{"/bin/sh", "-c", "rm -rf /work/eks /work/tr; mkdir -p /work/eks /work/tr"}, nil)
 		writeFile("/work/eks/1.json", token(`"eks-bearer"`))
 		writeFile("/work/tr/1.json", `{"kind":"Status","message":"forbidden"}`)
 		writeFile("/work/tr/1.status", "403")
@@ -837,7 +846,7 @@ echo "token=$(cat /work/token/token 2>/dev/null)"`, pairs, shellQuote(loop.Entry
 	})
 
 	t.Run("a null EKS token", func(t *testing.T) {
-		r.run(t, r.client, []string{"/bin/sh", "-c", "rm -rf /work/eks /work/tr; mkdir -p /work/eks /work/tr"}, nil)
+		r.run(t, []string{"/bin/sh", "-c", "rm -rf /work/eks /work/tr; mkdir -p /work/eks /work/tr"}, nil)
 		writeFile("/work/eks/1.json", token("null"))
 		writeFile("/work/tr/1.json", token(`"never"`))
 		writeFile("/work/tr/1.status", "201")
@@ -849,7 +858,7 @@ echo "token=$(cat /work/token/token 2>/dev/null)"`, pairs, shellQuote(loop.Entry
 	})
 
 	t.Run("a setup that fails, then recovers", func(t *testing.T) {
-		r.run(t, r.client, []string{"/bin/sh", "-c", "rm -rf /work/eks /work/tr; mkdir -p /work/eks /work/tr"}, nil)
+		r.run(t, []string{"/bin/sh", "-c", "rm -rf /work/eks /work/tr; mkdir -p /work/eks /work/tr"}, nil)
 		writeFile("/work/eks/1.json", token(`"eks-bearer"`))
 		writeFile("/work/tr/1.json", token(`"sa-token-2"`))
 		writeFile("/work/tr/1.status", "201")
@@ -871,22 +880,23 @@ func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''
 // envoy.json Dispatch reads, followed by one newline, and runs nothing between that write and the
 // exec of the server, so a failed write stops the start rather than starting a server without it.
 func TestTheStartCommandAsRendered(t *testing.T) {
+	t.Parallel()
 	children := renderedDispatch(t)
 	start := renderedContainerOf(t, children, "dispatch-task", "dispatch")
 	config := start.env()["DISPATCH_LEGION_ENVOY_CONFIG"]
 	require.NotEmpty(t, config)
-	r := newRig(t)
+	r := newScriptRig(t)
 	// The server stands in for envoy-dispatch: it prints the file it was started after.
-	r.run(t, r.client, []string{"/bin/sh", "-ec", "mkdir -p /usr/local/bin && printf '#!/bin/sh\\necho started; cat /home/envoy/.config/legion/envoy.json\\n' > /usr/local/bin/envoy-dispatch && chmod +x /usr/local/bin/envoy-dispatch && rm -rf /home/envoy"}, nil)
-	code, out := r.script(t, r.client, start, nil)
+	r.run(t, []string{"/bin/sh", "-ec", "printf '#!/bin/sh\\necho started; cat /home/envoy/.config/legion/envoy.json\\n' > /usr/local/bin/envoy-dispatch && chmod +x /usr/local/bin/envoy-dispatch && rm -rf /home/envoy"}, nil)
+	code, out := r.script(t, start, nil)
 	require.Zero(t, code, out)
 	require.Equal(t, "started\n"+config+"\n", out)
-	_, written := r.run(t, r.client, []string{"cat", "/home/envoy/.config/legion/envoy.json"}, nil)
+	_, written := r.run(t, []string{"cat", "/home/envoy/.config/legion/envoy.json"}, nil)
 	require.Equal(t, config+"\n", written)
 
 	// A write that fails stops the start: the server is never run.
-	r.run(t, r.client, []string{"/bin/sh", "-ec", "rm -rf /home/envoy && mkdir -p /home/envoy/.config/legion/envoy.json"}, nil)
-	code, out = r.script(t, r.client, start, nil)
+	r.run(t, []string{"/bin/sh", "-ec", "rm -rf /home/envoy && mkdir -p /home/envoy/.config/legion/envoy.json"}, nil)
+	code, out = r.script(t, start, nil)
 	require.NotZero(t, code)
 	require.NotContains(t, out, "started")
 }

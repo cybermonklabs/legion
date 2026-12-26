@@ -133,8 +133,8 @@ func tookDescriptor(pid, fd int) string {
 	return "taken"
 }
 
-//nolint:paralleltest // it writes the package variable peerProc (newPeerRig), which the session peer check reads; outside the tests that set it, only a launcher with a writer audience runs that check, and every test that gives a launcher one is serial.
 func TestAMicroVMSessionPeerRefusesADumpableAgentNamingWhatItRead(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, role string
 		rig        func(*testing.T) *peerRig
@@ -191,8 +191,8 @@ func TestAMicroVMSessionPeerRefusesADumpableAgentNamingWhatItRead(t *testing.T) 
 	}
 }
 
-//nolint:paralleltest // it writes the package variable roleHome (useRoleLayout, through startPeerGeneration), which parallel tests read (roleCoverFlags); its other writes, launcherExecutable and ptraceScopeFile, only a start under a writer audience reads.
 func TestARealMicroVMRolesAgentIsAdmittedAndItsChildIsRefused(t *testing.T) {
+	t.Parallel()
 	if !inMicroVMStage(t) {
 		return
 	}
@@ -218,6 +218,7 @@ func TestARealMicroVMRolesAgentIsAdmittedAndItsChildIsRefused(t *testing.T) {
 }
 
 func TestAMicroVMGenerationsAgentIsPreloadedNotDumpable(t *testing.T) {
+	// Not parallel: it sets the environment variable BUN_OPTIONS of the whole process (t.Setenv),
 	for _, tc := range []struct {
 		name    string
 		microVM bool

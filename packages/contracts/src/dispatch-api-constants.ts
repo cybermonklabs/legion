@@ -541,6 +541,13 @@ export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
  */
 export const CHECK_STATES_UNSETTLED = "CHECK_STATES_UNSETTLED";
 
+export const CARRY_SOURCE_HAS_NO_PASS = "CARRY_SOURCE_HAS_NO_PASS";
+export const CARRY_SOURCE_NOT_IN_PULL_REQUEST = "CARRY_SOURCE_NOT_IN_PULL_REQUEST";
+export const CHECK_CANNOT_BE_CARRIED = "CHECK_CANNOT_BE_CARRIED";
+
+/** Maximum Unicode characters in the one-line reason for carrying a pass. */
+export const RESULT_CARRY_REASON_MAX = 300;
+
 /**
  * Whether an attempt Dispatch answered with `status` (and `code`, its error body's) ended without
  * Dispatch's verdict on the key, so a client asks again under the same key: an outage (`outage`: a

@@ -45,6 +45,7 @@ import {
   commentBodyRequest,
   NetworkError,
   REQUEST_DEADLINE_MS,
+  type ReferenceSourceKind,
   requestTimeoutMessage,
 } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
@@ -578,7 +579,7 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
         <MarkdownBody
           taskComments={WHOLE_TEXT}
           markdown={text}
-          source={{ id: "comment-1", issue: "CORE-1", kind: "comment" }}
+          source={{ document: "spec-1", id: "comment-1", issue: "CORE-1", kind: "comment" }}
         />
       </QueryClientProvider>
     </MemoryRouter>
@@ -607,45 +608,67 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
   }
 });
 
-test("a reply's #id gets the pill its parent comment's scope declares, not the spec's", async () => {
-  const user = userEvent.setup();
-  const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockImplementation(
-    async (kind, id) =>
-      (kind === "comment" && id === "comment-9") || (kind === "artifact" && id === "notes-1")
-        ? {
-            document: "notes-1",
-            questions: [{ ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" }],
-          }
-        : {
-            document: "spec-1",
-            questions: [{ ask: "ask-3", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-3" }],
-          }
-  );
-  const getAsk = spyOn(api, "getAsk").mockImplementation((id) => Promise.resolve(askRead(id)));
-  const { view } = renderComposer({
-    replyTo: { actor: plannerAuthor, excerpt: "Question", id: "comment-9" },
-  });
-
-  try {
-    const field = screen.getByLabelText("Comment");
-    await user.click(field);
-    await user.paste("See #q2 here.");
-    const pills = await screen.findByRole("region", { name: "References" });
-    await waitFor(() =>
-      expect(pillsDrawn(pills)).toEqual([
-        { href: "/issues/CORE-1/asks/ask-2", name: "Which way round?" },
-      ])
-    );
-    expect(getReferenceQuestions.mock.calls).toEqual([
+for (const row of [
+  {
+    calls: [["artifact", "notes-1"]] as [ReferenceSourceKind, string][],
+    named: "notes-1" as string | undefined,
+    title: "a reply's #id gets the pill its named parent scope declares, not the spec's",
+  },
+  {
+    calls: [
       ["comment", "comment-9"],
       ["artifact", "notes-1"],
-    ]);
-  } finally {
-    view.unmount();
-    getReferenceQuestions.mockRestore();
-    getAsk.mockRestore();
-  }
-});
+    ] as [ReferenceSourceKind, string][],
+    named: undefined,
+    title: "a reply's #id under a parent no read named reads the parent's binding, then its map",
+  },
+]) {
+  test(row.title, async () => {
+    const user = userEvent.setup();
+    const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockImplementation(
+      async (kind, id) =>
+        (kind === "comment" && id === "comment-9") || (kind === "artifact" && id === "notes-1")
+          ? {
+              document: "notes-1",
+              questions: [
+                { ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" },
+              ],
+            }
+          : {
+              document: "spec-1",
+              questions: [
+                { ask: "ask-3", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-3" },
+              ],
+            }
+    );
+    const getAsk = spyOn(api, "getAsk").mockImplementation((id) => Promise.resolve(askRead(id)));
+    const { view } = renderComposer({
+      replyTo: {
+        actor: plannerAuthor,
+        excerpt: "Question",
+        id: "comment-9",
+        ...(row.named === undefined ? {} : { questionDocument: row.named }),
+      },
+    });
+
+    try {
+      const field = screen.getByLabelText("Comment");
+      await user.click(field);
+      await user.paste("See #q2 here.");
+      const pills = await screen.findByRole("region", { name: "References" });
+      await waitFor(() =>
+        expect(pillsDrawn(pills)).toEqual([
+          { href: "/issues/CORE-1/asks/ask-2", name: "Which way round?" },
+        ])
+      );
+      expect(getReferenceQuestions.mock.calls).toEqual(row.calls);
+    } finally {
+      view.unmount();
+      getReferenceQuestions.mockRestore();
+      getAsk.mockRestore();
+    }
+  });
+}
 
 function storedLinks(body: HTMLElement): { href: string | null; name: string }[] {
   const links: { href: string | null; name: string }[] = [];
@@ -673,7 +696,7 @@ async function expectPillsAsStored(
         <MarkdownBody
           taskComments={WHOLE_TEXT}
           markdown={text}
-          source={{ id: "comment-1", issue: "CORE-1", kind: "comment" }}
+          source={{ document: "spec-1", id: "comment-1", issue: "CORE-1", kind: "comment" }}
         />
       </QueryClientProvider>
     </MemoryRouter>

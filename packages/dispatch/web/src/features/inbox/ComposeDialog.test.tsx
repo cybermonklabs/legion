@@ -37,7 +37,7 @@ import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { resetWriteStorage } from "../writes/write-storage";
 import { plainWrite, writesOf } from "../writes/write-store";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
-import { ComposeDialog } from "./ComposeDialog";
+import { ComposeDialogBody } from "./ComposeDialogBody";
 
 let knownRead: Mock<typeof api.getKnownSessions>;
 
@@ -193,7 +193,7 @@ function renderDialog(
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
-          <ComposeDialog onClose={onClose} />
+          <ComposeDialogBody onClose={onClose} />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>

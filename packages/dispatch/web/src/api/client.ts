@@ -42,6 +42,7 @@ import {
   DISPATCH_WEB_CAPABILITIES_HEADER,
   readGitHubSnippetMetadata,
   WEB_CAPABILITY_DOCUMENT_DELETE,
+  WEB_CAPABILITY_SEND_AT_COMMIT,
 } from "@legion/contracts/dispatch-api-limits";
 import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
 
@@ -99,6 +100,12 @@ import type {
   TargetCandidate,
   UserIssueState,
 } from "./types";
+
+type IssueReferenceRoute = "/api/v1/issues/{key}/references";
+export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
+export type IssueReferencePresentation =
+  | IssueReferencesAnswer
+  | Json200<Op<IssueReferenceRoute, "get">>;
 
 export type FetchImplementation = (
   input: RequestInfo | URL,
@@ -1114,7 +1121,10 @@ export class DispatchApiClient {
         ...new Headers(init.headers),
         ...(trees ? [["Dispatch-Trees", "1"] as [string, string]] : []),
         ...(build === "" ? [] : [[DISPATCH_WEB_BUILD_HEADER, build] as [string, string]]),
-        [DISPATCH_WEB_CAPABILITIES_HEADER, WEB_CAPABILITY_DOCUMENT_DELETE],
+        [
+          DISPATCH_WEB_CAPABILITIES_HEADER,
+          `${WEB_CAPABILITY_DOCUMENT_DELETE},${WEB_CAPABILITY_SEND_AT_COMMIT}`,
+        ],
       ],
     } satisfies RequestInit;
     const progress = (part?: UploadProgress) => {
@@ -1499,6 +1509,18 @@ export class DispatchApiClient {
     return this.post("/api/v1/search-records/{id}/opened-hits", { id: searchId }, input, bounds);
   }
 
+  getGoingCapability() {
+    return this.read("/api/v1/going/capability", {});
+  }
+
+  createGoingRequest(input: Body<"/api/v2/going-requests", "post">, bounds: WriteBounds) {
+    return this.post("/api/v2/going-requests", {}, input, bounds);
+  }
+
+  cancelGoingRequest(id: string, reason: "stopped" | "superseded", bounds: WriteBounds) {
+    return this.put("/api/v2/going-requests/{id}/cancellation", { id }, { reason }, bounds);
+  }
+
   relatedItems(project: string, title: string, options: { signal?: AbortSignal } = {}) {
     return this.read(
       "/api/v1/projects/{key}/related",
@@ -1539,12 +1561,12 @@ export class DispatchApiClient {
     return this.json<DispatchEvent[]>(routeUrl("/api/v1/issues/{key}/events", { key }, query));
   }
 
-  getIssueResults(key: string) {
-    return this.read("/api/v1/issues/{key}/results", { key });
+  getIssueResults(key: string, query?: Query<"/api/v1/issues/{key}/results", "get">, trees = true) {
+    return this.get("/api/v1/issues/{key}/results", { key }, query, { trees });
   }
 
-  getIssueCoverage(key: string) {
-    return this.read("/api/v1/issues/{key}/coverage", { key });
+  getIssueCoverage(key: string, trees = true) {
+    return this.get("/api/v1/issues/{key}/coverage", { key }, undefined, { trees });
   }
 
   listPriorities(query: Query<"/api/v1/priorities", "get"> = {}) {
@@ -2174,8 +2196,11 @@ export class DispatchApiClient {
     );
   }
 
-  getIssueReferences(key: string): Promise<IssueReferencesAnswer> {
-    return this.read("/api/v1/issues/{key}/references", { key }, { versions: "latest" });
+  getIssueReferences(
+    key: string,
+    shape?: IssueReferenceShape
+  ): Promise<IssueReferencePresentation> {
+    return this.read("/api/v1/issues/{key}/references", { key }, { ...shape, versions: "latest" });
   }
 
   getIssueCollaborators(key: string) {
@@ -2480,7 +2505,11 @@ export function createApiClient(
   wait: Sleep = sleep
 ): DispatchApiClient {
   return fetchImpl === undefined
-    ? new DispatchApiClient((...args) => fetch(...args), upload ?? xhrUpload(), wait)
+    ? new DispatchApiClient(
+        (...args) => Promise.resolve().then(() => fetch(...args)),
+        upload ?? xhrUpload(),
+        wait
+      )
     : new DispatchApiClient(fetchImpl, upload, wait);
 }
 

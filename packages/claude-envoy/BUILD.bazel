@@ -157,12 +157,17 @@ _CODEX_SHARED_TESTS = [
 
 _CODEX_ADMISSION = "tests/codex-admission.test.ts"
 
-_CODEX_NO_PROC = "tests/codex-no-proc.test.ts"
+_CODEX_NO_PROC_TEST = "tests/codex-no-proc.test.ts"
+
+_CODEX_NO_PROC_PARTS = {
+    "ps": "the SessionStart hook with no /proc and a ps",
+    "slow_start": "the SessionStart hook(.s Dispatch error| with no /proc and a config read)",
+}
 
 _SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_SHARED_TESTS + [
     _BUILD_INPUTS_TEST,
     _CODEX_ADMISSION,
-    _CODEX_NO_PROC,
+    _CODEX_NO_PROC_TEST,
     "tests/codex-shared-real.test.ts",
     "tests/envoy-channel-stall.test.ts",
 ]
@@ -314,6 +319,29 @@ bun_test(
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
 )
+
+[bun_test(
+    name = "bun_test_codex_no_proc" + part,
+    size = "small",
+    srcs = [_CODEX_NO_PROC_TEST],
+    bun_args = [
+        "-t",
+        "'^%s'" % pattern,
+    ],
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+) for part, pattern in [
+    (
+        "_" + name,
+        pattern,
+    )
+    for name, pattern in _CODEX_NO_PROC_PARTS.items()
+] + [(
+    "",
+    "(?!%s)" % "|".join(_CODEX_NO_PROC_PARTS.values()),
+)]]
 
 bun_test(
     name = "bun_test_alone",

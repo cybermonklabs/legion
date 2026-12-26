@@ -88,7 +88,10 @@ function words(text: string): SwitchStatus {
 }
 
 function answered(id: string, body: string): SwitchStatus {
-  return { reply: { body, id, tree: undefined }, words: "The session answered: " };
+  return {
+    reply: { body, id, questionDocument: undefined, tree: undefined },
+    words: "The session answered: ",
+  };
 }
 
 test("a switch is pending until the session's reply, which it then quotes as a part of its own", async () => {

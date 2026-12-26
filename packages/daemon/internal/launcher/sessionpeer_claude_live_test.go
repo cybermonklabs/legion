@@ -253,7 +253,7 @@ func requirePinnedBridge(t *testing.T, r *writerRig, legion, claudeCode string) 
 		if !ok {
 			return false
 		}
-		shim := roleShim(table, init, mustLauncherExecutable(t))
+		shim := roleShim(table, init, launcherExe(t))
 		if shim == nil {
 			return false
 		}
@@ -269,15 +269,6 @@ func requirePinnedBridge(t *testing.T, r *writerRig, legion, claudeCode string) 
 		t.Fatalf("the shim has no direct child running %s (%v) with Claude Code %s under it; the launcher's log: %s", legion, bridge, claudeCode, r.log.String())
 	}
 	t.Logf("role-init pid %d: the shim's direct child pid %d runs %s, with Claude Code under it", roleInit, bridge.PID, bridge.Exe)
-}
-
-func mustLauncherExecutable(t *testing.T) string {
-	t.Helper()
-	exe, err := launcherExecutable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return exe
 }
 
 type liveInbox struct {

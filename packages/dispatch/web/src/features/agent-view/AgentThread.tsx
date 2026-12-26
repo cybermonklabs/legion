@@ -26,6 +26,7 @@ import {
   createContext,
   type ReactNode,
   type RefObject,
+  startTransition,
   useCallback,
   useContext,
   useEffect,
@@ -913,6 +914,7 @@ export function AgentThread({
   sendAgain,
   sends,
   sessionId,
+  showRest,
   stop,
   storedPending,
   submittedAt,
@@ -940,6 +942,7 @@ export function AgentThread({
   sendAgain?: SendAgainControl;
   sends: SessionSends;
   sessionId: string;
+  showRest?: (() => void) | undefined;
   stop?: StopPresentation;
   storedPending?: boolean;
   submittedAt?: RefObject<Event | undefined>;
@@ -960,6 +963,9 @@ export function AgentThread({
     storedPending,
     viewport,
   });
+  useEffect(() => {
+    if (showRest !== undefined) startTransition(showRest);
+  }, [showRest]);
   const [turnList, setTurnList] = useState<HTMLDivElement | null>(null);
   const nearTurns = useNearCards(follow.placed && front ? turnList : null, {
     attribute: "data-message-id",

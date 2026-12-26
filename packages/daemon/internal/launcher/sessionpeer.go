@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,21 +17,28 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-var ptraceScopeFile = "/proc/sys/kernel/yama/ptrace_scope"
+const ptraceScopeFile = "/proc/sys/kernel/yama/ptrace_scope"
 
-var peerProc = "/proc"
+func (c Config) traceScopeFile() string { return cmp.Or(c.ptraceScopeFile, ptraceScopeFile) }
 
-var launcherExecutable = func() (string, error) { return os.Readlink("/proc/self/exe") }
+const peerProc = "/proc"
 
-func requireTraceScope() error {
-	raw, err := os.ReadFile(ptraceScopeFile)
+func (c Config) ownExecutable() (string, error) {
+	if c.launcherExecutable != nil {
+		return c.launcherExecutable()
+	}
+	return os.Readlink("/proc/self/exe")
+}
+
+func requireTraceScope(path string) error {
+	raw, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("the session writer token needs %s to read 1 or more, and it cannot be read: %v", ptraceScopeFile, err)
+		return fmt.Errorf("the session writer token needs %s to read 1 or more, and it cannot be read: %v", path, err)
 	}
 	text := strings.TrimSpace(string(raw))
 	if scope, err := strconv.Atoi(text); err != nil || scope < 1 {
 		return fmt.Errorf("the session writer token needs %s to read 1 or more, and it reads %q:"+
-			" a process of the role could then trace the agent and use its connection to the session database", ptraceScopeFile, text)
+			" a process of the role could then trace the agent and use its connection to the session database", path, text)
 	}
 	return nil
 }
@@ -61,7 +69,7 @@ type sessionPeer struct {
 }
 
 func newSessionPeer(m *manager, command shimwire.LauncherStart, env []string) (*sessionPeer, error) {
-	p := &sessionPeer{m: m, generation: command.Generation, launcher: os.Getpid(), role: "agent", proc: peerProc}
+	p := &sessionPeer{m: m, generation: command.Generation, launcher: os.Getpid(), role: "agent", proc: cmp.Or(m.cfg.peerProc, peerProc)}
 	start := "an Oh My Pi start"
 	if shimwire.EnvValue(env, claudelaunch.SessionVariable) != "" {
 		p.role, start = "bridge", "a Claude Code start"
@@ -70,7 +78,7 @@ func newSessionPeer(m *manager, command shimwire.LauncherStart, env []string) (*
 	if err != nil {
 		return nil, err
 	}
-	shim, err := launcherExecutable()
+	shim, err := m.cfg.ownExecutable()
 	if err != nil {
 		return nil, fmt.Errorf("read the launcher's own executable, which a role's shim runs: %v", err)
 	}
