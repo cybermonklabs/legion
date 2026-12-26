@@ -161,9 +161,13 @@ func TestTheAnswerOfADeclarationHoldsTheDirectivesItIsCompiledUnder(t *testing.T
 	plain := answerOf(t, "package p\n\n"+body)
 	held := map[string]string{plain: "the declaration alone"}
 	for name, source := range map[string]string{
-		"a directive above the declaration": "package p\n\n//go:noinline\n" + body,
-		"a build constraint of the file":    "//go:build linux\n\npackage p\n\n" + body,
-		"another build constraint":          "//go:build linux && amd64\n\npackage p\n\n" + body,
+		"a directive above the declaration":  "package p\n\n//go:noinline\n" + body,
+		"a build constraint of the file":     "//go:build linux\n\npackage p\n\n" + body,
+		"another build constraint":           "//go:build linux && amd64\n\npackage p\n\n" + body,
+		"a build constraint of the old form": "// +build linux\n\npackage p\n\n" + body,
+		"a line directive":                   "package p\n\n//line b.go:7\n" + body,
+		"a line directive of the other form": "package p\n\n/*line b.go:7:1*/" + body,
+		"an export":                          "package p\n\n//export F\n" + body,
 	} {
 		got := answerOf(t, source)
 		if first, same := held[got]; same {
@@ -249,6 +253,35 @@ func TestTwoSourcesOfOneBaseNameAreRefused(t *testing.T) {
 	two := write(t, filepath.Join(dir, "sub"), "a.go", "package p\n")
 	if got := refused(t, Options{ImportPath: "example.com/p", Var: "p", Files: []string{one, two}}); !strings.Contains(got, "both named a.go") {
 		t.Errorf("refusal = %q", got)
+	}
+}
+
+func TestSourcesThatAreNoPackageAreRefused(t *testing.T) {
+	dir := t.TempDir()
+	good := write(t, dir, "a.go", "package p\n")
+	for want, files := range map[string][]string{
+		"no source":   nil,
+		"gone.go":     {good, filepath.Join(dir, "gone.go")},
+		"broken.go:3": {good, write(t, dir, "broken.go", "package p\n\nfunc {\n")},
+		"a.go declares package p, and b.go declares package q": {good, write(t, dir, "b.go", "package q\n")},
+	} {
+		if got := refused(t, Options{ImportPath: "example.com/p", Var: "p", Files: files}); !strings.Contains(got, want) {
+			t.Errorf("refusal = %q, want one that holds %q", got, want)
+		}
+	}
+}
+
+func TestAnOutputThatCannotBeWrittenIsAnError(t *testing.T) {
+	dir := t.TempDir()
+	source := write(t, dir, "a.go", "package p\n")
+	taken := t.TempDir()
+	if err := os.Mkdir(filepath.Join(taken, "a.go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, out := range map[string]string{"a file stands where the directory goes": source, "a directory stands where a file goes": taken} {
+		if err := Rewrite(Options{ImportPath: "example.com/p", Var: "p", Out: out, Files: []string{source}}); err == nil {
+			t.Errorf("%s, and the rewrite reports nothing", name)
+		}
 	}
 }
 

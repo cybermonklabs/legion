@@ -15,6 +15,7 @@ var (
 
 	paired, alsoPaired = pair(func() int { return 7 })
 	_, _               = pair(func() int { return func() int { return 8 }() })
+	_                  = func() {}
 )
 
 func pair(f func() int) (func() int, func() int) { return f, f }

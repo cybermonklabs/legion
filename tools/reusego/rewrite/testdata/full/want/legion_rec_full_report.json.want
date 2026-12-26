@@ -177,17 +177,45 @@
         },
         {
           "index": 24,
-          "id": "example.com/legion/full.pair",
-          "hash": "ecd278ec29639b4e9684bd0cddc044f202f5808e0cccd06d8344a2e605dfb16a",
+          "id": "example.com/legion/full._#literals.go#2",
+          "hash": "eaa0446ee7d855a030675f4956a1b6b99ffcf3abe6cb8965428acb62e34052c3",
           "file": "literals.go",
-          "line": 20
+          "line": 18
         },
         {
           "index": 25,
+          "id": "example.com/legion/full.pair",
+          "hash": "ecd278ec29639b4e9684bd0cddc044f202f5808e0cccd06d8344a2e605dfb16a",
+          "file": "literals.go",
+          "line": 21
+        },
+        {
+          "index": 26,
           "id": "example.com/legion/full.Sort",
           "hash": "9096ea6db1c92ed080313ad607734e135765107b2dc5fb10a7380a06e0c19b5d",
           "file": "literals.go",
-          "line": 29
+          "line": 30
+        },
+        {
+          "index": 27,
+          "id": "example.com/legion/full.(Both).Key",
+          "hash": "6604f4a84c3084cacc427b8c28bfed4c7f6a80748472c1779f899d5b012d0d7d",
+          "file": "named.go",
+          "line": 13
+        },
+        {
+          "index": 28,
+          "id": "example.com/legion/full.(Both).Val",
+          "hash": "dc1aacff7bce4c7574e393a12d551705466f707d55450a62e236b6f25f544f96",
+          "file": "named.go",
+          "line": 16
+        },
+        {
+          "index": 29,
+          "id": "example.com/legion/full.(Both).pushed",
+          "hash": "be98e297c97a9ad58fedc057ed56069a60f2d473a044e661e3c4f14c50454527",
+          "file": "named.go",
+          "line": 18
         }
       ]
     },
@@ -292,7 +320,25 @@
     {
       "name": "tight",
       "file": "literals.go",
-      "line": 35,
+      "line": 36,
+      "reason": "//go:nosplit"
+    },
+    {
+      "name": "pushed",
+      "file": "named.go",
+      "line": 20,
+      "reason": "//go:linkname"
+    },
+    {
+      "name": "given",
+      "file": "named.go",
+      "line": 22,
+      "reason": "//go:linkname"
+    },
+    {
+      "name": "(Both).tight",
+      "file": "named.go",
+      "line": 25,
       "reason": "//go:nosplit"
     }
   ],
