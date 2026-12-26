@@ -1,169 +1,1262 @@
-name: Publish Dispatch CI input archives
+name: Retained output measurement
 
 on:
   workflow_dispatch:
     inputs:
-      publish:
-        description: Publish the scanned archives as a new prerelease
-        type: boolean
-        default: false
+      expected_control_sha:
+        description: Full approved commit of this workflow
+        type: string
+        required: true
 
 permissions:
   contents: read
-cache-mode: none
+cache-mode: read
+
 defaults:
   run:
     shell: bash
-concurrency:
-  group: dispatch-ci-inputs-${{ github.sha }}
-  cancel-in-progress: false
-
-env:
-  ARTIFACT_PREFIX: dispatch-ci-inputs-${{ github.run_attempt }}
 
 jobs:
-  build:
-    if: github.repository == 'cybermonklabs/legion' && github.ref == 'refs/heads/main'
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: linux-amd64
-            runner: ubuntu-24.04
-          - platform: linux-arm64
-            runner: ubuntu-24.04-arm
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Pack the public repositories and their frozen dependencies
-        env:
-          PLATFORM: ${{ matrix.platform }}
-        run: |
-          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
-          home=$(mktemp -d "$RUNNER_TEMP/dispatch-ci-home.XXXXXXXX")
-          env -i PATH=/usr/bin:/bin HOME="$home" TMPDIR="$RUNNER_TEMP" \
-            .github/scripts/dispatch-ci-input-build.sh "$RUNNER_TEMP/assets" "$PLATFORM"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: ${{ env.ARTIFACT_PREFIX }}-${{ matrix.platform }}
-          path: ${{ runner.temp }}/assets/*.tar.zst
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
-      - run: .github/scripts/release-push.sh no-credential
-
-  names:
-    needs: build
+  retained-output-measurement:
+    name: retained-output-measurement
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    environment: release
-    cache-mode: none
-    outputs:
-      scanned_archives_sha256: ${{ steps.scan.outputs.archives_sha256 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          pattern: ${{ env.ARTIFACT_PREFIX }}-linux-*
-          path: ${{ runner.temp }}/assets
-          merge-multiple: true
-      - name: Check every archive's file names and contents
-        id: scan
-        env:
-          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
-          PRIVATE_NAME_PUBLIC_ONLY: 'no'
-        run: |
-          inventory=$(env -u PRIVATE_NAME_TERMS "$GITHUB_WORKSPACE/.github/scripts/dispatch-ci-input-inventory.py" verify "$RUNNER_TEMP/assets")
-          mapfile -t archives <<< "$inventory"
-          cd -- "$RUNNER_TEMP/assets"
-          printf '%s\0' "${archives[@]}" |
-            xargs -0 -n 1 -P 2 "$GITHUB_WORKSPACE/.github/scripts/dispatch-ci-input-scan.sh"
-          receipt=$(sha256sum -- "${archives[@]}" | sha256sum)
-          printf 'archives_sha256=%s\n' "${receipt%% *}" >> "$GITHUB_OUTPUT"
-
-  publish:
-    needs: [build, names]
-    if: ${{ always() && needs.build.result == 'success' && needs.names.result == 'success' && inputs.publish }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    environment: release
-    cache-mode: none
+    cache-mode: read
+    timeout-minutes: 100
     permissions:
-      contents: write
+      contents: read
+    env:
+      TESTED_SHA: 1c284ab7b16cbc0186444dea4e5f0c9ed2c86bff
+      LEGION_BASE_SHA: b5f4a634ccaede719a78d22a1730c0ac410bf60a
+      LEGION_BASE_KIND: pull-request
+      REGISTRY_MODE: head
+      REGISTRY_BASE_SHA: b5f4a634ccaede719a78d22a1730c0ac410bf60a
+      REGISTRY_HEAD_SHA: 1c284ab7b16cbc0186444dea4e5f0c9ed2c86bff
+      USE_BAZEL_VERSION: 8.9.0
+      BAZELISK_SKIP_WRAPPER: '1'
     steps:
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          pattern: ${{ env.ARTIFACT_PREFIX }}-linux-*
-          path: ${{ runner.temp }}/assets
-          merge-multiple: true
-      - name: Publish a non-latest prerelease without changing any other release
+      - name: Require the approved control commit
         env:
-          GH_TOKEN: ${{ github.token }}
-          SCANNED_ARCHIVES_SHA256: ${{ needs.names.outputs.scanned_archives_sha256 }}
-          LC_ALL: C
+          EXPECTED_CONTROL_SHA: ${{ inputs.expected_control_sha }}
+          ACTUAL_CONTROL_SHA: ${{ github.sha }}
         run: |
-          [[ $GITHUB_REPOSITORY == cybermonklabs/legion && $GITHUB_REF == refs/heads/main ]]
-          [[ $GITHUB_SHA =~ ^[a-f0-9]{40}$ ]]
-          tag="dispatch-ci-inputs-$GITHUB_SHA"
-          errors=$(mktemp)
-          trap 'rm -f -- "$errors"' EXIT
-          for endpoint in "git/ref/tags/$tag" "releases/tags/$tag"; do
-            if gh api --silent "repos/$GITHUB_REPOSITORY/$endpoint" 2>"$errors"; then
-              echo "::error::$tag already exists. No release was changed." >&2
-              exit 1
-            fi
-            grep -qF '(HTTP 404)' "$errors" || { cat "$errors" >&2; exit 1; }
-          done
-          shopt -s nullglob
-          cd -- "$RUNNER_TEMP/assets"
-          assets=(*.tar.zst)
-          (( ${#assets[@]} > 0 ))
-          for asset in "${assets[@]}"; do
-            [[ $asset =~ ^dispatch_[a-z_]+-[a-f0-9]{40}-linux-(amd64|arm64)-(with|without)-pi-shared\.tar\.zst$ && -f $asset && ! -L $asset ]]
-          done
-          hashes=$(sha256sum -- "${assets[@]}")
-          receipt=$(printf '%s\n' "$hashes" | sha256sum)
-          if [[ ${receipt%% *} != "$SCANNED_ARCHIVES_SHA256" ]]; then
-            echo 'Publication refused: the archive set differs from the scanned set.' >&2
+          evidence="$RUNNER_TEMP/retained-evidence"
+          mkdir -- "$evidence"
+          printf 'expected_control_sha=%q\ngithub_sha=%q\n' "$EXPECTED_CONTROL_SHA" "$ACTUAL_CONTROL_SHA" > "$evidence/control.txt"
+          if [[ ! "$EXPECTED_CONTROL_SHA" =~ ^[0-9a-f]{40}$ || "$EXPECTED_CONTROL_SHA" != "$ACTUAL_CONTROL_SHA" ]]; then
+            echo '::error::expected_control_sha must be the full lowercase commit that this run uses.'
             exit 1
           fi
-          notes="$RUNNER_TEMP/release-notes.md"
-          {
-            printf 'Build inputs for Dispatch CI, produced by workflow run %s at `%s`. This is not a product release.\n\n' "$GITHUB_RUN_ID" "$GITHUB_SHA"
-            printf '| Archive | Contents | SHA-256 |\n| --- | --- | --- |\n'
-            while read -r sum name; do
-              printf '| `%s` | `source.tar` (the named public Git commit), `node_modules.tar` (frozen Bun dependencies for the named Linux platform and install variant), and `goproxy/` (pinned public Go module data) | `%s` |\n' "$name" "$sum"
-            done <<< "$hashes"
-          } > "$notes"
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --latest=false --title 'Dispatch CI input archives' --notes-file "$notes" "${assets[@]}"
-
-  discard:
-    needs: [build, names]
-    if: ${{ always() && github.repository == 'cybermonklabs/legion' && github.ref == 'refs/heads/main' && (needs.build.result != 'success' || needs.names.result != 'success') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    cache-mode: none
-    permissions:
-      actions: write
-    steps:
-      - name: Remove this attempt’s rejected archives
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          [[ $GITHUB_REPOSITORY == cybermonklabs/legion && $GITHUB_REF == refs/heads/main ]]
-          ids=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
-            jq -r --arg prefix "$ARTIFACT_PREFIX" '.[] | .artifacts[] | select(.name == ($prefix + "-linux-amd64") or .name == ($prefix + "-linux-arm64")) | .id')
-          if [[ -n $ids ]]; then
-            mapfile -t rejected <<< "$ids"
-            ((${#rejected[@]} <= 2))
-            for id in "${rejected[@]}"; do
-              [[ $id =~ ^[0-9]+$ ]]
-              gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
-            done
+          if [[ "$GITHUB_REF" != refs/heads/measure/infra-9351-retained ]]; then
+            echo '::error::This measurement runs only on its own branch.'
+            exit 1
           fi
+          printf 'RETAINED_EVIDENCE_DIR=%s\nRETAINED_JOB_STARTED_S=%s\n' "$evidence" "$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Check out the trusted comparison base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.LEGION_BASE_SHA }}
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Check out the candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TESTED_SHA }}
+          path: source
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Fetch the candidate's history
+        working-directory: source
+        run: |
+          git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$TESTED_SHA"
+          parents=$(git show -s --format=%P "$TESTED_SHA")
+          if [[ " $parents " != *" $LEGION_BASE_SHA "* ]]; then
+            echo '::error::The comparison base is not a parent of the candidate.'
+            exit 1
+          fi
+
+      - name: Write the measurement driver
+        id: driver
+        env:
+          RETAINED_DRIVER_SHA256: 'c25a07fc1da8528f7150cd6bd5b9255d1ed3eac1f9b437db7307bc7c0a11ee42'
+        run: |
+          driver="$RUNNER_TEMP/retained-measurement.py"
+          cat > "$driver" <<'RETAINED_MEASUREMENT_DRIVER_PY'
+          import argparse
+          import contextlib
+          import gzip
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import shlex
+          import shutil
+          import signal
+          import stat
+          import subprocess
+          import time
+          import traceback
+
+          import yaml
+
+          HEAD_SHA = "1c284ab7b16cbc0186444dea4e5f0c9ed2c86bff"
+          HEAD_TREE = "5fe2b8d7519ccf36a02d87c2bed00ffcd873ab4c"
+          BASE_SHA = "b5f4a634ccaede719a78d22a1730c0ac410bf60a"
+          BASE_TREE = "6d5ee613679b3e5029fb48ca7a4e5f96af8aba20"
+          SETUP_TREE = "35b3fa18483c94d0099d498e2a2093e147dabc20"
+          DRAIN_TREE = "fc1c66f42a06856ebe8bd0964395b98961ad2adf"
+          CONTRACT_SHA256 = "1ce7a571fadcb172de8ddd553e84d1ed68a8ea2774a78bc3dfd0b3fb18fb4778"
+          MEASUREMENT_REF = "refs/heads/measure/infra-9351-retained"
+          BAZEL_VERSION = "8.9.0"
+          BAZEL_SHA256 = "bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8fa"
+          BAZEL_DIFF_SHA256 = "49fcf45491240eb414503f43fda673ffb310b05043dbf52b629f96bb1a57151e"
+          GO_VERSION = "go1.27.3"
+          REPOSITORY_CACHE = "/tmp/legion-bazel/repository-cache"
+          INVENTORY_SECONDS = 360
+          JOB_SECONDS = 6000
+          JOB_RESERVE_SECONDS = 1200
+          SIGNAL_EXITS = {signal.SIGINT: 130, signal.SIGTERM: 143}
+          REFUSED = 21
+          STILL_PRESENT = 22
+          STILL_READ = 23
+          LINGERED = 24
+          EVIDENCE_FAILED = 25
+          TIMED_OUT = 124
+          UNSETTLED = 125
+
+          FREE_DISK = "Free disk space"
+          TOOLCHAIN = "Use the pull request build toolchain"
+          STAGE = "Stage the base files used by sandboxed tests"
+          INVENTORY = "Check test inventory against the comparison base"
+          SELECTOR = "Select affected targets with bazel-diff"
+          BODIES = {
+              FREE_DISK: "db8c0dcf02a82874e7cba5de733a2884dc01d0d3629f1e87a496268decb174d2",
+              TOOLCHAIN: "517bcd72d3241f8c463e435c25d5d82c9edd69c3cf8c8803dab33b0356c19bfc",
+              STAGE: "b79b8c38118cd480f2980e621e586baacda3e71dfdf288463be1c485cf44eb36",
+              INVENTORY: "9d6399049fa48771750c53bc69c51a4aa30926de7f9abc1a2cf505d01818cca5",
+              SELECTOR: "0189c521d903de4b3921e98a540a23f2bea449ef803ff3cb208e377df44204b3",
+          }
+          INPUTS = {
+              ".bazelrc": ("44f4179474d3425ef52a6da4537d2c9373c95d59", "2ec9ff11259d6e0357e9f28933f0cab16f540d5ad3310cea6e1c88e9ce19f5cc"),
+              ".bazelversion": ("e5c15102d9b926f8a95030fdc7574ed3bdd0b467", "f289547e955e7456d817b8d973282d0d213940deb8b2d847764e9724c9afbc37"),
+              ".github/actions/setup-bazel/action.yml": ("112b5386f9fe833e80d0c3568f0109effb58a65c", "be88d87ed3884e4af8e5202f4131ad99d37ea39f39301613814de736e40910e4"),
+              ".github/actions/setup-bazel/cache-access.py": ("eb05aa80b64b624d893d3d8dfc01bb0b9059055e", "3c8ad21c21a2b6f4dad9927bd042c152fb413696f02381028eff4233115c9de4"),
+              ".github/actions/setup-bazel/home-rc.sh": ("35df30c4a701a486b53101578c03aad73df62369", "e5d81eeb001f43eb40e8268e92f6ca9a408779f25d5361b209e3c2e449f6dce1"),
+              ".github/actions/setup-bazel/host-go.sh": ("ec8291bd7d71b20de3a98798a498f7d2fdd9a219", "1f8805af0d56b42f1b42711459b7087fd672bd266a5f562eecffd8df653c61d1"),
+              ".github/actions/setup-bazel/remote-cache.sh": ("607f886589913aef14f2a5a7e885dd4f24318abd", "8a291b5c0dbc128a306a61ffcb8333f6cb022fa10e40b17c21b7d3441a447b57"),
+              ".github/actions/setup-bazel/sandbox-rc.sh": ("12fe979d41999c242c7caacb575375157aca9b68", "292cfd6b1c798f1e347e0c348f987388c8706f887bb74afa15683e4b98f37d77"),
+              ".github/actions/setup-bazel/sandbox.bazelrc": ("79e2977616f83bca5db0a4c7265e3973c85224eb", "5803f82d3142de348a58cd4422bd63d4e38f14a95c80540ad63dcae7cb11300b"),
+              ".github/ci-tools.yaml": ("4d679d3bb59085c07633721e5d1e2f1d12ea3b4d", "5b55d59a58b7238b35bb7aebd113e70df3ee597176b450801e48e3cc6a01371d"),
+              ".github/scripts/ci-selection-inputs.py": ("88a891dcdbe16ff55f20f004efbfc5f959e12f3e", "1e42d233404127eeed8dd3fd269c2c8bbd3dc162c5c758b2763a64b78c73ac19"),
+              ".github/scripts/ci-tools.sh": ("102d4e43e4f2a44407b85bd83d4d20d8565036d9", "feafbf27392f3afc04452ca2a2e0c5a1d9e338c2e8dad945e50cf041f2acf61a"),
+              ".github/workflows/ci.yaml": ("03681deabef688b0f95fd785f5e07e458d2e05cf", "1837c11d560898695fc50d2a392c95fca7a93767345ee8a175f72e073560d06c"),
+              "MODULE.bazel": ("ad0934a3b39cd6e24ec025ba63ca7737638871f1", "9ad353544e3ade425b404b6eba37f88127494cd7cd6c29f5891d95ab38c026c2"),
+              "MODULE.bazel.lock": ("c47723412f7cb8669d171fd9c2f2c12f832aded6", "f2c14ca91ae055b26b0d52ffc446925566e1e2fb28fb8bf895cfc1e7754993b7"),
+              "bazel/bun/BUILD.bazel": ("eab8a9f84445b43222f174e6ecab3a7a3ff0c30d", "888f42a78018a381a7ec5650157be6ac2f7f7636ca7566984b61a13bc7fd2966"),
+              "bazel/casecap/bun-timeout-ast.cjs": ("77971ddbb4d993d656f6aba0fb8c745a3ba179a7", "4804acc19878741b5ae48d808c066df9428acaa016445938be51b5f3578e5f3e"),
+              "bazel/casecap/bun_timeouts.py": ("b86a0a1285ee6f2d257f316dd4b5e78ca2e84626", "47692f02c596098d0df9d0c9b9175d2e32e718964b484b2044dd961a6da44a76"),
+              "bazel/check-inventory.sh": ("251045bf21b6074a8ee18c83827c0f3b6f47b446", "18a8b8359ee28846d227468ae03619e33d87b1fb461f0088a9d9b217edffac3a"),
+              "bazel/stage-change-base.py": ("c7e308b2eb2f9e3759efa7565796f51e2375ba32", "cfbfbb76d50a03195c4d9b159949234e4800a1dc4ae4ca678ab59aaa6e3ec15a"),
+              "bazel/test-inventory.sh": ("b215b9eccb9a9aaf21df3cdeb1ab0abea064bbac", "80cf8cf7247a4d226425ef66015e36f27f4f3c3ed401a3a38e826f88c30d2a63"),
+              "go.work": ("02566d47f59d5d13dac74746d55eb407246e8706", "0351b4b059e57b23a23312d0d550fa87ee5840d0c8eece60db6894c79b3c5d75"),
+              "go.work.sum": ("89693b043f3b92853ce7d502e27b438d023d53b4", "fcb84cea3fd9c92e1c4bd994a08c14131444f1f45de3479211a2873a22aafe79"),
+          }
+          JOB_ENV = {
+              "TESTED_SHA": HEAD_SHA,
+              "LEGION_BASE_SHA": BASE_SHA,
+              "LEGION_BASE_KIND": "pull-request",
+              "REGISTRY_MODE": "head",
+              "REGISTRY_BASE_SHA": BASE_SHA,
+              "REGISTRY_HEAD_SHA": HEAD_SHA,
+              "USE_BAZEL_VERSION": BAZEL_VERSION,
+              "BAZELISK_SKIP_WRAPPER": "1",
+              "CI": "true",
+              "GITHUB_ACTIONS": "true",
+              "GITHUB_EVENT_NAME": "workflow_dispatch",
+              "GITHUB_REF": MEASUREMENT_REF,
+          }
+          OUTPUT_BASE_MUTABLE = re.compile(r"server/.*|lock|command\.log|command(-[^/]+)?\.profile\.gz|java\.log.*|javalog\.properties")
+          CACHE_MUTABLE = re.compile(r"(contents/)?(gc_lock|_trash(/.*)?|.*\.recorded_inputs)")
+          NEVER_MUTABLE = re.compile(r"(?!)")
+
+
+          def write_json(path, value):
+              path = Path(path)
+              partial = path.with_name(path.name + ".part")
+              partial.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
+              partial.replace(path)
+
+
+          def sha256_file(path):
+              with Path(path).open("rb") as stream:
+                  return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+          def git(repo, *args):
+              return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+
+          def process_stat(pid):
+              try:
+                  text = Path(f"/proc/{pid}/stat").read_text()
+              except (FileNotFoundError, ProcessLookupError):
+                  return None
+              fields = text.rsplit(") ", 1)[1].split()
+              return {"pid": pid, "state": fields[0], "pgrp": int(fields[2]), "sid": int(fields[3]), "start": int(fields[19])}
+
+
+          def command_line(pid):
+              try:
+                  raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+              except (FileNotFoundError, ProcessLookupError, PermissionError):
+                  return []
+              return [os.fsdecode(part) for part in raw.split(b"\0") if part]
+
+
+          def live_processes():
+              for entry in os.listdir("/proc"):
+                  if entry.isdecimal():
+                      process = process_stat(int(entry))
+                      if process and process["state"] not in ("Z", "X"):
+                          yield process
+
+
+          def same_process(identity):
+              current = process_stat(identity["pid"])
+              return bool(current) and current["state"] not in ("Z", "X") and current["start"] == identity["start"]
+
+
+          def owned_members(owner):
+              leader = process_stat(owner["pid"])
+              if leader and owner["start"] is not None and leader["start"] != owner["start"]:
+                  return []
+              return [process for process in live_processes() if process["sid"] == owner["sid"]]
+
+
+          class Lifecycle:
+              def __init__(self, root, termination_grace=5.0, kill_wait=5.0):
+                  self.root = Path(root)
+                  self.logs = self.root / "logs"
+                  self.logs.mkdir(parents=True, exist_ok=True)
+                  self.termination_grace = termination_grace
+                  self.kill_wait = kill_wait
+                  self.received_signal = None
+                  self.active = {}
+                  self.journal_errors = []
+                  self.evidence_errors = []
+                  self.last = None
+                  self.index = 0
+                  self.result = None
+                  self.observed_status = 0
+
+              def append(self, name, record):
+                  try:
+                      with (self.root / name).open("a") as stream:
+                          stream.write(json.dumps(record, sort_keys=True) + "\n")
+                  except OSError as error:
+                      self.journal_errors.append(f"{name}: {error!r}")
+
+              def event(self, kind, **fields):
+                  self.append("events.jsonl", {"event": kind, "time_ns": time.monotonic_ns(), **fields})
+
+              def observe(self, label, action):
+                  try:
+                      action()
+                  except Exception as error:
+                      self.evidence_errors.append(f"{label}: {error!r}")
+                      self.event("evidence-failure", label=label, error=repr(error), traceback=traceback.format_exc())
+
+              def blocked(self):
+                  if self.active:
+                      return "a started session is not proven terminated"
+                  if self.journal_errors:
+                      return "the lifecycle records could not be written"
+                  return None
+
+              def on_signal(self, number, _frame):
+                  if self.received_signal is None:
+                      self.received_signal = number
+                  self.event("signal-received", signal=int(number))
+
+              def signal_session(self, owner, number):
+                  if owner["sid"] <= 1 or owner["sid"] == os.getsid(0):
+                      raise ValueError("refused to signal a shared session")
+                  groups = sorted({member["pgrp"] for member in owned_members(owner) if member["pgrp"] > 1})
+                  refused = []
+                  for group in groups:
+                      try:
+                          os.killpg(group, number)
+                      except ProcessLookupError:
+                          pass
+                      except PermissionError:
+                          refused.append(group)
+                  self.event("session-signal", sid=owner["sid"], signal=int(number), groups=groups, refused=refused)
+
+              def settle(self, process, owner, number, deadline):
+                  if owned_members(owner):
+                      self.signal_session(owner, number)
+                      grace_ends = min(deadline, time.monotonic() + self.termination_grace)
+                      while owned_members(owner) and time.monotonic() < grace_ends:
+                          time.sleep(0.05)
+                  kill_ends = min(deadline, time.monotonic() + self.kill_wait)
+                  while owned_members(owner) and time.monotonic() < kill_ends:
+                      self.signal_session(owner, signal.SIGKILL)
+                      time.sleep(0.1)
+                  waited = process.poll() is not None
+                  if waited:
+                      self.event("command-wait", sid=owner["sid"], returncode=process.returncode)
+                  remaining = owned_members(owner)
+                  settled = waited and not remaining
+                  self.event("session-settled", sid=owner["sid"], settled=settled, waited=waited, remaining=remaining)
+                  if settled:
+                      self.active.pop(owner["sid"], None)
+                  else:
+                      owner.update(remaining=remaining, waited=waited)
+                  return settled
+
+              def run(self, name, argv, cwd, env=None, timeout=60, cleanup=False):
+                  self.last = None
+                  if self.received_signal and not cleanup:
+                      return SIGNAL_EXITS[self.received_signal]
+                  self.index += 1
+                  argv = [str(part) for part in argv]
+                  stdout = self.logs / f"{self.index:03d}-{name}.stdout"
+                  stderr = self.logs / f"{self.index:03d}-{name}.stderr"
+                  started = time.monotonic()
+                  deadline = started + timeout
+                  stop_at = deadline - min(self.termination_grace + self.kill_wait, timeout / 4)
+                  process = None
+                  settling = False
+                  try:
+                      with stdout.open("wb") as out, stderr.open("wb") as err:
+                          process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True)
+                          owner = self.active[process.pid] = {"pid": process.pid, "sid": process.pid, "start": None}
+                      leader = process_stat(process.pid)
+                      if not leader or leader["sid"] != process.pid or process.pid == os.getsid(0):
+                          raise RuntimeError(f"{name} did not start in a session of its own: {leader}")
+                      owner["start"] = leader["start"]
+                      self.event("command-start", name=name, argv=argv, cwd=str(cwd), timeout_s=timeout, cleanup=cleanup, owner=owner)
+                      reason = "exit"
+                      while process.poll() is None:
+                          if self.received_signal and not cleanup:
+                              reason = "signal"
+                              break
+                          if time.monotonic() >= stop_at:
+                              reason = "timeout"
+                              break
+                          time.sleep(0.05)
+                      primary = SIGNAL_EXITS[self.received_signal] if reason == "signal" else TIMED_OUT if reason == "timeout" else process.returncode
+                      if primary is not None and primary < 0:
+                          primary = 128 - primary
+                      if primary and not self.observed_status:
+                          self.observed_status = primary
+                      elapsed = time.monotonic() - started
+                      number = self.received_signal if reason == "signal" else signal.SIGTERM
+                      lingering = []
+                      if reason == "exit":
+                          ends = min(deadline, time.monotonic() + self.termination_grace)
+                          while (lingering := owned_members(owner)) and time.monotonic() < ends:
+                              time.sleep(0.05)
+                          if lingering:
+                              self.event("session-lingering", sid=owner["sid"], members=lingering)
+                      else:
+                          self.event("command-interrupt", name=name, reason=reason, signal=int(number))
+                      settled = self.settle(process, owner, number, deadline)
+                      settling = True
+                  finally:
+                      if process and not settling:
+                          self.settle(process, owner, signal.SIGTERM, deadline)
+                  if reason == "signal":
+                      status = SIGNAL_EXITS[number]
+                  elif reason == "timeout":
+                      status = TIMED_OUT
+                  else:
+                      status = process.returncode if process.returncode >= 0 else 128 - process.returncode
+                      if lingering:
+                          status = status or LINGERED
+                  if not settled:
+                      status = status or UNSETTLED
+                  self.last = {"name": name, "argv": argv, "cwd": str(cwd), "exit": status, "returncode": process.returncode, "reason": reason, "lingered": bool(lingering), "elapsed_s": elapsed, "settle_s": time.monotonic() - started - elapsed, "stdout": str(stdout), "stderr": str(stderr), "settled": settled}
+                  self.append("commands.jsonl", self.last)
+                  return status
+
+              def output(self, name, argv, cwd, env=None, timeout=60, cleanup=False):
+                  status = self.run(name, argv, cwd, env, timeout, cleanup)
+                  if status:
+                      raise subprocess.CalledProcessError(status, [str(part) for part in argv])
+                  return Path(self.last["stdout"]).read_text()
+
+              def attempt(self, phase, action):
+                  self.observed_status = 0
+                  try:
+                      return action()
+                  except Exception as error:
+                      self.event("phase-exception", phase=phase, error=repr(error), traceback=traceback.format_exc())
+                      code = self.observed_status or (error.returncode if isinstance(error, subprocess.CalledProcessError) else 1)
+                      return code if code > 0 else 1
+
+              def finish(self, work, cleanup, verify=None, collect=None, publish=None):
+                  previous = {number: signal.signal(number, self.on_signal) for number in SIGNAL_EXITS}
+                  verified = None
+                  try:
+                      original = self.attempt("work", work)
+                      interrupted = self.received_signal
+                      if self.active:
+                          self.event("cleanup-refused", unsettled=list(self.active.values()))
+                          cleaned = UNSETTLED
+                      else:
+                          self.event("cleanup-start", original=original)
+                          cleaned = self.attempt("cleanup", cleanup)
+                          self.event("cleanup-finish", cleanup=cleaned)
+                      if verify and not original and not self.received_signal and not self.active:
+                          verified = self.attempt("verify", verify)
+                      if collect and not self.received_signal:
+                          self.observe("collect", collect)
+                  finally:
+                      for number, handler in previous.items():
+                          signal.signal(number, handler)
+                  if interrupted:
+                      status = SIGNAL_EXITS[interrupted]
+                  elif original:
+                      status = original
+                  elif self.received_signal:
+                      status = SIGNAL_EXITS[self.received_signal]
+                  else:
+                      status = cleaned or verified or 0
+                  self.event("finish", original=original, cleanup=cleaned, verification=verified)
+                  if self.journal_errors or self.evidence_errors:
+                      status = status or EVIDENCE_FAILED
+                  self.result = {"original": original, "cleanup": cleaned, "verification": verified, "signal": self.received_signal, "unsettled": list(self.active.values()), "journal_errors": self.journal_errors, "evidence_errors": self.evidence_errors, "status": status}
+                  if publish:
+                      self.observe("final-summary", publish)
+                      if self.journal_errors or self.evidence_errors:
+                          status = self.result["status"] = status or EVIDENCE_FAILED
+                  else:
+                      try:
+                          write_json(self.root / "result.json", self.result)
+                      except OSError as error:
+                          self.journal_errors.append(f"result.json: {error!r}")
+                          status = self.result["status"] = status or EVIDENCE_FAILED
+                  return status
+
+
+          def path_within(path, parent):
+              return Path(path).is_relative_to(parent)
+
+
+          def mount_points():
+              mounts = []
+              for line in Path("/proc/self/mountinfo").read_text().splitlines():
+                  left, right = line.split(" - ", 1)
+                  fields = left.split()
+                  mounts.append({"id": fields[0], "device": fields[2], "path": fields[4], "type": right.split()[0]})
+              return mounts
+
+
+          def mounts_below(root):
+              return [mount["path"] for mount in mount_points() if mount["path"] != str(root) and path_within(mount["path"], root)]
+
+
+          def deletion_refusals(root, protected):
+              root = str(root)
+              reasons = []
+              if not os.path.isabs(root) or os.path.realpath(root) != root:
+                  reasons.append(f"{root} is not its own resolved path")
+              if any(path_within(broad, root) for broad in (Path.home(), Path.cwd(), "/tmp")):
+                  reasons.append(f"{root} contains the home, working or shared temporary directory")
+              for fence in protected:
+                  real = os.path.realpath(fence)
+                  if path_within(root, real) or path_within(real, root):
+                      reasons.append(f"{root} overlaps the protected root {fence}")
+              reasons.extend(f"{path} is a mount below {root}" for path in mounts_below(root))
+              return reasons
+
+
+          def registered_worktrees(repo):
+              rows = git(repo, "worktree", "list", "--porcelain").splitlines()
+              return {row.removeprefix("worktree ") for row in rows if row.startswith("worktree ")}
+
+
+          def bazel_info(life, name, bazel, cwd, env, *keys, cleanup=False):
+              text = life.output(name, [*bazel, "info", *keys], cwd, env=env, cleanup=cleanup)
+              values = dict(line.split(": ", 1) for line in text.splitlines() if ": " in line)
+              missing = set(keys) - values.keys()
+              if missing:
+                  raise ValueError(f"bazel info gave no {sorted(missing)}")
+              return values
+
+
+          def resolve_inventory_owner(life, bazel, tree, env):
+              values = bazel_info(life, "inventory-info", bazel, tree, env, "workspace", "output_base", "execution_root", "server_pid", cleanup=True)
+              pid = int(values["server_pid"])
+              return {"workspace": values["workspace"], "output_base": values["output_base"], "execution_root": values["execution_root"], "server_pid": pid, "server_identity": process_stat(pid), "server_command": command_line(pid)}
+
+
+          def ownership_refusals(repo, tree, scratch, owner, protected, expected_commit):
+              output_base = Path(owner["output_base"])
+              execution_root = Path(owner["execution_root"])
+              reasons = [reason for root in (output_base, scratch) for reason in deletion_refusals(root, protected)]
+              if os.path.realpath(tree) != str(tree) or Path(tree).parent != Path(scratch) or str(tree) not in registered_worktrees(repo):
+                  reasons.append(f"{tree} is not the registered resolved worktree of {scratch}")
+              elif git(tree, "rev-parse", "HEAD") != expected_commit:
+                  reasons.append(f"{tree} is not at expected commit {expected_commit}")
+              if owner["workspace"] != str(tree):
+                  reasons.append(f"raw info names workspace {owner['workspace']!r}, not {str(tree)!r}")
+              if not output_base.is_dir() or path_within(output_base, scratch) or path_within(scratch, output_base):
+                  reasons.append("the inventory output base is missing or overlaps its source scratch")
+              if execution_root.parent != output_base / "execroot" or os.path.realpath(execution_root) != str(execution_root):
+                  reasons.append(f"{execution_root} is not its own resolved path under {output_base / 'execroot'}")
+              markers = {}
+              for marker in (output_base / "DO_NOT_BUILD_HERE", output_base / "execroot/DO_NOT_BUILD_HERE"):
+                  try:
+                      if os.path.realpath(marker) != str(marker):
+                          raise ValueError("is not its own resolved path")
+                      info = marker.lstat()
+                      if not stat.S_ISREG(info.st_mode) or marker.read_bytes() != os.fsencode(tree):
+                          raise ValueError("not a regular marker containing the exact workspace path")
+                      markers[str(marker)] = {"device": info.st_dev, "inode": info.st_ino, "mode": info.st_mode, "sha256": sha256_file(marker)}
+                  except (OSError, ValueError) as error:
+                      reasons.append(f"{marker}: {error}")
+              links = {}
+              if execution_root.is_dir():
+                  for entry in os.scandir(execution_root):
+                      if entry.is_symlink():
+                          target = os.path.realpath(entry.path)
+                          links[entry.name] = target
+                          if not path_within(target, tree) and not path_within(target, output_base):
+                              reasons.append(f"{entry.path} links to {target}, outside the inventory roots")
+                  if not any(path_within(target, tree) for target in links.values()):
+                      reasons.append(f"materialized {execution_root} has no proven source association")
+              elif os.path.lexists(execution_root):
+                  reasons.append(f"{execution_root} exists but is not a directory")
+              pid_file = output_base / "server/server.pid.txt"
+              pid_refusals = deletion_refusals(pid_file, [])
+              reasons.extend(pid_refusals)
+              if not pid_refusals and (pid_file.is_symlink() or not pid_file.is_file() or pid_file.read_text().strip() != str(owner["server_pid"])):
+                  reasons.append(f"{pid_file} does not name {owner['server_pid']}")
+              identity = owner["server_identity"]
+              if not identity or not same_process(identity):
+                  reasons.append(f"process {owner['server_pid']} is not the recorded server")
+              else:
+                  arguments = command_line(owner["server_pid"])
+                  for argument in (f"--output_base={output_base}", f"--workspace_directory={tree}"):
+                      if argument not in arguments:
+                          reasons.append(f"server {owner['server_pid']} was not started with {argument}")
+              observation = {"source_links": links, "markers": markers, "source_proof": "materialized-links" if os.path.lexists(execution_root) else "query-only-markers"}
+              return reasons, observation
+
+
+          def capture_ownership(repo, tree, scratch, owner, protected, expected_commit):
+              owner.pop("association", None)
+              reasons, observation = ownership_refusals(repo, tree, scratch, owner, protected, expected_commit)
+              if not reasons:
+                  owner["association"] = observation
+              return reasons, observation
+
+
+          def remove_owned_tree(life, repo, tree, scratch, protected):
+              reasons = deletion_refusals(scratch, protected)
+              if life.blocked():
+                  reasons.append(life.blocked())
+              if tree and Path(tree).parent != Path(scratch):
+                  reasons.append(f"{tree} is not directly in {scratch}")
+              if reasons:
+                  life.event("removal-refused", scratch=str(scratch), reasons=reasons)
+                  return REFUSED
+              if tree:
+                  status = life.run("worktree-remove", ["git", "-C", repo, "worktree", "remove", "--force", tree], repo, timeout=360, cleanup=True)
+                  if status or os.path.lexists(tree):
+                      life.event("worktree-kept", tree=str(tree), exit=status)
+                      return status or STILL_PRESENT
+                  if life.blocked():
+                      life.event("scratch-kept", scratch=str(scratch), reason=life.blocked())
+                      return REFUSED
+              status = life.run("scratch-remove", ["rm", "-rf", "--", scratch], repo, timeout=360, cleanup=True)
+              if status or os.path.lexists(scratch):
+                  life.event("scratch-kept", scratch=str(scratch), exit=status)
+                  return status or STILL_PRESENT
+              life.event("scratch-removed", scratch=str(scratch))
+              return 0
+
+
+          def retire_inventory(life, repo, tree, scratch, bazel, owner, protected, env=None, expected_commit=HEAD_SHA):
+              if life.blocked():
+                  life.event("inventory-kept", reason=life.blocked())
+                  return UNSETTLED if life.active else REFUSED
+              reasons, observation = ownership_refusals(repo, tree, scratch, owner, protected, expected_commit)
+              life.event("inventory-ownership", refusals=reasons, observation=observation, owner=owner, expected_commit=expected_commit)
+              if reasons or life.blocked():
+                  return REFUSED
+              repeated, rechecked = ownership_refusals(repo, tree, scratch, owner, protected, expected_commit)
+              if repeated or rechecked != observation or owner.get("association") != observation:
+                  life.event("inventory-kept", reason="ownership changed at the destructive boundary", refusals=repeated)
+                  return REFUSED
+              status = life.run("inventory-expunge", [*bazel, "clean", "--expunge"], tree, env=env, timeout=360, cleanup=True)
+              if status:
+                  life.event("inventory-kept", exit=status)
+                  return status
+              ends = time.monotonic() + 10
+              while same_process(owner["server_identity"]) and time.monotonic() < ends:
+                  time.sleep(0.05)
+              server_live = same_process(owner["server_identity"])
+              output_present = os.path.lexists(owner["output_base"])
+              life.event("inventory-expunged", server_live=server_live, output_base_present=output_present)
+              if server_live or output_present:
+                  return STILL_PRESENT
+              return remove_owned_tree(life, repo, tree, scratch, protected)
+
+
+          def retire_selector(life, repo, scratch, protected):
+              if life.blocked():
+                  life.event("selector-kept", reason=life.blocked())
+                  return UNSETTLED if life.active else REFUSED
+              output_base = str(Path(scratch) / "base-output")
+              readers = [process["pid"] for process in live_processes() if any(output_base in argument for argument in command_line(process["pid"]))]
+              if readers:
+                  life.event("selector-kept", readers=readers)
+                  return STILL_READ
+              tree = Path(scratch) / "base"
+              if str(tree) not in registered_worktrees(repo) or not tree.is_dir():
+                  life.event("selector-kept", reason="its registered base worktree is missing")
+                  return REFUSED
+              return remove_owned_tree(life, repo, tree, scratch, protected)
+
+
+          def verify_inputs(root):
+              for relative, expected in INPUTS.items():
+                  data = (Path(root) / relative).read_bytes()
+                  actual = (hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest(), hashlib.sha256(data).hexdigest())
+                  if actual != expected:
+                      raise ValueError(f"{root}/{relative} is {actual}, expected {expected}")
+
+
+          def verify_checkouts(trusted, head):
+              for root, commit, tree in ((trusted, BASE_SHA, BASE_TREE), (head, HEAD_SHA, HEAD_TREE)):
+                  if git(root, "rev-parse", "HEAD", "HEAD^{tree}").split() != [commit, tree]:
+                      raise ValueError(f"{root} is not {commit}")
+                  if git(root, "status", "--porcelain", "--untracked-files=no"):
+                      raise ValueError(f"{root} has tracked changes")
+                  verify_inputs(root)
+              actions = git(trusted, "rev-parse", "HEAD:.github/actions/setup-bazel", "HEAD:.github/actions/remote-cache-drain").split()
+              if actions != [SETUP_TREE, DRAIN_TREE]:
+                  raise ValueError(f"the trusted setup actions are {actions}")
+
+
+          def ci_bodies(trusted):
+              workflow = yaml.safe_load((Path(trusted) / ".github/workflows/ci.yaml").read_bytes())
+              bodies = {step["name"]: step["run"] for step in workflow["jobs"]["ci"]["steps"] if step.get("name") in BODIES}
+              for name, expected in BODIES.items():
+                  actual = hashlib.sha256(bodies[name].encode()).hexdigest()
+                  if actual != expected:
+                      raise ValueError(f"the CI step {name!r} is {actual}, expected {expected}")
+              return bodies
+
+
+          def adapt_inventory(body, record):
+              allocation = 'scratch=$(mktemp -d "$RUNNER_TEMP/inventory-check.XXXXXXXX")\ntree=$scratch/source\n'
+              replacements = (
+                  ('if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then\n  exec bash bazel/check-inventory.sh\nfi\n', ""),
+                  ("trap 'git worktree remove --force \"$tree\"' EXIT\n", ""),
+                  (allocation, allocation + f"printf '%s\\n' \"$scratch\" \"$tree\" > {shlex.quote(str(record))}\n"),
+              )
+              for old, new in replacements:
+                  if body.count(old) != 1:
+                      raise ValueError(f"the inventory step holds {body.count(old)} copies of {old!r}")
+                  body = body.replace(old, new)
+              return body
+
+
+          def read_env_file(path):
+              return dict(line.split("=", 1) for line in Path(path).read_text().splitlines())
+
+
+          def disk_usage(root):
+              readings = {}
+              for label, flag in (("bytes", "-B1"), ("inodes", "--inodes")):
+                  result = subprocess.run(["du", "-x", "-s", flag, "--", root], capture_output=True, text=True)
+                  readings[label] = int(result.stdout.split("\t", 1)[0]) if result.stdout else None
+                  readings[label + "_exit"] = result.returncode
+              return readings
+
+
+          def scan_root(root, manifest=None, hash_files=False):
+              root = str(root)
+              present = os.path.lexists(root)
+              summary = {"path": root, "present": present, "allocated_bytes": 0, "unique_inodes": 0, "entries": 0, "vanished": 0, "other_devices": [], "mounts_below": mounts_below(root)}
+              linked = {}
+              pending = [root] if present else []
+              device = os.lstat(root).st_dev if present else None
+              summary["device"] = device
+              digest = hashlib.sha256()
+              if manifest:
+                  Path(manifest).parent.mkdir(parents=True, exist_ok=True)
+              with gzip.open(manifest, "wt") if manifest else contextlib.nullcontext() as stream:
+                  while pending:
+                      path = pending.pop()
+                      relative = path[len(root):].lstrip("/") or "."
+                      try:
+                          info = os.lstat(path)
+                          if info.st_dev != device:
+                              summary["other_devices"].append(relative)
+                              continue
+                          target = os.readlink(path) if stat.S_ISLNK(info.st_mode) else None
+                          content = sha256_file(path) if hash_files and stat.S_ISREG(info.st_mode) else None
+                          if stat.S_ISDIR(info.st_mode):
+                              pending.extend(f"{path}/{child}" for child in sorted(os.listdir(path), reverse=True))
+                      except FileNotFoundError:
+                          summary["vanished"] += 1
+                          continue
+                      summary["entries"] += 1
+                      allocated = info.st_blocks * 512
+                      first = True
+                      if info.st_nlink > 1 and not stat.S_ISDIR(info.st_mode):
+                          key = (info.st_dev, info.st_ino)
+                          first = key not in linked
+                          linked.setdefault(key, {"nlink": info.st_nlink, "allocated_bytes": allocated, "paths": []})["paths"].append(path)
+                      if first:
+                          summary["allocated_bytes"] += allocated
+                          summary["unique_inodes"] += 1
+                      if manifest:
+                          row = json.dumps([relative, info.st_mode, info.st_dev, info.st_ino, info.st_nlink, info.st_size, info.st_blocks, info.st_mtime_ns, target, content]) + "\n"
+                          digest.update(row.encode())
+                          stream.write(row)
+              if manifest:
+                  summary["manifest"] = {"path": str(manifest), "rows": summary["entries"], "sha256": digest.hexdigest()}
+              if present:
+                  usage = disk_usage(root)
+                  summary["du"] = usage
+                  summary["du_agrees"] = usage["bytes"] == summary["allocated_bytes"] and usage["inodes"] == summary["unique_inodes"]
+              return summary, linked
+
+
+          def nested_roots(roots):
+              names = list(roots)
+              nested = {}
+              for index, name in enumerate(names):
+                  for other_index, other in enumerate(names):
+                      same = roots[name] == roots[other]
+                      if index != other_index and path_within(roots[name], roots[other]) and (not same or other_index < index):
+                          nested[name] = other
+                          break
+              return nested
+
+
+          def allocation_ledger(scans, nested, removable, protected):
+              if removable & nested.keys():
+                  raise ValueError("a removable root overlaps another measured root")
+              links = {}
+              for name, (_, linked) in scans.items():
+                  if name in nested:
+                      continue
+                  for key, item in linked.items():
+                      entry = links.setdefault(key, {"device": key[0], "inode": key[1], "nlink": item["nlink"], "allocated_bytes": item["allocated_bytes"], "links": {}})
+                      entry["links"][name] = item["paths"]
+              union = {"allocated_bytes": sum(scans[name][0]["allocated_bytes"] for name in removable), "unique_inodes": sum(scans[name][0]["unique_inodes"] for name in removable)}
+              withheld = {"allocated_bytes": 0, "unique_inodes": 0}
+              overlap = []
+              for entry in links.values():
+                  owners = set(entry["links"])
+                  retired = owners & removable
+                  entry["known_links"] = sum(len(paths) for paths in entry["links"].values())
+                  if entry["known_links"] < entry["nlink"]:
+                      entry["class"] = "link outside the measured roots"
+                  elif owners <= removable:
+                      entry["class"] = "removable only"
+                  else:
+                      entry["class"] = "shared" if retired else "retained only"
+                  if retired:
+                      union["allocated_bytes"] -= entry["allocated_bytes"] * (len(retired) - 1)
+                      union["unique_inodes"] -= len(retired) - 1
+                      if entry["class"] != "removable only":
+                          withheld["allocated_bytes"] += entry["allocated_bytes"]
+                          withheld["unique_inodes"] += 1
+                      if owners & protected:
+                          overlap.append(entry)
+              exclusive = {key: union[key] - withheld[key] for key in union}
+              return {"removable_union": union, "removable_exclusive": exclusive, "shared_or_unknown": withheld, "protected_overlap": overlap, "nested_roots": nested, "hardlink_classes": list(links.values())}
+
+
+          def compare_manifests(before, after, mutable):
+              def rows(path):
+                  with gzip.open(path, "rt") as stream:
+                      for line in stream:
+                          relative, mode, device, inode, _, size, _, modified, target, content = json.loads(line)
+                          identity = (mode, device, inode) if stat.S_ISDIR(mode) else (mode, device, inode, size, modified, target, content)
+                          yield relative, identity
+
+              old = dict(rows(before))
+              found = {"changed": [], "missing": [], "added": [], "mutable": []}
+              for relative, identity in rows(after):
+                  previous = old.pop(relative, None)
+                  if previous is None:
+                      found["added"].append(relative)
+                  elif previous != identity:
+                      found["mutable" if mutable.fullmatch(relative) else "changed"].append(relative)
+              for relative in old:
+                  found["mutable" if mutable.fullmatch(relative) else "missing"].append(relative)
+              return {"passed": not found["changed"] and not found["missing"], "counts": {key: len(paths) for key, paths in found.items()}, "first_paths": {key: paths[:200] for key, paths in found.items()}}
+
+
+          def filesystem_stats(paths):
+              mounts = mount_points()
+              found = {}
+              for path in paths:
+                  probe = Path(os.path.realpath(path))
+                  while not probe.exists():
+                      probe = probe.parent
+                  device = os.stat(probe).st_dev
+                  if device not in found:
+                      values = os.statvfs(probe)
+                      mount = max((mount for mount in mounts if path_within(probe, mount["path"])), key=lambda mount: len(mount["path"]))
+                      found[device] = {"device": device, "mount": mount, "block_size": values.f_frsize, "blocks": {"total": values.f_blocks, "free": values.f_bfree, "available": values.f_bavail}, "inodes": {"total": values.f_files, "free": values.f_ffree, "available": values.f_favail}, "paths": []}
+                  found[device]["paths"].append(str(path))
+              return list(found.values())
+
+
+          def file_record(path):
+              real = os.path.realpath(path)
+              info = os.stat(real)
+              return {"path": str(path), "real": real, "device": info.st_dev, "inode": info.st_ino, "mode": info.st_mode, "size": info.st_size, "mtime_ns": info.st_mtime_ns, "sha256": sha256_file(real)}
+
+
+          def read_protected_tools(trusted, goroot, compiler, node, env):
+              go = Path(goroot) / "bin/go"
+              values = json.loads(subprocess.check_output([go, "env", "-json", "GOVERSION", "GOROOT", "GOTOOLDIR"], cwd=trusted, env={**env, "GOTOOLCHAIN": "local"}, text=True))
+              compile_tool = Path(values["GOTOOLDIR"]) / "compile"
+              compile_version = subprocess.check_output([compile_tool, "-V"], env=env, text=True).strip()
+              probe = (
+                  "const ts = require(process.argv[1]);"
+                  "const file = ts.createSourceFile('probe.ts', 'const answer: number = 42;', ts.ScriptTarget.Latest, true);"
+                  "process.stdout.write(JSON.stringify({version: ts.version, diagnostics: file.parseDiagnostics.length,"
+                  " kinds: file.statements.map((statement) => ts.SyntaxKind[statement.kind]),"
+                  " variable: file.statements[0].kind === ts.SyntaxKind.VariableStatement}));"
+              )
+              parsed = json.loads(subprocess.check_output([node, "-e", probe, compiler], env=env, text=True))
+              source = 'import { test } from "bun:test";\ntest("measured", () => {}, 12345);\n'
+              timeouts = json.loads(subprocess.check_output([node, Path(trusted) / "bazel/casecap/bun-timeout-ast.cjs", compiler], input=json.dumps({"probe": ["probe.test.ts", source]}), env=env, text=True))["probe"]
+              checks = {
+                  "go_version": values["GOVERSION"] == GO_VERSION and GO_VERSION in compile_version.split(),
+                  "go_root": os.path.realpath(values["GOROOT"]) == os.path.realpath(goroot),
+                  "typescript_statement": len(parsed["kinds"]) == 1 and parsed["variable"] and parsed["diagnostics"] == 0,
+                  "bun_timeout": not timeouts["problems"] and [(call["kind"], call["literal"], call["resolved"]) for call in timeouts["calls"]] == [("row", 12345, 12345)],
+              }
+              return {"passed": all(checks.values()), "checks": checks, "go_env": values, "compile_version": compile_version, "typescript": parsed, "bun_timeouts": timeouts, "files": {"go": file_record(go), "compile": file_record(compile_tool), "typescript": file_record(compiler), "node": file_record(node)}}
+
+
+          def host_parity(trusted, runner_temp, env):
+              rc = set((Path.home() / ".bazelrc").read_text().splitlines())
+              sandbox = subprocess.check_output(["bash", Path(trusted) / ".github/actions/setup-bazel/sandbox-rc.sh"], text=True).splitlines()
+              pid = int((runner_temp / "bazel-remote.pid").read_text().split()[0])
+              remote = [argument for argument in command_line(pid) if not argument.startswith(("--s3.bucket=", "--s3.endpoint="))]
+              bazel = Path(env["BAZELISK_HOME"]) / "downloads/sha256" / BAZEL_SHA256 / "bin/bazel"
+              bazel_diff = shutil.which("bazel-diff", path=env["PATH"])
+              node = shutil.which("node", path=env["PATH"])
+              release = dict(line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines() if "=" in line)
+              downloader = runner_temp / "bazel-downloader.cfg"
+              home_lines = {
+                  "startup --host_jvm_args=-Xmx4g",
+                  "common --jobs=64",
+                  "common:ci --repo_env=GOPROXY=https://proxy.golang.org|direct",
+                  f"common --build_metadata=COMMIT_SHA={HEAD_SHA}",
+                  f"common --repository_cache={REPOSITORY_CACHE}",
+                  f"common --repo_contents_cache={REPOSITORY_CACHE}/contents",
+                  f"common --downloader_config={downloader}",
+              }
+              remote_lines = {
+                  "common --remote_cache=grpc://127.0.0.1:9092",
+                  "common --remote_upload_local_results=true",
+                  "common --remote_max_connections=1",
+                  "common --remote_max_concurrency_per_connection=100",
+              }
+              checks = {
+                  "ubuntu_24_04_x86_64": release["ID"] == "ubuntu" and release["VERSION_ID"].strip('"') == "24.04" and os.uname().machine == "x86_64",
+                  "bazel": sha256_file(bazel) == BAZEL_SHA256,
+                  "bazel_diff": bool(bazel_diff) and sha256_file(bazel_diff) == BAZEL_DIFF_SHA256,
+                  "node": bool(node),
+                  "home_rc": home_lines <= rc and downloader.is_file(),
+                  "remote_cache_rc": remote_lines <= rc,
+                  "remote_cache_daemon": {"--max_size=20", "--storage_mode=zstd", "--num_uploaders=16", "--s3.prefix="} <= set(remote),
+                  "sandbox_rc": set(sandbox) <= rc,
+                  "sandbox_mount": any(mount["path"] == "/mnt/legion-bazel-sandbox" and mount["type"] == "tmpfs" for mount in mount_points()),
+                  "user_namespace": subprocess.run(["unshare", "--user", "--map-root-user", "true"]).returncode == 0,
+                  "go_environment": env.get("GOTOOLCHAIN") == "local" and all(env.get(name) for name in ("GOROOT", "GOCACHE", "GOMODCACHE")),
+              }
+              return {"passed": all(checks.values()), "checks": checks, "uname": list(os.uname()), "image": {name: env.get(name) for name in ("ImageOS", "ImageVersion", "RUNNER_OS", "RUNNER_ARCH")}, "remote_cache_arguments": remote, "go": {name: env.get(name) for name in ("GOROOT", "GOCACHE", "GOMODCACHE", "GOTOOLCHAIN")}, "node": node, "node_version": subprocess.check_output([node, "--version"], text=True).strip(), "git_version": subprocess.check_output(["git", "--version"], text=True).strip()}
+
+
+          def git_object_roots(repo):
+              objects = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-path", "objects"))
+              alternates = objects / "info/alternates"
+              others = alternates.read_text().splitlines() if alternates.is_file() else []
+              return [str(objects), *(os.path.realpath(objects / other) for other in others)]
+
+
+          def output_bases(user_root):
+              return {str(marker.parent): marker.read_text().rstrip("\n") for marker in Path(user_root).glob("*/DO_NOT_BUILD_HERE")}
+
+
+          def partial_graph_record(command):
+              lines = [line for stream in ("stdout", "stderr") for line in Path(command[stream]).read_text(errors="replace").splitlines() if "partial graph:" in line]
+              fallback = any("full generation for" in line and "no --baseHashes" not in line for line in lines)
+              return {"head_generation": "fell back to full generation" if fallback else "no fallback reported; read the lines", "lines": lines}
+
+
+          class Measurement:
+              removable = {"inventory_scratch", "inventory_output_base", "selector_scratch"}
+
+              def __init__(self):
+                  self.trusted = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
+                  self.head = self.trusted / "source"
+                  self.temp = Path(os.environ["RUNNER_TEMP"]).resolve()
+                  self.evidence = Path(os.environ["RETAINED_EVIDENCE_DIR"]).resolve()
+                  self.life = Lifecycle(self.evidence)
+                  self.env = dict(os.environ)
+                  self.roots = {"repository_cache": REPOSITORY_CACHE, "contents_cache": f"{REPOSITORY_CACHE}/contents", "local_remote_cache": str(self.temp / "bazel-remote"), "evidence": str(self.evidence)}
+                  self.protected = {"repository_cache", "contents_cache"}
+                  self.fences = [str(self.trusted), str(self.evidence), str(self.temp / "bazel-remote")]
+                  self.bazel = None
+                  self.trusted_bazel = None
+                  self.owner = None
+                  self.expected_inventory_commit = HEAD_SHA
+                  self.selector_complete = False
+                  self.state = {
+                      "classification": "retained-allocation measurement only; no CI-fit conclusion and no target or test result",
+                      "qualification": "incomplete",
+                      "head": HEAD_SHA,
+                      "base": BASE_SHA,
+                      "contract_sha256": CONTRACT_SHA256,
+                      "adaptations": [
+                          "free-disk step finished before setup instead of running in the background",
+                          "inventory step's pull-request branch selected directly; the event stays workflow_dispatch",
+                          "inventory step's outer worktree removal deferred until after the selector and measurement",
+                          "selector bounded so that cleanup and upload fit the job's 100 minutes",
+                      ],
+                      "boundaries": {},
+                  }
+
+              def protect(self, name, path):
+                  self.roots[name] = str(path)
+                  self.protected.add(name)
+
+              def fence(self):
+                  go = [self.env[name] for name in ("GOROOT", "GOCACHE", "GOMODCACHE")]
+                  return [*self.fences, *go, *(self.roots[name] for name in sorted(self.protected))]
+
+              def persist(self):
+                  write_json(self.evidence / "summary.json", self.state)
+
+              def boundary(self, label, manifests=False):
+                  started = time.monotonic()
+                  os.sync()
+                  filesystems = filesystem_stats(self.roots.values())
+                  scans = {}
+                  for name, path in self.roots.items():
+                      manifest = self.evidence / "manifests" / f"{label}.{name}.jsonl.gz" if manifests else None
+                      scans[name] = scan_root(path, manifest, manifests and (name == "staged_snapshots" or "git_objects" in name))
+                  last = self.life.last
+                  self.state["boundaries"][label] = {
+                      "monotonic_ns": time.monotonic_ns(),
+                      "job_elapsed_s": time.time() - int(self.env["RETAINED_JOB_STARTED_S"]),
+                      "last_command": last and {key: last[key] for key in ("name", "exit", "elapsed_s")},
+                      "measurement_overhead_s": time.monotonic() - started,
+                      "filesystems": filesystems,
+                      "nested_roots": nested_roots(self.roots),
+                      "roots": {name: summary for name, (summary, _) in scans.items()},
+                  }
+                  self.persist()
+                  return scans
+
+              def body(self, name, text, output=None, timeout=360):
+                  script = self.evidence / "bodies" / f"{name}.sh"
+                  script.parent.mkdir(exist_ok=True)
+                  script.write_text(text)
+                  env = {**self.env, "GITHUB_ENV": str(output)} if output else self.env
+                  status = self.life.run(name, ["bash", "-e", script], self.head, env=env, timeout=timeout)
+                  if output and not status:
+                      self.env.update(read_env_file(output))
+                  return status
+
+              def work(self):
+                  wrong = {name: self.env.get(name) for name, value in JOB_ENV.items() if self.env.get(name) != value}
+                  if wrong:
+                      raise ValueError(f"the job environment differs from the approved one: {wrong}")
+                  verify_checkouts(self.trusted, self.head)
+                  bodies = ci_bodies(self.trusted)
+                  self.state["parity"] = parity = host_parity(self.trusted, self.temp, self.env)
+                  if not parity["passed"]:
+                      raise ValueError(f"host parity failed: {parity['checks']}")
+                  status = self.body("toolchain", bodies[TOOLCHAIN], self.evidence / "toolchain.env")
+                  if status:
+                      return status
+                  if self.env.get("LEGION_BUILD_GO_VERSION"):
+                      raise ValueError("the candidate names another Go release")
+                  self.bazel = [self.env["BAZEL"]]
+                  self.trusted_bazel = [self.env["LEGION_TARGET_BAZEL"]]
+                  for binary in (*self.bazel, *self.trusted_bazel):
+                      if sha256_file(binary) != BAZEL_SHA256:
+                          raise ValueError(f"{binary} is not the pinned Bazel")
+                  self.locate_protected_roots()
+                  self.boundary("after-setup")
+                  status = self.body("stage", bodies[STAGE], self.evidence / "stage.env")
+                  if status:
+                      return status
+                  self.protect("staged_snapshots", self.env["LEGION_BASE_SNAPSHOTS"])
+                  return self.inventory(bodies[INVENTORY]) or self.selector(bodies[SELECTOR]) or self.measure_retained()
+
+              def locate_protected_roots(self):
+                  values = bazel_info(self.life, "trusted-info", self.trusted_bazel, self.trusted, self.env, "output_base", "install_base")
+                  self.protect("trusted_output_base", values["output_base"])
+                  self.protect("install_base", values["install_base"])
+                  self.protect("goroot", self.env["GOROOT"])
+                  self.protect("goroot_resolved", os.path.realpath(self.env["GOROOT"]))
+                  for label, repo in (("trusted", self.trusted), ("head", self.head)):
+                      for index, path in enumerate(git_object_roots(repo)):
+                          self.protect(f"{label}_git_objects_{index}", path)
+                  workspace_hash = hashlib.md5(os.fsencode(self.head)).hexdigest()
+                  self.fences.append(str(Path(values["output_base"]).parent / workspace_hash))
+
+              def inventory(self, body):
+                  user_root = Path(self.roots["trusted_output_base"]).parent
+                  outputs_before = output_bases(user_root)
+                  trees_before = registered_worktrees(self.head)
+                  record = self.evidence / "inventory-paths.txt"
+                  status = self.body("inventory", adapt_inventory(body, record), timeout=INVENTORY_SECONDS)
+                  self.state["inventory_exit"] = status
+                  if record.is_file():
+                      self.life.observe("inventory-paths", lambda: self.record_inventory_paths(record))
+                  if self.life.active:
+                      return status or UNSETTLED
+                  try:
+                      self.owner = resolve_inventory_owner(self.life, self.bazel, self.roots["inventory_source"], self.env)
+                      self.roots["inventory_output_base"] = self.owner["output_base"]
+                      self.state["inventory_owner"] = self.owner
+                      reasons, observation = capture_ownership(self.head, self.roots["inventory_source"], self.roots["inventory_scratch"], self.owner, self.fence(), self.expected_inventory_commit)
+                      self.state["inventory_ownership"] = {"refusals": reasons, "observation": observation}
+                      self.life.event("inventory-ownership-captured", refusals=reasons, observation=observation)
+                      if reasons:
+                          status = status or REFUSED
+                  except Exception as error:
+                      self.state["inventory_owner_error"] = repr(error)
+                      self.life.event("inventory-ownership-error", error=repr(error), traceback=traceback.format_exc())
+                      if not status:
+                          raise
+                  self.life.observe("inventory-retained", lambda: self.record_internal_retained(user_root, outputs_before, trees_before))
+                  self.life.observe("after-inventory", lambda: self.boundary("after-inventory"))
+                  return status
+
+              def record_inventory_paths(self, record):
+                  self.roots["inventory_scratch"], self.roots["inventory_source"] = record.read_text().splitlines()
+
+              def record_internal_retained(self, user_root, outputs_before, trees_before):
+                  internal = {path: workspace for path, workspace in output_bases(user_root).items() if path not in outputs_before and path != self.roots.get("inventory_output_base")}
+                  trees = registered_worktrees(self.head) - trees_before - {self.roots.get("inventory_source")}
+                  self.state["inventory_internal_retained"] = {"output_bases": [{"path": path, "workspace": workspace, "workspace_present": os.path.lexists(workspace), "existing_cleanup_result": "retained after checker exit"} for path, workspace in internal.items()], "worktrees": sorted(trees), "absent_when_zero": not internal and not trees}
+                  for index, path in enumerate([*internal, *sorted(trees)]):
+                      self.roots[f"inventory_internal_{index}"] = path
+
+              def selector(self, body):
+                  remaining = int(self.env["RETAINED_JOB_STARTED_S"]) + JOB_SECONDS - JOB_RESERVE_SECONDS - time.time()
+                  if remaining <= 0:
+                      raise TimeoutError("no time is left for the selector before the cleanup reserve")
+                  before = set(self.temp.glob("bazel-diff.*"))
+                  status = self.body("selector", body, self.evidence / "selector.env", timeout=remaining)
+                  command = self.life.last
+                  self.state["selector_exit"] = status
+                  scratch = [path for path in self.temp.glob("bazel-diff.*") if path not in before]
+                  if len(scratch) == 1:
+                      self.roots["selector_scratch"] = str(scratch[0])
+                      self.life.observe("selector-hashes", lambda: self.save_hashes(scratch[0]))
+                  if self.life.active:
+                      return status or UNSETTLED
+                  if status:
+                      self.life.observe("after-selector", lambda: self.boundary("after-selector"))
+                      return status
+                  if len(scratch) != 1:
+                      raise ValueError(f"the selector left {len(scratch)} scratch roots")
+                  self.save_selection(scratch[0], command)
+                  self.selector_complete = True
+                  return 0
+
+              def save_hashes(self, scratch):
+                  saved = self.state["selector_hashes"] = {}
+                  for name in ("base.json", "head.json", "normalized-targets.txt"):
+                      source = scratch / name
+                      if source.is_file():
+                          with source.open("rb") as raw, gzip.open(self.evidence / f"selector-{name}.gz", "wb") as packed:
+                              shutil.copyfileobj(raw, packed)
+                          saved[name] = {"sha256": sha256_file(source), "bytes": source.stat().st_size}
+                  return saved
+
+              def save_selection(self, scratch, command):
+                  marker = self.env.get("LEGION_SELECTION_COMPLETE")
+                  if marker != HEAD_SHA:
+                      raise ValueError(f"the selection marker is {marker!r}")
+                  selected = (self.temp / "affected-targets.txt").read_bytes()
+                  (self.evidence / "affected-targets.before.txt").write_bytes(selected)
+                  lines = selected.count(b"\n")
+                  reported = re.findall(r"^Selected (\d+) affected target patterns\.$", Path(command["stdout"]).read_text(errors="replace"), re.MULTILINE)
+                  if reported != [str(lines)]:
+                      raise ValueError(f"the selector reported {reported} patterns and left {lines}")
+                  normalized = re.sub(rb"(?m)^@@?", b"", selected)
+                  (self.evidence / "normalized-labels.txt").write_bytes(normalized)
+                  run_under = self.life.output("run-under", ["python3", self.trusted / ".github/scripts/ci-selection-inputs.py", "run-under", HEAD_SHA], self.head, env=self.env).splitlines()
+                  saved = self.save_hashes(scratch)
+                  if not {"base.json", "head.json"} <= saved.keys():
+                      raise ValueError(f"the selector left only {sorted(saved)} of its hash files")
+                  pre_guard = scratch / "normalized-targets.txt"
+                  inspected = pre_guard.read_bytes().splitlines() if pre_guard.is_file() else None
+                  run_under_selected = any(label.encode() in inspected for label in run_under) if inspected is not None else None
+                  self.state["selection"] = {"sha256": hashlib.sha256(selected).hexdigest(), "lines": lines, "marker": marker, "run_under": run_under, "run_under_selected": run_under_selected, "saved_files": saved, "partial_graph": partial_graph_record(command)}
+
+              def readers(self):
+                  return read_protected_tools(self.trusted, self.env["GOROOT"], self.state["typescript_compiler"], self.state["parity"]["node"], self.env)
+
+              def measure_retained(self):
+                  head = bazel_info(self.life, "head-info", self.bazel, self.head, self.env, "output_base", "execution_root")
+                  self.protect("head_output_base", head["output_base"])
+                  trusted = bazel_info(self.life, "trusted-bin", self.trusted_bazel, self.trusted, self.env, "output_base", "bazel-bin")
+                  compiler = str(Path(trusted["bazel-bin"]) / "bazel/bun/typescript.cjs")
+                  self.state["typescript_compiler"] = compiler
+                  self.protect("typescript", compiler)
+                  self.protect("typescript_resolved", os.path.realpath(compiler))
+                  self.state["readers_before"] = self.readers()
+                  scans = self.boundary("after-selector", manifests=True)
+                  ledger = allocation_ledger(scans, nested_roots(self.roots), self.removable, self.protected)
+                  with gzip.open(self.evidence / "hardlink-classes.json.gz", "wt") as stream:
+                      json.dump(ledger.pop("hardlink_classes"), stream)
+                  ledger["protected_overlap_count"] = len(ledger["protected_overlap"])
+                  ledger["protected_overlap"] = ledger["protected_overlap"][:200]
+                  self.state["ledger"] = ledger
+                  scratch = Path(self.roots["selector_scratch"])
+                  self.state["selector_breakdown"] = {path.name: scan_root(path)[0] for path in sorted(scratch.iterdir())}
+                  self.persist()
+                  return 0 if self.state["readers_before"]["passed"] else 1
+
+              def cleanup(self):
+                  started = time.monotonic()
+                  exits = {}
+                  self.state["cleanup"] = record = {"exits": exits}
+                  if "inventory_scratch" in self.roots:
+                      if self.owner:
+                          exits["inventory"] = retire_inventory(self.life, self.head, self.roots["inventory_source"], self.roots["inventory_scratch"], self.bazel, self.owner, self.fence(), self.env, self.expected_inventory_commit)
+                      else:
+                          self.life.event("inventory-kept", reason="its output base has no resolved owner")
+                          exits["inventory"] = REFUSED
+                      self.life.observe("after-inventory-cleanup", lambda: self.boundary("after-inventory-cleanup"))
+                  if "selector_scratch" in self.roots:
+                      kept = None
+                      if any(exits.values()):
+                          kept = "inventory retirement failed"
+                      elif not self.selector_complete:
+                          kept = "the selector did not complete with its evidence"
+                      if kept:
+                          record["selector_kept"] = kept
+                          self.life.event("selector-kept", reason=kept, exits=exits)
+                      else:
+                          exits["selector"] = retire_selector(self.life, self.head, self.roots["selector_scratch"], self.fence())
+                          self.life.observe("after-selector-cleanup", lambda: self.boundary("after-selector-cleanup"))
+                  record["elapsed_with_measurement_s"] = time.monotonic() - started
+                  self.life.observe("summary-after-cleanup", self.persist)
+                  return next((status for status in exits.values() if status), 0)
+
+              def verify(self):
+                  self.state["readers_after"] = self.readers()
+                  selected = (self.temp / "affected-targets.txt").read_bytes()
+                  (self.evidence / "affected-targets.after.txt").write_bytes(selected)
+                  self.boundary("after-readers", manifests=True)
+                  comparisons = {}
+                  for name in sorted(self.protected):
+                      mutable = OUTPUT_BASE_MUTABLE if name in ("trusted_output_base", "head_output_base") else CACHE_MUTABLE if name in ("repository_cache", "contents_cache") else NEVER_MUTABLE
+                      manifests = [self.evidence / "manifests" / f"{label}.{name}.jsonl.gz" for label in ("after-selector", "after-readers")]
+                      comparisons[name] = compare_manifests(*manifests, mutable)
+                  self.state["protected_comparisons"] = comparisons
+                  before = self.state["boundaries"]["after-selector"]["roots"]
+                  checks = {
+                      "selection_bytes": selected == (self.evidence / "affected-targets.before.txt").read_bytes(),
+                      "selection_marker": read_env_file(self.evidence / "selector.env").get("LEGION_SELECTION_COMPLETE") == HEAD_SHA,
+                      "readers": self.state["readers_after"]["passed"] and self.state["readers_after"] == self.state["readers_before"],
+                      "protected_roots": all(comparison["passed"] for comparison in comparisons.values()),
+                      "no_protected_overlap": self.state["ledger"]["protected_overlap_count"] == 0,
+                      "retired_absent": not any(os.path.lexists(self.roots[name]) for name in self.removable),
+                      "du_agrees": all(before[name]["du_agrees"] and not before[name]["other_devices"] and not before[name]["vanished"] for name in self.removable),
+                  }
+                  self.state["checks"] = checks
+                  self.persist()
+                  return 0 if all(checks.values()) else 1
+
+              def capture_cache(self):
+                  script = self.trusted / ".github/actions/setup-bazel/remote-cache.sh"
+                  status = self.life.run("cache-access", ["bash", script, "capture"], self.trusted, env=self.env, timeout=120, cleanup=True)
+                  trace = self.temp / "bazel-bep/cache-access.jsonl"
+                  self.state["cache_access"] = {"exit": status, "present": trace.is_file()}
+                  if status or not trace.is_file():
+                      raise ValueError(f"the cache-access capture exited {status}, trace present: {trace.is_file()}")
+                  shutil.copyfile(trace, self.evidence / "cache-access.jsonl")
+
+              def run(self):
+                  def publish():
+                      self.state["result"] = self.life.result
+                      self.state["qualification"] = "incomplete; supports no savings or CI-fit conclusion" if self.life.result["status"] else "complete retained-allocation measurement"
+                      self.persist()
+
+                  status = self.life.finish(self.work, self.cleanup, self.verify, self.capture_cache, publish=publish)
+                  if status:
+                      self.state["qualification"] = "incomplete; supports no savings or CI-fit conclusion"
+                  print(json.dumps({key: self.state.get(key) for key in ("classification", "qualification", "result", "ledger", "checks")}, indent=2))
+                  return status
+
+
+          def free_disk():
+              trusted = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
+              verify_checkouts(trusted, trusted / "source")
+              evidence = Path(os.environ["RETAINED_EVIDENCE_DIR"]) / "free-disk"
+              life = Lifecycle(evidence)
+              script = evidence / "free-disk.sh"
+              script.write_text(ci_bodies(trusted)[FREE_DISK])
+              return life.finish(lambda: life.run("free-disk", ["bash", "-e", script], trusted, timeout=600), lambda: 0)
+
+
+          def main():
+              parser = argparse.ArgumentParser()
+              parser.add_argument("mode", choices=("free-disk", "measure"))
+              return free_disk() if parser.parse_args().mode == "free-disk" else Measurement().run()
+
+
+          if __name__ == "__main__":
+              raise SystemExit(main())
+          RETAINED_MEASUREMENT_DRIVER_PY
+          printf '%s  %s\n' "$RETAINED_DRIVER_SHA256" "$driver" | sha256sum --check --strict
+          cp -- "$driver" "$RETAINED_EVIDENCE_DIR/driver.py"
+          printf 'RETAINED_DRIVER=%s\n' "$driver" >> "$GITHUB_ENV"
+
+      - name: Free disk space
+        run: exec python3 -I "$RETAINED_DRIVER" free-disk
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          bazel-diff: 'true'
+          host-go: 'true'
+          export-go-env: 'true'
+          restore-repository-cache: 'false'
+          require-remote-cache: 'true'
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+
+      - name: Measure retained output and its owned cleanup
+        run: exec python3 -I "$RETAINED_DRIVER" measure
+
+      - name: Upload the measurement evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: retained-output-measurement-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/retained-evidence/
+          retention-days: 14
+          if-no-files-found: error
