@@ -427,7 +427,7 @@ jobs:
             else
               case $? in
                 124) status="unreadable: directory scan timed out" ;;
-                137) status="unreadable: directory scan was killed" ;;
+                137) status="unreadable: directory scan killed (SIGKILL); deadline or out-of-memory not distinguished" ;;
                 *)
                   status="unreadable: du could not read the entire directory"
                   if ! diagnostic=$(LC_ALL=C stat -L -- "$path" 2>&1) &&
