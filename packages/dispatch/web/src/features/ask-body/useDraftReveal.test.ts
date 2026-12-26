@@ -3,9 +3,6 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 
 import { useDraftReveal } from "./useDraftReveal";
 
-const HOLD_MS = 450;
-const WAIT_MS = 3_000;
-
 interface Press {
   readonly frame: string | undefined;
   readonly placeReady: boolean;
@@ -16,7 +13,7 @@ interface Press {
 const streaming: Press = {
   frame: "Ship the rele",
   placeReady: false,
-  settled: "Ship the release",
+  settled: undefined,
   settledDrawn: false,
 };
 const held: Press = {
@@ -27,11 +24,26 @@ const held: Press = {
 };
 
 function reveal(first: Press) {
-  return renderHook(
-    (press: Press) =>
-      useDraftReveal(press.frame, press.settled, press.settledDrawn, press.placeReady),
+  const seen: (string | undefined)[] = [];
+  const hook = renderHook(
+    (press: Press) => {
+      const shown = useDraftReveal(
+        press.frame,
+        press.settled,
+        press.settledDrawn,
+        press.placeReady
+      );
+      seen.push(shown.markdown);
+      return shown;
+    },
     { initialProps: first }
   );
+  const firstOf = (press: Press): string | undefined => {
+    const before = seen.length;
+    act(() => hook.rerender(press));
+    return seen[before];
+  };
+  return { firstOf, hook, seen };
 }
 
 afterEach(() => {
@@ -39,79 +51,65 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-test("the words of a draft are shown while they stream", () => {
-  const hook = reveal(streaming);
+test("each frame is the words of the render it arrives in", () => {
+  const { firstOf, hook } = reveal(streaming);
   expect(hook.result.current).toEqual({ markdown: "Ship the rele", revealing: true });
-  act(() => hook.rerender({ ...streaming, frame: "Ship the release" }));
-  expect(hook.result.current).toEqual({ markdown: "Ship the release", revealing: true });
+  expect(firstOf({ ...streaming, frame: "Ship the release" })).toBe("Ship the release");
 });
 
-test("the place is given back in the frame the card draws the saved wording", () => {
-  jest.useFakeTimers();
-  const hook = reveal(streaming);
+test("the words are held while the place is not ready, and given up when it is", () => {
+  const { hook } = reveal(streaming);
+  act(() => hook.rerender(held));
+  expect(hook.result.current.markdown).toBe("Ship the release");
   act(() => hook.rerender({ ...held, placeReady: true }));
-  act(() => jest.advanceTimersByTime(0));
   expect(hook.result.current.markdown).toBeUndefined();
 });
 
-test("a slot that never matches the editor hands back at the longest wait, not never", () => {
-  jest.useFakeTimers();
-  const hook = reveal(streaming);
-  act(() => hook.rerender(held));
-  act(() => jest.advanceTimersByTime(HOLD_MS - 1));
+test("the words are held while the host has not drawn the saved wording", () => {
+  const { hook } = reveal(streaming);
+  act(() => hook.rerender({ ...held, placeReady: true, settledDrawn: false }));
   expect(hook.result.current.markdown).toBe("Ship the release");
-  act(() => jest.advanceTimersByTime(1));
+  act(() => hook.rerender({ ...held, placeReady: true, settledDrawn: true }));
   expect(hook.result.current.markdown).toBeUndefined();
 });
 
-test("a card that never draws the saved wording still hands back, at the cap", () => {
-  jest.useFakeTimers();
-  const hook = reveal(streaming);
-  act(() => hook.rerender({ ...held, settledDrawn: false }));
-  act(() => jest.advanceTimersByTime(WAIT_MS - 1));
-  expect(hook.result.current.markdown).toBe("Ship the release");
-  act(() => jest.advanceTimersByTime(1));
+test("a stream that drops with no saved text leaves the words at once", () => {
+  const { hook } = reveal(streaming);
+  act(() =>
+    hook.rerender({ frame: undefined, placeReady: false, settled: undefined, settledDrawn: false })
+  );
   expect(hook.result.current.markdown).toBeUndefined();
 });
 
-test("a refusal gives the place back with no wait, because there is no settled text", () => {
+test("no clock ends the hold: running every timer never gives the place back", () => {
   jest.useFakeTimers();
-  const hook = reveal(streaming);
-  act(() => hook.rerender({ ...held, settled: undefined }));
-  expect(hook.result.current.markdown).toBeUndefined();
-});
-
-test("a new Rewrite during the hold takes the place again and starts the wait over", () => {
-  jest.useFakeTimers();
-  const hook = reveal(streaming);
+  const { hook } = reveal(streaming);
   act(() => hook.rerender(held));
-  act(() => jest.advanceTimersByTime(HOLD_MS - 50));
+  act(() => jest.advanceTimersByTime(10_000));
+  expect(jest.getTimerCount()).toBe(0);
+  expect(hook.result.current.markdown).toBe("Ship the release");
+});
+
+test("a new Rewrite during the hold takes the words again", () => {
+  const { hook } = reveal(streaming);
+  act(() => hook.rerender(held));
   act(() => hook.rerender({ ...streaming, frame: "Ship it to" }));
   expect(hook.result.current).toEqual({ markdown: "Ship it to", revealing: true });
-  act(() => jest.advanceTimersByTime(HOLD_MS));
-  expect(hook.result.current.markdown).toBe("Ship it to");
-  act(() => hook.rerender({ ...held, settled: "Ship it today" }));
-  act(() => jest.advanceTimersByTime(HOLD_MS - 1));
-  expect(hook.result.current.markdown).toBe("Ship it today");
-  act(() => jest.advanceTimersByTime(1));
+  act(() => hook.rerender({ ...held, placeReady: true, settled: "Ship it today" }));
   expect(hook.result.current.markdown).toBeUndefined();
 });
 
-test("the editor's text arriving late is drawn, and the place still hands back once", () => {
-  jest.useFakeTimers();
-  const hook = reveal(streaming);
+test("a refusal gives the words up once the host draws them and the place is ready", () => {
+  const { hook } = reveal(streaming);
+  act(() => hook.rerender({ ...held, placeReady: true, settled: "Should we ship?" }));
+  expect(hook.result.current.markdown).toBeUndefined();
+});
+
+test("the saved text arriving late is drawn, and the words are given up once", () => {
+  const { hook } = reveal(streaming);
   act(() => hook.rerender(held));
   act(() => hook.rerender({ ...held, settled: "Ship the release today" }));
   expect(hook.result.current.markdown).toBe("Ship the release today");
-  act(() => jest.advanceTimersByTime(HOLD_MS));
+  act(() => hook.rerender({ ...held, placeReady: true, settled: "Ship the release today" }));
   expect(hook.result.current.markdown).toBeUndefined();
-});
-
-test("an answer or a close during the hold leaves no timer behind", () => {
-  jest.useFakeTimers();
-  const hook = reveal(streaming);
-  act(() => hook.rerender(held));
-  act(() => hook.unmount());
-  expect(() => act(() => jest.advanceTimersByTime(WAIT_MS))).not.toThrow();
-  expect(jest.getTimerCount()).toBe(0);
 });

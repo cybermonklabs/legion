@@ -28,11 +28,12 @@ interface SharedStream {
 const openStreams = new Map<string, SharedStream>();
 
 function readShared(
+  key: string,
   path: string,
   reader: (held: Held) => void,
   ender: RefObject<(() => PromiseLike<unknown>) | undefined>
 ): () => void {
-  let stream = openStreams.get(path);
+  let stream = openStreams.get(key);
   if (stream === undefined) {
     const opened: SharedStream = {
       enders: new Set(),
@@ -40,7 +41,7 @@ function readShared(
       readers: new Set(),
       reading: new AbortController(),
     };
-    openStreams.set(path, opened);
+    openStreams.set(key, opened);
     const { signal } = opened.reading;
     void streamDraft<unknown>(
       path,
@@ -57,7 +58,7 @@ function readShared(
           const [first] = opened.enders;
           await Promise.resolve(first?.current?.()).catch(() => undefined);
         }
-        if (openStreams.get(path) === opened) openStreams.delete(path);
+        if (openStreams.get(key) === opened) openStreams.delete(key);
         if (!signal.aborted) for (const each of opened.readers) each(undefined);
       });
     stream = opened;
@@ -71,27 +72,30 @@ function readShared(
     joined.enders.delete(ender);
     if (joined.readers.size > 0) return;
     joined.reading.abort();
-    if (openStreams.get(path) === joined) openStreams.delete(path);
+    if (openStreams.get(key) === joined) openStreams.delete(key);
   };
 }
 
 export function useModelDraft<T>(
   path: string | null,
-  onEnd?: () => PromiseLike<unknown>
+  onEnd?: () => PromiseLike<unknown>,
+  run?: string
 ): T | undefined {
-  const [held, setHeld] = useState<{ readonly path: string; readonly draft: T }>();
+  const key = path === null ? null : `${run ?? ""}\u0000${path}`;
+  const [held, setHeld] = useState<{ readonly key: string; readonly draft: T }>();
   const ended = useRef(onEnd);
   ended.current = onEnd;
   useEffect(() => {
-    if (path === null) {
+    if (path === null || key === null) {
       setHeld(undefined);
       return undefined;
     }
     return readShared(
+      key,
       path,
-      (next) => setHeld(next === undefined ? undefined : { draft: next.draft as T, path }),
+      (next) => setHeld(next === undefined ? undefined : { draft: next.draft as T, key }),
       ended
     );
-  }, [path]);
-  return held !== undefined && held.path === path ? held.draft : undefined;
+  }, [key, path]);
+  return held !== undefined && held.key === key ? held.draft : undefined;
 }

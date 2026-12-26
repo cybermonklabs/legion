@@ -143,8 +143,11 @@ export function useAskRewrite({
       ? `/api/v1/asks/${ask.id}/rewrites/stream`
       : null;
   const streamed =
-    useModelDraft<{ readonly body: string } | null>(draftPath, () => readAgain(ask))?.body ||
-    undefined;
+    useModelDraft<{ readonly body: string } | null>(
+      draftPath,
+      () => readAgain(ask),
+      shownRewrite?.at
+    )?.body || undefined;
   const blockFrame = inBlock
     ? (root?.closest<HTMLElement>('[data-proof-block-type="ask"]') ?? null)
     : null;
@@ -158,7 +161,10 @@ export function useAskRewrite({
     inBlock ? placeReady : true
   );
   const draft = reveal.markdown;
-  const ownWordsInBlock = inBlock && (original !== undefined || draft !== undefined);
+  const slotHere =
+    blockFrame?.isConnected === true &&
+    blockFrame.querySelector("[data-dispatch-ask-question]") !== null;
+  const ownWordsInBlock = inBlock && slotHere && (original !== undefined || draft !== undefined);
   useLayoutEffect(() => {
     if (!ownWordsInBlock || blockFrame === null) return undefined;
     blockFrame.setAttribute("data-ask-original", "");

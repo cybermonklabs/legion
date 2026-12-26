@@ -68,6 +68,11 @@ export function useGrowingBox(
           box.getBoundingClientRect();
           hand();
         };
+        const stillness = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+        const stopMoving = (): void => {
+          if (stillness?.matches === true) land();
+        };
+        stillness?.addEventListener("change", stopMoving);
         if (reduced) {
           frame = requestAnimationFrame(land);
         } else {
@@ -94,6 +99,7 @@ export function useGrowingBox(
         }
         return () => {
           handed = true;
+          stillness?.removeEventListener("change", stopMoving);
           cancelAnimationFrame(frame);
           window.clearTimeout(capped);
         };
@@ -117,7 +123,18 @@ export function useGrowingBox(
     follow();
     const watch = new ResizeObserver(follow);
     if (inner !== null) watch.observe(inner);
-    return () => watch.disconnect();
+    const stillness = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    const stopMoving = (): void => {
+      if (stillness?.matches !== true) return;
+      box.style.transition = "none";
+      box.style.height = `${floor.current}px`;
+      box.getBoundingClientRect();
+    };
+    stillness?.addEventListener("change", stopMoving);
+    return () => {
+      stillness?.removeEventListener("change", stopMoving);
+      watch.disconnect();
+    };
   }, [box, growing, floorSource]);
   useLayoutEffect(() => {
     if (box === null) return undefined;
