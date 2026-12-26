@@ -554,7 +554,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(BACKLINK_LANDING),
+        anchored(ARCHITECTURE_NOTES),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 60,
