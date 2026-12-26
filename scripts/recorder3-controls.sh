@@ -54,9 +54,13 @@ def go_tagged_test' "${contract[@]}"
 row "the twin's binary brings no file" bazel/go/record.bzl '.merge(recorded_as))]' ')]' "${contract[@]}"
 row "record = True is taken with nothing named" bazel/go/record.bzl '    if not named:' '    if False:' "${contract[@]}"
 row "an ordinary test is given a variable" bazel/go/defs.bzl 'public["env"] = dict(public.get("env") or {}, GO_TEST_RUN_FROM_BAZEL = "1")' 'public["env"] = dict(public.get("env") or {}, GO_TEST_RUN_FROM_BAZEL = "1", LEGION_RECORD_TARGET = name)' "${contract[@]}"
-row "the binary records nothing: the twin" bazel/go/record.bzl 'RECORD_SETTING: [":" + rewritten],' 'RECORD_SETTING: srcs,' --test_output=errors "$f:recordfixture_test_record"
+unrewritten_old='"srcs": select({RECORD_SETTING: [":" + rewritten]} | plain["srcs"]),
+        "embedsrcs": select({RECORD_SETTING: [":" + embedded]} | plain["embedsrcs"]),'
+unrewritten_new='"srcs": select(plain["srcs"]),
+        "embedsrcs": select(plain["embedsrcs"]),'
+row "the binary records nothing: the twin" bazel/go/record.bzl "$unrewritten_old" "$unrewritten_new" --test_output=errors "$f:recordfixture_test_record"
 grep -m2 'wrote no raw file' "$RUNNER_TEMP/row.log"
-row "the binary records nothing: the ordinary target under the flag" bazel/go/record.bzl 'RECORD_SETTING: [":" + rewritten],' 'RECORD_SETTING: srcs,' --test_output=errors --//bazel/go:record=true "$f:recordfixture_test"
+row "the binary records nothing: the ordinary target under the flag" bazel/go/record.bzl "$unrewritten_old" "$unrewritten_new" --test_output=errors --//bazel/go:record=true "$f:recordfixture_test"
 grep -m2 'wrote no raw file' "$RUNNER_TEMP/row.log"
 echo "PROBE == the same two as they are"
 run "$f:recordfixture_test_record"
