@@ -1,6 +1,7 @@
 package store
 
 import (
+	"flag"
 	"fmt"
 	"maps"
 	"strings"
@@ -8,74 +9,88 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/supersedecases"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestASupersedingMigrationAgreesOnEveryDatabase(t *testing.T) {
 	t.Parallel()
 	copies := newSupersedeCopies(t)
+	embeddedAdmitted := make(chan struct{})
+	embeddedSelected := false
+	parallel := flag.Lookup("test.parallel").Value.(flag.Getter).Get().(int)
 	t.Run("the embedded set", func(t *testing.T) {
-		t.Parallel()
+		embeddedSelected = true
+		if parallel > 1 {
+			t.Parallel()
+		}
+		close(embeddedAdmitted)
 		if err := compareSupersededDatabases(t, t.Context(), migrationFiles, supersedecases.Entries, copies); err != nil {
 			t.Fatal(err)
 		}
 	})
-	for _, tc := range supersedeCraftedCases() {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			got := compareSupersededDatabases(t, t.Context(), craftedSet(tc.files), tc.entries, copies)
-			if tc.want == nil {
-				if got != nil {
-					t.Fatal(got)
+	t.Run("crafted cases", func(t *testing.T) {
+		t.Parallel()
+		if embeddedSelected {
+			testwait.Receive(t, "the embedded comparison to acquire its parallel slot", embeddedAdmitted)
+		}
+		for _, tc := range supersedeCraftedCases() {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				got := compareSupersededDatabases(t, t.Context(), craftedSet(tc.files), tc.entries, copies)
+				if tc.want == nil {
+					if got != nil {
+						t.Fatal(got)
+					}
+					return
 				}
-				return
+				if got == nil {
+					t.Fatalf("the migration set was accepted; want a failure naming %q", tc.want)
+				}
+				for _, text := range tc.want {
+					if !strings.Contains(got.Error(), text) {
+						t.Errorf("%v does not name %q", got, text)
+					}
+				}
+			})
+		}
+		t.Run("probe isolation catches rolled-back sequence mutation on original", func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			files, entries := supersedePair()
+			store := openEmptyTestStore(t)
+			if err := store.migrate(ctx, craftedSet(files)); err != nil {
+				t.Fatal(err)
 			}
+			before, err := readSupersedeState(ctx, store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tx, err := store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(ctx, "insert into t(id, body) values (nextval('probe_draw')::text, 'rolled-back')"); err != nil {
+				_ = tx.Rollback(ctx)
+				t.Fatal(err)
+			}
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			pair := supersedePairCase{
+				old:   pgmigrate.Migration{Name: "0002_old.up.sql"},
+				next:  pgmigrate.Migration{Name: "0003_new.up.sql"},
+				entry: entries["0003_new.up.sql"],
+			}
+			got := requireSupersedeState(ctx, store, before, pair, "original after rolled-back probe")
 			if got == nil {
-				t.Fatalf("the migration set was accepted; want a failure naming %q", tc.want)
+				t.Fatal("rolled-back sequence write on original database passed original-state check, want failure")
 			}
-			for _, text := range tc.want {
+			for _, text := range []string{"original-state check", "0002_old.up.sql", "0003_new.up.sql", "sequence state"} {
 				if !strings.Contains(got.Error(), text) {
 					t.Errorf("%v does not name %q", got, text)
 				}
 			}
 		})
-	}
-	t.Run("probe isolation catches rolled-back sequence mutation on original", func(t *testing.T) {
-		t.Parallel()
-		ctx := t.Context()
-		files, entries := supersedePair()
-		store := openEmptyTestStore(t)
-		if err := store.migrate(ctx, craftedSet(files)); err != nil {
-			t.Fatal(err)
-		}
-		before, err := readSupersedeState(ctx, store)
-		if err != nil {
-			t.Fatal(err)
-		}
-		tx, err := store.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(ctx, "insert into t(id, body) values (nextval('probe_draw')::text, 'rolled-back')"); err != nil {
-			_ = tx.Rollback(ctx)
-			t.Fatal(err)
-		}
-		if err := tx.Rollback(ctx); err != nil {
-			t.Fatal(err)
-		}
-		pair := supersedePairCase{
-			old:   pgmigrate.Migration{Name: "0002_old.up.sql"},
-			next:  pgmigrate.Migration{Name: "0003_new.up.sql"},
-			entry: entries["0003_new.up.sql"],
-		}
-		got := requireSupersedeState(ctx, store, before, pair, "original after rolled-back probe")
-		if got == nil {
-			t.Fatal("rolled-back sequence write on original database passed original-state check, want failure")
-		}
-		for _, text := range []string{"original-state check", "0002_old.up.sql", "0003_new.up.sql", "sequence state"} {
-			if !strings.Contains(got.Error(), text) {
-				t.Errorf("%v does not name %q", got, text)
-			}
-		}
 	})
 }
 
