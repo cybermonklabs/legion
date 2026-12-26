@@ -1,0 +1,18 @@
+{
+  "basis": "Complete retained binary declaration order in schedule-declared-tests.txt, not source-order prediction",
+  "declared_count": 1463,
+  "shard_count": 679,
+  "selection_rule": "Zero-based declaration index modulo 679 equals public shard number minus one. The unsuffixed public target is shard one.",
+  "cohort_order": ["cohort380", "cohort210"],
+  "cohorts": {
+    "cohort380": {"focus_shard": 380, "neighbor_key": "overlap_set_380", "neighbor_count": 48, "labels_file": "cohort380.txt"},
+    "cohort210": {"focus_shard": 210, "neighbor_key": "overlap_set_210", "neighbor_count": 71, "labels_file": "cohort210.txt"}
+  },
+  "focused_selected": {
+    "210": ["TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations", "TestAGapItemPastTheLinksEndCoversNoUnsentCopy"],
+    "380": ["TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt", "TestEveryReaderAnswersTheResolutionCase24hUnknownUnreachedConfirmation"]
+  },
+  "source_decision": "dispatch://INFRA-9513/comment/e7625ed5-63aa-423c-abe1-6e602ec0328e",
+  "timestamp_caveat": "dispatch://INFRA-9513/comment/8bbed304-bfbd-4c19-932c-5647ee6c1b63",
+  "historical_meaning": "Historically selected rolling candidate unions, not simultaneous process counts or proven historical live overlap. No peak-only selection and no start barrier."
+}
