@@ -29,6 +29,44 @@ _MIX_TARGET_IDENTITY_CASES = [
     "TestReplayFedRetroFamiliesSurviveReload",
 ]
 
+_SEED_CASES = [
+    "TestTheKeptDayPlansOverACopyOfTheSeedWithNoRefusal",
+]
+
+_SEED_PHASE_CASES = [
+    "TestThePhasesCopiesWriteTheReplicasOfOneItem",
+]
+
+_SEED_ROUTE_CASES = [
+    "TestTheSeedHoldsWhatTheMixsLegionHandoffAndUploadRoutesName",
+    "TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes",
+]
+
+_SEED_WRITE_CASES = [
+    "TestTheReplaysCreatesPassTheNearCopyGateAsTheDaysDid",
+    "TestTheMergesDriverStartsOnACopyOfTheSeed",
+]
+
+_SEED_DOCUMENT_CASES = [
+    "TestASeedsCopyReadsTheSeedsDocumentsAtTheDaysWeights",
+    "TestTheSeedClosesOneIssueInFiveAndWorksOneOpenIssueInFour",
+]
+
+_DURABLE_PROBE_CASES = [
+    "TestTheDurableProbeReadsTheRowsCommitFromPostgres",
+]
+
+_PART_CASES = (
+    _COPY_PROTOCOL_CASES +
+    _MIX_TARGET_IDENTITY_CASES +
+    _SEED_CASES +
+    _SEED_PHASE_CASES +
+    _SEED_ROUTE_CASES +
+    _SEED_WRITE_CASES +
+    _SEED_DOCUMENT_CASES +
+    _DURABLE_PROBE_CASES
+)
+
 # gazelle:build_tags bazel
 # gazelle:exclude loopseed_db_test.go
 # gazelle:exclude replay_seed_db_test.go
@@ -475,7 +513,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"]),
+        anchored(_PART_CASES),
     ],  # keep
     data = glob([
         "testdata/**",
@@ -1064,16 +1102,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored([
-            "TestTheKeptDayPlansOverACopyOfTheSeedWithNoRefusal",
-            "TestThePhasesCopiesWriteTheReplicasOfOneItem",
-            "TestTheSeedHoldsWhatTheMixsLegionHandoffAndUploadRoutesName",
-            "TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes",
-            "TestTheReplaysCreatesPassTheNearCopyGateAsTheDaysDid",
-            "TestTheMergesDriverStartsOnACopyOfTheSeed",
-            "TestASeedsCopyReadsTheSeedsDocumentsAtTheDaysWeights",
-            "TestTheSeedClosesOneIssueInFiveAndWorksOneOpenIssueInFour",
-        ] + _COPY_PROTOCOL_CASES + _MIX_TARGET_IDENTITY_CASES),
+        anchored(_PART_CASES),
     ],
     data = ["//packages/envoy:go_tree"],
     embed = [":loadtest_lib"],
@@ -1154,7 +1183,7 @@ go_test_part(
     of = "loadtest_mix_test",
     args = [
         "-test.run",
-        anchored(["TestTheKeptDayPlansOverACopyOfTheSeedWithNoRefusal"]),
+        anchored(_SEED_CASES),
     ],
 )
 
@@ -1164,7 +1193,7 @@ go_test_part(
     of = "loadtest_mix_test",
     args = [
         "-test.run",
-        anchored(["TestThePhasesCopiesWriteTheReplicasOfOneItem"]),
+        anchored(_SEED_PHASE_CASES),
     ],
 )
 
@@ -1174,10 +1203,7 @@ go_test_part(
     of = "loadtest_mix_test",
     args = [
         "-test.run",
-        anchored([
-            "TestTheSeedHoldsWhatTheMixsLegionHandoffAndUploadRoutesName",
-            "TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes",
-        ]),
+        anchored(_SEED_ROUTE_CASES),
     ],
 )
 
@@ -1187,10 +1213,7 @@ go_test_part(
     of = "loadtest_mix_test",
     args = [
         "-test.run",
-        anchored([
-            "TestTheReplaysCreatesPassTheNearCopyGateAsTheDaysDid",
-            "TestTheMergesDriverStartsOnACopyOfTheSeed",
-        ]),
+        anchored(_SEED_WRITE_CASES),
     ],
 )
 
@@ -1200,10 +1223,7 @@ go_test_part(
     of = "loadtest_mix_test",
     args = [
         "-test.run",
-        anchored([
-            "TestASeedsCopyReadsTheSeedsDocumentsAtTheDaysWeights",
-            "TestTheSeedClosesOneIssueInFiveAndWorksOneOpenIssueInFour",
-        ]),
+        anchored(_SEED_DOCUMENT_CASES),
     ],
 )
 
@@ -1416,7 +1436,7 @@ go_test_part(
     of = "loadtest_test",
     args = [
         "-test.run",
-        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"]),
+        anchored(_DURABLE_PROBE_CASES),
     ],
     env = {"LOADTEST_PG_TESTS": "required"},
     services = ["postgres_commit_ts"],
