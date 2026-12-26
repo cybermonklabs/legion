@@ -1320,12 +1320,11 @@ func migrateAbove(t *testing.T, store *Store, after, maxVersion int) {
 
 func applyAbove(t *testing.T, store *Store, migrations []pgmigrate.Migration, after, maxVersion int) {
 	t.Helper()
-	applyAboveWith(t, store, migrations, after, maxVersion, (*Store).applyMigration)
+	applyAboveWith(t, context.Background(), store, migrations, after, maxVersion, (*Store).applyMigration)
 }
 
-func applyAboveWith(t *testing.T, store *Store, migrations []pgmigrate.Migration, after, maxVersion int, apply func(*Store, context.Context, []pgmigrate.Migration, pgmigrate.Migration) error) {
+func applyAboveWith(t *testing.T, ctx context.Context, store *Store, migrations []pgmigrate.Migration, after, maxVersion int, apply func(*Store, context.Context, []pgmigrate.Migration, pgmigrate.Migration) error) {
 	t.Helper()
-	ctx := context.Background()
 	// The runner's own table (prepareVersionTable), bigint and identity columns included: a test
 	// that created the table as an integer would make the runner widen it, which is not what these
 	// tests are about.
@@ -1367,10 +1366,12 @@ func shippedMigrations(t testing.TB) []pgmigrate.Migration {
 const latestVersion = math.MaxInt
 
 type templateLadder struct {
-	useBaseline bool
-	migrations  func(t *testing.T) []pgmigrate.Migration
-	migrateHead func(t *testing.T, database *Store)
-	apply       func(*Store, context.Context, []pgmigrate.Migration, pgmigrate.Migration) error
+	useBaseline  bool
+	migrations   func(t *testing.T) []pgmigrate.Migration
+	migrateHead  func(t *testing.T, ctx context.Context, database *Store)
+	apply        func(*Store, context.Context, []pgmigrate.Migration, pgmigrate.Migration) error
+	buildContext func() (context.Context, context.CancelFunc, clock.Deadline)
+	opened       func(t *testing.T, database *Store)
 
 	mu    sync.Mutex
 	rungs map[int]*templateRung
@@ -1393,10 +1394,21 @@ type templateRung struct {
 // newTemplateLadder is a ladder over migrations, which has built nothing yet.
 func newTemplateLadder(migrations func(t *testing.T) []pgmigrate.Migration) *templateLadder {
 	return &templateLadder{
-		migrations: migrations,
-		apply:      (*Store).applyMigration,
-		rungs:      map[int]*templateRung{},
+		migrations:   migrations,
+		apply:        (*Store).applyMigration,
+		buildContext: templateBuildContext,
+		rungs:        map[int]*templateRung{},
 	}
+}
+
+func templateBuildContext() (context.Context, context.CancelFunc, clock.Deadline) {
+	end, bounded := testwait.MainGiveUpAt()
+	deadline := pgmigrate.DeadlineForTest(end, bounded)
+	if !bounded {
+		return context.Background(), func() {}, deadline
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), end)
+	return ctx, cancel, deadline
 }
 
 var builtFixtureMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
@@ -1415,12 +1427,12 @@ var migratedTemplates = func() *templateLadder {
 		return migrations
 	})
 	ladder.useBaseline = true
-	ladder.migrateHead = func(t *testing.T, database *Store) {
+	ladder.migrateHead = func(t *testing.T, ctx context.Context, database *Store) {
 		t.Helper()
-		if err := database.Migrate(context.Background()); err != nil {
+		if err := database.Migrate(ctx); err != nil {
 			t.Fatalf("migrate the head template using the production baseline: %v", err)
 		}
-		if _, err := database.BuildSearchIndexes(context.Background()); err != nil {
+		if _, err := database.BuildSearchIndexes(ctx); err != nil {
 			t.Fatalf("build the search indexes on the head template: %v", err)
 		}
 	}
@@ -1500,6 +1512,8 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	t.Helper()
 	published := false
 	defer func() { l.publish(rung, published) }()
+	migrationCtx, cancel, deadline := l.buildContext()
+	defer cancel()
 	from := 0
 	statement := "create database " + rung.name + " strategy file_copy"
 	if base != nil {
@@ -1520,15 +1534,18 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	if err != nil {
 		t.Fatalf("open template database %s: %v", rung.name, err)
 	}
-	database.SetLockingDeadlineForTest(pgmigrate.DeadlineForTest(testwait.MainGiveUpAt()))
+	database.SetLockingDeadlineForTest(deadline)
 	// A migration that fails ends the test here; the deferred close still lets the pool go, so a
 	// failed build leaves no connections behind for the tests after it. Close is idempotent.
-	defer database.Pool.Close()
+	defer func() { database.Pool.Close() }()
+	if l.opened != nil {
+		l.opened(t, database)
+	}
 	if l.migrateHead != nil && rung.version == latestVersion {
-		l.migrateHead(t, database)
+		l.migrateHead(t, migrationCtx, database)
 	} else if base == nil && useBaseline {
 		migrations := l.migrations(t)
-		if _, err := database.applyPending(ctx, migrations, pgmigrate.Through(rung.version)); err != nil {
+		if _, err := database.applyPending(migrationCtx, migrations, pgmigrate.Through(rung.version)); err != nil {
 			t.Fatalf("migrate the template through version %d from the baseline: %v", rung.version, err)
 		}
 		versions := make([]int64, 0, len(migrations))
@@ -1540,13 +1557,13 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 			versions = append(versions, int64(migration.Version))
 			applied = append(applied, migration.AppliedChecksum())
 		}
-		if _, err := database.Pool.Exec(ctx, `update schema_migrations m set applied_checksum = f.applied
+		if _, err := database.Pool.Exec(migrationCtx, `update schema_migrations m set applied_checksum = f.applied
 			from unnest($1::bigint[], $2::text[]) f (version, applied)
 			where m.version = f.version and m.applied_checksum is distinct from f.applied`, versions, applied); err != nil {
 			t.Fatalf("record applied checksums for the template through version %d: %v", rung.version, err)
 		}
 	} else {
-		applyAboveWith(t, database, l.migrations(t), from, rung.version, l.apply)
+		applyAboveWith(t, migrationCtx, database, l.migrations(t), from, rung.version, l.apply)
 	}
 	// Postgres refuses to copy a database a session is connected to, so the template is left
 	// with none, and refuses connections from here on so a stray one cannot make a copy fail.
