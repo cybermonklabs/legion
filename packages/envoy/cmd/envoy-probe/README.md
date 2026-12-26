@@ -92,7 +92,7 @@ Every series is by `path`, `direct` or `role`, with `other` for neither, which t
 | `envoy_probe_sends_total` | counter | Each send, by `path` and `result`: `accepted`, `refused`, `failed`, or `other`. |
 | `envoy_probe_duplicate_receipts_total` | counter | Copies of a message the probe had already received. |
 
-`testdata/served-series.txt` lists each series' `# TYPE` line, which `TestTheProbeServesEverySeriesOfItsList` holds equal to what the probe serves and writes with `-update`.
+`testdata/served-series.txt` lists each series' `# TYPE` line and the name and labels of each sample that carries labels, which `TestTheProbeServesEverySeriesOfItsList` holds equal to what the probe serves from its start and writes with `-update`; the alert rules' check (`packages/envoy/alerts/check`) reads each label matcher of `packages/envoy/alerts/delivery.rules.yaml` against it.
 
 ## Standard output
 

@@ -7,7 +7,11 @@ except the cases that BUILD.bazel reserves for other targets.
 The groups were dealt by measured run time. The parts subdivide each group by
 position, without maintaining another per-part list. The property walks take
 one part each so that their independent JetStream accounts can run in separate
-CI jobs.
+CI jobs. ARCHITECTURE_DOC_READERS, the cases that read docs/architecture.md, run
+apart in listener_docs_test, the one target with that document as data, so an
+edit of the document reruns only them. ORDER_TESTS, the exhaustive answer-order
+walks, each check their orders on every CPU, so each runs alone in a part of its
+own, where it neither starves nor is starved by the timed cases beside it.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
@@ -23,6 +27,40 @@ def listener_test_parts(name, cases, parts, services = None, case_caps = None):
             services = services,
             shared = True,
         )
+
+def listener_order_test_parts(name, cases):
+    for index, case in enumerate(cases):
+        go_test_part(
+            name = name if index == 0 else "%s_shard_%d" % (name, index + 1),
+            size = "small",
+            timeout = "short",
+            tags = ["cpu:4", "resources:memory:5000"],
+            of = "listener_test",
+            args = ["-test.run", anchored([case])],
+            deadline = 60,
+            services = [],
+            shared = True,
+        )
+
+ARCHITECTURE_DOC_READERS = [
+    "TestTheBindingMoveEstimateMissesALiveUnseenRelay",
+    "TestTheRefusalCausesAreTheDocsList",
+]
+
+ORDER_TESTS = [
+    "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterANoticeAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterAProbeAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterTwoWholeCopiesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTheRelaysOwnAcknowledgementsAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesUnderTwoFramesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesToAClientWithoutItsHostAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFrameAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfTwoCopiesUnderTwoFramesAsTheOracleDoes",
+]
 
 GROUPS = [
     [

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/metrics/metricstest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -519,9 +520,10 @@ func TestTheProbeRegistersAndReceivesWithABrokerSessionCredential(t *testing.T) 
 	}
 }
 
-// A probe serves on /metrics exactly the series of its list: each # TYPE line of its /metrics is a
-// line of testdata/served-series.txt, and each line of the file is one it serves, from its start,
-// before any send. With -update the test writes the file from what it read.
+// A probe serves on /metrics exactly the series of its list: each # TYPE line of its /metrics,
+// and the series of each sample there that carries labels, its name and labels without its value,
+// is a line of testdata/served-series.txt, and each line of the file is one it serves, from its
+// start, before any send. With -update the test writes the file from what it read.
 func TestTheProbeServesEverySeriesOfItsList(t *testing.T) {
 	t.Parallel()
 	p := startProbe(t, probeOptions{
@@ -529,15 +531,9 @@ func TestTheProbeServesEverySeriesOfItsList(t *testing.T) {
 		session: "ses_probe_series", sender: "ses_probe_series_sender", role: "probe-series", tokenFile: writeToken(t),
 	})
 	body := p.scrape(t)
-	var served []string
-	for line := range strings.Lines(body) {
-		if line = strings.TrimSpace(line); strings.HasPrefix(line, "# TYPE ") {
-			served = append(served, line)
-		}
-	}
-	slices.Sort(served)
-	if len(served) == 0 {
-		t.Fatalf("/metrics answered no # TYPE line:\n%s", body)
+	served, err := metricstest.ServedSeries(body)
+	if err != nil {
+		t.Fatalf("read /metrics: %v\n%s", err, body)
 	}
 	if *update {
 		if err := os.WriteFile(servedSeriesFile, []byte(strings.Join(served, "\n")+"\n"), 0o644); err != nil {

@@ -830,29 +830,33 @@ func (s *SessionConsumers) StreamIDAndLastSequence(ctx context.Context) (string,
 }
 
 // StreamPresence is what a reader of which stored messages the stream still holds reads of it
-// (SessionConsumers.StreamPresence): its identity, the first sequence it still holds, and how many
-// messages between that and its last sequence it no longer holds (num_deleted). Under limits
-// retention the stream discards new messages when full and its age limit removes the oldest first,
-// so only a DeleteMsg of a message inside it makes NumDeleted above 0. Under interest retention
+// (SessionConsumers.StreamPresence): its identity, the first sequence it still holds, how many
+// messages between that and its last sequence it no longer holds (num_deleted), and whether it runs
+// interest retention (Interest, from its config's retention). Under limits retention the stream
+// discards new messages when full and its age limit removes the oldest first, so only a DeleteMsg
+// of a message inside it makes NumDeleted above 0. Under interest retention
 // (ENVOY_NOTIFICATIONS_RETENTION=interest) a CI copy also leaves from inside the stream, once every
 // consumer that covers it has acknowledged it or with the last deleted consumer that wanted it.
-// The server counts every hole inside the stream in NumDeleted, whatever made it.
+// The server counts every hole inside the stream in NumDeleted, whatever made it, so under
+// interest retention NumDeleted does not tell a DeleteMsg from an acknowledgement.
 type StreamPresence struct {
 	StreamID   string
 	FirstSeq   uint64
 	NumDeleted uint64
+	Interest   bool
 }
 
-// StreamPresence reads the stream's identity, first sequence and number of messages deleted from
-// inside it from one stream read, the one every caller of streamState shares, for cmd/listener's
-// presence observer. A stream with no identity still returns the rest with ErrNoStreamID.
+// StreamPresence reads the stream's identity, first sequence, number of messages deleted from
+// inside it and retention from one stream read, the one every caller of streamState shares, for
+// cmd/listener's presence observer. A stream with no identity still returns the rest with
+// ErrNoStreamID.
 func (s *SessionConsumers) StreamPresence(ctx context.Context) (StreamPresence, error) {
 	state, err := s.streamState(ctx)
 	if err != nil {
 		return StreamPresence{}, err
 	}
 	id, err := state.streamID()
-	return StreamPresence{StreamID: id, FirstSeq: state.firstSeq, NumDeleted: state.numDeleted}, err
+	return StreamPresence{StreamID: id, FirstSeq: state.firstSeq, NumDeleted: state.numDeleted, Interest: state.interest}, err
 }
 
 func sessionConsumerTarget(sessionID string, subjects []string) (string, []string, error) {

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -9,6 +11,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -27,6 +30,8 @@ func (a *probeTerminalAnswers) NakWithDelay(delay time.Duration) error {
 	return a.SessionAcker.NakWithDelay(delay)
 }
 
+// A retained role probe must receive one terminal consumer answer, and its acknowledgement
+// must send any receipt owed by a completion that arrived through a forgotten token.
 func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 	t.Parallel()
 	const (
@@ -39,7 +44,7 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 		copies   int
 		receipts int32
 	}{
-		{reserved, 1, 0},
+		{reserved, 1, 1},
 		{withheld, 0, 0},
 		{failed, 0, 1},
 	} {
@@ -143,11 +148,8 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 	}
 }
 
-// When a takeover copies a paused relay's probe, a role message, to the role's next holder, the
-// relay forgets the probe's reply token as a pause does (reserveProbeTakeover): it writes one
-// forget record of cause pause naming the probe's sequence, and a done the session sends on the
-// copy it holds counts one done in the relay's record and answers the server nothing, so the
-// takeover's acknowledgement is the delivery's one terminal answer.
+// A taken-over probe must be forgotten with cause pause, and its late done must count once
+// without adding a second terminal consumer answer.
 func TestATakenOverProbeIsForgottenAndItsLateDoneCountsOnce(t *testing.T) {
 	t.Parallel()
 	const holder, role, key = "ses_probe_forgotten", "probe-forgotten", "legion-outbox:31"
@@ -207,4 +209,149 @@ func TestATakenOverProbeIsForgottenAndItsLateDoneCountsOnce(t *testing.T) {
 		t.Fatalf("the relay wrote %d pause forget records, want the takeover's one: %v", len(forgets), forgets)
 	}
 	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 2})
+}
+
+// A probe takeover's acknowledgement must settle the message so removal counts nothing and
+// the next floor drops it.
+func TestAProbeTakeoversAcknowledgementSettlesTheMessage(t *testing.T) {
+	t.Parallel()
+	const holder, role, key = "ses_probe_taken_ack", "probe-taken-ack", "legion-outbox:32"
+	base := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	holdRouteBounds(base.deps)
+	rig := outcomeRigOver(base)
+	rig.relays.setOwned(true)
+	session := startSessionStandIn(t, rig.url, holder, nil)
+	rig.register(t, holder)
+	item, header, _ := owedFrame(role, receiptDaemon, holder, key, false)
+	seq := storeOwed(t, rig.relayRig, holder, item, header)
+	original := session.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{original}, item)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, holder)
+	expireReceiptWait(t, rig.fake)
+	backoff := rig.fake.Now().Add(relayPauseFirst)
+	rig.fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
+	if _, _, err := rig.harness.registry.SetRole(holder+"_next", rig.harness.config.machineID, role, false); err != nil {
+		t.Fatal(err)
+	}
+	rig.fake.Set(backoff)
+	awaitAcked(t, rig.consumers, holder, seq)
+	relayPassedTo(t, rig.relayRig, session, holder)
+	if copies := copiesOf(storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)), item.EventID); copies != 1 {
+		t.Fatalf("the kept lane has %d copies of %s, want the takeover's one", copies, item.EventID)
+	}
+	rig.streamRemoved(t, seq)
+	requireCounts(t, rig.met, outcomeCounts{expirySeries(expiryStreamRemoved): 0, openReceiptsMetric: 0})
+	view := rig.restartedView(t, session, holder, consumerRegistration(holder, "epoch-2"))
+	if slices.Contains(view.kept, seq) || slices.Contains(view.identities, seq) {
+		t.Fatalf("after the restart's floor read the record holds messages %v and settled %v, want %d dropped", view.identities, view.kept, seq)
+	}
+}
+
+// A probe whose run ends before its receipt publishes must leave that receipt owed for the
+// next copy's done.
+func TestAProbesReceiptLostToItsRunsEndIsSentByTheNextCopysDone(t *testing.T) {
+	t.Parallel()
+	r := newOrderRelay(orderMessage{role: true, age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 0, notice: true}, {frame: 1}}})
+	defer close(r.abandoned)
+	whole, later := orderToken{frame: 0}, orderToken{frame: 1}
+	for _, e := range []orderEvent{
+		{kind: orderFramed, copy: 0, delivered: 1}, {kind: orderPublished, copy: 0},
+		{kind: orderFramed, copy: 1}, {kind: orderTooLarge, copy: 1}, {kind: orderPublished, copy: 1},
+		{kind: orderAnswered, answer: orderAnswer{token: whole, reply: bus.RelayReplyReceived}},
+		{kind: orderAnswered, answer: orderAnswer{token: whole, reply: bus.RelayReplyDone}},
+	} {
+		r.step(e)
+	}
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	if settled, _ := r.relays.settleProbeBeforeRewind(ended, r.run); settled {
+		t.Fatal("the probe settled on an ended run, want it left before its receipt's publish")
+	}
+	for _, e := range []orderEvent{
+		{kind: orderRestartAtFloor, priorDelivered: true},
+		{kind: orderFramed, copy: 2, delivered: 1}, {kind: orderPublished, copy: 2},
+		{kind: orderAnswered, answer: orderAnswer{token: later, reply: bus.RelayReplyReceived}},
+		{kind: orderAnswered, answer: orderAnswer{token: later, reply: bus.RelayReplyDone}},
+	} {
+		r.step(e)
+	}
+	if sent := r.receipts.Load(); sent != 1 {
+		t.Fatalf("the relay sent %d role receipts, want 1 at the next copy's done", sent)
+	}
+}
+
+// A receipt publish that fails during a restart must leave the message held so the next
+// copy's done sends its receipt.
+func TestAReceiptWhosePublishFailsDuringARestartIsSentByTheNextCopysDone(t *testing.T) {
+	t.Parallel()
+	r := newOrderRelay(orderMessage{role: true, age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 1}}})
+	defer close(r.abandoned)
+	failing := make(chan struct{})
+	var calls atomic.Int32
+	r.relays.cfg.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error {
+		if calls.Add(1) == 1 {
+			<-failing
+			return errors.New("the receipt's publish failed")
+		}
+		r.receipts.Add(1)
+		return nil
+	}
+	first, later := orderToken{frame: 0}, orderToken{frame: 1}
+	for _, e := range []orderEvent{
+		{kind: orderFramed, copy: 0, delivered: 1}, {kind: orderPublished, copy: 0},
+		{kind: orderAnswered, answer: orderAnswer{token: first, reply: bus.RelayReplyReceived}},
+	} {
+		r.step(e)
+	}
+	r.answer(orderEvent{kind: orderAnswered, answer: orderAnswer{token: first, reply: bus.RelayReplyDone}})
+	m := r.relays
+	m.forget(r.run, relayForgetOther)
+	r.created = r.created.Add(time.Minute)
+	r.run.consumerCreated = r.created
+	m.relayStarted(r.run, r.start(true, true))
+	r.framed(1, 1)
+	r.flight.attempt.result <- nil
+	if err := <-r.flight.done; err != nil {
+		t.Fatalf("publish the copy framed after the restart: %v", err)
+	}
+	close(failing)
+	m.lines.Wait()
+	for _, e := range []orderEvent{
+		{kind: orderAnswered, answer: orderAnswer{token: later, reply: bus.RelayReplyReceived}},
+		{kind: orderAnswered, answer: orderAnswer{token: later, reply: bus.RelayReplyDone}},
+	} {
+		r.step(e)
+	}
+	if sent := r.receipts.Load(); sent != 1 {
+		t.Fatalf("the relay stored %d role receipts after %d publishes, want 1 at the next copy's done", sent, calls.Load())
+	}
+}
+
+// A nak through a token forgotten while its receipt is owed again must still count.
+func TestANakToACopyForgottenWhileItsReceiptIsOwedAgainCounts(t *testing.T) {
+	t.Parallel()
+	r := newOrderRelay(orderMessage{role: true, age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 1}}})
+	defer close(r.abandoned)
+	var calls atomic.Int32
+	r.relays.cfg.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error {
+		if calls.Add(1) == 1 {
+			return errors.New("the receipt's publish failed")
+		}
+		r.receipts.Add(1)
+		return nil
+	}
+	first, retry := orderToken{frame: 0}, orderToken{frame: 1}
+	for _, e := range []orderEvent{
+		{kind: orderFramed, copy: 0, delivered: 1}, {kind: orderPublished, copy: 0},
+		{kind: orderAnswered, answer: orderAnswer{token: first, reply: bus.RelayReplyReceived}},
+		{kind: orderAnswered, answer: orderAnswer{token: first, reply: bus.RelayReplyDone}},
+		{kind: orderFramed, copy: 1, delivered: 2}, {kind: orderPublished, copy: 1},
+		{kind: orderRestart, priorDelivered: true},
+		{kind: orderAnswered, answer: orderAnswer{token: retry, reply: bus.RelayReplyNak}},
+	} {
+		r.step(e)
+	}
+	if got := r.counts(); got.nak != 1 || got.done != 1 {
+		t.Fatalf("the relay counted %d naks and %d completions, want the forgotten copy's one nak and the one completion", got.nak, got.done)
+	}
 }

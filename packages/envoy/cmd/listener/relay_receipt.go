@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const relayReceiptPublishBound = 10 * time.Second
@@ -21,15 +22,45 @@ const (
 	roleReceiptAgainLine     = "listener receipt of a role message not stored; the session is sent the frame again"
 )
 
-func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFrame) time.Time {
-	sessionID := frame.run.sessionID
-	receipt, msgID, daemon := keptRoleReceipt(frame.receipt, frame.item, sessionID, frame.storedAt, m.clk().Now())
-	attrs := []slog.Attr{slog.String("role", frame.receipt.Role), slog.String("event_id", frame.item.EventID),
-		slog.String("source_session", frame.item.SourceSession), slog.String("holder", sessionID),
-		slog.String("receipt", frame.receipt.ID), slog.Uint64("delivered", frame.delivered)}
+type relayRoleReceipt struct {
+	owed      bus.KeptReceipt
+	item      contracts.Envelope
+	storedAt  time.Time
+	delivered uint64
+}
+
+type roleReceiptResult uint8
+
+const (
+	roleReceiptStored roleReceiptResult = iota
+	roleReceiptRefused
+	roleReceiptNotStored
+	roleReceiptAgain
+)
+
+func (r roleReceiptResult) label() string {
+	switch r {
+	case roleReceiptStored:
+		return "stored"
+	case roleReceiptRefused:
+		return "refused"
+	}
+	return "not_stored"
+}
+
+func (m *sessionRelays) settleOwedReceipt(parent context.Context, sessionID string, record *relayRecord, identity *relayIdentity, owed *relayRoleReceipt, frame *relayFrame) time.Time {
+	receipt, msgID, daemon := keptRoleReceipt(owed.owed, owed.item, sessionID, owed.storedAt, m.clk().Now())
+	delivered := owed.delivered
+	if frame != nil {
+		delivered = frame.delivered
+	}
+	attrs := []slog.Attr{slog.String("role", owed.owed.Role), slog.String("event_id", owed.item.EventID),
+		slog.String("source_session", owed.item.SourceSession), slog.String("holder", sessionID),
+		slog.String("receipt", owed.owed.ID), slog.Uint64("delivered", delivered)}
+	result := roleReceiptRefused
 	err := errors.New("the message's sender is no Legion daemon's session, so its receipt has no report subject")
 	if daemon {
-		err = deadLetterRefusal(frame.item.SourceSession, receipt)
+		err = deadLetterRefusal(owed.item.SourceSession, receipt)
 	}
 	if daemon && err == nil {
 		ctx, cancel := clock.WithShownTimeout(m.clk(), parent, relayReceiptPublishBound)
@@ -37,26 +68,55 @@ func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFr
 		cancel()
 		switch {
 		case err == nil:
-			m.cfg.roleReceipts.Inc([2]string{"result", "stored"})
-			m.logger.Info(roleReceiptStoredLine, attrs...)
-			m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
-			return time.Time{}
-		case !forwardRefused(err) && frame.delivered < relayReceiptDeliveries:
-			m.logger.Warn(roleReceiptAgainLine, append(attrs, slog.String("error", err.Error()))...)
-			delay := relayNakDelayFor(m.nakDelay, frame.delivered)
-			m.answerConsumer(frame, bus.RelayReplyNak, frame.acker.NakWithDelay(delay))
-			return m.clk().Now().Add(delay)
+			result = roleReceiptStored
 		case !forwardRefused(err):
-			m.cfg.roleReceipts.Inc([2]string{"result", "not_stored"})
-			m.logger.Warn(roleReceiptNotStoredLine, append(attrs, slog.String("error", err.Error()))...)
-			m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
-			return time.Time{}
+			result = roleReceiptNotStored
 		}
 	}
-	m.cfg.roleReceipts.Inc([2]string{"result", "refused"})
-	m.logger.Error(roleReceiptRefusedLine, append(attrs, slog.String("error", err.Error()))...)
-	m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
+	m.framesMu.Lock()
+	counted, answer := m.receiptResultLocked(record, identity, frame, result)
+	m.framesMu.Unlock()
+	switch counted {
+	case roleReceiptAgain:
+		m.logger.Warn(roleReceiptAgainLine, append(attrs, slog.String("error", err.Error()))...)
+	case roleReceiptStored:
+		m.logger.Info(roleReceiptStoredLine, attrs...)
+	case roleReceiptRefused:
+		m.logger.Error(roleReceiptRefusedLine, append(attrs, slog.String("error", err.Error()))...)
+	case roleReceiptNotStored:
+		m.logger.Warn(roleReceiptNotStoredLine, append(attrs, slog.String("error", err.Error()))...)
+	}
+	if counted != roleReceiptAgain {
+		m.cfg.roleReceipts.Inc([2]string{"result", counted.label()})
+	}
+	switch answer {
+	case bus.RelayReplyDone:
+		m.ackFrame(frame)
+	case bus.RelayReplyNak:
+		delay := relayNakDelayFor(m.nakDelay, frame.delivered)
+		m.answerConsumer(frame, bus.RelayReplyNak, frame.acker.NakWithDelay(delay))
+		return m.clk().Now().Add(delay)
+	}
 	return time.Time{}
+}
+
+func roleReceiptItem(item contracts.Envelope) contracts.Envelope {
+	kept := contracts.Envelope{EventID: item.EventID, Source: item.Source, SourceSession: item.SourceSession,
+		KeptAt: item.KeptAt, PayloadSummary: item.PayloadSummary}
+	if item.Source == "dispatch" {
+		kept.Payload = item.Payload
+	}
+	return kept
+}
+
+func (m *sessionRelays) ackFrame(frame *relayFrame) {
+	err := frame.acker.Ack()
+	if err == nil {
+		m.framesMu.Lock()
+		m.acknowledgedLocked(frame.relay, frame.identity)
+		m.framesMu.Unlock()
+	}
+	m.answerConsumer(frame, bus.RelayReplyDone, err)
 }
 
 func (m *sessionRelays) answerConsumer(frame *relayFrame, reply string, err error) {

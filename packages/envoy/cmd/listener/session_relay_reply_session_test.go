@@ -281,7 +281,7 @@ func TestAReplyNamingAnotherSessionMovesNoFrame(t *testing.T) {
 	run := &relayRun{sessionID: "ses_two", outstanding: map[string]*relayFrame{}}
 	acker := &countingAcker{}
 	const token = "TOKENOFTHEFRAMEOFSESTWO234"
-	frame := &relayFrame{run: run, acker: acker, sentAt: fake.Now(), delivered: 1}
+	frame := &relayFrame{run: run, acker: acker, sentAt: fake.Now(), delivered: 1, whole: &relayToken{}}
 	relays.frames[token] = frame
 	run.outstanding[token] = frame
 	forge := func(word string) {
@@ -347,7 +347,7 @@ func TestAReplyWithATokenPastItsSessionIDMovesNoFrameAndLogsNothing(t *testing.T
 	run := &relayRun{sessionID: "ses_two", outstanding: map[string]*relayFrame{}}
 	acker := &countingAcker{}
 	const token = "TOKENOFTHEFRAMEOFSESTWO234"
-	frame := &relayFrame{run: run, acker: acker, sentAt: time.Now(), delivered: 1}
+	frame := &relayFrame{run: run, acker: acker, sentAt: time.Now(), delivered: 1, whole: &relayToken{}}
 	relays.frames[token] = frame
 	run.outstanding[token] = frame
 
@@ -390,7 +390,7 @@ func TestANakGapReMarkRunsOffTheReceiptCallback(t *testing.T) {
 	frameFor := func(relays *sessionRelays, sessionID, token, gapMark string) *countingAcker {
 		run := &relayRun{sessionID: sessionID, outstanding: map[string]*relayFrame{}}
 		acker := &countingAcker{}
-		frame := &relayFrame{run: run, acker: acker, sentAt: time.Now(), delivered: 1, gapMark: gapMark}
+		frame := &relayFrame{run: run, acker: acker, sentAt: time.Now(), delivered: 1, gapMark: gapMark, whole: &relayToken{}}
 		relays.framesMu.Lock()
 		relays.frames[token] = frame
 		run.outstanding[token] = frame
@@ -524,7 +524,7 @@ func TestTwoReMarksOfOneSessionDoNotRunAtOnce(t *testing.T) {
 	const sessionID = "ses_remark_serial"
 	frameFor := func(token string) {
 		run := &relayRun{sessionID: sessionID, outstanding: map[string]*relayFrame{}}
-		frame := &relayFrame{run: run, acker: &countingAcker{}, sentAt: time.Now(), delivered: 1, gapMark: "a-gap-mark"}
+		frame := &relayFrame{run: run, acker: &countingAcker{}, sentAt: time.Now(), delivered: 1, gapMark: "a-gap-mark", whole: &relayToken{}}
 		relays.framesMu.Lock()
 		relays.frames[token] = frame
 		run.outstanding[token] = frame

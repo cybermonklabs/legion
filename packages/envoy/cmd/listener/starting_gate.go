@@ -76,7 +76,7 @@ func isListRead(r *http.Request) bool {
 }
 
 func v1API(auth listenerAPIAuth, gate *startingGate) http.Handler {
-	return recordMessageRequests(auth.logger, gate.ahead(apiAuth(auth, gate)))
+	return auth.refusals.countUncaused(auth.logger, recordMessageRequests(auth.logger, gate.ahead(apiAuth(auth, gate))))
 }
 
 func readyzHandler(gate *startingGate, served *atomic.Pointer[listenerDeps]) http.HandlerFunc {

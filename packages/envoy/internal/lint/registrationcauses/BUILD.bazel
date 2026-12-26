@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "registrationcauses",
+    srcs = ["registrationcauses.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/registrationcauses",
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
+    deps = [
+        "//packages/envoy/internal/lint/internal/astread",
+        "//packages/envoy/internal/lint/internal/report",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "registrationcauses_test",
+    size = "small",
+    srcs = ["registrationcauses_test.go"],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":registrationcauses",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

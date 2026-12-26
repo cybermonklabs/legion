@@ -1,0 +1,89 @@
+kind: Fixed
+body: |-
+  The session listener's delivery counts follow the session client's entries by the client's own
+  answers: an entry of a message is open from the first `received`, or `done` with no `received`
+  before it, of any of its copies until the client's own `done` or nak to it, and a `progress` or a
+  nak is no first answer. The entry's first `done` decides by the copy it goes to, so a `done` to a
+  whole copy counts the completion and sends the sender's role receipt, and a `done` to the notice
+  sent in a too-large message's place counts one `too_large` refusal, closes the open receipt with
+  no completion and sends no role receipt; later answers of that entry count nothing. The edge's
+  withheld answers open and close no entry, so the entry's `done` counts the host's completion even
+  after a withheld `done` settled the message, and any settlement, a withheld `done` included,
+  closes the open receipt. A copy whose first answer comes while no entry is open is a new delivery
+  to the host: it counts the receipt the relay had not counted for the message, the completion, and
+  the role receipt it owes. A whole copy's `done` through a forgotten reply token leaves its role
+  receipt to the message's next acknowledgement: its next live frame, a pause probe's settlement,
+  or an acknowledgement outside a frame's answer such as a role takeover's, or the record's drop of
+  the message at a floor or at a removal that counts no expiry; it sends the receipt at once, with
+  no acknowledgement, where the relay already acknowledged the message, and gives up a failure of
+  that publish at once. The relay claims one role receipt at a time, and a `done` while its publish
+  runs is acknowledged at once and sends no second receipt. The publish's result reads the message
+  as it stands then, so a message another path acknowledged meanwhile is not naked for a retryable
+  failure. The counter records terminal outcomes only: acknowledged storage, permanent refusal,
+  or unconfirmed storage when the relay gives up. A retry uses the same receipt id; JetStream
+  suppresses a second stored copy within its duplicate window even when the first publish's
+  acknowledgement was lost. A `too_large` refusal now counts when the notice settles the
+  message, or at the relay's end for a notice still unanswered, not at the notice's publish; a nak
+  of a notice, the edge's withheld nak included, counts a nak and no refusal. A copy sent after the
+  session's nak counts in `nak` until the relay acknowledges the message with `Ack()`, at a frame's
+  answer or at any of its own acknowledgements of a message it holds, which a role receipt whose
+  publish failed does not do, and the copy after the edge's withheld nak to a whole copy counts as
+  `redelivered`. A completed message keeps its record and its forgotten reply tokens until the
+  relay acknowledges it and owes no role receipt, whichever came last, or until a floor passes it,
+  which drops a completed message whatever its client entry, and an ack floor past a settled
+  message with no completion drops it only once no client entry of it is open; a registration of a new
+  delivery epoch with a new receiver, a new client instance, closes the session's open entries.
+  An acknowledgement the relay sends outside a frame's answer, for a role takeover's copy to the
+  kept lane or an absent CI copy, also settles the message: it closes the open receipt, and the
+  floor drops the message once no client entry of it is open, so a client's later `done` counts.
+  The four forgotten reply tokens a message keeps are only those whose publish succeeded: a
+  notice-only frame keeps one, a token whose publish is in flight waits outside the four, and a
+  copy or notice whose publish failed keeps no reply token unless an answer to it came first, which
+  proves the copy was sent and counts it once in `sent`, though a hand-over still gives its message
+  back; a nak through a forgotten token counts once, and the edge's answer to one probe copy keeps
+  the token answerable for the session's answers to another. A `done` that carries only
+  `Envoy-Relay-Withheld: true` counts a refusal under `other` and makes no role receipt owed,
+  though a withheld `done` to a live frame sends one a completion already left owed. A copy framed
+  after a message's role receipt went out sends none again, and a role receipt whose publish failed
+  for a reason that can pass, or that a pause probe did not settle, stays owed to the next `done`.
+  A message stays in the awaiting and oldest-owed gauges, and counts a `stream_removed` expiry if
+  the stream removes it before the relay acknowledged it, while a client entry of it is open with
+  no completion counted, even where no publish of it returned, and, once settled with no
+  completion, while a whole copy the relay published under a reply token it still holds has no
+  first answer of the client's, whatever the edge answered; a message that leaves the stream after
+  the relay's acknowledgement counts no `stream_removed` and stays in the gauges until its record
+  drops, but the presence observer spends no read on a message the relay acknowledged and does not
+  count it in `envoy_session_delivery_presence_backlog`, so the read of an unacknowledged message
+  behind it is not held back. A live answer that retires a frame holding both a whole copy's and
+  its notice's token keeps the other token answerable as a forgotten one. A probe whose retained
+  notice reply has retired creates a fresh answerable token before publishing the notice again,
+  so a failed resend leaves no false refusal and a successful resend still accepts the client's answer.
+  The relay's acknowledgement of a copy the listener withholds itself settles the message as every
+  other acknowledgement does, so the session's later `done` to the open entry counts the
+  completion. A `received` counted after the relay acknowledged the message counts its receipt and
+  leaves no receipt open. A floor past a completed message drops it whatever client entry of it is
+  open, and the stream's removal of a message no copy of which was sent drops it with no count. A
+  new client instance's registration also clears the first answers of the closed entries' reply
+  tokens, so pi-envoy's `done` to a copy it answered `received` before registering counts the
+  completion.
+  A registration refused because it changes its principal without the recorded key or proof counts
+  under `registration_continuity` in `envoy_registrations_refused_total`, and an answer of status
+  400 or above that the registration route writes with no cause counted counts once under `other`,
+  with a WARN naming the route and the status. An oversized chunked registration receives its 413
+  before the client finishes uploading, with one `body_too_large` refusal and no fallback `other`.
+  Under interest retention
+  of `ENVOY_NOTIFICATIONS`, which the listener reads from the stream's own configuration, the
+  presence observer reads no single stored message: an owed message that a `DeleteMsg` or a subject
+  purge removes from inside the stream counts `expired{reason="stream_removed"}` once the stream's
+  first sequence passes it.
+  A first-handling proof write that fails logs its storage error with the session and event.
+  Dispatch's heads-read lint recognizes a separately registered composed statement only where its
+  owner references it directly with no indirect alternate path. It rejects alias and re-export
+  registrations even with private owners, while retaining canonical wrapper ownership and
+  independent statement-bypass diagnostics. Its dependency graph isolates sibling initializers,
+  follows omitted const initializers and retains repeated statement-field references, including
+  fields discovered in initializers assigned to blank names without contaminating sibling reads.
+  The stored-history scalar query is unchanged.
+time: 2026-12-24T03:45:00Z
+custom:
+  Issue: INFRA-8516

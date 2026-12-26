@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -52,36 +54,53 @@ func docsRefusalCauses(t *testing.T, doc string) map[registrationRefusal]bool {
 	return listed
 }
 
-// The list docs/architecture.md's "Registration refusals" holds between its markers is the
-// causes the code names (registrationRefusalCauses), each marked fault-only exactly where the code
-// marks it (faultOnlyRefusals): a cause on one side alone, or one whose marks differ, fails,
-// naming it.
+// The list docs/architecture.md's "Registration refusals" holds between its markers is
+// registrationRefusalCauses and other, the cause labels of envoy_registrations_refused_total; the
+// code rule registrationcauses (internal/lint) holds the slice to every refusal cause the
+// listener's code declares or writes as a constant, and other counts the rest. Each is marked
+// fault-only exactly where the code marks it (faultOnlyRefusals), so other is not. A cause on one
+// side alone, or one whose marks differ, fails, naming it. Control: the docs list with a cause of
+// registrationRefusalCauses left out fails, naming that cause.
 func TestTheRefusalCausesAreTheDocsList(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(architectureDoc)
 	if err != nil {
 		t.Fatalf("read %s: %v", architectureDoc, err)
 	}
+	labels := append(slices.Clone(registrationRefusalCauses), metrics.Other)
 	listed := docsRefusalCauses(t, string(raw))
-	for _, cause := range registrationRefusalCauses {
+	for _, differs := range refusalCausesDiffer(listed, labels) {
+		t.Error(differs)
+	}
+	t.Run("control", func(t *testing.T) {
+		t.Parallel()
+		left := registrationRefusalCauses[len(registrationRefusalCauses)-1]
+		without := maps.Clone(listed)
+		delete(without, left)
+		differs := refusalCausesDiffer(without, labels)
+		if !slices.ContainsFunc(differs, func(line string) bool { return strings.Contains(line, "cause "+string(left)+",") }) {
+			t.Errorf("the docs list with %s left out failed nothing that names it: %q", left, differs)
+		}
+	})
+}
+
+func refusalCausesDiffer(listed map[registrationRefusal]bool, causes []registrationRefusal) []string {
+	var differs []string
+	for _, cause := range causes {
 		faultOnly, documented := listed[cause]
 		switch {
 		case !documented:
-			t.Errorf("cause %s is in the code and not in the docs list of %s", cause, architectureDoc)
+			differs = append(differs, fmt.Sprintf("cause %s, a label of %s, is not in the docs list of %s", cause, registrationsRefusedMetric, architectureDoc))
 		case faultOnly != cause.faultOnly():
-			t.Errorf("cause %s is marked fault-only %t in the docs list and %t in the code", cause, faultOnly, cause.faultOnly())
+			differs = append(differs, fmt.Sprintf("cause %s is marked fault-only %t in the docs list and %t in the code", cause, faultOnly, cause.faultOnly()))
 		}
 	}
 	for cause := range listed {
-		if !slices.Contains(registrationRefusalCauses, cause) {
-			t.Errorf("cause %s is in the docs list of %s and not in the code", cause, architectureDoc)
+		if !slices.Contains(causes, cause) {
+			differs = append(differs, fmt.Sprintf("cause %s is in the docs list of %s and is no label of %s", cause, architectureDoc, registrationsRefusedMetric))
 		}
 	}
-	for _, cause := range faultOnlyRefusals {
-		if !slices.Contains(registrationRefusalCauses, cause) {
-			t.Errorf("cause %s is marked fault-only and is no cause of registrationRefusalCauses", cause)
-		}
-	}
+	return differs
 }
 
 // A refusal of another route, by the startup gate or the auth middleware that serve every /v1

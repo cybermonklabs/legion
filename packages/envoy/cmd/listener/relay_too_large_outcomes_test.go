@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -86,11 +87,10 @@ func (want outcomeCounts) of(series ...string) outcomeCounts {
 	return picked
 }
 
-// A notice the session answers received and then done counts one copy sent and the relay's one
-// refusal of the message under too_large once it went out, before the session answers anything,
-// and still one while the session has answered received alone; the session's received and its
-// done count no receipt and no completion, and the done lets the message go, so no receipt is open
-// and no message awaits one.
+// A notice the session answers received and then done counts one copy sent, and its one refusal
+// under too_large only at the done that settles the message: none while the notice is out or
+// answered received alone. The session's received and its done count no receipt and no
+// completion, and the done lets the message go, so no receipt is open and no message awaits one.
 //
 // A fence reads each answer: a later message's frame, which the stand-in answers on the same
 // connection after its answer to the notice, so the relay reads it after that answer (onReply runs
@@ -102,14 +102,14 @@ func TestATooLargeNoticeAnsweredDoneCountsOneRefusalAndNoReceipt(t *testing.T) {
 	rig := newTooLargeOutcomeRig(t, "ses_too_large_outcome_done")
 	met := rig.counted.met
 	notice := rig.notice(t)
-	sent := rig.after(outcomeCounts{sentOutcome: 1, refusedOutcome: 1, tooLargeRefusal: 1, awaitingReceiptMetric: 1})
+	sent := rig.after(outcomeCounts{sentOutcome: 1, awaitingReceiptMetric: 1})
 	awaitCounts(t, met, sent.of(sentOutcome))
 	requireCounts(t, met, sent)
 
 	rig.standIn.reply(notice, bus.RelayReplyReceived)
 	fence, _ := rig.storeNext(t)
 	rig.standIn.reply(fence, bus.RelayReplyDone)
-	received := rig.after(outcomeCounts{sentOutcome: 2, receivedOutcome: 1, doneOutcome: 1, refusedOutcome: 1, tooLargeRefusal: 1, awaitingReceiptMetric: 1})
+	received := rig.after(outcomeCounts{sentOutcome: 2, receivedOutcome: 1, doneOutcome: 1, awaitingReceiptMetric: 1})
 	awaitCounts(t, met, received.of(sentOutcome, doneOutcome))
 	requireCounts(t, met, received)
 
@@ -122,16 +122,16 @@ func TestATooLargeNoticeAnsweredDoneCountsOneRefusalAndNoReceipt(t *testing.T) {
 
 // A nak of the notice has the server deliver the message again, so the relay sends the notice again,
 // and the done to that notice lets the message go: two copies of the message sent, the second
-// counting in the nak and not as a redelivery, one nak, and one refusal under too_large however
-// often the notice goes out. The redelivery is the server's own timer (NakWithDelay), which
-// shortenEdgeNakLadder shortens. requireSettledBeforeFence reads the done, behind a fence whose
-// frame is a copy sent, its receipt received and its completion done.
+// counting in the nak and not as a redelivery, one nak, and one refusal under too_large, counted at
+// that done: the nak'd notice counts none. The redelivery is the server's own timer
+// (NakWithDelay), which shortenEdgeNakLadder shortens. requireSettledBeforeFence reads the done,
+// behind a fence whose frame is a copy sent, its receipt received and its completion done.
 func TestANakedTooLargeNoticeCountsOneNakAndOneRefusalForTwoCopies(t *testing.T) {
 	t.Parallel()
 	rig := newTooLargeOutcomeRig(t, "ses_too_large_outcome_nak", func(counted *outcomeRig) { shortenEdgeNakLadder(counted.relays) })
 	met := rig.counted.met
 	first := rig.notice(t)
-	sent := rig.after(outcomeCounts{sentOutcome: 1, refusedOutcome: 1, tooLargeRefusal: 1, awaitingReceiptMetric: 1})
+	sent := rig.after(outcomeCounts{sentOutcome: 1, awaitingReceiptMetric: 1})
 	awaitCounts(t, met, sent.of(sentOutcome))
 	requireCounts(t, met, sent)
 
@@ -141,7 +141,7 @@ func TestANakedTooLargeNoticeCountsOneNakAndOneRefusalForTwoCopies(t *testing.T)
 		t.Fatalf("the notice sent again after the nak carries stream sequence %d, %s %q and reply %q (the first notice's %q), want the message's own %d, delivery 2 and a reply of its own",
 			again.seq, bus.RelayHeaderDelivered, delivered, again.msg.Reply, first.msg.Reply, rig.bandSeq)
 	}
-	naked := rig.after(outcomeCounts{sentOutcome: 2, nakOutcome: 1, refusedOutcome: 1, tooLargeRefusal: 1, awaitingReceiptMetric: 1})
+	naked := rig.after(outcomeCounts{sentOutcome: 2, nakOutcome: 1, awaitingReceiptMetric: 1})
 	awaitCounts(t, met, naked.of(sentOutcome))
 	requireCounts(t, met, naked)
 
@@ -153,27 +153,20 @@ func TestANakedTooLargeNoticeCountsOneNakAndOneRefusalForTwoCopies(t *testing.T)
 }
 
 // An edge socket that holds a notice it cannot show to be the message's answers it nak, marked
-// withheld under the hold's reason (relaySocket.withhold), and that answer can reach the relay
-// after the notice's publish and before sendFrame counts the message's refusal. It is the message's
-// too_large refusal all the same: one refusal, under too_large and none under other, and no receipt,
-// completion or nak; the relay's own count after it counts nothing more. The relay's logger holds
-// the relay at the notice's WARN line, which publishTooLargeNotice writes after the publish and
-// before sendFrame counts (pausedLine), until the marked nak has counted; the copy sent, counted
-// once the publish returns after the count, fences the relay's own count. The relay sends the
-// message again no sooner than relayNakDelayMax, 30 s, after the nak, its nak delay set past that
-// cap (relayNakDelayFor), and the row reads its last count within about a second of the nak (five
-// runs of the row took 3.9 s), so the copies sent are the row's alone.
-func TestAHeldNoticeAnsweredBeforeItsRefusalCountsIsATooLargeRefusal(t *testing.T) {
+// withheld under the hold's reason (relaySocket.withhold). That is a nak of the notice: one nak, no
+// refusal under too_large or under the hold's reason, which no reason list names, so it would
+// count under other, and no receipt or completion; the copy sent after it decides the message. The
+// relay sends the message again no sooner than relayNakDelayMax, 30 s, after the nak, its nak delay
+// set past that cap (relayNakDelayFor), so the row's counts hold no second copy. A fence reads the
+// answer: a later message's frame, which the stand-in answers done alone on the same connection
+// after the held answer, so the relay reads it after that answer (onReply runs one at a time); the
+// fence's frame is a copy sent, its receipt received and its completion done. Control: the
+// notice's marked answer read as a withheld refusal under the hold's reason counts one under other
+// and no nak.
+func TestAHeldNoticesMarkedNakCountsANakAndNoRefusal(t *testing.T) {
 	t.Parallel()
-	var paused *pausedLine
-	rig := newTooLargeOutcomeRig(t, "ses_too_large_outcome_held", func(counted *outcomeRig) {
-		paused = newPausedLine(t, counted.harness.logs, "session relay sent a notice in place of a message too large to relay")
-		counted.relays.logger = logging.NewWithWriter("test-machine", paused)
-		counted.relays.nakDelay = time.Hour
-	})
+	rig := newTooLargeOutcomeRig(t, "ses_too_large_outcome_held", func(counted *outcomeRig) { counted.relays.nakDelay = time.Hour })
 	met := rig.counted.met
-	testwait.Receive(t, "the relay held at its notice's WARN line", paused.reached)
-	requireCounts(t, met, rig.after(nil).of(refusedOutcome))
 	notice := rig.notice(t)
 	held := &natsgo.Msg{Subject: notice.msg.Reply, Header: natsgo.Header{}, Data: []byte(bus.RelayReplyNak)}
 	held.Header.Set(relayHeaderAnswer, relayAnswerWithheld)
@@ -181,19 +174,12 @@ func TestAHeldNoticeAnsweredBeforeItsRefusalCountsIsATooLargeRefusal(t *testing.
 	if err := rig.standIn.conn.PublishMsg(held); err != nil {
 		t.Fatalf("answer the notice as a holding edge socket does: %v", err)
 	}
-	answered := rig.after(outcomeCounts{refusedOutcome: 1, tooLargeRefusal: 1})
-	answered[refusalSeries(metrics.Other)] = 0
-	testwait.Until(t, "the marked nak's refusal to count under a reason", func() (float64, bool) {
-		counted := seriesValue(t, met, tooLargeRefusal) + seriesValue(t, met, refusalSeries(metrics.Other))
-		return counted, counted >= 1
-	})
-	requireCounts(t, met, answered.of(refusedOutcome, tooLargeRefusal, refusalSeries(metrics.Other), receivedOutcome, doneOutcome, nakOutcome))
-
-	paused.letGo()
-	counted := rig.after(outcomeCounts{sentOutcome: 1, refusedOutcome: 1, tooLargeRefusal: 1})
-	counted[refusalSeries(metrics.Other)] = 0
-	awaitCounts(t, met, counted.of(sentOutcome))
-	requireCounts(t, met, counted.of(sentOutcome, refusedOutcome, tooLargeRefusal, refusalSeries(metrics.Other), receivedOutcome, doneOutcome, nakOutcome, redeliveredOutcome))
+	fence, _ := rig.storeNext(t)
+	rig.standIn.reply(fence, bus.RelayReplyDone)
+	want := rig.after(outcomeCounts{sentOutcome: 2, receivedOutcome: 1, doneOutcome: 1, nakOutcome: 1, awaitingReceiptMetric: 1})
+	want[refusalSeries(metrics.Other)] = 0
+	awaitCounts(t, met, want.of(sentOutcome, doneOutcome))
+	requireCounts(t, met, want)
 }
 
 // A message too large to frame that is the first frame after a gap goes out as its notice under
@@ -232,10 +218,10 @@ func TestAGapCarriedByATooLargeNoticeCountsOneGapNotice(t *testing.T) {
 	requireCounts(t, rig.met, want)
 }
 
-// A done to a notice a pause forgot counts nothing more: the relay counted its refusal of the
-// message at the notice's publish, and the done, which reaches the relay under the notice's token
-// kept beside the frame's (forgottenLocked), only lets the message go in its record, so it no
-// longer awaits a receipt.
+// A done to a notice a pause forgot settles the message through the notice's token kept beside the
+// frame's (forgottenLocked), and counts the message's one refusal under too_large there: none
+// before it, while the notice was out and answered received alone. It counts no receipt or
+// completion, and the message no longer awaits a receipt.
 //
 // The session answers the notice and a later message, the held message, received, and a third
 // message done, its receipt and its completion, which shows the relay read both receipts before
@@ -244,7 +230,7 @@ func TestAGapCarriedByATooLargeNoticeCountsOneGapNotice(t *testing.T) {
 // record names the message's stream sequence. The session then answers done to the notice and to
 // the held message, on the same connection and in that order; the held message's done, a completion
 // on a forgotten token that closes the one open receipt, shows the relay read the notice's done.
-func TestALateDoneToAForgottenTooLargeNoticeCountsNothingMore(t *testing.T) {
+func TestALateDoneToAForgottenTooLargeNoticeCountsItsRefusal(t *testing.T) {
 	t.Parallel()
 	var lines *cmdtest.LockedBuffer
 	rig := newTooLargeOutcomeRig(t, "ses_too_large_outcome_forgotten", func(counted *outcomeRig) { _, lines = withRelayLog(t, counted) })
@@ -255,7 +241,7 @@ func TestALateDoneToAForgottenTooLargeNoticeCountsNothingMore(t *testing.T) {
 	rig.standIn.reply(held, bus.RelayReplyReceived)
 	fence, _ := rig.storeNext(t)
 	rig.standIn.reply(fence, bus.RelayReplyDone)
-	received := rig.after(outcomeCounts{sentOutcome: 3, receivedOutcome: 2, doneOutcome: 1, refusedOutcome: 1, tooLargeRefusal: 1, openReceiptsMetric: 1, awaitingReceiptMetric: 1})
+	received := rig.after(outcomeCounts{sentOutcome: 3, receivedOutcome: 2, doneOutcome: 1, openReceiptsMetric: 1, awaitingReceiptMetric: 1})
 	awaitCounts(t, met, received.of(sentOutcome, doneOutcome))
 	requireCounts(t, met, received)
 
@@ -273,4 +259,85 @@ func TestALateDoneToAForgottenTooLargeNoticeCountsNothingMore(t *testing.T) {
 	done := rig.after(outcomeCounts{sentOutcome: 4, receivedOutcome: 2, doneOutcome: 2, refusedOutcome: 1, tooLargeRefusal: 1, awaitingReceiptMetric: 1})
 	awaitCounts(t, met, done.of(openReceiptsMetric))
 	requireCounts(t, met, done)
+}
+
+// A notice counts its message's too_large refusal at the relay's end only while a notice the relay
+// sent is still unanswered and nothing settled the message; the end here is the session's move to
+// another machine (not_ours), which also takes the message off the awaited count. The relay's nak
+// delay, set past relayNakDelayMax, keeps the server's next copy 30 s off, so none comes before the
+// end. A fence reads the answer before the counts: a later message's frame, which the stand-in
+// answers done alone on the same connection after it (onReply runs one at a time).
+//   - No answer: no refusal while the relay lasts, one at its end. Control: a refusal counted at
+//     the notice's publish counts one before the end.
+//   - A nak: one nak and no refusal, since the copy sent after it decides. Control: a nak that
+//     leaves the notice pending counts its refusal at the end.
+//   - A nak that reaches the relay before the notice's publish returns: the relay's logger holds
+//     the relay at the notice's WARN line, which publishTooLargeNotice writes after the publish,
+//     until the nak has counted (pausedLine); while the relay is held it sends no fence, so the nak's
+//     own count shows the relay read it. No refusal at the end. Control: a notice recorded as
+//     pending after its publish, which the nak no longer clears.
+//   - A late nak to an earlier notice, forgotten when a registration of a new delivery epoch
+//     restarted the relay, while the notice the restart sent is unanswered: one refusal at the end.
+//     Control: a nak that clears every notice of the message.
+func TestANoticeCountsItsRefusalAtTheRelaysEndOnlyWhileItIsUnanswered(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		answer    string
+		early     bool
+		restarted bool
+		refused   float64
+	}{
+		{"no answer", "", false, false, 1},
+		{"a nak", bus.RelayReplyNak, false, false, 0},
+		{"a nak before the notice's publish returns", bus.RelayReplyNak, true, false, 0},
+		{"a late nak to an earlier notice with the later one unanswered", bus.RelayReplyNak, false, true, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var paused *pausedLine
+			rig := newTooLargeOutcomeRig(t, "ses_too_large_outcome_end_"+id.New(), func(counted *outcomeRig) {
+				counted.relays.nakDelay = time.Hour
+				if row.early {
+					paused = newPausedLine(t, counted.harness.logs, "session relay sent a notice in place of a message too large to relay")
+					counted.relays.logger = logging.NewWithWriter("test-machine", paused)
+				}
+			})
+			met := rig.counted.met
+			if row.early {
+				testwait.Receive(t, "the relay held at its notice's WARN line", paused.reached)
+			}
+			notice := rig.notice(t)
+			if row.restarted {
+				rig.counted.subscribe(t, consumerRegistration(rig.sessionID, "epoch-2"))
+				later := rig.notice(t)
+				if later.msg.Reply == notice.msg.Reply {
+					t.Fatalf("UNKNOWN: the notice after the restart came on the earlier notice's reply subject %s", notice.msg.Reply)
+				}
+				if live, kept := rig.counted.tokenHeld(notice); live || !kept {
+					t.Fatalf("after the restart the earlier notice's token is live %t and kept forgotten %t, want it forgotten and kept", live, kept)
+				}
+			}
+			nak := 0.0
+			if row.answer != "" {
+				rig.standIn.reply(notice, row.answer)
+				nak = 1
+				if row.early {
+					awaitCounts(t, met, outcomeCounts{nakOutcome: rig.warmedUp[nakOutcome] + nak})
+				}
+			}
+			if row.early {
+				paused.letGo()
+			}
+			fence, _ := rig.storeNext(t)
+			rig.standIn.reply(fence, bus.RelayReplyDone)
+			awaitCounts(t, met, outcomeCounts{doneOutcome: rig.warmedUp[doneOutcome] + 1})
+			requireCounts(t, met, rig.after(outcomeCounts{nakOutcome: nak}).of(refusedOutcome, tooLargeRefusal, nakOutcome))
+
+			moveElsewhere(t, rig.counted, rig.sessionID)
+			ended := rig.after(outcomeCounts{nakOutcome: nak, refusedOutcome: row.refused, tooLargeRefusal: row.refused})
+			awaitCounts(t, met, ended.of(awaitingReceiptMetric))
+			requireCounts(t, met, ended.of(refusedOutcome, tooLargeRefusal, nakOutcome, awaitingReceiptMetric))
+		})
+	}
 }
