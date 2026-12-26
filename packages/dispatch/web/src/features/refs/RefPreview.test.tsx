@@ -2164,3 +2164,42 @@ test("the hover card takes the later of two answers whose moments differ only in
     getIssue.mockRestore();
   }
 });
+
+test("the hover card of an issue whose whole read is still in flight sends no second read", async () => {
+  // Task 29's count: with the page's whole-issue read pending and nothing cached, the card must
+  // follow that read, not start the other shape beside it.
+  const answered = Promise.withResolvers<IssueDetails>();
+  const getIssue = spyOn(api, "getIssue").mockReturnValue(answered.promise as never);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const pending = client.fetchQuery({
+    queryFn: () => answered.promise,
+    queryKey: ["issue", "CORE-1", "full"],
+  });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
+          first
+        </Link>
+        <RefPreviewHost />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await act(async () => {
+      screen.getByRole("link", { name: "first" }).focus();
+    });
+    await act(async () => {});
+    expect(
+      getIssue.mock.calls.map(([, query]) => query),
+      "the card asked for the other shape beside a read already on its way"
+    ).toStrictEqual([]);
+    answered.resolve(issues["CORE-1"] as IssueDetails);
+    await act(async () => {
+      await pending;
+    });
+  } finally {
+    view.unmount();
+    getIssue.mockRestore();
+  }
+});
