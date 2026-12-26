@@ -93,7 +93,7 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 			asOf := documentRead(t, handler, withAsOf(t, read.target, cut))
 			comparison := asOfComparison{route: read.route, cut: cut, world: &asOfWorld{}}
 			for _, problem := range comparison.problems(then[index], asOf) {
-				t.Error(problem)
+				t.Errorf("%s: %s", read.target, problem)
 			}
 			if read.blocks == "" && !strings.HasSuffix(read.target, "/blocks") {
 				return
@@ -506,7 +506,7 @@ func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
 			asOf := documentRead(t, handler, withAsOf(t, read.target, cut))
 			comparison := asOfComparison{route: route, cut: cut, world: &asOfWorld{}}
 			for _, problem := range comparison.problems(then[index], asOf) {
-				t.Error(problem)
+				t.Errorf("%s: %s", read.target, problem)
 			}
 			if named := then[index].header.Get("Content-Disposition"); named != "" {
 				if disposition := asOf.header.Get("Content-Disposition"); disposition != named || disposition == now.header.Get("Content-Disposition") {
