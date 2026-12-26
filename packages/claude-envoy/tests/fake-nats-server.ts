@@ -85,6 +85,7 @@ export class FakeNatsServer {
   readonly subscribed: string[] = []
   readonly subscribedAfter: number[] = []
   readonly unsubscribed: string[] = []
+  readonly mostSubscribers = new Map<string, number>()
   readonly published: PublishedFrame[] = []
   readonly connects: Record<string, unknown>[] = []
   readonly signatures: Promise<boolean | undefined>[] = []
@@ -129,6 +130,12 @@ export class FakeNatsServer {
 
   get heldConnections(): number {
     return (this.held ?? []).filter((socket) => this.clients.has(socket)).length
+  }
+
+  openSubscribers(subject: string): Socket<Client>[] {
+    return [...this.clients].flatMap((socket) =>
+      [...socket.data.subscriptions.values()].filter((each) => each === subject).map(() => socket),
+    )
   }
 
   get url(): string {
@@ -230,6 +237,11 @@ export class FakeNatsServer {
     this.listener.stop(true)
   }
 
+  stopNow(): void {
+    for (const socket of this.clients) socket.terminate()
+    this.listener.stop(true)
+  }
+
   vanish(): void {
     this.listener.stop(true)
   }
@@ -280,6 +292,10 @@ export class FakeNatsServer {
     const sub = SUB.exec(line)
     if (sub?.[1] !== undefined && sub[2] !== undefined) {
       socket.data.subscriptions.set(sub[2], sub[1])
+      this.mostSubscribers.set(
+        sub[1],
+        Math.max(this.mostSubscribers.get(sub[1]) ?? 0, this.openSubscribers(sub[1]).length),
+      )
       this.subscribed.push(sub[1])
       this.subscribedAfter.push(this.connects.length)
       this.notify()
