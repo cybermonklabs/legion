@@ -265,17 +265,18 @@ type IssueResults struct {
 }
 
 type CheckBlock struct {
-	BlockID         string       `json:"block_id"`
-	ArtifactID      string       `json:"artifact_id"`
-	When            string       `json:"when"`
-	Branches        []string     `json:"branches,omitempty"`
-	CICheck         string       `json:"ci_check,omitempty"`
-	CIRepo          string       `json:"ci_repo,omitempty"`
-	Subject         string       `json:"subject,omitempty"`
-	Program         string       `json:"program,omitempty"`
-	ComparedWith    []CheckBasis `json:"compared_with"`
-	ComparedNothing string       `json:"compared_nothing,omitempty"`
-	PassStands      PassStands   `json:"pass_stands"`
+	BlockID                     string       `json:"block_id"`
+	ArtifactID                  string       `json:"artifact_id"`
+	ApprovedVerificationVersion int          `json:"approved_verification_version,omitempty"`
+	When                        string       `json:"when"`
+	Branches                    []string     `json:"branches,omitempty"`
+	CICheck                     string       `json:"ci_check,omitempty"`
+	CIRepo                      string       `json:"ci_repo,omitempty"`
+	Subject                     string       `json:"subject,omitempty"`
+	Program                     string       `json:"program,omitempty"`
+	ComparedWith                []CheckBasis `json:"compared_with"`
+	ComparedNothing             string       `json:"compared_nothing,omitempty"`
+	PassStands                  PassStands   `json:"pass_stands"`
 }
 
 type CheckBasis struct {

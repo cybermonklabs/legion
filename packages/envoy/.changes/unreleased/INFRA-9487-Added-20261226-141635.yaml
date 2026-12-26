@@ -1,0 +1,7 @@
+kind: Added
+body: >-
+  Dispatch returns the approved Verification version for each result check that matches
+  its approved revision, including approvals by the parent issue's architect.
+time: 2026-12-26T14:16:35Z
+custom:
+  Issue: INFRA-9487

@@ -107,7 +107,7 @@ func (r gateRig) holdCIOKCheck(t *testing.T) {
 	documents := routedDocuments(t, r.served)
 	writeBrowserDocument(t, documents, artifact.ID, gateCIOKCheck)
 	settleIssue(t, documents, r.issue)
-	checks, err := liveCheckBlocks(ctx, r.served.deps.Store.Pool, r.served.deps.Docs, artifact.ID, nil)
+	checks, err := liveCheckBlocks(ctx, r.served.deps.Store.Pool, r.served.deps.Docs, artifact.ID, nil, 0)
 	if err != nil || len(checks) != 1 || checks[0].CICheck != mergebot.CIOKCheck {
 		t.Fatalf("the settled Verification document of %s holds %+v (%v); want k1 naming %s", r.issue, checks, err, mergebot.CIOKCheck)
 	}

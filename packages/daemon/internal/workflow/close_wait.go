@@ -1059,17 +1059,18 @@ func (e *Engine) tellOverduePostMergeCheck(ctx context.Context, tx pgx.Tx, issue
 	if len(view.wait.Checks) == 0 || !strings.EqualFold(issue.Project, e.cfg.Project) {
 		return nil
 	}
-	approval := view.answer.Approval
-	if approval == nil || approval.Version < 1 {
-		return nil
+	type mergeID struct {
+		repo, sha string
+		number    int
 	}
 	type mergeChecks struct {
+		id     mergeID
 		merge  record.Merge
 		checks []*record.CheckWait
 	}
 	var overdue []mergeChecks
 	for _, check := range view.answer.Results.Checks {
-		if check.When != dispatch.CheckAfterMerge && check.When != dispatch.CheckDefaultBranch {
+		if check.ApprovedVerificationVersion < 1 || check.When != dispatch.CheckAfterMerge && check.When != dispatch.CheckDefaultBranch {
 			continue
 		}
 		i := slices.IndexFunc(view.wait.Checks, func(wait record.CheckWait) bool { return wait.Check == check.BlockID })
@@ -1086,19 +1087,21 @@ func (e *Engine) tellOverduePostMergeCheck(ctx context.Context, tx pgx.Tx, issue
 		default:
 			continue
 		}
-		if !slices.ContainsFunc(approval.Approved, func(block dispatch.DocumentBlock) bool {
-			return block.Type == record.CheckBlockType && block.ID == check.BlockID
-		}) {
-			continue
-		}
 		merge, known := view.facts.CheckMerge(check)
 		if !known || !merge.Merged() || merge.MergedAt.IsZero() || view.facts.Read.ReadAt.Before(merge.MergedAt.Add(24*time.Hour)) {
 			continue
 		}
-		at := slices.IndexFunc(overdue, func(group mergeChecks) bool { return strings.EqualFold(group.merge.SHA, merge.SHA) })
+		repo := merge.Repo
+		if partner, ok := view.facts.Renames.Partner(repo); ok {
+			if _, moved := view.facts.Renames.MovedTo(partner); moved {
+				repo = partner.String()
+			}
+		}
+		id := mergeID{repo: strings.ToLower(repo), sha: strings.ToLower(merge.SHA), number: merge.Number}
+		at := slices.IndexFunc(overdue, func(group mergeChecks) bool { return group.id == id })
 		if at < 0 {
 			at = len(overdue)
-			overdue = append(overdue, mergeChecks{merge: merge})
+			overdue = append(overdue, mergeChecks{id: id, merge: merge})
 		}
 		overdue[at].checks = append(overdue[at].checks, wait)
 	}
@@ -1108,7 +1111,7 @@ func (e *Engine) tellOverduePostMergeCheck(ctx context.Context, tx pgx.Tx, issue
 	source := string(record.PostMergeCheckOverdueNotice) + ":" + strings.ToUpper(issue.Project)
 	for _, group := range overdue {
 		merge := group.merge
-		fresh, err := e.store.MarkProcessed(ctx, tx, source, issue.Key+":"+strings.ToLower(merge.SHA))
+		fresh, err := e.store.MarkProcessed(ctx, tx, source, issue.Key+":"+prName(group.id.repo, group.id.number)+":"+group.id.sha)
 		if err != nil {
 			return err
 		}

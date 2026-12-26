@@ -279,23 +279,29 @@ var approvedCheckCandidateSQL = `
 		order by t.version desc limit 1
 	), false)`
 
-func approvedVerificationVersion(ctx context.Context, q queryer, artifactID string) (int, error) {
+func verificationApprovalOf(ctx context.Context, q queryer, artifactID string, includeUngated bool) (int, bool, error) {
 	var version int
+	var useApproved bool
 	err := q.QueryRow(ctx, `
-		select approved.version
+		select approved.version, `+verificationApprovalApplies+`
 		from artifacts a
 		join issues i on i.key = a.issue_key
 		join projects p on p.key = i.project_key
-		cross join lateral (`+latestVerificationApprovalSQL+`) approved
-		where a.id = $1
-	`, artifactID).Scan(&version)
+		cross join lateral (`+docs.StandingDesignVersionSQL("a.id")+`) approved
+		where a.id = $1 and ($2 or `+verificationApprovalApplies+`)
+	`, artifactID, includeUngated).Scan(&version, &useApproved)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil
+		return 0, false, nil
 	}
 	if err != nil {
-		return 0, fmt.Errorf("read the approved Verification version of %s: %w", artifactID, err)
+		return 0, false, fmt.Errorf("read the approved Verification version of %s: %w", artifactID, err)
 	}
-	return version, nil
+	return version, useApproved, nil
+}
+
+func approvedVerificationVersion(ctx context.Context, q queryer, artifactID string) (int, error) {
+	version, _, err := verificationApprovalOf(ctx, q, artifactID, false)
+	return version, err
 }
 
 const approvedCheckHistorySQL = `
@@ -410,15 +416,18 @@ func stampChecksFromStoredVersion(tree *pmdoc.Node, checks []displaymodel.CheckB
 }
 
 func checkBlocksOf(ctx context.Context, q queryer, documents docs.API, artifact model.Artifact, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
-	version, err := approvedVerificationVersion(ctx, q, artifact.ID)
+	version, useApproved, err := verificationApprovalOf(ctx, q, artifact.ID, true)
 	if err != nil {
 		return nil, err
 	}
 	var checks []displaymodel.CheckBlock
-	if version == 0 {
-		checks, err = liveCheckBlocks(ctx, q, documents, artifact.ID, trees)
-	} else {
+	if useApproved {
 		checks, err = approvedCheckBlocks(ctx, q, artifact.ID, version, "", trees)
+		for i := range checks {
+			checks[i].ApprovedVerificationVersion = version
+		}
+	} else {
+		checks, err = liveCheckBlocks(ctx, q, documents, artifact.ID, trees, version)
 	}
 	if err != nil {
 		return nil, err
@@ -427,8 +436,8 @@ func checkBlocksOf(ctx context.Context, q queryer, documents docs.API, artifact 
 	return checks, nil
 }
 
-func liveCheckBlocks(ctx context.Context, q queryer, documents docs.API, artifactID string, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
-	markdown, texts, err := typedBlockMarkdown(ctx, documents, artifactID, "check", trees != nil)
+func liveCheckBlocks(ctx context.Context, q queryer, documents docs.API, artifactID string, trees *displayTreeReader, approvedVersion int) ([]displaymodel.CheckBlock, error) {
+	markdown, texts, err := typedBlockMarkdown(ctx, documents, artifactID, "check", trees != nil || approvedVersion > 0)
 	if err != nil {
 		return nil, err
 	}
@@ -448,6 +457,24 @@ func liveCheckBlocks(ctx context.Context, q queryer, documents docs.API, artifac
 	}
 	if err := completeCheckIndex(rows, checks, false); err != nil {
 		return nil, fmt.Errorf("read the indexed checks of %s: %w", artifactID, err)
+	}
+	if approvedVersion > 0 && len(texts) > 0 {
+		approved, err := approvedCheckBlocks(ctx, q, artifactID, approvedVersion, "", nil)
+		if err != nil {
+			return nil, err
+		}
+		index := make(map[string]int, len(approved))
+		for i := range approved {
+			index[approved[i].BlockID] = i
+		}
+		for i := range checks {
+			check := &checks[i]
+			at, held := index[check.BlockID]
+			if body := texts[check.BlockID]; held && body != "" && check.Version == approved[at].Version &&
+				check.SHA256 == approved[at].SHA256 && refs.BlockTextSum(body) == check.SHA256 {
+				check.ApprovedVerificationVersion = approvedVersion
+			}
+		}
 	}
 	return checks, nil
 }

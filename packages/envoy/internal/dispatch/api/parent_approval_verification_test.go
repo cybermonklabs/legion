@@ -22,7 +22,7 @@ func TestUngatedChildResultsUseNewestApprovedVerification(t *testing.T) {
 	}
 	child := f.child(t, f.parentRequirementRef())
 
-	checkResults := func(stage, issue, artifactID, blockID string, version int, words string) {
+	checkResults := func(stage, issue, artifactID, blockID string, version int, words string, approved int) {
 		t.Run(stage, func(t *testing.T) {
 			results := readResults(t, handler, issue)
 			if results.Issue != issue || results.VerificationArtifactID != artifactID {
@@ -32,12 +32,18 @@ func TestUngatedChildResultsUseNewestApprovedVerification(t *testing.T) {
 			if check.Version != version || check.Text != words {
 				t.Errorf("check %s at v%d says %q, want v%d saying %q", blockID, check.Version, check.Text, version, words)
 			}
+			if check.ApprovedVerificationVersion != approved {
+				t.Errorf("check %s at v%d was returned as approved in v%d, want %d", blockID, version, check.ApprovedVerificationVersion, approved)
+			}
 		})
 	}
 
+	parentArtifact := readResults(t, handler, f.parent.Key).VerificationArtifactID
+	checkResults("ungated-root-reads-approved-words", f.parent.Key, parentArtifact, carriedCheck, 1, parentApprovalReadCheck, 1)
+
 	// The ungated root reads live, but its architect may only carry a check from its approved version.
 	parentDraft := f.verification(t, f.parent.Key, f.check(carriedCheck, parentApprovalDraftCheck))
-	checkResults("ungated-root-reads-live", f.parent.Key, parentDraft.Artifact.ID, carriedCheck, 2, parentApprovalDraftCheck)
+	checkResults("ungated-root-reads-live", f.parent.Key, parentDraft.Artifact.ID, carriedCheck, 2, parentApprovalDraftCheck, 0)
 
 	ownBlock := f.check(ownCheck, ownWords)
 	verification := f.verification(t, child.Key, ownBlock)
@@ -50,10 +56,10 @@ func TestUngatedChildResultsUseNewestApprovedVerification(t *testing.T) {
 		}
 	}
 
-	checkResults("unapproved-child-reads-live", child.Key, artifactID, ownCheck, 1, ownWords)
+	checkResults("unapproved-child-reads-live", child.Key, artifactID, ownCheck, 1, ownWords, 0)
 	approveVersion(t, handler, artifactID, "alice", 1)
 	upload(2, f.check(ownCheck, ownDraftWords))
-	checkResults("person-v1-beats-draft-v2", child.Key, artifactID, ownCheck, 1, ownWords)
+	checkResults("person-v1-beats-draft-v2", child.Key, artifactID, ownCheck, 1, ownWords, 1)
 
 	upload(3, ownBlock+"\n"+f.check(carriedCheck, parentApprovalReadCheck))
 	response := f.approve(t, child.Key, parentApprovalOwnerToken, map[string]any{
@@ -67,9 +73,10 @@ func TestUngatedChildResultsUseNewestApprovedVerification(t *testing.T) {
 		t.Fatalf("child reviews = %+v, want the parent architect's approval of v3 over Alice's approval of v1", reviews)
 	}
 	upload(4, ownBlock+"\n"+f.check(carriedCheck, parentApprovalDraftCheck))
-	checkResults("parent-v3-beats-person-v1-and-draft-v4", child.Key, artifactID, carriedCheck, 3, parentApprovalReadCheck)
+	checkResults("parent-v3-beats-person-v1-and-draft-v4", child.Key, artifactID, carriedCheck, 3, parentApprovalReadCheck, 3)
 
 	approveVersion(t, handler, artifactID, "alice", 4)
 	upload(5, ownBlock+"\n"+f.check(carriedCheck, laterDraftText))
-	checkResults("person-v4-beats-parent-v3-and-draft-v5", child.Key, artifactID, carriedCheck, 4, parentApprovalDraftCheck)
+	checkResults("person-v4-beats-parent-v3-and-draft-v5", child.Key, artifactID, carriedCheck, 4, parentApprovalDraftCheck, 4)
+	checkResults("unchanged-check-in-person-approved-v4", child.Key, artifactID, ownCheck, 3, ownWords, 4)
 }
