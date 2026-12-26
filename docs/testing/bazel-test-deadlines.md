@@ -5,7 +5,20 @@ Its bounds come in this order, so a Go test that hangs inside `m.Run` prints eve
 
 1. A wait of `testwait` (both modules' `internal/testwait`) gives up 30 s before go test's alarm, naming what it waited for.
 
-2. Go test's alarm (`-test.timeout`) panics the binary with every goroutine's stack no later than the end of `deadline.sh`'s budget, 5 s before its TERM.
+2. A test NATS server of Envoy's `internal/testnats` that a test's cleanup stops waits on its shutdown until 1 s before go test's alarm, the room `testwait.Eventually` keeps for its report (`testwait.BeforeDeadline`), and fails the test naming each server still running then.
+   Before each member's stop, a cluster's registered cleanup reads every running member's local JetStream inventory and waits for each hosted copy of a replicated stream to report current when that stream has a leader among the members still running.
+   It reads all accounts with `Jsz`'s account limit disabled, requests stream configurations to distinguish replicated streams from single-replica streams, and checks currentness through `JetStreamIsStreamCurrent`, which includes stream snapshot catch-up.
+   Read errors, incomplete inventories and changed server handles remain unknown, not current.
+   A member that restarted is read through its current server handle, and the selected member's handle must still match when its stop begins.
+   The members then stop one at a time, preferring those leading the fewest streams, with a new dependency read after each completed stop.
+   This keeps an observed live leader and its catching-up hosts running together: nats-server tears down a stopping server's internal messaging before waiting for JetStream shutdown, so stopping either one can interrupt catch-up.
+   Cleanup does not wait for an absent leader, a new election, missing configured replicas, meta health or consumer health; a single-replica stream adds no live catch-up dependency.
+   The inventory, leadership and currentness reads are not atomic, so catch-up can begin after a successful read and this check cannot eliminate every snapshot-related shutdown wait.
+   Observation, polling and shutdown share the same absolute end, with no extra duration cap or stability delay; without a test binary deadline, all remain unbounded.
+   If that end arrives, cleanup starts the remaining stops and reports begun and not-yet-begun stops with completed-member timings; only when it reports a late server does it also name the last unresolved member, account, stream and observed live leader, or the unknown or unfinished read.
+   Only one observation can remain unfinished, and cleanup neither replaces a blocked reader nor joins it after the end.
+
+3. Go test's alarm (`-test.timeout`) panics the binary with every goroutine's stack no later than the end of `deadline.sh`'s budget, 5 s before its TERM.
    `deadline.sh` exports that budget as `TEST_TIMEOUT` (at least 1 s), and its end, in epoch seconds, as `LEGION_DEADLINE_END`.
    `bazel/go/wrapper.sh`, which runs every public Go test's binary, sets `TEST_TIMEOUT` again, to the whole seconds left until `LEGION_DEADLINE_END` less one (at least 1 s), which rules_go makes the binary's `-test.timeout`.
    Go starts the alarm inside `m.Run`, so a TestMain that spends part of the budget first (a database template, a server, a build) would delay it past the TERM: every TestMain runs its tests through `testwait.Run(m)` (Envoy's and the daemon's `internal/testwait`, or `packages/envoy/testwait` in the tools module), directly, through `func() int { return testwait.Run(m) }` where a helper takes the function, or through a helper that takes `m` (`storetest.Main`, `testnats.Main`, `cmdtest.Main`).
@@ -14,10 +27,10 @@ Its bounds come in this order, so a Go test that hangs inside `m.Run` prints eve
    Envoy's `testwait.Bubble` gives a `testing/synctest` bubble that much of its own clock (Bazel's `TEST_TIMEOUT` where the target has no deadline), so what a binary spent before the bubble decides none of its waits.
    Bazel's `testmainrun` analyzer rejects other uses of `(*testing.M).Run` in each package it compiles, including race builds.
 
-3. `deadline.sh` sends the run's process group TERM at the deadline.
+4. `deadline.sh` sends the run's process group TERM at the deadline.
    A rules_go test binary ignores it, and rules_itest's service runner kills its test binary on it, so the TERM itself gives no stacks.
 
-4. KILL ends the run 30 s after the TERM.
+5. KILL ends the run 30 s after the TERM.
 
 Go's alarm runs only inside `m.Run`: it starts there and stops when `m.Run` returns.
 So a hang in a TestMain's own work before `testwait.Run` (its setup) or after `m.Run` returns (its teardown) gets no alarm.
