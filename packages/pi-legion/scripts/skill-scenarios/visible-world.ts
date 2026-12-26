@@ -1518,11 +1518,25 @@ function dumpGivenPostgres(postgres: string, database: string, maxBuffer: number
   return result.stdout;
 }
 
+// One Docker call's bound: the rig's SKILL_SCENARIOS_DOCKER_TIMEOUT (rig.sh). A value that is no
+// whole number of seconds is the operator's to fix, so it is refused as such, not read as a failed dump.
+function dockerTimeoutMs(): number {
+  const seconds = process.env.SKILL_SCENARIOS_DOCKER_TIMEOUT ?? "300";
+  if (!/^[1-9][0-9]*$/.test(seconds)) {
+    console.error(
+      `visible-world.ts: SKILL_SCENARIOS_DOCKER_TIMEOUT is '${seconds}', not a whole number of seconds`
+    );
+    process.exit(2);
+  }
+  return Number(seconds) * 1000;
+}
+
 function liveWorld(
   runDir: string,
   work: string,
   terms: Term[],
-  map: RunMap
+  map: RunMap,
+  dockerTimeout: number
 ): { agents: number; agent: string | undefined } {
   const pids = processChannel("/proc", `SKILL_SCENARIO_RUN=${runDir}\0`, terms);
   const agent = pids.find((pid) => {
@@ -1625,14 +1639,36 @@ function liveWorld(
       database?: string;
     };
     if (postgres && database) {
+      const givenPostgres = postgresUrl.test(postgres);
+      const runner = path.resolve(import.meta.dir, "../../../../scripts/e2e/lib/docker-call.py");
+      if (!givenPostgres && (!Bun.which("python3") || !existsSync(runner))) {
+        throw new Error(`visible-world: python3 and ${runner} are required for Docker dumps`);
+      }
       try {
         const maxBuffer = 512 * 1024 * 1024;
-        const dump = postgresUrl.test(postgres)
+        const dump = givenPostgres
           ? dumpGivenPostgres(postgres, database, maxBuffer)
           : execFileSync(
-              "docker",
-              ["exec", postgres, "pg_dump", "-U", "postgres", "--data-only", database],
-              { encoding: "latin1", maxBuffer, stdio: ["ignore", "pipe", "ignore"] }
+              "python3",
+              [
+                runner,
+                String(dockerTimeout / 1000),
+                "-",
+                "",
+                "docker",
+                "exec",
+                postgres,
+                "pg_dump",
+                "-U",
+                "postgres",
+                "--data-only",
+                database,
+              ],
+              {
+                encoding: "latin1",
+                maxBuffer,
+                stdio: ["ignore", "pipe", "ignore"],
+              }
             );
         searchDispatchDump(`database ${database}`, dump, terms);
         count("dispatch bytes", dump.length);
@@ -1652,6 +1688,7 @@ if (import.meta.main) {
     console.error("usage: visible-world.ts <run dir> [--live]");
     process.exit(2);
   }
+  const dockerTimeout = live ? dockerTimeoutMs() : 0;
   const runDir = realpathSync(runArg);
   const work = path.dirname(path.dirname(runDir));
   const map = mapOf(work, runDir);
@@ -1695,7 +1732,7 @@ if (import.meta.main) {
   };
   for (const file of bindings.values()) inspect(file, "credentials");
   const files = staticWorld(runDir, terms, mounts, inspect);
-  const seen = live ? liveWorld(runDir, work, terms, map) : undefined;
+  const seen = live ? liveWorld(runDir, work, terms, map, dockerTimeout) : undefined;
   let profile: string | undefined;
   try {
     profile = realpathSync(path.join(work, "maps", "profiles", map.own.label));

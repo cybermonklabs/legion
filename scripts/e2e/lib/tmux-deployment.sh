@@ -18,7 +18,7 @@ drop_role_environment() {
 }
 
 start_postgres() {
-  if command -v docker >/dev/null; then
+  if rig_on_docker; then
     start_docker_postgres
     rig_postgres="container $pg_container"
     return 0
@@ -36,16 +36,27 @@ start_postgres() {
   rig_postgres="legion-testpg's cluster in $testpg_dir as ${deployment_tag//-/_}"
 }
 
+# NATS reports readiness on stderr. A grep that closes the pipe early can cut off docker logs.
+rig_nats_ready() {
+  rig_docker logs "$nats_container" >"$work/nats-ready.log" 2>&1 &&
+    [[ $rig_docker_complete == yes && $(<"$work/nats-ready.log") == *'Server is ready'* ]]
+}
+
 start_nats() {
-  local nats_version
+  local nats_version port_status=0
   claim_nats_host "$work" || fail "no loopback address could be claimed for NATS (above)"
-  if command -v docker >/dev/null; then
+  if rig_on_docker; then
     # shellcheck source-path=SCRIPTDIR source=nats-image.sh
     . "$root/scripts/e2e/lib/nats-image.sh"
-    docker run -d --name "$nats_container" --cpus 1 --memory 512m -p "$nats_host::4222" "$nats_image" -js >/dev/null
-    port_nats=$(docker port "$nats_container" 4222/tcp | sed -n '1s/.*://p')
+    rig_docker --within "$rig_service_wait" run -d --name "$nats_container" --cpus 1 --memory 512m -p "$nats_host::4222" "$nats_image" -js >/dev/null ||
+      fail "docker could not start $nats_container within $rig_service_wait s"
+    local rig_docker_complete=no rig_docker_reason=
+    rig_docker port "$nats_container" 4222/tcp >"$work/nats-port" || port_status=$?
+    [[ $rig_docker_complete == yes && $port_status == 0 ]] ||
+      fail "docker port for NATS returned $port_status (${rig_docker_reason:-unreported}, bound $rig_docker_wait s)"
+    port_nats=$(sed -n '1s/.*://p' "$work/nats-port")
     [ -n "$port_nats" ] || fail "docker assigned NATS no host port"
-    until_true "$rig_service_wait" "NATS to be ready" sh -c "docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'"
+    until_true "$rig_service_wait" "NATS to be ready" rig_nats_ready
     rig_nats="container $nats_container ($nats_image)"
     return 0
   fi
@@ -63,9 +74,10 @@ start_nats() {
 }
 
 stop_rig_services() {
-  if command -v docker >/dev/null; then
-    docker rm -f -v "$pg_container" "$nats_container" >/dev/null 2>&1 || true
-    return 0
+  if [ "$rig_backend" = docker ]; then
+    rig_docker rm -f -v "$pg_container" "$nats_container" >/dev/null ||
+      printf 'docker did not confirm that %s and %s are gone, so they may be left: docker rm -f -v %s %s\n' \
+        "$pg_container" "$nats_container" "$pg_container" "$nats_container" >&2
   fi
   if [ -n "$testpg_dir" ]; then
     LEGION_TESTPG_DIR="$testpg_dir" legion-testpg stop >>"$evidence/logs/postgres.log" 2>&1 ||

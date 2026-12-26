@@ -3,6 +3,7 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -17,6 +18,7 @@ import { writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { hasJetStream } from "../../test/nats-jetstream";
 import { controllerP0Services } from "./controller-p0-services";
+import { dockerDaemonAnswers } from "./docker-daemon";
 import { MODEL_STANDIN_MESSAGE } from "./model-standin";
 import { withNamedLogs } from "./named-logs";
 import { bunBinLine } from "./rig-test-fixtures";
@@ -35,7 +37,8 @@ const rig = path.join(here, "rig.sh");
 const omp = process.env.LEGION_TEST_OMP;
 const postgres = process.env.LEGION_TEST_PG_DSN;
 const nats = process.env.LEGION_TEST_NATS_URLS?.split(",")[0] || process.env.LEGION_TEST_NATS_URL;
-const docker = Bun.which("docker");
+if (!Bun.which("python3")) throw new Error("controller-p0: python3 is required");
+const docker = dockerDaemonAnswers();
 const services = controllerP0Services(
   postgres,
   nats,
@@ -45,8 +48,8 @@ const podServices = services.SKILL_SCENARIOS_POSTGRES_URL !== undefined;
 const missing = [
   !omp && "the pinned Oh My Pi (LEGION_TEST_OMP)",
   !podServices &&
-    docker === null &&
-    "scratch Postgres and NATS (LEGION_TEST_PG_DSN and LEGION_TEST_NATS_URLS or LEGION_TEST_NATS_URL, or Docker)",
+    !docker &&
+    "scratch Postgres and NATS (LEGION_TEST_PG_DSN and LEGION_TEST_NATS_URLS or LEGION_TEST_NATS_URL, or a Docker daemon)",
 ].filter(Boolean);
 const skip = missing.length > 0 && process.env.GITHUB_ACTIONS !== "true";
 if (skip)
@@ -182,7 +185,8 @@ function runShell(
 ) {
   expect(missing).toEqual([]);
   const bin = path.join(workRoot, "bin");
-  const errors = path.join(workRoot, "docker-errors.txt");
+  const dockerLogs = mkdtempSync(path.join(workRoot, "docker-"));
+  const errors = path.join(dockerLogs, "errors.txt");
   mkdirSync(bin, { recursive: true });
   writeFileSync(errors, "");
   writeFileSync(
@@ -194,17 +198,29 @@ if ! [[ $limit =~ ^[1-9][0-9]*$ ]]; then
   exit 1
 fi
 error=$(mktemp "$CONTROLLER_P0_DOCKER_ERRORS.XXXXXX") || exit 1
-started=$EPOCHSECONDS
 status=0
-PATH="$CONTROLLER_P0_DOCKER_PATH" timeout --foreground -s KILL "$limit" docker "$@" 2>"$error" || status=$?
-if [ "$status" = 137 ] && [ $((EPOCHSECONDS - started)) -ge "$limit" ]; then
-  echo "controller-p0: docker $* did not end within its bound of $limit s (SKILL_SCENARIOS_DOCKER_TIMEOUT); killed (exit $status)" >>"$error"
-elif [ "$status" != 0 ]; then
-  echo "controller-p0: docker $* failed (exit $status)" >>"$error"
+printf 'controller-p0: docker %s\\n' "$*" >"$error"
+if [ -n "\${LEGION_CALL_OWNER:-}" ]; then
+  group=$(ps -o pgid= -p "$BASHPID")
+  if [ "$LEGION_CALL_OWNER" != "$PPID" ] || [ "\${group//[[:space:]]/}" != "$BASHPID" ]; then
+    printf 'controller-p0: stale Docker supervisor identity\\n' >>"$error"
+    status=125
+  else
+    PATH="$CONTROLLER_P0_DOCKER_PATH" exec docker "$@"
+  fi
+else
+  source "$CONTROLLER_P0_DOCKER_CALL"
+  PATH="$CONTROLLER_P0_DOCKER_PATH" docker_call "$limit" \\
+    "controller-p0: docker $* did not end within its bound of $limit s (SKILL_SCENARIOS_DOCKER_TIMEOUT)" \\
+    docker "$@" 2>>"$error" || status=$?
 fi
-cat "$error" >&2
-# Readiness and cleanup can suppress stderr; keep each failed call's own error for runShell.
-if [ "$status" != 0 ]; then cat "$error" >>"$CONTROLLER_P0_DOCKER_ERRORS"; fi
+if [ "$status" != 0 ]; then
+  printf 'controller-p0: docker %s failed (exit %s)\\n' "$*" "$status" >>"$error"
+  cat "$error" >>"$CONTROLLER_P0_DOCKER_ERRORS"
+  cat "$error" >&2 || true
+else
+  { IFS= read -r _; cat; } <"$error" >&2 || true
+fi
 rm -f -- "$error"
 exit "$status"
 `,
@@ -221,6 +237,7 @@ exit "$status"
       PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
       CONTROLLER_P0_DOCKER_PATH: process.env.PATH ?? "",
       CONTROLLER_P0_DOCKER_ERRORS: errors,
+      CONTROLLER_P0_DOCKER_CALL: path.join(root, "scripts/e2e/lib/docker-call.sh"),
       SKILL_SCENARIOS_WORK: work,
       ...services,
       SKILL_SCENARIOS_OMP: omp,
@@ -233,9 +250,15 @@ exit "$status"
     },
     timeout: 900_000,
   });
-  const output = `${result.stdout}${result.stderr}${
-    result.exitCode === 0 ? "" : readFileSync(errors, "utf8")
-  }`;
+  const failedCalls =
+    result.exitCode === 0
+      ? ""
+      : readFileSync(errors, "utf8") +
+        readdirSync(dockerLogs)
+          .filter((name) => name.startsWith("errors.txt."))
+          .map((name) => readFileSync(path.join(dockerLogs, name), "utf8"))
+          .join("");
+  const output = `${result.stdout}${result.stderr}${failedCalls}`;
   expect({
     code: result.exitCode,
     output: result.exitCode === 0 ? "" : withNamedLogs(output),

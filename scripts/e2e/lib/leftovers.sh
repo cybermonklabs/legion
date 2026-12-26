@@ -21,20 +21,44 @@ leftover_owner() {
 
 refuse_leftovers() {
   local prefix=$1 proc=${proc_root:-/proc} name owner created p path target since boot ticks i
-  local err listing complaint status=0 _unused
+  local err listing complaint status=0 _unused containers inspect_status
   local -a leftover_list=() entries=() args=() environ=() undecided=() cwd_links=()
   local -A owner_of=()
   boot=$(awk '$1 == "btime" { print $2 }' /proc/stat)
   ticks=$(getconf CLK_TCK)
-  if command -v docker >/dev/null; then
-    while read -r name; do
-      owner=${name##*-}
-      case $owner in '' | *[!0-9]*) continue ;; esac
-      created=$(docker inspect -f '{{.Created}}' "$name" 2>/dev/null) || continue
-      since=$((($(date -d "$created" +%s) - boot) * ticks))
-      leftover_owner "$owner" "$since" || leftover_list+=("container $name (docker rm -f -v $name)")
-    done < <(docker ps -a --filter "name=^$prefix-" --format '{{.Names}}')
-  fi
+  case ${rig_backend:-} in
+    docker)
+      # shellcheck disable=SC2154 # rig-services.sh, which every caller sources, assigns it
+      containers=$(rig_docker ps -a --filter "name=^$prefix-" --format '{{.Names}}' &&
+        [ "$rig_docker_complete" = yes ]) || {
+        fail "refuse_leftovers: docker ps did not list the containers within $rig_docker_wait s, so whether an earlier $prefix run left containers was not read"
+        return 2
+      }
+      local inspect_out=$work/leftover-inspect.out inspect_err=$work/leftover-inspect.err
+      while read -r name; do
+        owner=${name##*-}
+        case $owner in '' | *[!0-9]*) continue ;; esac
+        inspect_status=0 rig_docker_complete=no rig_docker_reason=
+        rig_docker inspect -f '{{.Created}}' "$name" >"$inspect_out" 2>"$inspect_err" || inspect_status=$?
+        if [ "$rig_docker_complete" != yes ] || [ "$inspect_status" != 0 ]; then
+          complaint=$(<"$inspect_err")
+          if [[ $rig_docker_complete == yes && $inspect_status == 1 && ( ${complaint,,} == *"no such object"* || ${complaint,,} == *"no such container"* ) ]]; then
+            continue
+          fi
+          fail "refuse_leftovers: docker inspect of $name returned $inspect_status (${rig_docker_reason:-unreported}, bound $rig_docker_wait s): ${complaint:-no output}"
+          return 2
+        fi
+        created=$(<"$inspect_out")
+        since=$((($(date -d "$created" +%s) - boot) * ticks))
+        leftover_owner "$owner" "$since" || leftover_list+=("container $name (docker rm -f -v $name)")
+      done <<<"$containers"
+      ;;
+    host) ;;
+    *)
+      fail "refuse_leftovers: the run chose no backend (choose_rig_backend), so whether an earlier $prefix run left containers was not read"
+      return 2
+      ;;
+  esac
   entries=("$proc"/[0-9]*)
   [ -e "${entries[0]}" ] || {
     fail "refuse_leftovers: $proc lists no process, so whether an earlier $prefix run left processes running was not read"

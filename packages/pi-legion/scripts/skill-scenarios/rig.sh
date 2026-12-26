@@ -257,7 +257,9 @@
 # Postgres and the NATS are two containers the batch starts and removes, or, when
 # SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL are both set, the two servers those
 # URLs name, which the batch uses and leaves running: that is how a batch runs where there is no
-# docker. The two Optional entries below say what each given server must be: the Postgres on this
+# docker. With either URL unset, the batch starts its containers only where a Docker daemon answers
+# within SKILL_SCENARIOS_DOCKER_TIMEOUT, and refuses before any container where none does. The two
+# Optional entries below say what each given server must be: the Postgres on this
 # machine, and a NATS of the batch's own on this machine's loopback, which the batch provisions
 # with every bucket a listener copies before its listener starts (fixturebuckets). Each run gets
 # a Dispatch of its own (own_dispatch): a database named after the run's directory (run_<id>) in
@@ -310,7 +312,7 @@
 #                                 and its built-from's model line names it. standin-report is the
 #                                 same route for a path check: the stand-in plays the calls of the
 #                                 run's standin-script.json, which run_forward writes (forward_script)
-# `judge` and `judge-omp` use capped Bubblewrap if selected or if Docker is not on PATH.
+# `judge` and `judge-omp` use capped Bubblewrap if selected or Docker is unavailable.
 # `judge-image` needs Docker.
 # Optional:
 #   SKILL_SCENARIOS_WORK      work directory, outside any checkout, and with no `.omp` in it or in
@@ -324,14 +326,22 @@
 #                             and each seed.ts process wait for their fact; given, it holds for the
 #                             whole run, its owner-cases sessions included, in place of the one
 #                             run_deadline sets
-#   SKILL_SCENARIOS_DOCKER_TIMEOUT  seconds one Docker call of judge-omp or judge-image may wait on
-#                             the daemon (default 300): the image's inspect, each pull, and the
-#                             judge's container around its omp, whose run is bounded at this plus
-#                             SKILL_SCENARIOS_TIMEOUT; a call past it ends the judge, or the pull,
-#                             at once with a refusal that names the call, with no further call and
-#                             no further pull (cmd_judge_omp, cmd_judge_image)
+#   SKILL_SCENARIOS_DOCKER_TIMEOUT  seconds one Docker call of judge-omp, judge-image or a batch's
+#                             own Postgres and NATS containers may wait on the daemon (default
+#                             300): the image's inspect, each pull, the judge's container around
+#                             its omp, whose run is bounded at this plus SKILL_SCENARIOS_TIMEOUT,
+#                             and each call that starts, reads or removes a batch's containers
+#                             (services_docker); a judge's or a pull's call past it ends the judge,
+#                             or the pull, at once with a refusal that names the call, with no
+#                             further call and no further pull (cmd_judge_omp, cmd_judge_image),
+#                             and a batch's call past it fails the batch's wait for its
+#                             containers at once, naming the call, with no further poll.
+#                             The first call of judge-omp and of services_up, `docker version`,
+#                             asks whether a daemon answers: one that does not answer within this
+#                             bound leaves the judge to Bubblewrap and refuses a batch with no
+#                             given services
 #   SKILL_SCENARIOS_JUDGE_BWRAP  absolute path to the Bubblewrap executable; use it even when
-#                             Docker is on PATH
+#                             a Docker daemon answers
 #   SKILL_SCENARIOS_JUDGE_GRACE  seconds a judge under bubblewrap gets past SKILL_SCENARIOS_TIMEOUT
 #                             before the hard kill of its process group (default 30)
 #   SKILL_SCENARIOS_JUDGE_IMAGE  the tag Docker holds the judge image's bytes under, in place of its
@@ -694,6 +704,8 @@ evidence=$work
 timeout_hook=
 # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/rig.sh disable=SC1091 # followed under shellcheck -x
 . "$root/scripts/e2e/lib/rig.sh"
+# shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/docker-call.sh disable=SC1091 # followed under shellcheck -x
+. "$root/scripts/e2e/lib/docker-call.sh"
 # shellcheck source-path=SCRIPTDIR/../../../.. source=packages/envoy/scripts/lib/pg-url.sh disable=SC1091 # followed under shellcheck -x
 . "$root/packages/envoy/scripts/lib/pg-url.sh"
 # shellcheck source=packages/pi-legion/scripts/skill-scenarios/rpc.sh disable=SC1091 # followed under shellcheck -x
@@ -713,7 +725,7 @@ tmux() { command tmux -S "$tmux_socket" "$@"; }
 R='' session='' daemon_pid='' listener_pid='' dispatch_pid='' broker_pid='' runs_pid='' batch_scenario=''
 proxy_pid='' model_pid='' omp_pid='' holder_pid='' rpc_fd='' command_pid='' entry_pid=''
 owned_cgroup=''
-S='' envoy_port='' dispatch_port='' broker_port='' pg_socket='' pg_url='' nats_url=''
+S='' envoy_port='' dispatch_port='' broker_port='' pg_socket='' pg_url='' nats_url='' batch_containers=''
 run_log_members=(logs daemon.log dispatch-proxy.jsonl model-standin.jsonl standin-script.json)
 
 run_logs_dir() {
@@ -1685,6 +1697,20 @@ claim_rig_nats_host() {
   fi
 }
 
+# Each batch container call has its own bound, independent of the readiness wait.
+services_docker() {
+  local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300}
+  local docker_call_bound_name=SKILL_SCENARIOS_DOCKER_TIMEOUT
+  docker_call "$docker_timeout" "skill-scenarios: docker $1 did not end within its bound of $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT)" docker "$@"
+}
+
+# NATS reports readiness on stderr.
+# shellcheck disable=SC2329 # until_true in services_up runs it
+container_nats_ready() {
+  services_docker logs "$tag-nats" >"$S/nats.log" 2>&1 &&
+    [[ $rig_docker_complete == yes && $(<"$S/nats.log") == *'Server is ready'* ]]
+}
+
 services_up() {
   local owner=()
   evidence=$S
@@ -1733,11 +1759,19 @@ services_up() {
       fail "SKILL_SCENARIOS_PARALLEL is $parallel, so this batch needs $needs connections to $(safe_url "$pg_url"), which admits $admits: set SKILL_SCENARIOS_PARALLEL to $fits or lower"
     postgres=$(safe_url "$pg_url")
   else
+    local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300}
+    local rig_docker_reason_dir=$S
+    [[ $docker_timeout =~ ^[1-9][0-9]*$ ]] ||
+      fail "SKILL_SCENARIOS_DOCKER_TIMEOUT is '$docker_timeout', not a whole number of seconds"
+    docker_call_require_python || return $?
+    docker_daemon "$docker_timeout" ||
+      fail "Docker daemon is unavailable after a $docker_timeout s probe (SKILL_SCENARIOS_DOCKER_TIMEOUT): use a working Docker endpoint or set both SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL"
     connections_needed
     rm -f -- "$services_postgres"
     [ -z "${SKILL_SCENARIOS_OWNER:-}" ] || owner=(--label "owner=$SKILL_SCENARIOS_OWNER")
     pg_socket=$(mktemp -d /tmp/rig-pg.XXXXXX)
-    docker run -d --name "$tag-pg" "${owner[@]}" --user "$(id -u):$(id -g)" --cpus 2 --memory 2g --shm-size 1g \
+    batch_containers=1
+    services_docker run -d --name "$tag-pg" "${owner[@]}" --user "$(id -u):$(id -g)" --cpus 2 --memory 2g --shm-size 1g \
       --mount type=tmpfs,destination=/var/lib/postgresql --mount "type=bind,source=$pg_socket,destination=/var/run/postgresql" \
       -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 \
       -c max_connections="$needs" -c pg_textsearch.compress_segments=off >>"$S/containers"
@@ -1745,10 +1779,10 @@ services_up() {
     . "$root/scripts/e2e/lib/nats-image.sh"
     claim_rig_nats_host "$S" || fail "no loopback address could be claimed for NATS (above)"
     # shellcheck disable=SC2154 # nats-image.sh assigns it
-    docker run -d --name "$tag-nats" "${owner[@]}" --network host --cpus 1 --memory 512m "$nats_image" -js -a "$nats_host" -p -1 >>"$S/containers"
-    until_true "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Postgres to accept TCP connections" docker exec "$tag-pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres
-    until_true "${SKILL_SCENARIOS_TIMEOUT:-1500}" "NATS to be ready" sh -c "docker logs '$tag-nats' 2>&1 | grep -q 'Server is ready'"
-    nats_port=$(docker logs "$tag-nats" 2>&1 | sed -n "s/.*Listening for client connections on ${nats_host//./\\.}:\([0-9][0-9]*\)\$/\1/p" | head -1)
+    services_docker run -d --name "$tag-nats" "${owner[@]}" --network host --cpus 1 --memory 512m "$nats_image" -js -a "$nats_host" -p -1 >>"$S/containers"
+    until_true "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Postgres to accept TCP connections" services_docker exec "$tag-pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres
+    until_true "${SKILL_SCENARIOS_TIMEOUT:-1500}" "NATS to be ready" container_nats_ready
+    nats_port=$(sed -n "s/.*Listening for client connections on ${nats_host//./\\.}:\([0-9][0-9]*\)\$/\1/p" "$S/nats.log" | head -1)
     [ -n "$nats_port" ] || fail "NATS logged no client port on $nats_host; see docker logs $tag-nats"
     nats_url=nats://$nats_host:$nats_port nats_at=$nats_host:$nats_port
     postgres=$pg_socket
@@ -1766,7 +1800,10 @@ services_up() {
 # shellcheck disable=SC2329 # stop_batch, an exit trap, runs it
 services_down() {
   stop_tree "${listener_pid:-}"
-  given_services || docker rm -fv "$tag-nats" "$tag-pg" >/dev/null 2>&1 || true
+  if [ -n "$batch_containers" ]; then
+    services_docker rm -fv "$tag-nats" "$tag-pg" >/dev/null ||
+      echo "skill-scenarios: docker did not confirm that $tag-nats and $tag-pg are gone, so they may be left: docker rm -fv $tag-nats $tag-pg" >&2
+  fi
   release_nats_host
   [ -z "$pg_socket" ] || rm -rf -- "$pg_socket"
   rm -f "$services_env" "$services_postgres" "$S/up"
@@ -1785,9 +1822,10 @@ own_dispatch() {
       fail "CREATE DATABASE $database on $(safe_url "$postgres") failed; see $R/fixture.log"
     postgres=$(safe_url "$postgres")
   else
-    postgres=$(docker inspect -f '{{.Id}}' "$tag-pg") || true
+    postgres=$(services_docker inspect -f '{{.Id}}' "$tag-pg") ||
+      fail "could not read the Postgres container ID for $tag-pg"
     [ -n "$postgres" ] || fail "no Postgres container $tag-pg for the run's Dispatch"
-    docker exec "$tag-pg" psql -U postgres -v ON_ERROR_STOP=1 -qc "CREATE DATABASE $database" >>"$R/fixture.log" 2>&1 ||
+    services_docker exec "$tag-pg" psql -U postgres -v ON_ERROR_STOP=1 -qc "CREATE DATABASE $database" >>"$R/fixture.log" 2>&1 ||
       fail "CREATE DATABASE $database failed; see $R/fixture.log"
     url="postgres:///$database?${pg_url#*\?}"
   fi
@@ -1805,7 +1843,7 @@ own_dispatch() {
     fi
     pg_sql "${pg_url}${separator}dbname=$database" "$event_sql"
   else
-    docker exec "$tag-pg" psql -U postgres -d "$database" -v ON_ERROR_STOP=1 -qc "$event_sql"
+    services_docker exec "$tag-pg" psql -U postgres -d "$database" -v ON_ERROR_STOP=1 -qc "$event_sql"
   fi >>"$R/fixture.log" 2>&1 || fail "could not set the events ID sequence in $database; see $R/fixture.log"
   jq -n --arg postgres "$postgres" --arg database "$database" --argjson port "$dispatch_port" \
     '{postgres:$postgres, database:$database, port:$port, url:("http://127.0.0.1:" + ($port|tostring))}' >"$R/dispatch.json"
@@ -1821,7 +1859,8 @@ batch_pg_url() {
     pg_url=$(<"$services_postgres")
     return
   fi
-  socket=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/run/postgresql"}}{{.Source}}{{end}}{{end}}' "$tag-pg") || true
+  socket=$(services_docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/run/postgresql"}}{{.Source}}{{end}}{{end}}' "$tag-pg") ||
+    fail "could not read the Postgres socket for $tag-pg"
   [ -n "$socket" ] || fail "no Postgres container $tag-pg with its socket for the batch's runs"
   pg_url="postgres:///postgres?host=$socket&user=postgres&sslmode=disable"
 }
@@ -2110,41 +2149,62 @@ judge_keys() {
   [ -z "${key_file:-}" ] || printf '%s\n' "$key_file"
 }
 
+# A docker client on PATH is not a daemon: the team session image ships the client to sessions that run none.
+docker_daemon() {
+  local version
+  version=$(docker_call "$1" '' docker version --format '{{.Server.Version}}' 2>/dev/null &&
+    [ "$rig_docker_complete" = yes ]) && [ -n "$version" ]
+}
+
 cmd_judge_image() {
   [ $# = 0 ] || fail "usage: rig.sh judge-image"
   local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300}
   [[ $docker_timeout =~ ^[1-9][0-9]*$ ]] ||
     fail "judge-image: SKILL_SCENARIOS_DOCKER_TIMEOUT is '$docker_timeout', not a whole number of seconds"
   command -v docker >/dev/null || fail "judge-image: docker is not on PATH. judge-image pulls the image that only the Docker judge needs."
+  docker_call_require_python || return $?
   judge_image_present judge-image
 }
 
 judge_image_present() {
-  local name=$1 inspected=0 late=''
-  bounded_call "$docker_timeout" --foreground docker image inspect "$judge_image" >/dev/null 2>&1 || inspected=$?
-  [ -z "$late" ] ||
-    fail "$name: docker image inspect $judge_image did not end within its bound of $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT)"
-  [ "$inspected" != 0 ] || return 0
-  local pull=1 pull_error='' attempt
+  local name=$1 inspected=0 pull=0 complaint log attempt rig_docker_complete=no rig_docker_reason=
+  log=$(mktemp "${TMPDIR:-/tmp}/judge-image.XXXXXXXX") || fail "$name: could not open a Docker diagnostics file"
+  docker_call "$docker_timeout" '' docker image inspect "$judge_image" >/dev/null 2>"$log" || inspected=$?
+  if [[ $rig_docker_complete == yes && $inspected == 0 ]]; then
+    rm -f -- "$log"
+    return 0
+  fi
+  complaint=$(<"$log")
+  if [[ $rig_docker_complete != yes || $inspected != 1 || ${complaint,,} != *"no such image"* ]]; then
+    rm -f -- "$log"
+    fail "$name: docker image inspect $judge_image returned $inspected (${rig_docker_reason:-unreported}, bound $docker_timeout s): $complaint"
+  fi
   for attempt in 1 2 3; do
-    pull=0
-    pull_error=$(bounded_call "$docker_timeout" --foreground docker pull --quiet "$judge_image" 2>&1 >/dev/null || {
-      [ -z "$late" ] || exit 2
-      exit 1
-    }) || pull=$?
-    [ "$pull" != 0 ] || break
-    [ "$pull" != 2 ] ||
-      fail "$name: docker pull $judge_image did not end within its bound of $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT)"
+    pull=0 rig_docker_complete=no rig_docker_reason=
+    docker_call "$docker_timeout" '' docker pull --quiet "$judge_image" >/dev/null 2>"$log" || pull=$?
+    if [[ $rig_docker_complete == yes && $pull == 0 ]]; then
+      rm -f -- "$log"
+      return 0
+    fi
+    if [ "$rig_docker_complete" != yes ]; then
+      complaint=$(<"$log")
+      rm -f -- "$log"
+      fail "$name: docker pull $judge_image returned $pull (${rig_docker_reason:-unreported}, bound $docker_timeout s): $complaint"
+    fi
     [ "$attempt" -eq 3 ] || sleep 2
   done
-  [ "$pull" = 0 ] || fail "$name: docker could not pull $judge_image in 3 attempts: $pull_error"
+  complaint=$(<"$log")
+  rm -f -- "$log"
+  fail "$name: docker could not pull $judge_image in 3 attempts: $complaint"
 }
 
 bounded_call() {
-  local seconds=$1 started=${EPOCHREALTIME/./} code=0 options=()
+  local seconds=$1 started=${EPOCHREALTIME/./} code=0
   shift
-  if [ "$1" = --foreground ]; then options=(--foreground); shift; fi
-  { timeout "${options[@]}" -s KILL "$seconds" "$@" 2>&4 4>&- || code=$?; } 4>&2 2>/dev/null
+  {
+    if [[ -e /proc/self/fd/2 ]]; then exec 4>&2; else exec 4>/dev/null; fi
+    { timeout -s KILL "$seconds" "$@" 2>&4 4>&- || code=$?; } 2>/dev/null
+  } 4>&-
   late=
   [ "$code" != 137 ] || ((${EPOCHREALTIME/./} - started < seconds * 1000000)) || late=1
   return "$code"
@@ -2167,14 +2227,16 @@ judge_run_docker() {
   [ -z "$ip" ] || [ "$ip" = "$host" ] || route+=(--add-host "$host:$ip")
   for word in "${judge_env[@]}"; do extra+=(-e "$word"); done
   judge_image_present judge-omp
-  local run_timeout=$((docker_timeout + omp_timeout))
-  late_refusal="docker run $judge_image did not end within its bound of $run_timeout s: the daemon's $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT) and omp's own $omp_timeout s (SKILL_SCENARIOS_TIMEOUT)"
-  bounded_call "$run_timeout" --foreground docker run --rm --init --cpus 2 --memory 4g --user "$(id -u):$(id -g)" --read-only \
+  local run_timeout=$((docker_timeout + omp_timeout)) rig_docker_complete=no rig_docker_reason=
+  docker_call "$run_timeout" '' docker run --rm --init --cpus 2 --memory 4g --user "$(id -u):$(id -g)" --read-only \
     --tmpfs /tmp:exec,mode=1777 --tmpfs "$h:exec,uid=$(id -u),gid=$(id -g)" \
     -v "$(dirname "$omp"):/opt/omp:ro" -v "$agent:/opt/profile:ro" \
     "${route[@]}" \
     -v "$dir:$dir:ro" -v "$dir/sessions:$dir/sessions" -v "$dir/$output:$dir/$output" \
     -w "$dir" "${extra[@]}" "$judge_image" "${judge_command[@]}" </dev/null >"$dir/out.txt" 2>&1 || status=$?
+  if [ "$rig_docker_complete" != yes ]; then
+    docker_refusal="docker run $judge_image returned $status (${rig_docker_reason:-unreported}, bound $run_timeout s: SKILL_SCENARIOS_DOCKER_TIMEOUT=$docker_timeout plus SKILL_SCENARIOS_TIMEOUT=$omp_timeout)"
+  fi
 }
 
 # shellcheck disable=SC2329 # judge_run_bwrap, which cmd_judge_omp runs through run_judge, runs it
@@ -2228,7 +2290,7 @@ cmd_judge_omp() {
   local kind=$1 dir output=$3 skills status=0 omp P agent keys key_file h=/home/judge
   local omp_timeout=${SKILL_SCENARIOS_TIMEOUT:-1500} docker_timeout cap=() run_judge
   local bwrap=${SKILL_SCENARIOS_JUDGE_BWRAP:-}
-  local late='' late_refusal
+  local late='' late_refusal docker_refusal=''
   local judge_isolation='A judge runs in Docker or under bwrap with a memory cap.'
   case $kind in ste) skills=(--skills asd-ste100) ;; bare) skills=(--no-skills) ;; *) fail "judge-omp: '$kind' is ste or bare" ;; esac
   dir=$(cd "$2" && pwd -P) || fail "judge-omp: $2 is not a directory"
@@ -2243,14 +2305,17 @@ cmd_judge_omp() {
     docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300}
     [[ $docker_timeout =~ ^[1-9][0-9]*$ ]] ||
       fail "judge-omp: SKILL_SCENARIOS_DOCKER_TIMEOUT is '$docker_timeout', not a whole number of seconds"
-    run_judge=judge_run_docker
+    docker_call_require_python || return $?
+    if docker_daemon "$docker_timeout"; then run_judge=judge_run_docker; fi
+  fi
+  if [ "${run_judge:-}" = judge_run_docker ]; then
     judge_profiles
   else
     if [ -n "$bwrap" ]; then
       [[ "$bwrap" = /* && -f "$bwrap" && -x "$bwrap" ]] ||
         fail "judge-omp: SKILL_SCENARIOS_JUDGE_BWRAP '$bwrap' is not an absolute path to an executable file"
     else
-      bwrap=$(command -v bwrap) || fail "judge-omp: docker and bwrap are not on PATH. $judge_isolation"
+      bwrap=$(command -v bwrap) || fail "judge-omp: Docker daemon is unavailable and bwrap is not on PATH. $judge_isolation"
     fi
     run_judge=judge_run_bwrap
     on_exit stop_judge
@@ -2294,6 +2359,7 @@ cmd_judge_omp() {
     --model "$judge_model" --thinking "$judge_thinking" --session-dir "$dir/sessions")
   "$run_judge"
   echo "exit=$status" >>"$dir/out.txt"
+  [ -z "$docker_refusal" ] || fail "judge-omp: $docker_refusal"
   [ -z "$late" ] || fail "judge-omp: $late_refusal"
   return "$status"
 }

@@ -124,7 +124,10 @@ _RIG_DATA = _PLUGIN_DATA + _SCENARIO_DATA + [
 
 _GO_DATA = _RIG_DATA + _SUITE_GO + ["//:go_work"]
 
-_GO_TOOLS = ["go"] + _PLUGIN_TOOLS
+_GO_TOOLS = [
+    "go",
+    "platform_python",
+] + _PLUGIN_TOOLS
 
 _RIG_BINARIES = {
     "SKILL_SCENARIOS_PREBUILT_TEXTS": "//packages/daemon:rig_test_binaries",
@@ -398,6 +401,7 @@ bun_test(
     tools = _PLUGIN_TOOLS + [
         "git",
         "jq",
+        "platform_python",
     ],
 )
 
@@ -447,6 +451,12 @@ filegroup(
         "test/prebuilt.ts",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+filegroup(
+    name = "skill_scenario_shell",
+    srcs = glob(["scripts/skill-scenarios/**/*.sh"]),
+    visibility = ["//tools/rigdocker:__pkg__"],
 )
 
 filegroup(

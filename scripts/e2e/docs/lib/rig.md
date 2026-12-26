@@ -22,6 +22,15 @@ Each item below names a function, then what it does.
   A caller that sets `until_true_deadline`, a value of `$SECONDS`, bounds every wait by the time left until it instead of by SECONDS, and still polls once at that bound: a test row's shell sets it 20 s before the row's own bound ([`lib/row-waits.ts`](./row-waits.md#librow-waitsts)), since how soon the kernel delivers an exit or a zombie is a loaded host's; no proof sets it.
   It says what it waits for on entry and every 60 s.
   A poll that never returns would hold the wait, so callers bound their remote calls.
+  A poll that knows waiting cannot help can set `until_true_stop` to the reason in the wait's shell.
+  Each Docker wait keeps a private journal.
+  Before a bounded call starts, it registers an identifier that belongs to its poll.
+  The wait closes registration before it checks the results.
+  A poll's context survives an ordinary child shell that sources the same adapter.
+  A caller that deliberately clears its environment, for example with `env -i`, is outside what the wait can see.
+  The wait accepts success or retries only if each registered call has exactly one valid, complete result and there are no other results.
+  A poll with no registered calls and no results can still retry.
+  The wait removes its journal before it returns or reports failure.
   A guard that writes `$evidence/pane-endpoint-violation.txt` makes the next wait abort, naming the violation
 
 - `start_process NAME CMD…`

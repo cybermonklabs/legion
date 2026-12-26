@@ -542,7 +542,10 @@ bun_script_test(
 filegroup(
     name = "e2e_files",
     srcs = glob(["e2e/**"]),
-    visibility = ["//scripts/e2e/lib:__pkg__"],
+    visibility = [
+        "//scripts/e2e/lib:__pkg__",
+        "//tools/rigdocker:__pkg__",
+    ],
 )
 
 exports_files(
@@ -591,6 +594,7 @@ exports_files(
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//packages/pi-shared:__pkg__",
+        "//tools/rigdocker:__pkg__",
     ],
 )
 

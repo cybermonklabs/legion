@@ -47,23 +47,79 @@ pinned_bun() {
   printf '%s\n' "$path"
 }
 
+# A Docker failure inside a command substitution cannot set until_true_stop in this shell.
 until_true() {
-  local limit=$1 what=$2 polls=0 began=$SECONDS beat=$SECONDS
+  local limit=$1 what=$2 polls=0 began=$SECONDS beat=$SECONDS last=0 succeeded=0
+  local reason_dir=${rig_docker_reason_dir:-} wait_dir= abort_note=
+  local -x rig_docker_registration_file= rig_docker_poll_id= rig_docker_poll_result_file= rig_docker_registration_error_fd=
+  if [ -z "$reason_dir" ] && [ "${rig_backend:-}" = docker ]; then
+    reason_dir=${work:-${TMPDIR:-/tmp}}
+  fi
   shift 2
+  until_true_stop=
+  if [ -n "$reason_dir" ]; then
+    wait_dir=$(mktemp -d "$reason_dir/rig-docker-wait.XXXXXXXX") || {
+      fail "could not create a Docker journal before waiting for $what"
+      return 1
+    }
+  fi
   if [ -n "${until_true_deadline:-}" ]; then limit=$((until_true_deadline - SECONDS)); fi
   note "waiting up to ${limit}s for $what"
-  while ((SECONDS - began < limit)); do
-    [ ! -s "$evidence/pane-endpoint-violation.txt" ] || fail "ABORT: $(cat "$evidence/pane-endpoint-violation.txt")"
+  while :; do
+    if ((SECONDS - began >= limit)); then
+      last=1
+    elif [ -s "$evidence/pane-endpoint-violation.txt" ]; then
+      abort_note="ABORT: $(cat "$evidence/pane-endpoint-violation.txt")"
+      break
+    fi
     polls=$((polls + 1))
-    if "$@" >/dev/null 2>&1; then return 0; fi
+    if [ -n "$wait_dir" ]; then
+      rig_docker_poll_id=p.${wait_dir##*.}.$polls
+      rig_docker_registration_file=$wait_dir/register.$polls
+      rig_docker_poll_result_file=$wait_dir/results.$polls
+      # Keep the failure pipe private to this poll even if a child outlives it.
+      if ! { : >"$rig_docker_registration_file" && : >"$rig_docker_poll_result_file" &&
+        exec {rig_docker_registration_error_fd}<> <(:); }; then
+        until_true_stop="could not open the Docker poll context"
+        break
+      fi
+    fi
+    if "$@" >/dev/null 2>&1; then succeeded=1; fi
+    if [ -n "$wait_dir" ]; then
+      if ! mv -T -- "$rig_docker_registration_file" "$wait_dir/registered"; then
+        until_true_stop="could not close the Docker call registrations"
+        succeeded=0
+        break
+      fi
+      if docker_call_poll_failure "$rig_docker_poll_result_file" "$wait_dir/registered" "$rig_docker_poll_id"; then
+        succeeded=0
+        break
+      fi
+      exec {rig_docker_registration_error_fd}>&-
+      rig_docker_registration_error_fd=
+      rm -f -- "$rig_docker_poll_result_file"
+    fi
+    if ((succeeded)); then break; fi
+    if [ -n "$until_true_stop" ] || ((last)); then break; fi
     if ((SECONDS - beat >= 60)); then
       beat=$SECONDS
       note "still waiting for $what: poll $polls, $((SECONDS - began))s of ${limit}s"
     fi
     sleep 0.5
   done
-  polls=$((polls + 1))
-  if "$@" >/dev/null 2>&1; then return 0; fi
+  if [ -n "$wait_dir" ]; then
+    if [ -n "$rig_docker_registration_error_fd" ]; then exec {rig_docker_registration_error_fd}>&-; fi
+    rm -rf -- "$wait_dir"
+  fi
+  if [ -n "$abort_note" ]; then
+    fail "$abort_note"
+    return 1
+  fi
+  if ((succeeded)); then return 0; fi
+  if [ -n "$until_true_stop" ]; then
+    fail "stopped waiting for $what after $polls polls: $until_true_stop"
+    return 1
+  fi
   if [ -n "$timeout_hook" ]; then "$timeout_hook" || true; fi
   fail "timed out after ${limit}s ($polls polls) waiting for $what"
 }

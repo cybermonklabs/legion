@@ -1556,6 +1556,12 @@ filegroup(
 )
 
 filegroup(
+    name = "reads_tools_rigdocker",
+    srcs = ["e2e/run-server.sh"],
+    visibility = ["//tools/rigdocker:__pkg__"],
+)
+
+filegroup(
     name = "verification_results_proof",
     srcs = glob(
         [

@@ -180,3 +180,11 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
     ],
 )
+
+# keep
+exports_files(
+    [
+        "nats.go",
+    ],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)

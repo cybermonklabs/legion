@@ -664,14 +664,15 @@ if [ "$model_route" = key-file ]; then
   [ -f "$agent_key_file" ] && [ -r "$agent_key_file" ] ||
     fail "LEGION_E2E_ANTHROPIC_KEY_FILE names $agent_key_file, which is not a readable file"
 fi
+choose_rig_backend
 refuse_leftovers legion-e2ecc
 for tool in go jq curl python3 tmux bun mise gh jj; do command -v "$tool" >/dev/null || fail "$tool is required"; done
 
 
-if ! command -v docker >/dev/null; then
+if [ "$rig_backend" = host ]; then
   command -v legion-testpg >/dev/null ||
-    fail "neither docker nor legion-testpg is on PATH: the rig's Postgres and NATS are docker containers, or, with no docker, a cluster of legion-testpg's and the nats-server packages/envoy pins, built for the run"
-  command -v psql >/dev/null || fail "psql is required with no docker: it creates the dispatch database on legion-testpg's cluster and reads the daemon's database there"
+    fail "Docker daemon is unavailable and legion-testpg is not on PATH: the host route needs legion-testpg and the nats-server pinned in packages/envoy"
+  command -v psql >/dev/null || fail "psql is required on the host route to create and query the rig's databases"
 fi
 command -v claude >/dev/null || command -v npm >/dev/null ||
   fail "neither claude nor npm is on PATH: with no claude the run installs the Claude Code $claude_code_pin pins with npm ci"

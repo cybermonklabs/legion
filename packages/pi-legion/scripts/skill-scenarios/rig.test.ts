@@ -22,7 +22,11 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit } from "@legion/test-fixtures/row-clock";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
-import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import {
+  scriptAssignments,
+  scriptFunctions,
+  shellQuote,
+} from "../../../../scripts/e2e/lib/script-functions";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
 import {
@@ -49,6 +53,8 @@ const fn = scriptFunctions(
   path.join(import.meta.dir, "owner-cases.sh")
 );
 const assignment = scriptAssignments(path.join(import.meta.dir, "rig.sh"));
+const e2eLib = scriptFunctions(path.join(root, "scripts/e2e/lib/rig.sh"));
+const dockerCallSource = `source ${shellQuote(path.join(root, "scripts/e2e/lib/docker-call.sh"))}`;
 
 function viewOf(text: string) {
   const others: string[] = [];
@@ -561,6 +567,7 @@ test("services_down frees the NATS address lease after services_up returns", () 
   writeFileSync(
     path.join(bin, "docker"),
     `#!/bin/sh\ncase "$1" in\n` +
+      `  version) echo 29.1.0 ;;\n` +
       `  run) echo fixture-container ;;\n` +
       `  logs) printf '[INF] Listening for client connections on 127.66.10.11:%s\\n[INF] Server is ready\\n' "$$" ;;\n` +
       `  exec | rm) ;;\n` +
@@ -570,7 +577,9 @@ test("services_down frees the NATS address lease after services_up returns", () 
   );
   const result = bash(
     `set -euo pipefail\n. "$1"\n` +
+      `${dockerCallSource}\n` +
       `${fn("fail")}\n${fn("given_services")}\n${fn("owner_only")}\n` +
+      `${fn("docker_daemon")}\n${fn("services_docker")}\n${fn("container_nats_ready")}\n` +
       `${fn("claim_rig_nats_host")}\n${fn("services_up")}\n${fn("services_down")}\n` +
       `connections_needed() { per_run=1; needs=32; }\n` +
       `until_true() { shift 2; "$@"; }\n` +
@@ -595,6 +604,163 @@ test("services_down frees the NATS address lease after services_up returns", () 
   );
   expect(result).toEqual({ code: 0, stdout: "127.66.10.11\n", stderr: "" });
   expect(existsSync(lease)).toBe(false);
+});
+
+// With neither SKILL_SCENARIOS_POSTGRES_URL nor SKILL_SCENARIOS_NATS_URL, the batch's Postgres and
+// NATS are containers: services_up starts them only where a Docker daemon answers, and services_down
+// removes only containers services_up started, saying which may be left when docker does not
+// confirm their removal.
+describe("a batch's own containers", () => {
+  function batch(client: string, timeout: string, body = "trap services_down EXIT\nservices_up") {
+    const dir = freshDir("services-no-daemon");
+    const bin = path.join(dir, "bin");
+    const calls = path.join(dir, "calls");
+    mkdirSync(bin);
+    writeFileSync(
+      path.join(bin, "docker"),
+      `#!/bin/sh\necho "docker $*" >>${JSON.stringify(calls)}\n${client}\n`,
+      { mode: 0o755 }
+    );
+    const result = bash(
+      `set -euo pipefail\n${dockerCallSource}\n${defs("fail", "given_services", "docker_daemon", "services_docker", "services_up", "services_down")}\n` +
+        `python3() {
+  local status=0
+  command python3 "$@" || status=$?
+  if [ "$1" = "$docker_call_program" ]; then
+    [ -s "$3/result" ] || exit 2
+    printf '%s %s\\n' "$(<"$3/result")" "$2" >>"$S/probe-result"
+  fi
+  return "$status"
+}\n` +
+        `connections_needed() { echo connections_needed >>"$S/calls"; per_run=1; needs=32; }\n` +
+        `stop_tree() { :; }\nrelease_nats_host() { echo released >>"$S/calls"; }\n` +
+        `unset SKILL_SCENARIOS_POSTGRES_URL SKILL_SCENARIOS_NATS_URL\n` +
+        `S=$1 tag=fixture pg_socket='' batch_containers='' services_env=$1/env services_postgres=$1/postgres-url\n` +
+        body,
+      [dir],
+      { PATH: `${bin}:${callerPath}`, SKILL_SCENARIOS_DOCKER_TIMEOUT: timeout }
+    );
+    const seen = existsSync(calls) ? readFileSync(calls, "utf8").trimEnd().split("\n") : [];
+    const probeFile = path.join(dir, "probe-result");
+    const probe = existsSync(probeFile)
+      ? readFileSync(probeFile, "utf8").trimEnd().split("\n")
+      : [];
+    return { result, seen, probe, ready: existsSync(path.join(dir, "client-ready")) };
+  }
+
+  for (const [name, client, how, status, complete] of [
+    [
+      "refuses the connection",
+      "echo 'Cannot connect to the Docker daemon' >&2; exit 1",
+      "exit",
+      "1",
+      "yes",
+    ],
+    ["never answers", "exec sleep 600", "deadline", "137", "no"],
+  ] as const) {
+    test(`services_up refuses before any container when the Docker daemon ${name}`, () => {
+      const { result, seen, probe } = batch(client, "1");
+      expect(probe).toHaveLength(1);
+      const fields = probe[0].split(" ");
+      expect([fields[2], fields[4], fields[5], fields[6]]).toEqual([how, status, complete, "1"]);
+      expect({
+        code: result.code,
+        unavailable: result.stderr.includes("unavailable"),
+        namesBothServiceURLs:
+          result.stderr.includes("SKILL_SCENARIOS_POSTGRES_URL") &&
+          result.stderr.includes("SKILL_SCENARIOS_NATS_URL"),
+        seen,
+      }).toEqual({
+        code: 1,
+        unavailable: true,
+        namesBothServiceURLs: true,
+        seen: ["docker version --format {{.Server.Version}}", "released"],
+      });
+    });
+  }
+
+  test("services_up refuses a SKILL_SCENARIOS_DOCKER_TIMEOUT that is no whole number of seconds, and asks docker nothing", () => {
+    const { result, seen } = batch("exit 0", "soon");
+    expect({
+      code: result.code,
+      namesIt: result.stderr.includes("SKILL_SCENARIOS_DOCKER_TIMEOUT"),
+      seen,
+    }).toEqual({ code: 1, namesIt: true, seen: ["released"] });
+  });
+
+  test("services_down names the batch's containers when docker does not confirm their removal, and goes on", () => {
+    const { result, seen, probe } = batch(
+      "exec sleep 600",
+      "1",
+      'batch_containers=1\nservices_down\necho "services_down $?" >>"$S/calls"'
+    );
+    expect(probe).toHaveLength(1);
+    const fields = probe[0].split(" ");
+    expect([fields[2], fields[4], fields[5], fields[6]]).toEqual(["deadline", "137", "no", "1"]);
+    expect({
+      code: result.code,
+      namesBoth: result.stderr
+        .split("\n")
+        .some((line) => line.includes("fixture-nats") && line.includes("fixture-pg")),
+      seen,
+    }).toEqual({
+      code: 0,
+      namesBoth: true,
+      seen: ["docker rm -fv fixture-nats fixture-pg", "released", "services_down 0"],
+    });
+  });
+
+  // until_true (scripts/e2e/lib/rig.sh) silences each poll, so a call its bound ends must stop the
+  // wait itself, not leave it to poll on to SKILL_SCENARIOS_TIMEOUT.
+  for (const [what, poll, call] of [
+    [
+      "Postgres to accept TCP connections",
+      "services_docker exec fixture-pg pg_isready",
+      "docker exec fixture-pg pg_isready",
+    ],
+    ["NATS to be ready", "container_nats_ready", "docker logs fixture-nats"],
+  ]) {
+    test(`the wait for ${what} stops at the first call its bound ends, naming the bound`, () => {
+      const { result, seen, ready } = batch(
+        `: >"\${0%/*}/../client-ready" || exit 7
+exec sleep 600`,
+        "8",
+        `${e2eLib("until_true")}\n${fn("container_nats_ready")}\nnote() { :; }\nevidence=$S timeout_hook= rig_docker_reason_dir=$S\n` +
+          `until_true 20 ${JSON.stringify(what)} ${poll}`
+      );
+      expect({
+        ready,
+        code: result.code,
+        deadline: /\bdeadline\b/.test(result.stderr) && /\b137\b/.test(result.stderr),
+        namesTheBound: result.stderr.includes("SKILL_SCENARIOS_DOCKER_TIMEOUT"),
+        seen,
+      }).toEqual({
+        ready: true,
+        code: 1,
+        deadline: true,
+        namesTheBound: true,
+        seen: [call],
+      });
+    });
+  }
+
+  test("a failed batch poll sees the Docker deadline across a command substitution", () => {
+    const { result, seen } = batch(
+      `if [ ! -e "\${0%/*}/queried" ]; then touch "\${0%/*}/queried"; printf 1; exec sleep 600; fi
+printf 1`,
+      "2",
+      `${e2eLib("until_true")}
+evidence=$S timeout_hook= rig_docker_reason_dir=$S
+note() { :; }
+ready() { local value; value=$(services_docker exec fixture-pg pg_isready) && [ "$value" = 1 ]; }
+until_true 10 "batch query" ready`
+    );
+    expect(seen).toEqual(["docker exec fixture-pg pg_isready"]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("SKILL_SCENARIOS_DOCKER_TIMEOUT");
+    expect(result.stderr).toMatch(/\bdeadline\b/);
+    expect(result.stderr).toMatch(/\b137\b/);
+  });
 });
 
 describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
@@ -911,6 +1077,13 @@ exec /usr/bin/rmdir "$@"
 }
 
 describe("judge-omp without Docker", () => {
+  test("the Bubblewrap bound runs the client with stderr closed", () => {
+    const call = `${fn("bounded_call")}
+bounded_call 5 bash -c 'printf "client ran\\n"; printf "diagnostic\\n" >&2; exit 7'`;
+    expect(bash(call)).toEqual({ code: 7, stdout: "client ran\n", stderr: "diagnostic\n" });
+    expect(bash(`${call} 2>&-`)).toEqual({ code: 7, stdout: "client ran\n", stderr: "" });
+  });
+
   function judgeHost(
     withBwrap: boolean,
     memory?: string,
@@ -1201,18 +1374,15 @@ exec "\${argv[@]}"
   });
 
   test.each([
-    [false, "memory\n", "docker and bwrap are not on PATH"],
-    [true, undefined, "systemd-run is not on PATH"],
-    [true, "pids\n", "does not have memory enabled in cgroup.subtree_control"],
+    [false, "memory\n", ["Docker daemon", "bwrap"]],
+    [true, undefined, ["systemd-run"]],
+    [true, "pids\n", ["memory", "cgroup.subtree_control"]],
   ] as const)(
     "refuses before starting a judge (%s, %s)",
-    (withBwrap, memory, refusal) => {
+    (withBwrap, memory, missing) => {
       const { exitCode, stderr, dir, keys, rigWork, parent } = judgeHost(withBwrap, memory);
       expect(exitCode).toBe(1);
-      expect(stderr.toString()).toContain(refusal);
-      expect(stderr.toString()).toContain(
-        "A judge runs in Docker or under bwrap with a memory cap."
-      );
+      for (const name of missing) expect(stderr.toString()).toContain(name);
       expect(readdirSync(dir)).toEqual(["prompt.txt"]);
       expect(existsSync(keys)).toBe(false);
       expect(existsSync(path.join(rigWork, "judge-profiles"))).toBe(false);
@@ -2142,7 +2312,8 @@ describe("a batch's own Postgres container", () => {
     const socket = "/tmp/rig-pg.planted";
     const script = [
       "set -euo pipefail",
-      defs("fail", "note", "batch_pg_url", "own_dispatch"),
+      dockerCallSource,
+      defs("fail", "note", "services_docker", "batch_pg_url", "own_dispatch"),
       'start_dispatch() { echo "start_dispatch $1 | $2" >>"$calls"; dispatch_port=1; }',
       "root=$1 here=$1/packages/pi-legion/scripts/skill-scenarios calls=$2/calls tag=t",
       "services_postgres=$2/services/postgres-url R=$2/runs/0123456789abcdef pg_url=''",
@@ -2151,7 +2322,12 @@ describe("a batch's own Postgres container", () => {
       'echo "pg_url $pg_url" >>"$calls"',
       'jq -c . "$R/dispatch.json" >>"$calls"',
     ].join("\n");
-    const run = (name: string, container: boolean) => {
+    const run = (
+      name: string,
+      container: boolean,
+      partial?: "socket" | "id",
+      ending = "exec sleep 20"
+    ) => {
       const dir = freshDir(name);
       const bin = path.join(dir, "bin");
       mkdirSync(bin);
@@ -2163,6 +2339,13 @@ describe("a batch's own Postgres container", () => {
           `echo "docker $*" >>${JSON.stringify(calls)}`,
           'case "$1" in inspect) ;; *) exit 0 ;; esac',
           container ? "" : "exit 1",
+          partial
+            ? `case "$*" in *'${partial === "socket" ? ".Mounts" : "{{.Id}}"}'*)
+  printf '/tmp/part'
+  echo 'wrote partial ${partial}' >>${JSON.stringify(calls)}
+  ${ending}
+;; esac`
+            : "",
           "out=''",
           `case "$*" in *'{{.Id}}'*) out=${id} ;; esac`,
           `case "$*" in *'.Mounts'*) out="\${out:+$out }${socket}" ;; esac`,
@@ -2180,6 +2363,7 @@ describe("a batch's own Postgres container", () => {
       );
       const result = bash(`${bunBinLine(path.join(bin, "bun"))}\n${script}`, [root, dir], {
         PATH: `${bin}:${callerPath}`,
+        ...(partial ? { SKILL_SCENARIOS_DOCKER_TIMEOUT: "1" } : {}),
       });
       const seen = existsSync(calls) ? readFileSync(calls, "utf8").trimEnd().split("\n") : [];
       return { result, seen };
@@ -2207,14 +2391,33 @@ describe("a batch's own Postgres container", () => {
 
     const none = run("own-container-none", false);
     expect(none.result.code).toBe(1);
-    expect(none.result.stderr).toContain(
-      "skill-scenarios: no Postgres container t-pg with its socket"
-    );
-    expect(
-      none.seen.filter(
-        (line) => line.startsWith("docker exec ") || line.startsWith("start_dispatch ")
-      )
-    ).toEqual([]);
+    expect(none.result.stderr).toContain("t-pg");
+    const consumed = (lines: string[]) =>
+      lines.filter((line) => line.startsWith("docker exec ") || line.startsWith("start_dispatch "));
+    expect(consumed(none.seen)).toEqual([]);
+
+    const partialResults = (["socket", "id"] as const).map((partial) => {
+      const timed = run(`own-container-partial-${partial}`, true, partial);
+      return {
+        partial,
+        started: timed.seen.includes(`wrote partial ${partial}`),
+        exit: timed.result.code,
+        deadline: timed.result.stderr.includes("SKILL_SCENARIOS_DOCKER_TIMEOUT"),
+        consumed: consumed(timed.seen),
+      };
+    });
+    expect(partialResults).toEqual([
+      { partial: "socket", started: true, exit: 1, deadline: true, consumed: [] },
+      { partial: "id", started: true, exit: 1, deadline: true, consumed: [] },
+    ]);
+    for (const ending of ["exit 137", '(kill -KILL "$$")']) {
+      for (const partial of ["socket", "id"] as const) {
+        const failed = run(`own-container-${partial}-137`, true, partial, ending);
+        expect(failed.seen).toContain(`wrote partial ${partial}`);
+        expect(failed.result.code).toBe(1);
+        expect(consumed(failed.seen)).toEqual([]);
+      }
+    }
   });
 });
 

@@ -107,6 +107,16 @@ filegroup(
 )
 
 filegroup(
+    name = "reads_tools_rigdocker",
+    srcs = [
+        "lib/exec-env.sh",
+        "lib/nats-host.sh",
+        "lib/pg-url.sh",
+    ],
+    visibility = ["//tools/rigdocker:__pkg__"],
+)
+
+filegroup(
     name = "callout_stack",
     srcs = [
         "dev-stack.sh",

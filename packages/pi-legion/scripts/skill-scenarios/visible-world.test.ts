@@ -1117,7 +1117,13 @@ function searchGivenDispatch(
   name: string,
   postgres: string,
   given: string,
-  { fail = false, dump = pgDump(copyBlock("public.issues", "1\tablate-head")), runs = RUNS } = {}
+  {
+    fail = false,
+    silent = false,
+    dockerTimeout = undefined as string | undefined,
+    dump = pgDump(copyBlock("public.issues", "1\tablate-head")),
+    runs = RUNS,
+  } = {}
 ) {
   const work = path.join(works.dispatch, name);
   const run = runIn(work, { "dispatch.json": JSON.stringify({ postgres, database }) }, runs);
@@ -1130,6 +1136,7 @@ function searchGivenDispatch(
     path.join(bin, /^postgres(?:ql)?:\/\//.test(postgres) ? "pg_dump" : "docker"),
     `#!/bin/sh
 printf '%s\\n' "\${PGPASSWORD-<unset>}" "\${SKILL_SCENARIOS_POSTGRES_URL-<unset>}" "$@" > "$DUMP_RECORD"
+if [ "$DUMP_SILENT" = 1 ]; then exec sleep 600; fi
 cat "$DUMP_FILE"
 if [ "$DUMP_FAIL" = 1 ]; then
   printf 'pg_dump: connection refused synthetic-dump-error-value\\n' >&2
@@ -1150,6 +1157,8 @@ fi
         DUMP_RECORD: record,
         DUMP_FILE: dumpFile,
         DUMP_FAIL: fail ? "1" : "0",
+        DUMP_SILENT: silent ? "1" : "0",
+        SKILL_SCENARIOS_DOCKER_TIMEOUT: dockerTimeout ?? (silent ? "1" : undefined),
       },
     }
   );
@@ -1157,7 +1166,7 @@ fi
     code: result.exitCode,
     out: result.stdout.toString(),
     err: result.stderr.toString(),
-    record: readFileSync(record, "utf8").trimEnd().split("\n"),
+    record: existsSync(record) ? readFileSync(record, "utf8").trimEnd().split("\n") : [],
   };
 }
 
@@ -1236,6 +1245,46 @@ test.each([
   },
   185_000
 );
+
+// Without its bound (SKILL_SCENARIOS_DOCKER_TIMEOUT=1 here) the dump below waits on the daemon past
+// the row's own 5 s.
+test("a Docker Dispatch dump the daemon never answers is UNKNOWN at its bound", () => {
+  const started = performance.now();
+  const { code, out, record } = searchGivenDispatch("silent-Docker", "synthetic-postgres", "", {
+    silent: true,
+  });
+  expect(record.slice(2)).toEqual([
+    "exec",
+    "synthetic-postgres",
+    "pg_dump",
+    "-U",
+    "postgres",
+    "--data-only",
+    database,
+  ]);
+  expect(code).toBe(3);
+  const unknown = out.split("\n").filter((line) => line.startsWith("UNKNOWN dispatch:"));
+  expect(unknown).toHaveLength(1);
+  expect(unknown[0]).toContain(database);
+  expect(out).toContain("hits: 0");
+  expect(performance.now() - started).toBeLessThan(5_000);
+}, 5_000);
+
+test("a SKILL_SCENARIOS_DOCKER_TIMEOUT that is no whole number of seconds is refused as such, before any dump", () => {
+  const { code, out, err, record } = searchGivenDispatch(
+    "bad-timeout-Docker",
+    "synthetic-postgres",
+    "",
+    {
+      dockerTimeout: "soon",
+    }
+  );
+  expect({
+    code,
+    namesIt: err.includes("SKILL_SCENARIOS_DOCKER_TIMEOUT"),
+    dumped: record.length > 0 || out.includes("pg_dump of"),
+  }).toEqual({ code: 2, namesIt: true, dumped: false });
+}, 5_000);
 
 test.each(["table", "sequence"] as const)(
   "Dispatch ignores a protected plain-word case in pg_dump %s framing",
