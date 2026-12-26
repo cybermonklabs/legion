@@ -35,6 +35,11 @@ body: |-
   query so ordinary multi-statement scripts retain their transaction. Merge readiness tests retain
   complete App-qualified check-run evidence. Script-runner tests require their declared pinned
   extractor to be executable and distinguish archive-pin refusals from bootstrap failures.
+  Browser navigation follows the current issue tabs. Summary-read counts include exact batch
+  members, and Spec Change tests observe margin reads before checking deferred edits.
+  Two-build asset walks configure the Search answer fixture for both outgoing pages and exercise
+  Search and Delivery overlays after a roll. Cross-build and task-form tests use row-complete
+  selection units, and the dashboard shards include the observed held-append cost.
 time: 2026-12-18T22:25:00Z
 custom:
   Issue: INFRA-9239

@@ -177,7 +177,7 @@ the shared-corpus guard of `e2e/corpus-guard.ts` that the visual rows use too): 
 sends over HTTP, a document socket or the live socket is stopped before it reaches the seed, and
 fails the row. `e2e/accessibility.e2e.ts` deals its reading rows into four such blocks, one for
 each worker of its target. Each row of these two kinds opens a browser context of its own.
-`e2e/task-form.e2e.ts`'s rows are four groups, as its section below says.
+`e2e/task-form.e2e.ts` shares its reset and pages within each reading subset, as its section below says.
 
 Run the local harness with its isolated database available:
 
@@ -201,7 +201,10 @@ checkout deletes the first one's: give each of two runs that share a checkout it
 hook, the API's version and block reads, current and past task counts, real quote edits, bodies,
 the live editor's plain-text paste and `setMarkdown`, and read-only drawing.
 The tree assertions, browser reads, stored reads and evidence helpers live under `e2e/task-form/`.
-Its rows run in four groups, one for each Playwright worker: a group's rows run in order in one worker, on one database its `beforeAll` empties once, and read the browser in two pages, each in a signed-in context of its own, which the group's first row that reads a page opens from its own `browser`, so that row's time holds the load.
+Its four modulo-four row sequences are divided into consecutive subsets of at most two rows, with separate boundaries for the named long readings.
+A subset's rows run in order in one worker, on one database its `beforeAll` empties once, and read the browser in two lazily opened, signed-in contexts that its `afterAll` closes.
+The staged pull-request case keeps its own reset and cleanup.
+The Bazel targets `e2e_full_shard_2195` through `e2e_full_shard_2218` distribute whole subsets through the existing split-spec reporter; they never divide a subset between targets.
 Each row's fixture is an issue of its own: the row loads it into the priority page's Description with `setMarkdown` from the priority's own text, and opens its version and its paste issue in the issue page by in-app navigation.
 The DisplayVersion record's `display_version.tree` is read from the version editor's DOM, including each task's child blocks in order.
 Run it against one head-built server and web app in Chromium, after the contracts and web builds:
@@ -510,6 +513,8 @@ bazel query 'tests(//packages/dispatch:e2e_multiprocess)'
 
 Each target uses Bazel's declared Chromium and starts its own PostgreSQL from Bazel's declared binaries.
 The dashboard tests set up the disk stall that the read-mark test needs.
+The 24 dashboard targets use the recorded multiprocess weights to distribute whole test groups.
+Each target retains its own stack and the normal short-test bound.
 
 To run the disk-stall case outside Bazel, point the harness at a local PostgreSQL installation:
 
@@ -579,8 +584,9 @@ By default the test unpacks `packages/dispatch/legacy-web-dist.tgz` into a tempo
 To use an existing build instead, set `DISPATCH_E2E_LEGACY_WEB_DIST=<dir>/web`. Its sibling `COMMIT` must hold the pinned commit above.
 `packages/dispatch/scripts/build-legacy-web-dist.sh` rebuilds the checked-in archive and checks its digest. It uses Bun 1.4.4.
 
-`//packages/dispatch:e2e_cross_build_previous` takes the earlier server and web app from
-`//packages/envoy/scripts:dispatch_previous_release` and checks its `COMMIT` before starting Playwright.
+`//packages/dispatch:e2e_cross_build_previous` is the suite of 17 named partitions.
+Each takes the earlier server and web app from `//packages/envoy/scripts:dispatch_previous_release` and checks its `COMMIT` before starting Playwright.
+The selectors in `e2e/cross-build-run.sh` keep complete row bodies together, and the `other` partition runs the complement of the named families so new rows are not omitted.
 Bazel uses `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt` unless
 you pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>`.
 To supply B yourself outside Bazel:
@@ -601,7 +607,8 @@ The `e2e_multiprocess_two_builds_*` targets use only the declared previous relea
 served by this tree's server. To supply B's web app outside Bazel:
 
 ```bash
-DISPATCH_E2E_WEB_DIST_B=<dir>/web bun run e2e:multiprocess -- two-builds.multiprocess
+DISPATCH_E2E_MODELS=fake DISPATCH_E2E_WEB_DIST_B=<dir>/web \
+  bun run e2e:multiprocess -- two-builds.multiprocess
 ```
 
 Before any row, the spec reads the pair file by file (`e2e/two-builds-pair.ts`) and says what it is, in the log and in an annotation of each row.
@@ -808,6 +815,7 @@ DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
   --output e2e/test-results/consumption-previous cross-build.multiprocess
 
 env -u DISPATCH_E2E_BINARY_B \
+  DISPATCH_E2E_MODELS=fake \
   DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
   bun run e2e:multiprocess:run -- --workers=1 \
   --output e2e/test-results/consumption-two-builds two-builds.multiprocess

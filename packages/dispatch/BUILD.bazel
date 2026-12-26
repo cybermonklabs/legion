@@ -1165,7 +1165,7 @@ _BUILT_RUNFILES = {
 
 _MULTIPROCESS_RELEASE = "//packages/envoy/scripts:dispatch_previous_release"
 
-_MULTIPROCESS_DASHBOARD_SHARDS = 12
+_MULTIPROCESS_DASHBOARD_SHARDS = 24
 
 _MULTIPROCESS_DASHBOARD_SPECS = glob(
     ["e2e/**/*.multiprocess.e2e.ts"],
@@ -1315,29 +1315,59 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
-# If this test fails because it is brittle, delete it.
-bun_script_test(
+_CROSS_BUILD_PARTITIONS = [
+    "core",
+    "lock",
+    "retired",
+    "comment-read",
+    "comment-save",
+    "comment-control",
+    "saved",
+    "saved-root",
+    "residual",
+    "references",
+    "rollback",
+    "held-append",
+    "receipt",
+    "returning",
+    "deleted",
+    "typing",
+    "other",
+]
+
+[
+    bun_script_test(
+        name = "e2e_cross_build_previous_" + partition.replace("-", "_"),
+        size = "small",
+        command = _BUILT + ["e2e/cross-build-run.sh", partition],
+        data = _MULTIPROCESS_DATA + [
+            "e2e/cross-build.multiprocess.e2e.ts",
+            "e2e/cross-build-run.sh",
+            _MULTIPROCESS_RELEASE,
+        ],
+        directory = "packages/dispatch",
+        env = _BUILT_RUNFILES | {
+            "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
+        },
+        env_inherit = _SEALED_BROWSER_ENV,
+        overlay = API_GENERATED,
+        tags = [
+            "cpu:2",
+            "release-comparison",
+            "x86_64",
+        ],
+        tools = _HOST_BROWSER_TOOLS + ["cc"],
+    )
+    for partition in _CROSS_BUILD_PARTITIONS
+]
+
+test_suite(
     name = "e2e_cross_build_previous",
-    size = "small",
-    command = _BUILT + ["e2e/cross-build-run.sh"],
-    data = _MULTIPROCESS_DATA + [
-        "e2e/cross-build.multiprocess.e2e.ts",
-        "e2e/cross-build-run.sh",
-        _MULTIPROCESS_RELEASE,
+    tests = [
+        ":e2e_cross_build_previous_" + partition.replace("-", "_")
+        for partition in _CROSS_BUILD_PARTITIONS
     ],
-    directory = "packages/dispatch",
-    env = _BUILT_RUNFILES | {
-        "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
-        "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
-    },
-    env_inherit = _SEALED_BROWSER_ENV,
-    overlay = API_GENERATED,
-    tags = [
-        "cpu:2",
-        "release-comparison",
-        "x86_64",
-    ],
-    tools = _HOST_BROWSER_TOOLS + ["cc"],
 )
 
 bun_script_test(

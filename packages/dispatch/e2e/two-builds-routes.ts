@@ -35,6 +35,9 @@ export const lazyPieces = {
     "the document editor, @legion/proof-editor and its stylesheet (features/doc/editor.ts), " +
     "and the document's transport, @legion/proof-editor/transport: yjs, @hocuspocus/provider " +
     "and the pending-edit store (features/doc/connection.ts)",
+  "going-card":
+    "the Search answer card (features/search/GoingCard.tsx), which an opted-in reader's " +
+    "non-exact query opens after a pause when an answer model is configured",
   "headless-markdown":
     "the headless Markdown renderer, @legion/proof-editor/headless, which every page warms at " +
     "boot (features/refs/markdown-engine.ts)",
@@ -48,6 +51,9 @@ export const lazyPieces = {
   mermaid:
     "the Mermaid renderer's Web Worker (features/refs/mermaid-render.worker.ts), which a body " +
     "holding a fenced `mermaid` block starts (features/refs/mermaid-diagrams.ts)",
+  "pr-list":
+    "the delivery PR list (features/delivery/PRList.tsx), which the List control opens after " +
+    "the timeline is drawn",
 } as const;
 
 export type LazyPiece = keyof typeof lazyPieces;

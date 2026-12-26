@@ -6,6 +6,7 @@ import { markdownBody } from "./heavy-bodies-page";
 import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { frontLiveView } from "./live-views";
+import { readsOf } from "./single-reads";
 import { expect, type Locator, test } from "./test";
 import { type ApiRequests, expectNothingLater, watchApiRequests, watchLoad } from "./traffic";
 
@@ -26,9 +27,11 @@ function references(line: Locator, key: string): Locator {
 }
 
 function summaryReads(traffic: ApiRequests, key: string) {
-  return traffic.requests.filter(
-    ({ method, path }) => method === "GET" && path === `/api/v1/issues/${key}/summary`
-  );
+  return traffic.requests
+    .flatMap(({ method, path }) =>
+      method === "GET" ? readsOf(new URL(path, "http://subject-extent.test")) : []
+    )
+    .filter((read) => read.pathname === `/api/v1/issues/${key}/summary` && read.search === "");
 }
 
 // SLOW(>=2s): real comment threads, both Inbox subjects selected, and a settled traffic window.
