@@ -727,6 +727,9 @@ func runControl(t *testing.T, name string) judged {
 			t.Errorf("drop the row's copy of the base: %v", err)
 		}
 	})
+	if row.name == "wait_400_hold_200" {
+		t.Cleanup(awaitCaptureCheckpoint)
+	}
 	execOn(t, c, template, row.pre)
 	m, dir := addedSet(t, c, "control", shared.set, row.file, row.sql)
 	got := judgeOn(t, c, template, dir, m, row.kept, row.runs)

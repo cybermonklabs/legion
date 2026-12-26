@@ -150,6 +150,7 @@ func (p *probes) startQueued(tx transactionKey) {
 		p.inFlight++
 		p.mu.Unlock()
 		p.all.Add(1)
+		launched := time.Now()
 		go func() {
 			defer p.all.Done()
 			defer func() {
@@ -157,11 +158,14 @@ func (p *probes) startQueued(tx transactionKey) {
 				p.inFlight--
 				p.mu.Unlock()
 			}()
+			connectAt := time.Now()
+			captureMark("PROBEPHASE run=%q transaction=%s kind=%s trigger=queued launched=%s goroutine=%s", p.run, tx.transaction, kind, launched.UTC().Format(time.RFC3339Nano), connectAt.UTC().Format(time.RFC3339Nano))
 			conn, err := p.connect()
 			if err != nil {
 				p.record(probeRun{result: p.failed(kind, "queued", tx, err)})
 				return
 			}
+			captureMark("PROBEPHASE run=%q transaction=%s kind=%s trigger=queued connected_from=%s connected_to=%s backend=%d", p.run, tx.transaction, kind, connectAt.UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano), conn.PgConn().PID())
 			defer func() { _ = conn.Close(context.Background()) }()
 			_, _ = p.probe(conn, p.command(conn, kind), "queued", tx, false)
 		}()
@@ -177,13 +181,17 @@ func (p *probes) queuedRecorded() bool {
 func (p *probes) startLoops(tx transactionKey, ended <-chan struct{}) {
 	for _, kind := range p.kinds() {
 		p.all.Add(1)
+		launched := time.Now()
 		go func() {
 			defer p.all.Done()
+			connectAt := time.Now()
+			captureMark("PROBEPHASE run=%q transaction=%s kind=%s trigger=granted launched=%s goroutine=%s", p.run, tx.transaction, kind, launched.UTC().Format(time.RFC3339Nano), connectAt.UTC().Format(time.RFC3339Nano))
 			conn, err := p.connect()
 			if err != nil {
 				p.record(probeRun{result: p.failed(kind, "granted", tx, err)})
 				return
 			}
+			captureMark("PROBEPHASE run=%q transaction=%s kind=%s trigger=granted connected_from=%s connected_to=%s backend=%d", p.run, tx.transaction, kind, connectAt.UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano), conn.PgConn().PID())
 			defer func() { _ = conn.Close(context.Background()) }()
 			p.loop(conn, kind, tx, ended)
 		}()
@@ -193,6 +201,7 @@ func (p *probes) startLoops(tx transactionKey, ended <-chan struct{}) {
 func (p *probes) loop(conn *pgx.Conn, kind string, tx transactionKey, ended <-chan struct{}) {
 	command := p.command(conn, kind)
 	lastTimedOut := false
+	first := true
 	for {
 		if p.ctx.Err() != nil {
 			return
@@ -207,6 +216,10 @@ func (p *probes) loop(conn *pgx.Conn, kind string, tx transactionKey, ended <-ch
 		default:
 		}
 		timedOut, err := p.probe(conn, command, "granted", tx, terminal)
+		if first {
+			command.trace = false
+			first = false
+		}
 		if err != nil || terminal {
 			return
 		}
@@ -233,6 +246,7 @@ type probeCommand struct {
 	kind, begin, statement string
 	timeout                time.Duration
 	pid                    int32
+	trace                  bool
 }
 
 func (p *probes) command(conn *pgx.Conn, kind string) probeCommand {
@@ -241,15 +255,23 @@ func (p *probes) command(conn *pgx.Conn, kind string) probeCommand {
 	return probeCommand{
 		kind: kind, statement: statement, timeout: timeout, pid: int32(conn.PgConn().PID()),
 		begin: fmt.Sprintf("begin isolation level read committed; set local lock_timeout = %d", timeout.Milliseconds()),
+		trace: true,
 	}
 }
 
 func (p *probes) probe(conn *pgx.Conn, command probeCommand, trigger string, tx transactionKey, terminal bool) (bool, error) {
 	kind, timeout, pid := command.kind, command.timeout, command.pid
+	var began, beginEnded time.Time
+	if command.trace {
+		began = time.Now()
+	}
 	if _, err := conn.Exec(p.ctx, command.begin); err != nil {
 		result := p.failed(kind, trigger, tx, err)
 		p.record(probeRun{result: result, terminal: terminal})
 		return false, err
+	}
+	if command.trace {
+		beginEnded = time.Now()
 	}
 	p.mu.Lock()
 	p.running[pid] = true
@@ -261,6 +283,9 @@ func (p *probes) probe(conn *pgx.Conn, command probeCommand, trigger string, tx 
 	delete(p.running, pid)
 	p.mu.Unlock()
 	_, rollbackErr := conn.Exec(context.WithoutCancel(p.ctx), "rollback")
+	if command.trace {
+		captureMark("PROBEPHASE run=%q transaction=%s kind=%s trigger=%s backend=%d begin=%s begin_end=%s sent=%s returned=%s rollback_end=%s error=%q rollback_error=%q", p.run, tx.transaction, kind, trigger, pid, began.UTC().Format(time.RFC3339Nano), beginEnded.UTC().Format(time.RFC3339Nano), start.UTC().Format(time.RFC3339Nano), start.Add(took).UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano), err, rollbackErr)
+	}
 	result := probeResult{Run: p.run, Relation: p.relation.Name, Kind: kind, Trigger: trigger, Transaction: tx.transaction, LockTimeout: timeout, Took: took, Started: start, Ended: start.Add(took)}
 	var pgErr *pgconn.PgError
 	switch {

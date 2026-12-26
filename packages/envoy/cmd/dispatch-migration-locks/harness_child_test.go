@@ -204,6 +204,7 @@ func (c *checker) startChild(ctx context.Context, label, database, application, 
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start the apply child %s: %w", label, err)
 	}
+	captureChild(cmd.Process.Pid, application)
 	started := time.Now()
 	ch := &child{done: make(chan struct{}), output: output, run: childRun{Label: label, Application: application,
 		IndexBuildTimeout: o.IndexBuildTimeout, RetryBudget: o.RetryBudget, LockingTimeoutForTest: o.LockingTimeoutForTest}}
@@ -219,6 +220,11 @@ func (c *checker) startChild(ctx context.Context, label, database, application, 
 		}
 		ch.run.Output = output.String()
 		ch.run.Attempts, ch.run.Error = readChildLog(ch.run.Output)
+		for line := range strings.SplitSeq(ch.run.Output, "\n") {
+			if strings.Contains(line, `"msg":"childphase"`) {
+				captureMark("CHILDPHASE application=%s label=%q %s", application, label, line)
+			}
+		}
 		if ch.run.Exit != 0 && ch.run.Error == "" {
 			ch.run.Error = fmt.Sprintf("the child exited %d (%v) and logged no error", ch.run.Exit, err)
 		}

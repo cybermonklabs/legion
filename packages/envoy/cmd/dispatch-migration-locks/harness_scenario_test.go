@@ -218,6 +218,12 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 				key := resolvedTransactionKey(row, txIDs[i], aliases, i)
 				present[key] = true
 				identified := !clearedTransaction(key.transaction)
+				if identified && row.Granted && row.LockType == "relation" && row.Mode == "AccessExclusiveLock" &&
+					t.Migration.Name == "20261207200009_control_wait_400_hold_200.up.sql" {
+					if owner, ok := t.Catalog.owner(row.Relation); ok && owner.Name == "control_wait" {
+						captureCheckpoint(ctx, c.server.databaseURL("postgres"), application, sample)
+					}
+				}
 				if !row.Granted {
 					if identified && !queuedFor[key] {
 						queuedFor[key] = true
