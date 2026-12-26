@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -76,6 +77,7 @@ func TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection(t *t
 	}
 
 	var done sync.WaitGroup
+	started := make(chan string, counts)
 	for i := range counts {
 		token, err := claim.NewToken("legion", fmt.Sprintf("LEGION-%d", i+1), claim.RolePlanner)
 		if err != nil {
@@ -85,24 +87,33 @@ func TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection(t *t
 		done.Add(1)
 		go func() {
 			defer done.Done()
+			started <- goroutineHeader()
 			s.countLateFinal(key)
 		}()
+	}
+	counting := make([]string, 0, counts)
+	for range counts {
+		counting = append(counting, testwait.Receive(t, "a late count's goroutine to start", started))
 	}
 
 	testwait.Eventually(t, "a late count to wait on the held barrier", func() bool {
 		return barrierWaiters() >= 1
 	})
 
-	peak := 0
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if w := barrierWaiters(); w > peak {
-			peak = w
-		}
-		time.Sleep(10 * time.Millisecond)
+	queued := testwait.Until(t, fmt.Sprintf("each of the %d late counts to wait for the fact gate or on the held barrier", counts), func() (int, bool) {
+		waiters := barrierWaiters()
+		return waiters, waitingForTheFactGate(counting)+waiters == counts
+	})
+	if queued != 1 {
+		t.Fatalf("with %d late counts behind a held barrier, %d pool connections were queued on the barrier at once, want exactly 1: the gate keeps only its holder on a connection and the rest wait for the gate holding none", counts, queued)
 	}
-	if peak != 1 {
-		t.Fatalf("with %d late counts behind a held barrier, %d pool connections were queued on the barrier at once, want exactly 1: the gate keeps only its holder on a connection and the rest wait for the gate holding none", counts, peak)
+
+	var waiters int
+	if testwait.Holds(time.Second, 10*time.Millisecond, func() bool {
+		waiters = barrierWaiters()
+		return waiters > 1
+	}) {
+		t.Errorf("with %d late counts behind a held barrier, %d pool connections were queued on the barrier at once, want exactly 1: the gate keeps only its holder on a connection and the rest wait for the gate holding none", counts, waiters)
 	}
 
 	if err := lockTx.Rollback(ctx); err != nil {
@@ -114,6 +125,26 @@ func TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection(t *t
 	if w := barrierWaiters(); w != 0 {
 		t.Fatalf("%d pool connections still wait on the barrier after the counts finished, want none", w)
 	}
+}
+
+var factGateFrame = frameOf((*store.Pool).FactGate)
+
+func waitingForTheFactGate(headers []string) int {
+	buf := make([]byte, 1<<20)
+	n := goruntime.Stack(buf, true)
+	for n == len(buf) {
+		buf = make([]byte, 2*len(buf))
+		n = goruntime.Stack(buf, true)
+	}
+	waiting := 0
+	for _, g := range strings.Split(string(buf[:n]), "\n\n") {
+		for _, header := range headers {
+			if strings.HasPrefix(g, header+"select") && strings.Contains(g, factGateFrame) {
+				waiting++
+			}
+		}
+	}
+	return waiting
 }
 
 func TestABootCountsStoredLateFinals(t *testing.T) {

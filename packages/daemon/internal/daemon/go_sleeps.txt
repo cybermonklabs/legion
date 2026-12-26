@@ -41,7 +41,6 @@ issue_branch_after_merge_live_test.go 1 pending
 issue_reads_test.go 1 convertible INFRA-7828: TestAHandoffCompletionReadsThatIssuesPullRequestAlone (until): The loop polls a record the test can read, under its own 20 s deadline.
 issue_reads_test.go 1 timing-as-subject TestTheReadStampIsWhenGitHubAnsweredNotWhenTheHeadFollowEnded: The GitHub stand-in holds the activity read 300 ms so the head follow takes real time; readIssuePullRequest stamps answeredAt with time.Now (issue_reads.go, no clock.Clock) and the test compares that wall-clock stamp with the handler's time.Now, over Postgres and HTTP, so neither a fake clock nor synctest reaches it.
 issue_reconcile_test.go 1 pending
-late_count_fact_turn_test.go 1 pending
 left_issue_reads_live_test.go 7 convertible INFRA-7828: the front's reads and outbox rows: six sleeps of leftReadsPoll in hand loops poll the front's held reads, the daemon's leave lines, and the outbox's close_read rows and their attempts, and one sleeps until leftReadsQuietFor after the row is gone to see no read of the left issue's results; poll each read with testwait.Until within its bound, and check the quiet window with testwait.Holds.
 left_session_claims_live_test.go 1 pending
 listener_credential_test.go 1 pending
@@ -58,7 +57,6 @@ owner_steps_live_test.go 1 convertible INFRA-7828: unsettled CI decision pass: S
 owner_steps_live_test.go 1 pending
 parent_waits_live_test.go 2 pending
 plan_roles_live_test.go 1 pending
-pod_wait_rig_test.go 2 pending
 production_check_look_id_live_test.go 6 pending
 project_release_gate_test.go 1 convertible INFRA-7828: the relaunch's held orphan sweep: the test sleeps 100 ms, twenty 5 ms orphan sweeps, to see the relaunch call no ReconcileOrphans while the release holds; check that the runtime's ReconcileOrphans calls stay empty over the same span with testwait.Holds.
 project_release_test.go 1 convertible INFRA-7828: a third finish write: after the second write the test sleeps ten release retries, past the doubled wait a further try would come at, to see no third; check that finishWrites() stays at 2 over the same span with testwait.Holds.
