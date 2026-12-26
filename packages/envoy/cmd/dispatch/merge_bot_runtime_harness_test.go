@@ -89,6 +89,8 @@ type runtimePull struct {
 	Merged        bool
 	MergeCommit   string
 	MergedAt      time.Time
+	TestBase      string
+	TestMerge     string
 }
 
 func runtimePullFile(number int) string {
@@ -554,18 +556,23 @@ func (h *mergeBotRuntime) recordCI(ci *cistore.Store) {
 	}
 	for _, p := range h.pulls {
 		number := strconv.Itoa(p.Number)
+		run := runtimeRun{ID: int64(10000 + p.Number), SHA: p.Head, Branch: h.headRef(p.Number), Event: "pull_request", Title: h.pullTitle(p.Number), Status: "completed", Conclusion: "success", Attempt: 1}
+		h.runs[run.ID] = run
 		checks := []string{"ci-ok", "pr-title"}
 		if p.BaseRef == "main" {
 			checks = append(checks, "private-names")
 		}
 		for i, check := range checks {
 			observation := contracts.CIObservation{Owner: runtimeOwner, Repo: runtimeName, Number: number, SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: "success", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+			checkRun := runtimeCheck{ID: int64(observation.CheckRunID), Name: check, Head: p.Head, Status: "completed", Conclusion: "success"}
 			if check == "ci-ok" || check == "pr-title" {
 				observation.AppID = contracts.GithubActionsAppID
+				checkRun.App.ID = runtimeActionsApp
 			}
 			if err := ci.Record(t.Context(), observation); err != nil {
 				t.Fatal(err)
 			}
+			h.checks = append(h.checks, checkRun)
 		}
 		if record == nil {
 			continue

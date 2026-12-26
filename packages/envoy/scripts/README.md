@@ -2013,6 +2013,7 @@ checkouts' blocks for each statement and query, and exits 1 when this checkout r
 base for any of them or the two did not read the same queries. It prints numbers, query classes and
 salted query hashes only, never a query's words or an item's text. It is check `ce-placement-reads`
 of dispatch://INFRA-5540.
+A run of the API's tests with no `DISPATCH_BENCH_DATABASE_URL`, as in CI, skips `TestSearchReadsOnCorpus`, which `database-skips.sh` expects; that skip measures nothing.
 
 ```bash
 DISPATCH_BENCH_DATABASE_URL=<copy> packages/envoy/scripts/search-reads-compare.sh <base-checkout>

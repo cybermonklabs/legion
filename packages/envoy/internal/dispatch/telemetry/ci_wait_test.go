@@ -30,7 +30,9 @@ func TestIssueCIWaitUnknownAttemptDoesNotInventJoblessTime(t *testing.T) {
 }
 
 func TestIssueCIWaitIntervals(t *testing.T) {
+	setupStarted := time.Now()
 	store := migratedStore(t)
+	t.Logf("setting up the migrated store and reader took %s", time.Since(setupStarted))
 	holdTimelineRefreshes(t, store)
 	runStoreCases(t, store,
 		storeCase{"TestIssueCIWaitUnsplitOverlap", issueCIWaitUnsplitOverlap},

@@ -224,12 +224,21 @@ var RequiredChecks = func() []Check {
 		owed("judge", contracts.CIOKJob, "Judge every job of this run", true, runnerJudge))
 	checks = append(checks, commonSingleJobChecks...)
 	return append(checks,
+		notNeeded("setup", contracts.CIJob, "Check out the pull request merge commit", singleJobReason, true),
+		notNeeded("setup", contracts.CIJob, "Verify CI helper paths", singleJobReason, true),
+		notNeeded("setup", contracts.CIJob, "Use the pull request build toolchain", singleJobReason, true),
+		notNeeded("setup", contracts.CIJob, "Install the proposed Go release for the build", singleJobReason, true),
+		notNeeded("setup", contracts.CIJob, "Export the Go release used by the build", singleJobReason, true),
+		notNeeded("setup", contracts.CIJob, "wait free-disk", singleJobReason, true),
+		notNeeded("setup", contracts.CIJob, "Report free space before build", singleJobReason, true),
 		notNeeded("setup", contracts.CIJob, "Free disk space", singleJobReason, true),
 		notNeeded("setup", contracts.CIJob, "Stage the base files used by sandboxed tests", singleJobReason, true),
 		notNeeded("inventory", contracts.CIJob, "Check test inventory against the comparison base", singleJobReason, true),
 		notNeeded("setup", contracts.CIJob, "Locate Bazel test reports", singleJobReason, true),
 		notNeeded("service", contracts.CIJob, "Start isolated test Docker", singleJobReason, true),
 		notNeeded("service", contracts.CIJob, "Stop isolated test Docker", singleJobReason, true),
+		notNeeded("evidence", contracts.CIJob, "Check for runner out-of-memory kills", singleJobReason, true),
+		notNeeded("failed-targets", contracts.CIJob, "Record failed targets and how Bazel ended", singleJobReason, false),
 		notNeeded("evidence", contracts.CIJob, "Collect test reports", singleJobReason, true))
 }()
 
@@ -248,6 +257,7 @@ type WorkflowJob struct {
 type WorkflowStep struct {
 	Label           string
 	ContinueOnError bool
+	nativeLabel     string
 }
 
 type rawStep struct {
@@ -255,6 +265,7 @@ type rawStep struct {
 	ID              string         `yaml:"id"`
 	Uses            string         `yaml:"uses"`
 	Run             string         `yaml:"run"`
+	Wait            string         `yaml:"wait"`
 	With            map[string]any `yaml:"with"`
 	ContinueOnError any            `yaml:"continue-on-error"`
 }
@@ -279,6 +290,8 @@ func stepLabel(s rawStep) string {
 			head, _, _ := strings.Cut(key, "${{")
 			label += " " + strings.TrimSpace(head)
 		}
+	case s.Wait != "" && s.Run == "":
+		label = "wait " + s.Wait
 	default:
 		first, _, _ := strings.Cut(strings.TrimSpace(s.Run), "\n")
 		label = "run " + first
@@ -322,7 +335,11 @@ func ParseWorkflow(data []byte) (Workflow, error) {
 				return Workflow{}, fmt.Errorf("job %s has two steps labelled %q; give one a name", key, label)
 			}
 			seen[label] = true
-			job.Steps = append(job.Steps, WorkflowStep{Label: label, ContinueOnError: continuesOnGroupRoute(s.ContinueOnError)})
+			step := WorkflowStep{Label: label, ContinueOnError: continuesOnGroupRoute(s.ContinueOnError)}
+			if s.Wait != "" && s.Name == "" && s.Uses == "" && s.Run == "" {
+				step.nativeLabel = "Wait"
+			}
+			job.Steps = append(job.Steps, step)
 		}
 		w.Jobs = append(w.Jobs, job)
 	}

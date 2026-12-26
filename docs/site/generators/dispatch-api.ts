@@ -19,6 +19,10 @@ const CALLERS: Record<string, { label: string; meaning: string }> = {
     label: "Browser sign-in only",
     meaning: "a signed-in human's browser session; a bearer token is refused.",
   },
+  "sign-in": {
+    label: "Current sign-in only",
+    meaning: "a signed-in human's browser session; a bearer token is refused for lack of scope.",
+  },
 };
 
 const SCOPES = {
@@ -190,7 +194,7 @@ function callerSections(pastTime: string): string[] {
     "",
     ...Object.entries(SCOPES).map(([scope, meaning]) => `- \`${scope}\`: ${meaning}`),
     "",
-    "A read-only token is any token that holds `read`: one the secrets broker minted from a read entry or narrowed because its trade asked for `read`, or a personal token minted with `read`. It holds `person` at most, never `approve` or `p0`. Dispatch serves it on the GET routes it classes as reads (each route's `Read` in the source) and on caller-introspection routes (currently `GET /api/v2/openapi`). It refuses it `403 READ_ONLY_TOKEN` on every other route, with no challenge header, before it reads the route's scopes. A read-only token that carries a cut reads as of its cut on each route that answers `as_of`. `GET /api/v1/whoami` and `GET /api/v2/me` name the cut, and caller-introspection routes answer with no cut. Every other read refuses it `403 AS_OF_TOKEN_NOT_SERVED`. The route index does not carry the read class, so this page does not mark those routes.",
+    "A read-only token is any token that holds `read`: one the secrets broker minted from a read entry or narrowed because its trade asked for `read`, or a personal token minted with `read`. It holds `person` at most, never `approve` or `p0`. Dispatch serves it on the GET routes it classes as reads (each route's `Read` in the source) and on caller-introspection routes (`GET /api/v2/openapi` and `GET /api/v2/me/invocations/{id}`). It refuses it `403 READ_ONLY_TOKEN` on every other route, with no challenge header, before it reads the route's scopes. A read-only token that carries a cut reads as of its cut on each route that answers `as_of`. `GET /api/v1/whoami` and `GET /api/v2/me` name the cut, and caller-introspection routes answer with no cut. Every other read refuses it `403 AS_OF_TOKEN_NOT_SERVED`. The route index does not carry the read class, so this page does not mark those routes.",
     "",
     "Path parameters are the `{name}` segments of a path.",
     "",

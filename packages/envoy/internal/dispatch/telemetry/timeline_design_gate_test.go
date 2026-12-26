@@ -3,6 +3,7 @@ package telemetry_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
@@ -26,7 +27,10 @@ func gate(step string, old, new any) map[string]any {
 // open and extends TL-21's wait to its Dispatch close; the views that drop one of the two ends;
 // and the intervals' view that gives every gate `gate/<step>`, which gives TL-22's wait `gate/`.
 func TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan(t *testing.T) {
+	setupStarted := time.Now()
 	store := migratedStore(t)
+	t.Logf("setting up the migrated store and reader took %s", time.Since(setupStarted))
+	holdTimelineRefreshes(t, store)
 	f := newTimelineFixture(t)
 	d := func(hm string) string { return "2026-12-15T" + hm + ":00Z" }
 	proof := []string{"type:proof"}
