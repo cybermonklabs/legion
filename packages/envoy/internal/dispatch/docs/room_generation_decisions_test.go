@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 func writeRoomStateRowTx(ctx context.Context, q execer, artifactID string, generation, head int64) error {
@@ -143,11 +144,6 @@ func (s *rebuildRaceStore) Load(ctx context.Context, room string) (persistence.L
 	return loaded.loadResult(), nil
 }
 
-// TestEveryLockedDecisionReadsTheRoomsGeneration:
-// process A holds a resident room at (g, V) with a browser peer and room sync running after its
-// first sweep. Each subtest replaces the stored history in SQL leaving doc_room_state at (g+1, V)
-// and doc_updates at 1..V with no notification, then drives one locked decision and asserts its
-// verdict and its outcome (A's peer socket ends and a new socket loads the new history).
 func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -471,7 +467,20 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		V := storedHead(t, pair.database, pair.artifactID)
 		writeRoomStateRow(t, pair.database.Pool, pair.artifactID, genOld, V)
 		alice := pair.openReader(t, pair.serverA, "alice")
-		_ = runCatchUps(t, pair.taskA)
+		handler := newRoomSync(pair.taskA).handlers()[0]
+		lane := newRoomSyncLane(handler)
+		handler.attach(lane)
+		laneCtx, cancelLane := context.WithCancel(context.Background())
+		laneDone := make(chan struct{})
+		go func() {
+			defer close(laneDone)
+			lane.run(poolguard.ForConcurrentWorker(laneCtx))
+		}()
+		testcleanup.Add(t, func() {
+			cancelLane()
+			testwait.Receive(t, "the isolated catch-up lane to stop", laneDone)
+		})
+		awaitCatchUpLane(t, pair.taskA)
 
 		replaceHistoryAtSameHead(t, pair.database, pair.artifactID, genNew, V+1, newText, otherBase)
 		headBefore := storedHead(t, pair.database, pair.artifactID)
