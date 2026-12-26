@@ -17,6 +17,9 @@ func CountedArgumentBytesForTest(arg any) int {
 
 func (s *Store) SetLockingDeadlineForTest(d clock.Deadline) { s.locking.Deadline = d }
 
+// SetLockingTimeoutForTest changes only this store and must be called before concurrent use.
+func (s *Store) SetLockingTimeoutForTest(timeout time.Duration) { s.locking.Timeout = timeout }
+
 func RetiredIndexRebuildsForTest() []string {
 	statements := make([]string, len(retiredIndexes))
 	for i, index := range retiredIndexes {

@@ -1,0 +1,1 @@
+CREATE FUNCTION fixture() RETURNS void LANGUAGE plpgsql AS $$ BEGIN DELETE FROM things; END $$;

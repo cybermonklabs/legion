@@ -1,0 +1,3 @@
+[
+{"PLpgSQL_function":{"datums":[{"PLpgSQL_var":{"refname":"found","datatype":{"PLpgSQL_type":{"typname":"pg_catalog.\"boolean\""}}}},{"PLpgSQL_var":{"refname":"n","lineno":1,"datatype":{"PLpgSQL_type":{"typname":"integer"}}}}],"action":{"PLpgSQL_stmt_block":{"lineno":1,"body":[{"PLpgSQL_stmt_assign":{"lineno":1,"varno":1,"expr":{"PLpgSQL_expr":{"query":"n := (SELECT id FROM things)","parseMode":3}}}},{"PLpgSQL_stmt_return":{}}]}}}}
+]

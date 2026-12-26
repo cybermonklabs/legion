@@ -272,6 +272,106 @@ Get the column on that list before the release reaches production, since a deplo
 
 See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up.sql) for the database encoding and collation requirements.
 
+**CI judges the locks of each forward migration that a change adds.**
+The targets `//packages/envoy/cmd/dispatch-migration-locks:judge_added_migrations_1_test` through `_4_test` build the schema of the change's merge base and run each added migration there, while PostgreSQL sessions hold the table locks that a release's reads and writes take.
+CI's one job, `ci`, selects them for every change that adds a file under `migrations/`, since they embed that directory, and fails where one fails.
+Each takes every fourth added migration.
+One with none to judge says so and passes before it opens a database.
+
+Their input is the head's embedded files and the base's, which `@dispatch_migrations_base` stages for the commit that `LEGION_BASE_SHA` names (`bazel/change_base.bzl`).
+A run in CI that stages no base fails.
+An empty PostgreSQL 18 database gets the base's schema as a fresh database does, through `MigrateSet`: the base's baseline, then each file that the baseline does not cover, in the runner's order.
+The log names each base file as applied or covered, and the job judges none of their locks.
+Then it applies the added migrations before a judged one, which makes that one's starting schema and stands for no verdict.
+Starting-schema setup batches the intervening migrations through the ordinary runner between the targets' before-migration snapshots.
+Each batch shares one production retry budget; each added baseline has boundaries before and after it, so it cannot hide an earlier migration's setup.
+All starting schemas are built before any migration is judged, and a failed batch preserves the child's error and leaves later migrations unjudged.
+An added baseline is recorded and not judged, since its statements run on no database that records a version.
+The four rules bind every other added migration.
+
+**Sessions hold every existing table that the migration touches.**
+Whether a release uses a table is not asked: a release builds table names at run time, so no reading of its source can rule one out.
+The typed reader (`StatementLocks` in `internal/pgmigrate`) gives the tables, through views, called functions, triggers, column defaults, foreign keys, inheritance and owned sequences, and the locks of a first run with no session add any it missed.
+It follows the applicable replacement function body, executable defaults and triggers, and catalog operator, cast, constraint and rewrite expressions.
+An ordinary view contributes its physical row targets; a materialized view reads its stored rows unless it is refreshed.
+SQL that the reader cannot resolve, such as a dynamic `execute`, touches every table and leaves its lock bound unknown, so it fails.
+A table that the migration creates gets no session.
+Each table gets two runs, each a fresh process of the runner on its own copy of the starting schema:
+in the holder run, a reader holds `ACCESS SHARE` and a writer `ROW EXCLUSIVE` on it until the first attempt is over or its wait and the probes behind it are recorded, and in the unheld run nothing holds it.
+A materialized view gets a reader holder only.
+In both runs, the job starts a reader and a writer probe on the run's table when it first observes a transaction waiting for a lock, and probes repeatedly while it observes that transaction holding `SHARE` or stronger on that table.
+A target makes these runs one at a time, because its verdicts time them.
+Its `cpu:16` reservation keeps other CPU-reserving tests off the same runner when that runner has at most 16 CPUs.
+All retry proofs in a target share six slots; they may overlap the timed runs, which share one whole-run mutex.
+The observer finds migration backends in each run's isolated database after excluding its own sessions and probes, so a migration cannot hide its locks by releasing advisory locks or changing its application name.
+The observer and commit audit resolve system catalogs independently of the migration's search path.
+It logs the longest observer/probe census-mutex waits, probe connection and holder-contention query as separate intervals after collection finishes.
+Watched children keep their existing pool open after migration work until the observer takes its final census.
+A successful run also requires the census to identify the backend recorded by that migration's version-commit audit; the child's completion signal is no coverage evidence.
+That match may come from any census sample of the same child's lifetime, since a concurrent operation closes its applying connection before the final census.
+The reported child-process duration includes completion coordination, not only migration work; the runner's retry-spending records determine budget exhaustion.
+
+Each migration gets five verdicts for the four rules, since the read bound has two:
+
+- `one-table`: no transaction holds or waits for `SHARE` or a stronger lock on more than one existing table, or writes or locks rows of more than one, by its triggers and foreign keys included.
+
+- `every-page-list`: no `ACCESS EXCLUSIVE` on a table of `../../../cmd/dispatch-migration-locks/every_page_tables.json`, the tables that every page reads.
+  `//packages/dispatch:e2e_every_page_tables` replays every request that the web shell makes on every page, and fails, naming the request and the table, where one reads a table that the list lacks.
+
+- `read-probe`: no reader waits longer than the request's lock bound plus 500 ms.
+  If the observations cannot distinguish requests on the same table with different bounds, a reader wait above 500 ms fails with unresolved attribution rather than borrowing one request's bound.
+
+- `hold-timer`: no lock that blocks a release's reads or writes is held more than 500 ms from its grant to the end of its transaction, each batch of a fill on its own.
+  The job reads `pg_locks` every 10 ms and brackets a grant between the latest earlier observation, or a later send of the migration's SQL, and the first granted observation or commit audit.
+  With no earlier observation, the bracket starts at the SQL's send or the transaction's start.
+  The hold's upper bound runs from that bracket's start to the observed transaction end.
+  A timed hold above 500 ms also logs its original grant/end evidence and raw observations from its last second, plus the preceding sample.
+  The record identifies a truncated window and preserves the child, backend, transaction and observed-end identities; serialization stays inside the timed run.
+
+- `write-bound`: no request that blocks writers runs under a lock bound that is unknown, zero or above 500 ms, and no writer waits past 500 ms.
+
+A request's lock bound is the last `set` or `set local` of `lock_timeout` before its statement, else the runner's 5 s (`pgmigrate.LockTimeout`), or the 5 min of a concurrent index build or drop (`pgmigrate.IndexBuildLockTimeout`).
+`ROLLBACK TO SAVEPOINT` restores the bound and definitions that were in force at that savepoint.
+Any other statement that can change `lock_timeout`, such as `set_config`, `reset` or `discard`, leaves the bound unknown.
+A later `set` restores a known bound only where relation resolution stays known; `reset all`, `discard` and changes to resolution settings keep subsequent relation requests unknown.
+A rule failure names the migration, the table, the lock mode, the rule and the remedy: `set local lock_timeout = '500ms'` before the statement for `write-bound`, and one transaction per table, or a table of its own, for the others.
+
+**A concurrent index drop holds its index, not its table.**
+A lock on an index, a TOAST table or an owned sequence counts as one on its table, but for the last `ACCESS EXCLUSIVE` of a marked `drop index concurrently` on its own index, which no session can use any more by then.
+The job reads that hold on the index only where a record of the drop's own transaction confirms it: an event trigger's in the scratch database, or a reading that finds the lock granted with the index dead or gone.
+Every other reading stays on the table, so a compliant drop can in a rare case be refused, and an unsafe hold never passes.
+
+**Each migration that touches an existing table proves its retry.**
+A holder blocks the migration through at least three attempts and every further one that the run's retry budget allows, until the runner refuses another, exits non-zero and leaves no row of the version.
+Each timed-out attempt needs an independently observed wait behind that holder; a migration-raised lock error alone is no proof.
+If no blocking request on the selected table is established, the required retry proof fails, naming the migration and table.
+Where that table is referenced only by a branch that never runs, delete that branch.
+A transactional migration leaves its schema unchanged; a concurrent build can leave a partial index for the fresh process to repair, and a concurrent drop of an existing index keeps its original target present, possibly INVALID.
+Then the holder ends, and a fresh process under production's settings completes on that same database.
+If a concurrent `IF NOT EXISTS` build finds an existing valid index of its own name on its target table, the proof holds a conflicting lock on that table and checks that the original index identity, definition and validity survive both children.
+The holder is the reader and the writer where they block the migration, a lock on the index's `pg_class` row for an index rename, or a session with `ACCESS EXCLUSIVE` on another relation that it touches.
+Only the retry proof's first process uses its invocation's `MigrateOptions` to shorten the concurrent-index bound and retry budget.
+Its budget is three times the migration's longest lock bound plus 10 s, and at least 25 s, in place of the 3 min of `pgmigrate.LockTimeoutRetryBudget`; a concurrent index operation waits under 1 s in it.
+A transactional migration with a `lock_timeout` above 10 s, of 0, or that the reader cannot tell fails before the proof, since three attempts at it need not fit CI's 60 s for one test.
+The same limit applies to an explicit setting that is later replaced, including a literal `set_config` value under a transparent text cast, even if no existing table is touched.
+Such a refusal starts no discovery, holder or retry run, and reports unexercised verdicts as `NOT JUDGED`.
+A cancelled run, a watchdog's end and a failed observer prove nothing.
+No target runs the proof under production's budget: `DISPATCH_MIGRATION_LOCKS_PRODUCTION_BUDGET=1` with `go test -run` does.
+The timeout-off control separately gives its child store a test-only transactional lock bound; normal judging and restart children keep production's bound.
+
+A target that its deadline ends has failed, and its log says `NOT JUDGED` for each migration that it did not finish; split the change.
+
+**What the job does not show.**
+It reads nothing of production and judges added forward migrations alone; `//packages/envoy:edited_migrations` refuses changes to a landed migration's statements or directive lines, and permits statement-neutral edits only with the required `replaces` chain.
+Production can lag the base and apply its pending migrations before the added one.
+It can drift from the base, for example by an INVALID index, or serve another build, whose pages can read a table that the list lacks.
+That drift, that build, real data and production's hold times stay the rollout's checks.
+
+**The browser test reads SQL through a test hook.**
+`POST /api/v1/statements/_test/read`, mounted only with `DISPATCH_TEST_HOOKS=1`, takes `{method, path, frames}`, serves one local GET again through the real handler chain with the caller's credentials, and answers its status, the statements it sent and the relations they read.
+It includes the background work that the request starts and leaves out the server's own.
+For `/ws/live` it sends the captured subscribe frames and supports only `events` subscriptions: another view's SQL runs outside the replay, so the hook refuses it rather than answer with part of its reads.
+
 **Copied approvals retain the review's carried version.**
 Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `approval.approved.carries_version` from the one matching approved review.
 It backfills existing requests and fills older builds' later writes, without overwriting an explicit member or rewriting events.

@@ -124,6 +124,7 @@ go_library(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/pglisten",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/routing",
         "//packages/envoy/listenerwire",

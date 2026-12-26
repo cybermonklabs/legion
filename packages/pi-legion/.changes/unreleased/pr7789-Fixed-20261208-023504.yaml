@@ -1,0 +1,5 @@
+kind: Fixed
+body: The controller scenario classifies the statement-replay hook method, path and subscription frames as test-only read controls on their two API routes. Unknown fields and fields on other routes still fail closed.
+time: 2026-12-08T02:35:04.326979454Z
+custom:
+    Issue: pr7789

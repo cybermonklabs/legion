@@ -330,6 +330,13 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v1/statements/_test/read"],
+      ["POST", "/api/v2/_test/statements/read"],
+    ]),
+    fields: exclusions(["method path frames.[]", "test-only read replay control input"]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/github/_test/age"],
       ["POST", "/api/v2/_test/github/age"],
     ]),

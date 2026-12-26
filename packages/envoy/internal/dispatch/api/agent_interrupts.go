@@ -53,7 +53,7 @@ func (s *server) readPressTime(ctx context.Context, deadline time.Time) *pressTi
 	press := &pressTime{done: make(chan struct{})}
 	clock := s.clock()
 	read, cancel := clock.WithDeadline(poolguard.ForConcurrentWorker(detachedFrom(ctx)), deadline)
-	s.goReadWorker(func() {
+	s.goReadWorker(read, func() {
 		defer close(press.done)
 		defer cancel()
 		press.err = s.deps.Store.Pool.QueryRow(read, stopPressTimeQuery).Scan(&press.at)

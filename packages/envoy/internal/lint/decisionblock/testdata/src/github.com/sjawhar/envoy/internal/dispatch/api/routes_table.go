@@ -29,11 +29,11 @@ type requestBody struct {
 }
 
 type routeDecl struct {
-	Method   string
-	Pattern  string
-	Handler  func(*server, http.ResponseWriter, *http.Request)
-	TestHook bool
-	Shape    routeShape
+	Method                 string
+	Pattern                string
+	Handler                func(*server, http.ResponseWriter, *http.Request)
+	TestHook, NoRequestKey bool
+	Shape                  routeShape
 }
 
 type routeRow struct {
@@ -49,7 +49,7 @@ func declareRoute(route routeDecl) routeDecl { return route }
 
 func declareRow(row func(*server) routeRow) bool { return true }
 
-var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/comments", Handler: (*server).postComment, Shape: routeShape{Request: commentInput{}}})
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/comments", Handler: (*server).postComment, NoRequestKey: false, Shape: routeShape{Request: commentInput{}}})
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/messages", Handler: s.postMessage, Body: requestBody{Kind: bodyJSON, Type: commentInput{}}}
@@ -113,3 +113,5 @@ var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/pins",
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/projects/{key}/rank", Handler: s.postRank, NoRequestKey: true, Body: requestBody{Kind: bodyJSON, Type: commentInput{}}}
 })
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/statements/_test/read", Handler: (*server).postRank, TestHook: true, NoRequestKey: true, Shape: routeShape{Request: commentInput{}}})

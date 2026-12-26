@@ -262,8 +262,22 @@ func (s *Store) MigrateThrough(ctx context.Context, version int) error {
 	return s.migrateSet(ctx, embeddedMigrations, version)
 }
 
-func (s *Store) MigrateSet(ctx context.Context, set fs.FS) error {
-	return s.migrate(ctx, set)
+// MigrateOptions changes the locks of one MigrateSet call, and never the store's own discipline.
+// A zero field keeps the store's.
+type MigrateOptions struct {
+	IndexBuildTimeout time.Duration
+	RetryBudget       time.Duration
+}
+
+func (s *Store) MigrateSet(ctx context.Context, set fs.FS, options ...MigrateOptions) error {
+	run := s
+	for _, option := range options {
+		with := *run
+		with.locking.IndexBuildTimeout = cmp.Or(option.IndexBuildTimeout, with.locking.IndexBuildTimeout)
+		with.locking.RetryBudget = cmp.Or(option.RetryBudget, with.locking.RetryBudget)
+		run = &with
+	}
+	return run.migrate(ctx, set)
 }
 
 func (s *Store) MigrateSetWithAppliedTexts(ctx context.Context, set fs.FS, applied map[int]string) error {

@@ -1,6 +1,9 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+	"sync/atomic"
+)
 
 type serverRouteState struct {
 	resultsRefusal string
@@ -11,5 +14,6 @@ type serverRouteState struct {
 	openAPI        servedOpenAPI
 	going          GoingCatalogue
 	goingV2        GoingCatalogue
+	replayRouter   atomic.Pointer[statementsReplayRouter]
 	referenceReads *http.ServeMux
 }

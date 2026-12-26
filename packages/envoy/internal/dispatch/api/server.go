@@ -1146,6 +1146,7 @@ func (s *server) background() Background {
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
 		RelayIntent:               s.relayIntent,
+		ReplayThrough:             s.keepReplayRouter,
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
@@ -1209,6 +1210,12 @@ type Background struct {
 	// returns, on the server's envoy_dispatch_auth_duration_seconds histogram (timeAuth). A
 	// request whose handler resolves no credential (TimeSignIn) records nothing.
 	TimeAuth func(http.HandlerFunc) http.HandlerFunc
+	// ReplayThrough hands the statements test hook (POST /api/v1/statements/_test/read) the whole
+	// router that serves this server's routes, which it replays each GET through, so a replay
+	// meets every layer the request it replays met, GET /auth/whoami's among them. routes.New
+	// calls it once, with the router it built, before that router serves, and only under
+	// Deps.TestHooksEnabled; a server it was never called on refuses every replay.
+	ReplayThrough func(router http.Handler)
 	// RunGitHubSnippetEvictions removes the GitHub snippet route's hot copies of each repository
 	// whose durable invalidation generation moved, on each signal of wake, until ctx ends
 	// (runGitHubSnippetEvictions). cmd/dispatch gives it the shared listener's wake on
@@ -1254,11 +1261,20 @@ func detachedFrom(ctx context.Context) context.Context {
 	return accesslog.Detached(context.WithoutCancel(ctx))
 }
 
-// goReadWorker counts a read worker for a test that joins it. Production leaves readWorkers nil
-// and starts the same goroutine without a counter.
-func (s *server) goReadWorker(work func()) {
+func (s *server) goReadWorker(ctx context.Context, work func()) {
+	var followed func()
+	if followUps, _ := ctx.Value(replayFollowUpsKey{}).(*duty.Work); followUps != nil {
+		followed = replayFollowUp(ctx)
+		run := work
+		work = func() {
+			defer followed()
+			run()
+		}
+	}
 	if workers := s.readWorkers; workers != nil {
-		workers.Go(work)
+		if !workers.Go(work) && followed != nil {
+			followed()
+		}
 		return
 	}
 	go work()
@@ -2032,7 +2048,9 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 				closeConnection(nil)
 			}
 		}
+		followed := replayFollowUp(ctx)
 		go func() {
+			defer followed()
 			// The check runs on the server's clock, so a test that drives a fake decides when
 			// the caller is resolved again rather than shortening the interval.
 			if recorded := socketAdmissionRecorded(check); recorded != nil {
@@ -2132,7 +2150,11 @@ func (s *server) boundedCheck(r *http.Request, check func(*http.Request) error) 
 	ctx, cancel := context.WithTimeoutCause(r.Context(), cmp.Or(s.socketCheckBound, defaultSocketCheckBound), errCheckPastBound)
 	defer cancel()
 	answer := make(chan error, 1)
-	go func() { answer <- check(r.WithContext(ctx)) }()
+	followed := replayFollowUp(ctx)
+	go func() {
+		defer followed()
+		answer <- check(r.WithContext(ctx))
+	}()
 	select {
 	case err := <-answer:
 		if err != nil && errors.Is(context.Cause(ctx), errCheckPastBound) {

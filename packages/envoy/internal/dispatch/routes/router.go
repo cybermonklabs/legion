@@ -463,7 +463,11 @@ func New(ctx *AppContext) (http.Handler, api.Background) {
 	if ctx.devSignInHost != "" {
 		handler = requireHost(ctx.devSignInHost, handler)
 	}
-	return r.resolveClientAddress(handler), background
+	served := r.resolveClientAddress(handler)
+	if ctx.apiDeps.TestHooksEnabled {
+		background.ReplayThrough(served)
+	}
+	return served, background
 }
 
 func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {

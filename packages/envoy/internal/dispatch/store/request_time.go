@@ -55,7 +55,10 @@ func endStatements(ctx context.Context) {
 	}
 }
 
-func (requestTimer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+func (requestTimer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if recorder := statementRecorderOf(ctx); recorder != nil {
+		recorder.record(data.SQL)
+	}
 	return startTimed(ctx, 1)
 }
 
@@ -67,6 +70,9 @@ func (requestTimer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.T
 	statements := 0
 	if data.Batch != nil {
 		statements = data.Batch.Len()
+		if recorder := statementRecorderOf(ctx); recorder != nil {
+			recorder.recordBatch(data.Batch)
+		}
 	}
 	return startTimed(ctx, statements)
 }
@@ -77,7 +83,10 @@ func (requestTimer) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceB
 	endStatements(ctx)
 }
 
-func (requestTimer) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceCopyFromStartData) context.Context {
+func (requestTimer) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceCopyFromStartData) context.Context {
+	if recorder := statementRecorderOf(ctx); recorder != nil {
+		recorder.record(copyStatement(data.TableName, data.ColumnNames))
+	}
 	return startTimed(ctx, 1)
 }
 

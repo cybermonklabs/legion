@@ -1,0 +1,157 @@
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+
+go_library(
+    name = "dispatch-migration-locks_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/cmd/dispatch-migration-locks",
+    visibility = ["//visibility:private"],
+    deps = ["//packages/envoy/internal/dispatch/store"],
+)
+
+go_binary(
+    name = "dispatch-migration-locks",
+    embed = [":dispatch-migration-locks_lib"],
+    visibility = ["//visibility:public"],
+)
+
+# keep
+ALONE = {
+    "controls_test": [
+        "TestCommitAuditSurvivesReplicaMode",
+        "TestEarlierMigrationCannotMaskWholeChangeObserver",
+        "TestEachTouchedTableGetsAHolderRunAndAnUnheldRun",
+        "TestLateObservationKeepsTheStaticWriteBound",
+        "TestMixedInsertUpdateTriggerGetsWholeJudgement",
+        "TestObserverRefusesMissingBackendCoverage",
+        "TestReaderProbeRejectsUnresolvedRequestBounds",
+        "TestRetryBlockerPrefersExecutedDependencies",
+        "TestRetryProofHoldsTheActualSequence",
+        "TestRetryProofHoldsUpdatedTableNotForeignKeyNeighbors",
+        "TestTheApplyChildUsesItsTestLockTimeoutOnlyWhenRequested",
+        "TestTheControls",
+    ],
+    "controls_at_a_bound_test": [
+        "TestTheControlsAtABoundBesideTheProofs",
+    ],
+    "judging_test": [
+        "TestADeadlineNamesEachMigrationItLeftUnjudged",
+        "TestAnAddedBaselineIsRecordedNotJudged",
+        "TestAnAddedMigrationThatFailsStopsTheOnesAfterIt",
+        "TestEachAddedMigrationIsJudgedAndNoBaseMigrationIs",
+        "TestFillBatchesAreTimedSeparately",
+        "TestHoldersSurviveSQLBeforeTheFirstLock",
+        "TestObserverTracksBackendAcrossMigrationChanges",
+        "TestRetryProofBlocksSequenceAndMaterializedViewEffects",
+        "TestRetryProofRefusesAnUnexecutedDependency",
+        "TestSetupBatchFailureKeepsEarlierVerdictsAndLaterWorkUnjudged",
+        "TestSettingAComputedSequenceDefaultDoesNotExecuteIt",
+        "TestTheProofsBudgetFollowsTheMigrationsLongestBound",
+    ],
+    "retry_proof_test": [
+        "TestACreateTableWhoseDefaultComputesItsSequenceNeedsNoRetryProof",
+        "TestAbsentConcurrentDropStillRunsItsEventTriggerEffects",
+        "TestAFillThroughAViewPassesUnderHoldersOnTheViewAndItsTable",
+        "TestAnExistingValidConcurrentIndexSurvivesTheRetryProof",
+        "TestConcurrentDropUsesTheExactQualifiedTarget",
+        "TestProbeLifecycle",
+        "TestRetryProofRequiresObservedHolderContention",
+        "TestTheRunnerExhaustsItsRetryBudgetUnderAHolderThenAFreshRunCompletes",
+    ],
+}
+
+# keep
+JUDGING = "TestTheAddedMigrationsKeepTheirLocksInBounds"
+
+# keep
+JUDGING_SHARES = 4
+
+go_test(
+    name = "dispatch-migration-locks_test",
+    size = "small",
+    srcs = glob(["*_test.go"]),  # keep
+    args = [
+        "-test.skip",
+        anchored([JUDGING] + [
+            test
+            for tests in ALONE.values()
+            for test in tests
+        ]),
+    ],  # keep
+    data = glob(["testdata/**"]) + [
+        ":dispatch-migration-locks",  # keep
+        "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
+        "@dispatch_migrations_base//:base",  # keep
+    ],
+    deadline = 60,  # keep
+    embed = [":dispatch-migration-locks_lib"],
+    embedsrcs = ["every_page_tables.json"],
+    env = {
+        "DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)",
+        "ENVOY_TEST_BINARIES": json.encode({
+            "command": "dispatch-migration-locks",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath :dispatch-migration-locks)",
+            }],
+        }),
+    },  # keep
+    services = ["postgres"],  # keep
+    shared_inner = True,  # keep
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/lockwaittest",
+        "//packages/envoy/pgdsn",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+    ],
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        of = "dispatch-migration-locks_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        shared = True,
+        tags = ["cpu:16"],
+    )
+    for name, tests in ALONE.items()
+]
+
+# keep
+[
+    go_test_part(
+        name = "judge_added_migrations_%d_test" % share,
+        size = "small",
+        of = "dispatch-migration-locks_test",
+        args = [
+            "-test.run",
+            "^%s$$/^share_%d$$" % (JUDGING, share),
+            "-judging-shares",
+            str(JUDGING_SHARES),
+        ],
+        shared = True,
+        tags = ["cpu:16"],
+    )
+    for share in range(
+        1,
+        JUDGING_SHARES + 1,
+    )
+]
+
+# keep
+exports_files(
+    ["every_page_tables.json"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)

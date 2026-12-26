@@ -175,7 +175,7 @@ type Querier interface {
 
 func indexTable(ctx context.Context, q Querier, index string) (string, error) {
 	var table string
-	err := q.QueryRow(ctx, "select indrelid::regclass::text from pg_index where indexrelid = to_regclass($1)", index).Scan(&table)
+	err := q.QueryRow(ctx, "select indrelid::regclass::text from pg_catalog.pg_index where indexrelid = pg_catalog.to_regclass($1)", index).Scan(&table)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -196,7 +196,7 @@ type foreignKey struct {
 func foreignKeys(ctx context.Context, q Querier) ([]foreignKey, error) {
 	rows, err := q.Query(ctx, `
 		select conrelid::regclass::text, confrelid::regclass::text
-		from pg_constraint where contype = 'f'
+		from pg_catalog.pg_constraint where contype = 'f'
 		order by 1, 2, conname`)
 	if err != nil {
 		return nil, fmt.Errorf("read foreign keys: %w", err)
