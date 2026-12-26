@@ -34,10 +34,11 @@
 #    them) sets `persist-credentials: false` (the boolean), so no token is left in the checkout for
 #    a later step.
 # 4. Native pushes to main alone use the production queue; the newest waiting run takes its slot.
-#    Manual test builds use a separate group. Their publisher runs on the default branch after
-#    a successful main dispatch, and uses its artifacts without checking out its source.
-#    The packages workflow calls both other publishers with the run's event SHA, only their existing
-#    scopes, and exactly the release Environment secrets their jobs read, each passed by its own name.
+#    Manual test builds use a separate group. The publisher reads their archives without
+#    checking out their source. The packages workflow calls the signers with exactly their
+#    permissions and named release secrets. The Listener call includes artifact read because
+#    GitHub validates the skipped workflow_run job's permissions too. The production job
+#    does not use that scope.
 # 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
 #    `needs.<X>.outputs` it reads; one that calls no `always()` belongs to a job with no skippable
 #    ancestor — no job upstream of it through `needs`, at any distance, carrying an `if:` of its
@@ -70,8 +71,8 @@
 #    steps and the local composite actions they use at any depth (read as the paragraph below
 #    says), only the remote actions on CREDENTIALED_USES, so no third-party action runs beside the
 #    term list; a local action this check cannot read is refused.
-# 9. Only the test image publishers consume workflow_run. Neither checks out source code.
-#    Each consumes a successful manual image build at its expected workflow path and ref.
+# 9. The test image publisher only consumes archives of a successful manual release build
+#    from main in this repository. It cannot check out code or read release secrets.
 #
 # "Runs dependency code" is a tripwire over named patterns, not a proof that no other code runs: a
 # step runs dependency code when its `uses:` starts with one of DEPENDENCY_USES, when the shell its
@@ -119,9 +120,7 @@
 # the boundary; this check is a tripwire on that boundary, and the pass-through class above (a
 # variable in command position, `xargs`, `nohup`, an unlisted program, a `bun` behind `docker -Dl
 # debug run`) is accepted on that ground.
-# Scope: the production workflow, its two reusable publishers, dispatch-grant-backfill.yaml and
-# image-candidate.yaml. Rules 1–3 and 6 read jobs with steps. Rule 4 checks the calling edges.
-# Rule 5 reads job conditions, with and without steps.
+# Scope: release.yaml, its publishers, the Dispatch grant backfill and the Dispatch CI inputs.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.sh
 # CI runs it as //.github/scripts:check_release_credentials, and its tests as
@@ -169,9 +168,9 @@ RELEASE = Path(".github/workflows/release.yaml")
 LISTENER = Path(".github/workflows/release-envoy-listener.yaml")
 INFRA = Path(".github/workflows/release-envoy-infra.yaml")
 WORKER = Path(".github/workflows/worker-image.yaml")
-WORKER_BUILD = Path(".github/workflows/worker-image-build.yaml")
-CANDIDATE = Path(".github/workflows/image-candidate.yaml")
-CANDIDATE_BUILD = Path(".github/workflows/image-candidate-build.yaml")
+TEST_IMAGES = "publish_test_images"
+PRODUCTION = "github.event_name == 'push'"
+RELEASE_CONCURRENCY = "${{ " + PRODUCTION + " && 'release-production' || format('release-test-{0}', github.run_id) }}"
 BACKFILL = Path(".github/workflows/dispatch-grant-backfill.yaml")
 DISPATCH_INPUTS = Path(".github/workflows/dispatch-ci-inputs.yaml")
 # The repository's checkout, where the script cds before Python runs.
@@ -208,7 +207,7 @@ WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
 TRIPWIRE = f"{RELEASE_PUSH} no-credential"
 KEY_STEP = "only the checkout's release-push.sh push-pin"
 # The workflows this check reads, in this order: a workflow joins the check here.
-WORKFLOWS = [RELEASE, LISTENER, INFRA, WORKER, WORKER_BUILD, BACKFILL, CANDIDATE, CANDIDATE_BUILD, DISPATCH_INPUTS]
+WORKFLOWS = [RELEASE, LISTENER, INFRA, WORKER, BACKFILL, DISPATCH_INPUTS]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,
@@ -573,16 +572,6 @@ def check_job(
         for index, step in enumerate(steps)
         if (found := dependency_code(step, job, workflow, set()))
     ]
-    image_builder = (path, name) == (WORKER_BUILD, "build")
-    registry_only = image_builder and set(scopes) <= {"packages"} and not any(
-        OTHER_SECRET.search(text) for _, _, text in texts
-    )
-    registry_actions = {"docker/build-push-action", "docker/setup-buildx-action"} if registry_only else set()
-    if registry_only:
-        dependency = [
-            (index, step, found) for index, step, found in dependency
-            if str(step.get("uses", "")).split("@", 1)[0].lower() not in registry_actions
-        ]
 
     # 3. Every checkout leaves no token behind, whatever the job holds.
     for index, step in enumerate(steps):
@@ -644,7 +633,7 @@ def check_job(
                 "./.github/actions/private-names-release-notes",
             }
             for remote in action_uses(uses, set()) if uses in scan_actions else [uses]:
-                if remote.split("@", 1)[0].lower() in (CREDENTIALED_USES | registry_actions):
+                if remote.split("@", 1)[0].lower() in CREDENTIALED_USES:
                     continue
                 brought = "" if remote == uses else f", which brings in '{remote}'"
                 problem(
@@ -884,37 +873,49 @@ def triggers_of(doc: Mapping) -> list[str]:
     return []
 
 
-def check_workflow_run_job(path: Path, name: str, job: Mapping, line: int, required: tuple[str, ...]) -> None:
+def check_test_publisher(doc: Mapping, jobs: Mapping) -> None:
+    on = doc.get("on", doc.get(True))
+    trigger = on.get("workflow_run") if isinstance(on, Mapping) else None
+    if trigger != {"workflows": ["Release Packages"], "types": ["completed"], "branches": ["main"]}:
+        problem(LISTENER, doc.lines.get("on", 1), "the test image publisher must receive completed Release Packages runs on main")
+    required = (
+        "github.event_name == 'workflow_run'",
+        f"github.event.workflow_run.path == '{RELEASE}'",
+        "github.event.workflow_run.conclusion == 'success'",
+        "github.event.workflow_run.head_repository.full_name == github.repository",
+        "github.event.workflow_run.head_branch == 'main'",
+        "github.event.workflow_run.event == 'workflow_dispatch'",
+    )
+    target = required_job(LISTENER, TEST_IMAGES, "publishes archives from manual release builds")
+    if target is None:
+        return
+    job, line = target
+    if job.get("permissions") != {"actions": "read", "packages": "write"} or "environment" in job or any(
+        OTHER_SECRET.search(text) for _, _, text in texts_of(job)
+    ):
+        problem(LISTENER, line, f"job '{TEST_IMAGES}' must hold registry write and artifact read only, with no release environment or secret")
     for step in job.get("steps") or []:
         if isinstance(step, Mapping) and is_checkout(step):
-            problem(path, line_of(step, line), f"job '{name}' may not check out a tree")
+            problem(LISTENER, line_of(step, line), f"job '{TEST_IMAGES}' may not check out a tree")
+    check_job_guard(LISTENER, TEST_IMAGES, job, line, required)
+    for name, other in jobs.items():
+        if name != TEST_IMAGES and isinstance(other, Mapping) and write_scopes(other, doc):
+            check_job_guard(LISTENER, name, other, jobs.lines.get(name, 1), (PRODUCTION,))
+
+
+def check_job_guard(path: Path, name: str, job: Mapping, line: int, required: tuple[str, ...]) -> None:
     line = job.lines.get("if", line)
     try:
         conjuncts = top_level_conjuncts(job.get("if"))
     except ConditionError as error:
-        problem(path, line, f"job '{name}' has an invalid workflow_run condition: {error}")
+        problem(path, line, f"job '{name}' has an invalid event condition: {error}")
         return
     if conjuncts is None:
-        problem(path, line, f"job '{name}' must use a conjunction for its workflow_run condition")
+        problem(path, line, f"job '{name}' must use a conjunction for its event condition")
         return
     for term in required:
         if term not in conjuncts:
             problem(path, line, f"job '{name}' top-level condition lacks {term}")
-
-
-def check_candidate_publisher(doc: Mapping, jobs: Mapping) -> None:
-    if set(triggers_of(doc)) != {"workflow_run"}:
-        problem(CANDIDATE, doc.lines.get("on", 1), "the candidate publisher must run only on workflow_run")
-    required = (
-        f"github.event.workflow_run.path == '{CANDIDATE_BUILD}'",
-        "github.event.workflow_run.conclusion == 'success'",
-        "github.event.workflow_run.head_repository.full_name == github.repository",
-        "github.event.workflow_run.head_branch != github.event.repository.default_branch",
-        "github.event.workflow_run.event == 'workflow_dispatch'",
-    )
-    for name, job in jobs.items():
-        if isinstance(job, Mapping):
-            check_workflow_run_job(CANDIDATE, str(name), job, jobs.lines.get(name, 1), required)
 
 
 loaded: dict[Path, tuple[Mapping, Mapping]] = {}
@@ -960,10 +961,12 @@ def check_production() -> None:
     }
     publishing_scopes = {"contents": "write", "packages": "write", "attestations": "write", "id-token": "write"}
     signer_label = {LISTENER: "Listener", WORKER: "worker"}
-    triggers = dict.fromkeys(signer_secrets, {"workflow_call"})
-    triggers[LISTENER] = {"workflow_call", "workflow_run"}
-    triggers[RELEASE] = {"push", "workflow_dispatch"}
-    for path, events in triggers.items():
+    for path, events in {
+        RELEASE: {"push", "workflow_dispatch"},
+        LISTENER: {"workflow_call", "workflow_run"},
+        INFRA: {"workflow_call"},
+        WORKER: {"workflow_call"},
+    }.items():
         if path not in loaded:
             continue
         doc, _ = loaded[path]
@@ -981,14 +984,12 @@ def check_production() -> None:
                         f"the {signer_label[path]} must require its named release secrets")
 
     if RELEASE in loaded:
-        doc, _ = loaded[RELEASE]
+        doc, jobs = loaded[RELEASE]
         on = doc.get("on", doc.get(True))
         if not isinstance(on, Mapping) or on.get("push") != {"branches": ["main"]}:
             problem(RELEASE, doc.lines.get("on", 1), "production must start with a native push filter for main alone")
         concurrency = doc.get("concurrency")
-        group = ("${{ github.event_name == 'push' && 'release-production' || "
-                 "format('release-test-{0}', github.run_id) }}")
-        if concurrency != {"group": group, "cancel-in-progress": False}:
+        if concurrency != {"group": RELEASE_CONCURRENCY, "cancel-in-progress": False}:
             problem(RELEASE, doc.lines.get("concurrency", 1),
                     "production concurrency must use release-production with cancel-in-progress: false and the default queue")
 
@@ -1020,30 +1021,12 @@ def check_production() -> None:
                 if (path not in callers or uses != f"./{signer}" or (not names and "secrets" in job)
                         or "concurrency" in job or job.get("permissions") != scopes):
                     problem(path, job.lines.get("uses", 1),
-                            f"job '{name}' must call the signer from its production workflow with publishing scopes only")
+                            f"job '{name}' must call the signer from its production workflow with only its allowed scopes")
+                if path == RELEASE:
+                    check_job_guard(RELEASE, name, job, job.lines.get("uses", 1), (PRODUCTION,))
 
 
 check_production()
-
-if LISTENER in loaded:
-    listener, _ = loaded[LISTENER]
-    triggers = listener.get("on", listener.get(True))
-    expected = {"workflows": ["Release Packages"], "types": ["completed"], "branches": ["main"]}
-    if not isinstance(triggers, Mapping) or triggers.get("workflow_run") != expected:
-        problem(LISTENER, listener.lines.get("on", 1), "test publication must follow completed Release Packages runs on main")
-    publisher = required_job(LISTENER, "publish_test_images", "publishes test image archives")
-    if publisher is not None:
-        job, line = publisher
-        if job.get("permissions") != {"actions": "read", "packages": "write"}:
-            problem(LISTENER, line, "test publication may only read artifacts and write packages")
-        check_workflow_run_job(LISTENER, "publish_test_images", job, line, (
-            "github.event_name == 'workflow_run'",
-            f"github.event.workflow_run.path == '{RELEASE}'",
-            "github.event.workflow_run.conclusion == 'success'",
-            "github.event.workflow_run.head_repository.full_name == github.repository",
-            "github.event.workflow_run.head_branch == 'main'",
-            "github.event.workflow_run.event == 'workflow_dispatch'",
-        ))
 
 # 5. Every job-level `if:` either calls always() and tests the result of each job it reads, or
 # belongs to a job with no skippable ancestor, where GitHub's implicit success() can decide.
@@ -1054,9 +1037,9 @@ for path, (_, jobs) in loaded.items():
 for path, (_, jobs) in loaded.items():
     check_names_gates(path, jobs)
 
-# 9. The candidate receiver consumes branch archives without checking out branch code.
-if CANDIDATE in loaded:
-    check_candidate_publisher(*loaded[CANDIDATE])
+# 9. GitHub loads the test image publisher from the default branch and it reads no branch code.
+if LISTENER in loaded:
+    check_test_publisher(*loaded[LISTENER])
 
 if problems:
     for entry in problems:

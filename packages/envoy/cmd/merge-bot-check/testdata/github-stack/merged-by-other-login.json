@@ -1,6 +1,7 @@
 {
   "repo": "cybermonklabs/merge-queue-spike",
   "layers": 2,
+  "main_protection": { "http_status": 404, "message": "Branch not protected" },
   "main_rules": [
     {
       "type": "pull_request",

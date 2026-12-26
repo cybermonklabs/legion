@@ -4896,8 +4896,10 @@ its cores and working set from `cgroup.json`. It also holds:
 
 `up --dispatch-commit` resolves `ghcr.io/cybermonklabs/legion/envoy:<full sha>` by digest.
 If that production tag is missing, it tries `envoy:test-<full sha>`.
-To publish a branch image for a test, run `gh workflow run image-candidate-build.yaml --ref <branch>` on a branch other than `main`, then wait for its `Image Candidate` publisher.
 If neither tag is available, `up` refuses before creating resources and names the newest first-parent ancestor on `main` with an image.
+
+To publish images for a test, run `gh workflow run release.yaml --ref main -f source_commit=<full-commit-sha>` with the commit that contains the loadtest code.
+Wait for the `Publish test images · build <run-id>` run for the build. On a ref that provides `cluster.sh run-job`, pass its `ghcr.io/cybermonklabs/legion/loadtest@sha256:…` digest to `--image`.
 
 ### Clean up after a killed run
 

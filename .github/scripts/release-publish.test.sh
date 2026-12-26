@@ -228,6 +228,97 @@ for filename, step_name, directory, assets in (
     subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=target, check=True)
 print("PASS: every publisher checksums the assets by bare name")
 
+
+def test_image_tags():
+    import hashlib
+    import io
+    import tarfile
+
+    listener = yaml.safe_load((workflows / "release-envoy-listener.yaml").read_text())
+    steps = listener["jobs"]["publish_test_images"]["steps"]
+    [source] = [s["run"] for s in steps if s.get("id") == "source"]
+    [publish] = [s["run"] for s in steps if s.get("name") == "Publish only commit-tagged test images"]
+    repo, sha, digest = "example/project", "7" * 40, "sha256:" + "8" * 64
+    index_digest = "sha256:" + hashlib.sha256(b"fixture index").hexdigest()
+    root = work / "test-images"
+    archives = {
+        "worker": [("worker-oci/worker.oci.tar", "index.json")],
+        "ci": [("nats-hub-oci/nats-hub.oci.tar", "./index.json")],
+        **{
+            image: [(f"{artifact}-{arch}/{archive}-{arch}.oci.tar", "index.json") for arch in ("amd64", "arm64")]
+            for image, artifact, archive in (
+                ("envoy", "envoy-image-oci", "envoy"),
+                ("loadtest", "loadtest-oci", "loadtest"),
+                ("envoy-merge-window", "merge-window-image-oci", "envoy-merge-window"),
+                ("envoy-intake-receiver", "intake-receiver-image-oci", "envoy-intake-receiver"),
+            )
+        },
+    }
+    for entries in archives.values():
+        for archive, member in entries:
+            path = root / "oci" / archive
+            path.parent.mkdir(parents=True)
+            index = json.dumps({"manifests": [{"digest": digest}]}).encode()
+            info = tarfile.TarInfo(member)
+            info.size = len(index)
+            with tarfile.open(path, "w") as image_archive:
+                image_archive.addfile(info, io.BytesIO(index))
+    for command in ("docker", "skopeo"):
+        binary = work / "bin" / command
+        binary.write_text("""#!/bin/bash
+printf '%s %s\\n' "${0##*/}" "$*" >> "$CALLS"
+if [ "${0##*/}" = docker ]; then
+  case "$*" in
+    'buildx imagetools create --dry-run '*) printf '%s\\n' 'fixture index' ;;
+    *'inspect '*'ghcr.io/example/project-worker:test-'*) printf '%s\\n' "$WORKER_DIGEST" ;;
+    *'inspect '*'ghcr.io/example/project/ci:test-'*) printf '%s\\n' "$DIGEST" ;;
+    'buildx imagetools inspect '*) printf '%s\\n' "$INDEX_DIGEST" ;;
+  esac
+fi
+""")
+        binary.chmod(0o755)
+    calls, summary, output = (root / name for name in ("calls", "summary", "output"))
+    env = dict(os.environ, PATH=f"{work / 'bin'}:{os.environ['PATH']}", CALLS=str(calls),
+               DIGEST=digest, INDEX_DIGEST=index_digest, WORKER_DIGEST=digest, RUNNER_TEMP=str(root),
+               GITHUB_STEP_SUMMARY=str(summary), GITHUB_OUTPUT=str(output), GITHUB_REPOSITORY=repo,
+               BUILD_URL="https://example.com/build/123")
+
+    def run(script, **overrides):
+        return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], cwd=root,
+                              env=dict(env, **overrides), capture_output=True, text=True)
+
+    for branch, title in (("Main", f"Test images · {sha}"), ("main", "Test images · latest")):
+        assert run(source, BUILD_BRANCH=branch, BUILD_TITLE=title).returncode != 0
+        assert not output.exists() and not calls.exists()
+    result = run(source, BUILD_BRANCH="main", BUILD_TITLE=f"Test images · {sha} · request")
+    assert result.returncode == 0, result
+    selected = output.read_text().strip().removeprefix("commit=")
+    assert selected == sha, selected
+    result = run(publish, RELEASE_SHA=selected)
+    assert result.returncode == 0, result
+    log = calls.read_text().splitlines()
+    copies = [line for line in log if line.startswith("skopeo ")]
+    assert len(copies) == sum(map(len, archives.values())), copies
+    tags = set()
+    for name, entries in archives.items():
+        image = f"ghcr.io/{repo}{'-' if name == 'worker' else '/'}{name}"
+        tag = f"{image}:test-{sha}"
+        stored = index_digest if len(entries) > 1 else digest
+        if len(entries) > 1:
+            tags.add(tag)
+        for archive, _ in entries:
+            dest = f"{image}@{digest}" if len(entries) > 1 else tag
+            assert any(line.endswith(f"oci-archive:{root}/oci/{archive} docker://{dest}") for line in copies), copies
+        assert f"`{tag}` → `{image}@{stored}`" in summary.read_text()
+    writes = [line.split() for line in log if line.startswith("docker buildx imagetools create --tag ")]
+    assert len(writes) == len(tags) and {words[5] for words in writes} == tags, writes
+    wrong = run(publish, RELEASE_SHA=selected, WORKER_DIGEST="sha256:" + "9" * 64)
+    assert wrong.returncode != 0 and f"test-{sha} holds digest" in wrong.stderr, wrong
+
+
+test_image_tags()
+print("PASS: branch image tags name the selected commit; the worker tag uses the local archive")
+
 def publish_steps(name):
     return yaml.safe_load((workflows / name).read_text())["jobs"]["publish"]["steps"]
 
@@ -335,7 +426,12 @@ esac
 
 def writer_archive():
     """Each Listener arch builds merge-bot-check, and the legion-envoy release publishes and checksums its archive."""
-    job = yaml.safe_load((workflows / "release.yaml").read_text())["jobs"]["envoy_image_build"]
+    jobs = yaml.safe_load((workflows / "release.yaml").read_text())["jobs"]
+    job = jobs["envoy_image_build"]
+    test_job = jobs["envoy_image_test"]
+    assert job.get("if") == "github.event_name == 'push'", job
+    assert test_job.get("if") == "github.event_name == 'workflow_dispatch'", test_job
+    assert test_job["steps"] == job["steps"], test_job
     rows = job["strategy"]["matrix"]["include"]
     arches = sorted(row["arch"] for row in rows)
     assert arches == ["amd64", "arm64"], arches
@@ -349,7 +445,7 @@ def writer_archive():
     [upload] = [step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@")
                 and "merge-bot-check" in step["with"]["path"]]
     assert upload["with"].get("if-no-files-found") == "error", upload
-    assert "if" not in build and "if" not in upload, (build, upload)
+    assert build.get("if") == upload.get("if") == "github.event_name == 'push'", (build, upload)
     assert steps.index(build) < steps.index(upload)
     listener = publish_steps("release-envoy-listener.yaml")
     [download] = [step for step in listener if step.get("uses", "").startswith("actions/download-artifact@")

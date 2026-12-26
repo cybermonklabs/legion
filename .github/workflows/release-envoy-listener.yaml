@@ -296,6 +296,7 @@ jobs:
           registry="ghcr.io/$GITHUB_REPOSITORY"
           publish_archive "$registry-worker" "$tag" worker-oci/worker.oci.tar index.json
           publish_index "$registry/envoy" "$tag" envoy-image-oci envoy
+          publish_index "$registry/loadtest" "$tag" loadtest-oci loadtest
           publish_index "$registry/envoy-merge-window" "$tag" merge-window-image-oci envoy-merge-window
           publish_index "$registry/envoy-intake-receiver" "$tag" intake-receiver-image-oci envoy-intake-receiver
           publish_archive "$registry/ci" "$tag" nats-hub-oci/nats-hub.oci.tar ./index.json

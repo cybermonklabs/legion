@@ -984,6 +984,37 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
+  loadtest_image_build:
+    if: github.event_name == 'workflow_dispatch'
+    needs: image_source
+    name: Loadtest image (${{ matrix.arch }})
+    strategy: *image_platforms
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    cache-mode: none
+    permissions:
+      contents: read
+    env:
+      RELEASE_SHA: ${{ needs.image_source.outputs.commit }}
+      OCI_ARCHIVE: loadtest
+      OCI_ARTIFACT: loadtest-oci
+    steps:
+      - *image_checkout
+      - *image_buildx
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_SUMMARY: 'false'
+        with:
+          context: .
+          file: packages/envoy/docker/loadtest.Dockerfile
+          target: loadtest
+          platforms: linux/${{ matrix.arch }}
+          provenance: false
+          outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
+          build-args: LEGION_COMMIT=${{ env.RELEASE_SHA }}
+      - *upload_archive
+      - *image_credential_tripwire
+
 
 
   envoy_publish:
