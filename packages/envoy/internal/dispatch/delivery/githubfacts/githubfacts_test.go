@@ -81,7 +81,8 @@ func newGitHub(t *testing.T) (*githubapp.Client, *gitHub) {
 func poll(t *testing.T, client *githubapp.Client, pool *store.Pool, path string) string {
 	t.Helper()
 	response := httptest.NewRecorder()
-	githubapi.ProxyREST(response, httptest.NewRequest(http.MethodGet, githubapi.Prefix+path, nil), client, githubfacts.Store{DB: pool})
+	githubapi.ProxyREST(response, httptest.NewRequest(http.MethodGet, githubapi.Prefix+path, nil), client, githubfacts.Store{DB: pool},
+		func(string, string) (githubapi.Gate, error) { return githubapi.Gate{}, nil })
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status %d body %s, want 200", path, response.Code, response.Body.String())
 	}

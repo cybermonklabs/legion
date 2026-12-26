@@ -1,0 +1,5 @@
+kind: Changed
+body: Dispatch now runs every request's SQL as the non-owner `dispatch_app` role in a viewer-scoped transaction while keeping background work, migrations, and viewer resolution on the system store, sets `security_invoker` on every public view, and enforces declared `OwnerRules` for request-side owner operations.
+time: 2026-12-25T17:15:00.000000000Z
+custom:
+  Issue: INFRA-6168

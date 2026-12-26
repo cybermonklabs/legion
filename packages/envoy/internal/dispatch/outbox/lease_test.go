@@ -37,7 +37,7 @@ const stagedAhead = 24 * time.Hour
 
 // bareOutbox runs a synchronous fallback pass with the supplied dependencies and real hold clock.
 func bareOutbox(deps Deps, instance uuid.UUID) *Outbox {
-	return &Outbox{deps: deps, instance: instance}
+	return &Outbox{deps: withRecipientAccess(deps), instance: instance}
 }
 
 // stagePublisherHold keeps the database row live while the holder's clock stands still.
@@ -282,7 +282,7 @@ func startProcessWith(t *testing.T, name string, database *store.Store, url stri
 	if with != nil {
 		with(client, &deps)
 	}
-	p.outbox = New(deps)
+	p.outbox = New(withRecipientAccess(deps))
 	if set != nil {
 		set(p.outbox)
 	}
@@ -1455,7 +1455,7 @@ func TestAFallbackPassThatFilledItsClaimLeavesTheHolderDueAgain(t *testing.T) {
 	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
 	defer cancel()
 	database := storetest.Open(t)
-	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker()}
+	deps := withRecipientAccess(Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker()})
 	const copies = batchSize + 1
 	commentID := seedFallbackBacklog(t, database, deps.Broker, copies)
 

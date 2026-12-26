@@ -11,7 +11,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerPlacesIssueRanks, store.OwnerRecordsIssueWrites, store.OwnerRefreshesLinkedPullRequests, store.OwnerRepairsIssueTree, store.OwnerStatesDerivedGraph, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+		OwnerRules: []store.OwnerRule{store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerMaintainsDocumentWork, store.OwnerPlacesIssueRanks, store.OwnerRecordsIssueWrites, store.OwnerRefreshesLinkedPullRequests, store.OwnerRepairsIssueTree, store.OwnerStatesDerivedGraph, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences, store.OwnerReadsCILaneEvidence, store.OwnerReadsCIReceiptGaps},
 		Method:     http.MethodPatch, Pattern: "/issues/{key}", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
 		Description: fmt.Sprintf("Change an issue, a bearer naming its session in actor: title (over %d "+
@@ -129,6 +129,7 @@ var _ = declareRow(func(s *server) routeRow {
 		KeyedFor: s.patchIssueKeyedRoute,
 		Refusals: documentRefusals(issueFieldRefusals(
 			issueMissingRefusal, parentLoopRefusal, dependencyLoopRefusal, issueClosedRefusal,
+			sessionOutsideProjectRefusal, envoyUnreachableRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			apicode.Refusal{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},

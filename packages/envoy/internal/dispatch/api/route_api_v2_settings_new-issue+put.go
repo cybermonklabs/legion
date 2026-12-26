@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -17,6 +18,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:       routeShape{Status: http.StatusOK, Response: newIssueSettings{}},
 		Scope:       scopeDeployment,
 		OAuthScopes: settingsScope,
+		OwnerRules:  []store.OwnerRule{store.OwnerWritesNewIssueSettings},
 		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, {Condition: apicode.SettingValueInvalid, Code: apicode.InvalidBody}},
 	}
 })

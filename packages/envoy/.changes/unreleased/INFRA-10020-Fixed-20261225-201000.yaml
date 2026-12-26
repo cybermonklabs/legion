@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Dispatch enforces repository ownership on GitHub proxy, installation, snippet and
+  forward-merge reads before consulting caches or contacting GitHub. Administrators
+  can assign or clear a repository's project owner; repository records propagate
+  the owner in committed batches, and a private project cannot release its repositories.
+  Graph and reference reads protect both endpoints and copied source text. Inherited
+  priorities remain visible while inaccessible source identities are withheld.
+  Delivery attribution, merge-bot markers and queue snapshots use their consolidated
+  storage with two-way compatibility writes for rolling releases and rollback.
+  Repository rekey maintenance reserves one additional connection: the server ceiling
+  is 139 connections per process.
+time: 2026-12-25T20:10:00Z
+custom:
+  Issue: INFRA-10020

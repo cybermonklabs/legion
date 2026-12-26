@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const agentTokenPrefixLength = 8
@@ -102,31 +103,37 @@ func (s *server) listAgentTokens(w http.ResponseWriter, r *http.Request) {
 // them with their revoked_at: what GET /api/v1/me/agent-tokens answers whole and GET
 // /api/v2/me/agent-tokens pages.
 func (s *server) agentTokensOf(ctx context.Context, owner string) ([]model.AgentToken, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select `+agentTokenColumns+`
-		from agent_tokens
-		where owner = $1
-		union all
-		select `+agentReadTokenColumns+`
-		from agent_read_tokens
-		where owner = $1
-		order by created_at desc
-	`, owner)
-	if err != nil {
-		return nil, fmt.Errorf("list agent tokens: %w", err)
-	}
-	defer rows.Close()
-
 	tokens := []model.AgentToken{}
-	for rows.Next() {
-		token, err := scanAgentToken(rows)
+	err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `
+			select `+agentTokenColumns+`
+			from agent_tokens
+			where owner = $1
+			union all
+			select `+agentReadTokenColumns+`
+			from agent_read_tokens
+			where owner = $1
+			order by created_at desc
+		`, owner)
 		if err != nil {
-			return nil, err
+			return fmt.Errorf("list agent tokens: %w", err)
 		}
-		tokens = append(tokens, token)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate agent tokens: %w", err)
+		defer rows.Close()
+
+		for rows.Next() {
+			token, err := scanAgentToken(rows)
+			if err != nil {
+				return err
+			}
+			tokens = append(tokens, token)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("iterate agent tokens: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return tokens, nil
 }
@@ -176,7 +183,6 @@ func (s *server) createAgentToken(w http.ResponseWriter, r *http.Request) {
 // after it, is 400 AGENT_TOKEN_INPUT, and nothing is minted; the insert's own statement judges it
 // (agentTokenInsertNamingExpiry).
 func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentTokenInput) {
-	// Stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores is.
 	input.Name = strings.TrimSpace(pmdoc.LineFeeds(input.Name))
 	if input.Name == "" {
 		writeError(w, r, apicode.AgentTokenInput, "name is required")
@@ -191,8 +197,6 @@ func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 	if !ok {
 		return
 	}
-	// Each statement names its table in its own text (agentTokenInsert), a read-only token's takes
-	// no list, and one that names an expiry holds it to its bounds (agentTokenInsertNamingExpiry).
 	var insert string
 	switch {
 	case readOnly && input.ExpiresAt != nil:
@@ -220,7 +224,12 @@ func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	defer tx.Rollback(r.Context())
-	token, err := scanAgentToken(tx.QueryRow(r.Context(), insert, arguments...))
+	var token model.AgentToken
+	err = store.AsOwner(r.Context(), tx, store.OwnerManagesPersonalTokens, func(tx pgx.Tx) error {
+		var err error
+		token, err = scanAgentToken(tx.QueryRow(r.Context(), insert, arguments...))
+		return err
+	})
 	if input.ExpiresAt != nil && errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.AgentTokenInput, fmt.Sprintf(
 			"expires_at %s is not after now, or is more than 366 days after it: a token expires after its mint, and at most 366 days after it",
@@ -297,18 +306,23 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	defer tx.Rollback(r.Context())
-	token, err := scanAgentToken(tx.QueryRow(r.Context(), `
-		update agent_tokens
-		set scopes = $3
-		where id = $1 and owner = $2
-		returning `+agentTokenColumns, r.PathValue("id"), actor.ID, scopes))
+	var token model.AgentToken
+	err = store.AsOwner(r.Context(), tx, store.OwnerManagesPersonalTokens, func(tx pgx.Tx) error {
+		var err error
+		token, err = scanAgentToken(tx.QueryRow(r.Context(), `
+			update agent_tokens
+			set scopes = $3
+			where id = $1 and owner = $2
+			returning `+agentTokenColumns, r.PathValue("id"), actor.ID, scopes))
+		return err
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		// No token of the caller's that writes. One of the caller's read-only tokens is still
-		// refused by name, so the person learns why rather than that it is not there.
 		var readOnly bool
-		if err := tx.QueryRow(r.Context(), `
-			select exists (select 1 from agent_read_tokens where id = $1 and owner = $2)
-		`, r.PathValue("id"), actor.ID).Scan(&readOnly); err != nil {
+		if err := store.AsOwnerIn(r.Context(), tx, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
+			return q.QueryRow(r.Context(), `
+				select exists (select 1 from agent_read_tokens where id = $1 and owner = $2)
+			`, r.PathValue("id"), actor.ID).Scan(&readOnly)
+		}); err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("update agent token scopes: %w", err))
 			return
 		}
@@ -353,8 +367,6 @@ func tokenScopes(w http.ResponseWriter, r *http.Request, actor model.Actor, requ
 	if requested == nil {
 		return callerScopes(actor), true
 	}
-	// At most the words this deployment knows, whatever the body holds: an unknown word is
-	// refused and a repeat is folded, so a long array buys no room.
 	scopes := make([]string, 0, len(tokenWords))
 	for _, scope := range *requested {
 		if !slices.Contains(tokenWords, scope) {
@@ -363,8 +375,6 @@ func tokenScopes(w http.ResponseWriter, r *http.Request, actor model.Actor, requ
 				scope, model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeSettings, model.ScopeIssueCreate, model.ScopeRead))
 			return nil, false
 		}
-		// Act is nil for a browser, whose person holds every scope, which is what Holds answers
-		// for one; a token's act carries the set its own row names.
 		if scope != model.ScopeRead && !actor.Act.Holds(scope) {
 			refuseMissingScope(w, r, scope, fmt.Sprintf(
 				"this request's credential does not hold the %s scope, so it cannot give it to a token", scope))
@@ -503,20 +513,22 @@ func (s *server) revokeAgentTokenOf(ctx context.Context, id, owner string) (bool
 	}
 	defer tx.Rollback(ctx)
 	var revoked int
-	if err := tx.QueryRow(ctx, `
-		with writing as (
-			update agent_tokens
-			set revoked_at = coalesce(revoked_at, now())
-			where id = $1 and owner = $2
-			returning id
-		), reading as (
-			update agent_read_tokens
-			set revoked_at = coalesce(revoked_at, now())
-			where id = $1 and owner = $2
-			returning id
-		)
-		select (select count(*) from writing) + (select count(*) from reading)
-	`, id, owner).Scan(&revoked); err != nil {
+	if err := store.AsOwner(ctx, tx, store.OwnerManagesPersonalTokens, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			with writing as (
+				update agent_tokens
+				set revoked_at = coalesce(revoked_at, now())
+				where id = $1 and owner = $2
+				returning id
+			), reading as (
+				update agent_read_tokens
+				set revoked_at = coalesce(revoked_at, now())
+				where id = $1 and owner = $2
+				returning id
+			)
+			select (select count(*) from writing) + (select count(*) from reading)
+		`, id, owner).Scan(&revoked)
+	}); err != nil {
 		return false, fmt.Errorf("revoke agent token: %w", err)
 	}
 	if revoked == 0 {

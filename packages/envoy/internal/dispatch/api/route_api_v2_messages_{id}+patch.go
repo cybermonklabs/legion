@@ -10,7 +10,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences},
+		OwnerRules: []store.OwnerRule{store.OwnerStatesDerivedGraph, store.OwnerWritesTextReferences},
 		Method:     http.MethodPatch, Pattern: "/messages/{id}", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Edit an issue message's body: its author alone (403 NOT_AUTHOR). A session names " +

@@ -163,6 +163,8 @@ A missing listed table is skipped only when one checked-out migration creates it
 A later recorded version does not prove that an earlier one ran, since migrations can merge out of order.
 An existing listed table is always included, even when its creating version is not recorded.
 A missing table whose version is recorded, or whose creator is not unique, still fails with its name.
+Retained comment-source and list-scope records stay with the deferred marks and watermarks they protect.
+Actual document-removal records stay with the retained document revisions; queued search-source records are emptied with their queue.
 
 Search reads `search_items`, which the server's search items worker fills from the live tables when the write's commit notifies it, at most one pass a second, so a write becomes searchable shortly after its commit, not at once.
 A row that searches for what it has just written waits for each such item first with `searchable` (`e2e/search.ts`), which polls the keyword search for the item for at most 5 s.

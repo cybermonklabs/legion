@@ -22,10 +22,6 @@ import (
 // dump of each schema and its diff, a digest of every table's rows and the first row of a table
 // that differs, and the way a down file is applied.
 
-// schemaDump is dbcompare.SchemaDump of the database databaseURL names. Where pg_dump is missing
-// from PATH the test skips naming it, and in CI, where store_test's postgresql tool puts
-// PostgreSQL 18's client on PATH, it fails. Any other error of the dump fails the test with its
-// message.
 func schemaDump(t *testing.T, databaseURL string) string {
 	t.Helper()
 	dump, err := dbcompare.SchemaDump(t.Context(), databaseURL)

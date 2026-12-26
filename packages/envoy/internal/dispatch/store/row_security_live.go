@@ -18,6 +18,7 @@ type liveRowSecurityChange struct {
 
 var liveRowSecurityChanges map[string]liveRowSecurityChange
 var liveRowSecurityReached []string
+var liveMigrationRegistry RowSecurityList
 
 func init() {
 	before := maps.Clone(RowSecurityClasses)
@@ -73,10 +74,25 @@ func init() {
 			liveRowSecurityChanges[name] = change
 		}
 	}
+	liveRowSecurityReached = liveRowSecurityReach(RowSecurityClasses)
+}
+
+func liveRowSecurityRegistry(installed RowSecurityList) RowSecurityList {
+	classes := maps.Clone(installed)
+	for _, name := range slices.Concat([]string{"search_term_queue", "comment_list_marks", "comment_watermarks", "issue_sessions"}, retainedDocumentRevisionTables) {
+		table := contentMigrationRegistry[name]
+		current := classes[name]
+		table.Surface, table.Unkeyed, table.Activated = current.Surface, current.Unkeyed, current.Activated
+		classes[name] = table
+	}
+	return cloneRowSecurityClasses(classes)
+}
+
+func liveRowSecurityReach(classes RowSecurityList) []string {
 	reached := map[string]bool{"outbox_role_undelivered_notes": true, "messages": true, "events": true}
 	for changed := true; changed; {
 		changed = false
-		for name, table := range RowSecurityClasses {
+		for name, table := range classes {
 			if reached[name] || !table.Keyed() || table.View || len(table.CustomKeyColumns) != 0 {
 				continue
 			}
@@ -88,7 +104,7 @@ func init() {
 			}
 		}
 	}
-	liveRowSecurityReached = slices.Sorted(maps.Keys(reached))
+	return slices.Sorted(maps.Keys(reached))
 }
 
 func withoutLiveRowSecurity(classes RowSecurityList) {
@@ -111,8 +127,8 @@ func withoutLiveRowSecurity(classes RowSecurityList) {
 }
 
 func liveRowSecurityTables() []string {
-	return slices.DeleteFunc(slices.Clone(liveRowSecurityReached), func(name string) bool {
-		table := RowSecurityClasses[name]
+	return slices.DeleteFunc(liveRowSecurityReach(liveMigrationRegistry), func(name string) bool {
+		table := liveMigrationRegistry[name]
 		return table.Unkeyed || table.Surface != "" && !table.Activated || table.PartitionOf != ""
 	})
 }
@@ -123,15 +139,25 @@ func RowSecurityLiveSQL() (string, error) {
 	var sql strings.Builder
 	sql.WriteString("-- Undelivered role notices retain every copied source's project, owner and reader protection.\n-- Existing rows are repaired by the bounded key fills without rewriting content in this migration.\n")
 	sql.WriteString("alter table public.messages add column if not exists undelivered_role text, add column if not exists undelivered_event_ids bigint[];\n")
+	sql.WriteString("do $$\nbegin\n  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then\n    grant select (undelivered_role, undelivered_event_ids) on public.messages to dispatch_reader;\n  end if;\nend\n$$;\n")
 	for _, name := range tables {
 		relation := pgx.Identifier{"public", name}.Sanitize()
 		fmt.Fprintf(&sql, "drop policy if exists %s on %s;\ndrop policy if exists dispatch_other_roles on %s;\n", RowSecurityPolicyName, relation, relation)
 	}
-	rendered, err := RowSecuritySQL(RowSecurityClasses, tables)
+	rendered, err := RowSecuritySQL(liveMigrationRegistry, tables)
 	if err != nil {
 		return "", err
 	}
 	sql.WriteString(rendered)
+	for _, name := range []string{"messages", "message_blocks"} {
+		trigger := pgx.Identifier{"dispatch_kept_source_" + name + "_update"}.Sanitize()
+		relation := pgx.Identifier{"public", name}.Sanitize()
+		fmt.Fprintf(&sql, "drop trigger if exists %s on %s;\n", trigger, relation)
+		fmt.Fprintf(&sql, "create trigger %s after update on %s for each row when (%s) execute function public.dispatch_kept_count_source_changed();\n",
+			trigger, relation, RowSecurityReadRestrictionChanged(liveMigrationRegistry[name]))
+		fmt.Fprintf(&sql, "alter table %s enable always trigger %s;\n", relation, trigger)
+	}
+	sql.WriteString("insert into public.backlink_pending (kind, key) values ('everything', '');\n")
 	return sql.String(), nil
 }
 

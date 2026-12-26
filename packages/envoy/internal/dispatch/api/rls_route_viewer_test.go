@@ -1,10 +1,14 @@
 package api
 
 import (
+	"context"
 	"net/http"
-	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -12,23 +16,113 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+type routeViewerCensusKey struct{}
+type routeViewerBeginKey struct{}
+
+type routeViewerCensus struct {
+	mu        sync.Mutex
+	ordinary  storetest.StatementRecorder
+	snapshots []*storetest.StatementRecorder
+	active    map[*pgx.Conn]*storetest.StatementRecorder
+}
+
+func (c *routeViewerCensus) recorder(conn *pgx.Conn) *storetest.StatementRecorder {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if snapshot := c.active[conn]; snapshot != nil {
+		return snapshot
+	}
+	return &c.ordinary
+}
+
+func (c *routeViewerCensus) resolutions() (int, []int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	snapshots := make([]int, len(c.snapshots))
+	for index, snapshot := range c.snapshots {
+		snapshots[index] = len(snapshot.Statements())
+	}
+	return len(c.ordinary.Statements()), snapshots
+}
+
+type routeViewerTracer struct{}
+
+func (routeViewerTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	census, counted := ctx.Value(routeViewerCensusKey{}).(*routeViewerCensus)
+	if !counted {
+		return ctx
+	}
+	if isViewerResolve(data.SQL) {
+		census.recorder(conn).TraceQueryStart(ctx, conn, data)
+	}
+	begin, _, _ := strings.Cut(data.SQL, ";")
+	begin = strings.Join(strings.Fields(strings.ToLower(begin)), " ")
+	if strings.HasPrefix(begin, "begin ") &&
+		(strings.Contains(begin, string(pgx.RepeatableRead)) || strings.Contains(begin, string(pgx.Serializable))) &&
+		conn.Config().RuntimeParams["role"] == store.RequestRole {
+		return context.WithValue(ctx, routeViewerBeginKey{}, true)
+	}
+	return ctx
+}
+
+func (routeViewerTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	census, counted := ctx.Value(routeViewerCensusKey{}).(*routeViewerCensus)
+	if !counted {
+		return
+	}
+	census.mu.Lock()
+	defer census.mu.Unlock()
+	if began, _ := ctx.Value(routeViewerBeginKey{}).(bool); began && data.Err == nil && conn.PgConn().TxStatus() == 'T' {
+		snapshot := &storetest.StatementRecorder{}
+		if census.active == nil {
+			census.active = make(map[*pgx.Conn]*storetest.StatementRecorder)
+		}
+		census.active[conn] = snapshot
+		census.snapshots = append(census.snapshots, snapshot)
+	}
+	if conn.PgConn().TxStatus() == 'I' {
+		delete(census.active, conn)
+	}
+}
+
+func (routeViewerTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if census, counted := ctx.Value(routeViewerCensusKey{}).(*routeViewerCensus); counted {
+		for _, query := range data.Batch.QueuedQueries {
+			if isViewerResolve(query.SQL) {
+				census.recorder(conn).TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: query.SQL, Args: query.Arguments})
+			}
+		}
+	}
+	return ctx
+}
+
+func (routeViewerTracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (routeViewerTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 func TestEveryRouteResolvesItsViewer(t *testing.T) {
 	t.Parallel()
 	const caller = "alice"
-	recorder := &storetest.StatementRecorder{}
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{tracer: recorder})
-	resolutions := func(run func()) int {
-		before := len(recorder.Statements())
-		run()
-		return len(slices.DeleteFunc(recorder.Statements()[before:], func(sql string) bool { return !isViewerResolve(sql) }))
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{tracer: routeViewerTracer{}})
+	resolutions := func(handler http.Handler, request *http.Request) (int, []int) {
+		census := &routeViewerCensus{}
+		ctx := context.WithValue(request.Context(), routeViewerCensusKey{}, census)
+		serveAnswer(t, handler, request.WithContext(ctx))
+		return census.resolutions()
 	}
 
 	routes := served.routes()
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
 		request := newDispatchRequest(t, route.Method, readOnlyProbePath(route.Pattern), nil, caller)
-		if resolved := resolutions(func() { serveAnswer(t, handler, request) }); resolved > 1 {
-			t.Errorf("%s resolved its caller's viewer %d times for one request, want once at most", name, resolved)
+		ordinary, snapshots := resolutions(handler, request)
+		if ordinary > 1 {
+			t.Errorf("%s resolved its caller's ordinary viewer %d times for one request, want once at most", name, ordinary)
+		}
+		for index, resolved := range snapshots {
+			if resolved != 1 {
+				t.Errorf("%s resolved its caller's viewer %d times in snapshot %d of %d, want once", name, resolved, index+1, len(snapshots))
+			}
 		}
 	}
 
@@ -56,7 +150,10 @@ func TestEveryRouteResolvesItsViewer(t *testing.T) {
 		}
 		request := newDispatchRequest(t, route.Method, readOnlyProbePath(route.Pattern), body, caller)
 		request.Header.Set(contracts.IdempotencyKeyHeader, "route-viewer-"+strconv.Itoa(index))
-		resolved := resolutions(func() { serveAnswer(t, chain, request) })
+		resolved, snapshots := resolutions(chain, request)
+		for _, snapshot := range snapshots {
+			resolved += snapshot
+		}
 		switch {
 		case !reached:
 			continue

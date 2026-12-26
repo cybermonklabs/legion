@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"slices"
 	"strings"
@@ -26,11 +27,15 @@ var deliveryRankForwardFiles = []string{
 	"migrations/20261208135834_merge_window_stack_lending.up.sql",
 }
 
+const deliveryRankHorizon = 20261224052013
+
+const readRoleColumnsFile = "migrations/20261224052013_dispatch_reader_columns.up.sql"
+
 func deliveryRankMigrationFiles(t *testing.T) fstest.MapFS {
 	t.Helper()
 	set := fstest.MapFS{}
 	for _, migration := range loadStoreMigrations(t) {
-		if migration.Baseline != nil {
+		if migration.Version > deliveryRankHorizon || migration.Baseline != nil {
 			continue
 		}
 		set["migrations/"+migration.Name] = &fstest.MapFile{Data: []byte(migration.SQL)}
@@ -55,7 +60,10 @@ func deliveryRankForwardMigrations(t *testing.T, all []pgmigrate.Migration) []pg
 func migrateAllButDeliveryRank(t *testing.T, url string) error {
 	t.Helper()
 	set := deliveryRankMigrationFiles(t)
-	for _, name := range deliveryRankForwardFiles {
+	for _, name := range append(slices.Clone(deliveryRankForwardFiles), readRoleColumnsFile) {
+		if set[name] == nil {
+			t.Fatalf("the embedded set holds no %s to leave out", name)
+		}
 		delete(set, name)
 	}
 	ctx := context.Background()
@@ -64,6 +72,18 @@ func migrateAllButDeliveryRank(t *testing.T, url string) error {
 		return err
 	}
 	defer database.Pool.Close()
+	recorded, err := pgmigrate.ReadRecorded(ctx, database.Pool, "schema_migrations")
+	if err != nil {
+		return err
+	}
+	for _, row := range recorded {
+		if row.Version > deliveryRankHorizon {
+			return fmt.Errorf("the delivery-rank fixture records migration %d beyond its horizon %d", row.Version, deliveryRankHorizon)
+		}
+		if row.Version == deliveryRankHorizon {
+			return fmt.Errorf("the delivery-rank fixture already records %s, which must remain pending", readRoleColumnsFile)
+		}
+	}
 	database.SetLockingDeadlineForTest(clock.DeadlineAt(testwait.MainGiveUpAt()))
 	return database.MigrateSet(ctx, set)
 }
@@ -194,10 +214,15 @@ func proveDeliveryRankMigrationLocks(t *testing.T, earlier previousBuild) {
 		migrateInOrder(t, url, laneStep{earlier.executable(), "boot"})
 		return migrateAllButDeliveryRank(t, url)
 	})
-	forward := deliveryRankForwardMigrations(t, loadStoreMigrations(t))
+	set := deliveryRankMigrationFiles(t)
+	all, err := pgmigrate.LoadBuilt(set, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	forward := deliveryRankForwardMigrations(t, all)
 	requireDeliveryRankMigrationRecords(t, database, forward, false)
 	risks := deliveryRankForwardRisks(t, database.Pool, forward)
-	if err := runDeliveryRankMigrationsHoldingProjects(t, database, deliveryRankMigrationFiles(t)); err != nil {
+	if err := runDeliveryRankMigrationsHoldingProjects(t, database, set); err != nil {
 		t.Fatalf("a pending delivery-rank migration waited on projects EXCLUSIVE: %v", err)
 	}
 	requireDeliveryRankMigrationRecords(t, database, forward, true)

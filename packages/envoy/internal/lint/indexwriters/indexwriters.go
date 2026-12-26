@@ -14,6 +14,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
+	"github.com/sjawhar/envoy/internal/lint/fixtureimports/fixtures"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
@@ -156,6 +157,9 @@ type unit struct {
 }
 
 func run(pass *analysis.Pass) (any, error) {
+	if fixtures.TestOnly(pass.Pkg.Path()) {
+		return nil, nil
+	}
 	within, ok := strings.CutPrefix(pass.Pkg.Path(), module)
 	if !ok || !slices.ContainsFunc(judged, func(dir string) bool { return within == dir || strings.HasPrefix(within, dir+"/") }) {
 		return nil, nil

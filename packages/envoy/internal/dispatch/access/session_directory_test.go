@@ -20,9 +20,9 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 	}
 	ids := []string{"public", "private", "unplaced", "missing", "public"}
 	for _, row := range []struct {
-		name string
+		name   string
 		viewer model.Viewer
-		want []string
+		want   []string
 	}{
 		{"full outsider", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB"}}, []string{"public", "public", "unplaced", "missing"}},
 		{"limited private person", model.Viewer{Person: bob, Restricted: true, AnyPrivate: true, Sees: []string{"PRIV"}}, []string{"private", "unplaced"}},

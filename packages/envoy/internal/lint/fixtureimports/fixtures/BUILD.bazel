@@ -1,0 +1,11 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "fixtures",
+    srcs = ["fixtures.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/fixtureimports/fixtures",
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
+)

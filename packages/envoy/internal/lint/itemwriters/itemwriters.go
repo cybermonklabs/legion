@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/fixtureimports/fixtures"
 	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
@@ -102,6 +103,12 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/api/comment_delivery.go": {
 		"answerCommentDelivery": "the comment's owner lock (lockedCommentAllowingClosed, lockOwnerOfComment)",
 	},
+	"internal/dispatch/api/going_protection.go": {
+		"keepGoingCopyProtection": "none, and none to take: its only tables are going_runs " +
+			"(AgentListener.serveRead and goingAnswerItems.read) and going_requests " +
+			"(server.goingSearchForRequest, goingNamed and goingBodies); it changes copied " +
+			"protection, not an item row",
+	},
 	"internal/dispatch/api/message_corrections.go": {
 		"editMessageAs": "the issue's owner lock (lockedMessageForCorrection's lockIssue); a " +
 			"direct message is refused before anything is written",
@@ -127,6 +134,10 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/api/reviews.go": {
 		"handBackApprovalAsk": "the document's owner lock (requireOpenOwner)",
 		"openApprovalAsk":     "the document's owner lock (requireOpenOwner)",
+	},
+	"internal/dispatch/api/system_message.go": {
+		"systemMessagePosted": "the named issue's owner lock, taken before reading the message " +
+			"(store.LockOwner); the protected read verifies that the message still names that issue",
 	},
 	"internal/dispatch/asks/settle.go": {
 		"Queue": "the ask's owner lock, which every caller holds before it plans the change " +
@@ -215,6 +226,13 @@ var ItemRowWriters = map[string]map[string]string{
 		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +
 			"default partition and queues repairs, not item rows",
 	},
+	"internal/dispatch/store/row_security_copy_refresh.go": {
+		"refreshCopiedRowsWithOwners": "every selected item's and copied item's owner lock, " +
+			"nonblockingly acquired by refreshCopiedRows or checked against the caller-held set; " +
+			"owners are checked before row locks and rechecked before protection writes",
+		"refreshCopiedReaderRows": "the item owner locks checked by its only caller " +
+			"(refreshCopiedRowsWithOwners); it writes the same copied protection and its reader restriction",
+	},
 	"internal/pgmigrate/baseline.go": {
 		"RecordBaseline": versionTableException,
 	},
@@ -271,6 +289,9 @@ type located struct {
 }
 
 func run(pass *analysis.Pass) (any, error) {
+	if fixtures.TestOnly(pass.Pkg.Path()) {
+		return nil, nil
+	}
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
 	answered := map[string]map[string]bool{}
 	files := map[string]*ast.File{}

@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"testing"
 
@@ -10,6 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestSystemMessageRetryRepairsCopiedEventsWithoutDroppingPriorProtection(t *testing.T) {
@@ -17,6 +21,7 @@ func TestSystemMessageRetryRepairsCopiedEventsWithoutDroppingPriorProtection(t *
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
 	seedPeople(t, database, "owner@example.com", "alice@example.com", "bob@example.com", "carol@example.com")
 	issue := createTestIssue(t, handler, "NOTICE", "Undelivered source privacy")
+	ordinary, ordinaryEventID := seedSystemMessageConsumerControl(t, database, issue)
 	for _, project := range []string{"SOURCE", "PRIOR"} {
 		seedExec(t, database, project, `insert into projects (key, name, default_assignee, visibility, owner)
 			values ($1, $1, 'owner@example.com', 'private', 'owner@example.com')`, project)
@@ -57,7 +62,7 @@ func TestSystemMessageRetryRepairsCopiedEventsWithoutDroppingPriorProtection(t *
 		(event_id, role, issue_key, event_type, keeps, reason, window_opened_at)
 		values ($1, $2, $3, 'message.edited', 1, 'expired', now() - interval '2 hours')`, secondEventID, role, issue)
 	message := model.SystemMessage{
-		ID: uuid.NewString(), IssueKey: issue, Body: "An undelivered event is waiting.",
+		ID: uuid.NewString(), IssueKey: issue, Body: "An undelivered event is waiting. See dispatch://" + issue + ".",
 		UndeliveredRole: role, UndeliveredEventIDs: []int64{secondEventID, eventID},
 	}
 	actor := model.Actor{Kind: "system", ID: "outbox"}
@@ -75,11 +80,9 @@ func TestSystemMessageRetryRepairsCopiedEventsWithoutDroppingPriorProtection(t *
 			jsonb_build_object('event_id', $2::bigint, 'role', $3::text), false,
 			(select coalesce(max(seq), 0) + 1 from events where issue_key = $1), '{PRIOR}', false, '{}')`,
 		issue, eventID, role)
-	for _, login := range []string{"alice@example.com", "bob@example.com"} {
-		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/messages/"+message.ID, nil, login)
-		if response.Code != http.StatusOK {
-			t.Fatalf("legacy positive control for %s: %d %s", login, response.Code, response.Body)
-		}
+	seedSystemMessageConsumerRows(t, database, message)
+	for _, login := range []string{"alice@example.com", "bob@example.com", "carol@example.com"} {
+		assertSystemMessageConsumers(t, handler, database, issue, ordinary, ordinaryEventID, []model.SystemMessage{message}, login, login != "carol@example.com")
 	}
 	for attempt := range 2 {
 		if attempt == 1 {
@@ -91,22 +94,10 @@ func TestSystemMessageRetryRepairsCopiedEventsWithoutDroppingPriorProtection(t *
 		}
 		for _, login := range []string{"alice@example.com", "bob@example.com", "carol@example.com"} {
 			want := 0
-			status := http.StatusNotFound
 			if login == "alice@example.com" {
-				want, status = 1, http.StatusOK
+				want = 1
 			}
-			response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/messages?limit=1", nil, login)
-			if response.Code != http.StatusOK {
-				t.Fatalf("%s reads the destination: %d %s", login, response.Code, response.Body)
-			}
-			page := decodeBody[page[messageThreadV2]](t, response)
-			if page.Total != want || len(page.Items) != want {
-				t.Fatalf("%s reads %d messages, %d items, want %d", login, page.Total, len(page.Items), want)
-			}
-			response = dispatchRequest(t, handler, http.MethodGet, "/api/v2/messages/"+message.ID, nil, login)
-			if response.Code != status {
-				t.Fatalf("%s reads repaired message: %d %s, want %d", login, response.Code, response.Body, status)
-			}
+			assertSystemMessageConsumers(t, handler, database, issue, ordinary, ordinaryEventID, []model.SystemMessage{message}, login, want == 1)
 			seen := []string{"NOTICE", "PRIOR"}
 			if login == "alice@example.com" {
 				seen = append(seen, "SOURCE")
@@ -134,6 +125,64 @@ func TestSystemMessageRetryRepairsCopiedEventsWithoutDroppingPriorProtection(t *
 	if _, err := served.background().PostSystemMessage(t.Context(), actor, message); err == nil {
 		t.Fatal("existing-id retry accepted an incomplete source identity")
 	}
+	for _, login := range []string{"alice@example.com", "bob@example.com", "carol@example.com"} {
+		assertSystemMessageConsumers(t, handler, database, issue, ordinary, ordinaryEventID, []model.SystemMessage{message}, login, login == "alice@example.com")
+	}
+}
+
+func TestSystemMessageRetryReadsItsMessageAfterTheOwnerLock(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	seedPeople(t, database, "alice@example.com")
+	issue := createTestIssue(t, handler, "LOCK", "A system-message retry")
+	message := model.SystemMessage{ID: uuid.NewString(), IssueKey: issue, Body: "An existing system message"}
+	seedExec(t, database, "the existing system message", `insert into messages (id, issue_key, author, body)
+		values ($1, $2, '{"kind":"system","id":"outbox"}', $3)`, message.ID, issue, message.Body)
+	ctx, cancel := context.WithCancel(t.Context())
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	defer func() {
+		cancel()
+		_ = holder.Rollback(context.Background())
+		if done != nil {
+			testwait.ReceiveInCleanup(t, "the system-message retry to stop", done)
+		}
+	}()
+	if err := store.LockOwner(ctx, holder, store.IssueOwner(issue)); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		defer close(done)
+		_, err := served.background().PostSystemMessage(ctx, model.Actor{Kind: "system", ID: "outbox"}, message)
+		done <- err
+	}()
+	if err, early, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the system-message retry", done); early {
+		done = nil
+		t.Fatalf("retry answered while its owner was held: %v", err)
+	} else if holdingXid != 0 {
+		t.Fatal("retry acquired a transaction id before its owner lock")
+	}
+	if _, err := holder.Exec(ctx, `select id from messages where id = $1 for no key update nowait`, message.ID); err != nil {
+		t.Fatalf("retry locked its message before its owner: %v", err)
+	}
+	if _, err := holder.Exec(ctx, `update messages set author = '{"kind":"system","id":"different"}' where id = $1`, message.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	err = testwait.Receive(t, "the system-message retry to read the changed author", done)
+	done = nil
+	if err == nil {
+		t.Fatal("retry accepted the author read before its owner lock")
+	}
+	var author string
+	if err := database.Pool.QueryRow(ctx, `select author ->> 'id' from messages where id = $1`, message.ID).Scan(&author); err != nil || author != "different" {
+		t.Fatalf("refused retry changed the committed author to %q (%v)", author, err)
+	}
 }
 
 func TestSystemMessageRefusesIncompleteUndeliveredSources(t *testing.T) {
@@ -141,6 +190,7 @@ func TestSystemMessageRefusesIncompleteUndeliveredSources(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	seedPeople(t, database, "alice@example.com")
 	issue := createTestIssue(t, handler, "REFUSE", "Source identity refusal")
+	ordinary, ordinaryEventID := seedSystemMessageConsumerControl(t, database, issue)
 	var eventID int64
 	if err := database.Pool.QueryRow(t.Context(), `insert into events (issue_key, type, actor, payload, notify, seq)
 		values ($1, 'issue.updated', '{"kind":"user","id":"alice@example.com"}', '{}', false,
@@ -179,6 +229,17 @@ func TestSystemMessageRefusesIncompleteUndeliveredSources(t *testing.T) {
 			if err := database.Pool.QueryRow(t.Context(), `select count(*) from messages where id = $1`, message.ID).Scan(&count); err != nil || count != 0 {
 				t.Fatalf("refused source identity stored %d messages (%v)", count, err)
 			}
+			assertSystemMessageConsumers(t, handler, database, issue, ordinary, ordinaryEventID, nil, "alice@example.com", false)
+			response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/messages/"+message.ID, nil, "alice@example.com")
+			if response.Code != http.StatusNotFound {
+				t.Fatalf("refused source identity is readable: %d %s", response.Code, response.Body)
+			}
+			response = dispatchRequest(t, handler, http.MethodGet, "/api/v2/references?"+url.Values{
+				"from": {"dispatch://" + destination + "/message/" + message.ID}, "kind": {"mentions"},
+			}.Encode(), nil, "alice@example.com")
+			if response.Code != http.StatusNotFound {
+				t.Fatalf("refused source identity has readable references: %d %s", response.Code, response.Body)
+			}
 		})
 	}
 }
@@ -188,12 +249,14 @@ func TestSystemMessageCopiesOwnerPartiesAndAuthorOnlyReader(t *testing.T) {
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
 	seedPeople(t, database, "alice@example.com", "bob@example.com", "carol@example.com", "dave@example.com")
 	issue := createTestIssue(t, handler, "PARTY", "Private source parties")
+	ordinary, ordinaryEventID := seedSystemMessageConsumerControl(t, database, issue)
 	for _, login := range []string{"alice@example.com", "bob@example.com", "carol@example.com", "dave@example.com"} {
 		seedMember(t, database, deps, login, "restricted", "PARTY")
 	}
 	seedExec(t, database, "the source-only author restriction", `insert into comments
 		(id, issue_key, author, body, reader_person)
 		values ('10000000-0000-4000-8000-000000000001', $1, '{"kind":"user","id":"alice@example.com"}', 'Author-only source', 'alice@example.com')`, issue)
+	var summaries []model.SystemMessage
 	for _, test := range []struct {
 		name, sourceSQL string
 	}{
@@ -222,26 +285,27 @@ func TestSystemMessageCopiesOwnerPartiesAndAuthorOnlyReader(t *testing.T) {
 			seedExec(t, database, "the source note", `insert into outbox_role_undelivered_notes
 				(event_id, role, issue_key, event_type, keeps, reason, window_opened_at)
 				values ($1, $2, $3, $4, 1, 'expired', now())`, eventID, role, issue, eventType)
-			message := model.SystemMessage{ID: uuid.NewString(), IssueKey: issue, Body: "An undelivered source.",
+			message := model.SystemMessage{ID: uuid.NewString(), IssueKey: issue, Body: "An undelivered source. See dispatch://" + issue + ".",
 				UndeliveredRole: role, UndeliveredEventIDs: []int64{eventID}}
 			if test.name == "parties" {
 				seedExec(t, database, "the earlier build's required parties", `insert into messages
 					(id, issue_key, author, body, copied_project_keys, copied_owner_required, copied_parties)
 					values ($1, $2, '{"kind":"system","id":"outbox"}', $3, '{}', true, '{person:alice@example.com,person:carol@example.com}')`,
 					message.ID, issue, message.Body)
+				seedExec(t, database, "the earlier build's summary event", `
+					with numbered as (update issues set last_seq = last_seq + 1 where key = $1 returning last_seq)
+					insert into events (issue_key, type, actor, payload, notify, seq)
+					select $1, 'message.created', '{"kind":"system","id":"outbox"}',
+						jsonb_build_object('id', $2::text, 'body', $3::text), false, last_seq
+					from numbered`, issue, message.ID, message.Body)
 			}
 			if _, err := served.background().PostSystemMessage(t.Context(), model.Actor{Kind: "system", ID: "outbox"}, message); err != nil {
 				t.Fatal(err)
 			}
+			seedSystemMessageConsumerRows(t, database, message)
+			summaries = append(summaries, message)
 			for _, login := range []string{"alice@example.com", "bob@example.com", "carol@example.com", "dave@example.com"} {
-				wantStatus := http.StatusNotFound
-				if login == "alice@example.com" {
-					wantStatus = http.StatusOK
-				}
-				response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/messages/"+message.ID, nil, login)
-				if response.Code != wantStatus {
-					t.Fatalf("%s reads the %s-protected message: %d %s, want %d", login, test.name, response.Code, response.Body, wantStatus)
-				}
+				assertSystemMessageConsumers(t, handler, database, issue, ordinary, ordinaryEventID, summaries, login, login == "alice@example.com")
 				ctx := store.WithViewer(t.Context(), store.Viewer{Person: login, Sees: []string{"PARTY"}})
 				for _, relation := range []string{"events", "outbox_role_undelivered_notes"} {
 					query := "select count(*) from " + relation + " where event_id = $1"
@@ -259,5 +323,160 @@ func TestSystemMessageCopiesOwnerPartiesAndAuthorOnlyReader(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func seedSystemMessageConsumerControl(t *testing.T, database *store.Store, issue string) (model.Message, int64) {
+	t.Helper()
+	message := model.Message{ID: uuid.NewString(), Body: "An ordinary same-issue message. See dispatch://" + issue + "."}
+	seedExec(t, database, "the ordinary same-issue message", `insert into messages (id, issue_key, author, body)
+		values ($1, $2, '{"kind":"user","id":"alice@example.com"}', $3)`, message.ID, issue, message.Body)
+	var eventID int64
+	if err := database.Pool.QueryRow(t.Context(), `
+		with numbered as (update issues set last_seq = last_seq + 1 where key = $1 returning last_seq)
+		insert into events (issue_key, type, actor, payload, notify, seq)
+		select $1, 'message.created', '{"kind":"user","id":"alice@example.com"}',
+			jsonb_build_object('id', $2::text, 'body', $3::text), false, last_seq
+		from numbered returning id`, issue, message.ID, message.Body).Scan(&eventID); err != nil {
+		t.Fatal(err)
+	}
+	seedSystemMessageConsumerRows(t, database, model.SystemMessage{ID: message.ID, IssueKey: issue})
+	return message, eventID
+}
+
+func seedSystemMessageConsumerRows(t *testing.T, database *store.Store, message model.SystemMessage) {
+	t.Helper()
+	seedExec(t, database, "the message's recorded delivery", `insert into message_deliveries
+		(message_id, attempt, delivery, session_id, state)
+		values ($1, 1, 'btw', 'summary-reader-session', 'sent')`, message.ID)
+	seedExec(t, database, "the message's issue reference", `insert into refs (from_kind, from_id, to_kind, to_id)
+		values ('message', $1, 'issue', $2) on conflict do nothing`, message.ID, message.IssueKey)
+}
+
+func assertSystemMessageConsumers(t *testing.T, handler http.Handler, database *store.Store, issue string, ordinary model.Message, ordinaryEventID int64, summaries []model.SystemMessage, login string, visible bool) {
+	t.Helper()
+	want := map[string]string{ordinary.ID: ordinary.Body}
+	if visible {
+		for _, summary := range summaries {
+			want[summary.ID] = summary.Body
+		}
+	}
+	assertMessage := func(message model.Message) {
+		t.Helper()
+		body, held := want[message.ID]
+		if !held || message.Body != body || len(message.Deliveries) != 1 {
+			t.Fatalf("%s reads message %s with body %q and deliveries %+v, want body %q and one recorded delivery", login, message.ID, message.Body, message.Deliveries, body)
+		}
+		delivery := message.Deliveries[0]
+		if delivery.MessageID != message.ID || delivery.Attempt != 1 || delivery.Delivery != "btw" || delivery.SessionID != "summary-reader-session" || delivery.State != "sent" {
+			t.Fatalf("%s reads delivery %+v, want %s attempt 1 sent btw to summary-reader-session", login, delivery, message.ID)
+		}
+	}
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/messages?limit=100", nil, login)
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s lists the destination messages: %d %s", login, response.Code, response.Body)
+	}
+	listed := decodeBody[page[messageThreadV2]](t, response)
+	if listed.Total != len(want) || len(listed.Items) != len(want) {
+		t.Fatalf("%s reads %d messages and %d items, want %d", login, listed.Total, len(listed.Items), len(want))
+	}
+	seen := make(map[string]bool, len(listed.Items))
+	for _, item := range listed.Items {
+		assertMessage(item.Message)
+		if seen[item.ID] {
+			t.Fatalf("%s lists message %s twice", login, item.ID)
+		}
+		seen[item.ID] = true
+	}
+	ids := []string{ordinary.ID}
+	for _, summary := range summaries {
+		ids = append(ids, summary.ID)
+	}
+	for _, id := range ids {
+		_, held := want[id]
+		status := http.StatusNotFound
+		if held {
+			status = http.StatusOK
+		}
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/messages/"+id, nil, login)
+		if response.Code != status {
+			t.Fatalf("%s reads message %s: %d %s, want %d", login, id, response.Code, response.Body, status)
+		}
+		if held {
+			assertMessage(decodeBody[messageReadV2](t, response).Message)
+		}
+		response = dispatchRequest(t, handler, http.MethodGet, "/api/v2/references?"+url.Values{
+			"from": {"dispatch://" + issue + "/message/" + id}, "kind": {"mentions"},
+		}.Encode(), nil, login)
+		if response.Code != status {
+			t.Fatalf("%s reads message %s's references: %d %s, want %d", login, id, response.Code, response.Body, status)
+		}
+		if held {
+			references := decodeBody[referencesV2](t, response)
+			if references.Node.Kind != "message" || references.Node.ID != id || references.Total != 1 || len(references.Items) != 1 {
+				t.Fatalf("%s reads message %s's references %+v, want its identity and one issue link", login, id, references)
+			}
+			edge := references.Items[0]
+			if edge.Kind != "mentions" || edge.Direction != "out" || edge.Node.Kind != "issue" || edge.Node.ID != issue {
+				t.Fatalf("%s reads message %s's reference %+v, want an outgoing issue mention of %s", login, id, edge, issue)
+			}
+		}
+	}
+	response = dispatchRequest(t, handler, http.MethodGet, "/api/v2/references?"+url.Values{
+		"to": {"dispatch://" + issue}, "kind": {"mentions"}, "limit": {"100"},
+	}.Encode(), nil, login)
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s reads issue backlinks: %d %s", login, response.Code, response.Body)
+	}
+	references := decodeBody[referencesV2](t, response)
+	if references.Total != len(want) || len(references.Items) != len(want) {
+		t.Fatalf("%s reads %d issue backlinks and %d items, want %d", login, references.Total, len(references.Items), len(want))
+	}
+	clear(seen)
+	for _, edge := range references.Items {
+		id := edge.Node.ID
+		if edge.Node.Kind == "block" && edge.Node.Parent != nil && edge.Node.Parent.Kind == "message" {
+			id = edge.Node.Parent.ID
+			if edge.Node.ID != "message/"+id+"#b1" || edge.Node.BlockID != "b1" {
+				t.Fatalf("%s reads unexpected citing block %+v, want message %s's first paragraph", login, edge.Node, id)
+			}
+		} else if edge.Node.Kind != "message" {
+			t.Fatalf("%s reads unexpected citing node %+v, want a message or its first paragraph", login, edge.Node)
+		}
+		body, held := want[id]
+		if !held || seen[id] || edge.Excerpt == nil || edge.Excerpt.Text != body || edge.Kind != "mentions" || edge.Direction != "in" {
+			t.Fatalf("%s reads unexpected issue backlink %+v, want exactly message bodies %v", login, edge, want)
+		}
+		seen[id] = true
+	}
+	eventIDs := fmt.Sprint(ordinaryEventID)
+	wantEvents := map[int64]string{ordinaryEventID: ordinary.ID}
+	for _, summary := range summaries {
+		var eventID int64
+		if err := database.Pool.QueryRow(t.Context(), `select id from events
+			where issue_key = $1 and type = 'message.created' and payload ->> 'id' = $2`, issue, summary.ID).Scan(&eventID); err != nil {
+			t.Fatalf("read the copied event identity of message %s: %v", summary.ID, err)
+		}
+		eventIDs += "," + fmt.Sprint(eventID)
+		if visible {
+			wantEvents[eventID] = summary.ID
+		}
+	}
+	response = dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/events?ids="+eventIDs+"&limit=100", nil, login)
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s reads the ordinary and copied events: %d %s", login, response.Code, response.Body)
+	}
+	events := decodeBody[page[model.Event]](t, response)
+	if events.Total != len(wantEvents) || len(events.Items) != len(wantEvents) {
+		t.Fatalf("%s reads %d events and %d items, want %d", login, events.Total, len(events.Items), len(wantEvents))
+	}
+	clear(seen)
+	for _, event := range events.Items {
+		messageID, held := wantEvents[event.ID]
+		payload, ok := event.Payload.(map[string]any)
+		if !held || seen[messageID] || event.Type != "message.created" || !ok || payload["id"] != messageID || payload["body"] != want[messageID] {
+			t.Fatalf("%s reads unexpected event %+v, want event identities %v and message bodies %v", login, event, wantEvents, want)
+		}
+		seen[messageID] = true
 	}
 }

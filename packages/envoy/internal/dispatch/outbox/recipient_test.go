@@ -14,9 +14,39 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
+
+func withRecipientAccess(deps Deps) Deps {
+	deps.RecipientAccessRequired = access.RecipientAccessRequired
+	deps.RecipientMayReadStored = access.RecipientMayReadStored
+	return deps
+}
+
+func TestRecipientAuthorizationRequiresConfiguredPolicy(t *testing.T) {
+	t.Parallel()
+	for _, missing := range []string{"both", "required", "stored"} {
+		t.Run(missing, func(t *testing.T) {
+			deps := withRecipientAccess(Deps{Store: &store.Store{}})
+			if missing != "stored" {
+				deps.RecipientAccessRequired = nil
+			}
+			if missing != "required" {
+				deps.RecipientMayReadStored = nil
+			}
+			item := contracts.Envelope{Source: "dispatch", EventID: "dispatch-1", SourceEventID: "1"}
+			actor := model.Actor{Kind: "session", ID: "recipient"}
+			if allowed, err := deps.RecipientMayReadEnvelope(t.Context(), nil, actor, item); allowed || err == nil {
+				t.Fatalf("envelope with %s policy dependencies missing: allowed=%t err=%v, want false and an error", missing, allowed, err)
+			}
+			if allowed, err := recipientMayReceive(t.Context(), deps, item, actor.ID); allowed || err == nil {
+				t.Fatalf("recipient with %s policy dependencies missing: allowed=%t err=%v, want false and an error", missing, allowed, err)
+			}
+		})
+	}
+}
 
 func rigRecipientCredential(rig *roleRig) func(context.Context, string) (model.Actor, error) {
 	return func(_ context.Context, sessionID string) (model.Actor, error) {
@@ -444,7 +474,7 @@ func TestSessionTransportOwnThreadReplyReachesLimitedParty(t *testing.T) {
 	event := appendEvent(t, rig.database, rig.broker, model.Event{
 		Type: "message.created", Actor: model.Actor{Kind: "user", ID: "limited@example.com"},
 		Payload: model.MessageEventPayload{
-			Message: model.Message{ID: replyID, Body: "Reply in own direct thread", Target: new("session:" + recipient), InReplyTo: &rootID},
+			Message:   model.Message{ID: replyID, Body: "Reply in own direct thread", Target: new("session:" + recipient), InReplyTo: &rootID},
 			ReplyBody: "Own direct thread",
 		},
 	})
@@ -530,7 +560,7 @@ func TestSessionTransportQuotingReplyDeliveryHidesPrivateSource(t *testing.T) {
 	event := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new("PUB-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{
-			Message: model.Message{ID: replyID, IssueKey: new("PUB-1"), Body: "Public reply quoting secret", InReplyTo: &privateRoot},
+			Message:   model.Message{ID: replyID, IssueKey: new("PUB-1"), Body: "Public reply quoting secret", InReplyTo: &privateRoot},
 			ReplyBody: "Secret quoted source",
 		},
 	})

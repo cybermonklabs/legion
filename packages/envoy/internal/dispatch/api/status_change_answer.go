@@ -16,7 +16,7 @@ import (
 
 func (s *server) writeStatusChangeAnswer(w http.ResponseWriter, r *http.Request, answer statusChangeAnswer) {
 	answer.Changed = s.projectStatusChangeKeys(r.Context(), &answer.Issue, answer.Changed)
-	WriteJSON(w, http.StatusOK, answer)
+	s.writeProjectedStatusChange(w, r, http.StatusOK, answer)
 }
 
 func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue, changed []statusChangeEntry) []statusChangeEntry {
@@ -51,6 +51,20 @@ func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue
 	return changed
 }
 
+func (s *server) writeProjectedStatusChange(w http.ResponseWriter, r *http.Request, status int, answer any) {
+	encoded, err := json.Marshal(answer)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	projected, _, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, status, encoded)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, status, json.RawMessage(projected))
+}
+
 func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []statusChangeEntry) {
 	changed = s.projectStatusChangeKeys(r.Context(), nil, changed)
 	if changed == nil {
@@ -60,7 +74,7 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 	if errors.As(err, &conflict) {
 		code, status := refusalPair(r, apicode.ParentStatusConflict)
 		body := conflict.body(code)
-		WriteJSON(w, status, statusChangeConflict{Code: body.Code, Error: body.Error, Issues: body.Issues, Changed: changed})
+		s.writeProjectedStatusChange(w, r, status, statusChangeConflict{Code: body.Code, Error: body.Error, Issues: body.Issues, Changed: changed})
 		return
 	}
 	refused := &errorAnswer{outer: w, header: http.Header{}, status: http.StatusOK}
@@ -71,10 +85,9 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 		return
 	}
 	maps.Copy(w.Header(), refused.header)
-	WriteJSON(w, refused.status, statusChangeRefusal{Code: body.Code, Error: body.Error, Changed: changed})
+	s.writeProjectedStatusChange(w, r, refused.status, statusChangeRefusal{Code: body.Code, Error: body.Error, Changed: changed})
 }
 
-// refuseStatusChangeKey is the route's keyedRoute.refuse: a refusal the request-key layer decides
 func (s *server) refuseStatusChangeKey(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
 	var point statusChangeRecovery
 	if recovery != nil {

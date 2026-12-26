@@ -75,6 +75,15 @@ func (s *server) readPipelinePopulation(ctx context.Context, settings delivery.D
 	); err != nil {
 		return pipelinePopulation{}, err
 	}
+	var texts []*string
+	for _, jobs := range pop.checks.Jobs {
+		for i := range jobs {
+			texts = append(texts, &jobs[i].Name)
+		}
+	}
+	if err := projectRelationshipText(ctx, s.deps.Store.Pool, texts...); err != nil {
+		return pipelinePopulation{}, err
+	}
 	return pop, nil
 }
 

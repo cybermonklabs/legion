@@ -161,7 +161,6 @@ type authorityRule struct {
 	Alternative scopeRule
 }
 
-// resolver the project check calls (withinProjectScope, projectResolver): the project of the
 type projectPath int
 
 const (
@@ -173,6 +172,8 @@ const (
 	projectPathComment
 	projectPathMessage
 	projectPathResult
+	projectPathHandoff
+	projectPathBroadcast
 	projectPathSession
 	projectPathMarkedDocument
 )
@@ -221,31 +222,30 @@ type routeRow struct {
 	AdminsReach             bool
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
-	// (`session_id`), which withinSessionScope holds a credential that proved a session to;
-	SessionPath string
-	IDs         *idRoute
-	Read        readEntry
-	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
-	CallerIntrospection bool
-	DelegationRead      bool
+	SessionPath             string
+	IDs                     *idRoute
+	Read                    readEntry
+	CallerIntrospection     bool
+	DelegationRead          bool
 
 	CLI        []cliBinding
 	NoCommand  string
 	DataChecks []dataCheck
 
-	BodyLimit routeBodyLimit
-	// spooled (refuseUploadToAClosedIssue).
-	RefusesClosedOwner   bool
-	NoRequestKey         bool
-	NoSession            bool
-	ProjectScopedCallers bool
-	Replay               keyedReplay
-	Reread               keyedReread
-	Resumes              bool
-	RefuseKey            func(http.ResponseWriter, *http.Request, error, json.RawMessage)
-	KeyedFor             func(*http.Request) (keyedRoute, bool)
-	AnswerHoldsSecret    bool
-	DocumentOwner        documentOwnerKind
+	BodyLimit              routeBodyLimit
+	RefusesClosedOwner     bool
+	NoRequestKey           bool
+	NoSession              bool
+	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
+	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
+	ProjectScopedCallers   bool
+	Replay                 keyedReplay
+	Reread                 keyedReread
+	Resumes                bool
+	RefuseKey              func(http.ResponseWriter, *http.Request, error, json.RawMessage)
+	KeyedFor               func(*http.Request) (keyedRoute, bool)
+	AnswerHoldsSecret      bool
+	DocumentOwner          documentOwnerKind
 }
 
 func (row routeRow) bodyLimit() routeBodyLimit {
@@ -261,13 +261,10 @@ func (row routeRow) bodyLimit() routeBodyLimit {
 
 type apiRoute struct {
 	routeRow
-	Version   apiVersion
-	Successor successor
-	// /api/v2. The limited-token gate (refuseLimitedToken) refuses it on every route of both
-	ResultsScope bool
-	// (refuseLimitedToken) refuses an approve-only token on every other route of both versions
-	ApproveOnly bool
-	// past refuseLimitedToken on such a route and is held to these states once the decoder has
+	Version             apiVersion
+	Successor           successor
+	ResultsScope        bool
+	ApproveOnly         bool
 	ApproveStates       []string
 	ApproveApprovalAsks bool
 	Delegation          delegationWrite
@@ -319,6 +316,9 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 	row.Reread = keyedRereads[name]
 	row.AnswerHoldsSecret = answerHoldsSecret[name]
 	row.DocumentOwner = documentOwnerOf(row.Pattern)
+	if declaration.ResolvesQueryIDPrefix {
+		row.Refusals = []apicode.Refusal{refPrefixAmbiguousRefusal}
+	}
 	return apiRoute{routeRow: row, Version: apiV1, Successor: declaration.Successor, ResultsScope: declaration.ResultsScope}
 }
 

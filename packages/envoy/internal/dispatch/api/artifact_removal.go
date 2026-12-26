@@ -96,8 +96,6 @@ func (refusal *artifactDeletedRefusal) body(code string) artifactDeletedBody {
 	}
 }
 
-// 404 ARTIFACT_NOT_FOUND before any lock is taken (withinSeenDocument, through beginRemovalWrite's
-// its order: a closed issue's document, 409 ISSUE_CLOSED (refuseClosed); what the row alone answers
 func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -163,7 +161,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		lensed = slices.ContainsFunc(placed, func(tuple graphstore.Tuple) bool { return tuple.FromKind == graphstore.KindLens })
 	}
 	for _, clear := range artifactRemovalClears(artifact) {
-		if _, err := tx.Exec(ctx, clear.statement, clear.args...); err != nil {
+		if err := clear.exec(ctx, tx); err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("clear the %s of the removed document: %w", clear.what, err))
 			return
 		}
@@ -285,7 +283,8 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	var points struct {
 		comment, ask, approval, review, result, read bool
 	}
-	if err := tx.QueryRow(ctx, `
+	if err := store.AsOwnerIn(ctx, tx, store.OwnerChecksDocumentRemoval, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
 		select exists(select 1 from comments c
 		              where c.artifact_id = $1 or c.anchor->>'artifact_id' = $2),
 		       exists(select 1 from asks k where k.kind <> 'approval'
@@ -297,8 +296,9 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 		       exists(select 1 from check_results c where c.check_artifact_id = $1),
 		       exists(select 1 from user_document_reads u where u.artifact_id = $1)
 	`, artifact.ID, artifact.ID).Scan(
-		&points.comment, &points.ask, &points.approval, &points.review, &points.result, &points.read,
-	); err != nil {
+			&points.comment, &points.ask, &points.approval, &points.review, &points.result, &points.read,
+		)
+	}); err != nil {
 		return fmt.Errorf("read what points at %s: %w", artifact.ID, err)
 	}
 	switch {
@@ -346,6 +346,18 @@ type artifactClear struct {
 	what      string
 	statement string
 	args      []any
+	ownerRule store.OwnerRule
+}
+
+func (clear artifactClear) exec(ctx context.Context, tx pgx.Tx) error {
+	if clear.ownerRule != "" {
+		return store.AsOwner(ctx, tx, clear.ownerRule, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, clear.statement, clear.args...)
+			return err
+		})
+	}
+	_, err := tx.Exec(ctx, clear.statement, clear.args...)
+	return err
 }
 
 func artifactRemovalClears(artifact model.Artifact) []artifactClear {
@@ -356,7 +368,7 @@ func artifactRemovalClears(artifact model.Artifact) []artifactClear {
 		{what: "snapshots", statement: `delete from doc_snapshots where artifact_id = $1`, args: id},
 		{what: "checkpoints", statement: `delete from doc_checkpoints where artifact_id = $1`, args: id},
 		{what: "search rows", statement: `delete from document_search where artifact_id = $1`, args: id},
-		{what: "compaction owed", statement: `delete from doc_compaction_owed where artifact_id = $1`, args: id},
+		{what: "compaction owed", statement: `delete from doc_compaction_owed where artifact_id = $1`, args: id, ownerRule: store.OwnerMaintainsDocumentWork},
 		{what: "search terms owed", statement: `delete from search_term_queue where artifact_id = $1`, args: id},
 		{what: "inbox threads", statement: `delete from user_threads where artifact_id = $1`, args: id},
 		{what: "embedding windows", statement: `delete from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1::text`, args: id},

@@ -61,6 +61,7 @@ var (
 	definitionMissingRefusal = apicode.Refusal{Condition: apicode.DefinitionMissing, Code: apicode.DefinitionNotFound}
 	definedAskRefusal        = apicode.Refusal{Condition: apicode.DefinedAskMissing, Code: apicode.NotFound}
 	definedDocumentRefusal   = apicode.Refusal{Condition: apicode.DefinedDocumentMissing, Code: apicode.ArtifactNotFound}
+	errDefinitionRecipient   = errors.New("the receiving registration's access withholds this definition")
 )
 
 type defineInput struct {
@@ -132,6 +133,11 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := v2Body[defineInput](r)
+	ctx := withRequestViewer(r.Context(), caller)
+	if err := s.requireDefinitionSource(ctx, input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if s.deps.RewriteDefine == nil {
 		writeError(w, r, apicode.DefineNoModel,
 			"this deployment sets no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*)")
@@ -148,7 +154,6 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	ctx := withRequestViewer(r.Context(), caller)
 	where, err := s.defineSubject(ctx, input, person.ID, words)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -178,6 +183,15 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 			writer = where.subject.Writer
 		}
 	}
+	var targets []string
+	if writer != "" {
+		targets = []string{"session:" + writer}
+	}
+	ctx, err = s.prepareRecipientCheck(ctx, targets)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	keepKeyedFailure(ctx)
 	inputs := recordInputs(record)
 	tx, err := s.begin(ctx)
@@ -199,6 +213,10 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		returning created_at`,
 		id, person.ID, where.askID, where.artifactID, where.version, where.project, words, inputs,
 		writer, question, started).Scan(&created); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := s.refuseStoredRecipients(ctx, tx, "definitions", id, targets, "receive this definition's side question"); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -229,6 +247,31 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	s.detached.Go(func() {
 		s.runDefinition(definitionRun{id: id, person: person.ID, attempt: 1, started: started, words: words, model: chosen}, &record, caller)
 	})
+}
+
+func (s *server) requireDefinitionSource(ctx context.Context, input defineInput) error {
+	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
+	if (askID == "") == (document == "") {
+		return nil
+	}
+	var statement, id string
+	var missing error
+	if askID != "" {
+		statement, id = `select true from asks where id = $1::uuid`, askID
+		missing = errorf(apicode.NotFound, "no ask has the id %s", askID)
+	} else {
+		statement, id = `select true from artifacts where id = $1::uuid`, document
+		missing = errorf(apicode.ArtifactNotFound, "artifact not found")
+	}
+	if _, err := uuid.Parse(id); err != nil {
+		return nil
+	}
+	var held bool
+	err := s.deps.Store.Pool.QueryRow(ctx, statement, id).Scan(&held)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return missing
+	}
+	return err
 }
 
 func defineFailure(failed *reviewer.ModelError) string {
@@ -290,8 +333,6 @@ func sideQuestionFrame(id, writer, question string) systemFrame {
 	}
 }
 
-// The claim outlives its listener call. A stopped process leaves a claim that
-// the sweep can take again, using the same delivery key.
 const sideQuestionClaimBound = 2 * dispatchenvoy.CallWindow
 
 const sideQuestionClaimable = `(question_owed or
@@ -348,6 +389,14 @@ func (s *server) resumeSideQuestion(ctx context.Context, id string) error {
 	err = s.sendSystemFrame(send, sideQuestionFrame(id, claim.writer, claim.question))
 	if err != nil {
 		slog.Warn("dispatch: send a definition's side question", "definition", id, "session", claim.writer, "error", err)
+		if errors.Is(err, errDefinitionRecipient) {
+			retry, cancel := context.WithTimeout(s.postContext(), dispatchenvoy.CallWindow)
+			defer cancel()
+			_, releaseErr := s.deps.System.Pool.Exec(retry, `
+				update definitions set question_owed = true, side_question_claimed_at = null
+				where id = $1::uuid and side_question_claimed_at = $2`, claim.id, claim.at)
+			return errors.Join(err, releaseErr)
+		}
 	}
 	if err := s.settleSideQuestion(claim, err == nil); err != nil {
 		return fmt.Errorf("settle definition %s's side question: %w", id, err)
@@ -367,9 +416,11 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 	target := "session:" + frame.writer
 	message := model.Message{ID: frame.id, Author: reviewerActor, Body: frame.body, Target: &target, CreatedAt: time.Now().UTC()}
 	encoded, err := json.Marshal(struct {
-		Event    model.Event `json:"event"`
-		Delivery any         `json:"delivery"`
+		DefinitionID string      `json:"definition_id"`
+		Event        model.Event `json:"event"`
+		Delivery     any         `json:"delivery"`
 	}{
+		DefinitionID: frame.id,
 		Event: model.Event{
 			Type: "message.created", Actor: reviewerActor,
 			Payload: messageReplyThread{}.payload(message, model.ReferenceChanges{}),
@@ -380,6 +431,23 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 		return fmt.Errorf("encode the frame: %w", err)
 	}
 	carried, _ := model.EventBody(frame.body)
+	required, err := access.RecipientAccessRequired(ctx, s.deps.System.Pool)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errDefinitionRecipient, err)
+	}
+	if required {
+		actor, err := s.receivingActor(ctx, frame.writer)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errDefinitionRecipient, err)
+		}
+		allowed, err := access.RecipientMayReadStored(ctx, s.deps.System.Pool, actor, "definitions", frame.id)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errDefinitionRecipient, err)
+		}
+		if !allowed {
+			return errDefinitionRecipient
+		}
+	}
 	_, err = s.deps.Envoy.Send(ctx, dispatchenvoy.SendInput{
 		TargetSession: frame.writer, Message: carried, Payload: encoded, IdempotencyKey: frame.key,
 		ExpectsReply: frame.expects,
@@ -547,7 +615,6 @@ func collapsedSpace(text string) string {
 	return strings.Join(strings.Fields(text), " ")
 }
 
-// refuseDeletedAskDocument checks the document an ask's record reads: the one it is held in,
 func refuseDeletedAskDocument(ctx context.Context, q queryer, documentID string) error {
 	if documentID == "" {
 		return nil
@@ -556,8 +623,6 @@ func refuseDeletedAskDocument(ctx context.Context, q queryer, documentID string)
 	return err
 }
 
-// withinSeenDocument states, and an ask the caller does not see by the access package's rule of an
-// the answer of an ask_id no ask has, by the rule withinSeenTarget states, before its record is
 func (s *server) defineSubject(ctx context.Context, input defineInput, person string, words []string) (defineSubject, error) {
 	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
 	if (askID == "") == (document == "") {
@@ -941,19 +1006,30 @@ func (s *server) replayDefinitionAnswer(w http.ResponseWriter, r *http.Request, 
 	if _, err := uuid.Parse(id); err != nil {
 		return false
 	}
-	var defined bool
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select from definitions where id = $1::uuid)`, id).Scan(&defined); err != nil {
+	actor, ok := s.actingReader(w, r)
+	if !ok {
+		return true
+	}
+	var writer, question, answer string
+	err := s.deps.Store.Pool.QueryRow(r.Context(), `
+		select coalesce(writer, ''), coalesce(agent_question, ''), coalesce(agent_answer, '')
+		from definitions where id = $1::uuid
+	`, id).Scan(&writer, &question, &answer)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false
+	}
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return true
 	}
-	if !defined {
-		return false
-	}
-	var kept definitionAnswerRead
-	if err := json.Unmarshal(stored, &kept); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read the kept answer to definition %s's side question: %w", id, err))
+	if question == "" || writer != actor.ID {
+		writeError(w, r, apicode.ReplyForbidden, "only the session a definition's side question went to answers it")
 		return true
 	}
-	WriteJSON(w, status, kept)
+	state := definitionAgentWaiting
+	if answer != "" {
+		state = definitionAgentAnswered
+	}
+	WriteJSON(w, status, definitionAnswerRead{ID: id, State: state, Body: answer})
 	return true
 }

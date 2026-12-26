@@ -298,6 +298,7 @@ func TestGitHubSnippetTwoAndFourCallBudgetAcrossProcesses(t *testing.T) {
 func TestGitHubSnippetExpiredAuthoritySharesOneWinner(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetAuthorityRig(t, "PUBLIC")
+	operationalFalsePolicies(t, rig.database, snippetBackingTables...)
 	var lost atomic.Bool
 	for _, served := range rig.servers {
 		served.githubSnippets.lost = func(key string) {
@@ -341,6 +342,7 @@ func TestGitHubSnippetAnotherReadersInflightReadGrantsNothing(t *testing.T) {
 	rig := newSnippetAuthorityRig(t, "PRIVATE")
 	rig.connect(t, "alice", 10)
 	rig.connect(t, "bob", 20)
+	operationalFalsePolicies(t, rig.database, snippetBackingTables...)
 	rig.github.denied["ghu_bob"] = true
 	arrived, release := rig.github.hold("ghu_alice")
 	defer release()
@@ -375,6 +377,7 @@ func TestGitHubSnippetAnotherReadersInflightReadGrantsNothing(t *testing.T) {
 func TestGitHubSnippetHeldResultCannotRestoreInvalidation(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetAuthorityRig(t, "PUBLIC")
+	operationalFalsePolicies(t, rig.database, snippetBackingTables...)
 	arrived, release := rig.github.hold("*")
 	defer release()
 	responses := make(chan *httptest.ResponseRecorder, 1)

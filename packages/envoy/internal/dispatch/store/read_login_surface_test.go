@@ -138,23 +138,31 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 	if err := tx.QueryRow(ctx, `select count(*),array(select distinct p.proname::text from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid=p.pronamespace
 		where p.prosecdef and n.nspname='public' and p.proname=any($1::text[]) order by 1)
 		from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid=p.pronamespace
-		where p.prosecdef and n.nspname !~ '^pg_' and n.nspname<>'information_schema'`, []string{"dispatch_graph_node_recorded", "dispatch_priority_members_for_viewer", "dispatch_viewer_sees_every_project", "dispatch_issue_priorities_at", "dispatch_read_display_trees"}).Scan(&total, &helpers); err != nil {
+		where p.prosecdef and n.nspname !~ '^pg_' and n.nspname<>'information_schema'`, []string{"dispatch_any_project_private", "dispatch_graph_node_recorded", "dispatch_priority_members_for_viewer", "dispatch_viewer_sees_every_project", "dispatch_issue_priorities_at", "dispatch_read_display_trees"}).Scan(&total, &helpers); err != nil {
 		t.Fatal(err)
 	}
-	if total == 0 || len(helpers) != 5 {
+	if total == 0 || len(helpers) != 6 {
 		t.Fatalf("complete migrated owner-function census has %d functions and helper set %v", total, helpers)
 	}
 	open, err := candidateOwnerFunctionsIn(ctx, tx, login)
 	if err != nil || len(open) != 0 {
 		t.Fatalf("owner functions open to read login=%v error=%v", open, err)
 	}
-	for _, grant := range []string{`grant execute on function public.dispatch_graph_node_recorded(text,text) to public`, `grant execute on function public.dispatch_graph_node_recorded(text,text) to dispatch_reader`} {
-		if _, err := tx.Exec(ctx, "savepoint function_grant;"+grant, pgx.QueryExecModeSimpleProtocol); err != nil {
+	for _, control := range []struct {
+		grant string
+		names []string
+	}{
+		{`grant execute on function public.dispatch_graph_node_recorded(text,text) to public`, []string{"dispatch_graph_node_recorded(text,text)", "public.dispatch_graph_node_recorded(text,text)"}},
+		{`grant execute on function public.dispatch_graph_node_recorded(text,text) to dispatch_reader`, []string{"dispatch_graph_node_recorded(text,text)", "public.dispatch_graph_node_recorded(text,text)"}},
+		{`grant execute on function public.dispatch_any_project_private() to public`, []string{"dispatch_any_project_private()", "public.dispatch_any_project_private()"}},
+		{`grant execute on function public.dispatch_any_project_private() to dispatch_reader`, []string{"dispatch_any_project_private()", "public.dispatch_any_project_private()"}},
+	} {
+		if _, err := tx.Exec(ctx, "savepoint function_grant;"+control.grant, pgx.QueryExecModeSimpleProtocol); err != nil {
 			t.Fatal(err)
 		}
 		open, err := candidateOwnerFunctionsIn(ctx, tx, login)
-		if err != nil || !slices.Contains(open, "dispatch_graph_node_recorded(text,text)") && !slices.Contains(open, "public.dispatch_graph_node_recorded(text,text)") {
-			t.Fatalf("actual graph helper execute control was not refused: %v (%v)", open, err)
+		if err != nil || !slices.ContainsFunc(control.names, func(name string) bool { return slices.Contains(open, name) }) {
+			t.Fatalf("actual helper execute control %q was not refused: %v (%v)", control.grant, open, err)
 		}
 		if _, err := tx.Exec(ctx, `rollback to savepoint function_grant`); err != nil {
 			t.Fatal(err)
@@ -1048,7 +1056,7 @@ func (p *readCandidate) checkOwnerFunctions() {
 		p.t.Fatal(err)
 	}
 	p.writeJSON("owner-function-census.json", functions)
-	required := map[string]bool{"dispatch_graph_node_recorded": false, "dispatch_priority_members_for_viewer": false, "dispatch_viewer_sees_every_project": false, "dispatch_issue_priorities_at": false, "dispatch_read_display_trees": false, "activity": false, "statements": false}
+	required := map[string]bool{"dispatch_any_project_private": false, "dispatch_graph_node_recorded": false, "dispatch_priority_members_for_viewer": false, "dispatch_viewer_sees_every_project": false, "dispatch_issue_priorities_at": false, "dispatch_read_display_trees": false, "activity": false, "statements": false}
 	for _, function := range functions {
 		if function.Schema != "public" && function.Schema != "legion_read" {
 			continue
@@ -1068,7 +1076,7 @@ func (p *readCandidate) checkOwnerFunctions() {
 	if err := p.ownerFunctionRefusal(); err != nil {
 		p.t.Fatal(err)
 	}
-	for _, statement := range []string{`select * from legion_read.activity()`, `select * from legion_read.statements()`, `select public.dispatch_graph_node_recorded('issue','READPRIV-1')`, `select * from public.dispatch_read_display_trees(1, array[decode('00','hex')], array[0::smallint])`} {
+	for _, statement := range []string{`select * from legion_read.activity()`, `select * from legion_read.statements()`, `select public.dispatch_any_project_private()`, `select public.dispatch_graph_node_recorded('issue','READPRIV-1')`, `select * from public.dispatch_read_display_trees(1, array[decode('00','hex')], array[0::smallint])`} {
 		if err := p.denied(statement); err != nil {
 			p.t.Error(err)
 		}
@@ -1081,6 +1089,7 @@ func (p *readCandidate) checkFunctionControls() {
 		{"public-function-execute", `grant execute on function legion_read.activity() to public`},
 		{"inherited-function-execute", `grant execute on function legion_read.statements() to dispatch_reader`},
 		{"boolean-graph-helper-execute", `grant execute on function public.dispatch_graph_node_recorded(text,text) to dispatch_reader`},
+		{"boolean-privacy-helper-execute", `grant execute on function public.dispatch_any_project_private() to dispatch_reader`},
 	} {
 		tx, err := p.owner.Begin(p.ctx)
 		if err != nil {

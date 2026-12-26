@@ -18,6 +18,9 @@ var census = Census{
 		{Function: Function{mainFile, "main.misSet"}, Verb: "update", Table: "table", Tables: []string{"comments"}, Sets: []string{"the anchor's block_id key"}},
 		{Function: Function{mainFile, "main.staleSite"}, Verb: "update", Table: "table"},
 		{Function: Function{mainFile, "main.goneSite"}, Verb: "update", Table: "table"},
+		{Function: Function{mainFile, "main.refreshCopies"}, Verb: "update", Table: "table", Tables: []string{"comments", "block_refs"}, Sets: []string{"copied_project_keys", "copied_owner_required", "copied_parties"}},
+		{Function: Function{mainFile, "main.refreshReaderCopies"}, Verb: "update", Table: "table", Tables: []string{"comments", "block_refs"}, Sets: []string{"copied_project_keys", "copied_owner_required", "copied_parties", "copied_reader_people"}},
+		{Function: Function{mainFile, "main.refreshProjectedIdentity"}, Verb: "update", Table: "table", Tables: []string{"comments", "block_refs"}, Sets: []string{"copied_project_keys", "copied_owner_required", "copied_parties", "copied_reader_people"}},
 	},
 	CommentsRowWriters: []Function{{mainFile, "main.listedComments"}, {mainFile, "main.staleWriter"}, {mainFile, "main.goneWriter"}},
 	CoveredAbove: []Covered{{

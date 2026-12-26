@@ -723,6 +723,6 @@ func wiredOutboxJudgedBy(t *testing.T, database *store.Store, client *bus.Client
 		t.Fatalf("open the outbox's pool: %v", err)
 	}
 	holders := roles.NewBuckets(client, windows)
-	return New(Deps{Store: &store.Store{Pool: pool}, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
-		RoleClaims: holders, Sessions: holders})
+	return New(withRecipientAccess(Deps{Store: &store.Store{Pool: pool}, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
+		RoleClaims: holders, Sessions: holders}))
 }

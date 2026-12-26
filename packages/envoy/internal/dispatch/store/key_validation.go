@@ -91,7 +91,7 @@ func CheckRowSecurityKeys(ctx context.Context, q Queryer) error {
 	}
 	if _, hasMask := expected.Relations["events_reader"]; hasMask {
 		if err := checkReaderMask(ctx, q, expected.Relations["events_reader"]); err != nil {
-			return fmt.Errorf("%w: public.events_reader: %v", ErrKeysNotHeld, err)
+			return fmt.Errorf("%w: public.events_reader: %w", ErrKeysNotHeld, err)
 		}
 	}
 	return checkRequiredKeyFills(ctx, q, expected.Fills)
@@ -297,7 +297,6 @@ func requireKeyCatalogSearchPath(ctx context.Context, q Queryer) error {
 		where schema_name !~ '^pg_temp_' order by position)`).Scan(&schemas); err != nil {
 		return fmt.Errorf("read row security search_path: %w", err)
 	}
-	// pg_get_expr and pg_get_viewdef omit schema qualification for schemas on search_path.
 	if !slices.Equal(schemas, []string{"pg_catalog", "public"}) {
 		return fmt.Errorf("%w: catalog read requires search_path %q, got schemas %v", ErrKeysNotHeld, rowSecurityCatalogSearchPath, schemas)
 	}
@@ -794,7 +793,6 @@ func renderKeyValidationSQL(classes RowSecurityList, catalog keyCatalog, expecte
 	}
 	var phases []string
 	if len(addStmts) != 0 {
-		// Commit NOT VALID additions before VALIDATE so ADD's ACCESS EXCLUSIVE does not span the validation scan.
 		phases = append(phases, "begin;\n"+strings.Join(addStmts, "\n")+"\ncommit;")
 	}
 	if len(validateStmts) != 0 {
@@ -924,7 +922,7 @@ func checkRequiredKeyFills(ctx context.Context, q Queryer, tables []string) erro
 	}
 	var done int
 	if err := q.QueryRow(ctx, `select count(*) from public.key_fills where table_name = any($1) and done_at is not null`, tables).Scan(&done); err != nil {
-		return fmt.Errorf("%w: read key fills: %v", ErrKeysNotHeld, err)
+		return fmt.Errorf("%w: read key fills: %w", ErrKeysNotHeld, err)
 	}
 	if done != len(tables) {
 		return fmt.Errorf("%w: %d of %d key fills are complete", ErrKeysNotHeld, done, len(tables))

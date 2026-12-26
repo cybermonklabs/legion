@@ -1,0 +1,98 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestARelaySocketRechecksTheStoredNoticeRecipientBeforeForwarding(t *testing.T) {
+	t.Parallel()
+	const limit = 4 << 10
+	const sessionID = "ses_notice_recipient"
+	owner := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	rig := newRelaySocketReplica(t, owner.url, relaySocketRigConfig{
+		checkEvery:     relaySocketTestCheck,
+		connectOptions: []bus.ConnectOption{bus.WithMaxPayloadCap(limit)},
+	})
+	subject := contracts.LegacyAgentSubject(sessionID)
+	var original contracts.Envelope
+	if err := json.Unmarshal(routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "private body")), subject, ""), &original); err != nil {
+		t.Fatal(err)
+	}
+	original.PayloadSummary = strings.Repeat("private summary ", limit)
+	data := marshalListenerEnvelope(t, original)
+	stored, err := owner.harness.client.JS().Publish(subject, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamID, err := owner.harness.client.StreamID(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := bus.RelayFrameHeader(subject, stored.Sequence, streamID, 1, time.Now(), false, bus.RelayGapRetention)
+	headerBytes := int64(bus.MessageBytes(&natsgo.Msg{Header: header}))
+	notice, _, err := relayTooLargeNotice(bus.SessionMessage{Subject: subject, StreamSeq: stored.Sequence, Data: data}, streamID,
+		int64(len(data))+headerBytes, limit, limit-headerBytes, relayNoticeTestIssuedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var allowed atomic.Bool
+	checked := make(chan bus.SessionMessage, 4)
+	rig.sockets.recipient = func(_ context.Context, receiving string, message bus.SessionMessage) frameVerdict {
+		if receiving != sessionID {
+			t.Errorf("recipient check named %q, want %q", receiving, sessionID)
+		}
+		checked <- message
+		if !allowed.Load() {
+			return frameGivesBack()
+		}
+		return framePasses()
+	}
+	client, _ := rig.open(t, sessionID)
+	client.subscribeOwn(sessionID)
+	reply := relayFrameReceipt(sessionID)
+	receipts, err := owner.harness.client.Connection().SubscribeSync(reply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = receipts.Unsubscribe() })
+	if err := owner.harness.client.Connection().FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	publish := func(payload []byte) {
+		t.Helper()
+		if err := owner.harness.client.Connection().PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(sessionID), Reply: reply, Header: header, Data: payload}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish(notice)
+	judged := testwait.Receive(t, "the stored original's recipient check", checked)
+	if judged.Subject != subject || judged.StreamSeq != stored.Sequence || !bytes.Equal(judged.Data, data) {
+		t.Fatalf("the recipient check received %s at %d: %.200s, want the stored original at %d", judged.Subject, judged.StreamSeq, judged.Data, stored.Sequence)
+	}
+	refused, err := receipts.NextMsgWithContext(testwait.Context(t))
+	if err != nil || string(refused.Data) != bus.RelayReplyNak {
+		t.Fatalf("the denied notice's receipt = %v (%v), want nak", refused, err)
+	}
+	marker := listenerTestEnvelope(subject, "notice-recipient-marker")
+	publish(marshalListenerEnvelope(t, marker))
+	if got := envelopeOf(t, client.next(listenerWaitBound(t))); got.EventID != marker.EventID {
+		t.Fatalf("the socket leaked %s before the marker %s", got.EventID, marker.EventID)
+	}
+	allowed.Store(true)
+	publish(notice)
+	if got := client.next(listenerWaitBound(t)); !bytes.Equal(got.data(t), notice) {
+		t.Fatalf("the recovered notice = %.200s, want the original notice unchanged", got.data(t))
+	}
+}

@@ -108,11 +108,11 @@ func PlanMove(ctx context.Context, q Queryer, visibility []byte, self string, af
 			return Plan{}, ErrUnordered
 		}
 	case plan.After != nil:
-		if plan.Before, err = adjacent(ctx, q, nextStatement, selfAt.Key, *plan.After); err != nil {
+		if plan.Before, err = adjacent(ctx, q, true, selfAt.Key, *plan.After); err != nil {
 			return Plan{}, err
 		}
 	case plan.Before != nil:
-		if plan.After, err = adjacent(ctx, q, previousStatement, selfAt.Key, *plan.Before); err != nil {
+		if plan.After, err = adjacent(ctx, q, false, selfAt.Key, *plan.Before); err != nil {
 			return Plan{}, err
 		}
 	default:
@@ -146,11 +146,17 @@ func PlanMove(ctx context.Context, q Queryer, visibility []byte, self string, af
 	return plan, nil
 }
 
-func adjacent(ctx context.Context, q Queryer, statement, self string, from Position) (*Position, error) {
+func adjacent(ctx context.Context, q Queryer, next bool, self string, from Position) (*Position, error) {
 	var p Position
 	err := store.AsOwnerIn(ctx, q, store.OwnerPlacesIssueRanks, func(q store.Queryer) error {
+		var row pgx.Row
+		if next {
+			row = q.QueryRow(ctx, nextStatement, self, from.Rank, from.CreatedAt, from.Key)
+		} else {
+			row = q.QueryRow(ctx, previousStatement, self, from.Rank, from.CreatedAt, from.Key)
+		}
 		var err error
-		p, err = scanPosition(q.QueryRow(ctx, statement, self, from.Rank, from.CreatedAt, from.Key))
+		p, err = scanPosition(row)
 		return err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {

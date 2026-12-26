@@ -77,17 +77,20 @@ func TestReaderMetadataWithholdsPersistedActorsAndSnapshotMembers(t *testing.T) 
 			copied_parties text[], target_parties text[], previous_parties text[], target text, addressee text, destination text,
 			writer text, dedupe_id text, event_owner text, published_destinations text[], owed_keys text[], publish_error text,
 			person text, login text, kept_by text, author_login text, asked_of text, asked_of_by text, maker_key text, maker_project_key text,
-			previous_project_key text, step_session text);
+			previous_project_key text, step_session text, card_person text);
 		create table public.project_controllers (project_key text, session text, published_session text, status_session text, published_status_session text, publication_revision bigint);
+		create table public.event_message_ids (event_id bigint, message_id_value uuid, message_id_form smallint, project_key text);
 		alter table public.agent_sessions add column target_project_keys text[];
 		update public.agent_sessions set target_project_keys = '{PUB,PRIV}' where id = 'public-session';
-		insert into public.actor_fixture (project_key, title, labels, writer_project, writer_person, recipient_project, target)
-			values ('PUB', 'public title', '{public}', 'PRIV', 'hidden-person', 'PRIV', 'session:private-session')`)
+		insert into public.event_message_ids values (1, 'f66920ca-fd3c-4a19-bf7b-2dbdc54fdb21', 2, 'PUB');
+		insert into public.actor_fixture (project_key, title, labels, writer_project, writer_person, recipient_project, target, card_person)
+			values ('PUB', 'public title', '{public}', 'PRIV', 'hidden-person', 'PRIV', 'session:private-session', 'session:private-session')`)
 	snapshot := RowSecurityClasses["merge_bot_groups"]
 	snapshot.Unkeyed = false
 	classes["merge_bot_groups"] = snapshot
 	classes["actor_fixture"] = RowSecurityTable{Class: RowSecurityProject}
 	classes["project_controllers"] = RowSecurityClasses["project_controllers"]
+	classes["event_message_ids"] = RowSecurityTable{Class: RowSecurityProject}
 	metadata, err := readerReadMetadata(ctx, tx, classes)
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +107,7 @@ func TestReaderMetadataWithholdsPersistedActorsAndSnapshotMembers(t *testing.T) 
 			for _, column := range []string{"author", "made_by", "who", "actor_kind", "actor_id", "requested_by", "details", "attributes", "snapshots", "history", "wrapped", "wrapped_array", "wrapped_nested",
 				"writer_project", "writer_person", "recipient_project", "reader_person", "copied_reader_people", "copied_parties", "target_parties", "previous_parties",
 				"target", "addressee", "destination", "writer", "dedupe_id", "event_owner", "published_destinations", "owed_keys", "publish_error",
-				"person", "login", "kept_by", "author_login", "asked_of", "asked_of_by", "maker_key", "maker_project_key", "previous_project_key", "step_session"} {
+				"person", "login", "kept_by", "author_login", "asked_of", "asked_of_by", "maker_key", "maker_project_key", "previous_project_key", "step_session", "card_person"} {
 				if !slices.Contains(relation.WithheldColumns, column) {
 					t.Errorf("actor fixture exposes %s", column)
 				}
@@ -121,6 +124,10 @@ func TestReaderMetadataWithholdsPersistedActorsAndSnapshotMembers(t *testing.T) 
 			if !slices.Equal(relation.Columns, []string{"project_key", "publication_revision"}) {
 				t.Errorf("controller readable columns = %v, want only project key and revision", relation.Columns)
 			}
+		case "event_message_ids":
+			if !slices.Equal(relation.Columns, []string{"event_id", "message_id_form", "project_key"}) {
+				t.Errorf("message-ID companion readable columns = %v, want no private message-ID value", relation.Columns)
+			}
 		case "merge_bot_groups":
 			if !slices.Equal(relation.Columns, []string{"repo", "size", "queue_entries", "queue_cap"}) {
 				t.Errorf("snapshot readable columns = %v, want repository and approved counts only", relation.Columns)
@@ -129,18 +136,26 @@ func TestReaderMetadataWithholdsPersistedActorsAndSnapshotMembers(t *testing.T) 
 		if relation.Name == "agent_sessions" && !slices.Contains(relation.WithheldColumns, "target_project_keys") {
 			t.Error("a public session exposes its other private projects")
 		}
-		if relation.Name == "actor_fixture" {
-			readerExec(t, tx, "grant select ("+strings.Join(relation.Columns, ",")+") on public.actor_fixture to dispatch_reader")
+		if relation.Name == "actor_fixture" || relation.Name == "event_message_ids" {
+			readerExec(t, tx, "grant select ("+strings.Join(relation.Columns, ",")+") on public."+relation.Name+" to dispatch_reader")
 		}
 	}
 	readerExec(t, tx, `grant usage on schema public to dispatch_reader; set local role dispatch_reader`)
 	readerWantStrings(t, tx, `select title from public.actor_fixture`, []string{"public title"})
-	for _, column := range []string{"writer_project", "writer_person", "recipient_project", "target"} {
+	readerWantStrings(t, tx, `select event_id::text from public.event_message_ids`, []string{"1"})
+	readerDenied(t, tx, `select message_id_value from public.event_message_ids`)
+	for _, column := range []string{"writer_project", "writer_person", "recipient_project", "target", "card_person"} {
 		readerDenied(t, tx, "select "+column+" from public.actor_fixture")
 	}
 	readerExec(t, tx, `reset role; grant select (writer_project) on public.actor_fixture to dispatch_reader; set local role dispatch_reader`)
 	readerWantStrings(t, tx, `select writer_project from public.actor_fixture`, []string{"PRIV"})
 	readerExec(t, tx, `reset role; revoke select (writer_project) on public.actor_fixture from dispatch_reader`)
+	readerExec(t, tx, `grant select (message_id_value) on public.event_message_ids to dispatch_reader; set local role dispatch_reader`)
+	readerWantStrings(t, tx, `select message_id_value::text from public.event_message_ids`, []string{"f66920ca-fd3c-4a19-bf7b-2dbdc54fdb21"})
+	readerExec(t, tx, `reset role; revoke select (message_id_value) on public.event_message_ids from dispatch_reader`)
+	readerExec(t, tx, `grant select (card_person) on public.actor_fixture to dispatch_reader; set local role dispatch_reader`)
+	readerWantStrings(t, tx, `select card_person from public.actor_fixture`, []string{"session:private-session"})
+	readerExec(t, tx, `reset role; revoke select (card_person) on public.actor_fixture from dispatch_reader`)
 	readerExec(t, tx, `alter table public.merge_bot_groups alter column repo type jsonb using to_jsonb(repo)`)
 	metadata, err = readerReadMetadata(ctx, tx, classes)
 	if err != nil {

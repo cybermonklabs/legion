@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Dispatch filters live events, replay, document updates and agent streams for the receiving
+  credential, including access changes on open sockets. Durable deliveries and session-targeted
+  writes use the current receiving registration and the stored item's projects and parties.
+  Browser push notifications refresh their waiting IDs and badge before sending, so another
+  notification cannot disclose an ask whose access was revoked.
+  Undelivered role summaries retain the source events' project and party restrictions when
+  written or retried, rather than disclosing their counts and references through a visible issue.
+time: 2026-12-25T19:00:00Z
+custom:
+  Issue: INFRA-10021

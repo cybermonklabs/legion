@@ -104,6 +104,7 @@ const tables = [
   "search_items",
   "search_items_queue",
   "search_term_queue",
+  "search_term_queue_sources",
   "search_coverage_issues",
   "document_search",
   "search_records",
@@ -364,12 +365,18 @@ const kept: Readonly<Record<string, string>> = {
     "its deferred triggers on comments write a list's row again at the reset's commit, so a delete here would not hold; the comment list's validator hashes the issue's created_at for that reason (internal/dispatch/api/comment_queries.go)",
   comment_list_marks:
     "its deferred triggers on comments write a comment's mark again at the reset's commit, as they write comment_watermarks, so a delete here would not hold; a list a server kept is built whole again for an issue under a key taken again, since its created_at differs (internal/dispatch/api/comment_list_rows.go)",
+  comment_list_mark_sources:
+    "retains deleted comments' protection for the deferred marks written at reset commit and the marks kept across resets",
+  comment_list_mark_scopes:
+    "retains deleted list owners' protection for the watermarks kept across resets",
   backlink_counts: keptAskCounts,
   backlink_marks: keptAskCounts,
   backlink_pending: keptAskCounts,
   backlink_count_epochs:
     "the kept ask counts' one epoch row, which its migration inserts and the storage identity hashes (migration 20261221015400_backlink_counts): emptied, the identity would be empty and every ask read would count live from then on, and its guard refuses any write but the worker's rise",
   question_document_revisions: keptQuestionRevisions,
+  question_document_removals:
+    "proves the actual deletions behind the document revisions kept across resets; removing it would leave their retained rows without source evidence",
   question_owner_revisions: keptQuestionRevisions,
   question_project_revisions: keptQuestionRevisions,
   question_version_revisions:

@@ -190,7 +190,7 @@ func (s *Sender) sendOne(ctx context.Context, d delivery, person *waitingForPers
 			return err
 		}
 		now := s.cfg.Clock.Now()
-		pair, ok := person.pairs[d.ask]
+		_, ok := person.pairs[d.ask]
 		if found.Before(now.Add(-deliveryAge)) || s.cfg.ConfirmMembership == nil && (lastRequest == nil || lastRequest.Before(now.Add(-lastRequestAge))) {
 			return deleteDelivery(ctx, tx, d)
 		}
@@ -200,7 +200,7 @@ func (s *Sender) sendOne(ctx context.Context, d delivery, person *waitingForPers
 		if person.membership != nil {
 			return scheduleRetry(ctx, tx, d, attempts, now)
 		}
-		status, err := s.post(ctx, tx, d, pair, person, origin, p256dh, auth, found)
+		status, err := s.post(ctx, tx, d, person, origin, p256dh, auth, found)
 		if errors.Is(err, errWaitEnded) {
 			return deferDelivery(ctx, tx, d, s.cfg.Clock.Now())
 		}
@@ -224,7 +224,7 @@ func (s *Sender) sendOne(ctx context.Context, d delivery, person *waitingForPers
 	})
 }
 
-func (s *Sender) post(ctx context.Context, tx pgx.Tx, d delivery, pair WaitingPair, person *waitingForPerson, origin, p256dh, auth string, found time.Time) (int, error) {
+func (s *Sender) post(ctx context.Context, tx pgx.Tx, d delivery, person *waitingForPerson, origin, p256dh, auth string, found time.Time) (int, error) {
 	loggedResult := func(status int) (int, error) {
 		host := ""
 		if u, err := url.Parse(d.endpoint); err == nil {
@@ -237,6 +237,21 @@ func (s *Sender) post(ctx context.Context, tx pgx.Tx, d delivery, pair WaitingPa
 	}
 	if err := pushstore.AllowedEndpoint(d.endpoint, s.cfg.EndpointOrigins); err != nil {
 		return loggedResult(http.StatusBadRequest)
+	}
+	pairs, err := s.cfg.WaitingPairs(ctx, tx, []string{d.login}, s.cfg.Clock.Now())
+	if err != nil {
+		return 0, fmt.Errorf("refresh the push recipient's waiting asks: %w", err)
+	}
+	clear(person.pairs)
+	for _, pair := range pairs {
+		if pair.Login == d.login {
+			person.pairs[pair.AskID] = pair
+		}
+	}
+	person.sortIDs()
+	pair, waiting := person.pairs[d.ask]
+	if !waiting {
+		return 0, errWaitEnded
 	}
 	key, keyErr := base64.RawURLEncoding.DecodeString(p256dh)
 	secret, authErr := base64.RawURLEncoding.DecodeString(auth)

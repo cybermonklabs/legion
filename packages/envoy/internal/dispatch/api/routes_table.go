@@ -27,6 +27,7 @@ const (
 	authAny     routeAuth = "any"
 	authBearer  routeAuth = "bearer"
 	authBrowser routeAuth = "browser"
+	authSignIn  routeAuth = "sign-in"
 )
 
 type writeScope string
@@ -121,10 +122,12 @@ func (rule scopeRule) String() string {
 }
 
 type routeDecl struct {
-	Method      string
-	Pattern     string
-	Auth        routeAuth
-	Sight       sightClass
+	Method  string
+	Pattern string
+	Auth    routeAuth
+	Sight   sightClass
+	// OwnerRules are the rules under which the route's handler reads or writes as the tables' owner.
+	// Another rule is refused as it runs (store.ErrOwnerRuleNotDeclared).
 	OwnerRules  []store.OwnerRule
 	Description string
 	Handler     func(*server, http.ResponseWriter, *http.Request)
@@ -140,6 +143,8 @@ type routeDecl struct {
 	WritesContent bool
 
 	ID *idRoute
+
+	ResolvesQueryIDPrefix bool
 
 	// priority of 0 on an issue whose own priority is not 0 (refuseP0WithoutScope or decidePatchP0),
 	// (refuseNewChildP0WithoutScope). Their personal tokens hold the set each token's row

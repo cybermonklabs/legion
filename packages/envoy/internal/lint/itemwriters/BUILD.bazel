@@ -9,6 +9,7 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
+        "//packages/envoy/internal/lint/fixtureimports/fixtures",
         "//packages/envoy/internal/lint/internal/astread",
         "//packages/envoy/internal/lint/internal/report",
         "//packages/envoy/internal/lint/internal/sqltext",

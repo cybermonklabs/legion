@@ -31,6 +31,9 @@ ISSUE_POLICY = [
     "TestTransactionViewerReplacesSettingsAndKeepsSnapshotContext",
 ]
 
+# keep
+MESSAGE_ID_READER_TEST = "TestTheMessageIDReaderGrantsSurviveBothMigrationOrders"
+
 go_library(
     name = "store",
     srcs = glob(
@@ -74,11 +77,12 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + ISSUE_POLICY),
+        anchored(ISOLATED.values() + ISSUE_POLICY + [MESSAGE_ID_READER_TEST]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
         "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
+        "//bazel/postgres:locale",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
         "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
         "//packages/envoy/loadtest:common_scripts",  # keep
@@ -94,7 +98,7 @@ go_test(
     # stored_order_export_delta_test.go's bash runs jq.
     tools = [
         "jq",
-        "postgresql",
+        "postgresql_server",
     ],  # keep
     deps = [
         "//packages/envoy/clock",
@@ -102,6 +106,7 @@ go_test(
         "//packages/envoy/commitid",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
@@ -154,6 +159,7 @@ go_test(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
@@ -192,6 +198,32 @@ go_test(
     )
     for name, test in ISOLATED.items()
 ]
+
+# keep
+go_test_part(
+    name = "store_message_id_reader_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored([MESSAGE_ID_READER_TEST]),
+    ],
+    data = [
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
+        "//bazel/postgres:locale",
+    ],
+    deadline = 45,
+    env = {
+        "DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)",
+        "DISPATCH_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+    },
+    services = [],
+    shared = True,
+    tags = ["cpu:3"],
+    tools = ["postgresql"],
+)
 
 # keep
 filegroup(

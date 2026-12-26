@@ -88,6 +88,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/attributiontext",
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
@@ -102,7 +103,6 @@ go_library(
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/cievents",
-        "//packages/envoy/internal/dispatch/delivery/citebody",
         "//packages/envoy/internal/dispatch/delivery/distinct",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/displaymodel",
@@ -186,9 +186,6 @@ go_test(
         "ci_results_repair_test.go",
         "ci_results_test.go",
         "ci_ttl_outage_test.go",
-        "citation_boundary_test.go",
-        "citation_corpus_test.go",
-        "citation_reach_test.go",
         "commit_held_test.go",
         "commit_pull_holds_test.go",
         "commit_pull_reads_test.go",
@@ -219,7 +216,6 @@ go_test(
         "export_test.go",
         "failures_test.go",
         "first_deploy_lead_time_test.go",
-        "github_addresses_test.go",
         "github_authority_test.go",
         "github_prs_test.go",
         "github_runs_test.go",
@@ -266,6 +262,7 @@ go_test(
         "merges_read_only_test.go",
         "merges_test.go",
         "parent_agent_test.go",
+        "parent_pull_request_history_repo_test.go",
         "parent_pull_requests_owed_test.go",
         "parent_pull_requests_test.go",
         "parent_pull_requests_timer_test.go",
@@ -320,6 +317,7 @@ go_test(
         "window_code_owners_test.go",
         "window_events_body_test.go",
         "window_events_test.go",
+        "window_evidence_readers_test.go",
         "window_facts_test.go",
         "window_file_choose_test.go",
         "window_github_readiness_fence_test.go",
@@ -371,6 +369,7 @@ go_test(
     # mergewindowtest's fixture and the conflicts worker run git.
     tools = ["git"],  # keep
     deps = [
+        "//packages/envoy/attributiontext",
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
@@ -384,7 +383,6 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cievents/cieventstest",
-        "//packages/envoy/internal/dispatch/delivery/citebody",
         "//packages/envoy/internal/dispatch/delivery/distinct",
         "//packages/envoy/internal/dispatch/delivery/measures",
         "//packages/envoy/internal/dispatch/deliveryrank",
@@ -460,11 +458,4 @@ exports_files(
     visibility = [
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
-)
-
-# keep
-filegroup(
-    name = "reads_contracts",
-    srcs = ["testdata/github-addresses.json"],
-    visibility = ["//packages/contracts:__pkg__"],
 )

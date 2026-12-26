@@ -50,22 +50,22 @@ func TestContentRequestsKeepTheirServerCheckMaintenance(t *testing.T) {
 		},
 		{
 			name: "check block insert",
-			write: `insert into document_blocks (artifact_id, block_id, type, text_sha256, excerpt, changed_version, changed_at, position)
-			values ('30000000-0000-4000-8000-000000000001', 'c1', 'check', repeat('1', 64), 'The command succeeds.', 1, now(), 1)`,
+			write: `insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, position)
+			values ('30000000-0000-4000-8000-000000000001', 'c1', 'KEYCASE-1/verification-md#c1', 'check', repeat('1', 64), 'The command succeeds.', 1, now(), 1)`,
 			want: "KEYCASE-1",
 		},
 		{
 			name: "check block update",
-			seed: `insert into document_blocks (artifact_id, block_id, type, text_sha256, excerpt, changed_version, changed_at, position)
-			values ('30000000-0000-4000-8000-000000000001', 'c1', 'check', repeat('1', 64), 'The command succeeds.', 1, now(), 1)`,
+			seed: `insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, position)
+			values ('30000000-0000-4000-8000-000000000001', 'c1', 'KEYCASE-1/verification-md#c1', 'check', repeat('1', 64), 'The command succeeds.', 1, now(), 1)`,
 			write: `update document_blocks set text_sha256 = repeat('2', 64), changed_version = 2, excerpt = 'The command prints a receipt.'
 			where artifact_id = '30000000-0000-4000-8000-000000000001' and block_id = 'c1'`,
 			want: "KEYCASE-1",
 		},
 		{
 			name: "check block delete",
-			seed: `insert into document_blocks (artifact_id, block_id, type, text_sha256, excerpt, changed_version, changed_at, position)
-			values ('30000000-0000-4000-8000-000000000001', 'c1', 'check', repeat('1', 64), 'The command succeeds.', 1, now(), 1)`,
+			seed: `insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, position)
+			values ('30000000-0000-4000-8000-000000000001', 'c1', 'KEYCASE-1/verification-md#c1', 'check', repeat('1', 64), 'The command succeeds.', 1, now(), 1)`,
 			write: `delete from document_blocks where artifact_id = '30000000-0000-4000-8000-000000000001' and block_id = 'c1'`,
 			want:  "KEYCASE-1",
 		},
@@ -137,7 +137,7 @@ func TestIssueControlRequestsKeepEveryAffectedCheckObligation(t *testing.T) {
 				('KEYCASE-5', 'SEEDA', 5, 'own repository child', '00000000000000000005', '{"kind":"user","id":"carol"}', 'KEYCASE-1', 'example/own'),
 				('KEYCASE-6', 'SEEDA', 6, 'new parent', '00000000000000000006', '{"kind":"user","id":"carol"}', null, null)`)
 			contentExec(t, database, `insert into issue_external_links (issue_key, url, kind)
-				select key, 'https://github.com/example/one/pull/71', 'url' from issues where key in ('KEYCASE-1', 'KEYCASE-3', 'KEYCASE-4', 'KEYCASE-5')`)
+				select key, 'https://github.com/example/one/pull/' || (70 + number), 'url' from issues where key in ('KEYCASE-1', 'KEYCASE-3', 'KEYCASE-4', 'KEYCASE-5')`)
 			execFixture(t, t.Context(), database, "clear fixture obligations", `delete from check_states_owed`)
 			if err := contentIssueRequest(t.Context(), database, test.projects, func(tx pgx.Tx) error {
 				return writeContentCheckRequest(t, tx, test.write)

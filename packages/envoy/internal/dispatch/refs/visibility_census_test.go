@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -197,8 +198,6 @@ var readsWithoutAViewer = map[string]string{
 
 var SeedStoreThroughItsWriters func(t *testing.T, ctx context.Context, database *store.Store)
 
-var viewNodeKind = regexp.MustCompile(`'([a-z_]+)'::text AS (?:from_kind|to_kind)`)
-
 func storeNodeKinds(t *testing.T, ctx context.Context, database *store.Store) []string {
 	t.Helper()
 	held := map[string]struct{}{}
@@ -223,12 +222,13 @@ func storeNodeKinds(t *testing.T, ctx context.Context, database *store.Store) []
 		`select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
 		t.Fatalf("read the graph_edges definition: %v", err)
 	}
-	matches := viewNodeKind.FindAllStringSubmatch(definition, -1)
-	if len(matches) == 0 {
-		t.Fatalf("the graph_edges definition names no node kind this test can read:\n%s", definition)
-	}
-	for _, match := range matches {
-		held[match[1]] = struct{}{}
+	arms := refstest.ParseGraphViewArms(t, definition)
+	for _, arm := range arms {
+		for _, kind := range []string{arm.FromKind, arm.ToKind} {
+			if kind != "" {
+				held[kind] = struct{}{}
+			}
+		}
 	}
 	kinds := make([]string, 0, len(held))
 	for kind := range held {

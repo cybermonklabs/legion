@@ -28,5 +28,16 @@ func (s *server) getMergeWindowTail(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	visible, err := readMergeBotVisibility(r.Context(), pool, viewer, repo)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	visible.tail(&tail)
 	WriteJSON(w, http.StatusOK, tail)
 }

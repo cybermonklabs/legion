@@ -19,6 +19,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
+	"github.com/sjawhar/envoy/internal/lint/fixtureimports/fixtures"
 	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
@@ -56,6 +57,9 @@ type named struct {
 }
 
 func run(pass *analysis.Pass) (any, error) {
+	if fixtures.TestOnly(pass.Pkg.Path()) {
+		return nil, nil
+	}
 	within, ok := strings.CutPrefix(pass.Pkg.Path(), module)
 	if !ok {
 		return nil, nil

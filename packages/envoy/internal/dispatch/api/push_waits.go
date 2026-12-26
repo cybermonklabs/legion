@@ -25,7 +25,7 @@ type WaitingPair struct {
 
 var pushWaitsScope = `
 	left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = viewer.login
-	where ` + access.OpenClause("viewer.visibility") + ` and ` + inboxsql.InboxListedAsks("$1", "viewer.visibility")
+	where ` + inboxsql.InboxListedAsks("$1", "viewer.visibility")
 
 var pushViewerScope = `viewers as materialized (
 	select arg->>'person' as login, ` + access.ResolveArgumentSQL("arg") + ` as visibility

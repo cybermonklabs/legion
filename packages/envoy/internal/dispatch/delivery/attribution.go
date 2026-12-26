@@ -1,18 +1,15 @@
 package delivery
 
 import (
-	"cmp"
 	"context"
 	"fmt"
-	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/citebody"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -108,27 +105,12 @@ type AttributionInputs struct {
 	HeadRepo          *string
 }
 
-var dispatchTrailer = regexp.MustCompile(`(?im)^[ \t]*dispatch:[ \t]+(.*)$`)
-
-func trailerKeys(text string) []string {
-	keys := distinct.New()
-	addTrailerKeys(keys, text)
-	return keys.List()
-}
-
-func addTrailerKeys(keys *distinct.Strings, text string) {
-	for _, line := range dispatchTrailer.FindAllStringSubmatch(text, -1) {
-		keys.Add(issueKeyCandidate.FindAllString(line[1], -1)...)
-	}
-}
-
 func commitTrailerKeys(messages []string) []string {
-	keys := distinct.New()
-	for _, message := range messages {
-		_, below, _ := strings.Cut(message, "\n")
-		addTrailerKeys(keys, below)
+	belows := make([]string, len(messages))
+	for i, message := range messages {
+		_, belows[i], _ = strings.Cut(message, "\n")
 	}
-	return keys.List()
+	return attributiontext.TrailerKeys(belows...)
 }
 
 type attributionFacts struct {
@@ -138,99 +120,37 @@ type attributionFacts struct {
 	Body           string
 	HeadRef        string
 	CommitMessages []string
+	body           *attributiontext.BodyInputs
 }
 
-var (
-	githubIssuePath     = regexp.MustCompile(`/([\w.-]+)/([\w.-]+)/issues/([1-9][0-9]*)\b`)
-	githubBareReference = regexp.MustCompile(`(?:^|[^\w&/#])#([1-9][0-9]{1,5})\b`)
-)
-
-const (
-	maxHostName   = 253
-	citationReach = 2*maxHostName + 1
-)
-
-func citesGitHubIssue(text string, pathAt int) bool {
-	host := authorityBefore(text, pathAt)
-	if host < 0 {
-		return false
+func (f *attributionFacts) bodyInputs() attributiontext.BodyInputs {
+	if f.body != nil {
+		return *f.body
 	}
-	parsed, err := url.Parse("//" + text[host:])
-	return err == nil && strings.EqualFold(parsed.Hostname(), "github.com") &&
-		parsed.EscapedPath() == text[pathAt:]
+	return attributiontext.ReadBody(f.Repo, f.Body)
 }
 
-func authorityBefore(body string, pathAt int) int {
-	at := pathAt
-	digits := at
-	for digits > 0 && at-digits < maxHostName && isDigitByte(body[digits-1]) {
-		digits--
+func (f *attributionFacts) bodyTrailerLines() []string {
+	if f.body != nil {
+		return f.body.Trailers
 	}
-	if digits < at && digits > 0 && body[digits-1] == ':' {
-		at = digits - 1
-	}
-	start := at
-	for start > 0 && at-start < maxHostName && isHostByte(body[start-1]) {
-		start--
-	}
-	if start == at || at-start >= maxHostName {
-		return -1
-	}
-	return start
-}
-
-func isDigitByte(b byte) bool { return b >= '0' && b <= '9' }
-
-func isHostByte(b byte) bool {
-	return isDigitByte(b) || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '.' || b == '-'
+	return attributiontext.TrailerLines(f.Body)
 }
 
 func attributionInputsFrom(facts attributionFacts) AttributionInputs {
+	body := facts.bodyInputs()
 	titleAndBody := distinct.New()
-	titleAndBody.Add(issueKeyCandidate.FindAllString(facts.Title, -1)...)
-	titleOnly := titleAndBody.List()
-	titleAndBody.Add(issueKeyCandidate.FindAllString(facts.Body, -1)...)
+	titleAndBody.Add(attributiontext.Keys(facts.Title)...)
+	titleAndBody.Add(body.Keys...)
 	return AttributionInputs{
-		TitleOnlyKeys:     titleOnly,
+		TitleOnlyKeys:     attributiontext.Keys(facts.Title),
 		TitleKeys:         titleAndBody.List(),
-		CitedIssues:       citedIssues(facts.Repo, citebody.New(facts.Body, nil)),
-		BranchKeys:        uniqueKeys(strings.ToUpper(facts.HeadRef)),
-		CommitKeys:        uniqueKeys(facts.CommitMessages...),
-		BodyTrailerKeys:   trailerKeys(facts.Body),
+		CitedIssues:       body.Cites,
+		BranchKeys:        attributiontext.Keys(strings.ToUpper(facts.HeadRef)),
+		CommitKeys:        attributiontext.Keys(facts.CommitMessages...),
+		BodyTrailerKeys:   attributiontext.TrailerKeys(body.Trailers...),
 		CommitTrailerKeys: commitTrailerKeys(facts.CommitMessages),
 	}
-}
-
-func uniqueKeys(texts ...string) []string {
-	keys := distinct.New()
-	for _, text := range texts {
-		keys.Add(issueKeyCandidate.FindAllString(text, -1)...)
-	}
-	return keys.List()
-}
-
-func citedIssues(repo string, body citebody.Body) []string {
-	type citation struct {
-		at  int
-		url string
-	}
-	citations := []citation{}
-	for _, match := range body.Find(githubIssuePath) {
-		from := max(0, match[0]-citationReach)
-		if !citesGitHubIssue(body.Span(from, match[1]), match[0]-from) {
-			continue
-		}
-		citations = append(citations, citation{match[0], "https://github.com/" + body.Span(match[2], match[3]) + "/" + body.Span(match[4], match[5]) + "/issues/" + body.Span(match[6], match[7])})
-	}
-	for _, match := range body.Find(githubBareReference) {
-		citations = append(citations, citation{match[2], "https://github.com/" + repo + "/issues/" + body.Span(match[2], match[3])})
-	}
-	slices.SortStableFunc(citations, func(a, b citation) int { return cmp.Compare(a.at, b.at) })
-	urls := distinct.New()
-	for _, c := range citations {
-		urls.Add(c.url)
-	}
-	return urls.List()
 }
 
 type attributionColumns struct {

@@ -20,6 +20,7 @@ const (
 var IssueResolvedFill = CursorFill{
 	name: "issue_resolved", table: "issue_resolved_fill", article: "an",
 	gone:          ErrIssueResolvedProgressGone,
+	doneQuery:     `select public.dispatch_issue_resolved_filled()`,
 	recompute:     `select public.issue_resolved_recompute($1::text[], false)`,
 	beganLine:     issueResolvedFillBeganLine,
 	waitingLine:   issueResolvedFillWaitingLine,

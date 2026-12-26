@@ -23,6 +23,9 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 	seedPeople(t, database, "alice", "bob")
 	createTestProject(t, handler, "PRIV")
 	seedExec(t, database, "PRIV made private", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
+	seedRelationshipHead(t, database, "cybermonklabs/legion", 7, "head-7", "PRIV-7")
+	seedRelationshipHead(t, database, "cybermonklabs/legion", 10, "head-10", "PRIV-7")
+	seedRelationshipHead(t, database, "cybermonklabs/legion", 11, "head-11", "")
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	priority := 1
 	own := deliveryrank.Base{Issue: "PRIV-7", Project: "PRIV", Board: "a0", CreatedAt: day, Private: true}
@@ -41,7 +44,7 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 	later.Mode, later.Waits = mergebot.ModeLand, mergebot.WaitsRulesetNotCutOver
 	later.LeftOut[0].Reason = mergebot.LeftOutStackNotProven
 	later.LeftOut[0].OwnReadiness = "check_not_passed"
-	later.LeftOut = append(later.LeftOut, mergebot.LeftOut{Number: 11, Reason: mergebot.LeftOutStackNotProven, OwnReadiness: "ready"})
+	later.LeftOut = append(later.LeftOut, mergebot.LeftOut{Number: 11, Rank: mergewindow.DeliveryRank{Known: true}, Reason: mergebot.LeftOutStackNotProven, OwnReadiness: "ready"})
 	bot := mergebotstore.New(database.Pool)
 	for _, g := range []mergebot.Group{earlier, later, group("cybermonklabs/legion", day.Add(24*time.Hour)), group("cybermonklabs/other", day.Add(10*time.Hour))} {
 		if recorded, err := bot.RecordGroup(t.Context(), g); err != nil || !recorded {
@@ -84,12 +87,11 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 		t.Fatalf("alice's stack rows = %+v; want #10's failed check and #11's ready marker", got)
 	}
 	hidden, _ := read("bob", query)
-	if !reflect.DeepEqual(ids(hidden), want) || hidden[0].Members[0].Rank != (mergeBotRankV2{Known: true, HasIssue: true}) ||
-		hidden[0].LeftOut[0] != (mergeBotLeftOutV2{Number: 10, Rank: mergeBotRankV2{Known: true, HasIssue: true}, Reason: "check_not_passed"}) {
-		t.Fatalf("bob, who does not see PRIV, read %+v; want the same groups with nothing of PRIV's issue", hidden)
+	if !reflect.DeepEqual(ids(hidden), want) || len(hidden[0].Members) != 0 || len(hidden[0].LeftOut) != 0 {
+		t.Fatalf("bob read %+v; want the same groups without hidden pull request identities", hidden)
 	}
-	if got := hidden[1].LeftOut[0]; got.OwnReadiness != "check_not_passed" || got.Check != "" {
-		t.Fatalf("bob's stack row = %+v; want the readiness reason without the private check", got)
+	if got := hidden[1].LeftOut; len(got) != 1 || got[0].Number != 11 || got[0].OwnReadiness != "ready" {
+		t.Fatalf("bob's stack rows = %+v; want only visible #11's readiness", got)
 	}
 	if none, body := read("alice", "repo=cybermonklabs/legion&day=2026-12-09"); len(none) != 0 || !strings.Contains(body, `"groups":[]`) {
 		t.Fatalf("a day with no group answered %s; want an empty list", body)

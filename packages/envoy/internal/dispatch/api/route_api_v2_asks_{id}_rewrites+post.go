@@ -11,7 +11,7 @@ var plainRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteBodyGive
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree},
+		OwnerRules: []store.OwnerRule{store.OwnerMaintainsDocumentWork, store.OwnerWalksIssueTree},
 		Method:     http.MethodPost, Pattern: "/asks/{id}/rewrites", Auth: authAny,
 		Sight: sightPath,
 		Description: "Rewrite an open question for its reader: answers 202 at once with {ask_id, started, " +

@@ -1,0 +1,586 @@
+package store
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+)
+
+const (
+	readerGrantVersion              = 20261224052013
+	readerGrantFile                 = "20261224052013_dispatch_reader_columns.up.sql"
+	readerTaskRunStartsGrantVersion = 20261226015608
+)
+
+var dispatchReaderNeverRead = []string{
+	"agent_read_tokens.token_hash",
+	"agent_tokens.token_hash",
+	"event_message_ids.message_id_value",
+	"github_connections.access_token",
+	"github_connections.refresh_token",
+	"github_pending_links.nonce",
+	"merge_bot_stagings.first_failure",
+	"passkey_links.token_sha256",
+	"people.refresh_token",
+	"push_deliveries.endpoint",
+	"push_subscriptions.auth",
+	"push_subscriptions.endpoint",
+	"push_subscriptions.p256dh",
+}
+
+const readerColumnCensus = `
+select c.relname || '.' || a.attname, has_column_privilege('dispatch_reader', c.oid, a.attnum, 'SELECT')
+  from pg_class c join pg_namespace n on n.oid = c.relnamespace
+  join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+ where n.nspname = 'public' and c.relkind in ('r', 'p', 'v', 'm', 'f') and not c.relispartition
+   and not exists (select from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')
+ order by 1`
+
+type readerQuerier interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
+func readColumnCensus(t *testing.T, q readerQuerier) map[string]bool {
+	t.Helper()
+	rows, err := q.Query(t.Context(), readerColumnCensus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	columns := make(map[string]bool)
+	for rows.Next() {
+		var name string
+		var readable bool
+		if err := rows.Scan(&name, &readable); err != nil {
+			t.Fatal(err)
+		}
+		columns[name] = readable
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(columns) == 0 {
+		t.Fatal("reader census found no Dispatch columns")
+	}
+	return columns
+}
+
+func unreadColumns(columns map[string]bool) []string {
+	var unread []string
+	for name, readable := range columns {
+		if !readable && !slices.Contains(dispatchReaderNeverRead, name) {
+			unread = append(unread, name)
+		}
+	}
+	slices.Sort(unread)
+	return unread
+}
+
+func readableCredentials(columns map[string]bool) []string {
+	var readable []string
+	for _, name := range dispatchReaderNeverRead {
+		if columns[name] {
+			readable = append(readable, name)
+		}
+	}
+	return readable
+}
+
+func readerSQL(t *testing.T, tx pgx.Tx, sql string) {
+	t.Helper()
+	if _, err := tx.Exec(t.Context(), sql); err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+}
+
+func readerTx(t *testing.T, st *Store) pgx.Tx {
+	t.Helper()
+	tx, err := st.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) })
+	return tx
+}
+
+func readerProbeRole(t *testing.T, tx pgx.Tx) string {
+	t.Helper()
+	role := pgx.Identifier{"dispatch_reader_probe_" + strings.ReplaceAll(uuid.NewString(), "-", "")}.Sanitize()
+	readerSQL(t, tx, "create role "+role+" nologin")
+	readerSQL(t, tx, "grant "+role+" to current_user with set true, inherit false")
+	readerSQL(t, tx, "grant dispatch_reader to "+role+" with inherit true, set false")
+	return role
+}
+
+func readAs(t *testing.T, tx pgx.Tx, role, query string) error {
+	t.Helper()
+	child, err := tx.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = child.Rollback(t.Context()) }()
+	readerSQL(t, child, "set local role "+role)
+	rows, err := child.Query(t.Context(), query)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+	}
+	rows.Close()
+	return rows.Err()
+}
+
+func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
+	t.Parallel()
+	st := openMigratedTestStore(t, migrationBefore(t, messageIDReaderCompanionVersion))
+	historical := migrationSubset(t, migrationFiles, func(version int) bool {
+		return version <= readerGrantVersion && version != messageIDReaderCompanionVersion
+	})
+	if err := st.migrate(t.Context(), historical); err != nil {
+		t.Fatal(err)
+	}
+	tx := readerTx(t, st)
+	columns := readColumnCensus(t, tx)
+	if unread := unreadColumns(columns); len(unread) > 0 {
+		t.Errorf("reader cannot read %v at the cutover; name non-secret columns in the grant migration", unread)
+	}
+	if !columns["schema_migrations.version"] {
+		t.Error("reader cannot read schema_migrations.version after the runner's migrate")
+	}
+	companionColumns := []string{
+		"event_message_ids.event_id",
+		"event_message_ids.message_id_form",
+		"event_message_ids.message_id_value",
+	}
+	t.Run("historical fixture without the companion", func(t *testing.T) {
+		for _, name := range companionColumns {
+			if _, exists := columns[name]; exists {
+				t.Errorf("companion-absent historical fixture contains %s", name)
+			}
+		}
+		for _, name := range dispatchReaderNeverRead {
+			if name == "passkey_links.token_sha256" || name == "event_message_ids.message_id_value" {
+				continue
+			}
+			if _, exists := columns[name]; !exists {
+				t.Errorf("historical census did not find withheld column %s", name)
+			}
+		}
+	})
+	t.Run("companion present", func(t *testing.T) {
+		child, err := tx.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = child.Rollback(context.WithoutCancel(t.Context())) }()
+		readerSQL(t, child, messageIDReaderCompanionSQL(t))
+		present := readColumnCensus(t, child)
+		for _, name := range companionColumns {
+			if _, exists := present[name]; !exists {
+				t.Errorf("companion-present fixture omits %s", name)
+			}
+		}
+		for _, name := range dispatchReaderNeverRead {
+			if _, exists := present[name]; !exists && name != "passkey_links.token_sha256" {
+				t.Errorf("companion-present census did not find withheld column %s", name)
+			}
+		}
+		if unread := unreadColumns(present); len(unread) > 0 {
+			t.Errorf("reader cannot read %v with the companion; name non-secret columns in their migration", unread)
+		}
+		if !present["event_message_ids.event_id"] || !present["event_message_ids.message_id_form"] {
+			t.Error("companion-present fixture does not grant both safe columns")
+		}
+		if present["event_message_ids.message_id_value"] {
+			t.Error("companion-present fixture grants the private value")
+		}
+		if got := readableCredentials(present); len(got) > 0 {
+			t.Errorf("reader can read credentials %v with the companion", got)
+		}
+	})
+	if got := readableCredentials(columns); len(got) > 0 {
+		t.Errorf("reader can read credentials %v", got)
+	}
+	readerSQL(t, tx, "grant select (token_hash) on agent_tokens to dispatch_reader")
+	if got := readableCredentials(readColumnCensus(t, tx)); !slices.Equal(got, []string{"agent_tokens.token_hash"}) {
+		t.Errorf("control: census found readable credentials %v, want agent_tokens.token_hash alone", got)
+	}
+}
+
+func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
+	t.Parallel()
+	headColumns := []string{
+		"commit_keys_head",
+		"commit_keys_base",
+		"commit_keys",
+		"commit_trailer_keys",
+		"commit_keys_version",
+		"read_inputs_digest",
+	}
+	headRead := "select " + strings.Join(headColumns, ", ") + " from public.pull_request_heads limit 1"
+	for _, history := range []struct {
+		name string
+		open func(*testing.T) *Store
+	}{
+		{name: "fresh version order", open: func(t *testing.T) *Store {
+			before := migrationBefore(t, readerGrantVersion)
+			st := openMigratedTestStore(t, before)
+			applyAbove(t, st, migratedTemplates.migrations(t), before, migrationBefore(t, readerTaskRunStartsGrantVersion))
+			if err := st.MigrateThrough(t.Context(), migrationBefore(t, readerTaskRunStartsGrantVersion)); err != nil {
+				t.Fatal(err)
+			}
+			tx := readerTx(t, st)
+			wantUnread := []string{
+				"artifact_version_forms.task_run_starts",
+				"pull_request_heads.commit_keys",
+				"pull_request_heads.commit_keys_base",
+				"pull_request_heads.commit_keys_head",
+				"pull_request_heads.commit_keys_version",
+				"pull_request_heads.commit_trailer_keys",
+				"pull_request_heads.read_inputs_digest",
+			}
+			if unread := unreadColumns(readColumnCensus(t, tx)); !slices.Equal(unread, wantUnread) {
+				t.Errorf("before the additive grant the census finds %v unread, want %v", unread, wantUnread)
+			}
+			role := readerProbeRole(t, tx)
+			if err := readAs(t, tx, role, "select task_run_starts from public.artifact_version_forms limit 1"); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+				t.Errorf("before the additive grant, read task_run_starts as a member of dispatch_reader: %v, want permission denied", err)
+			}
+			if err := readAs(t, tx, role, headRead); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+				t.Errorf("before the additive grant, %s as a member of dispatch_reader: %v, want permission denied", headRead, err)
+			}
+			if err := tx.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.Migrate(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			return st
+		}},
+		{name: "deployed cutover late", open: func(t *testing.T) *Store {
+			st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
+			migrateSubset(t, t.Context(), st, migrationFiles, func(version int) bool {
+				switch version {
+				case 20261224115352, 20261224144057, 20261225110123, 20261225111033:
+					return true
+				default:
+					return false
+				}
+			})
+			if err := st.MigrateThrough(t.Context(), readerGrantVersion); err != nil {
+				t.Fatal(err)
+			}
+			tx := readerTx(t, st)
+			role := readerProbeRole(t, tx)
+			if err := readAs(t, tx, role, "select task_run_starts from public.artifact_version_forms limit 1"); err != nil {
+				t.Errorf("after the late cutover, read task_run_starts as a member of dispatch_reader: %v", err)
+			}
+			if err := readAs(t, tx, role, headRead); err != nil {
+				t.Errorf("after the late cutover, %s as a member of dispatch_reader: %v", headRead, err)
+			}
+			if err := tx.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.Migrate(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			return st
+		}},
+	} {
+		t.Run(history.name, func(t *testing.T) {
+			tx := readerTx(t, history.open(t))
+			columns := readColumnCensus(t, tx)
+			if unread := unreadColumns(columns); len(unread) > 0 {
+				t.Errorf("reader cannot read %v on the newest schema", unread)
+			}
+			if got := readableCredentials(columns); len(got) > 0 {
+				t.Errorf("reader can read credentials %v", got)
+			}
+			role := readerProbeRole(t, tx)
+			const query = "select task_run_starts from public.artifact_version_forms limit 1"
+			if err := readAs(t, tx, role, query); err != nil {
+				t.Errorf("%s as a member of dispatch_reader: %v", query, err)
+			}
+			if err := readAs(t, tx, role, headRead); err != nil {
+				t.Errorf("%s as a member of dispatch_reader: %v", headRead, err)
+			}
+			t.Run("missing safe-column grant", func(t *testing.T) {
+				child, err := tx.Begin(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = child.Rollback(context.WithoutCancel(t.Context())) }()
+				readerSQL(t, child, "revoke select (task_run_starts) on artifact_version_forms from dispatch_reader")
+				if unread := unreadColumns(readColumnCensus(t, child)); !slices.Equal(unread, []string{"artifact_version_forms.task_run_starts"}) {
+					t.Errorf("control: with task_run_starts ungranted the census finds %v, want artifact_version_forms.task_run_starts alone", unread)
+				}
+				if err := readAs(t, child, role, query); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+					t.Errorf("control: %s as a member of dispatch_reader: %v, want permission denied", query, err)
+				}
+				readerSQL(t, child, query)
+			})
+			for _, column := range headColumns {
+				t.Run("missing "+column+" grant", func(t *testing.T) {
+					child, err := tx.Begin(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() { _ = child.Rollback(context.WithoutCancel(t.Context())) }()
+					readerSQL(t, child, "revoke select ("+column+") on public.pull_request_heads from dispatch_reader")
+					wantUnread := []string{"pull_request_heads." + column}
+					if unread := unreadColumns(readColumnCensus(t, child)); !slices.Equal(unread, wantUnread) {
+						t.Errorf("control: with %s ungranted the census finds %v, want %v", column, unread, wantUnread)
+					}
+					query := "select " + column + " from public.pull_request_heads limit 1"
+					if err := readAs(t, child, role, query); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+						t.Errorf("control: %s as a member of dispatch_reader: %v, want permission denied", query, err)
+					}
+					readerSQL(t, child, query)
+				})
+			}
+			if _, exists := columns["agent_tokens.token_hash"]; !exists {
+				t.Fatal("census cannot see the credential used for the control")
+			}
+			readerSQL(t, tx, "grant select (token_hash) on agent_tokens to public")
+			if got := readableCredentials(readColumnCensus(t, tx)); !slices.Equal(got, []string{"agent_tokens.token_hash"}) {
+				t.Errorf("control: census found readable credentials %v, want agent_tokens.token_hash alone", got)
+			}
+		})
+	}
+}
+
+const readerWideGrants = `
+select coalesce(string_agg(g, ', ' order by g), '') from (
+  select format('table %s', c.oid::regclass) as g
+    from pg_class c join pg_namespace n on n.oid = c.relnamespace
+   where n.nspname = 'public' and c.relkind in ('r', 'p', 'v', 'm', 'f')
+     and not exists (select from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')
+     and has_table_privilege('dispatch_reader', c.oid, 'SELECT')
+  union all
+  select format('default %s', d.defaclobjtype)
+    from pg_default_acl d cross join lateral aclexplode(d.defaclacl) x
+   where x.grantee = 'dispatch_reader'::regrole
+) wide`
+
+func TestTheReadRoleMigrationEndsTheFormerGrants(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
+	if _, err := st.Pool.Exec(ctx, `
+		do $$ begin
+		  if to_regrole('dispatch_reader') is null then create role dispatch_reader nologin; end if;
+		exception when duplicate_object or unique_violation then null; end $$;
+		grant select on all tables in schema public to dispatch_reader;
+		alter default privileges grant select on tables to dispatch_reader;
+		alter default privileges grant usage on schemas to dispatch_reader;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	asReader := func(query string) string {
+		t.Helper()
+		tx := readerTx(t, st)
+		readerSQL(t, tx, "set local role "+readerProbeRole(t, tx))
+		var got string
+		if err := tx.QueryRow(ctx, query).Scan(&got); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := asReader(readerLiveCheck); strings.HasPrefix(got, "0|") || !strings.HasSuffix(got, "|true") {
+		t.Fatalf("control: before the migration a member of dispatch_reader reads %s through the live check, want table privileges and column privileges", got)
+	}
+	before := readText(t, st, readerWideGrants)
+	for _, want := range []string{"table issues", "default r", "default n"} {
+		if !strings.Contains(before, want) {
+			t.Fatalf("control: the former grants read %q, want %q among them", before, want)
+		}
+	}
+	if err := st.MigrateThrough(ctx, readerGrantVersion); err != nil {
+		t.Fatal(err)
+	}
+	if after := readText(t, st, readerWideGrants); after != "" {
+		t.Errorf("after the migration dispatch_reader still holds %s", after)
+	}
+	if got := asReader(readerLiveCheck); got != "0|true" {
+		t.Errorf("after the migration a member of dispatch_reader reads %s through the live check, want 0|true", got)
+	}
+	if got := readText(t, st, `select concat_ws('|',
+		has_column_privilege('dispatch_reader', 'public.agent_tokens', 'token_hash', 'SELECT'),
+		has_column_privilege('dispatch_reader', 'public.issues', 'title', 'SELECT'))`); got != "f|t" {
+		t.Errorf("token_hash|title readable = %s, want f|t", got)
+	}
+	tx := readerTx(t, st)
+	role := readerProbeRole(t, tx)
+	readerSQL(t, tx, "create table planted_reader_table (client_secret text)")
+	if err := readAs(t, tx, role, "select client_secret from planted_reader_table"); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+		t.Errorf("a table made after the migration reads %v to a member of dispatch_reader, want permission denied", err)
+	}
+}
+
+const readerLiveCheck = `select (select count(*) from information_schema.table_privileges where grantee = 'dispatch_reader')::text
+	|| '|' || (select count(*) > 0 from information_schema.column_privileges where grantee = 'dispatch_reader')::text`
+
+func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
+	t.Parallel()
+	st := openEmptyTestStore(t)
+	if err := st.MigrateForServing(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	tx := readerTx(t, st)
+	role := readerProbeRole(t, tx)
+	readerSQL(t, tx, "revoke usage on schema public from public")
+	for _, query := range []string{
+		"select max(heartbeat_at), now() from public.server_processes",
+		"select pg_database_size(current_database())",
+		"select max(version), max(applied_at) from public.schema_migrations",
+		"select type, count(*) from public.events group by type limit 1",
+		"select * from public.issues limit 1",
+		"select id, owner, name, prefix, scopes, projects, created_at, last_used_at, revoked_at from public.agent_tokens limit 1",
+		"select id, owner, name, prefix, scopes, created_at, last_used_at, revoked_at from public.agent_read_tokens limit 1",
+		"select email, name, sub, member_kind, signed_in_at, confirmed_at, signin_epoch from public.people limit 1",
+		"select issuer, subject, state, github_user_id, github_login, access_expires_at, refresh_expires_at from public.github_connections limit 1",
+		"select person, issuer, subject, created_at, consumed_at from public.github_pending_links limit 1",
+		"select login, origin, device_label, created_at from public.push_subscriptions limit 1",
+		"select ok, error, read_at from public.legion_reads order by read_at desc, id desc limit 1",
+		"select from_kind, from_id, kind, to_kind, to_id from public.graph_edges limit 1",
+		"select count(*) from public.meaning_vectors",
+		"select exists (select from public.embeddings where kind = 'issue' and embedding is not null and model is distinct from 'x')",
+		"select repo, number, head_sha, state, merged_at from public.pull_request_heads order by event_at desc limit 5",
+		"select issue_key, verdict, created_at from public.check_results order by created_at desc limit 5",
+		"select pg_total_relation_size('public.events'), pg_relation_size('public.issues')",
+		"select relid, last_autovacuum from pg_catalog.pg_stat_user_tables limit 1",
+		"select * from public.answer_agreements limit 1",
+		"select repo, id, group_id, verdict, started_at, ended_at from public.merge_bot_stagings limit 1",
+	} {
+		if err := readAs(t, tx, role, query); err != nil {
+			t.Errorf("%s as a member of dispatch_reader: %v", query, err)
+		}
+	}
+	readerSQL(t, tx, "alter table projects add column new_secret text")
+	readerSQL(t, tx, "alter table schema_migrations add column new_secret text")
+	readerSQL(t, tx, "create table planted_reader_table (value text)")
+	for _, query := range []string{
+		"select new_secret from projects",
+		"select * from projects",
+		"select new_secret from schema_migrations",
+		"select count(*) from planted_reader_table",
+		"select endpoint from push_deliveries",
+		"select auth from push_subscriptions",
+		"select p256dh from push_subscriptions",
+		"select token_hash from agent_tokens",
+	} {
+		if err := readAs(t, tx, role, query); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+			t.Errorf("%s as a member of dispatch_reader: %v, want permission denied", query, err)
+		}
+		readerSQL(t, tx, query)
+	}
+}
+
+func TestTheRunnerGrantsTheReadRoleTheVersionTable(t *testing.T) {
+	t.Parallel()
+	st := openEmptyTestStore(t)
+	migrateAbove(t, st, 0, readerGrantVersion)
+	columns := []string{"version", "applied_at", "name", "checksum", "applied_checksum"}
+	tx := readerTx(t, st)
+	role := readerProbeRole(t, tx)
+	for _, column := range columns {
+		query := "select " + column + " from schema_migrations limit 0"
+		if err := readAs(t, tx, role, query); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+			t.Fatalf("after applying the migration files alone, %s as a member of dispatch_reader: %v, want permission denied", query, err)
+		}
+	}
+	if err := readAs(t, tx, role, "select kind from component_depends limit 0"); err != nil {
+		t.Fatalf("after applying the migration files alone, read component_depends.kind as a member of dispatch_reader: %v", err)
+	}
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool.Exec(t.Context(), "alter table schema_migrations add column future_column text"); err != nil {
+		t.Fatalf("add a column outside the runner's grant list: %v", err)
+	}
+	if err := st.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	tx = readerTx(t, st)
+	role = readerProbeRole(t, tx)
+	query := "select " + strings.Join(columns, ", ") + " from schema_migrations limit 0"
+	if err := readAs(t, tx, role, query); err != nil {
+		t.Errorf("after the runner's migrate, %s as a member of dispatch_reader: %v", query, err)
+	}
+	if err := readAs(t, tx, role, "select future_column from schema_migrations limit 0"); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+		t.Errorf("after the runner's migrate, read future_column as a member of dispatch_reader: %v, want permission denied", err)
+	}
+	if wide := readText(t, st, readerWideGrants); wide != "" {
+		t.Errorf("after the runner's grant, dispatch_reader holds %s", wide)
+	}
+}
+
+func TestABootWithTheVersionTableGrantedWritesNoCatalogRow(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := OpenLatestMigratedTestStore(t)
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const rows = `select string_agg(a.attname || '=' || a.xmin::text, ' ' order by a.attnum)
+		from pg_attribute a where a.attrelid = 'schema_migrations'::regclass and a.attnum > 0 and not a.attisdropped`
+	before := readText(t, st, rows)
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if after := readText(t, st, rows); after != before {
+		t.Errorf("a migrate with nothing to apply rewrote the version table's column rows: before %s, after %s", before, after)
+	}
+	if _, err := st.Pool.Exec(ctx, "revoke select (version) on schema_migrations from dispatch_reader"); err != nil {
+		t.Fatal(err)
+	}
+	revoked := readText(t, st, rows)
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if again := readText(t, st, rows); again == revoked {
+		t.Errorf("control: with version's grant taken away, the next migrate wrote no column row (%s)", again)
+	}
+	if got := readText(t, st, "select has_column_privilege('dispatch_reader', 'schema_migrations', 'version', 'SELECT')::text"); got != "true" {
+		t.Errorf("control: after the next migrate dispatch_reader reads version: %s", got)
+	}
+}
+
+func TestEachRankHistoryEndsWithTheReadRolesColumns(t *testing.T) {
+	t.Parallel()
+	for _, first := range []bool{false, true} {
+		t.Run(map[bool]string{false: "the setting never run", true: "the column's first text run"}[first], func(t *testing.T) {
+			t.Parallel()
+			st := openBeforeTheRankOrderSetting(t, first)
+			if err := st.Migrate(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			tx := readerTx(t, st)
+			columns := readColumnCensus(t, tx)
+			if unread := unreadColumns(columns); len(unread) > 0 {
+				t.Errorf("reader cannot read %v after the history's migrate", unread)
+			}
+			if got := readableCredentials(columns); len(got) > 0 {
+				t.Errorf("reader can read credentials %v", got)
+			}
+			if _, legacy := columns["projects.rank_order"]; legacy != first {
+				t.Fatalf("projects.rank_order exists = %v, want %v", legacy, first)
+			}
+			if !first {
+				return
+			}
+			readerSQL(t, tx, "revoke select (rank_order) on projects from dispatch_reader")
+			if unread := unreadColumns(readColumnCensus(t, tx)); !slices.Equal(unread, []string{"projects.rank_order"}) {
+				t.Errorf("control: with rank_order's grant taken away the census finds %v, want projects.rank_order alone", unread)
+			}
+		})
+	}
+}

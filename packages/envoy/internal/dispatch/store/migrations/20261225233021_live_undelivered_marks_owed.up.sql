@@ -9,6 +9,14 @@ create table public.live_undelivered_marks_owed (
 );
 create index live_undelivered_marks_owed_due on public.live_undelivered_marks_owed (next_attempt_at, id);
 
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (id, message_id, next_attempt_at) on public.live_undelivered_marks_owed to dispatch_reader;
+  end if;
+end
+$$;
+
 alter table only public.live_undelivered_marks_owed enable row level security;
 create policy dispatch_row_security on public.live_undelivered_marks_owed to dispatch_app using (false) with check (false);
 create policy dispatch_other_roles on public.live_undelivered_marks_owed using (not (select public.dispatch_request_role()));

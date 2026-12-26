@@ -1,0 +1,5 @@
+kind: Fixed
+body: The limited Dispatch reader keeps the event message-ID companion's private value unavailable while retaining its approved nonsecret column reads.
+time: 2026-12-26T02:04:00Z
+custom:
+  Issue: INFRA-10022

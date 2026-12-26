@@ -218,6 +218,10 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		writeError(w, r, apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
 		return
 	}
+	r, ok := s.prepareRecipientRequest(w, r, parties.targets)
+	if !ok {
+		return
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -281,15 +285,24 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := queueExec(ledger, `
-		update comments
-		set body = $2, edited_at = $3
-		where id = $1
-	`, comment.ID, input.Body, editedAt); err != nil {
+	previousBody := comment.Body
+	history, err := postBodyHistoryStep(refs.ItemComment, comment.ID, previousBody, actor)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	previousBody := comment.Body
+	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
+		if err := history(b); err != nil {
+			return err
+		}
+		b.Queue("", `
+			update comments set body = $2, edited_at = $3 where id = $1
+		`, comment.ID, input.Body, editedAt)
+		return nil
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	comment.Body = input.Body
 	comment.EditedAt = timestampPtr(&editedAt)
 	comment.Mentions = allMentions
@@ -306,10 +319,6 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			s.writeHandlerError(w, r, err)
 			return
 		}
-	}
-	if err := queuePostBodyHistory(ledger, refs.ItemComment, comment.ID, previousBody, actor); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
 	}
 	referenceChanges, err := s.queueEditedItemReferences(r.Context(), tx, ledger, comment.Author, refs.ItemComment, comment.ID, previousBody, comment.Body, editedAt, carried)
 	if carriedErr := (*itemblocks.CarriedError)(nil); errors.As(err, &carriedErr) {
@@ -356,6 +365,16 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	var intentIDs []string
 	if len(addedMentions) > 0 {
 		if err := queueMentionIntents(ledger, comment, addedMentions, &intentIDs); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		targets := make([]string, len(addedMentions))
+		for index, mention := range addedMentions {
+			targets[index] = mention.Target
+		}
+		if err := ledger.AfterWrites(func(*store.WriteBatch) error {
+			return s.refuseStoredRecipients(r.Context(), tx, "comments", comment.ID, targets, "be mentioned on this comment")
+		}); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -423,9 +442,17 @@ func planCommentChangedForRun(ctx context.Context, tx pgx.Tx, comment model.Comm
 	if store.RunOf(ctx) == "" {
 		return graphstore.Uncaused{}, nil
 	}
-	stored, project, parties, err := graphstore.CommentScopeOf(ctx, tx, comment.ID, comment.IssueKey, comment.ArtifactID)
-	if err != nil || !stored {
+	var stored bool
+	var project string
+	var parties []string
+	if err := tx.QueryRow(ctx, `
+		select node_kind is not null, coalesce(project_key, ''), coalesce(parties, '{}'::text[])
+		from comments where id = $1
+	`, comment.ID).Scan(&stored, &project, &parties); err != nil {
 		return graphstore.Uncaused{}, err
+	}
+	if !stored {
+		return graphstore.Uncaused{}, nil
 	}
 	return graphstore.PlanChangedForRun(ctx, at, by, func() (graphstore.Node, error) {
 		node, _ := graphstore.CommentFacts(nil, comment.ID, comment.Author, comment.CreatedAt, graphstore.NoEvent, "", "", project, parties)
@@ -487,12 +514,44 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	defer tx.Rollback(r.Context())
+	mutation := goingMutation(r.Context())
+	if err := mutation.prepareIssueWrite(r.Context(), tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	comment, err := s.lockedComment(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	var keep func(context.Context, pgx.Tx) error
+	if mutation != nil {
+		effect := mutation.reject
+		if action != "reject" || effect == nil || effect.Comment != comment.ID ||
+			comment.IssueKey == nil || *comment.IssueKey != effect.Item {
+			s.writeHandlerError(w, r, errGoingMutation)
+			return
+		}
+		keep = func(ctx context.Context, tx pgx.Tx) error {
+			return mutation.keep(ctx, tx, nil, http.StatusOK)
+		}
+		if comment.DeletedAt != nil || comment.Resolved || comment.Suggestion == nil ||
+			comment.Suggestion.Accepted != nil || comment.Anchor == nil || comment.Anchor.Orphaned {
+			mutation.keptRejection()
+			if err := ledger.CommitReading(r.Context(), keep); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+			return
+		}
+		if comment.Anchor.ArtifactID != effect.Artifact || comment.Anchor.MarkID != comment.ID {
+			s.writeHandlerError(w, r, errGoingMutation)
+			return
+		}
+		documentCtx = docs.WithReplacementRejection(documentCtx)
 	}
 	artifactName, err := s.commentArtifactName(r.Context(), tx, comment)
 	if err != nil {
@@ -571,9 +630,21 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 				markErr = s.deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor)
 			}
 			if markErr != nil {
+				if mutation != nil && errors.Is(markErr, docs.ErrSuggestionNoLongerReplacement) {
+					mutation.keptRejection()
+					if err := ledger.CommitReading(r.Context(), keep); err != nil {
+						s.writeHandlerError(w, r, err)
+						return
+					}
+					WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+					return
+				}
 				if !errors.Is(markErr, docs.ErrAnchorOrphaned) {
 					s.writeHandlerError(w, r, markErr)
 					return
+				}
+				if mutation != nil {
+					mutation.keptRejection()
 				}
 				changed := !comment.Anchor.Orphaned
 				if err := recordOrphanedCommentAnchor(ledger, &comment); err != nil {
@@ -587,7 +658,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 						return
 					}
 				}
-				if err := ledger.Commit(r.Context()); err != nil {
+				if err := ledger.CommitReading(r.Context(), keep); err != nil {
 					s.writeHandlerError(w, r, err)
 					return
 				}
@@ -693,7 +764,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := ledger.Commit(r.Context()); err != nil {
+	if err := ledger.CommitReading(r.Context(), keep); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

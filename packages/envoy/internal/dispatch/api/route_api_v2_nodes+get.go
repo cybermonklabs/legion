@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/nodes", Auth: authAny, Versions: onlyV2,
-		Sight: sightUntilPrivate,
+		Sight: sightFiltered,
 		Read:  declaredRead("GET /api/v1/people/{login}/nodes"),
 		Description: "The nodes of one person, newest first, read from the node and tuple store across projects: " +
 			"what they wrote and what reached a session of theirs. person=<login> names the person and is required " +

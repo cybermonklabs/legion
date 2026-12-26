@@ -44,7 +44,7 @@ func (s *server) createDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !human {
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -58,12 +58,25 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	message, err := s.loadMessage(r.Context(), s.deps.Store.Pool, "", r.PathValue("id"))
-	if err != nil || message.Target == nil {
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && message.Target == nil {
 		writeError(w, r, apicode.MessageNotFound, "message not found")
+		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if message.DeletedAt != nil {
 		s.writeHandlerError(w, r, deletedPostError(refs.ItemMessage))
+		return
+	}
+	if prepared, ok := s.prepareRecipientRequest(w, r, []string{*message.Target}); !ok {
+		return
+	} else {
+		r = prepared
+	}
+	if err := s.refuseStoredRecipients(r.Context(), s.deps.Store.Pool, "messages", message.ID, []string{*message.Target}, "receive this message"); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	var attempt model.MessageDelivery
@@ -244,8 +257,12 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 	}
 	ctx := r.Context()
 	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", r.PathValue("id"))
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.MessageNotFound, "message not found")
+		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{token: token})
@@ -535,6 +552,9 @@ func (s *server) recordPendingMessageDelivery(
 	if err := retry(ctx, tx, pending, failed); err != nil {
 		return err
 	}
+	if err := s.refuseStoredRecipients(ctx, tx, "messages", message.ID, []string{target}, "receive this message"); err != nil {
+		return err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
@@ -636,7 +656,6 @@ type messageReplyPlan struct {
 	replyRowPlan
 	block *namedBlock
 	body  string
-	node  graphstore.Uncaused
 }
 
 func (s *server) planMessageReply(
@@ -656,9 +675,6 @@ func (s *server) planMessageReply(
 		return plan, err
 	}
 	var err error
-	if plan.node, err = planMessageNode(ctx, tx, plan.id, message.IssueKey, &message.ID, who, message.Target, plan.createdAt); err != nil {
-		return plan, err
-	}
 	plan.changes, plan.write, err = s.planPendingItem(
 		ctx, tx, who, refs.ItemMessage, plan.id, plan.body, refs.PendingSource{IssueKey: message.IssueKey},
 		plan.createdAt, message.IssueKey != nil, nil,
@@ -748,8 +764,12 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	defer tx.Rollback(r.Context())
 	message, err := s.loadMessage(r.Context(), tx, "", r.PathValue("id"))
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.MessageNotFound, "message not found")
+		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if message.IssueKey != nil {
@@ -787,8 +807,12 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		select `+messageDeliveryColumns+`
 		from message_deliveries where message_id = $1 and attempt = $2 for update
 	`, message.ID, input.Attempt))
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
+		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if kept.takes(messageTarget(message.Target), attempt.SessionID, attempt.State, actor.ID) {
@@ -871,10 +895,15 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	case input.Error != nil && attempt.State == "failed":
 		response = attempt
 	case input.Error != nil:
+		errorAuthor, err := json.Marshal(actor)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		updated, err := scanMessageDelivery(tx.QueryRow(r.Context(), `
-			update message_deliveries set state = 'failed', error = $3 where message_id = $1 and attempt = $2
+			update message_deliveries set state = 'failed', error = $3, error_author = $4 where message_id = $1 and attempt = $2
 			returning `+messageDeliveryColumns,
-			message.ID, input.Attempt, *input.Error,
+			message.ID, input.Attempt, *input.Error, errorAuthor,
 		))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -1015,7 +1044,6 @@ func (s *server) insertSessionReply(
 	quote, occurrence := replyQuote(plan.replyBlock)
 	var reply model.Message
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		graphstore.QueueNodes(b, plan.node)
 		b.Queue("", `
 			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
@@ -1029,12 +1057,19 @@ func (s *server) insertSessionReply(
 	}); err != nil {
 		return model.Message{}, model.Event{}, err
 	}
+	messageNode, err := planMessageNode(ctx, tx, reply.ID, reply.IssueKey, reply.InReplyTo, actor, reply.Target, reply.CreatedAt)
+	if err != nil {
+		return model.Message{}, model.Event{}, err
+	}
 	reply.ReplyBlock = plan.replyBlock
 	replyParent := messageReplyParentOf(parent)
 	if plan.block != nil {
 		replyParent.ReplyBody = messageReplyPreview(plan.block.excerpt)
 	}
-	if err := store.RunWrite(ctx, tx, plan.write); err != nil {
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		graphstore.QueueNodes(b, messageNode)
+		return plan.write(b)
+	}); err != nil {
 		return model.Message{}, model.Event{}, err
 	}
 	thread, err := replyParent.thread(ctx, tx)
@@ -1046,7 +1081,7 @@ func (s *server) insertSessionReply(
 	if err != nil {
 		return model.Message{}, model.Event{}, err
 	}
-	event, err := s.appendCausingEvent(ctx, tx, messageEvent(reply, "message.answered", actor, payload), plan.node)
+	event, err := s.appendCausingEvent(ctx, tx, messageEvent(reply, "message.answered", actor, payload), messageNode)
 	if err != nil {
 		return model.Message{}, model.Event{}, err
 	}

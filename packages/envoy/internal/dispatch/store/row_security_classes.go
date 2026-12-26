@@ -96,7 +96,9 @@ type RowSecurityTable struct {
 	// Surface identifies the work surface that owns the relation; it does not decide access.
 	Surface string
 	// Activated says the surface's migration installs this relation's row-security contract.
-	Activated bool
+	Activated       bool
+	RetainedComment bool
+	ParentGuard     bool
 }
 
 // Keyed says whether the table's class requires a project or owner key on each row.
@@ -375,7 +377,7 @@ var RowSecurityClasses = RowSecurityList{
 	"search_term_stats":             {Class: RowSecurityProject},
 	"search_term_totals":            {Class: RowSecurityProject},
 	"search_text_versions":          {Class: RowSecurityProject},
-	"search_text_versions_spec":     {Class: RowSecurityProject, Parents: from{issueOf("id")}, Unkeyed: true},
+	"search_text_versions_spec":     {Class: RowSecurityProject, Parents: from{requiredRowOf("search_text_versions", "p.kind = 'issue' and p.id = t.id and p.event_seq = t.event_seq", "true")}, Unkeyed: true},
 	"spec_check_results":            {Class: RowSecurityProject},
 	"spec_check_run_reads":          {Class: RowSecurityProject},
 	"spec_sources":                  {Class: RowSecurityProject},
@@ -438,9 +440,11 @@ var RowSecurityClasses = RowSecurityList{
 	"embedding_window_states":        {Class: RowSecurityLink, Parents: windowOwnerOf("owner_key"), Owner: deploymentOwned, Targets: secondProjectsOf(windowOwnerOf("owner_key")), EachTarget: true},
 	"embeddings":                     {Class: RowSecurityLink, Parents: windowOwnerOf("id"), Owner: deploymentOwned, Targets: secondProjectsOf(windowOwnerOf("id")), EachTarget: true},
 	"going_events":                   {Class: RowSecurityLink, Parents: from{requiredRowOf("going_requests", `p.id = t.request_id`, "true")}, Targets: secondProjectsOf(from{rowOf("going_requests", `p.id = t.request_id`)}), EachTarget: true},
+	"going_plan_landings":            {Class: RowSecurityLink, Parents: from{requiredRowOf("going_plan_rows", `p.run_id = t.run_id and p.plan = t.plan and p.row = t.row`, "true")}, Targets: from{secondProjectOf(rowOf("going_plan_rows", `p.run_id = t.run_id and p.plan = t.plan and p.row = t.row`)), copiedRowOf(rowOf("going_plan_rows", `p.run_id = t.run_id and p.plan = t.plan and p.row = t.row`)), copiedRowOf(secondProjectOf(rowOf("going_plan_rows", `p.run_id = t.run_id and p.plan = t.plan and p.row = t.row`)))}, EachTarget: true, CopyChanges: []string{"run_id", "plan", "row"}},
 	"going_plan_rows":                {Class: RowSecurityLink, Parents: from{requiredRowOf("going_plans", `p.run_id = t.run_id and p.plan = t.plan`, "true")}, Targets: secondProjectsOf(from{rowOf("going_plans", `p.run_id = t.run_id and p.plan = t.plan`)}), EachTarget: true},
 	"going_plans":                    {Class: RowSecurityLink, Parents: from{requiredRowOf("going_runs", `p.id = t.run_id`, "true")}, Targets: secondProjectsOf(from{rowOf("going_runs", `p.id = t.run_id`)}), EachTarget: true},
 	"going_request_posts":            {Class: RowSecurityLink, Parents: from{requiredRowOf("going_requests", `p.id = t.request_id`, "true")}, Targets: copiedRowsOf(from{commentOf("comment_id"), messageOf("message_id"), secondProjectOf(commentOf("comment_id")), secondProjectOf(messageOf("message_id"))}), EachTarget: true, Changes: from{rowOf("going_requests", `p.id = t.request_id`)}},
+	"going_request_sources":          {Class: RowSecurityLink, Parents: from{requiredRowOf("going_requests", `p.id = t.request_id`, "true")}, Targets: secondProjectsOf(from{rowOf("going_requests", `p.id = t.request_id`)}), EachTarget: true},
 	"going_requests":                 {Class: RowSecurityLink, Parents: from{requiredRowOf("projects", `p.key = t.project`, "nullif(t.project, '') is not null")}, Owner: actorOwner("author"), Writer: true, WriterActor: "t.author", Targets: copiedRowsOf(from{secondProjectOf(rowOf("going_request_posts", `p.request_id = t.id`))}), EachTarget: true},
 	"going_run_events":               {Class: RowSecurityLink, Parents: from{requiredRowOf("going_runs", `p.id = t.run_id`, "true")}, Targets: secondProjectsOf(from{rowOf("going_runs", `p.id = t.run_id`)}), EachTarget: true},
 	"going_run_steps":                {Class: RowSecurityLink, Parents: from{requiredRowOf("going_runs", `p.id = t.run_id`, "true")}, Targets: secondProjectsOf(from{rowOf("going_runs", `p.id = t.run_id`)}), EachTarget: true},
@@ -532,11 +536,15 @@ var RowSecurityClasses = RowSecurityList{
 	"write_suggestions":                {Class: RowSecurityLink, Parents: from{issueOf("source_issue_key"), documentOf("source_artifact_id"), askOf("source_ask_id")}, Targets: append(from{issueOf("suggested_issue_key"), rowOf("projects", `p.key = t.suggested_project_key`)}, itemNamed("suggested_kind", "suggested_id")...), EachTarget: true},
 
 	"agent_tokens":                         {Class: RowSecurityServer, Holds: "the projects that a token is held to", Requests: true},
+	"question_document_removals":           {Class: RowSecurityServer, Holds: "actual removed artifact identities and their removal transactions", Surface: "content", Activated: true},
 	"backlink_count_epochs":                {Class: RowSecurityServer, Holds: "the epoch that a change to an ask's counts of any project advances", Requests: true},
 	"backlink_counts":                      {Class: RowSecurityServer, Holds: "the counts of references to an ask, and the projects and authors of what refers to it", Requests: true},
 	"backlink_marks":                       {Class: RowSecurityServer, Holds: "an ask whose counts changed", Requests: true},
 	"backlink_pending":                     {Class: RowSecurityServer, Holds: "an item or a document whose references a count still owes", Requests: true},
 	"block_grammar_owed":                   {Class: RowSecurityServer, Holds: "an item whose blocks a worker owes a read", Requests: true},
+	"comment_list_mark_sources":            {Class: RowSecurityServer, Holds: "captured comment protection for retained list marks", Requests: true, Surface: "content", Activated: true},
+	"comment_list_mark_scopes":             {Class: RowSecurityServer, Holds: "captured list-owner protection before actual deletion", Requests: true, Surface: "content", Activated: true},
+	"search_term_queue_sources":            {Class: RowSecurityServer, Holds: "captured actual source protection for queued old vectors", Surface: "content", Activated: true},
 	"check_run_post_attempts":              {Class: RowSecurityServer, Holds: "a repository, a commit and a check"},
 	"check_run_verdicts":                   {Class: RowSecurityServer, Holds: "a repository, a commit and a check's title"},
 	"check_states_owed":                    {Class: RowSecurityServer, Holds: "an issue whose check states a worker owes a read", Requests: true},

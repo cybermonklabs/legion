@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -601,6 +602,10 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			return
 		}
 	}
+	checkTargets := append(append([]string{}, mentionTargets...), sessionTarget(actor)...)
+	if r, ok = s.prepareRecipientRequest(w, r, checkTargets); !ok {
+		return
+	}
 	start, err := resolveThenLock(r.Context(),
 		func(ctx context.Context) (commentResolution, error) {
 			return s.resolveCommentDeliveries(ctx, owner, input, mentionTargets, delivery)
@@ -836,6 +841,14 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			return
 		}
 	}
+	if len(mentionTargets) > 0 {
+		if err := ledger.AfterWrites(func(*store.WriteBatch) error {
+			return s.refuseStoredRecipients(r.Context(), tx, "comments", comment.ID, mentionTargets, "be mentioned on this comment")
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	if s.beforeDeliveryCommit != nil {
 		if err := ledger.AfterWrites(func(*store.WriteBatch) error {
 			return s.beforeDeliveryCommit(r.Context(), tx, deliveryWrite{
@@ -848,7 +861,24 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			return
 		}
 	}
-	if err := ledger.Commit(r.Context()); err != nil {
+	var keep func(context.Context, pgx.Tx) error
+	if mutation := goingMutation(r.Context()); mutation != nil {
+		if comment.Suggestion == nil || comment.Anchor == nil || comment.IssueKey == nil ||
+			mutation.document == nil || mutation.item != comment.Anchor.ArtifactID || mutation.documentIssue != *comment.IssueKey {
+			s.writeHandlerError(w, r, errGoingMutation)
+			return
+		}
+		keep = func(ctx context.Context, tx pgx.Tx) error {
+			mutation.answerBody = goingValue(struct {
+				ID string `json:"id"`
+			}{comment.ID})
+			return mutation.keep(ctx, tx, &goingplan.Effect{
+				Kind: "suggestion", Item: *comment.IssueKey, Artifact: comment.Anchor.ArtifactID,
+				Comment: comment.ID, Fields: []string{"suggestion"},
+			}, http.StatusCreated)
+		}
+	}
+	if err := ledger.CommitReading(r.Context(), keep); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -905,8 +935,6 @@ func commentRowID() string {
 
 type commentReads struct {
 	createdAt time.Time
-	project   string
-	parties   []string
 	item      itemReads
 	followers []model.AskFollower
 }
@@ -917,7 +945,6 @@ func readNewComment(ctx context.Context, tx pgx.Tx, comment model.Comment) (comm
 	b.Queue(`select clock_timestamp()`).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&reads.createdAt)
 	})
-	graphstore.QueueScopeOf(b, comment.IssueKey, comment.ArtifactID, &reads.project, &reads.parties)
 	index, err := refs.QueueItemIndex(b, refs.ItemComment, comment.ID)
 	if err != nil {
 		return commentReads{}, err
@@ -955,9 +982,26 @@ func queueCommentRow(
 		}
 	}
 	comment.CreatedAt = reads.createdAt
-	stored, err := commentStored(ctx, tx, comment.ID, comment.Author, comment.CreatedAt, visibility, comment.Anchor, comment.ArtifactID, reads.project, reads.parties)
+	project, parties, err := newItemScope(ctx, tx, "comments", comment.IssueKey, comment.ArtifactID, author, comment.ReplyTo, comment.AskID)
 	if err != nil {
 		return commentStoreWrite{}, err
+	}
+	stored, err := commentStored(ctx, tx, comment.ID, comment.Author, comment.CreatedAt, visibility, comment.Anchor, comment.ArtifactID, project, parties)
+	if err != nil {
+		return commentStoreWrite{}, err
+	}
+	nodeKind, nodeAddress := stored.rowNode()
+	quote, occurrence := replyQuote(comment.ReplyBlock)
+	var readerPerson *string
+	if visibility == graphstore.VisibilityAuthor {
+		person := ""
+		if comment.Author.Owner != nil {
+			person = model.CanonicalLogin(*comment.Author.Owner)
+		}
+		if person == "" && comment.Author.Kind == "user" {
+			person = model.CanonicalLogin(comment.Author.ID)
+		}
+		readerPerson = &person
 	}
 	if !stored.unprojected {
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
@@ -967,17 +1011,37 @@ func queueCommentRow(
 			return commentStoreWrite{}, err
 		}
 	}
-	nodeKind, nodeAddress := stored.rowNode()
-	quote, occurrence := replyQuote(comment.ReplyBlock)
 	if err := queueExec(ledger, `
 		insert into comments (id, issue_key, artifact_id, author, body, anchor, reply_to, ask_id, turn, suggestion, replies_to_block,
-		                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+		                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at, reader_person)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 	`, comment.ID, comment.IssueKey, comment.ArtifactID, author, comment.Body, anchor, comment.ReplyTo, comment.AskID, comment.Turn,
-		suggestion, comment.RepliesToBlock, quote, occurrence, comment.Answers, nodeKind, nodeAddress, comment.CreatedAt); err != nil {
+		suggestion, comment.RepliesToBlock, quote, occurrence, comment.Answers, nodeKind, nodeAddress, comment.CreatedAt, readerPerson); err != nil {
 		return commentStoreWrite{}, err
 	}
 	return stored, nil
+}
+
+func newItemScope(
+	ctx context.Context, tx pgx.Tx, table string, issueKey, artifactID *string, author []byte, replyTo, askID *string,
+) (project string, parties []string, err error) {
+	keys, err := store.RowSecurityExpectedKeys(store.RowSecurityClasses, table)
+	if err != nil {
+		return "", nil, err
+	}
+	err = tx.QueryRow(ctx, `
+		select coalesce(k.key_project_key, ''), coalesce(k.key_parties, '{}'::text[])
+		from jsonb_populate_record(null::`+pgx.Identifier{"public", table}.Sanitize()+`, jsonb_build_object(
+			'issue_key', $1::text, 'artifact_id', $2::uuid, 'author', $3::jsonb, 'reply_to', $4::uuid, 'ask_id', $5::uuid,
+			'writer_project', case when nullif(current_setting('dispatch.viewer_open', true), '') is not null
+				then public.dispatch_viewer_project() else $3::jsonb ->> 'project' end,
+			'writer_person', case when nullif(current_setting('dispatch.viewer_open', true), '') is not null
+				then public.dispatch_viewer_person() when $3::jsonb ->> 'kind' = 'user' then $3::jsonb ->> 'id' end,
+			'writer_recorded', nullif(current_setting('dispatch.viewer_open', true), '') is not null
+		)) t
+		cross join lateral (`+keys+`) k
+	`, issueKey, artifactID, author, replyTo, askID).Scan(&project, &parties)
+	return project, parties, err
 }
 
 func (s *server) queueCommentReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment model.Comment, reads commentReads) (model.ReferenceChanges, error) {
@@ -1009,6 +1073,9 @@ func (s *server) queueCommentCreated(
 	}
 	var follow asks.PlannedFollow
 	if comment.AskID != nil {
+		if err := s.refuseStoredRecipients(ctx, tx, "asks", *comment.AskID, sessionTarget(comment.Author), "follow this ask"); err != nil {
+			return nil, err
+		}
 		if follow, err = asks.PlanFollowAuthor(ctx, tx, *comment.AskID, comment.Author, comment.CreatedAt); err != nil {
 			return nil, err
 		}

@@ -601,9 +601,12 @@ var (
 
 // The conditions of a check result's record and retraction, and of a step's and a plan's write.
 var (
-	ResultInputInvalid     = Condition{"result input invalid"}
-	ResultCountsContradict = Condition{"result counts contradict its verdict"}
-	ResultOfCICheck        = Condition{"result of a check CI proves"}
+	ResultInputInvalid               = Condition{"result input invalid"}
+	ResultCountsContradict           = Condition{"result counts contradict its verdict"}
+	ResultOfCICheck                  = Condition{"result of a check CI proves"}
+	CarrySourceWithoutStandingPass   = Condition{"no standing pass at the earlier commit"}
+	CarryCommitsNotOnSamePullRequest = Condition{"commits not on the same open or merged pull request"}
+	CarryOfLiveCheck                 = Condition{"carry of a check that reads a live system"}
 	// ResultPassWithoutNegativeControl is a before_merge pass whose negative_control
 	// is absent, empty or whitespace alone.
 	ResultPassWithoutNegativeControl = Condition{"pass with no negative control"}
@@ -682,7 +685,11 @@ var (
 	// GoingRunMissing names a run that is missing or not the caller's.
 	GoingRunMissing = Condition{"going run missing"}
 	// GoingPlanMissing names an owned run that has not proposed a plan.
-	GoingPlanMissing = Condition{"going plan missing"}
+	GoingPlanMissing         = Condition{"going plan missing"}
+	GoingPlanReviewMalformed = Condition{"going plan review malformed"}
+	GoingPlanReviewChanged   = Condition{"going plan or authority changed"}
+	GoingPlanSignInRequired  = Condition{"going review or reversal without the person's current sign-in"}
+	GoingReversalBeforeEnd   = Condition{"going reversal before the run ends"}
 	// GoingRunPredecessorNotLatest is a follow-up naming an older run of its conversation.
 	GoingRunPredecessorNotLatest = Condition{"going run predecessor not latest"}
 	// GoingRunPredecessorNotEnded is a follow-up whose predecessor has not ended.
@@ -1094,7 +1101,8 @@ var (
 	PrivateSwitchOff = Condition{"switch to private not available"}
 	// RestrictedMemberOff is a person made a restricted member, refused in every release before
 	// E6b's.
-	RestrictedMemberOff = Condition{"restricted member not available"}
+	RestrictedMemberOff  = Condition{"restricted member not available"}
+	SessionCannotSeeItem = Condition{"receiving session cannot see the item's projects"}
 )
 
 // Conditions specific to the lens write and its whole-chain read.

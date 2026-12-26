@@ -9,6 +9,7 @@ import {
   MAX_ISSUE_COMPONENTS,
   MAX_ISSUE_PAGE_LIMIT,
   PROJECT_NAME_MAX,
+  RESULT_CARRY_REASON_MAX,
   SEARCH_BROADENED_NOTICE,
 } from "./dispatch-api-constants";
 import { DISPATCH_SETTINGS, type DispatchSetting } from "./dispatch-api-core";
@@ -724,14 +725,14 @@ const SPEC_WRITING_POINTER = "Write a spec as skill://dispatch-writing-specs say
 
 const CI_CHECK_RULE =
   "A check block whose ci_check names the CI check run that proves it names neither merge-bot nor " +
-  "merge-window, whose runs prove no check, carries no run, keeps when before_merge, names its " +
-  "negative_control, and holds no recorded result. Its ci_check names the job that runs the check, " +
+  "merge-window, whose runs prove no check, carries no run, keeps when before_merge, and names its " +
+  "negative_control. Its ci_check names the job that runs the check, " +
   "never ci-ok (or ci-ok (<why>)), which judges every job of a run and passes on a run that tested " +
   "nothing; a check the document already holds with ci-ok keeps it. A write that adds a " +
   "check block, or changes a check's ci_check, ci_repo, run, when or negative_control, so that it " +
   "breaks one of those rules is refused with 400 INVALID_CI_CHECK, which names the block and the " +
-  "rule. A check that already holds a result never becomes CI's: write a new check block under a " +
-  "new id. " +
+  "rule. To add or change ci_check on a check with a recorded result, write a new check block under a new id, " +
+  "or reuse the block if Dispatch recorded the result for a job it treated as absent. " +
   'A check may carry ci_repo="<owner>/<repo>". It names the GitHub repository at whose pull ' +
   "request heads Dispatch reads that check. For a CI-derived check, name the repository whose " +
   "CI runs ci_check. Give ci_repo when the issue has pull requests in more than one repository " +
@@ -760,8 +761,10 @@ const PLAN_TASK_WRITE_RULES =
   PLAN_ROLE_WRITE_RULE;
 
 const CHECK_PROVED_BY_CI =
-  "A check whose ci_check names a CI check run other than merge-bot or merge-window, and that holds " +
-  "no recorded result, is proved by CI";
+  "Dispatch records your result for a check with `ci_check` only if it verifies that the named job had " +
+  "no runs or only skipped runs at the repository and commit you tested. Dispatch treats the whole-suite " +
+  "job named `ci` as absent for an individual check. For any other job, " +
+  "a counted run takes precedence there, even if Dispatch finds it after you record your result";
 
 function imagesArgument<E extends SchemaNode<E>>(z: SchemaApi<E>, owner: string): E {
   return z
@@ -933,6 +936,23 @@ const RESULT_RECORD_FIELDS = [
   "excluded",
   "screenshots",
 ] as const;
+const RESULT_NOT_RETRACT_FIELDS = [...RESULT_RECORD_FIELDS, "carried_from"] as const;
+
+const RESULT_CARRY_REQUIRED = ["issue", "check", "commit"] as const;
+const RESULT_CARRY_REFUSED = [
+  ["verdict", "--verdict"],
+  ["run", "--run"],
+  ["surface", "--surface"],
+  ["observed", "--observed"],
+  ["negative_control", "--negative-control"],
+  ["failed", "--failed"],
+  ["skipped", "--skipped"],
+  ["excluded", "--excluded"],
+] as const;
+const RESULT_CARRY_REASON = `One nonblank line of at most ${RESULT_CARRY_REASON_MAX} characters.`;
+const RESULT_CARRY_RULE =
+  "Use --carried-from <earlier commit> with --issue, --check, --commit and --reason to carry a pass. " +
+  `Give a reason that the pass still holds. ${RESULT_CARRY_REASON} Omit ${RESULT_CARRY_REFUSED.map(([, flag]) => flag).join(", ")}.`;
 
 const RESULT_PROJECT_FIELDS: readonly string[] = ["check", "verdict", "commit", "observed"];
 
@@ -948,14 +968,15 @@ const RESULT_PROJECT_RULE =
 
 const RESULT_NOT_PROJECT_FIELDS = [
   ...RESULT_RECORD_FIELDS.filter((field) => !RESULT_PROJECT_FIELDS.includes(field)),
+  "carried_from",
   "retract",
   "reason",
 ] as const;
 
 const RESULT_SHAPE_RULE =
-  `${RESULT_RETRACT_RULE} A call with retract takes reason and no other argument. A call ` +
-  "without retract records a result, and it takes issue, check, verdict and commit. " +
-  RESULT_PROJECT_RULE;
+  `${RESULT_RETRACT_RULE} A call with retract takes reason and no other argument. ` +
+  "A new result based on a run takes issue, check, verdict and commit. " +
+  `${RESULT_CARRY_RULE} ${RESULT_PROJECT_RULE}`;
 
 const DEPLOY_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const DEPLOY_PROGRAM = /^[a-z0-9-]{1,64}$/;
@@ -1008,11 +1029,8 @@ function deployProblem(value: unknown): string | undefined {
 }
 
 function resultProblem(value: unknown): string | undefined {
-  const input = value as Record<string, unknown> & {
-    readonly retract?: unknown;
-    readonly reason?: unknown;
-  };
-  const { project, verdict } = input;
+  const input = value as Record<string, unknown>;
+  const { carried_from, project, reason, retract, verdict } = input;
   if (project !== undefined) {
     const others = RESULT_NOT_PROJECT_FIELDS.filter((field) => input[field] !== undefined);
     if (others.length > 0) {
@@ -1024,22 +1042,39 @@ function resultProblem(value: unknown): string | undefined {
     }
     return undefined;
   }
-  if (verdict === "could_not_run") {
-    return "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.";
-  }
-  const carried = RESULT_RECORD_FIELDS.filter((field) => input[field] !== undefined);
-  if (typeof input.retract === "string") {
-    const reason = input.reason;
+  if (typeof retract === "string") {
     if (typeof reason !== "string" || goTrimSpace(reason) === "") {
       return "retract needs reason, the words that say why the result is wrong.";
     }
+    const carried = RESULT_NOT_RETRACT_FIELDS.filter((field) => input[field] !== undefined);
     if (carried.length > 0) {
       return `retract takes reason alone, and this call also carries ${carried.join(", ")}. Retract the result, then record a new one with a call of its own.`;
     }
     return undefined;
   }
-  if (input.reason !== undefined) {
-    return "reason goes with retract, and this call carries no retract. Name the result to retract, or drop reason.";
+  if (carried_from !== undefined) {
+    const refused = RESULT_CARRY_REFUSED.filter(([field]) => input[field] !== undefined);
+    if (refused.length > 0) {
+      return `--carried-from cannot be used with ${refused.map(([, flag]) => flag).join(", ")}.`;
+    }
+    if (
+      typeof reason !== "string" ||
+      goTrimSpace(reason) === "" ||
+      /[\r\n\u0085\u2028\u2029]/u.test(reason) ||
+      [...reason].length > RESULT_CARRY_REASON_MAX
+    ) {
+      return `--carried-from needs --reason. ${RESULT_CARRY_REASON}`;
+    }
+    const missing = RESULT_CARRY_REQUIRED.filter((field) => input[field] === undefined);
+    return missing.length === 0
+      ? undefined
+      : `--carried-from needs ${missing.map((field) => `--${field}`).join(", ")}.`;
+  }
+  if (verdict === "could_not_run") {
+    return "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.";
+  }
+  if (reason !== undefined) {
+    return "Use --reason with --retract or --carried-from. Otherwise omit --reason.";
   }
   const missing = RESULT_REQUIRED_FIELDS.filter((field) => input[field] === undefined);
   if (missing.length > 0) {
@@ -2394,8 +2429,9 @@ export const dispatchToolSpecs = [
       negative_control: "Removed the guard and the test failed.",
     },
     description:
-      "Record one result of one check of an issue's Verification document, or retract a result " +
-      "recorded before. A record prints, under `Result line:`, the line Dispatch writes for it, " +
+      "Record one result of one check of an issue's Verification document. You can also carry a " +
+      "pass to a new commit or retract a result. A record prints the line Dispatch writes for it " +
+      "under `Result line:`, " +
       "then where the pull request body names the results: its one `Checks:` line names " +
       "`dispatch results --issue <KEY>` and the head, and the role that owns the body writes it " +
       "at its handoff, in place of a line per result. The result line carries no link to " +
@@ -2416,8 +2452,7 @@ export const dispatchToolSpecs = [
       "version does not hold the check's current words. If the words match but the index still " +
       "cannot stamp them after one retry, Dispatch returns 409 BLOCK_INDEX_OWED and records nothing. " +
       `${CHECK_PROVED_BY_CI}. ` +
-      "Dispatch reads its result from that run, so a record for it is 409 " +
-      "CHECK_PROVED_BY_CI from every role, which names the check and the run. " +
+      "For a check with a named CI job, Dispatch returns 409 CHECK_PROVED_BY_CI unless it can record an absent-job result. " +
       "A pass that counts a failed, a skipped or an excluded case contradicts itself, and is " +
       "400 RESULT_CONTRADICTS. " +
       "Dispatch asks GitHub whether the repository of the check's issue holds the commit. If " +
@@ -2442,12 +2477,19 @@ export const dispatchToolSpecs = [
       "of the check's issue, the result is recorded as before only when every linked read " +
       "answers and no linked repository holds the commit: a linked read that does not answer " +
       "is 502 GITHUB_UNREADABLE and nothing is recorded. " +
+      `${RESULT_CARRY_RULE} Both commits must be heads or former heads of the same open or merged pull request of the issue. ` +
+      "Otherwise Dispatch refuses with 409 CARRY_SOURCE_NOT_IN_PULL_REQUEST. A pass must still " +
+      "stand at the earlier commit for the current check revision. Otherwise Dispatch refuses " +
+      "with 409 CARRY_SOURCE_HAS_NO_PASS. Dispatch refuses live checks with 409 CHECK_CANNOT_BE_CARRIED. " +
+      "Dispatch does not compare the commits. It records the earlier commit, copies the run, " +
+      "surface and negative control, and records why the pass still holds. " +
       "The result is recorded against the check's own issue, so a child's run of a parent's " +
       "check appears under that check. A closed issue takes a result only for a check whose " +
       "when is after_merge or default_branch, the production check after the merge. It refuses " +
       "every other record with 409 ISSUE_CLOSED. " +
-      "A pass of a before_merge check requires a negative_control that breaks the behaviour proved: " +
-      "remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient. " +
+      "A new pass of a before_merge check that does not use --carried-from requires a negative_control " +
+      "that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. " +
+      "Merely wrong, empty or missing input is insufficient. " +
       "For that pass, an absent, empty or whitespace-only negative_control is 400 NEGATIVE_CONTROL_REQUIRED, " +
       "which names the field and the check. A pass of an after_merge or default_branch check and any fail may omit it. " +
       "A check a document version rewords while the result is being written is 409 " +
@@ -2520,7 +2562,13 @@ export const dispatchToolSpecs = [
         .optional(),
       commit: z
         .string()
-        .describe(`The commit the check ran at: ${COMMIT_ID_RULE_WORDS}.`)
+        .describe(`The commit to record the result at: ${COMMIT_ID_RULE_WORDS}.`)
+        .optional(),
+      carried_from: z
+        .string()
+        .describe(
+          `The earlier pull request head where the pass still stands: ${COMMIT_ID_RULE_WORDS}. Use reason to say why the pass holds at commit.`
+        )
         .optional(),
       surface: z.string().describe("Where a person reaches the change.").optional(),
       run: z.string().describe("The command that proved it.").optional(),
@@ -2528,7 +2576,7 @@ export const dispatchToolSpecs = [
       negative_control: z
         .string()
         .describe(
-          "How you broke the behaviour proved: remove its rule or property, or give an input the rule must refuse. Merely wrong, empty or missing input is insufficient. Required for a pass on a before_merge check."
+          "How you broke the behaviour proved: remove its rule or property, or give an input the rule must refuse. Merely wrong, empty or missing input is insufficient. Required for a pass on a before_merge check unless it uses carried_from."
         )
         .optional(),
       failed: z
@@ -2557,7 +2605,9 @@ export const dispatchToolSpecs = [
         .optional(),
       reason: z
         .string()
-        .describe("Why the retracted result is wrong. It goes with retract and with nothing else.")
+        .describe(
+          `Why the pass still holds with carried_from, or why the result is wrong with retract. For a carry: ${RESULT_CARRY_REASON}`
+        )
         .optional(),
     }),
     validation: {
@@ -2714,16 +2764,17 @@ export const dispatchToolSpecs = [
       "result names a role and a session, the time is followed by the recording session. " +
       "A result nobody gave a reading says so. A retracted result prints as retracted, with " +
       "the reason and the caller that retracted it. A check with no result says so. " +
-      `${CHECK_PROVED_BY_CI}: ` +
-      "no role records its result. Dispatch reads its own CI record at the heads where the " +
-      "check's pass must stand, each in that pull request's own repository, and derives one " +
-      "result from the run that its ci_check names at each head it reads. Only the CI lane writes " +
-      "that record, from GitHub's check_run, check_suite, workflow_run and workflow_job events, " +
-      "Dispatch's repairs of them and the backfill, and the read asks GitHub nothing for CI. It " +
-      "reads none at the head of a pull request the check does not apply to. Where the issue has no open or merged pull " +
-      "request in a check's ci_repo, that check reads no_head. One selection decides each check at " +
-      "each head, as the check-state settler and the merge bot's gate decide it from the same " +
-      "record. A run " +
+      `${CHECK_PROVED_BY_CI}. ` +
+      "An agent result for an absent job counts only at the repository and commit Dispatch verified. " +
+      "In event mode, Dispatch reads its own CI record at the heads where the check's pass must " +
+      "stand, each in that pull request's own repository. Only the CI lane writes that record, " +
+      "from GitHub's check_run, check_suite, workflow_run and workflow_job events, Dispatch's " +
+      "repairs of them and the backfill. In that mode the read asks GitHub nothing for CI. " +
+      "Legacy mode can still list check runs from GitHub. Dispatch reads none at the head of a " +
+      "pull request the check does not apply to. Where the issue has no open or merged pull " +
+      "request in a check's ci_repo, that check reads no_head. In event mode one selection " +
+      "decides each check at each head, as the check-state settler and the merge bot's gate " +
+      "decide it from the same record. A run " +
       "Dispatch writes itself proves no check: the merge window's own runs (merge-window, Legion " +
       "merge order and merge-bot), legion-verdict by the verdict App where the server names one, " +
       "and the merge window's approval check, such as Legion verification, by its App where the " +
@@ -2739,9 +2790,9 @@ export const dispatchToolSpecs = [
       "Every name at a head that the record holds no row of, or only commit statuses of, reads " +
       "read_failed too, and so does a name the record holds a commit status of and no check run of, " +
       "since a commit status proves no check: a status never decides a check, and no gap a status " +
-      "alone holds keeps a check run from deciding one. No read " +
-      "answers the case github_unreadable, which only events stored by older releases hold. " +
-      "A run of a name counts only by the CI App of that name: " +
+      "alone holds keeps a check run from deciding one. A failed GitHub CI read in legacy mode " +
+      "answers github_unreadable. " +
+      "In event mode a run of a name counts only by the CI App of that name: " +
       "the App that the repository's .dispatch/ci-checks.yaml names for the name under apps, else " +
       "the file's app_id, else GitHub Actions (App 15368); a run of that name by any other App " +
       "proves nothing. The run of the check's own name decides where the head holds one; else each " +
@@ -2841,7 +2892,7 @@ export const dispatchToolSpecs = [
       at: z
         .string()
         .describe(
-          `One commit of ${COMMIT_ID_RULE_WORDS}. It becomes the only thing every check is compared with. Dispatch reads GitHub for none of it, except, for a check CI proves where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for, which orders the merged heads. That check's runs come from Dispatch's CI record, read at each open pull request head, or with none open the final head of the newest merged one, as on every read, and at this commit too, in each repository where it heads an open or a merged pull request of the issue, so that check's result stands at this commit only where it is the head it was read at. A check carrying ci_repo is read at this commit only in that repository. At a commit that heads none, that check reads not_derived_at, and Dispatch reads no check run there. Where the issue holds no open or merged pull request head at all, that check reads no_head instead, and Dispatch reads no check run either.`
+          `One commit of ${COMMIT_ID_RULE_WORDS}. It becomes the only thing every check is compared with. Where no pull request in scope is open, Dispatch may ask GitHub for missing merge times to order merged heads. In event mode the CI runs come from Dispatch's CI record; legacy mode can list runs from GitHub. Dispatch reads each eligible open pull request head or, with none open, the final head of the newest merged one. It also reads this commit wherever it heads an open or merged pull request of the issue, in ci_repo alone if the check names one. An agent result for an absent job can count only at its verified repository and commit. At a commit that heads none, the check reads not_derived_at and Dispatch reads no check run there. Where the issue holds no eligible head at all, the check reads no_head instead.`
         )
         .optional(),
       brief: z

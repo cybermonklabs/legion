@@ -301,3 +301,30 @@ func TestBindRefusesAUnicodeEscapedIdentifier(t *testing.T) {
 		t.Errorf("Bind(%q) = %q, %v; want the statement unchanged", literal, bound, err)
 	}
 }
+
+func TestBindCutsOnlyTheReservedRankRevisionExpression(t *testing.T) {
+	t.Parallel()
+	cut := mustCut(t, "2026-11-10T00:00:00Z")
+	const marker = "nullif('dispatch_rank_revision_cut', 'dispatch_rank_revision_cut')::timestamptz"
+	for _, test := range []struct{ name, sql, want string }{
+		{"scalar", "select " + marker, "select " + cut.Literal()},
+		{"both occurrences", "select " + marker + ", " + marker, "select " + cut.Literal() + ", " + cut.Literal()},
+		{"existing with list", "with mine as (select " + marker + " as at) select at from mine", "with mine as (select " + cut.Literal() + " as at) select at from mine"},
+		{"shadowed relation", "select " + marker + " from issues", "with " + asof.Shadows(cut, "issues") + "\nselect " + cut.Literal() + " from issues"},
+		{"comments", "-- " + marker + "\nselect /* " + marker + " */ " + marker, "-- " + marker + "\nselect /* " + marker + " */ " + cut.Literal()},
+		{"nested comment", "select /* outer /* " + marker + " */ outer */ " + marker, "select /* outer /* " + marker + " */ outer */ " + cut.Literal()},
+		{"dollar quoted", "select $body$" + marker + "$body$, " + marker, "select $body$" + marker + "$body$, " + cut.Literal()},
+		{"quoted identifier", "select \"" + marker + "\", " + marker, "select \"" + marker + "\", " + cut.Literal()},
+		{"plain literal", "select 'nullif(''dispatch_rank_revision_cut'', ''dispatch_rank_revision_cut'')::timestamptz', " + marker, "select 'nullif(''dispatch_rank_revision_cut'', ''dispatch_rank_revision_cut'')::timestamptz', " + cut.Literal()},
+		{"other expression", "select nullif('another_cut', 'another_cut')::timestamptz", "select nullif('another_cut', 'another_cut')::timestamptz"},
+		{"longer identifier", "select x" + marker, "select x" + marker},
+		{"longer cast", "select " + marker + "_other", "select " + marker + "_other"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := asof.Bind(test.sql, cut)
+			if err != nil || got != test.want {
+				t.Fatalf("Bind(%q) = %q, %v; want %q", test.sql, got, err, test.want)
+			}
+		})
+	}
+}

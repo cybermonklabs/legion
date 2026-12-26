@@ -99,7 +99,7 @@ var touchedIndexPatterns = []*regexp.Regexp{
 }
 
 func TouchedTables(sql string) []string {
-	_, matches := matchedTouches(sql)
+	_, matches := matchedTouches(sql, true)
 	var names []string
 	for _, touch := range matches {
 		names = append(names, touch.name)
@@ -114,11 +114,14 @@ type touch struct {
 	only   bool
 }
 
-func matchedTouches(sql string) (string, []touch) {
+func matchedTouches(sql string, includeRowWrites bool) (string, []touch) {
 	var scrubbed strings.Builder
 	out := readMigration(sql, &scrubbed, nil, false)
 	code := scrubbed.String()
 	for _, form := range touchedTablePatterns {
+		if !includeRowWrites && form.writes == writesRows {
+			continue
+		}
 		for _, name := range matchedNames(code, form.pattern, form.skipFirst) {
 			out = append(out, touch{name: name, writes: form.writes})
 		}
@@ -303,7 +306,7 @@ func firstLockNames(ctx context.Context, q Querier, code string, matches []touch
 }
 
 func FirstLockTables(ctx context.Context, q Querier, sql string) ([]FirstLockTable, error) {
-	code, matches := matchedTouches(sql)
+	code, matches := matchedTouches(sql, false)
 	var keys []foreignKey
 	if dropsTables(matches) {
 		var err error

@@ -718,7 +718,7 @@ func TestListedIssueCloseKeepsItsAdmittedPrechecks(t *testing.T) {
 	rig.makePrivate(t)
 	token := rig.namingTokenOf(unlistedPerson)
 	first := rig.send(t, token, http.MethodPatch, "/api/v1/issues/"+key,
-		map[string]any{"status": "done", "actor": sessionActor()})
+		map[string]any{"status": "done", "actor": model.Actor{Kind: "session", ID: brokerTestSession}})
 	requireTaken(t, "close by its existing listed-project admission", first, http.StatusOK)
 	if issue := decodeBody[model.Issue](t, first); issue.Status != "done" || issue.ClosedAt == nil {
 		t.Fatalf("listed close did not persist: %s", first.Body)

@@ -9,6 +9,7 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
+        "//packages/envoy/internal/lint/fixtureimports/fixtures",
         "//packages/envoy/internal/lint/internal/program",
         "//packages/envoy/internal/lint/internal/report",
         "//packages/envoy/internal/lint/issuecolumns",
@@ -19,11 +20,22 @@ go_library(
 go_analysis_test(
     name = "fixtureimports_test",
     size = "small",
-    srcs = ["fixtureimports_test.go"],
+    srcs = [
+        "fixtureimports_test.go",
+        "shared_fixtures_test.go",
+    ],
     data = glob(["testdata/**"]),
     embed = [":fixtureimports"],
     deps = [
+        "//packages/envoy/internal/lint/formgate",
+        "//packages/envoy/internal/lint/indexwriters",
         "//packages/envoy/internal/lint/internal/linttest",
+        "//packages/envoy/internal/lint/issuecolumns",
+        "//packages/envoy/internal/lint/itemwriters",
+        "//packages/envoy/internal/lint/projectionwrites",
+        "//packages/envoy/internal/lint/storewriters",
+        "//packages/envoy/internal/lint/threadwrites",
+        "@org_golang_x_tools//go/analysis",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

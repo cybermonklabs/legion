@@ -1,0 +1,3 @@
+package graphstore
+
+func Write() {}

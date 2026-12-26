@@ -80,6 +80,10 @@ func (p issueKeyProjection) apply(ctx context.Context, q store.Queryer, committe
 	return nil
 }
 
+func visibleIssueKeyColumn(key, viewerParam string) string {
+	return "case when not " + issueKeyHiddenSQL(key, viewerParam) + " then " + key + " end"
+}
+
 func projectIssueSummaries(ctx context.Context, q store.Queryer, issues []displaymodel.IssueSummary) error {
 	if !viewerHidesRows(ctx) {
 		return nil

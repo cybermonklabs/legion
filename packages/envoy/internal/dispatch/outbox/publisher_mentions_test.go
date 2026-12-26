@@ -709,7 +709,7 @@ func TestARetryReachesTheClaimantTheScanReads(t *testing.T) {
 				}},
 			})
 			publisher := &recordingPublisher{failTopic: "notifications.agent.session-old"}
-			deps := Deps{Store: database, Publisher: publisher}
+			deps := withRecipientAccess(Deps{Store: database, Publisher: publisher})
 			holder := holding(t, deps).instance
 			if _, err := scanBatch(ctx, deps, unfenced{}, holder); err != nil {
 				t.Fatalf("scan the first attempt's batch: %v", err)

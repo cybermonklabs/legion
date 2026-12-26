@@ -1,0 +1,5 @@
+kind: Changed
+body: Dispatch enforces stored row protection for conversations, document versions, session metadata, events, search records, project and Legion metadata, issue links, filings and role-holder records. Conversation posts and file versions keep their own writers' protection, quoted text requires access to its sources, and cached answers and event validators are scoped to their current readers. Session names no longer grant access to another writer's content. Agent sessions retain their first project's placement, and a leased background fill labels stored rows in committed batches. Cross-project filings require access to their referenced issues, while key maintenance preserves role-holder claims and inert orphan task stamps.
+time: 2026-12-25T20:31:00Z
+custom:
+  Issue: INFRA-10019

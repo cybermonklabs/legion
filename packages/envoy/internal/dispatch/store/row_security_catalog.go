@@ -134,37 +134,9 @@ func expectedRowSecurityRelation(name string) (rowSecurityExpectedRelation, erro
 func rowSecurityCatalogInputs(classes RowSecurityList) (map[string]rowSecurityCatalogInput, string, error) {
 	inputs := make(map[string]rowSecurityCatalogInput, len(classes))
 	for _, name := range slices.Sorted(maps.Keys(classes)) {
-		metadata, err := RowSecurityMetadataFor(classes, name)
+		input, err := rowSecurityCatalogInputFor(classes, name)
 		if err != nil {
-			return nil, "", keyNotHeld(name, "canonical metadata is unavailable: "+err.Error())
-		}
-		if !slices.Equal(metadata.Columns, RowSecurityColumns(classes, name)) {
-			return nil, "", keyNotHeld(name, "canonical metadata and protection columns disagree")
-		}
-		foreignKeys, err := RowSecurityForeignKeys(classes, name)
-		if err != nil {
-			return nil, "", keyNotHeld(name, "canonical foreign key metadata is unavailable: "+err.Error())
-		}
-		slices.SortFunc(foreignKeys, func(a, b RowSecurityForeignKey) int { return strings.Compare(a.Name, b.Name) })
-		input := rowSecurityCatalogInput{Metadata: metadata, ForeignKeys: foreignKeys}
-		table := classes[name]
-		if table.Unkeyed {
-			return nil, "", keyNotHeld(name, "key expansion is absent")
-		}
-		if table.Keyed() && !table.View {
-			if table.PartitionOf == "" {
-				input.CheckName, _, _ = RowSecurityKeyCheck(classes, name)
-				if input.CheckName == "" {
-					input.CheckName = name + "_row_security_key_check"
-				}
-			}
-			input.CheckSource = metadata.Complete
-			if strings.TrimSpace(input.CheckSource) == "" {
-				return nil, "", keyNotHeld(name, "canonical completeness CHECK source is absent")
-			}
-			if len(metadata.Columns) == 0 || len(metadata.Policies) == 0 {
-				return nil, "", keyNotHeld(name, "canonical protection columns or request policies are absent")
-			}
+			return nil, "", err
 		}
 		inputs[name] = input
 	}
@@ -176,28 +148,9 @@ func rowSecurityCatalogInputs(classes RowSecurityList) (map[string]rowSecurityCa
 		ReaderSQL  string
 		ReaderMask string
 	}
-	keyFills := rowSecurityKeyFills()
-	fills := make([]string, len(keyFills))
-	filledTables := make(map[string]bool, len(keyFills))
-	for i, fill := range keyFills {
-		fills[i] = fill.table
-		if fill.progress != "" {
-			fills[i] = fill.progress
-		}
-		filledTables[fill.table] = true
-		if table, exists := classes[fill.table]; !exists || !table.Keyed() || table.View || table.PartitionOf != "" {
-			return nil, "", keyNotHeld(fill.table, "key-fill inventory does not name a canonical keyed base table")
-		}
-	}
-	slices.Sort(fills)
-	if len(fills) == 0 || len(slices.Compact(slices.Clone(fills))) != len(fills) {
-		return nil, "", fmt.Errorf("%w: canonical key-fill inventory is absent or repeats a relation", ErrKeysNotHeld)
-	}
-	for _, name := range slices.Sorted(maps.Keys(classes)) {
-		table := classes[name]
-		if table.Keyed() && !table.View && table.PartitionOf == "" && !filledTables[name] {
-			return nil, "", keyNotHeld(name, "keyed relation is absent from the canonical key-fill inventory")
-		}
+	fills, err := rowSecurityCatalogFills(classes, rowSecurityKeyFills())
+	if err != nil {
+		return nil, "", err
 	}
 	readerSQL, err := readLoginSQL(classes, nil)
 	if err != nil {
@@ -213,6 +166,83 @@ func rowSecurityCatalogInputs(classes RowSecurityList) (map[string]rowSecurityCa
 	}
 	sum := sha256.Sum256(data)
 	return inputs, hex.EncodeToString(sum[:]), nil
+}
+
+func rowSecurityCatalogInputFor(classes RowSecurityList, name string) (rowSecurityCatalogInput, error) {
+	metadata, err := RowSecurityMetadataFor(classes, name)
+	if err != nil {
+		return rowSecurityCatalogInput{}, keyNotHeld(name, "canonical metadata is unavailable: "+err.Error())
+	}
+	if !slices.Equal(metadata.Columns, RowSecurityColumns(classes, name)) {
+		return rowSecurityCatalogInput{}, keyNotHeld(name, "canonical metadata and protection columns disagree")
+	}
+	foreignKeys, err := RowSecurityForeignKeys(classes, name)
+	if err != nil {
+		return rowSecurityCatalogInput{}, keyNotHeld(name, "canonical foreign key metadata is unavailable: "+err.Error())
+	}
+	slices.SortFunc(foreignKeys, func(a, b RowSecurityForeignKey) int { return strings.Compare(a.Name, b.Name) })
+	input := rowSecurityCatalogInput{Metadata: metadata, ForeignKeys: foreignKeys}
+	table := classes[name]
+	if table.Unkeyed {
+		return rowSecurityCatalogInput{}, keyNotHeld(name, "key expansion is absent")
+	}
+	if table.Keyed() && !table.View {
+		checkName, checkSource, ok := RowSecurityKeyCheck(classes, name)
+		if !ok {
+			checkName, checkSource = name+"_row_security_key_check", metadata.Complete
+		}
+		if table.PartitionOf == "" {
+			input.CheckName = checkName
+		}
+		input.CheckSource = checkSource
+		if strings.TrimSpace(metadata.Complete) == "" {
+			return rowSecurityCatalogInput{}, keyNotHeld(name, "canonical diagnostic completeness source is absent")
+		}
+		if strings.TrimSpace(input.CheckSource) == "" {
+			return rowSecurityCatalogInput{}, keyNotHeld(name, "canonical completeness CHECK source is absent")
+		}
+		if len(metadata.Columns) == 0 || len(metadata.Policies) == 0 {
+			return rowSecurityCatalogInput{}, keyNotHeld(name, "canonical protection columns or request policies are absent")
+		}
+	}
+	return input, nil
+}
+
+func rowSecurityCatalogFills(classes RowSecurityList, keyFills []keyFill) ([]string, error) {
+	fills := make([]string, len(keyFills))
+	filledTables := make(map[string]bool, len(keyFills))
+	for i, fill := range keyFills {
+		fills[i] = fill.table
+		if fill.progress != "" {
+			fills[i] = fill.progress
+		}
+		table, exists := classes[fill.table]
+		if !exists || table.Unkeyed || table.View || table.PartitionOf != "" || table.Surface != "" && !table.Activated {
+			return nil, keyNotHeld(fill.table, "key-fill inventory does not name an installed canonical base table")
+		}
+		if table.Keyed() {
+			filledTables[fill.table] = true
+		} else {
+			if table.Class != RowSecurityServer || fill.progress == "" || fill.over == "" || strings.TrimSpace(fill.statement) == "" {
+				return nil, keyNotHeld(fill.table, "source-capture fill lacks server metadata, progress, scan relation or statement")
+			}
+			source, exists := classes[fill.over]
+			if !exists || !source.Keyed() || source.Unkeyed || source.View || source.PartitionOf != "" || source.Surface != "" && !source.Activated {
+				return nil, keyNotHeld(fill.table, "source-capture scan relation is not an installed canonical keyed base table")
+			}
+		}
+	}
+	slices.Sort(fills)
+	if len(fills) == 0 || len(slices.Compact(slices.Clone(fills))) != len(fills) {
+		return nil, fmt.Errorf("%w: canonical key-fill inventory is absent or repeats a relation", ErrKeysNotHeld)
+	}
+	for _, name := range slices.Sorted(maps.Keys(classes)) {
+		table := classes[name]
+		if table.Keyed() && !table.View && table.PartitionOf == "" && !filledTables[name] {
+			return nil, keyNotHeld(name, "keyed relation is absent from the canonical key-fill inventory")
+		}
+	}
+	return fills, nil
 }
 
 func rowSecurityForeignKeyMetadataMatches(a, b RowSecurityForeignKey) bool {

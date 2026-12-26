@@ -6,18 +6,47 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // RefreshCopiedRowSecurity accumulates current copied-source protection without removing its history.
 // The transaction must already run as the table owner; whereSQL is caller-authored SQL over alias t.
-// Event message sources are locked before their events; changed sources return an error for caller rollback.
+// Event message sources are locked before their events; busy owners or changed sources require caller rollback.
+// Callers that already hold item rows must use RefreshCopiedRowSecurityUnderOwners.
 func RefreshCopiedRowSecurity(ctx context.Context, tx pgx.Tx, relation string, whereSQL string, args ...any) error {
 	_, err := refreshCopiedRows(ctx, tx, relation, whereSQL, args...)
 	return err
 }
 
+// RefreshCopiedRowSecurityUnderOwners is RefreshCopiedRowSecurity for a caller that acquired all supplied owners before any item row.
+// It acquires no advisory lock and refuses destination or copied-source item owners outside the supplied set.
+// The caller must roll back the transaction on error.
+func RefreshCopiedRowSecurityUnderOwners(ctx context.Context, tx pgx.Tx, owners []Owner, relation string, whereSQL string, args ...any) error {
+	_, err := refreshCopiedRowsWithOwners(ctx, tx, func(current []Owner) ([]Owner, error) {
+		if slices.ContainsFunc(current, func(owner Owner) bool { return !slices.Contains(owners, owner) }) {
+			return nil, &pgconn.PgError{Severity: "ERROR", Code: pgerrcode.LockNotAvailable, Message: "refresh copied row security: an item owner of " + relation + " is not held"}
+		}
+		return owners, nil
+	}, relation, whereSQL, args...)
+	return err
+}
+
 func refreshCopiedRows(ctx context.Context, tx pgx.Tx, relation, whereSQL string, args ...any) (int64, error) {
+	return refreshCopiedRowsWithOwners(ctx, tx, func(owners []Owner) ([]Owner, error) {
+		held, err := TryLockOwners(ctx, tx, owners...)
+		if err != nil {
+			return nil, err
+		}
+		if len(held) != len(owners) {
+			return nil, &pgconn.PgError{Severity: "ERROR", Code: pgerrcode.LockNotAvailable, Message: "refresh copied row security: an item owner of " + relation + " is busy"}
+		}
+		return owners, nil
+	}, relation, whereSQL, args...)
+}
+
+func refreshCopiedRowsWithOwners(ctx context.Context, tx pgx.Tx, holdOwners func([]Owner) ([]Owner, error), relation, whereSQL string, args ...any) (int64, error) {
 	table, found := RowSecurityClasses[relation]
 	if !found || !table.Keyed() || table.Unkeyed || table.View || table.PartitionOf != "" || len(table.CustomKeyColumns) != 0 || !table.HasTargets() || table.Surface != "" && !table.Activated {
 		return 0, fmt.Errorf("refresh copied row security: %q is not an active generic copied-source table", relation)
@@ -41,6 +70,14 @@ func refreshCopiedRows(ctx context.Context, tx pgx.Tx, relation, whereSQL string
 		return 0, err
 	}
 	name := pgx.Identifier{"public", relation}.Sanitize()
+	owners, err := readCopiedRowOwners(ctx, tx, relation, whereSQL, args...)
+	if err != nil {
+		return 0, err
+	}
+	owners, err = holdOwners(owners)
+	if err != nil {
+		return 0, err
+	}
 	var messageOn string
 	var messageIDs []string
 	if relation == "events" {
@@ -88,22 +125,118 @@ func refreshCopiedRows(ctx context.Context, tx pgx.Tx, relation, whereSQL string
 			return 0, fmt.Errorf("refresh copied row security: copied message sources of %s changed before their rows were locked", relation)
 		}
 	}
-	for _, parent := range slices.Concat(table.Parents, table.Targets) {
-		if !parent.Copy || RowSecurityClasses[parent.Table].Unkeyed {
-			continue
-		}
-		if _, err := tx.Exec(ctx, "select 1 from "+name+" t join "+pgx.Identifier{"public", parent.Table}.Sanitize()+" p on "+parent.On+" where t.ctid = any($1::text[]::tid[]) for key share of p", places); err != nil {
-			return 0, fmt.Errorf("lock copied source %s of %s: %w", parent.Table, relation, err)
-		}
+	if err := lockCopiedSources(ctx, tx, relation, places); err != nil {
+		return 0, err
 	}
-	assignments := make([]string, len(copies))
-	for index, column := range copies {
-		assignments[index] = column.name + " = " + column.accumulated
+	lockedOwners, err := readCopiedRowOwners(ctx, tx, relation, "t.ctid = any($1::text[]::tid[])", places)
+	if err != nil {
+		return 0, err
 	}
-	if _, err := tx.Exec(ctx, "update "+name+" t set "+strings.Join(assignments, ", ")+" where t.ctid = any($1::text[]::tid[])", places); err != nil {
+	if slices.ContainsFunc(lockedOwners, func(owner Owner) bool { return !slices.Contains(owners, owner) }) {
+		return 0, &pgconn.PgError{Severity: "ERROR", Code: pgerrcode.LockNotAvailable, Message: "refresh copied row security: an item owner of " + relation + " changed before its rows were locked"}
+	}
+	if table.Reader {
+		err = refreshCopiedReaderRows(ctx, tx, name, places, copies)
+	} else {
+		_, err = tx.Exec(ctx, "update "+name+" t set (copied_project_keys, copied_owner_required, copied_parties) = ("+
+			copies[0].accumulated+", "+copies[1].accumulated+", "+copies[2].accumulated+") where t.ctid = any($1::text[]::tid[])", places)
+	}
+	if err != nil {
 		return 0, fmt.Errorf("refresh copied protection of %s: %w", relation, err)
 	}
 	return int64(len(places)), nil
+}
+
+func refreshCopiedReaderRows(ctx context.Context, tx pgx.Tx, name string, places []string, copies []accumulatedCopy) error {
+	_, err := tx.Exec(ctx, "update "+name+" t set (copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) = ("+
+		copies[0].accumulated+", "+copies[1].accumulated+", "+copies[2].accumulated+", "+copies[3].accumulated+") where t.ctid = any($1::text[]::tid[])", places)
+	return err
+}
+
+func copiedParents(relation string) []RowSecurityParent {
+	table := RowSecurityClasses[relation]
+	return slices.DeleteFunc(slices.Concat(table.Parents, table.Targets), func(parent RowSecurityParent) bool {
+		return !parent.Copy || RowSecurityClasses[parent.Table].Unkeyed
+	})
+}
+
+func lockCopiedSources(ctx context.Context, tx pgx.Tx, relation string, places []string) error {
+	name := pgx.Identifier{"public", relation}.Sanitize()
+	sources := copiedParents(relation)
+	if item := copiedItemOfRow(relation); item.Table != "" && item.Table != relation {
+		sources = append(sources, item)
+	}
+	for _, source := range sources {
+		lock := " for key share of p"
+		if copiedItemOwnerColumns(source.Table) != "" {
+			lock = " for share of p nowait"
+		}
+		if err := ExecLockWait(ctx, tx, "select 1 from "+name+" t join "+pgx.Identifier{"public", source.Table}.Sanitize()+" p on "+source.On+" where t.ctid = any($1::text[]::tid[])"+lock, places); err != nil {
+			return fmt.Errorf("lock copied source %s of %s: %w", source.Table, relation, err)
+		}
+	}
+	return nil
+}
+
+func copiedItemOwnerColumns(relation string) string {
+	switch relation {
+	case "messages":
+		return "p.issue_key, null::text as artifact_id"
+	case "comments", "asks":
+		return "p.issue_key, p.artifact_id::text"
+	}
+	return ""
+}
+
+func copiedItemOfRow(relation string) RowSecurityParent {
+	switch relation {
+	case "messages", "comments":
+		return rowOf(relation, "p.id = t.id")
+	case "message_block_state":
+		return rowOf("messages", "p.id = t.message_id")
+	case "comment_block_state":
+		return rowOf("comments", "p.id = t.comment_id")
+	case "ask_block_state":
+		return rowOf("asks", "p.id = t.ask_id")
+	}
+	return RowSecurityParent{}
+}
+
+func readCopiedRowOwners(ctx context.Context, tx pgx.Tx, relation, whereSQL string, args ...any) ([]Owner, error) {
+	items := copiedParents(relation)
+	if item := copiedItemOfRow(relation); item.Table != "" {
+		items = append(items, item)
+	}
+	var sources []string
+	for _, item := range items {
+		columns := copiedItemOwnerColumns(item.Table)
+		if columns == "" {
+			continue
+		}
+		source := "select " + columns + " from public." + item.Table + " p where " + item.On
+		if !slices.Contains(sources, source) {
+			sources = append(sources, source)
+		}
+	}
+	if len(sources) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, "select distinct owned.issue_key, owned.artifact_id from "+pgx.Identifier{"public", relation}.Sanitize()+
+		" t cross join lateral ("+strings.Join(sources, " union ")+") owned(issue_key, artifact_id) where "+whereSQL, args...)
+	if err != nil {
+		return nil, fmt.Errorf("read the item owners of %s: %w", relation, err)
+	}
+	var owners []Owner
+	var issueKey, artifactID *string
+	if _, err := pgx.ForEachRow(rows, []any{&issueKey, &artifactID}, func() error {
+		if owner := OwnerOf(issueKey, artifactID); owner != nil && !slices.Contains(owners, *owner) {
+			owners = append(owners, *owner)
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the item owners of %s: %w", relation, err)
+	}
+	return owners, nil
 }
 
 type accumulatedCopy struct{ name, accumulated string }

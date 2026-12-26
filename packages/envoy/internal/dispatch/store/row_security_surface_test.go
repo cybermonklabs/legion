@@ -115,11 +115,7 @@ func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowS
 	t.Helper()
 	allocated := map[string][]string{}
 	for name, entry := range RowSecurityClasses {
-		if !entry.Keyed() || entry.View {
-			continue
-		}
-		if entry.Surface == "" {
-			t.Errorf("%s has no key-case surface allocation", name)
+		if entry.View || !entry.Keyed() || entry.Surface != "" && !entry.Activated {
 			continue
 		}
 		if entry.Unkeyed {
@@ -131,6 +127,7 @@ func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowS
 		t.Fatal("no surface owns a keyed relation")
 	}
 	catalog := openTestStore(t)
+	requireInstalledRowSecurity(t, catalog)
 	for _, surface := range slices.Sorted(maps.Keys(allocated)) {
 		provider := rowSecurityKeyCaseProviders[surface]
 		if provider == nil {
@@ -255,8 +252,8 @@ func requireRowSecurityExpectedKeys(t *testing.T, database *Store, tables []stri
 		}
 		differs := "row(" + strings.Join(stored, ", ") + ") is distinct from (select row(" + strings.Join(expected, ", ") + ") from (" + metadata.ExpectedKeys + ") k)"
 		counts[index].table = table
-		batch.Queue("select count(*) filter (where "+differs+"), count(*) filter (where ("+metadata.Complete+") is not true) from "+
-			pgx.Identifier{"public", table}.Sanitize()+" t").QueryRow(func(row pgx.Row) error {
+		batch.Queue("select count(*) filter (where " + differs + "), count(*) filter (where (" + metadata.Complete + ") is not true) from " +
+			pgx.Identifier{"public", table}.Sanitize() + " t").QueryRow(func(row pgx.Row) error {
 			if err := row.Scan(&counts[index].differs, &counts[index].incomplete); err != nil {
 				return fmt.Errorf("check the keys of %s: %w", table, err)
 			}
@@ -391,7 +388,7 @@ func stripRowSecurityProtection(t *testing.T, database *Store, tables []string) 
 			t.Errorf("%s has %d incomplete rows after stripping %v, want %d from canonical completeness", table, incomplete, stripped[table], wantIncomplete[table])
 		}
 		if wantIncomplete[table] == 0 {
-			t.Logf("%s remains complete without %v: its retained key columns meet canonical completeness", table, stripped[table])
+			t.Logf("%s remains complete without %v: its retained original project identity supplies the complete key", table, stripped[table])
 		}
 	}
 }

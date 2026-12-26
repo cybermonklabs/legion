@@ -21,35 +21,43 @@ import (
 func TestNoProjectTurnsPrivateUntilEveryKeyIsHeld(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database, constraints := openActivationKeyCatalog(t, ctx)
-	t.Run("complete_catalog", func(t *testing.T) {
-		requireKeyActivationAllowed(t, ctx, beginKeyActivationTx(t, ctx, database.Pool))
+	t.Run("missing_fill_catalog", func(t *testing.T) {
+		database := openKeyActivationStore(t, ctx)
+		if _, err := database.Pool.Exec(ctx, `drop table public.key_fills`); err != nil {
+			t.Fatal(err)
+		}
+		requireKeyActivationRefused(t, ctx, beginKeyActivationTx(t, ctx, database.Pool))
 	})
-	for _, control := range []struct {
-		name string
-		sql  string
-	}{
-		{"missing_expected_relation", `drop table public.key_fills`},
-		{"unlisted_relation", `create table public.unlisted_key_guard_relation (project_key text)`},
-		{"unfinished_fill", `update public.key_fills set done_at = null
-			where table_name = (select table_name from public.key_fills order by table_name collate "C" limit 1)`},
-		{"missing_fill_record", `delete from public.key_fills
-			where table_name = (select table_name from public.key_fills order by table_name collate "C" limit 1)`},
-	} {
-		t.Run(control.name, func(t *testing.T) {
-			tx := beginKeyActivationTx(t, ctx, database.Pool)
-			if tag, err := tx.Exec(ctx, control.sql); err != nil {
-				t.Fatal(err)
-			} else if (control.name == "unfinished_fill" || control.name == "missing_fill_record") && tag.RowsAffected() != 1 {
-				t.Fatalf("fill control changed %d records, want one", tag.RowsAffected())
-			}
-			requireKeyActivationRefused(t, ctx, tx)
+	t.Run("final_catalog", func(t *testing.T) {
+		database, constraints := openActivationKeyCatalog(t, ctx)
+		t.Run("complete_catalog", func(t *testing.T) {
+			requireKeyActivationAllowed(t, ctx, beginKeyActivationTx(t, ctx, database.Pool))
 		})
-	}
-	t.Run("missing_policy", func(t *testing.T) {
-		tx := beginKeyActivationTx(t, ctx, database.Pool)
-		var table, policy string
-		if err := tx.QueryRow(ctx, `
+		for _, control := range []struct {
+			name string
+			sql  string
+		}{
+			{"missing_expected_relation", `drop table public.key_fills`},
+			{"unlisted_relation", `create table public.unlisted_key_guard_relation (project_key text)`},
+			{"unfinished_fill", `update public.key_fills set done_at = null
+			where table_name = (select table_name from public.key_fills order by table_name collate "C" limit 1)`},
+			{"missing_fill_record", `delete from public.key_fills
+			where table_name = (select table_name from public.key_fills order by table_name collate "C" limit 1)`},
+		} {
+			t.Run(control.name, func(t *testing.T) {
+				tx := beginKeyActivationTx(t, ctx, database.Pool)
+				if tag, err := tx.Exec(ctx, control.sql); err != nil {
+					t.Fatal(err)
+				} else if (control.name == "unfinished_fill" || control.name == "missing_fill_record") && tag.RowsAffected() != 1 {
+					t.Fatalf("fill control changed %d records, want one", tag.RowsAffected())
+				}
+				requireKeyActivationRefused(t, ctx, tx)
+			})
+		}
+		t.Run("missing_policy", func(t *testing.T) {
+			tx := beginKeyActivationTx(t, ctx, database.Pool)
+			var table, policy string
+			if err := tx.QueryRow(ctx, `
 			select r.relname::text, p.polname::text
 			from pg_catalog.pg_policy p
 			join pg_catalog.pg_class r on r.oid = p.polrelid
@@ -57,78 +65,79 @@ func TestNoProjectTurnsPrivateUntilEveryKeyIsHeld(t *testing.T) {
 			where n.nspname = 'public'
 			order by r.relname collate "C", p.polname collate "C" limit 1
 		`).Scan(&table, &policy); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(ctx, "drop policy "+pgx.Identifier{policy}.Sanitize()+" on "+pgx.Identifier{"public", table}.Sanitize()); err != nil {
-			t.Fatal(err)
-		}
-		requireKeyActivationRefused(t, ctx, tx)
-	})
-	t.Run("missing_protection_column", func(t *testing.T) {
-		tx := beginKeyActivationTx(t, ctx, database.Pool)
-		var target *activationKeyConstraint
-		for i := range constraints {
-			candidate := &constraints[i]
-			if candidate.kind == "c" && !candidate.partitioned &&
-				!slices.Contains([]string{"projects", "events", "project_access_changes", "agent_sessions"}, candidate.table) {
-				target = candidate
-				break
-			}
-		}
-		if target == nil {
-			t.Fatal("complete catalog has no independent keyed table for the protection-column control")
-		}
-		columns := store.RowSecurityColumns(store.RowSecurityClasses, target.table)
-		if len(columns) == 0 {
-			t.Fatalf("public.%s has no canonical protection columns", target.table)
-		}
-		if _, err := tx.Exec(ctx, "alter table "+pgx.Identifier{"public", target.table}.Sanitize()+
-			" rename column "+pgx.Identifier{columns[0].Name}.Sanitize()+" to activation_missing_protection"); err != nil {
-			t.Fatal(err)
-		}
-		requireKeyActivationRefused(t, ctx, tx)
-	})
-	t.Run("missing_unvalidated_and_partially_validated_set", func(t *testing.T) {
-		tx := beginKeyActivationTx(t, ctx, database.Pool)
-		var check, foreign *activationKeyConstraint
-		for i := range constraints {
-			if constraints[i].kind == "c" && check == nil {
-				check = &constraints[i]
-			}
-			if constraints[i].kind == "f" && !constraints[i].partitioned && foreign == nil {
-				foreign = &constraints[i]
-			}
-		}
-		if check == nil || foreign == nil {
-			t.Fatal("complete catalog must hold both a key CHECK and a composite foreign key")
-		}
-		for _, constraint := range []*activationKeyConstraint{check, foreign} {
-			if _, err := tx.Exec(ctx, constraint.dropSQL()); err != nil {
 				t.Fatal(err)
 			}
-		}
-		requireKeyActivationRefused(t, ctx, tx)
-		for _, constraint := range []*activationKeyConstraint{check, foreign} {
-			if _, err := tx.Exec(ctx, constraint.addNotValidSQL()); err != nil {
+			if _, err := tx.Exec(ctx, "drop policy "+pgx.Identifier{policy}.Sanitize()+" on "+pgx.Identifier{"public", table}.Sanitize()); err != nil {
 				t.Fatal(err)
 			}
-			requireActivationConstraintValidated(t, ctx, tx, *constraint, false)
-		}
-		requireKeyActivationRefused(t, ctx, tx)
-		if _, err := tx.Exec(ctx, check.validateSQL()); err != nil {
-			t.Fatal(err)
-		}
-		requireActivationConstraintValidated(t, ctx, tx, *check, true)
-		requireActivationConstraintValidated(t, ctx, tx, *foreign, false)
-		requireKeyActivationRefused(t, ctx, tx)
-		if _, err := tx.Exec(ctx, foreign.validateSQL()); err != nil {
-			t.Fatal(err)
-		}
-		requireActivationConstraintValidated(t, ctx, tx, *foreign, true)
-		if err := store.CheckRowSecurityKeys(ctx, tx); err != nil {
-			t.Fatalf("fully restored catalog: %v", err)
-		}
-		requireKeyActivationAllowed(t, ctx, tx)
+			requireKeyActivationRefused(t, ctx, tx)
+		})
+		t.Run("missing_protection_column", func(t *testing.T) {
+			tx := beginKeyActivationTx(t, ctx, database.Pool)
+			var target *activationKeyConstraint
+			for i := range constraints {
+				candidate := &constraints[i]
+				if candidate.kind == "c" && !candidate.partitioned &&
+					!slices.Contains([]string{"projects", "events", "project_access_changes", "agent_sessions"}, candidate.table) {
+					target = candidate
+					break
+				}
+			}
+			if target == nil {
+				t.Fatal("complete catalog has no independent keyed table for the protection-column control")
+			}
+			columns := store.RowSecurityColumns(store.RowSecurityClasses, target.table)
+			if len(columns) == 0 {
+				t.Fatalf("public.%s has no canonical protection columns", target.table)
+			}
+			if _, err := tx.Exec(ctx, "alter table "+pgx.Identifier{"public", target.table}.Sanitize()+
+				" rename column "+pgx.Identifier{columns[0].Name}.Sanitize()+" to activation_missing_protection"); err != nil {
+				t.Fatal(err)
+			}
+			requireKeyActivationRefused(t, ctx, tx)
+		})
+		t.Run("missing_unvalidated_and_partially_validated_set", func(t *testing.T) {
+			tx := beginKeyActivationTx(t, ctx, database.Pool)
+			var check, foreign *activationKeyConstraint
+			for i := range constraints {
+				if constraints[i].kind == "c" && check == nil {
+					check = &constraints[i]
+				}
+				if constraints[i].kind == "f" && !constraints[i].partitioned && foreign == nil {
+					foreign = &constraints[i]
+				}
+			}
+			if check == nil || foreign == nil {
+				t.Fatal("complete catalog must hold both a key CHECK and a composite foreign key")
+			}
+			for _, constraint := range []*activationKeyConstraint{check, foreign} {
+				if _, err := tx.Exec(ctx, constraint.dropSQL()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			requireKeyActivationRefused(t, ctx, tx)
+			for _, constraint := range []*activationKeyConstraint{check, foreign} {
+				if _, err := tx.Exec(ctx, constraint.addNotValidSQL()); err != nil {
+					t.Fatal(err)
+				}
+				requireActivationConstraintValidated(t, ctx, tx, *constraint, false)
+			}
+			requireKeyActivationRefused(t, ctx, tx)
+			if _, err := tx.Exec(ctx, check.validateSQL()); err != nil {
+				t.Fatal(err)
+			}
+			requireActivationConstraintValidated(t, ctx, tx, *check, true)
+			requireActivationConstraintValidated(t, ctx, tx, *foreign, false)
+			requireKeyActivationRefused(t, ctx, tx)
+			if _, err := tx.Exec(ctx, foreign.validateSQL()); err != nil {
+				t.Fatal(err)
+			}
+			requireActivationConstraintValidated(t, ctx, tx, *foreign, true)
+			if err := store.CheckRowSecurityKeys(ctx, tx); err != nil {
+				t.Fatalf("fully restored catalog: %v", err)
+			}
+			requireKeyActivationAllowed(t, ctx, tx)
+		})
 	})
 }
 
@@ -197,7 +206,7 @@ func (constraint activationKeyConstraint) validateSQL() string {
 		" validate constraint " + pgx.Identifier{constraint.name}.Sanitize()
 }
 
-func openActivationKeyCatalog(t *testing.T, ctx context.Context) (*store.Store, []activationKeyConstraint) {
+func openKeyActivationStore(t *testing.T, ctx context.Context) *store.Store {
 	t.Helper()
 	database := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
 	if _, err := database.Pool.Exec(ctx, `
@@ -207,6 +216,12 @@ func openActivationKeyCatalog(t *testing.T, ctx context.Context) (*store.Store, 
 	`); err != nil {
 		t.Fatal(err)
 	}
+	return database
+}
+
+func openActivationKeyCatalog(t *testing.T, ctx context.Context) (*store.Store, []activationKeyConstraint) {
+	t.Helper()
+	database := openKeyActivationStore(t, ctx)
 	if err := database.FillKeys(ctx, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
 		t.Fatalf("complete canonical key fills: %v", err)
 	}

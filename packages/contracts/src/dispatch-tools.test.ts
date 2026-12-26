@@ -596,12 +596,31 @@ describe("dispatchToolSpecs", () => {
     ]);
     expect(schema.safeParse({ retract: "res-2", reason: "\uFEFF" }).success).toBe(true);
     expect(refusal({ ...record, reason: "Stale build." })).toEqual([
-      "reason goes with retract, and this call carries no retract. Name the result to retract, or drop reason.",
+      "Use --reason with --retract or --carried-from. Otherwise omit --reason.",
     ]);
     const { check: _check, commit: _commit, ...partial } = record;
     expect(refusal(partial)).toEqual([
       "recording a result needs check, commit. Pass retract with the id of a result recorded before, and reason with why that result is wrong, to retract it.",
     ]);
+  });
+
+  test("dispatch_result carry takes screenshots but refuses run counters", () => {
+    const schema = schemaFor("dispatch_result");
+    const carry = {
+      issue: "DSP-1",
+      check: "k1",
+      commit: "1".repeat(40),
+      carried_from: "2".repeat(40),
+      reason: "Only an unrelated guide changed.",
+      screenshots: ["dispatch://DSP-1/artifact/proof"],
+    };
+    expect(schema.safeParse(carry).success).toBe(true);
+    expect(schema.safeParse({ ...carry, verdict: "pass" }).success).toBe(false);
+    for (const counter of ["failed", "skipped", "excluded"]) {
+      expect(
+        schema.safeParse({ ...carry, [counter]: 0 }).error?.issues.map((issue) => issue.message)
+      ).toEqual([`--carried-from cannot be used with --${counter}.`]);
+    }
   });
 
   test("dispatch_pointer takes from with a retarget alone, and refuses a call that breaks either half", () => {

@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -107,7 +106,8 @@ func SeedBacklinks(t testing.TB, database *store.Store) BacklinkFixture {
 		values ($1::uuid, '{"kind":"user","id":"alice"}', 'held by the store?', jsonb_build_object('artifact_id', $1::text))
 		returning id::text
 	`, notesID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	alice := (graphstore.Node{}).MadeBy
+	alice.Kind, alice.ID = "user", "alice"
 	stated := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
 	nodes, tuples, _ := graphstore.AskFacts(storedAsk, "CORE", nil, alice, stated, graphstore.NoEvent,
 		graphstore.AskPlaces{Anchor: notesRef, Owner: notesRef})

@@ -161,12 +161,24 @@ func (s *server) createAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) requireAgentTokenV2(w http.ResponseWriter, r *http.Request, owner, id string) bool {
-	return s.requireHeldV2(w, r, id, "agent token", `select exists (
-		select 1 from agent_tokens where id = $1 and owner = $2
-		union all
-		select 1 from agent_read_tokens where id = $1 and owner = $2
-	)`,
-		errorf(apicode.AgentTokenNotFound, "you hold no agent token %s", id), owner)
+	held := false
+	if _, err := uuid.Parse(id); err == nil && !hidesID(r.Context(), id) {
+		err := store.AsOwnerIn(r.Context(), s.deps.Store.Pool, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
+			return q.QueryRow(r.Context(), `select exists (
+				select 1 from agent_tokens where id = $1 and owner = $2
+				union all
+				select 1 from agent_read_tokens where id = $1 and owner = $2
+			)`, id, owner).Scan(&held)
+		})
+		if err != nil {
+			s.writeHandlerError(w, r, fmt.Errorf("read whether the agent token exists: %w", err))
+			return false
+		}
+	}
+	if !held {
+		s.writeHandlerError(w, r, errorf(apicode.AgentTokenNotFound, "you hold no agent token %s", id))
+	}
+	return held
 }
 
 func (s *server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
@@ -876,7 +888,7 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 	switch input := write.arm.(type) {
 	case issueMarkV2Input:
 		dismissals.issues = append(dismissals.issues, write.id)
-		acting, ok := actSessionFromBody(w, r, actor, input.Actor)
+		acting, ok := s.actSessionFromBody(w, r, actor, input.Actor)
 		if !ok {
 			return nil, false
 		}

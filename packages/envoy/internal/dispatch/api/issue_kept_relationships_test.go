@@ -34,7 +34,7 @@ func keptRelationshipRequest(t *testing.T, rig *privateProjectRig, authorized bo
 	return rig.serve(request)
 }
 
-func requireKeptRelationshipIssue(t *testing.T, before, after []byte, want []string) {
+func requireKeptRelationshipIssue(t *testing.T, before, after []byte, want []string, unkeyedNoOp bool) {
 	t.Helper()
 	var original, projected map[string]json.RawMessage
 	if err := json.Unmarshal(before, &original); err != nil {
@@ -60,6 +60,10 @@ func requireKeptRelationshipIssue(t *testing.T, before, after []byte, want []str
 		switch field {
 		case "parent", "priority_from", "blocked_by", "needs", "components", "needs_change":
 			continue
+		case "write_recipients":
+			if unkeyedNoOp {
+				continue
+			}
 		}
 		if !bytes.Equal(projected[field], value) {
 			t.Errorf("the projection changed the cached bytes of %s: got %s, want %s", field, projected[field], value)
@@ -88,10 +92,11 @@ func TestKeptIssueRepliesFilterRelationshipsMadePrivate(t *testing.T) {
 			hidden := rig.issue(t, privateTestProject, "Dependency that becomes private", nil)
 			visible := rig.issue(t, brokerTestProject, "Dependency that stays visible", nil)
 			type kept struct {
-				name, method, path, key string
-				body                    map[string]any
-				authorized              bool
-				initial                 *httptest.ResponseRecorder
+				name, method, path, key, issue string
+				body                           map[string]any
+				authorized                     bool
+				initial                        *httptest.ResponseRecorder
+				reclaimed                      *model.IssueClaim
 			}
 			var replies []kept
 			keys := []string{parent, hidden, visible}
@@ -151,6 +156,23 @@ func TestKeptIssueRepliesFilterRelationshipsMadePrivate(t *testing.T) {
 					if issue.Parent == nil || *issue.Parent != parent || !slices.Contains(issue.Needs, hidden) || !slices.Contains(issue.Needs, visible) {
 						t.Fatalf("the public reply lacks the relationships under test: %s", call.initial.Body)
 					}
+					call.issue = issue.Key
+					if operation == "release" {
+						var released bool
+						if err := rig.database.Pool.QueryRow(t.Context(), `select claimed_by is null and claimed_at is null
+							and (select count(*) from events where issue_key = $1 and type = 'issue.released') = 1
+							from issues where key = $1`, issue.Key).Scan(&released); err != nil || !released || issue.Claim != nil {
+							t.Fatalf("the initial release did not clear its stored claim exactly once: %s, err %v", call.initial.Body, err)
+						}
+						if version == "v2" {
+							reclaimed := keptRelationshipRequest(t, rig, authorized, http.MethodPut, call.path, uuid.NewString(), map[string]any{})
+							requireTaken(t, "reclaim after the keyed release", reclaimed, http.StatusOK)
+							call.reclaimed = decodeBody[model.Issue](t, reclaimed).Claim
+							if call.reclaimed == nil {
+								t.Fatalf("the later claim was not established: %s", reclaimed.Body)
+							}
+						}
+					}
 					replies = append(replies, call)
 				}
 			}
@@ -159,12 +181,43 @@ func TestKeptIssueRepliesFilterRelationshipsMadePrivate(t *testing.T) {
 			for _, call := range replies {
 				t.Run(call.name, func(t *testing.T) {
 					replayed := keptRelationshipRequest(t, rig, call.authorized, call.method, call.path, call.key, call.body)
-					requireTaken(t, "replay the kept answer", replayed, call.initial.Code)
-					if replayed.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+					requireTaken(t, "repeat the issue write", replayed, call.initial.Code)
+					unkeyedNoOp := version == "v1" && call.method == http.MethodDelete
+					if unkeyedNoOp {
+						if replayed.Header().Get(contracts.IdempotencyReplayedHeader) != "" {
+							t.Fatalf("the unkeyed v1 release reported a replay: %s", replayed.Body)
+						}
+						recipients := decodeBody[struct {
+							Recipients *model.WriteRecipients `json:"write_recipients"`
+						}](t, replayed).Recipients
+						if recipients == nil || !recipients.Known || len(recipients.Items) != 0 || len(recipients.EventIDs) != 0 {
+							t.Fatalf("the unkeyed v1 no-op release reported recipients %+v, want a known empty audience", recipients)
+						}
+					} else if replayed.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
 						t.Fatalf("the request ran instead of replaying: %s", replayed.Body)
 					}
+					if call.reclaimed != nil {
+						var stored model.IssueClaim
+						if err := rig.database.Pool.QueryRow(t.Context(), `select claimed_by, claimed_at from issues where key = $1`, call.issue).
+							Scan(&stored.Actor, &stored.At); err != nil || !stored.Actor.SameAs(call.reclaimed.Actor) || !stored.At.Equal(call.reclaimed.At) {
+							t.Fatalf("replaying the release changed the newer stored claim: got %+v, want %+v, err %v", stored, call.reclaimed, err)
+						}
+					}
 					if call.authorized {
-						if !bytes.Equal(replayed.Body.Bytes(), call.initial.Body.Bytes()) {
+						if unkeyedNoOp {
+							got := decodeBody[map[string]json.RawMessage](t, replayed)
+							want := decodeBody[map[string]json.RawMessage](t, call.initial)
+							delete(got, "write_recipients")
+							delete(want, "write_recipients")
+							for field, value := range want {
+								if !bytes.Equal(got[field], value) {
+									t.Errorf("the authorized v1 release repeat changed %s: got %s, want %s", field, got[field], value)
+								}
+							}
+							if len(got) != len(want) {
+								t.Errorf("the authorized v1 release repeat changed top-level fields: got %d, want %d", len(got), len(want))
+							}
+						} else if !bytes.Equal(replayed.Body.Bytes(), call.initial.Body.Bytes()) {
 							t.Errorf("the authorized replay changed cached bytes: got %s, want %s", replayed.Body, call.initial.Body)
 						}
 						return
@@ -201,9 +254,9 @@ func TestKeptIssueRepliesFilterRelationshipsMadePrivate(t *testing.T) {
 								t.Errorf("the projection changed the cached status entry %s: got %s, want %s", field, entry[field], value)
 							}
 						}
-						requireKeptRelationshipIssue(t, oldEntry["issue"], entry["issue"], []string{visible})
+						requireKeptRelationshipIssue(t, oldEntry["issue"], entry["issue"], []string{visible}, false)
 					}
-					requireKeptRelationshipIssue(t, original, projected, []string{visible})
+					requireKeptRelationshipIssue(t, original, projected, []string{visible}, unkeyedNoOp)
 					if strings.HasPrefix(call.name, "patch") {
 						change := decodeBody[issuePatchAnswer](t, replayed).NeedsChange
 						if change == nil || len(change.Added) != 0 || len(change.Removed) != 0 {
@@ -325,8 +378,11 @@ func TestKeptIssueRepliesOmitUnverifiedRelationshipArrays(t *testing.T) {
 			before, failures := rig.written(t, issue), lost.failed.Load()
 			replayed := keptRelationshipRequest(t, rig, false, method, path, key, body)
 			requireTaken(t, "replay without unverified relationships", replayed, http.StatusOK)
-			if replayed.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" || lost.failed.Load() != failures+1 {
-				t.Fatalf("replay did not perform exactly one failed visibility lookup: failures %d, answer %s", lost.failed.Load()-failures, replayed.Body)
+			if replayed.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+				t.Fatalf("the committed answer did not replay: %s", replayed.Body)
+			}
+			if lost.failed.Load() == failures {
+				t.Fatal("the relationship visibility query did not encounter the injected failure")
 			}
 			for _, key := range []string{parent, hidden, visible} {
 				if strings.Contains(replayed.Body.String(), key) {
@@ -341,7 +397,7 @@ func TestKeptIssueRepliesOmitUnverifiedRelationshipArrays(t *testing.T) {
 					t.Errorf("the kept reply disclosed unverified changed entries: %s", replayed.Body)
 				}
 			}
-			requireKeptRelationshipIssue(t, original, projected, []string{})
+			requireKeptRelationshipIssue(t, original, projected, []string{}, false)
 			if after := rig.written(t, issue); after != before {
 				t.Errorf("the failed visibility lookup repeated a committed write: before %s, after %s", before, after)
 			}

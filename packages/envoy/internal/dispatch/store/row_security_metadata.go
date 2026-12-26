@@ -44,7 +44,10 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 	if !found {
 		return RowSecurityMetadata{}, fmt.Errorf("row security: unknown table %q", table)
 	}
-	if table == "repo_projects" || slices.ContainsFunc(entry.Parents, func(parent RowSecurityParent) bool { return parent.Table == "repo_projects" }) {
+	if table == "issues" {
+		return issueRowSecurityMetadata(classes)
+	}
+	if slices.ContainsFunc(entry.Parents, func(parent RowSecurityParent) bool { return parent.Table == "repo_projects" }) {
 		return RowSecurityMetadata{}, fmt.Errorf("row security: %s has unresolved repository ownership authority; legacy routing is not ownership evidence", table)
 	}
 	if table == "search_records" || table == "search_opened_hits" {
@@ -62,25 +65,9 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 		return RowSecurityMetadata{}, err
 	}
 	metadata := RowSecurityMetadata{
-		Columns: RowSecurityColumns(classes, table),
-		Policies: []RowSecurityPolicy{
-			{
-				Name:       RowSecurityPolicyName,
-				Command:    "ALL",
-				Permissive: true,
-				Roles:      []string{"dispatch_app"},
-				Using:      predicate,
-				WithCheck:  predicate,
-			},
-			{
-				Name:       "dispatch_other_roles",
-				Command:    "ALL",
-				Permissive: true,
-				Roles:      []string{"public"},
-				Using:      "not (select public.dispatch_request_role())",
-			},
-		},
-		Source: entry.Source,
+		Columns:  RowSecurityColumns(classes, table),
+		Policies: genericRequestPolicies(predicate),
+		Source:   entry.Source,
 	}
 	if entry.HasTargets() {
 		metadata.CopyColumns = []string{"copied_project_keys", "copied_owner_required", "copied_parties"}
@@ -101,6 +88,18 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 	}
 	if _, complete, ok := RowSecurityKeyCheck(classes, table); ok {
 		metadata.Complete = complete
+		if slices.Contains(retainedDocumentRevisionTables, table) && entry.Owner != "" {
+			metadata.Complete = "(" + metadata.Complete + ") and (" + documentRevisionSourceComplete(table) + ")"
+		}
+	}
+	if entry.RetainedComment {
+		if complete, found := RowSecurityRetainedCommentComplete(table); found {
+			metadata.Complete = complete
+		}
+	}
+	if table == "search_term_queue" && entry.Class == RowSecurityLink && entry.EachTarget && entry.Reader {
+		metadata.Complete = "(" + metadata.Complete + ") and (" + searchTermQueueCompleteSQL() + ")"
+		metadata.CopyColumns = nil
 	}
 	expected, err := classes.keysOfRow(table, false)
 	if err != nil {

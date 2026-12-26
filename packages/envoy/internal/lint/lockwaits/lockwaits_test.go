@@ -28,12 +28,38 @@ var testExemptions = map[string]map[string][]exemption{
 		"readWithTwoEntries": {
 			{"select body from messages", rowLockReadsItsAnswer},
 			{"where id = $1 for update", rowLockReadsItsAnswer}},
-		"constantRead":  {{"select 1 from messages", rowLockReadsItsAnswer}},
-		"wrongConstant": {{"select body from messages", rowLockReadsWhetherARowAnswered}},
-		"notWith":       {{"select body from messages for update", lockInsideALargerStatement}},
-		"noTimeout":     {{"select pg_advisory_xact_lock(hashtext($1))", lockUnderABoundOfItsOwn}},
-		"notMigration":  {{"lock table issues", migrationLockWait}},
-		"staleEntry":    {{"for update", rowLockReadsItsAnswer}}},
+		"constantRead":          {{"select 1 from messages", rowLockReadsItsAnswer}},
+		"wrongConstant":         {{"select body from messages", rowLockReadsWhetherARowAnswered}},
+		"notWith":               {{"select body from messages for update", lockInsideALargerStatement}},
+		"noTimeout":             {{"select pg_advisory_xact_lock(hashtext($1))", lockUnderABoundOfItsOwn}},
+		"notMigration":          {{"lock table issues", migrationLockWait}},
+		"staleEntry":            {{"for update", rowLockReadsItsAnswer}},
+		"generatedConstant":     {{"perform 1 from messages", generatedFunctionSQL}},
+		"generatedDefinition":   {{"perform 1 from messages", generatedFunctionSQL}},
+		"generatedQuotedDo":     {{"perform 1 from messages", generatedFunctionSQL}},
+		"generatedBody":         {{"perform 1 from messages", generatedFunctionSQL}},
+		"generatedReplacement":  {{"perform 1 from messages", generatedFunctionSQL}},
+		"generatedBuilder":      {{"perform 1 from messages", generatedFunctionSQL}},
+		"executedGeneratedBody": {{"perform 1 from messages", generatedFunctionSQL}},
+		"executedGeneratedDefinition": {
+			{"create function executed_generated()", generatedFunctionSQL},
+			{"select 1 from messages", generatedFunctionSQL}},
+		"generatedRuntimeLock":           {{"select 1 from messages", generatedFunctionSQL}},
+		"generatedDo":                    {{"perform 1 from messages", generatedFunctionSQL}},
+		"generatedTaggedDo":              {{"perform 1 from messages", generatedFunctionSQL}},
+		"generatedTrailingLock":          {{"create function generated_trailing()", generatedFunctionSQL}},
+		"generatedCommentedTrailingLock": {{"create function generated_commented()", generatedFunctionSQL}},
+		"generatedStale":                 {{"for key share", generatedFunctionSQL}},
+		"generatedUnlistedLock":          {{"perform 1 from messages", generatedFunctionSQL}},
+		"generatedFormattedDefinition": {
+			{"perform 1 from public.%s held", generatedFunctionSQL},
+			{"perform 1 from public. held", generatedFunctionSQL}},
+		"generatedFormattedTrailingLock": {
+			{"perform 1 from public.%s held", generatedFunctionSQL},
+			{"perform 1 from public. held", generatedFunctionSQL}},
+		"executedGeneratedFormat": {
+			{"perform 1 from public.%s held", generatedFunctionSQL},
+			{"perform 1 from public. held", generatedFunctionSQL}}},
 	"internal/dispatch/api/gone.go": {
 		"goneFunction": {{"for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/helpers.go": {
@@ -149,5 +175,27 @@ create or replace function planted_redefined() returns void language sql as $$ s
 	want := []string{"planted_lock", "planted_lock_of_locks", "planted_nested_lock", "planted_table_lock"}
 	if got := LockFunctionsIn(migrations); !slices.Equal(got, want) {
 		t.Errorf("LockFunctionsIn of the planted migrations = %q, want %q", got, want)
+	}
+}
+
+func TestGeneratedFunctionFormatsKeepExecutableLocksChecked(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		sql  string
+		want bool
+	}{
+		{"format", `create or replace function public.%s_probe() returns trigger language plpgsql as $$ begin perform 1 from public.%s held where held.ctid = new.ctid for update; return null; end $$;`, true},
+		{"rendered", `create or replace function public. _probe() returns trigger language plpgsql as $$ begin perform 1 from public. held where held.ctid = new.ctid for update; return null; end $$;`, true},
+		{"trailing row lock", `create or replace function public.%s_probe() returns trigger language plpgsql as $$ begin perform 1 from public.%s held for update; return null; end $$; select 1 from messages for update;`, false},
+		{"trailing table lock", `create or replace function public.%s_probe() returns trigger language plpgsql as $$ begin perform 1 from public.%s held for update; return null; end $$; lock table messages;`, false},
+		{"trailing do block", `create or replace function public.%s_probe() returns trigger language plpgsql as $$ begin perform 1 from public.%s held for update; return null; end $$; do $$ begin perform 1 from messages for update; end $$;`, false},
+		{"unclosed body", `create or replace function public.%s_probe() returns trigger language plpgsql as $$ begin perform 1 from public.%s held for update;`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := generatedFunctionText(test.sql, nil); got != test.want {
+				t.Errorf("generatedFunctionText(%q) = %t, want %t", test.sql, got, test.want)
+			}
+		})
 	}
 }

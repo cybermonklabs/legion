@@ -4,11 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/me/agent-tokens", Auth: authAny, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerManagesPersonalTokens},
+		Method:     http.MethodGet, Pattern: "/me/agent-tokens", Auth: authAny, Versions: onlyV2,
 		Sight: sightOwn,
 		Read:  declaredRead("GET /api/v1/me/agent-tokens"),
 		Description: "The caller's personal agent tokens, newest first, each with its expires_at: " +

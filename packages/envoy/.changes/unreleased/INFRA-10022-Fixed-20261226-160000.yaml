@@ -1,0 +1,5 @@
+kind: Fixed
+body: Shared reference test fixtures remain outside production writer censuses, while the import analyzer refuses their use by ordinary source. The migration-order seed uses an existing document or no document for undelivered notes instead of fabricating a missing parent. The kept-count migration fixture uses the test binary's existing locking deadline. The head-cut rule tracks the Going snippet's protected reader instead of its forwarding wrapper. The owner-lock rule resolves a locally built completeness expression and a PL/pgSQL PERFORM fragment before it decides which rows a statement locks, and still reports any text it cannot resolve. Copied-protection repairs with item rows already locked use their previously acquired owners without taking another advisory lock, refusing any uncovered destination or source owner before updating protection. The keyed-write rule follows inline callback captures and owner-queryer transaction origins through the shared program summary, reads closed local SQL and package builder results, and retains refusals for unknown statements and pool writes.
+time: 2026-12-26T16:00:00Z
+custom:
+  Issue: INFRA-10022

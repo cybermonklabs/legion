@@ -342,15 +342,30 @@ func TestRequestPoolKeepsUTCAndCancellation(t *testing.T) {
 func TestRequestViewerObserverReadsActualDatabaseState(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	system := openTestStore(t)
-	request, err := OpenRequestPool(ctx, system.Pool)
+	system := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.MaxConns = 1 })
+	request, err := OpenRequestPoolForTest(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var observed []RequestViewerStateForTest
+	var observedBackend int32
+	var observedSnapshot string
 	ctx = WithRequestViewerObserverForTest(WithViewer(ctx, Viewer{
 		Sees: []string{"PUB"}, Person: "observer@example.com", Session: "observer-session", HeldTo: "PUB", Open: true,
-	}), func(_ context.Context, state RequestViewerStateForTest) { observed = append(observed, state) })
+	}), func(ctx context.Context, state RequestViewerStateForTest) {
+		observed = append(observed, state)
+		if strings.HasPrefix(state.SQL, "begin") {
+			if state.Queryer == nil {
+				t.Error("transaction observer has no same-transaction queryer")
+				return
+			}
+			if err := state.Queryer.QueryRow(ctx, `select pg_backend_pid(), pg_current_snapshot()::text`).Scan(&observedBackend, &observedSnapshot); err != nil {
+				t.Errorf("query through the observed transaction: %v", err)
+			}
+		} else if state.Queryer != nil {
+			t.Error("batched observer exposes a busy connection")
+		}
+	})
 	var answer int
 	if err := request.QueryRow(ctx, `select 7`).Scan(&answer); err != nil || answer != 7 {
 		t.Fatalf("query answer=%d: %v", answer, err)
@@ -361,6 +376,14 @@ func TestRequestViewerObserverReadsActualDatabaseState(t *testing.T) {
 	tx, err := request.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatal(err)
+	}
+	var backend int32
+	var snapshot string
+	if err := tx.QueryRow(ctx, `select pg_backend_pid(), pg_current_snapshot()::text`).Scan(&backend, &snapshot); err != nil {
+		t.Errorf("read the returned transaction's connection and snapshot: %v", err)
+	}
+	if observedBackend != backend || observedSnapshot != snapshot {
+		t.Errorf("observer connection/snapshot = %d/%q, returned transaction = %d/%q", observedBackend, observedSnapshot, backend, snapshot)
 	}
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)

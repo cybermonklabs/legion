@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
@@ -63,8 +64,10 @@ func TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
 	})
 	t.Run("failed SQL rolls back", func(t *testing.T) {
 		tx := begin(t)
-		if err := AsOwner(ctx, tx, probeRule, func(tx pgx.Tx) error { _, err := tx.Exec(ctx, `select 1/0`); return err }); err == nil {
-			t.Fatal("operation succeeded")
+		err := AsOwner(ctx, tx, probeRule, func(tx pgx.Tx) error { _, err := tx.Exec(ctx, `select 1/0`); return err })
+		var failed *pgconn.PgError
+		if !errors.As(err, &failed) || failed.Code != "22012" {
+			t.Errorf("AsOwner answered %v, want the statement's own error", err)
 		}
 		if err := tx.QueryRow(ctx, `select 1`).Scan(new(int)); !errors.Is(err, pgx.ErrTxClosed) {
 			t.Fatalf("failed owner operation left transaction open: %v", err)
@@ -76,10 +79,15 @@ func TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
 			if got := readProbe(t, ctx, q); !slices.Equal(got, []int{1, 2, 3}) {
 				t.Fatal(got)
 			}
-			if err := q.QueryRow(ctx, `select id from rls_probe where id = 99`).Scan(new(int)); !errors.Is(err, pgx.ErrNoRows) {
+			if err := q.QueryRow(ctx, `select id from rls_probe where id = $1`, 99).Scan(new(int)); !errors.Is(err, pgx.ErrNoRows) {
 				t.Fatal(err)
 			}
-			return nil
+			return AsOwnerIn(ctx, q, probeRule, func(q Queryer) error {
+				if got := readProbe(t, ctx, q); !slices.Equal(got, []int{1, 2, 3}) {
+					t.Errorf("the rule inside the rule read %v, want every row", got)
+				}
+				return nil
+			})
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -134,6 +142,9 @@ func TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
 		tx := begin(t)
 		if err := AsOwner(undeclared, tx, probeRule, func(pgx.Tx) error { t.Error("undeclared callback ran"); return nil }); !errors.Is(err, ErrOwnerRuleNotDeclared) || !strings.Contains(err.Error(), "GET /probe") {
 			t.Fatal(err)
+		}
+		if err := AsOwnerIn(undeclared, request, probeRule, func(Queryer) error { t.Error("undeclared callback ran"); return nil }); !errors.Is(err, ErrOwnerRuleNotDeclared) {
+			t.Errorf("AsOwnerIn answered %v, want ErrOwnerRuleNotDeclared", err)
 		}
 		if err := RequireOwnerRule(undeclared, probeRule); !errors.Is(err, ErrOwnerRuleNotDeclared) {
 			t.Fatal(err)

@@ -1,0 +1,269 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestASocketSendsNoRowItsRecipientMayNotRead(t *testing.T) {
+	t.Parallel()
+	for _, replay := range []bool{false, true} {
+		name := "live"
+		if replay {
+			name = "replay"
+		}
+		t.Run(name, func(t *testing.T) {
+			database := storetest.Open(t)
+			seedPeople(t, database, "alice@example.com", "bob@example.com")
+			rig := newLiveSocketRig(t, testServerOptions{
+				store: database, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+			}, nil)
+			public := createPlainIssue(t, rig.handler, "OPEN")
+			hidden := createPlainIssue(t, rig.handler, "VAULT")
+			hideSocketProject(t, rig)
+			client := rig.dialBuild(t, "dev", asUser("bob@example.com"))
+			since := eventHead(t, database)
+			if !replay {
+				subscribeEvents(t, client, "events", nil)
+			}
+			hiddenID := seedEvents(t, database, hidden, 1, 0)
+			publicID := seedEvents(t, database, public, 1, 0)
+			if replay {
+				if start := subscribeEventsStart(t, client, "events", &since); !start.ReplayComplete {
+					t.Fatalf("two-row replay is incomplete: %+v", start)
+				}
+			}
+			for {
+				_, event := nextEvent(t, client, "events")
+				if event.ID == hiddenID || event.IssueKey != nil && *event.IssueKey == hidden {
+					t.Fatalf("recipient received hidden event %d of %s", event.ID, hidden)
+				}
+				if event.ID == publicID {
+					if event.IssueKey == nil || *event.IssueKey != public || event.Type != "seeded" {
+						t.Fatalf("public sentinel = %+v, want seeded event %d of %s", event, publicID, public)
+					}
+					break
+				}
+			}
+		})
+	}
+}
+
+func TestAFrameDroppedAtAnAccessChangeIsReadAgainUnderTheRole(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice", "bob")
+	notices := newNoticeHub(database)
+	held := &heldWrites{}
+	rig := newLiveSocketRig(t, testServerOptions{
+		store: database, notices: notices.hub,
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+	}, held.listen)
+	public := createPlainIssue(t, rig.handler, "OPEN")
+	hidden := createPlainIssue(t, rig.handler, "VAULT")
+	client := rig.dialBuild(t, "dev", asUser("bob"))
+	subscribeEvents(t, client, "events", nil)
+	socket := rig.sockets(t, 1)[0]
+	notices.run(t)
+	held.hold(t)
+	first := seedEvents(t, database, public, 1, 0)
+	privateID := seedEvents(t, database, hidden, 1, 0)
+	last := seedEvents(t, database, public, 1, 0)
+	waitUntil(t, "two event frames queued behind the public write", func() bool {
+		return held.waiting.Load() > 0 && len(socket.stream) == 2
+	})
+	epoch := rig.served.socketAccess.Epoch()
+	hideSocketProject(t, rig)
+	testwait.Receive(t, "the revoke to invalidate queued event frames", epoch)
+	held.release()
+	for _, want := range []int64{first, last} {
+		if got := nextEventID(t, client, "events"); got != want {
+			t.Fatalf("event after revoke = %d, want %d; hidden event is %d", got, want, privateID)
+		}
+	}
+	sentinel := seedEvents(t, database, public, 1, 0)
+	for {
+		_, event := nextEvent(t, client, "events")
+		if event.ID == privateID || event.IssueKey != nil && *event.IssueKey == hidden {
+			t.Fatalf("recovered frame leaked hidden event %d of %s", event.ID, hidden)
+		}
+		if event.ID == sentinel {
+			break
+		}
+	}
+}
+
+func TestAnOpenDocumentSocketClosesWhenItsProjectIsHidden(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice", "bob")
+	notices := newNoticeHub(database)
+	fake := clocktest.New(time.Now())
+	rig := newLiveSocketRig(t, testServerOptions{
+		store: database, notices: notices.hub, documentSocket: true, clock: fake, credentialCheck: time.Second,
+	}, nil)
+	public := createPlainIssue(t, rig.handler, "OPEN")
+	hidden := createPlainIssue(t, rig.handler, "VAULT")
+	publicDocument := createIssueDocument(t, rig.handler, public, "notes", "# Public\n")
+	hiddenDocument := createIssueDocument(t, rig.handler, hidden, "notes", "# Hidden later\n")
+	server := httptest.NewServer(rig.handler)
+	testcleanup.Add(t, server.Close)
+	closing := openRigRoom(t, server, hiddenDocument.ID, asUser("bob"), "the soon-hidden room reader")
+	staying := openRigRoom(t, server, publicDocument.ID, asUser("bob"), "the public room reader")
+	testwait.Receive(t, "the hidden room's initial state", closing.Answers)
+	testwait.Receive(t, "the public room's initial state", staying.Answers)
+	notices.run(t)
+	epoch := rig.served.socketAccess.Epoch()
+	hideSocketProject(t, rig)
+	testwait.Receive(t, "the project revoke notice", epoch)
+	awaitRoomDropped(t, "the hidden room on its access notice without a clock tick", closing)
+	if err := staying.AskForDocument(); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the still-public room's state after the revoke", staying.Answers)
+	requireRoomOpen(t, "the unrelated public room", staying)
+}
+
+func TestADocumentSocketAdmittedDuringAnAccessChangeClosesWithinTheBound(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice", "bob")
+	gate := storetest.NewStatementGate()
+	fake := clocktest.New(time.Now())
+	rig := newLiveSocketRig(t, testServerOptions{
+		store: tracePublicSocketStore(t, database, gate), documentSocket: true, clock: fake, credentialCheck: time.Second,
+	}, nil)
+	issue := createPlainIssue(t, rig.handler, "VAULT")
+	document := createIssueDocument(t, rig.handler, issue, "notes", "# Notes\n")
+	server := httptest.NewServer(rig.handler)
+	testcleanup.Add(t, server.Close)
+	changed, resume := make(chan struct{}, 1), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	gate.Arm(func(query pgx.TraceQueryStartData) bool {
+		return len(query.Args) > 0 && query.Args[0] == document.ID && strings.Contains(query.SQL, "artifacts")
+	}, func(ctx context.Context, _ *pgx.Conn) {
+		signalOnce(changed)
+		select {
+		case <-resume:
+		case <-ctx.Done():
+		}
+	})
+	version := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + document.ID + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+	arrived := make(chan int, 1)
+	go func() {
+		status, _, _ := documentSocketAnswer(t, version, asUser("bob"))
+		arrived <- status
+	}()
+	testwait.Receive(t, "the revoke at admission's protected-row query", changed)
+	hideSocketProject(t, rig)
+	rig.served.socketAccess.Invalidate()
+	release()
+	if status := testwait.Receive(t, "the admission decision after the revoke", arrived); status != http.StatusNotFound {
+		t.Fatalf("document admission after revoke answered %d, want 404", status)
+	}
+}
+
+func TestASessionsNewUserOrProjectIsAnnouncedBeforeItsFrames(t *testing.T) {
+	t.Parallel()
+	for _, use := range []struct {
+		name, person string
+		projects     []string
+	}{
+		{name: "another person", person: "alice"},
+		{name: "no person"},
+		{name: "another held project", person: "bob", projects: []string{"VAULT"}},
+	} {
+		t.Run(use.name, func(t *testing.T) {
+			sessionTransportWithholdsAfterUse(t, use.person, use.projects)
+		})
+	}
+}
+
+func TestSessionTransportStreamWithholdsAfterSecondPersonUsesSession(t *testing.T) {
+	t.Parallel()
+	sessionTransportWithholdsAfterUse(t, "alice", nil)
+}
+
+func TestSessionTransportStreamWithholdsAfterPersonlessCredentialUsesSession(t *testing.T) {
+	t.Parallel()
+	sessionTransportWithholdsAfterUse(t, "", nil)
+}
+
+func TestSessionTransportContinuedPublicSessionStreamsNothingOutsideProject(t *testing.T) {
+	t.Parallel()
+	sessionTransportWithholdsAfterUse(t, "bob", []string{"VAULT"})
+}
+
+func sessionTransportWithholdsAfterUse(t *testing.T, person string, projects []string) {
+	t.Helper()
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice", "bob")
+	source := agentstream.NewMemory()
+	const replay = `{"v":1,"kind":"replay","text":"permitted"}`
+	const denied = `{"v":1,"kind":"turn","text":"new credential's private frame"}`
+	rig := newLiveSocketRig(t, testServerOptions{
+		store: database, agentStream: source, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+	}, nil)
+	createPlainIssue(t, rig.handler, "OPEN")
+	createPlainIssue(t, rig.handler, "VAULT")
+	seedMember(t, database, rig.served.deps, "bob", "restricted", "OPEN")
+	for _, session := range []string{plannerSessionID, reviewerSessionID} {
+		if _, err := store.RecordSessionUse(t.Context(), database.Pool, store.SessionUse{
+			Session: session, Person: "bob", Project: "OPEN", Projects: []string{"OPEN"}, Broker: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		source.SetReplay(session, agentstream.Frame(replay))
+	}
+	client := rig.dialBuild(t, "dev", asUser("bob"))
+	for _, view := range []struct{ sub, session string }{{"agent", plannerSessionID}, {"public", reviewerSessionID}} {
+		client.subscribeAgent(t, view.sub, view.session)
+		client.agentFrame(t, view.sub, "responder")
+		if got := client.agentFrame(t, view.sub, "replay"); got != replay {
+			t.Fatalf("initial permitted %s replay = %s, want %s", view.sub, got, replay)
+		}
+	}
+	epoch := rig.served.socketAccess.Epoch()
+	if _, err := store.RecordSessionUse(t.Context(), database.Pool, store.SessionUse{
+		Session: plannerSessionID, Person: person, Projects: projects, Broker: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-epoch:
+		t.Fatal("the fixture delivered an access notice; this case requires a delayed notice")
+	default:
+	}
+	source.Publish(plannerSessionID, agentstream.Frame(denied))
+	frame := client.next(t, "the first response to the changed session credential")
+	endedReasonOf(t, frame, "agent")
+	const sentinel = `{"v":1,"kind":"turn","text":"unrelated public session still streams"}`
+	source.Publish(reviewerSessionID, agentstream.Frame(sentinel))
+	if got := client.agentFrame(t, "public", "frame"); got != sentinel {
+		t.Fatalf("unrelated public session frame = %s, want %s", got, sentinel)
+	}
+}
+
+func hideSocketProject(t *testing.T, rig *liveSocketRig) {
+	t.Helper()
+	deps := rig.served.deps
+	deps.Store = rig.database
+	makeMessageProjectPrivate(t, deps)
+}

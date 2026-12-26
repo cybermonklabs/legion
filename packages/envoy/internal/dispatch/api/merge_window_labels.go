@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -48,5 +49,16 @@ func (s *server) getMergeWindowLabels(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	visible, err := readMergeBotVisibility(r.Context(), pool, viewer, repo)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	writes = slices.DeleteFunc(writes, func(write mergeWindowLabelWriteV2) bool { return !visible.sees(write.Number) })
 	WriteJSON(w, http.StatusOK, mergeWindowLabelsV2{Writes: writes})
 }

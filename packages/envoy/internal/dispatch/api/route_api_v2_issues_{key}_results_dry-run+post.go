@@ -1,14 +1,13 @@
 package api
 
 import (
-	"net/http"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"net/http"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree},
+		OwnerRules: []store.OwnerRule{store.OwnerReadsCILaneEvidence, store.OwnerReadsCIReceiptGaps, store.OwnerWalksIssueTree},
 		Method:     http.MethodPost, Pattern: "/issues/{key}/results/dry-run", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "The dry run of a result's record: the body POST /api/v2/issues/{key}/results takes, refused as " +

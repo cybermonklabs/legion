@@ -45,6 +45,9 @@ func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
 		"create trigger x after truncate on public.t for each statement execute function f();":                                      {"t"},
 		"create trigger y after truncate or insert on t for each statement execute function f();":                                   {"t"},
 		"truncate orders, o, on_hold;":                                                                                              {"o", "on_hold", "orders"},
+		`update dml_only set id = 1;
+			alter table only parent enable row level security;
+			delete from old_child; drop table old_child;`: {"dml_only", "old_child", "parent"},
 	} {
 		if got := TouchedTables(sql); !slices.Equal(got, want) {
 			t.Errorf("TouchedTables(%q) = %v, want %v", sql, got, want)
@@ -77,12 +80,71 @@ func TestFirstLockNamesRestrictsOnlyToEnablingRowLevelSecurity(t *testing.T) {
 		{`alter table only parent validate constraint fk;`, "parent", false},
 		{enable + recursive, "parent", false},
 		{recursive + enable, "parent", false},
+		{`update parent set id = 1; delete from dml_only; insert into dml_only values (1);` + enable, "parent", true},
+		{enable + `DO $$ BEGIN UPDATE parent SET id = 1; DELETE FROM dml_only; END $$;`, "parent", true},
 		{`DO $$ BEGIN IF true THEN ALTER TABLE parent ADD COLUMN note text; END IF; END $$;`, "parent", false},
 	} {
-		code, touches := matchedTouches(row.sql)
+		code, touches := matchedTouches(row.sql, false)
 		got, err := firstLockNames(context.Background(), nil, code, touches, nil)
 		if want := map[string]bool{row.name: row.only}; err != nil || !maps.Equal(got, want) {
 			t.Errorf("firstLockNames(%q) = %v, %v; want %v", row.sql, got, err, want)
 		}
+	}
+}
+
+func TestFirstLockTablesSkipsDML(t *testing.T) {
+	t.Parallel()
+	for _, sql := range []string{
+		`update only public.events set payload = '{}';`,
+		`delete from only public.refs where kind is null;`,
+		`insert into public.user_agent_read (login) select login from users;`,
+		`DO $$ BEGIN UPDATE events SET payload = '{}'; DELETE FROM refs; INSERT INTO user_agent_read (login) VALUES ('reader'); END $$;`,
+	} {
+		if got, err := FirstLockTables(context.Background(), nil, sql); err != nil || len(got) != 0 {
+			t.Errorf("FirstLockTables(%q) = %v, %v; want no tables", sql, got, err)
+		}
+	}
+}
+
+func TestFirstLockNamesKeepsMixedDDLAndDropReferences(t *testing.T) {
+	t.Parallel()
+	const sql = `
+		update dml_only set id = 1;
+		delete from old_child;
+		insert into parent (id) values (1);
+		alter table only parent enable row level security;
+		drop table old_child, old_other;
+		create index on indexed (id);
+		truncate truncated;
+		create trigger trg after update on triggered for each row execute function f();
+		drop trigger old_trg on untriggered;
+		lock table locked in access exclusive mode;
+		create table fresh (id integer references referenced);
+		DO $$ BEGIN DELETE FROM do_dml; ALTER TABLE do_ddl ADD COLUMN note text; END $$;`
+	code, touches := matchedTouches(sql, false)
+	keys := []foreignKey{
+		{from: "old_child", to: "parent"},
+		{from: "old_other", to: "other_parent"},
+		{from: "dml_only", to: "untouched_parent"},
+	}
+	got, err := firstLockNames(context.Background(), nil, code, touches, keys)
+	want := map[string]bool{
+		"parent":       false,
+		"old_child":    false,
+		"old_other":    false,
+		"other_parent": false,
+		"indexed":      false,
+		"truncated":    false,
+		"triggered":    false,
+		"untriggered":  false,
+		"locked":       false,
+		"referenced":   false,
+		"do_ddl":       false,
+	}
+	if err != nil || !maps.Equal(got, want) {
+		t.Errorf("firstLockNames(%q) = %v, %v; want %v", sql, got, err, want)
+	}
+	if !dropsTables(touches) {
+		t.Error("mixed DML and DDL lost its dropped tables")
 	}
 }

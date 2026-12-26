@@ -151,13 +151,17 @@ func readerWithholdsColumn(table, column string, jsonColumn bool) bool {
 		if column == "target_project_keys" {
 			return true
 		}
+	case "event_message_ids":
+		if column == "message_id_value" {
+			return true
+		}
 	}
 	switch column {
 	case "actor", "author", "authors", "who", "made_by", "created_by", "updated_by", "added_by", "edited_by", "deleted_by", "resolved_by", "claimed_by", "recorded_by", "requested_by", "asked_by", "answered_by", "last_actor", "last_person", "last_editor", "editors", "actor_kind", "actor_id", "caller_kind", "caller_id", "act_session", "session", "session_id", "resolved_session_id", "sessions", "published_session", "status_session", "published_status_session", "owner", "parties", "subject_parties",
 		"writer_project", "writer_person", "writer_recorded", "writer_decides", "writer_project_known", "writer_origin", "recipient_project",
 		"reader_person", "copied_reader_people", "copied_project_keys", "copied_parties", "target_parties", "previous_project_key", "previous_parties",
 		"target", "addressee", "destination", "writer", "dedupe_id", "event_owner", "published_destinations", "owed_keys", "publish_error",
-		"person", "login", "kept_by", "author_login", "asked_of", "asked_of_by", "maker_key", "maker_project_key", "step_session":
+		"person", "login", "kept_by", "author_login", "asked_of", "asked_of_by", "maker_key", "maker_project_key", "step_session", "card_person":
 		return true
 	}
 	return false

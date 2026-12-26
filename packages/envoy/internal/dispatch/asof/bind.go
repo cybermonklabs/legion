@@ -42,6 +42,7 @@ func Bind(sql string, cut Cut) (string, error) {
 	if !head.reads(sql) {
 		return "", refuse(sql, first, head.notARead(sql))
 	}
+	sql = bindRankRevisionCut(sql, cut)
 	if scan.named == ([len(shadows)]bool{}) {
 		return sql, nil
 	}
@@ -50,6 +51,37 @@ func Bind(sql string, cut Cut) (string, error) {
 		return sql[:head.headerEnd] + " " + list + "," + sql[head.headerEnd:], nil
 	}
 	return sql[:first.start] + "with " + list + "\n" + sql[first.start:], nil
+}
+
+func bindRankRevisionCut(sql string, cut Cut) string {
+	const expression = "nullif('dispatch_rank_revision_cut', 'dispatch_rank_revision_cut')::timestamptz"
+	if !strings.Contains(sql, expression) {
+		return sql
+	}
+	scan := scanner{sql: sql}
+	var bound strings.Builder
+	literal := ""
+	copied := 0
+	for t := scan.next(); t.kind != tokenEnd; t = scan.next() {
+		if t.kind != tokenWord || t.end-t.start != len("nullif") || !strings.HasPrefix(sql[t.start:], expression) {
+			continue
+		}
+		end := t.start + len(expression)
+		if end < len(sql) && isIdentifierPart(sql[end]) {
+			continue
+		}
+		if literal == "" {
+			literal = cut.Literal()
+		}
+		bound.WriteString(sql[copied:t.start])
+		bound.WriteString(literal)
+		copied, scan.pos = end, end
+	}
+	if copied == 0 {
+		return sql
+	}
+	bound.WriteString(sql[copied:])
+	return bound.String()
 }
 
 func passes(word string) bool {

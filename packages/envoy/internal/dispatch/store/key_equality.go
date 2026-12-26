@@ -93,7 +93,6 @@ func keyEqualityTableSQL(classes RowSecurityList, name string, metadata RowSecur
 	}
 	writerDiffers := "source.writer_project_known is true and source.writer_project is not null and source.row_project is distinct from source.writer_project"
 	unknown := "source.writer_decides is null or (source.writer_decides is true and source.writer_project_known is distinct from true)"
-	// OFFSET 0 prevents PostgreSQL from repeating provenance subqueries for each aggregate filter.
 	return fmt.Sprintf(`select
 		count(*) filter (where source.writer_decides is false),
 		count(*) filter (where source.writer_decides is false and (%s)),

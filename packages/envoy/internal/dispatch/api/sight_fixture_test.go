@@ -74,6 +74,7 @@ func sightFixtureOn(t *testing.T, rig *brokerTokenRig, seed func(*sightFixture))
 	seedMember(t, rig.database, rig.deps, sightControl, "full", sightHidden)
 	seedMember(t, rig.database, rig.deps, sightOutsider, "full", "")
 	seedMember(t, rig.database, rig.deps, sightRestricted, "restricted", sightSeen)
+	seedSightMetadata(t, fixture)
 	fixture.hiddenNoLonger = func(t *testing.T) {
 		t.Helper()
 		accessWrite(t, rig.database, "make HIDDEN public", func(tx pgx.Tx) error {
@@ -116,6 +117,8 @@ func (f *sightFixture) value(route apiRoute, wildcard string, of projectFixture)
 			return of.message
 		case route.ProjectOf == projectPathResult:
 			return of.result
+		case route.ProjectOf == projectPathHandoff:
+			return f.lookup(`select id::text from handoffs where issue_key = $1 order by created_at limit 1`, of.issue)
 		}
 	case "slug":
 		if strings.Contains(route.Pattern, "/issues/{key}/artifacts/") {

@@ -8,9 +8,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 )
 
 func compatibilityLegacyExtraSetup(route apiRoute) func(*testing.T, *routeTour) tourRequest {
@@ -250,4 +254,71 @@ func compatibilityLegacySessionMove(t *testing.T, tour *routeTour) (tourRequest,
 		Body: map[string]string{"sandbox_uid": sandbox, "registration_proof": proof},
 		As:   tourCaller{Token: token, Broker: caller},
 	}, session, sandbox
+}
+
+func compatibilityCommandSignIn(tour *routeTour) func() {
+	previous := tour.served.deps.Identity
+	people := peoplestore.NewPgPeopleStore(tour.database.Pool, testSigningKey, nil)
+	sessions := peoplestore.NewPgSessionStore(tour.database.Pool)
+	tour.served.deps.Identity = identity.CookieIdentity{
+		SigningKey: testSigningKey, Sessions: sessions,
+		Membership: &identity.Membership{People: people, Sessions: sessions},
+	}
+	return func() { tour.served.deps.Identity = previous }
+}
+
+func compatibilityCommandRun(ended bool) func(*testing.T, *routeTour) tourRequest {
+	return func(t *testing.T, tour *routeTour) tourRequest {
+		t.Helper()
+		issue := tour.issue(t)
+		awaitBackgroundWrites(t, tour.served)
+		held, err := tour.database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Rollback(t.Context())
+		if _, err := held.Exec(t.Context(), `select id from going_runs where state in ('queued', 'working') for update`); err != nil {
+			t.Fatalf("hold earlier command runs while leasing this fixture: %v", err)
+		}
+		restore := compatibilityCommandSignIn(tour)
+		defer restore()
+		person := fmt.Sprintf("compatibility-command-%d@example.com", tour.keys.Add(1))
+		people := peoplestore.NewPgPeopleStore(tour.database.Pool, testSigningKey, nil)
+		if err := people.SignIn(t.Context(), person, "fixture-refresh-token", person); err != nil {
+			t.Fatal(err)
+		}
+		sessions := peoplestore.NewPgSessionStore(tour.database.Pool)
+		generation, err := sessions.EnsureSession(t.Context(), person)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(person, generation, testSigningKey, false))
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := commandWitness{
+			db: tour.database, handler: tour.handler, server: tour.served, aliceCookie: cookie,
+			alice: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				r.AddCookie(cookie)
+				tour.handler.ServeHTTP(w, r.WithContext(t.Context()))
+			}),
+		}
+		path, client := w.propose(t, "Rename the issue on the tour", e4Rename(t, issue.Key, "Approved tour title"))
+		plan := w.readPlan(t, path)
+		ticked := true
+		request := tourRequest{
+			Path: map[string]string{"id": plan.Run},
+			As:   tourCaller{Cookie: cookie},
+			Body: goingReviewInput{Decision: "approve", Plan: plan.Number, Version: plan.Version,
+				Rows: []goingplan.Tick{{Row: 0, Tick: &ticked}}},
+		}
+		if ended {
+			approved := w.review(t, path, plan, commandTick{Row: 0, Tick: true})
+			requireCommandStatus(t, "approve the compatibility plan before reversal", approved, http.StatusOK)
+			applyCommandRows(t, client, plan.Run, []int{0})
+			e4IssueTitle(t, w.alice, issue.Key, "", "Approved tour title")
+			request.Body = nil
+		}
+		return request
+	}
 }

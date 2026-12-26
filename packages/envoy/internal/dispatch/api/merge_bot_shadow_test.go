@@ -452,6 +452,9 @@ func TestTheShadowReportNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t 
 		[]shadowRun{{id: 101, sha: "g1", branch: "gh-readonly-queue/main/pr-22-base1", created: shadowAt(1, 0), conclusion: "success"}}, nil)
 	createTestProject(t, handler, "PUB", "PRIV")
 	seedExec(t, database, "PRIV made private to alice", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
+	seedRelationshipHead(t, database, shadowRepo, 21, "h21", "PRIV-7")
+	seedRelationshipHead(t, database, shadowRepo, 22, "h22", "PUB-3")
+	seedRelationshipHead(t, database, shadowRepo, 23, "h23", "PRIV-7")
 	ranked := func(own deliveryrank.Base) *mergeBotRankedV2 {
 		base := mergeBotRankBaseV2{Issue: own.Issue, Project: own.Project, Board: own.Board, CreatedAt: own.CreatedAt}
 		return &mergeBotRankedV2{Own: base, Effective: base}
@@ -468,6 +471,23 @@ func TestTheShadowReportNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t 
 		{login: "bob", private: mergeBotRankV2{Known: true, HasIssue: true}, check: ""},
 	} {
 		report := shadowOf(t, handler, row.login)
+		if row.login == "bob" {
+			if len(report.Groups) != 1 || len(report.Groups[0].Members) != 1 || report.Groups[0].Members[0].Number != 22 ||
+				!reflect.DeepEqual(report.Groups[0].Members[0].Rank, wholePublic) || len(report.Groups[0].LeftOut) != 0 {
+				t.Fatalf("bob's snapshot lists hidden members: %+v", report.Groups)
+			}
+			for _, member := range shadowRunOf(t, report, 101).Members {
+				if member.Number != 22 {
+					t.Errorf("bob's queue lists hidden member: %+v", member)
+				}
+			}
+			for _, difference := range shadowRunOf(t, report, 101).Differences {
+				if difference.Number == 21 || difference.Number == 23 {
+					t.Errorf("bob's differences list a hidden member: %+v", difference)
+				}
+			}
+			continue
+		}
 		if len(report.Groups) != 1 || len(report.Groups[0].Members) != 2 || len(report.Groups[0].LeftOut) != 1 {
 			t.Fatalf("%s: groups %+v, want the one group of two members and one left out", row.login, report.Groups)
 		}

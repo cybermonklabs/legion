@@ -489,19 +489,11 @@ func TestRepairRestoresTheWithdrawnAsksOfAnIssueReopenedWithoutRestoring(t *test
 	}
 }
 
-// A browser on another process's room - one that never hears of the close, as a process of an
-// older build does not, or has not yet when its room stores the write - writes an ask block into a
-// closed issue's document, leaving it owing a settlement that the other process, whose settle
-// delay is an hour, does not run here. The repair gives that issue the close's final sweep, so the
-// block reads resolved, and the sweep's write arms this process's settlement of the document,
-// which runs on the closed issue as on an open one and saves what the sweep wrote: the block still
-// has no ask, the latest version shows it resolved, and the one event the issue gains is that
-// version's artifact.version, which notifies nobody. A closed issue whose document owes no
-// settlement is not touched. The sweep writes the state only while another build serves, for that
-// build's pages (docs.WriteIssueAskStates), so the test registers a process of each of two builds.
 func TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess(t *testing.T) {
 	t.Parallel()
-	f := newRepairFixture(t)
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+	f := repairFixture{handler: handler, database: database, documents: deps.Docs.(*docs.Service), deps: deps, served: served}
+	runDocumentRoomSync(t, f.database, f.documents)
 	registerTwoBuilds(t, f.database)
 	swept := createInteractionIssue(t, f.handler, "TEST", "Written after its close", "Context\n")
 	untouched := createInteractionIssue(t, f.handler, "OTHER", "Settled after its close", "Context\n")
@@ -535,9 +527,45 @@ func TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess(t *testing.T) 
 	sweptSeq := latestIssueSeq(t, f.database, swept.Key)
 	untouchedEvents := eventCount(t, f.database, untouched.Key)
 
-	repair := repairNow(t, f)
-	if repair.Swept != 1 || repair.Withdrawn != 0 || repair.Restored != 0 {
-		t.Fatalf("repair = %+v, want one block swept", repair)
+	ctx := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Sees: []string{"TEST", "OTHER"}, Open: true})
+	var role string
+	var open int
+	var visible, pending bool
+	if err := f.served.deps.Store.Pool.QueryRow(ctx, `
+		select current_user::text,
+			(select count(*) from asks where issue_key = $1 and state = 'open'),
+			exists (select 1 from artifacts where id = $2),
+			exists (select 1 from doc_settlements_pending where artifact_id = $2)
+	`, swept.Key, swept.PrimaryArtifactID).Scan(&role, &open, &visible, &pending); err != nil {
+		t.Fatalf("read the request's repair inputs: %v", err)
+	}
+	if role != store.RequestRole || open != 0 || !visible || pending {
+		t.Fatalf("request role=%q open=%d visible=%t pending=%t, want %s, no open asks, a visible document and a hidden marker", role, open, visible, pending, store.RequestRole)
+	}
+	requireLiveText(t, f.handler, swept.PrimaryArtifactID, `#other-room urgency="low" multiple="false"`)
+	for _, issue := range []string{swept.Key, untouched.Key} {
+		response := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+issue+"/_test/ask-repair", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("repair %s: status=%d body=%s", issue, response.Code, response.Body.String())
+		}
+		if opened := decodeBody[askRepairHookAnswer](t, response).Opened; len(opened) != 0 {
+			t.Fatalf("repair %s reopened %v, want no asks reopened", issue, opened)
+		}
+	}
+	stored, err := pmdoc.ParseRendering(liveTree(t, f.documents, swept.PrimaryArtifactID))
+	if err != nil {
+		t.Fatalf("parse the repaired document: %v", err)
+	}
+	var state pmdoc.AskState
+	var written bool
+	pmdoc.Walk(stored, func(node *pmdoc.Node) bool {
+		if node.Type == "ask" && node.ID() == "other-room" {
+			state, written = pmdoc.AskOf(node).State()
+		}
+		return true
+	})
+	if !written || state != pmdoc.AskStateResolved {
+		t.Fatalf("the repair left the other room's stored block with state=%q written=%t, want resolved", state, written)
 	}
 	requireLiveText(t, f.handler, swept.PrimaryArtifactID, `#other-room state="resolved"`)
 	awaitSettled(t, f.database, swept.PrimaryArtifactID)
@@ -556,6 +584,10 @@ func TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess(t *testing.T) 
 	}
 	if got := eventCount(t, f.database, untouched.Key); got != untouchedEvents {
 		t.Fatalf("the repair appended %d events to the untouched issue", got-untouchedEvents)
+	}
+	undeclared := store.WithOwnerRules(ctx, "ask repair without document-work permission", nil)
+	if _, err := f.served.repairIssueAsksOf(undeclared, swept.Key, nil); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+		t.Fatalf("repair without its document-work rule: %v, want ErrOwnerRuleNotDeclared", err)
 	}
 }
 

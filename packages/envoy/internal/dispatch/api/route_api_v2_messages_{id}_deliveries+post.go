@@ -26,6 +26,7 @@ var _ = declareRow(func(s *server) routeRow {
 		IDs: v2MessageIDs(),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, messageMissingRefusal, messageInputRefusal, postDeletedRefusal,
+			sessionOutsideProjectRefusal, envoyUnreachableRefusal,
 		},
 	}
 })

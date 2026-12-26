@@ -35,6 +35,10 @@ The three share one module, which pins their dependency versions, and one image;
   It is safe there because only the process reading a body can answer how much of it has arrived, no request needs that answer, and every other process answers 404, which tells a client nothing, so the client keeps the silence bound it had.
   An ask's inbound count is kept in Postgres across requests (`internal/dispatch/refs`'s kept counts): a read answers the stored count only where the database holds no mark of a write the count has not seen, under the storage identity and the build's definition it was counted with, and otherwise counts it live.
   Its marking triggers and the guards of its own tables fire in every session, and every process runs the worker that counts the marked asks again.
+  Request reads reuse that count only for a full viewer who sees every project and when every source restriction is represented by the count's author and credential adjustments; other readers count live under their own row security.
+  The four cache tables stay private to the server.
+  A versioned owner-run function returns only usable adjusted counts, after checking pending changes in the calling statement's snapshot; the outer request query still checks the target's visibility.
+  Marking triggers run as the owner so a permitted reference write records its invalidation even when the writer cannot read every affected source.
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked, and a schema change made outside Dispatch's migrations to a counted table (a child table attached, a column swapped) or to a function the count calls marks nothing either: after either, the operator inserts `('everything', '')` into `backlink_pending`.
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
 
@@ -65,8 +69,55 @@ The three share one module, which pins their dependency versions, and one image;
   Every repeatable-read request transaction resolves authoritative grants inside that same transaction through `store.WithTransactionViewerSource`, restores `dispatch_app` and installs all five fresh raw viewer settings before returning, aborting on any grant or setting failure; `store.SetViewer` replaces all five settings on an open transaction without changing its role.
   Ordinary reads and repeatable-read snapshots install raw viewer projects; an existing project-listed write admitted by the project check retains its temporary listed-project hold only inside its read-committed write transaction.
   A request that must read or write past row security uses `store.AsOwner`, `store.AsOwnerIn` or `store.QueueAsOwner` under an `OwnerRule` its route declares (`OwnerRules`), and any undeclared rule is refused at run time.
+  On PostgreSQL before 18, a deferred trigger uses the role active when it fires, after the access-owner phase has restored `dispatch_app`; project-privacy maintenance therefore uses a closed owner-run trigger function.
+  PostgreSQL 18 retains the role that queued the event, preserving that maintenance when the access-owner phase queued it.
   Ordinary views in schema `public` set `security_invoker = on`; approved table-owner masking views instead apply the complete canonical reader predicates directly.
+  A graph-view presence wrapper runs as its caller and invokes the private presence helper only as the request role; other database readers receive no existence fact.
   Every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
+
+- One list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), says of every table, partition and view of Dispatch whose rows it holds, and which row gives each of its rows a project or an owner.
+  The fill of stored rows' keys (`store.FillKeys`) and the copy of a moved key to the rows below it (`store.CopyKeys`) are made from that list, so a table states where its project comes from once.
+  A migration that makes a relation adds its entry, and `TestEveryTableIsClassedForRowSecurity` fails on a relation of the migrated catalog that has none.
+  Migration registration selects installed contracts for fills and child propagation; it does not establish catalog completeness or permit a project to become private.
+  Each committed migration preserves installed child propagation and copied-source restrictions, because a subsequent migration cannot repair a missed update.
+
+- Content without an issue or project-document placement belongs to its last writing credential, not to every credential that names the same session.
+  Projectless rows admit full members and their recorded person parties.
+  A conversation file's current text follows its newest version, while older versions keep their own protection.
+  Stored quotes, events, deliveries and keyed answers retain the source protection copied with their words.
+  Copied-protection refresh takes destination and source item owners before item row locks and rechecks owner coverage before writing.
+  A caller that already holds item rows supplies the owners acquired before them; that refresh acquires no further advisory owner, so an uncovered owner requires rollback rather than a lock-order inversion.
+
+- A filing retains its filing session's project and requires each referenced issue's project; a dependency requires both endpoint projects.
+  Task-progress stamps with no issue remain inert and unresolved rather than receiving fabricated ownership.
+  Protection-only maintenance preserves role-holder claims and daemon proof.
+  Retained comment invalidations and queued old search vectors keep source facts captured before deletion, independently of their output protection columns.
+  Document revisions become deployment-owned only after an actual artifact deletion records that identity; an unknown source remains incomplete and counted.
+  Revision maintenance observes actual deletion events before invalidating dependent rows, regardless of deletion order within a statement.
+  Deferred session-pair and coverage maintenance creates no placeholder for an absent issue, while preserving its concurrent-writer serialization.
+
+- Search applies stored project, party, item and copied-target protection before limiting indexed keyword or vector candidates.
+  Global search-record filter completeness is checked against authoritative projects, not the request's filtered project rows.
+  Reader-specific counts and validators include person-level restrictions.
+  Shared display-tree cache reads accept exact version/hash/mode keys derived from already-authorized text; request SQL cannot read the cache table directly.
+
+- An agent session belongs to the project of the first credential held to one that used it, and `agent_sessions` keeps that project for good.
+  A limited member's personal token can place an unplaced session only while that person alone has used it.
+  Dispatch records each use before the request that it comes with writes anything, and a use it cannot record refuses the request, so no write of a session comes before the record of who made it.
+
+
+- Graph and reference answers require access to both endpoints and to the protection recorded with copied words.
+  A visible current source does not override an older copy's protection, and only an absent graph projection may fall back to its canonical source.
+  Author- and credential-specific graph visibility remains an additional check in the reference reader.
+
+- Stored issue inheritance and strategic-priority membership are maintained from complete source trees, independently of the writer's grants.
+  Readers keep inherited numeric values and membership through an inaccessible ancestor but disclose no inaccessible source identity.
+  Historical numeric reads reconstruct the value at their cut, with present grants deciding which subject and source identities can be read.
+  Parked-origin classification follows the reader's uninterrupted visible ancestry rather than the stored global inheritance flag.
+
+- Delivery attribution, merge-bot markers and queue snapshots have one current storage contract and bidirectional database compatibility writes while an earlier build can serve.
+  Compatibility retains queue entry order and staging member-prefix meaning; obsolete tables remain until the contraction release proves equality and that no deployed build needs them.
+  Repository-visible aggregate snapshots omit inaccessible pull request members and nested identities, retaining only their approved group-size and queue counts.
 
 - A table derived from other rows is kept from a change source that already carries each change - an owed table its writers' triggers fill in their own transactions, a NOTIFY, a cursor - by a loop that source wakes, which also runs a pass at boot and after each LISTEN of the process's listener hub, since Postgres replays no notification sent while nothing listened.
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
@@ -86,6 +137,11 @@ The three share one module, which pins their dependency versions, and one image;
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
+  A delivery is judged by the receiving registration's authenticated credential, not by a session's authors or its earlier project use.
+  The outbox and listener read the stored item's canonical protection again at their final send boundaries; an unread verdict keeps the durable delivery pending.
+  A role's kept copy stays private until a current eligible holder can take it.
+  Listeners share a five-second, database-dated public-status read across deliveries; only fresh positive evidence skips item authorization.
+  Access and connection notices invalidate that evidence without extending its lifetime, and status, use reports and item checks have separate bounded service capacity.
 
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.
@@ -98,6 +154,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch runs the push sender under one renewable hold, woken by event commits and a timer.
   It records waiting asks and their deliveries together, then checks the Inbox rule again before sending to a device.
+  The final send refreshes the recipient's whole waiting projection before building its badge and waiting IDs, so revoking one ask cannot disclose it through another ask's notification.
+  Waiting records inherit their ask's protection; devices and delivery queues remain server-only transport records.
   First-device enrollment records the asks already waiting on that person without sending them.
   Enrollment and the sender's comparison take the same transaction lock, so asks that begin waiting after enrollment are not mistaken for that baseline.
   The notification's data carries the waiting list and its read timestamp, so the worker can use them whether a browser delivers raw push data or a proposed notification.
@@ -106,8 +164,16 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch's direct database read login is held by restrictive public-only policies on `dispatch_row_limited` that ignore request viewer settings and admit `dispatch_dump_reader` so exports stay whole across both rollout orders; `dispatch_row_limited` owns no object and holds no privilege or role membership.
   Approved masking views such as `events_reader` are table-owner `security_barrier` views (`security_invoker=false`) that apply the canonical public, target and actor predicates directly, keeping raw actor and provenance columns withheld from the read login without a separate view-owner role or data-returning owner function.
-  Once those reader policies are active on `text_trees`, runtime partition creation (`internal/dispatch/store`'s `EnsureTextTreePartition`) installs the canonical policies and privilege boundary on each new leaf before attaching it.
+  Runtime partition creation (`internal/dispatch/store`'s `EnsureTextTreePartition`) installs canonical application policies on each new `text_trees` leaf whenever the root has them, rejecting policy drift before attachment.
+  Once the root's final reader policies are active, each new leaf also receives the validated read-login and dump privilege boundary.
   Switching a project private or a person restricted (`internal/dispatch/access`) requires `store.CheckRowSecurityKeys` to match the full public catalog—relations, runtime partitions, columns, validated checks, composite foreign keys, policies, masking views and completed fills—against the source-versioned PostgreSQL 18 catalog expectation, refusing any absent or partial state.
+
+- A live socket holds the credential that admitted it, and access notices retire its viewer before the next relayed batch.
+  One process-wide five-second epoch also retires viewers when a notice is lost; bounded rechecks end a socket rather than keep an unreadable viewer.
+  The event log's shared identity and cursor reads cover the whole log, while scoped rows are read under the receiving request viewer before they leave.
+  A document socket checks the protected document row before incoming appends and outgoing bytes, using the admission credential rather than the append's author.
+  A scoped document reader checks changed content as well as access changes, since its newest writer can change the row's protection without an access-list notice.
+  Sockets that can read every row share the public path without another per-batch database read.
 
 - Where `DISPATCH_CLICKHOUSE_URL` is set, Dispatch applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
   Dispatch writes two kinds of row there: the version row of each migration it applies, and at each boot each project's visibility, which the views every tailnet member reads keep private projects' rows out by.
@@ -193,9 +259,15 @@ The three share one module, which pins their dependency versions, and one image;
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers and the role service's chain request and answer) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
+- `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
+  The webhook normalizer and that package use one parser, `internal/prtext`, which imports the standard library alone so intake links no Dispatch implementation.
+  The public package defines its own input type and converts it by value at the parser boundary.
+  The parser version binds a body's carried inputs to the rules that read them; a reader accepts no inputs from another version.
+
 - Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.
   An existing exception names the exact import or member and its issue in a `//envoyboundary:allow` directive above that file’s `package` declaration.
   It does not exempt other imports or members in the file.
+  Shared reference fixtures are exempt from production writer censuses only at an exact registered package path; the import analyzer refuses that package from every ordinary-source file.
   Module notes separately govern imports between Dispatch packages; `cmd/dispatch-modules/baseline.txt` records existing exceptions to that order.
   Run `go run ./cmd/dispatch-modules write` after a change that can change its outputs: it writes the markers under `internal/dispatch/tables/lint-packages/` and sorts the baseline.
   Run `check --exact` to compare markers and the baseline with `write`'s output; the plain check allows a build constraint to change which files are active.

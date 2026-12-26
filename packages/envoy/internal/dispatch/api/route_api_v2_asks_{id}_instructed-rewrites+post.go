@@ -17,7 +17,7 @@ var rewriteInstructionsRefusal = apicode.Refusal{Condition: apicode.RewriteInstr
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree},
+		OwnerRules: []store.OwnerRule{store.OwnerMaintainsDocumentWork, store.OwnerWalksIssueTree},
 		Method:     http.MethodPost, Pattern: "/asks/{id}/instructed-rewrites", Auth: authAny,
 		Sight: sightPath,
 		Description: "Rewrite an open question for its reader with the person's own instructions, {instructions}, which " +

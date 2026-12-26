@@ -822,14 +822,89 @@ func TestRuntimeTextTreePartitionsKeepTheActivatedReaderBoundary(t *testing.T) {
 	readerDenied(t, tx, `select version from public.text_trees_v1000001`)
 }
 
-func TestRuntimeTextTreePartitionsKeepPreActivationBehavior(t *testing.T) {
+func openTextTreeApplicationStore(t *testing.T) *Store {
+	t.Helper()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	if _, err := store.Pool.Exec(ctx, `create table public.text_trees (
 		sum bytea not null, mode smallint not null, version integer not null, tree bytea not null
-	) partition by range (version);
-		alter table public.text_trees enable row level security;
-		create policy existing_application_policy on public.text_trees using (false)`); err != nil {
+	) partition by range (version)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{
+		"20261225163000_request_roles.up.sql",
+		"20261225163001_viewer_functions.up.sql",
+	} {
+		body, err := migrationFiles.ReadFile("migrations/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Pool.Exec(ctx, string(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.Pool.Exec(ctx, `alter table only public.text_trees enable row level security;
+		create policy dispatch_row_security on public.text_trees to dispatch_app using (false) with check (false);
+		create policy dispatch_other_roles on public.text_trees using (not (select public.dispatch_request_role()))`); err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+func TestRuntimeTextTreePartitionsKeepPreActivationBehavior(t *testing.T) {
+	t.Run("application_only", func(t *testing.T) {
+		ctx := context.Background()
+		store := openTextTreeApplicationStore(t)
+		ensure(t, store, 12)
+		insertTextTrees(t, store, 12, 1, "application-only")
+		tx, err := store.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		var sameOwner, protected, appGrants bool
+		var readerPolicies int
+		if err := tx.QueryRow(ctx, `select leaf.relowner = root.relowner,
+			leaf.relrowsecurity and not leaf.relforcerowsecurity,
+			pg_catalog.has_table_privilege('dispatch_app', leaf.oid, 'SELECT')
+				and pg_catalog.has_table_privilege('dispatch_app', leaf.oid, 'INSERT')
+				and pg_catalog.has_table_privilege('dispatch_app', leaf.oid, 'UPDATE')
+				and pg_catalog.has_table_privilege('dispatch_app', leaf.oid, 'DELETE'),
+			(select count(*)::int from pg_catalog.pg_policy where polrelid = leaf.oid
+				and polname in ('dispatch_read_public', 'dispatch_read_permit', 'dispatch_read_export'))
+			from pg_catalog.pg_class leaf cross join pg_catalog.pg_class root
+			where leaf.oid = 'public.text_trees_v12'::regclass and root.oid = 'public.text_trees'::regclass`).
+			Scan(&sameOwner, &protected, &appGrants, &readerPolicies); err != nil {
+			t.Fatal(err)
+		}
+		if !sameOwner || !protected || !appGrants || readerPolicies != 0 {
+			t.Errorf("application-only leaf: same_owner=%t protected=%t app_grants=%t reader_policies=%d",
+				sameOwner, protected, appGrants, readerPolicies)
+		}
+		readerExec(t, tx, `insert into public.text_trees_v12 (sum, mode, version, tree) values ('\x02', 0, 12, '\x01')`)
+		readerWantStrings(t, tx, `select version::text from public.text_trees_v12 order by sum`, []string{"12", "12"})
+		readerWantStrings(t, tx, `update public.text_trees_v12 set tree = '\x02' where sum = '\x02' returning version::text`, []string{"12"})
+		readerWantStrings(t, tx, `delete from public.text_trees_v12 where sum = '\x02' returning version::text`, []string{"12"})
+		readerExec(t, tx, `set local role dispatch_app;
+			select set_config('dispatch.viewer_open', 'true', true),
+				set_config('dispatch.viewer_sees', 'PUB,PRIV', true),
+				set_config('dispatch.viewer_person', 'owner', true),
+				set_config('dispatch.viewer_session', 'owner-session', true),
+				set_config('dispatch.viewer_project', 'PUB', true)`)
+		readerWantStrings(t, tx, `select version::text from public.text_trees`, nil)
+		readerWantStrings(t, tx, `select version::text from public.text_trees_v12`, nil)
+		readerWantStrings(t, tx, `update public.text_trees_v12 set tree = '\x03' returning version::text`, nil)
+		readerWantStrings(t, tx, `delete from public.text_trees_v12 returning version::text`, nil)
+		readerDenied(t, tx, `insert into public.text_trees_v12 (sum, mode, version, tree) values ('\x03', 0, 12, '\x03')`)
+		readerExec(t, tx, `reset role`)
+		readerWantStrings(t, tx, `select version::text || ':' || encode(tree, 'hex') from public.text_trees_v12`, []string{"12:7b7d"})
+	})
+
+	ctx := context.Background()
+	store := openEmptyTestStore(t)
+	if _, err := store.Pool.Exec(ctx, `create table public.text_trees (
+		sum bytea not null, mode smallint not null, version integer not null, tree bytea not null
+	) partition by range (version)`); err != nil {
 		t.Fatal(err)
 	}
 	ensure(t, store, 12)
@@ -841,7 +916,7 @@ func TestRuntimeTextTreePartitionsKeepPreActivationBehavior(t *testing.T) {
 		t.Fatal(err)
 	}
 	if protected {
-		t.Fatal("an ensure installed leaf protection before the root's final reader activation")
+		t.Fatal("an ensure installed leaf protection before the root's application-policy activation")
 	}
 	tx, err := store.Pool.Begin(ctx)
 	if err != nil {
@@ -851,8 +926,51 @@ func TestRuntimeTextTreePartitionsKeepPreActivationBehavior(t *testing.T) {
 	role := pgx.Identifier{"preactivation_reader_" + randomDatabaseSuffix(t)}.Sanitize()
 	readerExec(t, tx, "create role "+role+" nologin nobypassrls; grant usage on schema public to "+role+
 		"; grant select on public.text_trees, public.text_trees_v12 to "+role+"; set local role "+role)
-	readerWantStrings(t, tx, `select version::text from public.text_trees`, nil)
+	readerWantStrings(t, tx, `select version::text from public.text_trees`, []string{"12"})
 	readerWantStrings(t, tx, `select version::text from public.text_trees_v12`, []string{"12"})
+}
+
+func TestRuntimeTextTreePartitionsRefuseApplicationPolicyDrift(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		drift string
+	}{
+		{"missing_request_policy", `drop policy dispatch_row_security on public.text_trees`},
+		{"missing_other_roles_policy", `drop policy dispatch_other_roles on public.text_trees`},
+		{"missing_application_policies", `drop policy dispatch_row_security on public.text_trees;
+			drop policy dispatch_other_roles on public.text_trees`},
+		{"unknown_application_policy", `drop policy dispatch_row_security on public.text_trees;
+			drop policy dispatch_other_roles on public.text_trees;
+			create policy existing_application_policy on public.text_trees using (false)`},
+		{"force_without_application_policies", `drop policy dispatch_row_security on public.text_trees;
+			drop policy dispatch_other_roles on public.text_trees;
+			alter table only public.text_trees disable row level security;
+			alter table only public.text_trees force row level security`},
+		{"request_read", `alter policy dispatch_row_security on public.text_trees using (true)`},
+		{"request_write", `alter policy dispatch_row_security on public.text_trees with check (true)`},
+		{"other_roles_read", `alter policy dispatch_other_roles on public.text_trees using (true)`},
+		{"extra_permissive_policy", `create policy drift on public.text_trees using (true)`},
+		{"disabled_rls", `alter table only public.text_trees disable row level security`},
+		{"forced_rls", `alter table only public.text_trees force row level security`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := openTextTreeApplicationStore(t)
+			if _, err := store.Pool.Exec(ctx, test.drift); err != nil {
+				t.Fatal(err)
+			}
+			if err := EnsureTextTreePartition(ctx, store.Pool, 12); err == nil {
+				t.Fatal("an ensure accepted a noncanonical application-policy root")
+			}
+			var exists bool
+			if err := store.Pool.QueryRow(ctx, `select to_regclass('public.text_trees_v12') is not null`).Scan(&exists); err != nil {
+				t.Fatal(err)
+			}
+			if exists {
+				t.Fatal("a refused application-policy root left a runtime table behind")
+			}
+		})
+	}
 }
 
 func TestRuntimeTextTreePartitionsRefusePartialReaderActivation(t *testing.T) {

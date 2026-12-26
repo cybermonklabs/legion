@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
 
 func (state *startupState) startListenerSessionAccess() (stopService func()) {
@@ -21,7 +20,7 @@ func (state *startupState) startListenerSessionAccess() (stopService func()) {
 		slog.Error("dispatch: connect listener session access", "error", err)
 		state.exitBoot()
 	}
-	stop, err := api.ServeListenerSessionAccess(state.ctx, client, state.database, outbox.RecipientMayReadEnvelope, state.listenerHub)
+	stop, err := api.ServeListenerSessionAccess(state.ctx, client, state.database, state.roleHolderDeps(state.database).RecipientMayReadEnvelope, state.listenerHub)
 	if err != nil {
 		slog.Error("dispatch: serve listener session access", "error", err)
 		state.exitBoot()

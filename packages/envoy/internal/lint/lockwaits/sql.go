@@ -157,3 +157,43 @@ func lockFunctionCall(statement string, lockFunctions map[string]bool) bool {
 	name, ok := callOnly(statement)
 	return ok && lockFunctions[strings.TrimPrefix(name, "public.")]
 }
+
+var (
+	generatedDollarQuote  = regexp.MustCompile(`\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$`)
+	generatedFunctionHead = regexp.MustCompile(`(?i)^create\s+(?:or\s+replace\s+)?function\s+public\.\s*(?:%s)?[a-z_][a-z0-9_]*\s*\(`)
+)
+
+func generatedFunctionText(text string, lockFunctions map[string]bool) bool {
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	generated := false
+	for _, statement := range pgmigrate.Statements(text) {
+		_, body, definition := functionDefinition(statement)
+		if !definition {
+			if head := generatedFunctionHead.FindString(statement); head != "" {
+				_, body, definition = functionDefinition("create function generated(" + statement[len(head):])
+			}
+		}
+		if definition && body != "" {
+			generated = true
+			continue
+		}
+		if generatedDollarQuote.MatchString(statement) {
+			return false
+		}
+		statement = normalSQL(statement)
+		if strings.HasPrefix(statement, "do ") {
+			return false
+		}
+		if !takesALockThatWaits(statement+";", lockFunctions) {
+			continue
+		}
+		verbs := lockSQLWord.FindAllString(statement, -1)
+		if len(verbs) == 0 || slices.Contains(verbs, "select") || tableLockWaits(statement) {
+			return false
+		}
+		generated = true
+	}
+	return generated
+}

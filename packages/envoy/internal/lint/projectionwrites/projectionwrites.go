@@ -7,7 +7,8 @@
 //
 // The rule reads the server program as package program summarises it, in each root pass (a main
 // package, a test package), over the non-test files of every package of the module that root's
-// closure holds. It names every statement that writes a projected table: an insert into or a
+// closure holds, except the shared test helpers whose import boundary fixtureimports enforces.
+// It names every statement that writes a projected table: an insert into or a
 // delete from one, which makes or unmakes a row, and an update of one, held where it sets a column
 // the store states (censustest.ProjectedColumns) or a set list the rule cannot read; an update of
 // a comment's anchor that sets only keys its anchored_to tuple does not state is not held. A held
@@ -39,6 +40,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
+	"github.com/sjawhar/envoy/internal/lint/fixtureimports/fixtures"
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 )
 
@@ -105,12 +107,15 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.markItemBlocksOwed"}, Verb: "update", Table: "tables.state"},
 	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.TombstoneItem"}, Verb: "update", Table: "tables.blocks"},
 	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.TombstoneItem"}, Verb: "update", Table: "tables.texts"},
+	{Function: Function{"internal/dispatch/api/going_protection.go", "api.keepGoingCopyProtection"}, Verb: "update", Table: "table"},
 	{Function: Function{"internal/dispatch/api/post_history.go", "api.queueDeletedPostSettlement"}, Verb: "update", Table: "read.table"},
 	{Function: Function{"internal/dispatch/api/relay_intent.go", "api.intentClaimMirrorSQL"}, Verb: "update", Table: "table"},
 	{Function: Function{"internal/dispatch/outbox/intents_adoption.go", "outbox.*Outbox.adoptAttempt"}, Verb: "update", Table: "claimed"},
 	{Function: Function{"internal/dispatch/refs/refs.go", "refs.queueStamp"}, Verb: "update", Table: "tables.refs"},
 	{Function: Function{"internal/dispatch/refs/rebuild.go", "refs.OwedQueue.settleOwedStatement"}, Verb: "delete from", Table: "queue.table"},
 	{Function: Function{"internal/dispatch/store/cursor_fill.go", "store.*CursorFill.batch"}, Verb: "update", Table: "f.table"},
+	{Function: Function{"internal/dispatch/store/row_security_copy_refresh.go", "store.refreshCopiedRowsWithOwners"}, Verb: "update", Table: "name", Tables: []string{"comments", "block_refs"}, Sets: []string{"copied_project_keys", "copied_owner_required", "copied_parties"}},
+	{Function: Function{"internal/dispatch/store/row_security_copy_refresh.go", "store.refreshCopiedReaderRows"}, Verb: "update", Table: "name", Tables: []string{"comments", "block_refs"}, Sets: []string{"copied_project_keys", "copied_owner_required", "copied_parties", "copied_reader_people"}},
 	{Function: Function{"internal/dispatch/store/meaning_vectors_partitions.go", "store.attachMeaningVectorPartitionInTx"}, Verb: "insert into", Table: "child"},
 	{Function: Function{"internal/pgmigrate/baseline.go", "pgmigrate.RecordBaseline"}, Verb: "insert into", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/identity.go", "pgmigrate.writeFixes"}, Verb: "update", Table: "pgx.Identifier{…}.Sanitize()"},
@@ -204,7 +209,7 @@ func run(pass *analysis.Pass, census Census) error {
 	var order []*unit
 	for _, fn := range p.Functions {
 		declared := fn.Declared()
-		if declared == nil {
+		if declared == nil || fixtures.TestOnly(declared.Package.Path) {
 			continue
 		}
 		u := units[declared]

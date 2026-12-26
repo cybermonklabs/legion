@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -63,8 +65,11 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, response)
 }
 
+var myAnswerScopeColumns = askReaderScopeColumn(4) + `,
+		       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
+
 func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters) (displaymodel.MyAnswersResponse, error) {
-	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
+	args := []any{model.CanonicalLogin(caller.ID), limit, offset, refs.VisibilityArg(caller)}
 	where := filters.where(&args, "coalesce(i.project_key, ar.project_key)", "coalesce(a.issue_key, ar.issue_key)", "m.act", "m.at")
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
 		with answered as (
@@ -84,7 +89,8 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		       `+inboxsql.AskItemRefExpression+` as ref,
 		       a.question, a.kind, a.state, a.answer, `+asks.NodeAnswerColumn("a")+`, a.edited_at,
 		       i.key, i.title, ar.project_key, ar.slug, ar.name, `+inboxsql.AskedOfPersonExpression+` as waiting_on_person,
-		       count(*) over () as total, i.project_key, `+historyRoot("coalesce(a.issue_key, ar.issue_key)")+`
+		       count(*) over () as total, i.project_key, `+historyRoot("coalesce(a.issue_key, ar.issue_key)")+`,
+		       `+myAnswerScopeColumns+`
 		from mine m
 		join asks a on a.id = m.ask_id::uuid`+inboxsql.AskedOfPersonJoins+`
 		where true `+where+`
@@ -112,6 +118,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		var issueKey, issueTitle, project, slug, name, waitingOnPerson *string
 		var total int64
 		var issueProject, root *string
+		var askScope, replyScope *string
 		if err := rows.Scan(
 			&row.At,
 			&row.Kind,
@@ -140,6 +147,8 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			&total,
 			&issueProject,
 			&root,
+			&askScope,
+			&replyScope,
 		); err != nil {
 			return displaymodel.MyAnswersResponse{}, fmt.Errorf("scan my answer: %w", err)
 		}
@@ -178,8 +187,10 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			}
 			row.Reply = &displaymodel.MyAnswerReply{
 				ID: *replyID, Body: *body, EditedAt: replyEditedAt, DeletedAt: deletedAt, DeletedBy: deletedBy,
+				NamedDocument: model.NamedDocumentOf(model.ScopeNamed(replyScope)),
 			}
 		}
+		row.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(askScope))
 		ask, err := asks.ReadAnswer(row.AskID, askState, askAnswer, nodeAnswer)
 		if err != nil {
 			return displaymodel.MyAnswersResponse{}, err
@@ -192,7 +203,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 	if err := rows.Err(); err != nil {
 		return displaymodel.MyAnswersResponse{}, fmt.Errorf("list my answers: %w", err)
 	}
-	if err := s.myAnswerTokens(r.Context(), response.Rows, unscoped); err != nil {
+	if err := s.myAnswerTokens(r.Context(), model.CanonicalLogin(caller.ID), response.Rows, unscoped); err != nil {
 		return displaymodel.MyAnswersResponse{}, err
 	}
 	for index := range response.Rows {
@@ -236,7 +247,7 @@ func answerToken(act []byte) (recordedToken, error) {
 	}, nil
 }
 
-func (s *server) myAnswerTokens(ctx context.Context, rows []displaymodel.MyAnswerRow, unscoped map[int]string) error {
+func (s *server) myAnswerTokens(ctx context.Context, login string, rows []displaymodel.MyAnswerRow, unscoped map[int]string) error {
 	if len(unscoped) == 0 {
 		return nil
 	}
@@ -248,20 +259,25 @@ func (s *server) myAnswerTokens(ctx context.Context, rows []displaymodel.MyAnswe
 	}
 	held := map[string][]string{}
 	if len(ids) > 0 {
-		tokens, err := s.deps.Store.Pool.Query(ctx, `select id::text, scopes from agent_tokens where id = any($1::uuid[])`, ids)
-		if err != nil {
-			return fmt.Errorf("read the scopes of the tokens my answers were made through: %w", err)
-		}
-		defer tokens.Close()
-		for tokens.Next() {
-			var id string
-			var scopes []string
-			if err := tokens.Scan(&id, &scopes); err != nil {
-				return fmt.Errorf("scan a token's scopes: %w", err)
+		if err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerReadsOwnAnswerTokenScopes, func(q store.Queryer) error {
+			tokens, err := q.Query(ctx, `
+				select id::text, scopes from agent_tokens
+				where id = any($1::uuid[]) and user_threads_login(owner) = $2
+			`, ids, login)
+			if err != nil {
+				return err
 			}
-			held[id] = scopes
-		}
-		if err := tokens.Err(); err != nil {
+			defer tokens.Close()
+			for tokens.Next() {
+				var id string
+				var scopes []string
+				if err := tokens.Scan(&id, &scopes); err != nil {
+					return fmt.Errorf("scan a token's scopes: %w", err)
+				}
+				held[id] = scopes
+			}
+			return tokens.Err()
+		}); err != nil {
 			return fmt.Errorf("read the scopes of the tokens my answers were made through: %w", err)
 		}
 	}

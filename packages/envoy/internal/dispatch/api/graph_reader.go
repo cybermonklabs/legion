@@ -210,8 +210,7 @@ func (v *lazyViewer) prepareForStore(write bool) (*store.PreparedViewer, error) 
 		return nil, errServerViewerOnRequest
 	}
 	prepared, err := store.Prepare(store.Viewer{
-		Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session,
-		HeldTo: viewer.HeldTo, Open: viewer.Open,
+		Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open,
 	})
 	if err == nil {
 		kept.Store(prepared)
@@ -221,11 +220,14 @@ func (v *lazyViewer) prepareForStore(write bool) (*store.PreparedViewer, error) 
 
 var errNoRequestViewer = errors.New("api: the caller's projects were read on a request that carries none")
 
-var errServerViewerOnRequest = errors.New("api: the server's own viewer cannot run on the request store")
+var errServerViewerOnRequest = errors.New("api: a statement of the server's own viewer was sent on the request store: send it on the system store")
 
 var errViewerCallerMismatch = errors.New("api: the caller's projects were read on a request that carries another caller's")
 
 func withRequestViewer(ctx context.Context, caller model.Actor) context.Context {
+	if caller.Act != nil && goingMutation(ctx) != nil {
+		caller = goingVisibilityActor(caller)
+	}
 	if carried, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok {
 		if access.ResolvesAlike(carried.caller, caller) {
 			return ctx

@@ -83,13 +83,17 @@ func (s *server) systemMessagePosted(ctx context.Context, actor model.Actor, mes
 		return false, err
 	}
 	defer tx.Rollback(ctx)
+	owners := []store.Owner{store.IssueOwner(message.IssueKey)}
+	if err := store.LockOwners(ctx, tx, owners...); err != nil {
+		return false, err
+	}
 	var issue *string
 	var kind, id, role string
 	var sourceIDs []int64
 	err = tx.QueryRow(ctx, `
 		select issue_key, coalesce(author ->> 'kind', ''), coalesce(author ->> 'id', ''),
 		       coalesce(undelivered_role, ''), undelivered_event_ids
-		from messages where id = $1::uuid for update
+		from messages where id = $1::uuid for no key update
 	`, message.ID).Scan(&issue, &kind, &id, &role, &sourceIDs)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, validateUndeliveredMessageSources(ctx, tx, message)
@@ -118,14 +122,14 @@ func (s *server) systemMessagePosted(ctx context.Context, actor model.Actor, mes
 			return false, fmt.Errorf("attach message %s's undelivered sources: %w", message.ID, err)
 		}
 	}
-	if err := store.RefreshCopiedRowSecurity(ctx, tx, "messages", "t.id = $1::uuid", message.ID); err != nil {
+	if err := store.RefreshCopiedRowSecurityUnderOwners(ctx, tx, owners, "messages", "t.id = $1::uuid", message.ID); err != nil {
 		return false, fmt.Errorf("refresh message %s's copied protection: %w", message.ID, err)
 	}
-	if err := store.RefreshCopiedRowSecurity(ctx, tx, "events",
+	if err := store.RefreshCopiedRowSecurityUnderOwners(ctx, tx, owners, "events",
 		"t.type like 'message.%' and coalesce(t.payload ->> 'message_id', t.payload ->> 'id') = $1", message.ID); err != nil {
 		return false, fmt.Errorf("refresh message %s's copied events: %w", message.ID, err)
 	}
-	if err := store.RefreshCopiedRowSecurity(ctx, tx, "events",
+	if err := store.RefreshCopiedRowSecurityUnderOwners(ctx, tx, owners, "events",
 		"t.type = 'role.undelivered' and t.payload ->> 'role' = $1 and t.payload ->> 'event_id' in (select event_id::text from unnest($2::bigint[]) event_id)",
 		message.UndeliveredRole, message.UndeliveredEventIDs); err != nil {
 		return false, fmt.Errorf("refresh message %s's undelivered records: %w", message.ID, err)

@@ -30,12 +30,14 @@ func RetiredIndexRebuildsForTest() []string {
 
 func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.RetryBudget = budget }
 
-// RequestViewerStateForTest is what the database held for one request operation: the role it ran
-// as and the viewer its settings carried. SQL is the caller's statement, or a transaction's begin.
+// RequestViewerStateForTest is the database role and viewer for one request operation.
+// Queryer borrows the observed transaction only during observe; queries and their rows must finish
+// before observe returns. It is nil for batched statements, whose connection is still busy.
 type RequestViewerStateForTest struct {
-	SQL    string
-	Role   string
-	Viewer Viewer
+	SQL     string
+	Role    string
+	Viewer  Viewer
+	Queryer Queryer
 }
 
 type requestViewerObserverKey struct{}
@@ -72,6 +74,7 @@ func observeRequestViewer(ctx context.Context, q Queryer, sql string) error {
 	if err != nil {
 		return err
 	}
+	state.Queryer = q
 	observe(ctx, state)
 	return nil
 }

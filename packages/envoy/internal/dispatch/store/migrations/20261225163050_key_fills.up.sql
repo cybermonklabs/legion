@@ -17,3 +17,11 @@ create table key_fills (
     filled bigint not null default 0,
     done_at timestamptz
 );
+
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (table_name, next_block, stale, filled, done_at) on public.key_fills to dispatch_reader;
+  end if;
+end
+$$;

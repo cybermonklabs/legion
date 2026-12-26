@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/fixtureimports/fixtures"
 	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
@@ -51,6 +52,9 @@ var statusLabelsOrParentWrite = append(issueroute.ColumnWrites("("+judgedIssueCo
 	regexp.MustCompile(`^\s?(`+judgedIssueColumns+`)\s+=\s+`))
 
 func run(pass *analysis.Pass) (any, error) {
+	if fixtures.TestOnly(pass.Pkg.Path()) {
+		return nil, nil
+	}
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
 	within, inModule := strings.CutPrefix(pass.Pkg.Path(), report.ModulePath+"/")
 	found := make([]int, len(Writers))

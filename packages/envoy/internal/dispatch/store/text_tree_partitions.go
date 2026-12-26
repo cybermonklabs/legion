@@ -417,12 +417,14 @@ func ensureTextTreePartitionInTx(ctx context.Context, pool *Pool, version int, n
 
 func textTreePartitionProtectionSQL(ctx context.Context, tx pgx.Tx, name string) (string, error) {
 	var owner string
-	var active int
+	var active, application int
 	var dumpSelect, readerSelect, policyPrivilege, readerExists bool
 	root := &keyRelation{policies: map[string]keyPolicy{}}
 	if err := tx.QueryRow(ctx, `select pg_catalog.pg_get_userbyid(c.relowner)::text,
 		c.relrowsecurity, c.relforcerowsecurity,
 		(select count(*)::int from pg_catalog.pg_policy where polrelid = c.oid and polname = any($1::text[])),
+		(select count(*)::int from pg_catalog.pg_policy where polrelid = c.oid
+			and polname in ('dispatch_row_security', 'dispatch_other_roles')),
 		exists(select from pg_catalog.aclexplode(c.relacl) acl join pg_catalog.pg_roles r on r.oid = acl.grantee
 			where r.rolname = $2 and acl.privilege_type = 'SELECT'),
 		exists(select from pg_catalog.aclexplode(c.relacl) acl join pg_catalog.pg_roles r on r.oid = acl.grantee
@@ -439,11 +441,17 @@ func textTreePartitionProtectionSQL(ctx context.Context, tx pgx.Tx, name string)
 		exists(select from pg_catalog.pg_roles where rolname = $3)
 		from pg_catalog.pg_class c where c.oid = 'public.text_trees'::regclass`,
 		[]string{readLoginPolicy, readLoginPermit, readDumpPolicy}, readDumpRole, "dispatch_reader", readLimitedRole).
-		Scan(&owner, &root.rowSecurity, &root.forceRowSecurity, &active, &dumpSelect, &readerSelect, &policyPrivilege, &readerExists); err != nil {
+		Scan(&owner, &root.rowSecurity, &root.forceRowSecurity, &active, &application, &dumpSelect, &readerSelect, &policyPrivilege, &readerExists); err != nil {
 		return "", fmt.Errorf("read text_trees reader activation: %w", err)
 	}
 	if active == 0 {
-		return "", nil
+		if application == 0 {
+			if root.rowSecurity || root.forceRowSecurity {
+				return "", keyNotHeld("text_trees", "row level security is active without canonical application policies")
+			}
+			return "", nil
+		}
+		return textTreePartitionApplicationProtectionSQL(name, owner, root, application)
 	}
 	if active != 3 {
 		return "", keyNotHeld("text_trees", "final reader policy set is incomplete")
@@ -584,6 +592,47 @@ func textTreePartitionProtectionSQL(ctx context.Context, tx pgx.Tx, name string)
 	if dumpSelect {
 		fmt.Fprintf(&sql, "grant select on table %s to %s;\n", relation, readDumpRole)
 	}
+	return sql.String(), nil
+}
+
+func textTreePartitionApplicationProtectionSQL(name, owner string, root *keyRelation, installed int) (string, error) {
+	table, exists := RowSecurityClasses["text_trees"]
+	if !exists || table.Class != RowSecurityServer || table.View || table.Unkeyed || table.PartitionOf != "" {
+		return "", keyNotHeld("text_trees", "canonical server-only partition root is unavailable")
+	}
+	metadata, err := RowSecurityMetadataFor(RowSecurityClasses, "text_trees")
+	if err != nil {
+		return "", err
+	}
+	if len(metadata.Policies) == 0 || installed != len(metadata.Policies) {
+		return "", keyNotHeld("text_trees", "canonical application policy set is incomplete")
+	}
+	if !root.rowSecurity || root.forceRowSecurity {
+		return "", keyNotHeld("text_trees", "application row level security flags differ from the server-only contract")
+	}
+	relation := pgx.Identifier{"public", name}
+	application, err := rowSecurityPoliciesSQL(relation, metadata.Policies)
+	if err != nil {
+		return "", err
+	}
+	var sql strings.Builder
+	fmt.Fprintf(&sql, "alter table only %s owner to %s;\n", relation.Sanitize(), pgx.Identifier{owner}.Sanitize())
+	sql.WriteString(application)
+	fmt.Fprintf(&sql, `do $text_tree_application$ begin
+		if (select count(*) from pg_catalog.pg_policy where polrelid = 'public.text_trees'::regclass) <> %d
+			or exists(select from pg_catalog.pg_policy parent
+				left join pg_catalog.pg_policy child on child.polrelid = %s::regclass and child.polname = parent.polname
+				where parent.polrelid = 'public.text_trees'::regclass and (child.oid is null
+					or child.polcmd <> parent.polcmd or child.polpermissive <> parent.polpermissive
+					or child.polroles <> parent.polroles
+					or pg_catalog.pg_get_expr(child.polqual, child.polrelid, false)
+						is distinct from pg_catalog.pg_get_expr(parent.polqual, parent.polrelid, false)
+					or pg_catalog.pg_get_expr(child.polwithcheck, child.polrelid, false)
+						is distinct from pg_catalog.pg_get_expr(parent.polwithcheck, parent.polrelid, false))) then
+			raise exception 'text_trees application policies differ from the canonical server-only contract';
+		end if;
+	end; $text_tree_application$;
+`, len(metadata.Policies), "'"+strings.ReplaceAll(relation.Sanitize(), "'", "''")+"'")
 	return sql.String(), nil
 }
 

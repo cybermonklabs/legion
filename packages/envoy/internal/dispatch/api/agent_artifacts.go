@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -18,7 +19,7 @@ const agentOwnsFilesOnly = "an agent's conversation holds files and images; a do
 
 const (
 	agentArtifactByNameOrSlugSQL = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where session_id = $1 and $2 in (name, slug)
-		order by slug = $2 desc limit 1`
+		order by slug = $2 desc, created_at, id limit 1`
 	agentArtifactSlugTakenSQL = `select exists(select 1 from artifacts where session_id = $1 and slug = $2)`
 	agentArtifactsSQL         = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where session_id = $1
 		order by created_at desc, id desc limit $2`
@@ -58,7 +59,6 @@ func (s *server) loadAgentArtifact(ctx context.Context, q queryer, r *http.Reque
 	return bySlug(ctx, q, artifactTarget{Session: session}, r.PathValue("slug"))
 }
 
-// withinSessionScope refuses another session's path before the handler runs, so what is left
 func (s *server) uploadAgentArtifact(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -81,4 +81,49 @@ func (s *server) listAgentArtifacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeArtifactList(w, r, agentArtifactsSQL, session, agentArtifactsListMax)
+}
+
+func (s *server) artifactVersionAddress(ctx context.Context, q queryer, r *http.Request, number int) (model.Artifact, error) {
+	artifact, err := s.loadArtifactRowForRequest(ctx, q, r)
+	if err == nil || !isArtifactNotFound(err) || r.PathValue("key") != "" || number == 0 {
+		return artifact, err
+	}
+	id := r.PathValue("id")
+	if session := r.PathValue("session_id"); session != "" {
+		if _, err := requestSessionID(r); err != nil {
+			return model.Artifact{}, err
+		}
+		if err := store.AsOwnerIn(ctx, q, store.OwnerReadsVersionAddress, func(addresses store.Queryer) error {
+			return addresses.QueryRow(ctx, `select id::text from artifacts where session_id = $1 and slug = $2`,
+				session, r.PathValue("slug")).Scan(&id)
+		}); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return model.Artifact{}, artifactNotFound()
+			}
+			return model.Artifact{}, err
+		}
+	}
+	parsed, err := parseArtifactID(id)
+	if err != nil {
+		return model.Artifact{}, err
+	}
+	var visible string
+	versionErr := q.QueryRow(ctx, `select artifact_id::text from artifact_versions where artifact_id = $1 and number = $2`,
+		parsed, number).Scan(&visible)
+	if versionErr != nil && !errors.Is(versionErr, pgx.ErrNoRows) {
+		return model.Artifact{}, versionErr
+	}
+	if versionErr != nil {
+		return model.Artifact{}, artifactNotFound()
+	}
+	err = store.AsOwnerIn(ctx, q, store.OwnerReadsVersionAddress, func(addresses store.Queryer) error {
+		return addresses.QueryRow(ctx, `
+			select id::text, session_id, ref_key, slug, name, kind
+			from artifacts where id = $1 and session_id is not null
+		`, visible).Scan(&artifact.ID, &artifact.SessionID, &artifact.RefKey, &artifact.Slug, &artifact.Name, &artifact.Kind)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return model.Artifact{}, artifactNotFound()
+	}
+	return artifact, err
 }

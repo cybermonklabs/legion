@@ -405,63 +405,20 @@ func generateRowSecurityCatalog(ctx context.Context, q rowSecurityCatalogDatabas
 }
 
 func installCatalogPolicies(ctx context.Context, q rowSecurityCatalogDatabase, name string, policies []RowSecurityPolicy) error {
-	relation := pgx.Identifier{"public", name}.Sanitize()
-	if _, err := q.Exec(ctx, "alter table only "+relation+" enable row level security"); err != nil {
-		return err
+	relation := pgx.Identifier{"public", name}
+	ddl, err := rowSecurityPoliciesSQL(relation, policies)
+	if err != nil {
+		return keyNotHeld(name, err.Error())
 	}
-	seen := map[string]bool{}
 	for _, policy := range policies {
-		if policy.Name == "" || len(policy.Name) > pgMaxIdentifierBytes || seen[policy.Name] || len(policy.Roles) == 0 {
-			return keyNotHeld(name, "canonical policy name or roles are absent or invalid")
-		}
-		seen[policy.Name] = true
-		command, err := catalogPolicyCommand(policy.Command)
-		if err != nil {
-			return keyNotHeld(name, err.Error())
-		}
-		if _, err := q.Exec(ctx, "drop policy if exists "+pgx.Identifier{policy.Name}.Sanitize()+" on "+relation); err != nil {
+		if _, err := q.Exec(ctx, "drop policy if exists "+pgx.Identifier{policy.Name}.Sanitize()+" on "+relation.Sanitize()); err != nil {
 			return err
 		}
-		roles := make([]string, len(policy.Roles))
-		for i, role := range policy.Roles {
-			roles[i] = pgx.Identifier{role}.Sanitize()
-			if role == "public" {
-				roles[i] = "public"
-			}
-		}
-		kind := "restrictive"
-		if policy.Permissive {
-			kind = "permissive"
-		}
-		sql := "create policy " + pgx.Identifier{policy.Name}.Sanitize() + " on " + relation + " as " + kind + " for " + command + " to " + strings.Join(roles, ", ")
-		if policy.Using != "" {
-			sql += " using (" + policy.Using + ")"
-		}
-		if policy.WithCheck != "" {
-			sql += " with check (" + policy.WithCheck + ")"
-		}
-		if _, err := q.Exec(ctx, sql); err != nil {
-			return fmt.Errorf("derive canonical policy public.%s.%s: %w", name, policy.Name, err)
-		}
+	}
+	if _, err := q.Exec(ctx, ddl); err != nil {
+		return fmt.Errorf("derive canonical policies for public.%s: %w", name, err)
 	}
 	return nil
-}
-
-func catalogPolicyCommand(command string) (string, error) {
-	switch strings.ToUpper(command) {
-	case "*", "ALL":
-		return "all", nil
-	case "R", "SELECT":
-		return "select", nil
-	case "A", "INSERT":
-		return "insert", nil
-	case "W", "UPDATE":
-		return "update", nil
-	case "D", "DELETE":
-		return "delete", nil
-	default:
-		return "", fmt.Errorf("unknown canonical policy command %q", command)
-	}
 }
 
 func deriveCatalogForeignKeys(ctx context.Context, q rowSecurityCatalogDatabase, name string, relation *keyRelation, catalog keyCatalog, metadata []RowSecurityForeignKey) (map[string]rowSecurityExpectedForeignKey, error) {
@@ -494,7 +451,6 @@ func deriveCatalogForeignKeys(ctx context.Context, q rowSecurityCatalogDatabase,
 			return nil, keyNotHeld(name, "eligible foreign key "+edge.Name+" is unvalidated or has incomplete protection metadata")
 		}
 		composite := original
-		// MATCH SIMPLE leaves optional parent identities optional when stored protection is present.
 		composite.Match = "s"
 		composite.Columns, composite.ParentColumns = slices.Clone(original.Columns), slices.Clone(original.ParentColumns)
 		parent := catalog[edge.Parent]

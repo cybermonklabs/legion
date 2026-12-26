@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -83,7 +84,11 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			writeError(w, r, apicode.DocSocketCredentialRefused, docSocketCredentialRefusal)
 			return
 		}
-		if canonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader.actor) {
+		if !canonicalUUID(r.PathValue("room")) {
+			socket.ServeHTTP(w, r)
+			return
+		}
+		if !s.roomReadBy(r, reader.actor) {
 			socket.RefuseHiddenDocument(w)
 			return
 		}
@@ -92,7 +97,7 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 		if read, ok := ctx.Value(liveSocketReadKey{}).(liveSocketRead); ok {
 			actor.Viewer = read.viewer
 			if read.epoch != s.socketAccess.Epoch() {
-				viewer, err := s.viewerOf(ctx, actor)
+				viewer, err := s.resolveSocketViewer(ctx, actor)
 				if err != nil {
 					s.log().Error("dispatch: renew the document socket's reader before admission", "error", err)
 					socket.RefuseHiddenDocument(w)
@@ -104,11 +109,21 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 		} else {
 			ctx = withSocketRequestReader(ctx, actor)
 		}
+		allowed, err := s.documentRoomReads(ctx, reader, r.PathValue("room"))
+		if err != nil || !allowed {
+			if err != nil {
+				s.log().Error("dispatch: verify the document socket's protected row before admission", "error", err)
+			}
+			socket.RefuseHiddenDocument(w)
+			return
+		}
 		if record, held := ctx.Value(socketAdmissionKey{}).(*socketAdmissionRecord); held {
 			record.admitted = admissionOf(pageCaller{caller: reader.actor})
 			close(record.recorded)
 		}
-		socket.ServeHTTP(w, r.WithContext(ctx))
+		socket.ServeHTTP(&documentPrivacyWriter{
+			ResponseWriter: w, server: s, reader: reader, room: r.PathValue("room"), ctx: ctx,
+		}, r.WithContext(ctx))
 	}
 }
 
@@ -173,8 +188,8 @@ func documentAddressOf(ref text.Ref) (string, bool) {
 }
 
 const (
-	documentProjectsByAddress = `select ref_key, project_key from public.artifacts where ref_key = any($1::text[]) and project_key is not null`
-	documentProjectsByID      = `select id::text, project_key from public.artifacts where id = any($1::uuid[]) and project_key is not null`
+	documentProjectsByAddress = `select ref_key from public.artifacts where ref_key = any($1::text[])`
+	documentProjectsByID      = `select id::text from public.artifacts where id = any($1::uuid[])`
 )
 
 func (s *server) hiddenDocumentRefs(ctx context.Context, references []text.Ref) ([]bool, error) {
@@ -205,18 +220,14 @@ func (s *server) hiddenFromCaller(ctx context.Context, statement string, keys []
 	if err != nil {
 		return nil, fmt.Errorf("read the projects of the objects a request names: %w", err)
 	}
-	projects, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ Key, Project string }])
-	if err != nil || len(projects) == 0 {
-		return nil, err
-	}
-	reads, err := s.requestViewer(ctx)
+	visible, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, err
 	}
 	hidden := map[string]bool{}
-	for _, object := range projects {
-		if !viewerReads(reads, object.Project) {
-			hidden[object.Key] = true
+	for _, key := range keys {
+		if !slices.Contains(visible, key) {
+			hidden[key] = true
 		}
 	}
 	return hidden, nil

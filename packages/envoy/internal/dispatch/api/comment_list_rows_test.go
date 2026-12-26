@@ -17,6 +17,8 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -45,10 +47,10 @@ func commentListBody(t *testing.T, response *httptest.ResponseRecorder, what str
 	return inflated
 }
 
-func wholeCommentList(t *testing.T, served *server, owner owner, filter string, trees bool) []byte {
+func wholeCommentList(t *testing.T, served *server, who model.Actor, owner owner, filter string, trees bool) []byte {
 	t.Helper()
 	ctx := store.WithSystemWork(context.Background())
-	comments, err := served.loadOwnerComments(ctx, served.deps.System.Pool, everyReader, owner, filter)
+	comments, err := served.loadOwnerComments(ctx, served.deps.System.Pool, everyReader, who, owner, filter)
 	if err != nil {
 		t.Fatalf("read the list whole: %v", err)
 	}
@@ -84,12 +86,21 @@ func commentListCacheHolds(cache *commentListCache) (held int64, lists, evicted 
 	return cache.held, len(cache.items), cache.evicted
 }
 
+func commentListSight(t *testing.T, served *server, login string) string {
+	t.Helper()
+	ctx := served.requestContext(withRequestViewer(t.Context(), model.BrowserActor(login)))
+	if _, err := served.requestViewer(ctx); err != nil {
+		t.Fatalf("resolve the comment list reader %s: %v", login, err)
+	}
+	return listAnswerSight(ctx)
+}
+
 func requireKeptListAsBuilt(t *testing.T, served *server, handler http.Handler, issue, write string, fromKept bool) {
 	t.Helper()
 	target := commentListOf(issue)
 	for _, variant := range commentListVariants {
 		what := fmt.Sprintf("GET %s (trees %t, gzip %t) after %s", target, variant.trees, variant.gzip, write)
-		key := commentListKey{owner: issue, trees: variant.trees}
+		key := commentListKey{owner: issue, trees: variant.trees, sight: commentListSight(t, served, "alice")}
 		before := served.commentLists.get(key)
 		kept := commentListBody(t, listRead(t, handler, target, variant), what)
 		if variant.gzip {
@@ -100,7 +111,7 @@ func requireKeptListAsBuilt(t *testing.T, served *server, handler http.Handler, 
 				t.Fatalf("%s was not built whole", what)
 			}
 		}
-		if whole := wholeCommentList(t, served, issueOwner(issue), "", variant.trees); !bytes.Equal(kept, whole) {
+		if whole := wholeCommentList(t, served, privateNodeAuthor(), issueOwner(issue), "", variant.trees); !bytes.Equal(kept, whole) {
 			t.Fatalf("%s answers other bytes than the list read whole:\n\tkept:  %s\n\twhole: %s",
 				what, abbreviate(kept), abbreviate(whole))
 		}
@@ -110,7 +121,7 @@ func requireKeptListAsBuilt(t *testing.T, served *server, handler http.Handler, 
 func requireBrowserListBuilt(t *testing.T, world *asOfThreadWorld, what string, fromKept bool) {
 	t.Helper()
 	target := commentListOf(world.issue)
-	key := commentListKey{owner: world.issue, trees: true}
+	key := commentListKey{owner: world.issue, trees: true, sight: commentListSight(t, world.served, "alice")}
 	before := world.served.commentLists.get(key)
 	read := commentListBody(t, listRead(t, world.handler, target, browserListRead), "GET "+target+" "+what)
 	switch shared := sharesRows(before, world.served.commentLists.get(key)); {
@@ -119,7 +130,7 @@ func requireBrowserListBuilt(t *testing.T, world *asOfThreadWorld, what string, 
 	case !fromKept && shared:
 		t.Fatalf("GET %s %s was not built whole", target, what)
 	}
-	if whole := wholeCommentList(t, world.served, issueOwner(world.issue), "", true); !bytes.Equal(read, whole) {
+	if whole := wholeCommentList(t, world.served, privateNodeAuthor(), issueOwner(world.issue), "", true); !bytes.Equal(read, whole) {
 		t.Fatalf("GET %s %s answers other bytes than the list read whole:\n\tread:  %s\n\twhole: %s",
 			target, what, abbreviate(read), abbreviate(whole))
 	}
@@ -234,6 +245,125 @@ func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 		world.settle(t)
 		requireKeptListAsBuilt(t, served, handler, world.issue, step.write, !step.whole)
 	}
+}
+
+func keptRowOf(list *commentList, id string) *commentListRow {
+	if list == nil {
+		return nil
+	}
+	for _, row := range list.rows {
+		if row.id == id {
+			return row
+		}
+	}
+	return nil
+}
+
+func questionDocumentOf(t *testing.T, answer []byte, id, what string) string {
+	t.Helper()
+	var rows []map[string]json.RawMessage
+	if err := json.Unmarshal(answer, &rows); err != nil {
+		t.Fatalf("%s: decode the list: %v", what, err)
+	}
+	for _, row := range rows {
+		var rowID string
+		if err := json.Unmarshal(row["id"], &rowID); err != nil || rowID != id {
+			continue
+		}
+		member, named := row["question_document"]
+		if !named {
+			return "absent"
+		}
+		var document *string
+		if err := json.Unmarshal(member, &document); err != nil {
+			t.Fatalf("%s: decode the question_document of comment %s: %v", what, id, err)
+		}
+		if document == nil {
+			return "null"
+		}
+		return *document
+	}
+	t.Fatalf("%s holds no row of comment %s", what, id)
+	return ""
+}
+
+func TestAKeptCommentListAnswersEachReaderTheDocumentsTheReaderResolvesAgainst(t *testing.T) {
+	t.Parallel()
+	world, _ := newAsOfThreadWorld(t, "KEPTR")
+	handler, served := world.handler, world.served
+	private := uploadDocument(t, handler, "/api/v1/issues/"+world.issue, "private-notes.md", "# Private notes\n\nThe private passage.\n")
+	onPrivate := world.comment(t, map[string]any{"body": "A remark on the private passage.",
+		"anchor": map[string]any{"artifact": private.Artifact.Slug, "quote": "The private passage."}})
+	onIssue := world.comment(t, map[string]any{"body": "A remark on the issue."})
+	reserved, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(privateNodeAuthor()))
+	if err != nil {
+		t.Fatalf("the visibility of a document reserved for alice: %v", err)
+	}
+	setScopedDocumentVisibility(t, served.deps.System, private.Artifact.RefKey, reserved)
+	world.settle(t)
+
+	target := commentListOf(world.issue)
+	readers := map[string]model.Actor{"alice": privateNodeAuthor(), "bob": privateNodeReader()}
+	onIssueNames := ""
+	read := func(login, want, when string) *commentList {
+		t.Helper()
+		what := fmt.Sprintf("%s's read of %s %s", login, target, when)
+		served.listAnswers = newListAnswerCache(listAnswerCacheBytes)
+		answer := commentListBody(t, listRead(t, handler, target, listReadOptions{login: login, trees: true, gzip: true}), what)
+		if whole := wholeCommentList(t, served, readers[login], issueOwner(world.issue), "", true); !bytes.Equal(answer, whole) {
+			t.Fatalf("%s answers other bytes than the list read whole for %s:\n\tread:  %s\n\twhole: %s",
+				what, login, abbreviate(answer), abbreviate(whole))
+		}
+		if got := questionDocumentOf(t, answer, onPrivate, what); got != want {
+			t.Fatalf("%s names %s for the comment on the reserved document, want %s", what, got, want)
+		}
+		got := questionDocumentOf(t, answer, onIssue, what)
+		if onIssueNames == "" {
+			onIssueNames = got
+		}
+		if got != onIssueNames || got == "absent" {
+			t.Fatalf("%s names %s for the comment on the issue, want %s, as the first read named it", what, got, onIssueNames)
+		}
+		key := commentListKey{owner: world.issue, trees: true, sight: commentListSight(t, served, login)}
+		kept := served.commentLists.get(key)
+		if kept == nil {
+			t.Fatalf("%s kept no list", what)
+		}
+		return kept
+	}
+	requireBuiltFrom := func(before, after *commentList, what string) {
+		t.Helper()
+		if keptRowOf(after, onIssue) != keptRowOf(before, onIssue) {
+			t.Fatalf("%s was not built from the list kept before it: the row of the comment on the issue was made again", what)
+		}
+		if keptRowOf(after, onPrivate) == keptRowOf(before, onPrivate) {
+			t.Fatalf("%s answered the row of the comment on the reserved document that the read before it kept", what)
+		}
+	}
+	first := read("alice", private.Artifact.ID, "first")
+	second := read("bob", "null", "after alice's")
+	if first == second || sharesRows(first, second) {
+		t.Fatal("bob's list shares an entry or rows with alice's list")
+	}
+	third := read("alice", private.Artifact.ID, "after bob's")
+	for _, id := range []string{onIssue, onPrivate} {
+		if keptRowOf(first, id) != keptRowOf(third, id) {
+			t.Fatalf("alice's second read rebuilt her own kept row of comment %s", id)
+		}
+	}
+	fourth := read("bob", "null", "after alice's second")
+	for _, id := range []string{onIssue, onPrivate} {
+		if keptRowOf(second, id) != keptRowOf(fourth, id) {
+			t.Fatalf("bob's second read rebuilt his own kept row of comment %s", id)
+		}
+	}
+	if third == fourth || sharesRows(third, fourth) {
+		t.Fatal("bob's second list shares an entry or rows with alice's second list")
+	}
+
+	setScopedDocumentVisibility(t, served.deps.System, private.Artifact.RefKey, graphstore.VisibilityProject)
+	opened := read("bob", private.Artifact.ID, "once the document opened to him")
+	requireBuiltFrom(fourth, opened, "bob's read once the document opened to him")
 }
 
 func freezeCommentListRows(t *testing.T, served *server) {
@@ -384,6 +514,13 @@ var commentListTriggers = []struct{ table, name string }{
 	{"comment_deliveries", "comment_deliveries_watermark"},
 	{"comment_watermarks", "comment_watermarks_guard"},
 	{"comment_list_marks", "comment_list_marks_guard"},
+	{"comments", "comments_scope_marks"},
+	{"asks", "asks_scope_marks"},
+	{"messages", "messages_scope_marks"},
+	{"artifacts", "artifacts_scope_marks"},
+	{"graph_nodes", "graph_nodes_scope_marks_insert"},
+	{"graph_nodes", "graph_nodes_scope_marks_delete"},
+	{"graph_nodes", "graph_nodes_scope_marks_update"},
 }
 
 func restoreEvents(list restoredCommentList, history commentListHistory) func(exec func(statement string, args ...any)) {
@@ -396,7 +533,7 @@ func restoreEvents(list restoredCommentList, history commentListHistory) func(ex
 func requireListAsReadWhole(t *testing.T, world *asOfThreadWorld, list restoredCommentList, when string) {
 	t.Helper()
 	read := commentListBody(t, listRead(t, world.handler, list.target, browserListRead), "GET "+list.target+" "+when)
-	if whole := wholeCommentList(t, world.served, list.owner, "", true); !bytes.Equal(read, whole) {
+	if whole := wholeCommentList(t, world.served, privateNodeAuthor(), list.owner, "", true); !bytes.Equal(read, whole) {
 		t.Fatalf("GET %s %s answers other bytes than the list read whole:\n\tread:  %s\n\twhole: %s",
 			list.target, when, abbreviate(read), abbreviate(whole))
 	}
@@ -484,7 +621,7 @@ func TestARestoreThatBringsACommentListsCountersBackAnswersNoValidatorOrAnswerGi
 		t.Fatalf("GET %s with the validator given before the restore was answered 304 after it", list.target)
 	}
 	read := commentListBody(t, revalidated, "GET "+list.target+" with the validator given before the restore")
-	if whole := wholeCommentList(t, served, list.owner, "", true); !bytes.Equal(read, whole) {
+	if whole := wholeCommentList(t, served, privateNodeAuthor(), list.owner, "", true); !bytes.Equal(read, whole) {
 		t.Fatalf("GET %s with the validator given before the restore answers other bytes than the list read whole:\n\tread:  %s\n\twhole: %s",
 			list.target, abbreviate(read), abbreviate(whole))
 	}
@@ -694,7 +831,7 @@ func TestACommentListWithATriggerMissingOrNotAlwaysOnBuildsEveryReadWhole(t *tes
 			}
 			requireListAsReadWhole(t, world, list, "in that state")
 			commentListBody(t, listRead(t, world.handler, list.target, listReadOptions{trees: true}), "GET "+list.target+" plain")
-			if world.served.commentLists.get(commentListKey{owner: list.value, trees: true}) != nil {
+			if world.served.commentLists.get(commentListKey{owner: list.value, trees: true, sight: commentListSight(t, world.served, "alice")}) != nil {
 				t.Fatalf("the server kept the list of %s, read in that state", list.target)
 			}
 			if held := world.served.listAnswers.Held(); held != 0 {

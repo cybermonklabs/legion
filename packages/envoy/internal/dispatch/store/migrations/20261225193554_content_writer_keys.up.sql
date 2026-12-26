@@ -67,3 +67,18 @@ alter table public.asks add column previous_project_key text, add column previou
 alter table public.comments add column previous_project_key text, add column previous_parties text[];
 alter table public.messages add column previous_project_key text, add column previous_parties text[];
 alter table public.request_keys add column source_relation text, add column source_id text;
+
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (writer_actor) on public.session_titles to dispatch_reader;
+    grant select (error_author) on public.message_deliveries to dispatch_reader;
+    grant select (error_author) on public.comment_deliveries to dispatch_reader;
+    grant select (suggested_project_key) on public.write_suggestions to dispatch_reader;
+    grant select (previous_project_key, previous_parties) on public.asks to dispatch_reader;
+    grant select (previous_project_key, previous_parties) on public.comments to dispatch_reader;
+    grant select (previous_project_key, previous_parties) on public.messages to dispatch_reader;
+    grant select (source_relation, source_id) on public.request_keys to dispatch_reader;
+  end if;
+end
+$$;

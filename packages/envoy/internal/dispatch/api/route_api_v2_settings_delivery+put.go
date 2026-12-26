@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -16,6 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:       routeShape{Status: http.StatusOK, Response: delivery.DeliverySettings{}},
 		Scope:       scopeDeployment,
 		OAuthScopes: settingsScope,
+		OwnerRules:  []store.OwnerRule{store.OwnerReplacesDeliverySettings},
 		OfINFRA979:  true,
 	}
 })

@@ -40,10 +40,44 @@ func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.StreamUnavailable, "this deployment has no agent conversation relay (it needs NATS)")
 		return
 	}
-	readerCtx := withSocketRequestReader(r.Context(), s.requestReader(r))
+	reader := s.requestReader(r)
+	viewer, err := s.requestViewer(r.Context())
+	if err != nil {
+		writeError(w, r, apicode.InternalError, "the history request could not verify access to the session")
+		return
+	}
+	reader.Viewer = &viewer
+	readerCtx := socketReaderContext(r.Context(), reader)
+	allowed, err := s.socketReadsSession(readerCtx, sessionID)
+	if err != nil {
+		writeError(w, r, apicode.InternalError, "the history request could not verify access to the session")
+		return
+	}
 	ctx, cancel := s.clock().WithTimeout(readerCtx, agentStreamReplayTimeout)
 	defer cancel()
-	frame, err := source.History(ctx, sessionID, before)
+	var frame agentstream.Frame
+	if allowed {
+		frame, err = source.History(ctx, sessionID, before)
+	} else {
+		err = agentstream.ErrNoResponder
+	}
+	if err == nil {
+		viewer, resolveErr := s.resolveSocketViewer(r.Context(), s.requestReader(r))
+		if resolveErr != nil {
+			writeError(w, r, apicode.InternalError, "the history request could not verify access to the session")
+			return
+		}
+		rechecked := s.requestReader(r)
+		rechecked.Viewer = &viewer
+		allowed, resolveErr = s.socketReadsSession(socketReaderContext(r.Context(), rechecked), sessionID)
+		if resolveErr != nil {
+			writeError(w, r, apicode.InternalError, "the history request could not verify access to the session")
+			return
+		}
+		if !allowed {
+			frame, err = nil, agentstream.ErrNoResponder
+		}
+	}
 	switch {
 	case r.Context().Err() != nil:
 		return

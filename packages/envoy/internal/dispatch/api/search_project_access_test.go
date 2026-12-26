@@ -685,15 +685,9 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	})
 }
 
-// TestASearchReadsARowOfNoProjectByItsOwnersRule: a comment and an ask on an agent conversation's
-// file belong to no project, and a search answers each by its owner's rule (searchOwnedReadable,
-// access.OwnedRowClause; for the present's meaning ask arm, searchMeaningAskOwnerRule above the
-// arm's limit): to the conversation's own session whatever project is private, to an open reader
-// while no project is private (nothing then ties the session to a project), and never to a
-// restricted member whom no party of the conversation names. The comment is found by its words,
-// the ask by its meaning alone (its window is the query's own vector, and no word of the query is
-// in its text). The session reads them through a token the broker proved for that session, before
-// HOME is made private and after.
+// TestASearchReadsARowOfNoProjectByItsOwnersRule keeps projectless words readable to full
+// members and their canonical person parties, regardless of unrelated private projects.
+// The broker credential proves alice, who authored both rows; its session name grants no access.
 func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -727,7 +721,7 @@ func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
 	reads := func(reader, target, kind, id string) bool {
 		t.Helper()
 		response := httptest.NewRecorder()
-		if reader == "the session" {
+		if reader == "alice's broker credential" {
 			handler.ServeHTTP(response, caller.presenting(t, http.MethodGet, target, sessionToken, nil))
 		} else {
 			response = dispatchRequest(t, handler, http.MethodGet, target, nil, reader)
@@ -756,7 +750,7 @@ func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
 	check("while no project is private", []struct {
 		reader string
 		want   bool
-	}{{"the session", true}, {"bob", true}, {carol, false}})
+	}{{"alice's broker credential", true}, {"bob", true}, {carol, false}})
 	accessWrite(t, database, "make HOME private", func(tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "HOME", model.ProjectPrivate, by)
 		return err
@@ -764,7 +758,7 @@ func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
 	check("once HOME is private", []struct {
 		reader string
 		want   bool
-	}{{"the session", true}, {"bob", false}, {carol, false}})
+	}{{"alice's broker credential", true}, {"bob", true}, {carol, false}})
 }
 
 // TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor: the related-item check's

@@ -394,6 +394,7 @@ func runSearchStatement(t *testing.T, ctx context.Context, database *store.Store
 
 func runSearchStatementIn(t *testing.T, ctx context.Context, tx pgx.Tx, statement string, arguments []any, settings []string, read func(pgx.CollectableRow) error) {
 	t.Helper()
+	searchTestViewerFromArguments(t, ctx, tx, arguments)
 	for _, setting := range settings {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)

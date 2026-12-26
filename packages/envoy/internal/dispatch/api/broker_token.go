@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -181,6 +182,9 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 				"the secrets broker did not attest this pod's token to the session's current owner and Sandbox")
 		}
 	}
+	if err := s.recordProvenSession(r.Context(), verified.Caller); err != nil {
+		return model.Actor{}, false, err
+	}
 	if err := s.recordSessionToken(r.Context(), verified.Caller); err != nil {
 		return model.Actor{}, false, err
 	}
@@ -195,7 +199,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	}
 
 	// refuseLimitedToken holds it to the routes that state ApproveOnly (routeDecl.ApproveOnly),
-	oneProject := (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
+	oneProject := heldToOneProject(caller)
 	var scopes []string
 	switch {
 	case caller.ApproveOnly:
@@ -307,6 +311,7 @@ const sessionRecordsLimit = 4096
 type sessionRecord struct {
 	session string
 	person  string
+	use     store.SessionUse
 }
 
 type sessionRecords struct {

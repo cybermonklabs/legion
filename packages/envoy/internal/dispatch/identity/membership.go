@@ -79,6 +79,21 @@ func (m *Membership) confirm(ctx context.Context, email string, cancelWait bool)
 	return stands.(time.Duration), nil
 }
 
+func (m *Membership) ConfirmCurrent(ctx context.Context, email string, read func(context.Context, string) (auth.PersonMembership, bool, error)) error {
+	membership, found, err := read(ctx, email)
+	if err != nil {
+		return err
+	}
+	switch {
+	case found && m.fresh(membership):
+		return nil
+	case !found || membership.RefreshToken == "":
+		return ErrNoIdentity
+	default:
+		return ErrSignInUnavailable
+	}
+}
+
 func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, error) {
 	membership, found, err := m.People.Membership(ctx, email)
 	if err != nil {

@@ -185,6 +185,8 @@ type issueWriteResult struct {
 
 func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	input, actor := call.fields, call.writer.actor
+	mutation := goingMutation(ctx)
+	restoreRank := mutation != nil && mutation.rank != nil
 	changesBlockers := input.NeedsAdd != nil || input.NeedsRemove != nil
 	if input.waits.provided && changesBlockers {
 		return issueWriteResult{}, errorf(apicode.BlockedByInput, "%s cannot be set beside needs_add or needs_remove", input.waits.field)
@@ -290,6 +292,15 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 
 	key := call.key
+	if input.Route != nil && *input.Route != "" {
+		ctx, err = s.prepareRecipientCheck(ctx, []string{*input.Route})
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if err := s.refuseStoredRecipients(ctx, s.deps.Store.Pool, "issues", key, []string{*input.Route}, "be routed this issue"); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	parentKey := ""
 	if parent != nil {
 		parentKey = *parent
@@ -345,6 +356,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
+		return issueWriteResult{}, err
+	}
 	if s.deps.TestHooksEnabled {
 		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, IssuePatchApplicationName); err != nil {
 			return issueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
@@ -361,7 +375,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
 	var checkStatusRights bool
 	var project string
-	if dependencyWrite || ruleStatus || input.Rank != nil {
+	if dependencyWrite || ruleStatus || input.Rank != nil || restoreRank {
 		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -372,7 +386,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 				return issueWriteResult{}, err
 			}
 		}
-		if input.Rank != nil && !rankPlan.Equal {
+		if restoreRank || (input.Rank != nil && !rankPlan.Equal) {
 			if err := boardrank.Lock(ctx, tx, project); err != nil {
 				return issueWriteResult{}, err
 			}
@@ -399,7 +413,12 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 		if len(move.changed) > 0 {
-			if inheriting, err = refs.IssueInheritingDescendantRows(ctx, tx, key); err != nil {
+			err = store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(owner store.Queryer) error {
+				var err error
+				inheriting, err = refs.IssueInheritingDescendantRows(ctx, owner, key)
+				return err
+			})
+			if err != nil {
 				return issueWriteResult{}, err
 			}
 		}
@@ -455,8 +474,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	before, err = s.ownerIssueRead(ctx, tx, before)
+	recordBefore, err := s.ownerIssueRead(ctx, tx, before)
 	if err != nil {
+		return issueWriteResult{}, err
+	}
+	if err := mutation.checkIssue(before); err != nil {
 		return issueWriteResult{}, err
 	}
 	if s.afterIssueLoad != nil {
@@ -536,7 +558,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	var needsChange *issueNeedsChange
 	if changesBlockers {
-		change, err := mergeNeeds(before.BlockedBy, blockerAdds, blockerRemoves)
+		change, err := mergeNeeds(recordBefore.BlockedBy, blockerAdds, blockerRemoves)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
@@ -635,7 +657,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		sets = append(sets, "status = "+placeholder, "closed_at = case when "+placeholder+" = 'done' then now() else null end")
 	}
 	var rankPlaced boardrank.Placed
-	if input.Rank != nil {
+	if restoreRank {
+		set("rank", *mutation.rank)
+	} else if input.Rank != nil {
 		if rankPlaced, err = boardrank.Allocate(ctx, tx, call.rankVisibility, rankPlan); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -812,7 +836,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 				return issueWriteResult{}, err
 			}
 		}
-		if err := ledger.Commit(ctx); err != nil {
+		if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
 			return issueWriteResult{}, err
 		}
 		return issueWriteResult{issue: before, advice: advice, previousLastSeq: before.LastSeq, needsChange: needsChange}, nil
@@ -855,7 +879,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	after, err = s.ownerIssueRead(ctx, tx, after)
+	recordAfter, err := s.ownerIssueRead(ctx, tx, after)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -863,8 +887,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if statusChanged && after.Status == "done" {
 		eventType = "issue.closed"
 	}
-	changedFields := issueChangedFields(before, after)
-	payload, err := buildIssueWriteEventPayload(ctx, tx, before, after, changedFields)
+	changedFields := issueChangedFields(recordBefore, recordAfter)
+	payload, err := buildIssueWriteEventPayload(ctx, tx, recordBefore, recordAfter, changedFields)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -1055,7 +1079,14 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	if err := ledger.Commit(ctx); err != nil {
+	if input.Route != nil && *input.Route != "" {
+		if err := ledger.AfterWrites(func(*store.WriteBatch) error {
+			return s.refuseStoredRecipients(ctx, tx, "issues", key, []string{*input.Route}, "be routed this issue")
+		}); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
 		return issueWriteResult{}, writeIDTaken(err, call.writeID)
 	}
 	after.LastSeq = appendedIssueLastSeq(key, appended)

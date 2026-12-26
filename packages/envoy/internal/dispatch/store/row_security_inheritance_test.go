@@ -223,3 +223,46 @@ func TestProtectionMaintenancePreservesCommentSequenceGuards(t *testing.T) {
 		}
 	}
 }
+
+func TestCommentScopeMaintenanceFunctionsRunAsOwnerAndStayPrivate(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := context.Background()
+	for _, signature := range []string{
+		"public.comment_list_mark_scope(uuid[])",
+		"public.comment_list_mark_below(uuid[])",
+		"public.comment_list_mark_document(uuid,text)",
+		"public.comments_scope_marks()",
+		"public.asks_scope_marks()",
+		"public.messages_scope_marks()",
+		"public.artifacts_scope_marks()",
+		"public.graph_nodes_scope_marks()",
+	} {
+		var definer, pinned, public, reader, request bool
+		if err := database.Pool.QueryRow(ctx, `select p.prosecdef,
+			coalesce(p.proconfig @> array['search_path=pg_catalog, public, pg_temp'], false),
+			has_function_privilege('public'::name, p.oid, 'EXECUTE'),
+			has_function_privilege($2::name, p.oid, 'EXECUTE'),
+			has_function_privilege($3::name, p.oid, 'EXECUTE')
+			from pg_catalog.pg_proc p where p.oid = $1::regprocedure`,
+			signature, LimitedReaderRole, RequestRole).Scan(&definer, &pinned, &public, &reader, &request); err != nil {
+			t.Fatal(err)
+		}
+		if !definer || !pinned || public || reader || request {
+			t.Errorf("%s definer=%t pinned=%t EXECUTE PUBLIC=%t read login=%t request=%t, want true/true/false/false/false",
+				signature, definer, pinned, public, reader, request)
+		}
+	}
+	var definer, immutable, strict, reader, request bool
+	if err := database.Pool.QueryRow(ctx, `select p.prosecdef, p.provolatile = 'i', p.proisstrict,
+		has_function_privilege($1::name, p.oid, 'EXECUTE'),
+		has_function_privilege($2::name, p.oid, 'EXECUTE')
+		from pg_catalog.pg_proc p where p.oid = 'public.comment_quoted_item(text)'::regprocedure`,
+		LimitedReaderRole, RequestRole).Scan(&definer, &immutable, &strict, &reader, &request); err != nil {
+		t.Fatal(err)
+	}
+	if definer || !immutable || !strict || !reader || !request {
+		t.Errorf("quoted-item parser definer=%t immutable=%t strict=%t read login=%t request=%t, want false/true/true/true/true",
+			definer, immutable, strict, reader, request)
+	}
+}

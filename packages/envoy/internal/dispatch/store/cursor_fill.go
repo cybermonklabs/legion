@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/poolguard"
@@ -15,6 +16,7 @@ import (
 type CursorFill struct {
 	name, table, article                                           string
 	gone                                                           error
+	doneQuery                                                      string
 	recompute                                                      string
 	last                                                           string
 	beganLine, waitingLine, fillingLine, finishedLine, nothingLine string
@@ -46,11 +48,15 @@ func (f *CursorFill) cursorQuery() string {
 }
 
 func (f *CursorFill) Done(ctx context.Context, s *Store) (bool, error) {
-	var done bool
-	if err := s.Pool.QueryRow(ctx, "select done from "+f.table).Scan(&done); err != nil {
+	var done pgtype.Bool
+	err := s.Pool.QueryRow(ctx, f.doneQuery).Scan(&done)
+	if err == nil && !done.Valid {
+		err = pgx.ErrNoRows
+	}
+	if err != nil {
 		return false, fmt.Errorf("read whether the %s fill is finished: %w", f.name, progressRowGone(f.gone, err))
 	}
-	return done, nil
+	return done.Bool, nil
 }
 
 func (f *CursorFill) Run(ctx context.Context, s *Store) (int64, error) {

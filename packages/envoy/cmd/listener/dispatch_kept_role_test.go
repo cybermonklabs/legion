@@ -93,10 +93,10 @@ func runOutboxWithRoleWake(t *testing.T, harness listenerDeliveryHarness, databa
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
-		outbox.New(outbox.Deps{
+		outbox.New(withRecipientAccess(outbox.Deps{
 			Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
 			RoleClaims: claims, Sessions: holders, KeptLanes: harness.client, Intents: intents,
-		}).Run(ctx)
+		})).Run(ctx)
 		close(stopped)
 	}()
 	t.Cleanup(func() {

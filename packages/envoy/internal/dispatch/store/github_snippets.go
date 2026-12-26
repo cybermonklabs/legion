@@ -40,16 +40,18 @@ func (s GitHubSnippets) Authority(ctx context.Context, repository string, reader
 	var decided, proved *time.Time
 	var generation *int64
 	var granted *bool
-	err := s.Pool.QueryRow(ctx, `select clock_timestamp(), coalesce(g.generation, 0),
-		coalesce(v.repository_id, 0), v.visibility, v.generation, v.validated_at, p.granted, p.validated_at
-		from (select $1::text as repository) r
-		left join github_repository_generations g using (repository)
-		left join github_repository_visibility v using (repository)
-		left join github_reader_proofs p on p.repository = r.repository and p.issuer = $2 and p.subject = $3
-		and p.github_user_id = $4 and p.connection_generation = $5 and p.token_generation = $6
-		and p.repository_generation = coalesce(g.generation, 0)`, repository, reader.Key.Issuer, reader.Key.Subject,
-		reader.Key.GitHubUserID, reader.Key.ConnectionGeneration, reader.Key.TokenGeneration).
-		Scan(&a.Now, &a.Generation, &a.RepositoryID, &visibility, &generation, &decided, &granted, &proved)
+	err := AsOwnerIn(ctx, s.Pool, OwnerReadsGitHubSnippetAuthority, func(q Queryer) error {
+		return q.QueryRow(ctx, `select clock_timestamp(), coalesce(g.generation, 0),
+			coalesce(v.repository_id, 0), v.visibility, v.generation, v.validated_at, p.granted, p.validated_at
+			from (select $1::text as repository) r
+			left join github_repository_generations g using (repository)
+			left join github_repository_visibility v using (repository)
+			left join github_reader_proofs p on p.repository = r.repository and p.issuer = $2 and p.subject = $3
+			and p.github_user_id = $4 and p.connection_generation = $5 and p.token_generation = $6
+			and p.repository_generation = coalesce(g.generation, 0)`, repository, reader.Key.Issuer, reader.Key.Subject,
+			reader.Key.GitHubUserID, reader.Key.ConnectionGeneration, reader.Key.TokenGeneration).
+			Scan(&a.Now, &a.Generation, &a.RepositoryID, &visibility, &generation, &decided, &granted, &proved)
+	})
 	if err != nil {
 		return a, err
 	}
@@ -77,14 +79,23 @@ func GitHubCacheKey(parts ...string) string {
 
 func (s GitHubSnippets) Claim(ctx context.Context, repository, key string) (GitHubReadClaim, bool, error) {
 	c := GitHubReadClaim{Key: key, Repository: repository, ID: uuid.NewString()}
-	_, err := s.Pool.Exec(ctx, `insert into github_repository_generations (repository) values ($1) on conflict do nothing`, repository)
+	err := AsOwnerIn(ctx, s.Pool, OwnerClaimsGitHubSnippetRead, func(q Queryer) error {
+		rows, err := q.Query(ctx, `insert into github_repository_generations (repository) values ($1) on conflict do nothing`, repository)
+		if err != nil {
+			return err
+		}
+		rows.Close()
+		return rows.Err()
+	})
 	if err != nil {
 		return c, false, err
 	}
-	err = s.Pool.QueryRow(ctx, `insert into github_read_claims as c (read_key, repository, claimant, lease_until)
-		values ($1, $2, $3::uuid, clock_timestamp() + make_interval(secs => $4))
-		on conflict (read_key) do update set claimant = excluded.claimant, lease_until = excluded.lease_until
-		where c.lease_until <= clock_timestamp() returning clock_timestamp()`, key, repository, c.ID, gitHubSnippetClaimLease.Seconds()).Scan(&c.StartedAt)
+	err = AsOwnerIn(ctx, s.Pool, OwnerClaimsGitHubSnippetRead, func(q Queryer) error {
+		return q.QueryRow(ctx, `insert into github_read_claims as c (read_key, repository, claimant, lease_until)
+			values ($1, $2, $3::uuid, clock_timestamp() + make_interval(secs => $4))
+			on conflict (read_key) do update set claimant = excluded.claimant, lease_until = excluded.lease_until
+			where c.lease_until <= clock_timestamp() returning clock_timestamp()`, key, repository, c.ID, gitHubSnippetClaimLease.Seconds()).Scan(&c.StartedAt)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, false, nil
 	}
@@ -92,8 +103,14 @@ func (s GitHubSnippets) Claim(ctx context.Context, repository, key string) (GitH
 }
 
 func (s GitHubSnippets) Release(ctx context.Context, c GitHubReadClaim) error {
-	_, err := s.Pool.Exec(ctx, `delete from github_read_claims where read_key = $1 and claimant = $2::uuid`, c.Key, c.ID)
-	return err
+	return AsOwnerIn(ctx, s.Pool, OwnerClaimsGitHubSnippetRead, func(q Queryer) error {
+		rows, err := q.Query(ctx, `delete from github_read_claims where read_key = $1 and claimant = $2::uuid`, c.Key, c.ID)
+		if err != nil {
+			return err
+		}
+		rows.Close()
+		return rows.Err()
+	})
 }
 
 type GitHubFile struct {
@@ -103,9 +120,11 @@ type GitHubFile struct {
 
 func (s GitHubSnippets) File(ctx context.Context, repository, commit, path string) (GitHubFile, bool, error) {
 	f := GitHubFile{Commit: commit, Path: path}
-	err := s.Pool.QueryRow(ctx, `update github_snippet_files set used_at = clock_timestamp()
-		where cache_key = $1 and repository = $2 and commit_sha = $3 and path = $4 returning content, undrawable`,
-		GitHubCacheKey(repository, commit, path), repository, commit, path).Scan(&f.Content, &f.Undrawable)
+	err := AsOwnerIn(ctx, s.Pool, OwnerReadsGitHubSnippetCache, func(q Queryer) error {
+		return q.QueryRow(ctx, `update github_snippet_files set used_at = clock_timestamp()
+			where cache_key = $1 and repository = $2 and commit_sha = $3 and path = $4 returning content, undrawable`,
+			GitHubCacheKey(repository, commit, path), repository, commit, path).Scan(&f.Content, &f.Undrawable)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return f, false, nil
 	}
@@ -115,8 +134,10 @@ func (s GitHubSnippets) File(ctx context.Context, repository, commit, path strin
 func (s GitHubSnippets) Ref(ctx context.Context, repository, blob string, now time.Time) (GitHubFile, time.Time, bool, error) {
 	var commit, path string
 	var at time.Time
-	err := s.Pool.QueryRow(ctx, `select commit_sha, path, resolved_at from github_snippet_refs
-		where cache_key = $1 and repository = $2 and blob = $3`, GitHubCacheKey(repository, blob), repository, blob).Scan(&commit, &path, &at)
+	err := AsOwnerIn(ctx, s.Pool, OwnerReadsGitHubSnippetCache, func(q Queryer) error {
+		return q.QueryRow(ctx, `select commit_sha, path, resolved_at from github_snippet_refs
+			where cache_key = $1 and repository = $2 and blob = $3`, GitHubCacheKey(repository, blob), repository, blob).Scan(&commit, &path, &at)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return GitHubFile{}, at, false, nil
 	}
@@ -147,8 +168,21 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 		return false, err
 	}
 	defer tx.Rollback(ctx)
+	var published bool
+	err = AsOwner(ctx, tx, OwnerPublishesGitHubSnippetRead, func(tx pgx.Tx) error {
+		var err error
+		published, err = publishGitHubSnippet(ctx, tx, c, result)
+		return err
+	})
+	if err != nil || !published {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
+}
+
+func publishGitHubSnippet(ctx context.Context, tx pgx.Tx, c GitHubReadClaim, result GitHubPublication) (bool, error) {
 	var live bool
-	err = tx.QueryRow(ctx, `select lease_until > clock_timestamp() from github_read_claims
+	err := tx.QueryRow(ctx, `select lease_until > clock_timestamp() from github_read_claims
 		where read_key = $1 and claimant = $2::uuid for update`, c.Key, c.ID).Scan(&live)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -248,7 +282,7 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 	if _, err := tx.Exec(ctx, `delete from github_read_claims where read_key = $1 and claimant = $2::uuid`, c.Key, c.ID); err != nil {
 		return false, err
 	}
-	return true, tx.Commit(ctx)
+	return true, nil
 }
 
 func lockSnippetCachePublication(ctx context.Context, tx pgx.Tx) error {
