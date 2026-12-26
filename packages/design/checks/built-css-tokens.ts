@@ -1,17 +1,8 @@
 import { ruleDeclarations, topLevelBlocks, withoutComments } from "./css-source";
 
-// Tailwind emits light theme variables into @layer theme. Dark overrides are separate:
-// a declaration there alone cannot make a variable available in the light scheme.
-
-/** A `<link …>` tag, and each attribute of one: its name and its value, double-quoted,
- *  single-quoted or bare. */
 const LINK_TAG = /<link\b([^>]*)>/gi;
 const ATTRIBUTE = /([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
 
-/** The HTML page `html` with its comments taken out, read from left to right: a comment opens at
- *  `<!--` and closes at the first `-->` after it, and one left unclosed runs to the end. It finds
- *  each comment by index rather than by a pattern's `replace`, which CodeQL reads as an incomplete
- *  sanitization (`js/incomplete-multi-character-sanitization`). */
 function withoutHtmlComments(html: string): string {
   let kept = "";
   let cursor = 0;
@@ -26,8 +17,6 @@ function withoutHtmlComments(html: string): string {
   return kept;
 }
 
-/** The `href` of each `<link rel="stylesheet">` of the HTML page `html`, in the order written; a
- *  link inside a comment is none. */
 export function linkedStylesheets(html: string): string[] {
   const hrefs: string[] = [];
   for (const [, attributes] of withoutHtmlComments(html).matchAll(LINK_TAG)) {
@@ -44,11 +33,8 @@ export function linkedStylesheets(html: string): string[] {
   return hrefs;
 }
 
-/** A dark-scheme block's prelude, its white space collapsed to one space or none, since the
- *  minifier writes `@media (prefers-color-scheme:dark)`. */
 const DARK_SCHEME_PRELUDE = /^@media ?\( ?prefers-color-scheme ?: ?dark ?\)$/;
 
-/** Root selectors used for the built theme and the app's dark overrides. */
 const ROOT_SELECTOR = /^:root(?:,:host)?$/;
 
 function visitRootColorTokens(
@@ -64,7 +50,6 @@ function visitRootColorTokens(
   }
 }
 
-/** The `--color-*` tokens a style sheet declares, by scheme: `light` and `dark`. */
 export interface SchemeTokenNames {
   readonly light: ReadonlySet<string>;
   readonly dark: ReadonlySet<string>;
@@ -92,26 +77,18 @@ export interface BuiltColorValues {
   readonly dark: ReadonlyMap<string, string>;
 }
 
-/** Built declarations in stylesheet order; dark values are overrides, not an inherited palette. */
 export function builtColorValues(css: string): BuiltColorValues {
   const values = { dark: new Map<string, string>(), light: new Map<string, string>() };
   visitBuiltColorTokens(css, (scheme, property, value) => values[scheme].set(property, value));
   return values;
 }
 
-/** A source color declaration with its scheme and Tailwind block kind. */
 export interface ThemeTokenDeclaration {
   readonly block: "@theme" | "@theme static" | "dark :root";
   readonly property: string;
   readonly value: string;
 }
 
-/**
- * Each `--color-*` declaration of the source style sheet `css` (not the build), in
- * the order written: of each top-level `@theme` or `@theme static` block, and of the `:root` of
- * each top-level `@media (prefers-color-scheme: dark)`. A value keeps its inner white space
- * (`ruleDeclarations` trims only its ends), for a reader that compares it exactly.
- */
 export function themeTokenDeclarations(css: string): ThemeTokenDeclaration[] {
   const rules: [block: ThemeTokenDeclaration["block"], body: string][] = [];
   for (const block of topLevelBlocks(withoutComments(css))) {

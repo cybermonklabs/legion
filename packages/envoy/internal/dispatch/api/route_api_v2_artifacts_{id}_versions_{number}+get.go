@@ -32,15 +32,10 @@ var _ = declareRow(func(s *server) routeRow {
 		Query: artifactVersionV2Query{},
 		Shape: routeShape{
 			Status: http.StatusOK, Response: artifactVersionText{},
-			Opaque: "a file version answers that file's bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
-			// A file's own content type is any type: `*/*`, the media range OpenAPI keys such
-			// an answer by.
+			Opaque:             "a file version answers that file's bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
 			OpaqueContentTypes: []string{"*/*", "text/markdown"},
 		},
 		IDs: v2DocumentIDs(),
-		// include=blocks parses the version (docs.VersionBlocks), and writeHandlerError names
-		// its refusal: an element a newer build wrote, or another tree outside the schema. The
-		// route never reaches the document service.
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, documentMissingRefusal, documentDeletedRefusal, versionMissingRefusal, fileStoreDownRefusal,
 			documentNewerContentRefusal, documentOutsideSchemaRefusal,

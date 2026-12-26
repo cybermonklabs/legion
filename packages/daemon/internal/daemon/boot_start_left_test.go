@@ -10,18 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A previous daemon brought a tester's claim back for a workflow start of testing on run 1 and
-// stopped while that start's launch waited, the claim written launching with no process and the
-// start's work with it (supervise.Claim.Start). The restarted daemon's boot restores the launch as
-// unfinished and launches it again (launchUnfinished). The restart was a wait of that launch, so
-// the machine judges the start's work the claim's row kept where the wait ends: where the issue
-// left testing while the daemon was down, no process starts and the claim is suspended for the
-// daemon, the judge asked of the start's own phase and run. The control is the same restart while
-// the work holds, which launches the claim once.
-//
-// The negative control is the boot's relaunch as a spawn that is not Unfinished
-// (launchUnfinished posting RequestSpawn{Claim, Place} alone): the spawn then takes the claim back
-// for no start, judged by nothing, and starts a process for work the issue has left.
 func TestABootStartsNoProcessForAParkedStartOfWorkItsIssueLeft(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -30,7 +18,7 @@ func TestABootStartsNoProcessForAParkedStartOfWorkItsIssueLeft(t *testing.T) {
 		launches int
 		state    supervise.ClaimState
 	}{
-		{"the issue left the start's work while the daemon was down", false, 0, supervise.StateSuspended},
+		{"the issue left the start's work while the daemon was down", false, 0, supervise.StateQueued},
 		{"the control: the start's work still holds", true, 1, supervise.StateLaunching},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -52,7 +40,7 @@ func TestABootStartsNoProcessForAParkedStartOfWorkItsIssueLeft(t *testing.T) {
 			parked := supervise.Claim{Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleTester,
 				Generation: 1, State: supervise.StateLaunching, PluginContract: sup.deps.PluginContract,
 				Start: supervise.StartWork{Phase: phase.Testing, Generation: 1}}
-			if err := sup.deps.Store.PutClaim(ctx, parked); err != nil {
+			if _, err := sup.deps.Store.PutClaim(ctx, parked); err != nil {
 				t.Fatalf("store the parked launch: %v", err)
 			}
 			unfinished, err := sup.restore(ctx, []supervise.Claim{parked})
@@ -82,11 +70,8 @@ func TestABootStartsNoProcessForAParkedStartOfWorkItsIssueLeft(t *testing.T) {
 			mu.Unlock()
 			launched := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume"))
 			if launched != tc.launches || got.State != tc.state || len(asked) == 0 || asked[0].Phase != phase.Testing || asked[0].Generation != 1 {
-				t.Fatalf("the boot's relaunch started %d processes and left the claim %s by %q, the judge asked %+v; want %d processes, the claim %s and the judge asked first of testing on run 1",
-					launched, got.State, got.SuspendedBy, asked, tc.launches, tc.state)
-			}
-			if tc.state == supervise.StateSuspended && got.SuspendedBy != supervise.SuspendedByDaemon {
-				t.Fatalf("the claim is suspended by %q, want the daemon", got.SuspendedBy)
+				t.Fatalf("the boot's relaunch started %d processes and left the claim %s, the judge asked %+v; want %d processes, the claim %s and the judge asked first of testing on run 1",
+					launched, got.State, asked, tc.launches, tc.state)
 			}
 		})
 	}

@@ -15,13 +15,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// failingTokenTransport fails every request to the broker's token endpoint as an unreachable
-// broker would, and sends every other request on.
 type failingTokenTransport struct{}
 
 func (failingTokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -31,8 +29,6 @@ func (failingTokenTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-// losingTokenTransport sends every request on, and after the first refresh grant's round trip
-// (which the broker answers and commits) reports the answer lost, as a dropped connection would.
 type losingTokenTransport struct {
 	mu   sync.Mutex
 	lost bool
@@ -58,10 +54,6 @@ func (l *losingTokenTransport) RoundTrip(r *http.Request) (*http.Response, error
 	return nil, errors.New("read tcp: connection reset by peer")
 }
 
-// TestContractALostRefreshAnswerIsRetriedInsideTheGrace: the broker rotates a refresh and
-// commits it, but its answer never reaches the helper. The helper's retry, at its first retry
-// interval, redeems the refresh token it still holds inside the broker's rotation grace, so the
-// login is kept, rotated, in memory and on disk.
 func TestContractALostRefreshAnswerIsRetriedInsideTheGrace(t *testing.T) {
 	t.Parallel()
 	first := newContractRig(t)
@@ -97,10 +89,6 @@ func TestContractALostRefreshAnswerIsRetriedInsideTheGrace(t *testing.T) {
 	}
 }
 
-// TestContractALoginSurvivesARestart: an approved machine login leaves a machine file readable
-// only by its user, and a new helper started on that file reports issued at once and enrolls a
-// session with no new approval. Its start refreshes the login against the real broker, which
-// rotates the refresh token the file keeps.
 func TestContractALoginSurvivesARestart(t *testing.T) {
 	t.Parallel()
 	first := newContractRig(t)
@@ -132,10 +120,6 @@ func TestContractALoginSurvivesARestart(t *testing.T) {
 	})
 }
 
-// TestContractARevokedMachinesNextRefreshDropsItsLogin: the person who approved the login revokes
-// it, as Dispatch's machine-login page does. The next refresh (here a restart's) is refused, so the
-// helper drops the credential with the refresh-refused reason, deletes its machine file, and
-// login-status reads expired, refused for that reason.
 func TestContractARevokedMachinesNextRefreshDropsItsLogin(t *testing.T) {
 	t.Parallel()
 	first := newContractRig(t)
@@ -163,9 +147,6 @@ func TestContractARevokedMachinesNextRefreshDropsItsLogin(t *testing.T) {
 	}
 }
 
-// TestContractARefreshThatCannotReachTheBrokerKeepsTheLogin: a restarted helper whose refresh
-// cannot reach the token endpoint keeps the login it kept, reports it issued, and enrolls sessions
-// with it; the machine file is unchanged.
 func TestContractARefreshThatCannotReachTheBrokerKeepsTheLogin(t *testing.T) {
 	t.Parallel()
 	first := newContractRig(t)
@@ -189,11 +170,6 @@ func TestContractARefreshThatCannotReachTheBrokerKeepsTheLogin(t *testing.T) {
 	}
 }
 
-// TestContractAnUnrefreshedLoginDropsAtItsExpiry: a helper whose refresh never reaches the broker
-// holds its login until the expiry it kept, then drops it for that reason, as the broker's own
-// lapse would refuse it. The restarted helper's timers run on the row's fake clock: the row reads
-// that the drop is armed for the kept expiry and fires it, rather than giving the helper a second
-// of wall-clock time to start before a real expiry.
 func TestContractAnUnrefreshedLoginDropsAtItsExpiry(t *testing.T) {
 	t.Parallel()
 	first := newContractRig(t)
@@ -223,8 +199,6 @@ func TestContractAnUnrefreshedLoginDropsAtItsExpiry(t *testing.T) {
 	}
 }
 
-// TestContractAReLoginReplacesTheKeptLogin: a machine login while one is held mints a new key and
-// a new login; the machine file names the old login until the new one is issued, then the new one.
 func TestContractAReLoginReplacesTheKeptLogin(t *testing.T) {
 	t.Parallel()
 	cr := newContractRig(t)
@@ -247,10 +221,6 @@ func TestContractAReLoginReplacesTheKeptLogin(t *testing.T) {
 	}
 }
 
-// TestContractAReLoginRetiresTheCredentialItReplaces: once a re-login is installed, the helper
-// retires the credential it replaced at the broker, signing with that credential's own launcher
-// proof: no old copy of the machine file can refresh it, and the session it enrolled keeps its
-// enrollment and renews it; the new login keeps working.
 func TestContractAReLoginRetiresTheCredentialItReplaces(t *testing.T) {
 	t.Parallel()
 	cr := newContractRigOn(t, ciphertest.WithLease(time.Hour))
@@ -296,10 +266,6 @@ func TestContractAReLoginRetiresTheCredentialItReplaces(t *testing.T) {
 	}
 }
 
-// TestContractALostRefreshAnswerIsRedeemableUntilTheGraceEnds: the broker rotates a refresh but
-// its answer is lost. A retry two minutes later (the grace pushed back, not waited for) still
-// redeems the token the helper holds and keeps the login; a retry once the grace has ended is a
-// reuse, which the broker refuses, and the helper drops the login and its file.
 func TestContractALostRefreshAnswerIsRedeemableUntilTheGraceEnds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

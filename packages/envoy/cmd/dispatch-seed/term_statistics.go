@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -33,12 +35,12 @@ select m.search from messages m join issues i on i.key = m.issue_key where i.pro
 
 var searchTermItemsBeforeSnapshotsTSStat = strings.ReplaceAll(searchTermItemsBeforeSnapshotsSQL, "{project}", "%1$L")
 
-var searchTermStatsBeforeSnapshotsPrelude = []string{
-	`insert into search_term_totals (project_key, items, refreshed_at) values ($1, 0, now())
-on conflict (project_key) do nothing`,
-	`select 1 from search_term_totals where project_key = $1 for update`,
-	`delete from search_term_stats where project_key = $1`,
-}
+const (
+	searchTermTotalsClaimBeforeSnapshots = `insert into search_term_totals (project_key, items, refreshed_at) values ($1, 0, now())
+on conflict (project_key) do nothing`
+	searchTermTotalsLockBeforeSnapshots = `select 1 from search_term_totals where project_key = $1 for update`
+	searchTermStatsClearBeforeSnapshots = `delete from search_term_stats where project_key = $1`
+)
 
 var searchTermStatsRebuildBeforeSnapshots = `
 with stats as (
@@ -101,14 +103,22 @@ func refreshSearchTermStatsBeforeSnapshots(ctx context.Context, pool *store.Pool
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	for _, statement := range searchTermStatsBeforeSnapshotsPrelude {
-		if _, err := tx.Exec(ctx, statement, project); err != nil {
-			return 0, err
-		}
+	if _, err := tx.Exec(ctx, searchTermTotalsClaimBeforeSnapshots, project); err != nil {
+		return 0, err
+	}
+	if err := lockSearchTermTotalsBeforeSnapshots(ctx, tx, project); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(ctx, searchTermStatsClearBeforeSnapshots, project); err != nil {
+		return 0, err
 	}
 	var items int
 	if err := tx.QueryRow(ctx, searchTermStatsRebuildBeforeSnapshots, project, searchTermItemsBeforeSnapshotsTSStat).Scan(&items); err != nil {
 		return 0, err
 	}
 	return items, tx.Commit(ctx)
+}
+
+func lockSearchTermTotalsBeforeSnapshots(ctx context.Context, tx pgx.Tx, project string) error {
+	return store.ExecLockWait(ctx, tx, searchTermTotalsLockBeforeSnapshots, project)
 }

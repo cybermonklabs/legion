@@ -12,34 +12,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// A notice for an architect whose launch the wake pacing parks waits for that launch on the
-// launch's routine wait (parkedWait), held for its architect (errNoticeWaits), and settle logs its
-// attempt at waitWarnAttempts at Debug, as it logs every attempt of a routine wait after the first:
-// the notice's wait is routine exactly when its delivery wake's is (wakeForDelivery,
-// wait.OnlyRoutine). Over a wave the park can hold the launch for an hour and more, the row tried
-// again at most parkedWakeBound apart all that time, and nobody has to act on it: the launch's
-// turn ends it. The row is due at that bound, the moment the wait names (wait.UntilAt). The
-// control is a notice whose wait is not routine, the wait for a released pod the row's own wake
-// brings back (releasedPodWait), which is still logged at Warn at that attempt: a pod that has not
-// come back by then is for an operator to look at.
-//
-// The negative control is the notice's wait as the plain wrap of errNoticeWaits and the wake's
-// wait, with no mark of its own: the parked launch's attempt is then logged at Warn.
 func TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// parked is whether the wake pacing holds the architect's launch, a wake of the released
-		// claim having resumed it; otherwise the claim is released still, and the row's own
-		// attempt wakes it.
+		name   string
 		parked bool
 		waited string
 		level  string
 	}{
-		{"a launch the wake pacing parks", true, "a notice of LEGION-1 waits for its architect's launch, which the wake pacing holds until", "DEBUG"},
-		{"a released pod the row's wake brings back", false, "a notice of LEGION-1 waits for the released pod of LEGION-1's architect to come back", "WARN"},
+		{"a launch the wake pacing parks", true, "waits for %s's launch, which the wake pacing holds until", "DEBUG"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -50,32 +34,25 @@ func TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug(t *testing.T) {
 			trees := outboxTreeStore(t, pool, "LEGION-1")
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			if tc.parked {
-				// A machine takes its deps where it is built, so the clock and the pacing go in
-				// before the claim is created. The pacing lets the launch out an hour ahead
-				// (parkedFor), and the clock fires no timer the test does not fire (heldClock).
 				clock := &heldClock{}
 				sup.deps.Clock, sup.deps.WakePace = clock, parkedFor(clock, time.Hour)
 			}
 			token := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)
+			waited := fmt.Sprintf(tc.waited, token)
 			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
-				Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended,
-				SuspendedBy: supervise.SuspendedByReleased, Session: "ses-architect", SessionFile: t.TempDir() + "/session.jsonl"}, "")
+				Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1, State: supervise.StateQueued, Session: "ses-architect", SessionFile: t.TempDir() + "/session.jsonl"})
 			if err != nil {
-				t.Fatalf("create the released architect's claim: %v", err)
+				t.Fatalf("create the architect's queued claim: %v", err)
 			}
 			if tc.parked {
-				if err := machine.Handle(ctx, supervise.RequestRuleResume{Claim: token, Reason: "a wake of the released architect"}); err != nil {
-					t.Fatalf("resume the released architect: %v", err)
+				if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil && !wait.OnlyRoutine(err) {
+					t.Fatalf("start the architect's queued claim: %v", err)
 				}
 				if held := machine.View(); held.State != supervise.StateLaunching || held.Locator != nil ||
 					held.WakeWaiting == nil || held.WakeWaiting.Kind != supervise.WakeLaunch {
 					t.Fatalf("the architect is %s recording %+v with wake %+v, want it launching with no process under the resume the pacing parked",
 						held.State, held.Locator, held.WakeWaiting)
 				}
-			} else if err := trees.PutClaim(ctx, machine.Claim()); err != nil {
-				// A delivery wake takes nothing for a claim the record holds no row of
-				// (recordedReleasedClaim says why the row is put here).
-				t.Fatalf("record the released architect's claim: %v", err)
 			}
 			publisher := &holderPublisher{}
 			logs := &syncBuffer{}
@@ -93,9 +70,9 @@ func TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug(t *testing.T) {
 			}
 			waits := linesOf(t, logs, "outbox row waits")
 			if len(waits) != 1 || waits[0]["level"] != tc.level || !strings.Contains(fmt.Sprint(waits[0]["error"]), errNoticeWaits.Error()) ||
-				!strings.Contains(fmt.Sprint(waits[0]["error"]), tc.waited) {
+				!strings.Contains(fmt.Sprint(waits[0]["error"]), waited) {
 				t.Fatalf("the notice logged %v at attempt %d, want one wait at %s, held for its architect and naming %q:\n%s",
-					waits, waitWarnAttempts, tc.level, tc.waited, logs.String())
+					waits, waitWarnAttempts, tc.level, waited, logs.String())
 			}
 			if attempts, _ := publisher.snapshot(); attempts != 0 {
 				t.Fatalf("the waiting notice published %d times, want none", attempts)

@@ -12,9 +12,6 @@ import {
 
 const viewer = "alice";
 
-/** One narrowed list, by the address that names the row, and whether it can hold a thread row.
- *  A row that gives no assignee selection is the reader's own list, as an address that names no
- *  assignee is read. */
 type Narrowing = readonly [
   address: string,
   holds: boolean,
@@ -24,38 +21,26 @@ type Narrowing = readonly [
 
 const narrowings: readonly Narrowing[] = [
   ["/", true, {}],
-  ["/?type=comment", true, { type: ["comment"] }],
-  ["/?type=agent", true, { type: ["agent"] }],
-  // An answered question's thread is a Question row, so a list of questions can hold a thread.
+  ["/?type=reply", true, { type: ["reply"] }],
   ["/?type=question", true, { type: ["question"] }],
-  // A Reply row can carry any priority, `none` included; an Agent row carries none, which the
-  // filter reads as `none`.
-  ["/?type=comment&priority=P0", true, { priority: ["P0"], type: ["comment"] }],
+  ["/?type=reply&priority=P0", true, { priority: ["P0"], type: ["reply"] }],
   ["/?type=approval&priority=none", true, { priority: ["none"], type: ["approval"] }],
-  ["/?type=agent&priority=P0", false, { priority: ["P0"], type: ["agent"] }],
-  ["/?type=agent&priority=none", true, { priority: ["none"], type: ["agent"] }],
-  ["/?type=agent&priority=P0,none", true, { priority: ["P0", "none"], type: ["agent"] }],
+  ["/?type=reply&priority=none", true, { priority: ["none"], type: ["reply"] }],
   ["/?priority=P0", true, { priority: ["P0"] }],
-  // The same for a project.
-  ["/?type=message&project=CORE", true, { project: ["CORE"], type: ["message"] }],
-  ["/?type=agent&project=CORE", false, { project: ["CORE"], type: ["agent"] }],
-  ["/?type=agent&project=none", true, { project: ["none"], type: ["agent"] }],
+  ["/?type=reply&project=CORE", true, { project: ["CORE"], type: ["reply"] }],
+  ["/?type=reply&project=none", true, { project: ["none"], type: ["reply"] }],
   ["/?project=CORE", true, { project: ["CORE"] }],
-  // No thread row carries an urgency, which the filter reads as `none`.
   ["/?urgency=high", false, { urgency: ["high"] }],
   ["/?urgency=none", true, { urgency: ["none"] }],
   ["/?urgency=high,none", true, { urgency: ["high", "none"] }],
   ["/?type=decision&urgency=high", false, { type: ["decision"], urgency: ["high"] }],
-  ["/?type=comment&urgency=none", true, { type: ["comment"], urgency: ["none"] }],
-  ["/?type=agent&urgency=none", true, { type: ["agent"], urgency: ["none"] }],
-  // One kind of thread row must pass every filter.
-  ["/?type=agent,question&priority=P0", true, { priority: ["P0"], type: ["agent", "question"] }],
+  ["/?type=reply&urgency=none", true, { type: ["reply"], urgency: ["none"] }],
+  ["/?type=reply,question&priority=P0", true, { priority: ["P0"], type: ["reply", "question"] }],
   [
-    "/?type=agent,comment&priority=P0&urgency=high",
+    "/?type=reply&priority=P0&urgency=high",
     false,
-    { priority: ["P0"], type: ["agent", "comment"], urgency: ["high"] },
+    { priority: ["P0"], type: ["reply"], urgency: ["high"] },
   ],
-  // A thread row is the reader's own and nobody else's.
   ["/?assignee=bob", false, {}, ["bob"]],
   ["/?assignee=alice", true, {}, ["alice"]],
   ["/?assignee=unassigned", false, {}, ["unassigned"]],
@@ -70,21 +55,16 @@ test.each(narrowings)(
   }
 );
 
-// The Type filter narrows a write by thread type, which only the routes by type take
-// (`POST /api/v1/me/inbox/read-by-type`, `/dismiss-by-type`): a build that serves neither answers
-// 404 rather than writing every thread of a kind. A list it does not narrow - nothing picked, or
-// every type picked - writes by kind, through the routes every build serves.
 const writes: readonly (readonly [name: string, filters: InboxFilters, scope: InboxWriteScope])[] =
   [
     ["no Type filter", {}, { kind: ["reply", "agent"] }],
     [
       "every type",
-      { type: ["agent", "message", "comment", "approval", "decision", "question"] },
+      { type: ["reply", "approval", "decision", "question"] },
       { kind: ["reply", "agent"] },
     ],
     ["Question", { type: ["question"] }, { type: ["question"] }],
-    ["Comment and Message", { type: ["comment", "message"] }, { type: ["comment", "message"] }],
-    ["Agent message", { type: ["agent"] }, { type: ["agent"] }],
+    ["Threads", { type: ["reply"] }, { type: ["comment", "message", "agent"] }],
     [
       "Approval at P1",
       { priority: ["P1"], type: ["approval"] },
@@ -105,7 +85,6 @@ const threads: Readonly<Record<string, MyReplyRow>> = {
   question: replyRow("question", { ask_type: "question", kind: "ask" }),
 };
 
-/** The threads, by the name they have above, that a write narrowed by `filters` takes. */
 function written(filters: InboxFilters): string[] {
   const scope = inboxWriteScope(filters);
   return Object.keys(threads).filter((name) => inWriteScope(threads[name] as MyReplyRow, scope));
@@ -113,13 +92,19 @@ function written(filters: InboxFilters): string[] {
 
 test("a write narrowed by type takes the threads of those types and no other, as the server does", () => {
   expect(written({})).toEqual(["agent", "approval", "comment", "decision", "message", "question"]);
-  expect(written({ type: ["comment", "message"] })).toEqual(["comment", "message"]);
+  expect(written({ type: ["reply"] })).toEqual(["agent", "comment", "message"]);
   expect(written({ type: ["question"] })).toEqual(["question"]);
-  expect(written({ type: ["approval", "agent"] })).toEqual(["agent", "approval"]);
-  // An Agent row carries no priority, so a priority narrowing leaves it out.
-  expect(written({ priority: ["none"], type: ["agent", "decision"] })).toEqual([
+  expect(written({ type: ["approval", "reply"] })).toEqual([
     "agent",
-    "decision",
+    "approval",
+    "comment",
+    "message",
   ]);
-  expect(written({ priority: ["P0"], type: ["agent", "decision"] })).toEqual([]);
+  expect(written({ priority: ["none"], type: ["reply", "decision"] })).toEqual([
+    "agent",
+    "comment",
+    "decision",
+    "message",
+  ]);
+  expect(written({ priority: ["P0"], type: ["reply", "decision"] })).toEqual([]);
 });

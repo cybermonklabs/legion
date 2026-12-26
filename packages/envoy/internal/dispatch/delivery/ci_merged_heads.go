@@ -1,3 +1,5 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-3663
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-3663
 package delivery
 
 import (
@@ -9,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -28,27 +31,18 @@ const (
 
 var errMergedHeadCINotKept = errors.New("the CI runs of a merged pull request's final head were not kept")
 
-func newMergedHeadRecords(natsClient *bus.Client) CIRecords {
+func newMergedHeadRecords(natsClient *bus.Client, c clock.Clock) CIRecords {
 	if natsClient == nil {
 		return nil
 	}
-	return cistore.NewClientReader(natsClient, cistore.WithSettlerLookup())
+	return cistore.NewClientReader(natsClient, cistore.WithSettlerLookup(), cistore.WithReaderClock(c))
 }
 
-// keepMergedHeadCI keeps the runs the listener's record holds of pull request number of repo at
-// sha (RecordMergedHeadCI) where Dispatch holds the pull request merged there, and does nothing
-// otherwise: the head row is read first, so a head that is not a merged final head costs no read of
-// NATS. An intake with no CI record reader (a process with no NATS) and a head with no record keep
-// nothing. So does an answer that NATS holds no CI bucket, which is logged at WARN: a redelivery
-// would meet the same answer while only `envoy-infra buckets` can make the bucket, but a server
-// member that has not applied the bucket yet gives that answer too. An overflowed record keeps
-// nothing either, since it holds no whole run list, and is logged at WARN. Any other failure is
-// errMergedHeadCINotKept's.
-func (in *Intake) keepMergedHeadCI(ctx context.Context, repo string, number int, sha, source string) error {
-	if in.mergedHeadRecords == nil {
+func (w pullRequestWriter) keepMergedHeadCI(ctx context.Context, repo string, number int, sha, source string) error {
+	if w.mergedHeadRecords == nil {
 		return nil
 	}
-	merged, err := mergedHeadHeld(ctx, in.pool, repo, number, sha)
+	merged, err := mergedHeadHeld(ctx, w.pool, repo, number, sha)
 	if err != nil {
 		return fmt.Errorf("%w: read whether %s#%d merged at %s: %w", errMergedHeadCINotKept, repo, number, sha, err)
 	}
@@ -59,14 +53,14 @@ func (in *Intake) keepMergedHeadCI(ctx context.Context, repo string, number int,
 	if err != nil {
 		return err
 	}
-	record, held, err := in.mergedHeadRecords.Head(ctx, owner, name, strconv.Itoa(number), sha)
+	record, held, err := w.mergedHeadRecords.Head(ctx, owner, name, strconv.Itoa(number), sha)
 	var overflow *cistore.OverflowError
 	switch {
 	case errors.As(err, &overflow):
-		in.tuning.log.Warn(mergedHeadOverflowLine, "repo", repo, "number", number, "sha", sha)
+		w.log.Warn(mergedHeadOverflowLine, "repo", repo, "number", number, "sha", sha)
 		return nil
 	case bus.BucketMissing(err):
-		in.tuning.log.Warn(mergedHeadNoBucketLine, "bucket", bus.CIStateBucket, "repo", repo, "number", number, "sha", sha,
+		w.log.Warn(mergedHeadNoBucketLine, "bucket", bus.CIStateBucket, "repo", repo, "number", number, "sha", sha,
 			"source", source, "error", err)
 		return nil
 	case err != nil:
@@ -74,31 +68,19 @@ func (in *Intake) keepMergedHeadCI(ctx context.Context, repo string, number int,
 	case !held:
 		return nil
 	}
-	if err := RecordMergedHeadCI(ctx, in.pool, repo, number, sha, record, source); err != nil {
+	if err := RecordMergedHeadCI(ctx, w.pool, repo, number, sha, record, source); err != nil {
 		return fmt.Errorf("%w: %w", errMergedHeadCINotKept, err)
 	}
 	return nil
 }
 
-// RecordMergedHeadCI keeps the runs of record, the listener's record of pull request number of repo
-// at sha, in ci_merged_head_runs, in one transaction of its own, and keeps nothing unless
-// pull_request_heads holds the pull request merged at sha under any spelling of repo. source is the
-// writer, which the rows it changes record.
-//
-// Under an advisory lock of the head it reads the head's kept runs and folds record into them by
-// the settler's rule (cistore.MergeStates), and upserts each row the fold changed and deletes none.
-// So a run kept moves only to one that ranks higher, a write of what the rows hold already writes
-// nothing, and two writers of one head, the merge and a settlement, or either and a backfill, keep
-// what either alone would in any order. That fold is the write's idempotency: it takes no claim of
-// the delivery (claimEffect), so a delivery seen again folds in the record of its time, and a
-// writer with no delivery folds in the same way.
 func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, number int, sha string, record cistore.State, source string) error {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return fmt.Errorf("open the write of the kept CI runs of %s#%d at %s: %w", repo, number, sha, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('ci-merged-head:' || lower($1) || ':' || $2))`, repo, sha); err != nil {
+	if err := lockMergedHeadCI(ctx, tx, repo, sha); err != nil {
 		return fmt.Errorf("lock the kept CI runs of %s at %s: %w", repo, sha, err)
 	}
 	merged, err := mergedHeadHeld(ctx, tx, repo, number, sha)
@@ -147,10 +129,10 @@ func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, numb
 	return nil
 }
 
-// MergedHeadCI is the runs ci_merged_head_runs keeps of repo at sha, read under any spelling of
-// repo, as one State whose checks are keyed as the record keys them, and false where it keeps none.
-// The State names repo, as asked, and sha; no pull request, since the runs of a commit two pull
-// requests merged at are kept once.
+func lockMergedHeadCI(ctx context.Context, tx pgx.Tx, repo, sha string) error {
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('ci-merged-head:' || lower($1) || ':' || $2))`, repo, sha)
+}
+
 func MergedHeadCI(ctx context.Context, q store.Queryer, repo, sha string) (cistore.State, bool, error) {
 	rows, err := q.Query(ctx, `
 		select check_key, name, check_run_id, status, conclusion, url, app_id, observed_at
@@ -186,9 +168,6 @@ func mergedHeadHeld(ctx context.Context, q store.Queryer, repo string, number in
 	return merged, err
 }
 
-// keptCheck is check as a row of ci_merged_head_runs holds it: the fields of the run, and none of
-// the record's bookkeeping beside them (the merge window's mark, the run kept below it), so a check
-// compares with a row read back.
 func keptCheck(check cistore.Check) cistore.Check {
 	return cistore.Check{Name: check.Name, CheckRunID: check.CheckRunID, URL: check.URL, Status: check.Status,
 		Conclusion: check.Conclusion, ObservedAt: check.ObservedAt, AppID: check.AppID}

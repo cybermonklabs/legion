@@ -5,23 +5,23 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// capturedRequest snapshots what the client actually put on the wire, so a subtest can assert
-// on method, path (including querystring), the bearer header carrying Dispatch's ServiceAccount
-// token, and the body byte-for-byte.
 type capturedRequest struct {
 	Method  string
 	Path    string
@@ -30,8 +30,6 @@ type capturedRequest struct {
 	Browser []string
 }
 
-// serveCapturing starts a broker double that records the inbound request and answers with the
-// given status and body.
 func serveCapturing(t *testing.T, status int, response string) (*httptest.Server, *capturedRequest) {
 	t.Helper()
 	return serveCapturingAnswer(t, func(w http.ResponseWriter) {
@@ -41,9 +39,6 @@ func serveCapturing(t *testing.T, status int, response string) (*httptest.Server
 	})
 }
 
-// serveCapturingAnswer is serveCapturing answering with what write writes: its status, its
-// headers and its body, such as the broker's own answer a test replays
-// (unreadablekeysettest.Answer.Write).
 func serveCapturingAnswer(t *testing.T, write func(http.ResponseWriter)) (*httptest.Server, *capturedRequest) {
 	t.Helper()
 	captured := &capturedRequest{}
@@ -62,8 +57,6 @@ func serveCapturingAnswer(t *testing.T, write func(http.ResponseWriter)) (*httpt
 	return server, captured
 }
 
-// tokenFile writes token to a file of the test's own directory and answers its path: the
-// projected ServiceAccount token file a client reads its bearer from.
 func tokenFile(t *testing.T, token string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "token")
@@ -73,8 +66,6 @@ func tokenFile(t *testing.T, token string) string {
 	return path
 }
 
-// Pending asks for both states on every call, the pending rows and the expired ones nobody has
-// dismissed, whatever the browser asked Dispatch for: Dispatch's own list URL stays ?approver=me.
 func TestPendingSendsBearerApproverAndBothStates(t *testing.T) {
 	server, captured := serveCapturing(t, http.StatusOK, `{"requests":[]}`)
 	defer server.Close()
@@ -83,8 +74,16 @@ func TestPendingSendsBearerApproverAndBothStates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Pending: %v", err)
 	}
-	if want := "/v1/pending?approver=sjawhar&state=pending&state=expired"; captured.Method != http.MethodGet || captured.Path != want {
-		t.Fatalf("request = %s %s, want GET %s", captured.Method, captured.Path, want)
+	request, err := url.ParseRequestURI(captured.Path)
+	if err != nil || captured.Method != http.MethodGet || request.Path != "/v1/pending" {
+		t.Fatalf("request = %s %s, %v; want GET /v1/pending", captured.Method, captured.Path, err)
+	}
+	query, err := url.ParseQuery(request.RawQuery)
+	states := query["state"]
+	slices.Sort(states)
+	if err != nil || len(query) != 2 || !slices.Equal(query["approver"], []string{"sjawhar"}) ||
+		!slices.Equal(states, []string{"expired", "pending"}) {
+		t.Fatalf("query = %v, %v; want approver sjawhar and both pending and expired states", query, err)
 	}
 	if captured.Auth != "Bearer account-token" {
 		t.Fatalf("Authorization = %q, want Bearer account-token", captured.Auth)
@@ -97,20 +96,18 @@ func TestPendingSendsBearerApproverAndBothStates(t *testing.T) {
 	}
 }
 
-// Approve and Deny send exactly the Decision Dispatch built — the approver and, for a machine
-// login, the code — as the broker's strict decideBody reads it; a decision with no code carries
-// no code field at all.
 func TestDecisionsSendBearerPathAndTheApproverDispatchNames(t *testing.T) {
 	code := "ABCD-1234"
 	for _, tc := range []struct {
-		name, wantPath, wantBody string
-		browser                  bool
-		decide                   func(*Client) (json.RawMessage, error)
+		name, wantPath string
+		wantBody       map[string]string
+		browser        bool
+		decide         func(*Client) (json.RawMessage, error)
 	}{
-		{"approve", "/v1/credential-requests/req-1/approve", `{"approver":"person@example.com"}`, true, func(c *Client) (json.RawMessage, error) {
+		{"approve", "/v1/credential-requests/req-1/approve", map[string]string{"approver": "person@example.com"}, true, func(c *Client) (json.RawMessage, error) {
 			return c.Approve(context.Background(), "req-1", Decision{Approver: "person@example.com"}, true)
 		}},
-		{"deny with code", "/v1/credential-requests/req-1/deny", `{"approver":"person@example.com","code":"ABCD-1234"}`, false, func(c *Client) (json.RawMessage, error) {
+		{"deny with code", "/v1/credential-requests/req-1/deny", map[string]string{"approver": "person@example.com", "code": "ABCD-1234"}, false, func(c *Client) (json.RawMessage, error) {
 			return c.Deny(context.Background(), "req-1", Decision{Approver: "person@example.com", Code: &code}, false)
 		}},
 	} {
@@ -130,10 +127,16 @@ func TestDecisionsSendBearerPathAndTheApproverDispatchNames(t *testing.T) {
 				!tc.browser && len(captured.Browser) != 0 {
 				t.Fatalf("browser header = %q, want it present as true only when browser is %t", captured.Browser, tc.browser)
 			}
-			if string(captured.Body) != tc.wantBody {
-				t.Fatalf("body = %s, want %s", captured.Body, tc.wantBody)
-			}
+			requireRequestJSON(t, captured.Body, tc.wantBody)
 		})
+	}
+}
+
+func requireRequestJSON(t *testing.T, data []byte, want map[string]string) {
+	t.Helper()
+	var got map[string]string
+	if err := json.Unmarshal(data, &got); err != nil || !maps.Equal(got, want) {
+		t.Fatalf("request fields = %v, %v; want %v", got, err, want)
 	}
 }
 
@@ -187,13 +190,9 @@ func TestRevokeByApproverSendsBearerPathAndTheApprover(t *testing.T) {
 	if captured.Auth != "Bearer account-token" {
 		t.Fatalf("Authorization = %q, want Bearer account-token", captured.Auth)
 	}
-	if string(captured.Body) != `{"approver":"sjawhar"}` {
-		t.Fatalf("body = %s, want {\"approver\":\"sjawhar\"}", captured.Body)
-	}
+	requireRequestJSON(t, captured.Body, map[string]string{"approver": "sjawhar"})
 }
 
-// Dismiss sends the approver Dispatch names and nothing else, as a revoke does, to the record's
-// own dismiss route.
 func TestDismissSendsBearerPathAndTheApprover(t *testing.T) {
 	server, captured := serveCapturing(t, http.StatusOK, `{"record_id":"rec-1"}`)
 	defer server.Close()
@@ -208,17 +207,12 @@ func TestDismissSendsBearerPathAndTheApprover(t *testing.T) {
 	if captured.Auth != "Bearer account-token" {
 		t.Fatalf("Authorization = %q, want Bearer account-token", captured.Auth)
 	}
-	if string(captured.Body) != `{"approver":"sjawhar"}` {
-		t.Fatalf("body = %s, want {\"approver\":\"sjawhar\"}", captured.Body)
-	}
+	requireRequestJSON(t, captured.Body, map[string]string{"approver": "sjawhar"})
 	if string(body) != `{"record_id":"rec-1"}` {
 		t.Fatalf("answer = %s, want the broker's response relayed verbatim", body)
 	}
 }
 
-// A broker refusal must come back typed, with its status, code and full body preserved, so
-// Task 2's proxy handlers can forward the broker's exact verdict to the browser rather than
-// flattening it into a generic error string.
 func TestNonTwoXXResponseReturnsTypedErrorWithStatusCodeAndBody(t *testing.T) {
 	responseBody := `{"code":"NOT_APPROVER","error":"only the record's approver may decide it"}`
 	server, _ := serveCapturing(t, http.StatusForbidden, responseBody)
@@ -240,9 +234,6 @@ func TestNonTwoXXResponseReturnsTypedErrorWithStatusCodeAndBody(t *testing.T) {
 	}
 }
 
-// A response body that doesn't parse as {"code": "..."} still preserves the raw bytes; only
-// Code is left empty. Best-effort decoding must never turn an opaque broker failure into a
-// dropped body.
 func TestNonTwoXXResponseWithUnparsableBodyPreservesBodyWithEmptyCode(t *testing.T) {
 	server, _ := serveCapturing(t, http.StatusInternalServerError, "not json at all")
 	defer server.Close()
@@ -263,12 +254,6 @@ func TestNonTwoXXResponseWithUnparsableBodyPreservesBodyWithEmptyCode(t *testing
 	}
 }
 
-// TestABrokerAnswerKeepsItsRetryAfter: the broker answers 503 ISSUER_UNAVAILABLE, asking for a
-// wait, when it could not check Dispatch's own account token because the key set of that token's
-// issuer could not be read. The *Error keeps that Retry-After as the broker wrote it beside the
-// status, the code and the body, for the routes to forward with them, a wait past a minute
-// whole, since a route relays it to the page it serves. The stand-in replays the broker's own answer, captured from its server
-// (unreadablekeysettest).
 func TestABrokerAnswerKeepsItsRetryAfter(t *testing.T) {
 	for _, row := range []struct {
 		name, retryAfter string
@@ -295,9 +280,8 @@ func TestABrokerAnswerKeepsItsRetryAfter(t *testing.T) {
 	}
 }
 
-// A refusal keeps the Retry-After the broker sent with it, as its 429 RATE_LIMITED does, so a
-// route can tell its own caller when to ask again; a refusal sent with none keeps none.
 func TestARefusalKeepsTheBrokersRetryAfter(t *testing.T) {
+	const body = `{"code":"RATE_LIMITED","error":"too many requests"}`
 	for _, test := range []struct {
 		name, retryAfter string
 	}{
@@ -311,7 +295,7 @@ func TestARefusalKeepsTheBrokersRetryAfter(t *testing.T) {
 				}
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusTooManyRequests)
-				_, _ = w.Write([]byte(`{"code":"RATE_LIMITED","error":"too many requests"}`))
+				_, _ = io.WriteString(w, body)
 			}))
 			defer server.Close()
 
@@ -324,14 +308,13 @@ func TestARefusalKeepsTheBrokersRetryAfter(t *testing.T) {
 				t.Fatalf("Error = %d %q, Retry-After %q, want 429 RATE_LIMITED, Retry-After %q",
 					brokerErr.Status, brokerErr.Code, brokerErr.RetryAfter, test.retryAfter)
 			}
+			if string(brokerErr.Body) != body {
+				t.Fatalf("refusal body = %s; want %s", brokerErr.Body, body)
+			}
 		})
 	}
 }
 
-// A transport failure (here: nothing listening, at a port the test holds) must never surface as
-// *Error — Task 2 treats anything that is not *cipher.Error as 503 AGENT_SECRETS_UNAVAILABLE,
-// and a transport failure wrongly typed as *Error would forward a fabricated status/code to the
-// browser.
 func TestTransportFailureIsNotATypedError(t *testing.T) {
 	_, err := New("http://"+testport.Refused(t), tokenFile(t, "account-token")).Pending(context.Background(), "sjawhar")
 	if err == nil {
@@ -343,44 +326,45 @@ func TestTransportFailureIsNotATypedError(t *testing.T) {
 	}
 }
 
-// A projected token is rewritten in place by the kubelet, so the client sends what the file
-// holds now: the copy it cached stands until the cache lapses, and the next call after that
-// reads the file again.
-func TestARewrittenTokenFileReachesTheBrokerOnceTheCacheLapses(t *testing.T) {
-	server, captured := serveCapturing(t, http.StatusOK, `{"requests":[]}`)
-	defer server.Close()
-	path := tokenFile(t, "first-token")
-	client := New(server.URL, path)
+type testTransport func(*http.Request) (*http.Response, error)
 
-	if _, err := client.Pending(context.Background(), "sjawhar"); err != nil {
-		t.Fatalf("the first call: %v", err)
-	}
-	if captured.Auth != "Bearer first-token" {
-		t.Fatalf("Authorization = %q, want Bearer first-token", captured.Auth)
-	}
-	if err := os.WriteFile(path, []byte("second-token\n"), 0o600); err != nil {
-		t.Fatalf("rewrite the token file: %v", err)
-	}
-	if _, err := client.Pending(context.Background(), "sjawhar"); err != nil {
-		t.Fatalf("the call inside the cache window: %v", err)
-	}
-	if captured.Auth != "Bearer first-token" {
-		t.Fatalf("Authorization = %q within %v of the read, want the cached Bearer first-token", captured.Auth, ciphertoken.AccountTokenCacheTTL)
-	}
+func (send testTransport) RoundTrip(r *http.Request) (*http.Response, error) { return send(r) }
 
-	client.Account.TTL = 0
-	if _, err := client.Pending(context.Background(), "sjawhar"); err != nil {
-		t.Fatalf("the call after the cache lapsed: %v", err)
-	}
-	if captured.Auth != "Bearer second-token" {
-		t.Fatalf("Authorization = %q, want the rewritten Bearer second-token, trimmed", captured.Auth)
-	}
+func brokerResponse(status int, body string) *http.Response {
+	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}
 }
 
-// A token file Dispatch cannot read, or that holds nothing, fails the call naming the setting that
-// holds the file and why, and sends the broker nothing: an empty bearer would be refused there as
-// an unauthenticated caller, hiding Dispatch's own misconfiguration behind the broker's verdict.
-// The path is never printed: each row's is a made-up token, as one pasted where the path goes is.
+func TestARewrittenTokenFileReachesTheBrokerOnceTheCacheLapses(t *testing.T) {
+	t.Parallel()
+	path := tokenFile(t, "first-token")
+	synctest.Test(t, func(t *testing.T) {
+		client := New("http://broker.example", path)
+		var auth string
+		client.HTTP.Transport = testTransport(func(r *http.Request) (*http.Response, error) {
+			auth = r.Header.Get("Authorization")
+			return brokerResponse(http.StatusOK, `{"requests":[]}`), nil
+		})
+		check := func(want string) {
+			t.Helper()
+			auth = ""
+			if _, err := client.Pending(t.Context(), "sjawhar"); err != nil {
+				t.Fatal(err)
+			}
+			if auth != want {
+				t.Fatalf("Authorization = %q; want %q", auth, want)
+			}
+		}
+		check("Bearer first-token")
+		if err := os.WriteFile(path, []byte("second-token\n"), 0o600); err != nil {
+			t.Fatalf("rewrite the token file: %v", err)
+		}
+		synctest.Sleep(30*time.Second - time.Millisecond)
+		check("Bearer first-token")
+		synctest.Sleep(time.Millisecond)
+		check("Bearer second-token")
+	})
+}
+
 func TestAMissingOrEmptyTokenFileFailsNamingItsSettingAndSendsNothing(t *testing.T) {
 	const pasted = "madeUpAccountTokenPath0123456789"
 	for _, tc := range []struct {
@@ -442,77 +426,47 @@ func TestRevokeSignInSendsBearerPathAndThePerson(t *testing.T) {
 	if captured.Method != http.MethodPost || captured.Path != "/v1/person-signins/signin-1/revoke" {
 		t.Fatalf("request = %s %s, want POST /v1/person-signins/signin-1/revoke", captured.Method, captured.Path)
 	}
-	if string(captured.Body) != `{"person":"sjawhar"}` {
-		t.Fatalf("body = %s, want {\"person\":\"sjawhar\"}", captured.Body)
-	}
+	requireRequestJSON(t, captured.Body, map[string]string{"person": "sjawhar"})
 }
 
-// Capabilities is read on every page load, so what it costs the broker and what it answers when
-// the broker says nothing are as much its contract as the facts it carries.
 func TestCapabilitiesReadTheMetadataOnceAndKeepWhatItRead(t *testing.T) {
 	const withSignIn = `{"grant_types_supported":["refresh_token","urn:ietf:params:oauth:grant-type:device_code"],"scopes_supported":["machine","dispatch"]}`
 	const withDevice = `{"grant_types_supported":["refresh_token","urn:ietf:params:oauth:grant-type:device_code"],"scopes_supported":["machine"]}`
 	const withoutDevice = `{"grant_types_supported":["refresh_token","urn:ietf:params:oauth:grant-type:token-exchange"]}`
 
-	t.Run("the document decides, and one read answers every ask until it lapses", func(t *testing.T) {
-		reads := 0
-		body := withSignIn
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/.well-known/oauth-authorization-server" {
-				t.Errorf("the client read %s, want the RFC 8414 document", r.URL.Path)
+	t.Run("reload and outage recovery", func(t *testing.T) {
+		path := tokenFile(t, "account-token")
+		synctest.Test(t, func(t *testing.T) {
+			reads := 0
+			status, body := http.StatusOK, withSignIn
+			client := New("http://broker.example", path)
+			client.HTTP.Transport = testTransport(func(r *http.Request) (*http.Response, error) {
+				if r.Method != http.MethodGet || r.URL.Path != "/.well-known/oauth-authorization-server" {
+					t.Errorf("request = %s %s; want GET /.well-known/oauth-authorization-server", r.Method, r.URL.Path)
+				}
+				reads++
+				return brokerResponse(status, body), nil
+			})
+			check := func(want Capabilities, calls int) {
+				t.Helper()
+				if got := client.Capabilities(t.Context()); got != want || reads != calls {
+					t.Fatalf("capabilities = %+v after %d reads; want %+v after %d reads", got, reads, want, calls)
+				}
 			}
-			reads++
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(body))
-		}))
-		defer server.Close()
-		client := New(server.URL, tokenFile(t, "account-token"))
-
-		if got := client.Capabilities(context.Background()); got != (Capabilities{DeviceGrant: true, DispatchSignIn: true}) {
-			t.Fatalf("the first ask answered %+v, want both: the document names the device code and the scope dispatch", got)
-		}
-		if got := client.Capabilities(context.Background()); !got.DeviceGrant || reads != 1 {
-			t.Fatalf("the broker was read %d times for two asks, want 1", reads)
-		}
-
-		// The window run out, as it does seconds later in a live process, and the broker
-		// redeployed with BROKER_DISPATCH_SIGNIN unset.
-		body = withDevice
-		client.metadata.until = time.Now().Add(-time.Second)
-		if got := client.Capabilities(context.Background()); got != (Capabilities{DeviceGrant: true}) {
-			t.Fatalf("a lapsed answer = %+v, want the document read again: a device grant and no Dispatch sign-in", got)
-		}
-		body = withoutDevice
-		client.metadata.until = time.Now().Add(-time.Second)
-		if got := client.Capabilities(context.Background()); got != (Capabilities{}) {
-			t.Fatalf("a lapsed answer = %+v, want the document read again: neither", got)
-		}
-		if reads != 3 {
-			t.Fatalf("the broker was read %d times, want 3", reads)
-		}
-	})
-
-	t.Run("a broker that cannot be read keeps the answer it last gave", func(t *testing.T) {
-		fail := false
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			if fail {
-				w.WriteHeader(http.StatusInternalServerError)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(withSignIn))
-		}))
-		defer server.Close()
-		client := New(server.URL, tokenFile(t, "account-token"))
-
-		if got := client.Capabilities(context.Background()); !got.DispatchSignIn {
-			t.Fatalf("the first ask answered %+v, want a Dispatch sign-in: the document names dispatch", got)
-		}
-		fail = true
-		client.metadata.until = time.Now().Add(-time.Second)
-		if got := client.Capabilities(context.Background()); got != (Capabilities{DeviceGrant: true, DispatchSignIn: true}) {
-			t.Fatalf("a failed read answered %+v, want the answer the broker gave kept", got)
-		}
+			both := Capabilities{DeviceGrant: true, DispatchSignIn: true}
+			check(both, 1)
+			status = http.StatusInternalServerError
+			synctest.Sleep(5*time.Second - time.Millisecond)
+			check(both, 1)
+			synctest.Sleep(time.Millisecond)
+			check(both, 2)
+			status, body = http.StatusOK, withDevice
+			check(Capabilities{DeviceGrant: true}, 3)
+			body = withoutDevice
+			synctest.Sleep(5 * time.Second)
+			check(Capabilities{}, 4)
+			check(Capabilities{}, 4)
+		})
 	})
 
 	t.Run("a broker never read at all keeps the page and offers no sign-in", func(t *testing.T) {
@@ -522,15 +476,20 @@ func TestCapabilitiesReadTheMetadataOnceAndKeepWhatItRead(t *testing.T) {
 	})
 
 	t.Run("a document that is not the broker's is a failed read", func(t *testing.T) {
-		server, _ := serveCapturing(t, http.StatusOK, `not json`)
-		defer server.Close()
-		client := New(server.URL, tokenFile(t, "account-token"))
-
-		if got := client.Capabilities(context.Background()); got != unreadCapabilities {
-			t.Fatalf("an unreadable document answered %+v, want the never-read answer", got)
+		client := New("http://broker.example", tokenFile(t, "account-token"))
+		reads := 0
+		client.HTTP.Transport = testTransport(func(*http.Request) (*http.Response, error) {
+			reads++
+			if reads == 1 {
+				return brokerResponse(http.StatusOK, "not json"), nil
+			}
+			return brokerResponse(http.StatusOK, withSignIn), nil
+		})
+		if got := client.Capabilities(t.Context()); got != (Capabilities{DeviceGrant: true}) {
+			t.Fatalf("unreadable metadata = %+v; want the never-read fallback", got)
 		}
-		if client.metadata.read {
-			t.Fatalf("an unreadable document was remembered as an answer")
+		if got := client.Capabilities(t.Context()); got != (Capabilities{DeviceGrant: true, DispatchSignIn: true}) || reads != 2 {
+			t.Fatalf("valid metadata after unreadable metadata = %+v after %d reads; want both capabilities after two reads", got, reads)
 		}
 	})
 }

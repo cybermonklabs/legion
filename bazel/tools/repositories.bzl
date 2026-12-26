@@ -1,4 +1,4 @@
-"""Repositories for the declared test tools and the existing pinned Bun install."""
+"""Repositories for pinned Bun installs."""
 
 def _bun_checkout_impl(rctx):
     root = rctx.path(rctx.attr.install).dirname
@@ -20,23 +20,49 @@ def _bun_checkout_impl(rctx):
     digest = rctx.execute(["sha256sum", rctx.path("install.tar")])
     if digest.return_code != 0:
         fail("bun_checkout: cannot hash the pinned install: " + digest.stderr)
+    layout = rctx.execute(
+        ["bash", rctx.path(rctx.attr.tool), "layout", str(root)] + members,
+        timeout = 180,
+    )
+    if layout.return_code != 0:
+        fail("bun_checkout: cannot read the pinned install's layout: " + layout.stderr)
+    paths = {"tree": [], "file": [], "link": []}
+    for line in layout.stdout.splitlines():
+        fields = line.split("\t")
+        if len(fields) != 2 or fields[0] not in paths:
+            fail("bun_checkout: a layout line of no known form: %r" % line)
+        paths[fields[0]].append(fields[1])
     rctx.file("install.sha256", digest.stdout.split(" ")[0] + "\n", executable = False)
     rctx.file("members.txt", "\n".join(members) + "\n", executable = False)
     rctx.file("workspaces.txt", "\n".join(workspaces) + "\n", executable = False)
-    rctx.file("BUILD.bazel", """package(default_visibility = ["//visibility:public"])
-exports_files(["install.tar"])
+    rctx.file("BUILD.bazel", """load("@@//bazel/bun:store.bzl", "bun_store")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["install.tar", "members.txt"])
+
 filegroup(
     name = "install",
     srcs = ["install.tar"],
     data = ["install.sha256", "members.txt", "workspaces.txt"],
 )
-""")
+
+bun_store(
+    name = "store",
+    archive = "install.tar",
+    files = %r,
+    links = %r,
+    trees = %r,
+    remote_cache = %r,
+)
+""" % (paths["file"], paths["link"], paths["tree"], rctx.attr.remote_cache_store))
 
 bun_checkout = repository_rule(
     implementation = _bun_checkout_impl,
     attrs = {
         "install": attr.label(default = "@bun_deps//:package.json", allow_single_file = True),
+        "remote_cache_store": attr.bool(default = True),
         "tool": attr.label(default = "//bazel/tools:bun-checkout.sh", allow_single_file = True),
     },
-    doc = "The complete existing Bun install, with deterministic archive metadata.",
+    doc = "An existing Bun install as a deterministic archive and declared Bazel outputs.",
 )

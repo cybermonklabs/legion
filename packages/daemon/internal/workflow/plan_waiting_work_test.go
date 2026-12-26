@@ -36,10 +36,10 @@ func TestAPlanWaitingAtGenerationZeroKeepsEarlierTaskWork(t *testing.T) {
 			pool, engine := migratedPool(t), returnEngine()
 			root := stepRoot(t, pool, phase.Implementing)
 			child := stepChild(t, pool, "LEGION-209", phase.Admitted, nil)
-			b := planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting}
+			b := planTask{id: "b", steps: []string{"implementer:b", "tester:bt"}, agents: []claim.Agent{"impl-b", "test-b"}, state: record.TaskWaiting}
 			tasks := []planTask{b}
 			if !tc.pullOnly {
-				tasks = append(tasks, planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"b"}, state: record.TaskWaiting})
+				tasks = append(tasks, planTask{id: "z", steps: []string{"implementer:zi", "reviewer:z"}, agents: []claim.Agent{"impl-z", "rev-z"}, needs: []string{"b"}, state: record.TaskWaiting})
 			}
 			seedTasks(t, pool, child.Key, child.Generation, tasks...)
 			branch := claim.IssueBranch(child.Key)
@@ -71,11 +71,13 @@ func TestAPlanWaitingAtGenerationZeroKeepsEarlierTaskWork(t *testing.T) {
 
 			apply := applyFacts(t, pool, engine)
 			if tc.later {
-				keep := ownersPlan(t, child.Key, 0, 1, keyed(t, "b", "", []string{"implementer:b"}), keyed(t, "z", "", []string{"reviewer:z"}, "b"))
+				keep := ownersPlan(t, child.Key, 0, 1,
+					keyed(t, "b", "", []string{"implementer:b", "tester:bt"}),
+					keyed(t, "z", "", []string{"implementer:zi", "reviewer:z"}, "b"))
 				keep.Adopting = adopting
 				mustTake(t, "the plan that keeps b", apply("keep-pending-b", keep))
 			}
-			remove := ownersPlan(t, child.Key, 0, 2, keyed(t, "z", "", []string{"implementer:z"}))
+			remove := ownersPlan(t, child.Key, 0, 2, keyed(t, "z", "", []string{"implementer:zi", "reviewer:z"}))
 			remove.Adopting = adopting
 			result := apply("remove-pending-b", remove)
 			want := "pull request #43"
@@ -104,8 +106,9 @@ func stalePendingPlan(t *testing.T, anotherGiver bool) {
 	apply := applyFacts(t, pool, engine)
 	mustTake(t, "plan before the first run", apply("pending-v1",
 		ownersPlan(t, child.Key, 0, 1, keyed(t, "z", "", []string{"implementer:z", "tester:z"}))))
-	mustTake(t, "plan that the first run uses", apply("selected-v2",
-		ownersPlan(t, child.Key, child.Generation, 2, keyed(t, "b", "", []string{"implementer:b"}), keyed(t, "z", "", []string{"reviewer:z"}, "b"))))
+	mustTake(t, "plan that the first run uses", apply("selected-v2", ownersPlan(t, child.Key, child.Generation, 2,
+		keyed(t, "b", "", []string{"implementer:b", "tester:bt"}),
+		keyed(t, "z", "", []string{"implementer:zi", "reviewer:z"}, "b"))))
 	branch := claim.IssueBranch(child.Key)
 	seedTaskBranch(t, pool, child.Key, "b", branch)
 	seedRun(t, pool, child.Key, child.Generation, "b", 1, claim.Token(treeRoleToken(t, child.Key, claim.RoleImplementer)), false)
@@ -149,18 +152,18 @@ func TestFirstStepKeepsAnEarlierOwnersPlanThatHasWork(t *testing.T) {
 			seedIssue(t, pool, record.Issue{Key: parked, Tree: parked, Project: root.Project,
 				Repo: root.Repo, DefaultBranch: root.DefaultBranch, GitHubRepo: root.GitHubRepo,
 				Generation: 1, OwnState: record.IssueDone, Phase: phase.Done, Status: "backlog"})
-			seedTasks(t, pool, child.Key, child.Generation,
-				planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting})
+			tasks := []planTask{{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting}}
+			if tc.lostRole {
+				tasks = append(tasks, planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"b"}, state: record.TaskWaiting})
+			}
+			seedTasks(t, pool, child.Key, child.Generation, tasks...)
 			branch := claim.IssueBranch(child.Key)
 			seedTaskBranch(t, pool, child.Key, "b", branch)
 			seedPR(t, pool, record.PullRequest{Issue: child.Key, Repo: child.Repo, Number: 43, Branch: branch, Base: "main", HeadSHA: "head-b", State: record.PullRequestOpen})
 			execSQL(t, pool, `update issue_plans set given_by = $2 where issue = $1`,
 				child.Key, string(treeRoleToken(t, parked, claim.RoleArchitect)))
 			if tc.lostRole {
-				// The retained plan's step names builder, a role that plan defines on the model m-b,
-				// which this deployment does not list (returnEngine lists none), so the walk stops
-				// the task at it (lostWork) rather than start an agent.
-				execSQL(t, pool, `update plan_steps set role = 'builder' where issue = $1`, child.Key)
+				execSQL(t, pool, `update plan_steps set role = 'builder' where issue = $1 and task = 'b'`, child.Key)
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					return record.NewStore().PutPlanRoles(t.Context(), tx, child.Key, child.Generation, 1, []record.PlanRole{
 						{Issue: child.Key, Generation: child.Generation, Role: "builder", PlanVersion: 1, Type: plan.TypeImplementation, Model: "m-b"}})

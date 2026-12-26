@@ -35,19 +35,8 @@ func introducesCIOK(check CheckAttributes, held string) bool {
 
 const ciRepoRuleRepository = "ci_repo names one GitHub repository as owner/repo"
 
-// CheckWhenBeforeMerge is the `when` a check proved by CI takes, and the default of a check that
-// names none (pmdoc/schema/blocks.json).
 const CheckWhenBeforeMerge = "before_merge"
 
-// CheckAttributes is what a check block says of how it is proved: the attributes the rules read
-// and the results write path judges, read as the rules read them: `ci_check`, `ci_repo`, run and
-// negative control with the spaces around them trimmed, as the editor cannot show them, and a
-// blank `when` as the default, before_merge. The five rules of a check CI proves read `ci_check`,
-// run, `when` and negative control (CICheckRuleIn); ciRepoRule validates `ci_repo` independently.
-// Subject and Program are the check's marks, what it reads and the
-// deployed program it reads, trimmed as `ci_check` is; no rule reads them, and the results write
-// path keeps them beside each result. A check block as the results read serves it (CheckBlockOf)
-// keeps its `ci_check`, `ci_repo`, run, negative control and marks as written.
 type CheckAttributes struct {
 	When            string
 	Run             string
@@ -63,15 +52,10 @@ func (check CheckAttributes) ruled() CheckAttributes {
 	return check
 }
 
-// CheckAttributesOf is the CheckAttributes the check block node holds.
 func CheckAttributesOf(node *pmdoc.Node) CheckAttributes {
 	return CheckAttributesOfBlock(CheckBlockOf(node))
 }
 
-// CheckAttributesOfBlock is the CheckAttributes of check, read as the rules read them: its
-// `ci_check`, `ci_repo`, run, negative control and marks trimmed, and a blank `when` given the
-// default. It is the one place the rules' reading is made, so they hold for any check block,
-// whoever built it.
 func CheckAttributesOfBlock(check displaymodel.CheckBlock) CheckAttributes {
 	when := check.When
 	if when == "" {
@@ -88,8 +72,6 @@ func CheckAttributesOfBlock(check displaymodel.CheckBlock) CheckAttributes {
 	}
 }
 
-// CarriesCICheck reports whether check names a check run in `ci_check`. A blank value names none,
-// as the editor hides an empty attribute, and a value of only spaces reads as blank.
 func CarriesCICheck(check CheckAttributes) bool {
 	return check.CICheck != ""
 }
@@ -98,11 +80,6 @@ func carriesCIRepo(check CheckAttributes) bool {
 	return check.CIRepo != ""
 }
 
-// CICheckRule is the first of the four attribute rules check breaks, read as a check carrying
-// `ci_check` (CarriesCICheck), and "" when it breaks none: its `ci_check` names a run that can
-// prove a check (contracts.SelfDependentCheck), it carries no run, its `when` is before_merge, and
-// it names its negative control. The fifth rule, that no result is recorded against it, is read
-// from the database (CICheckRuleIn).
 func CICheckRule(check CheckAttributes) string {
 	switch {
 	case contracts.SelfDependentCheck(check.CICheck):
@@ -127,14 +104,6 @@ func ciRepoRule(check CheckAttributes) string {
 	return ""
 }
 
-// CICheckRuleIn is the first of the five rules check, the check block blockID of the document
-// artifactID, breaks, read as a check carrying `ci_check` (CarriesCICheck), and "" when it breaks
-// none: the four of CICheckRule, then that no result is recorded against it, read through q
-// (the pool, or the transaction of the write that asks) only when the other four leave that to
-// decide (ciCheckRecorded). Settlement's repair of what a browser leaves (reconcileCICheckBlocks)
-// and the refusal of a result against a check CI proves come here; a document write's refusal
-// makes the four rules apart, before any check that reads the database (refuseCICheckText), and
-// reads the fifth afterwards (refuseCICheckBlocks).
 func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID string, check CheckAttributes) (string, error) {
 	if rule := CICheckRule(check); rule != "" {
 		return rule, nil
@@ -149,19 +118,13 @@ func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID str
 func ciCheckRecorded(ctx context.Context, q store.Queryer, artifactID, blockID string) (bool, error) {
 	var recorded bool
 	if err := q.QueryRow(ctx, `
-		select exists(select 1 from check_results where check_artifact_id = $1::uuid and check_block_id = $2)
+		select exists(select 1 from check_results where check_artifact_id = $1::uuid and check_block_id = $2 and not ci_absent)
 	`, artifactID, blockID).Scan(&recorded); err != nil {
 		return false, fmt.Errorf("read whether check %s of document %s holds a result: %w", blockID, artifactID, err)
 	}
 	return recorded, nil
 }
 
-// ErrInvalidCICheck refuses a write that leaves a check block breaking one of the five rules of a
-// check carrying `ci_check` (CICheckRuleIn), a write that introduces a `ci_check` naming ci-ok
-// (ciCheckRuleCIOK), or the repository rule of `ci_repo` (ciRepoRule). It names
-// the block, the rule, and the attribute whose rule the block breaks with its value: `ci_check`
-// for a rule of a check CI proves, `ci_repo` for a rule of `ci_repo`. It is the caller's to fix,
-// never a schema refusal.
 type ErrInvalidCICheck struct {
 	BlockID   string
 	Attribute string
@@ -191,16 +154,6 @@ func checkBlockNodes(tree *pmdoc.Node) []*pmdoc.Node {
 	return nodes
 }
 
-// CheckBlockOf is the check block node holds, with the attributes a check block carries, each as
-// written: its id, `ci_check`, `ci_repo`, run, `when`, negative control, surface, subject and
-// program, of which `ci_repo`, subject and program are "" where the block names none, and
-// `serves`, the references it names in its order (the parse splits the attribute's text at each
-// space, pmdoc.ParseBlockPointerValue). The rules read it through CheckAttributesOf and
-// CheckAttributesOfBlock, the write refusals and settlement's repair among them, and the results
-// routes serve it. It reads an absent mark and an empty one alike, so the carry of an approval
-// reads whether a block holds each mark by the attribute's presence instead (checkMarksOf).
-// It also splits `branches` with strings.Fields, keeping the entries as written. The results
-// comparison parses their scope once; attribute and approval readers need no parsed branch map.
 func CheckBlockOf(node *pmdoc.Node) displaymodel.CheckBlock {
 	var check displaymodel.CheckBlock
 	check.BlockID = node.ID()

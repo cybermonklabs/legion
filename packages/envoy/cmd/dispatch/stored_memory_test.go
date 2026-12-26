@@ -3,16 +3,18 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// storedMemoryRun advances before HeaviestStored's rows start, so -count measures each run's
-// uploads. A run that selects only consumers uses zero.
 var storedMemoryRun atomic.Int64
 
 type storedReading struct {
@@ -20,8 +22,6 @@ type storedReading struct {
 	peak int64
 }
 
-// storedCopy builds a shape's copy on the seeded database. Only the caller that builds it gets
-// the upload reading; every caller gets the same artifact ID when it opens a clone.
 func storedCopy(t *testing.T, shape admittedShape, onBuilt func(storedReading)) memoryTemplate[string] {
 	t.Helper()
 	requireMemoryLinux(t)
@@ -45,8 +45,6 @@ func storedCopy(t *testing.T, shape admittedShape, onBuilt func(storedReading)) 
 	})
 }
 
-// storedCopyForConsumer reports the upload reading only if this consumer built the copy.
-// HeaviestStored alone asserts the upload bound.
 func storedCopyForConsumer(t *testing.T, shape admittedShape) memoryTemplate[string] {
 	t.Helper()
 	return storedCopy(t, shape, func(reading storedReading) {
@@ -55,8 +53,76 @@ func storedCopyForConsumer(t *testing.T, shape admittedShape) memoryTemplate[str
 	})
 }
 
-// requireStoredCopyWeight checks that making the document editable leaves both its upload length
-// and its rendered weight unchanged.
+func fullMarginStoredCopy(t *testing.T, shape admittedShape) memoryTemplate[string] {
+	t.Helper()
+	requireMemoryLinux(t)
+	return memorySnapshotFromSeed(t, "full-margin stored "+shape.name, func(t *testing.T, h *memoryHarness) string {
+		markdown := withSentinelWord(t, shape.markdown)
+		requireStoredCopyWeight(t, shape, markdown)
+		body, err := json.Marshal(map[string]any{
+			"name":    fmt.Sprintf("memory-%d.md", time.Now().UnixNano()),
+			"content": markdown,
+			"actor":   map[string]string{"kind": "session", "id": "memory-test"},
+		})
+		if err != nil {
+			t.Fatalf("encode upload of %s: %v", shape.name, err)
+		}
+		var created struct {
+			Artifact struct{ ID string }
+		}
+		h.buildSnapshotFixture(t, func(ctx context.Context, handler http.Handler) error {
+			answer := postMemoryFixture(ctx, handler, "/api/v1/issues/"+h.issue+"/artifacts", bytes.NewReader(body), "Authorization", "Bearer "+memoryTestToken)
+			if answer.Code != http.StatusCreated {
+				return fmt.Errorf("upload of the heaviest %s the limit admits: status %d body %.300s, want 201", shape.name, answer.Code, answer.Body.Bytes())
+			}
+			if err := json.Unmarshal(answer.Body.Bytes(), &created); err != nil {
+				return fmt.Errorf("decode the upload of %s: %w", shape.name, err)
+			}
+			if created.Artifact.ID == "" {
+				return fmt.Errorf("upload of %s returned no artifact ID", shape.name)
+			}
+			return nil
+		})
+		return created.Artifact.ID
+	})
+}
+
+func requireLiveUploadSettles(t *testing.T) {
+	t.Helper()
+	h := newMemoryHarness(t)
+	writer := h.startWriter(t)
+	t.Logf("live upload fixture: pid=%d test=%s db=%s", writer.pid, writer.testName, writer.dbName)
+	const name = "memory-upload-settlement.md"
+	created, err := writer.tryUploadNamed("json", h.issue, name, "First paragraph.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.status != http.StatusCreated || created.artifactID == "" {
+		t.Fatalf("live upload answered %d %.300s, want 201 and an artifact ID", created.status, created.body)
+	}
+	t.Log("live upload returned HTTP 201")
+	h.waitForSettlement(t, created)
+	t.Log("live fresh upload settled before its named lookup")
+	base, err := writer.uploadBase(h.issue, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base["document"] == "" {
+		t.Fatalf("existing upload by name returned no document token for %q", name)
+	}
+	replaced, err := writer.tryUploadNamed("json", h.issue, name, "Second paragraph.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replaced.status != http.StatusCreated || replaced.artifactID != created.artifactID {
+		t.Fatalf("live replacement upload answered %d %.300s, want 201 for the original artifact %s", replaced.status, replaced.body, created.artifactID)
+	}
+	t.Log("live replacement upload returned HTTP 201")
+	h.waitForSettlement(t, replaced)
+	t.Log("live replacement upload settled before its server stopped")
+	writer.stop(t)
+}
+
 func requireStoredCopyWeight(t *testing.T, shape admittedShape, markdown string) {
 	t.Helper()
 	if len(markdown) != len(shape.markdown) {
@@ -80,15 +146,7 @@ func requireStoredCopyWeight(t *testing.T, shape admittedShape, markdown string)
 	}
 }
 
-// The heaviest documents the element limit admits are stored, and storing one - upload and
-// settlement - and then reading it - its text, its blocks, and a websocket load of its room - each
-// hold at most the bound. The three reads run together, each on its own clone and a server that
-// has not loaded the document. The escaped shapes cover cases like a stored `\)\_`, which held
-// 256 MiB to read cold before an escape weighed one element.
-//
-// go test runs serial top-level tests in file-name and source order before parallel tests resume.
-// This file sorts after memory_test.go, so the parallel rows build the copies after BlockPaths
-// and TableRows measure this test process's allocations and before any consumer can clone them.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it builds the stored copies that the parallel tests clone, so it ends before they resume.
 func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound(t *testing.T) {

@@ -37,10 +37,9 @@ afterEach(async () => {
   for (const run of runs) {
     if (run.done !== "") writeFileSync(run.done, "");
   }
-  await within(
-    Promise.allSettled(runs.map((run) => run.exited)),
-    4_000,
-    "every proxy run this row started exited"
+  await settled(
+    "every proxy run this row started exited",
+    Promise.allSettled(runs.map((run) => run.exited))
   ).catch(() => undefined);
 });
 
@@ -98,16 +97,6 @@ function podProxyEnvironment(brokerUrl: string, dispatchUrl: string): Environmen
   };
 }
 
-async function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-  const late = Promise.withResolvers<never>();
-  const timer = setTimeout(() => late.reject(new Error(`not done within ${ms} ms: ${what}`)), ms);
-  try {
-    return await Promise.race([promise, late.promise]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 function socketPath(): string {
   return join(makeDirectory(), "d.sock");
 }
@@ -142,7 +131,7 @@ async function ran(
   env: Environment
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   const run = launch(argv, env);
-  const code = await within(run.exited, 10_000, `dispatch ${argv.join(" ")} exited`);
+  const code = await settled(`dispatch ${argv.join(" ")} exited`, run.exited);
   return { code, ...run.printed };
 }
 
@@ -1872,7 +1861,7 @@ test("starts its command only once the socket accepts and its first trade is mad
       podProxyEnvironment(broker.url, dispatch.url),
       socket
     );
-    const code = await within(run.exited, 10_000, "dispatch proxy exited once its command ended");
+    const code = await settled("dispatch proxy exited once its command ended", run.exited);
     expect({ code, stderr: run.printed.stderr }).toMatchObject({ code: 0 });
     expect(lastLine(run.printed.stderr)).toBe(exitLine(1, 1, 0));
   } finally {
@@ -2260,6 +2249,8 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   reviewArtifact: "review",
   recordResult: "result",
   dryRunResult: "result",
+  carryResult: "result",
+  dryRunCarryResult: "result",
   retractResult: "result",
   recordSpecCheckResult: "result",
   recordDeploy: "deploy",
@@ -2286,6 +2277,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
 
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };
 
+// If this test fails because it is brittle, delete it.
 test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, names the dispatch command that sends it, else dispatch api with the write's method, and sends nothing", async () => {
   useRowGuard(20_000);
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
@@ -2339,6 +2331,7 @@ test("dispatch --help lists proxy, and the refusal of an unknown command names i
   expect(listed.split(/,\s*/)).toContain("proxy");
 });
 
+// If this test fails because it is brittle, delete it.
 test("takes its own arguments: --socket, --dry-run, --help, and the command after --", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();

@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7179
 package cireconcile
 
 import (
@@ -26,6 +27,13 @@ const (
 	// listener holds with ENVOY_CI_VERIFY on waits about this long, and the head's GitHub read,
 	// before its settlement is published.
 	VerifyInterval = 5 * time.Second
+
+	// verifyPassTimeout stops the pass from starting more requests, even with a growing queue.
+	verifyPassTimeout = 30 * time.Second
+
+	// A request admitted before the pass deadline gets its own budget, long
+	// enough for the GitHub client's 20-second call timeout and a final write.
+	verifyRequestTimeout = 25 * time.Second
 
 	// ReadRequestInterval is how often at most the verify loop lists the listener's read requests
 	// (cistore.Writer.ReadRequests). A listing makes a watch of the read keys of its own, and the
@@ -140,12 +148,22 @@ func currentnessKey(request contracts.CIVerifyRequest) verifyCurrentnessKey {
 // land: record logs the write's own error.
 var errWriteNotLanded = errors.New("the CI store did not take a write of what GitHub answered")
 
+var errVerifyRequestTimeout = errors.New("the request reached its own deadline")
+
 // Verify is one pass of the verify loop (duty.WokenLoop.Pass), and answers when the next is due.
 // It lists the verify requests the CI store holds, each at the revision it holds it (V0), and the
 // read requests, with no lease: a pass that lists none takes no lease connection, logs nothing and
-// is done, which is what nearly every pass is. A pass that lists some answers them under
-// VerifyLease (VerifyLeases; a Reconciler with none, a test's, answers them with no lease), the
-// verify requests first, since a listener holds a settlement on each.
+// is done, which is what nearly every pass is. A pass that lists some takes VerifyLease
+// (VerifyLeases; a Reconciler with none, a test's, answers what it listed with no lease), lists
+// the verify requests again under it, and the read requests again where it listed some, and
+// answers that listing, the verify requests first, since a listener holds a settlement on each:
+// another process's pass may have answered and deleted a request between the first listing and
+// the lease, and an answer of it again would read its head from GitHub a second time or find its
+// episode already ended. The watch follows the bucket a moment behind its writes, so a request
+// deleted just before the lease may still be listed. A second handling of it writes no second
+// stop or answer and deletes no newer request, since those writes are guarded, but it may read
+// the head from GitHub again or, for a former head, mark the pull request's issues again; a
+// retirement whose stop finds its episode ended logs that apart (verifyFormer, retireObsolete).
 //
 // The verify requests are answered in two groups, each oldest first (answerVerify): first every
 // request of a head that is the current head of an open pull request by Dispatch's own row of it,
@@ -156,6 +174,11 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // Every request of either group is still answered with a whole GitHub read, as below:
 // a listener holds a settlement on each. A request written while the pass answers the second
 // group is listed before the next read of that group, and answered first where its head is open.
+// The listings under the lease each wait at most cistore.RecordWait, before the pass deadline
+// starts. The pass starts no new request after verifyPassTimeout. An admitted request may
+// finish within verifyRequestTimeout, then the holder releases the lease. Only a
+// request that exhausts its own budget backs off. After the pass deadline, the
+// holder waits one VerifyInterval after release so another process can take the lease.
 //
 // A verify request: the answer reads the head from GitHub whole -- every page of its check runs
 // and its check suites, and of its commit statuses where the token holds Commit statuses,
@@ -240,34 +263,69 @@ func (r *Reconciler) Verify(ctx context.Context) time.Time {
 		// read, and the next pass binds the writer again.
 		return next
 	}
-	requests, err := writer.VerifyRequests(ctx)
-	if err != nil {
-		r.Logger.Warn("ci verify did not list the verify requests", "error", err)
+	requests, listed := r.listVerifyRequests(ctx, writer)
+	if !listed {
 		return next
 	}
 	// The read requests, at most once each ReadRequestInterval (readsListedAt).
 	var reads []contracts.CIReadRequest
 	if now := r.clock(); r.readsListedAt.IsZero() || now.Sub(r.readsListedAt) >= ReadRequestInterval {
 		r.readsListedAt = now
-		reads, err = writer.ReadRequests(ctx)
-		if err != nil {
-			// The verify requests are answered all the same: a listener holds a settlement on each.
-			r.Logger.Warn("ci verify did not list the read requests", "error", err)
-			reads = nil
-		}
+		reads = r.listReadRequests(ctx, writer)
 	}
 	r.forgetVerifyFailures()
 	r.forgetVerifyCurrentness(requests)
 	if len(requests) == 0 && len(reads) == 0 {
 		return next
 	}
-	answer := func(ctx context.Context) { r.answer(ctx, writer, requests, reads) }
-	if r.VerifyLeases == nil {
-		answer(ctx)
-		return next
+	clock := r.deadlineClock()
+	var began time.Time
+	var timedOut bool
+	answer := func(ctx context.Context, requests []contracts.CIVerifyRequest, reads []contracts.CIReadRequest) {
+		began = clock.Now()
+		pass, cancel := clock.WithTimeout(ctx, verifyPassTimeout)
+		defer cancel()
+		r.answer(ctx, pass, writer, requests, reads)
+		timedOut = errors.Is(pass.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 	}
-	duty.Exclusive(ctx, nil, r.VerifyLeases, VerifyLease, time.Time{}, 0, answer)
+	if r.VerifyLeases == nil {
+		answer(ctx, requests, reads)
+	} else {
+		duty.Exclusive(ctx, nil, r.VerifyLeases, VerifyLease, time.Time{}, 0, func(ctx context.Context) {
+			leased, _ := r.listVerifyRequests(ctx, writer)
+			var leasedReads []contracts.CIReadRequest
+			if len(reads) > 0 {
+				leasedReads = r.listReadRequests(ctx, writer)
+			}
+			if len(leased) > 0 || len(leasedReads) > 0 {
+				answer(ctx, leased, leasedReads)
+			}
+		})
+	}
+	if timedOut {
+		r.Logger.Warn("ci verify reached its pass deadline; unfinished requests stay queued",
+			"timeout", verifyPassTimeout, "request_timeout", verifyRequestTimeout, "elapsed", clock.Now().Sub(began))
+		return time.Now().Add(VerifyInterval)
+	}
 	return next
+}
+
+func (r *Reconciler) listVerifyRequests(ctx context.Context, writer Writer) ([]contracts.CIVerifyRequest, bool) {
+	requests, err := writer.VerifyRequests(ctx)
+	if err != nil {
+		r.Logger.Warn("ci verify did not list the verify requests", "error", err)
+		return nil, false
+	}
+	return requests, true
+}
+
+func (r *Reconciler) listReadRequests(ctx context.Context, writer Writer) []contracts.CIReadRequest {
+	reads, err := writer.ReadRequests(ctx)
+	if err != nil {
+		r.Logger.Warn("ci verify did not list the read requests", "error", err)
+		return nil
+	}
+	return reads
 }
 
 // forgetVerifyFailures drops every failed head whose last failure is verifyForget old.
@@ -301,16 +359,22 @@ func (r *Reconciler) forgetVerifyCurrentness(requests []contracts.CIVerifyReques
 
 // answer answers the verify requests (answerVerify) and then the read requests in turn (read),
 // until the pass's end or a limit on the App's budget.
-func (r *Reconciler) answer(ctx context.Context, writer Writer, requests []contracts.CIVerifyRequest, reads []contracts.CIReadRequest) {
+func (r *Reconciler) answer(ctx, pass context.Context, writer Writer, requests []contracts.CIVerifyRequest, reads []contracts.CIReadRequest) {
 	ctx = githubrate.WithCaller(ctx, VerifyCaller)
 	goOn := func() bool {
-		return ctx.Err() == nil && r.limited(ctx, githubapp.AppScope) == nil
+		return pass.Err() == nil && r.limited(pass, githubapp.AppScope) == nil && pass.Err() == nil
 	}
-	if !r.answerVerify(ctx, writer, requests, goOn) {
+	if !r.answerVerify(ctx, pass, writer, requests, goOn) {
 		return
 	}
 	for _, request := range reads {
-		if !goOn() || !r.read(ctx, writer, request) {
+		if !goOn() {
+			return
+		}
+		requestCtx, cancel := r.deadlineClock().WithTimeoutCause(ctx, verifyRequestTimeout, errVerifyRequestTimeout)
+		more := r.read(requestCtx, writer, request)
+		cancel()
+		if !more {
 			return
 		}
 	}
@@ -328,10 +392,9 @@ type verifyTaken struct {
 // it, or the pass ended (verify).
 //
 // It reads once which heads count as open (verifyGroups) and answers the requests of open heads
-// first, then the rest, each group oldest first. A pass with a backlog of the rest can run for
-// many minutes, so before each request of the rest, where the pass has read GitHub since it last
-// listed, it lists the requests again, an in-memory read of the process's watch of them, and
-// answers first the requests of open heads it has not taken up (openWritten): a head asked for
+// first, then the rest, each group oldest first. Before each request of the rest, if the
+// pass has read GitHub since it last listed, it lists the requests again from its watch and
+// answers any new open-head requests first (openWritten): a head asked for
 // during the pass waits for the read under way, not for the backlog. Listing only after a GitHub
 // read keeps the listings to one for each request read, and none for a run of requests that wait
 // out their backoff. taken holds every request the pass has taken up, those it skipped for their
@@ -339,21 +402,21 @@ type verifyTaken struct {
 // written during the pass is left for the next pass. A listing that fails ends the listings of
 // the pass, which answers the rest of what it holds, so a watch that is down costs the pass one
 // listing's wait and no more.
-func (r *Reconciler) answerVerify(ctx context.Context, writer Writer, requests []contracts.CIVerifyRequest, goOn func() bool) bool {
+func (r *Reconciler) answerVerify(ctx, pass context.Context, writer Writer, requests []contracts.CIVerifyRequest, goOn func() bool) bool {
 	taken := make(map[verifyTaken]struct{}, len(requests))
 	for _, request := range requests {
 		taken[verifyTaken{head: request.Head, revision: request.Revision}] = struct{}{}
 	}
-	open, rest := r.verifyGroups(ctx, requests)
+	open, rest := r.verifyGroups(pass, requests)
 	listAgain, readSinceListed := true, false
 	for len(open) > 0 || len(rest) > 0 {
 		var request contracts.CIVerifyRequest
 		if len(open) > 0 {
 			request, open = open[0], open[1:]
 		} else {
-			if listAgain && readSinceListed {
+			if listAgain && readSinceListed && pass.Err() == nil {
 				readSinceListed = false
-				written, err := r.openWritten(ctx, writer, taken)
+				written, err := r.openWritten(pass, writer, taken)
 				if err != nil {
 					listAgain = false
 					r.Logger.Warn("ci verify did not list the verify requests again; it answers the rest of those it holds with no new listing", "error", err)
@@ -368,7 +431,9 @@ func (r *Reconciler) answerVerify(ctx context.Context, writer Writer, requests [
 		if !goOn() {
 			return false
 		}
-		goesOn, read := r.verify(ctx, writer, request)
+		requestCtx, cancel := r.deadlineClock().WithTimeoutCause(ctx, verifyRequestTimeout, errVerifyRequestTimeout)
+		goesOn, read := r.verify(requestCtx, writer, request)
+		cancel()
 		if !goesOn {
 			return false
 		}
@@ -609,9 +674,7 @@ func failure(failures *map[string]verifyFailure, key string, failed verifyFailur
 // without.
 func (r *Reconciler) verify(ctx context.Context, writer Writer, request contracts.CIVerifyRequest) (goOn, read bool) {
 	if r.verifyCurrentness[currentnessKey(request)].retired {
-		// The stop committed before an earlier delete failed. Re-check the stream and episode
-		// guards through RetireVerify before deleting only this exact revision.
-		r.finishRetirement(ctx, writer, request, retirementFields(request), nil)
+		r.finishRetirement(ctx, writer, request, retirementFields(request), nil, nil)
 		return true, false
 	}
 	head, key := request.Head, verifyHeadKey(request.Head)
@@ -644,6 +707,8 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		// request is written again.
 		return true, false
 	}
+	// Cleanup after a recorded outcome must not turn it into a failed answer.
+	var decided bool
 	// A former head's request that no retirement may end waits verifyCurrentnessInterval before its
 	// next mark and attempt, as retireObsolete bounds its own reads.
 	formerHead := func() {
@@ -654,18 +719,10 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		failed.failures = 0
 		failed.retryAt = now.Add(verifyCurrentnessInterval)
 		remember(&r.verifyFailed, key, failed)
-	}
-	var standing *headStanding
-	if read, err := r.openHead(ctx, r.Pool, head, time.Time{}); err == nil {
-		if read.former {
-			formerHead()
-			return true, false
-		}
-		standing = &read
-	} else {
-		r.Logger.Warn("ci verify did not read what a held head stands at; it answers the request with no check of the rows before its read", append(fields, "error", err)...)
+		decided = true
 	}
 	fail := func(what string, err error) {
+		decided = true
 		failed, retry := failure(&r.verifyFailed, key, failed, request.Episode, request.Revision, now, err)
 		if failed.gaveUp {
 			r.Logger.Error("ci verify gave up an episode: no later read of the head mends its failure",
@@ -681,6 +738,24 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		r.Logger.Warn("ci verify did not answer a verify request: "+what,
 			append(fields, "failures", failed.failures, "retry_in", retry.String(), "error", err)...)
 	}
+	defer func() {
+		if context.Cause(ctx) == errVerifyRequestTimeout {
+			if !decided && !r.verifyCurrentness[currentnessKey(request)].retired {
+				fail("the verify request ran out of time", errVerifyRequestTimeout)
+			}
+			goOn = true
+		}
+	}()
+	var standing *headStanding
+	if read, err := r.openHead(ctx, r.Pool, head, time.Time{}); err == nil {
+		if read.former {
+			formerHead()
+			return true, false
+		}
+		standing = &read
+	} else {
+		r.Logger.Warn("ci verify did not read what a held head stands at; it answers the request with no check of the rows before its read", append(fields, "error", err)...)
+	}
 	var c counts
 	// The answer is written under the same lock as what GitHub answered (readRequested), once no
 	// check suite of the head holds it (judgeSuites). now was read before the GitHub read, so a read
@@ -695,7 +770,20 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 			return
 		}
 		_, unanswered = writer.MarkVerified(ctx, head, request.Revision, request.Stream)
+		if unanswered == nil {
+			decided = true
+			delete(r.verifyFailed, key)
+		}
 	})
+	if ctx.Err() != nil {
+		// Keep the suites we judged even if writing the answer was interrupted.
+		if !decided && judged.runs != nil && context.Cause(ctx) != errVerifyRequestTimeout {
+			previous := r.verifyFailed[key]
+			previous.suiteRuns, previous.at = judged.runs, r.clock()
+			remember(&r.verifyFailed, key, previous)
+		}
+		return false, true
+	}
 	if requested.stopped {
 		return requested.goOn, true
 	}
@@ -708,6 +796,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 			formerHead()
 			return true, true
 		}
+		decided = true
 		r.Logger.Info("ci verify wrote nothing of a head it read: its pull request moved on while GitHub answered", fields...)
 		return true, true
 	}
@@ -723,6 +812,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		failed.failures = 0
 		failed.retryAt = judged.readAgain
 		remember(&r.verifyFailed, key, failed)
+		decided = true
 		r.Logger.Info("ci verify held its answer: GitHub still runs a check suite of the head",
 			append(fields, "suite", judged.held, "reason", judged.reason, "retry_in", judged.readAgain.Sub(now).String())...)
 		switch marked, err := writer.MarkHeld(ctx, head, request.Revision, request.Stream); {
@@ -741,7 +831,6 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		fail("the answer was not written", unanswered)
 		return true, true
 	}
-	delete(r.verifyFailed, key)
 	r.doneVerifying(ctx, writer, request)
 	for _, suite := range judged.passed {
 		r.Logger.Info("ci verify answered past an open GitHub Actions suite whose runs all completed",
@@ -762,18 +851,26 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 // that names no claim, or a record settled or answered already -- whose request stays with its
 // listener.
 func (r *Reconciler) verifyFormer(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, fields []any) (held bool) {
-	outcome, revision, err := writer.RetireVerify(ctx, request)
+	head := request.Head
+	number, err := strconv.Atoi(head.Number)
+	if err != nil {
+		return false
+	}
+	outcome, revision, ran, err := r.retireUnderHeadLock(ctx, writer, request, number, func(tx pgx.Tx) (bool, error) {
+		standing, err := r.openHead(ctx, tx, head, time.Time{})
+		return standing.former, err
+	})
 	if err != nil {
 		r.Logger.Warn("ci verify did not end the episode of a former head; it tries again at its next pass", append(fields, "error", err)...)
 		return false
 	}
+	if !ran {
+		return false
+	}
 	if !retirementStopped(outcome) {
-		head := request.Head
-		if number, err := strconv.Atoi(head.Number); err == nil {
-			if err := r.markPullRequest(ctx, r.Pool, head.Owner+"/"+head.Repo, number, ""); err != nil {
-				r.Logger.Warn("ci verify did not mark the issues that hold a pull request of a former head; it marks them at its next pass", append(fields, "error", err)...)
-				return false
-			}
+		if err := r.markPullRequest(ctx, r.Pool, head.Owner+"/"+head.Repo, number, ""); err != nil {
+			r.Logger.Warn("ci verify did not mark the issues that hold a pull request of a former head; it marks them at its next pass", append(fields, "error", err)...)
+			return false
 		}
 	}
 	if !retirementEndsEpisode(outcome) {
@@ -788,7 +885,11 @@ func (r *Reconciler) verifyFormer(ctx context.Context, writer Writer, request co
 	ended := r.verifyCurrentness[key]
 	ended.retired = true
 	remember(&r.verifyCurrentness, key, ended)
-	r.Logger.Info("ci verify ended the episode of a former head", append(fields, "stop_revision", revision)...)
+	if retirementStopped(outcome) {
+		r.Logger.Info("ci verify ended the episode of a former head", append(fields, "stop_revision", revision)...)
+	} else {
+		r.Logger.Info("ci verify found the episode of a former head already ended", fields...)
+	}
 	r.doneVerifying(ctx, writer, request)
 	return false
 }
@@ -883,23 +984,6 @@ func (r *Reconciler) readNamedPull(ctx context.Context, pull pullHead, c *counts
 	return evidence, nil, nil
 }
 
-// hasPullRow checks only that Dispatch can read a row for head's own pull request.
-// The row's state and SHA are never evidence for stopping an episode.
-func (r *Reconciler) hasPullRow(ctx context.Context, head contracts.CIHead) (bool, error) {
-	if r.Pool == nil {
-		return false, nil
-	}
-	number, err := strconv.ParseInt(head.Number, 10, 64)
-	if err != nil || number <= 0 {
-		return false, nil
-	}
-	var found bool
-	err = r.Pool.QueryRow(ctx, `
-		select exists (select 1 from pull_request_heads where lower(repo) = lower($1) and number = $2)
-	`, head.Owner+"/"+head.Repo, number).Scan(&found)
-	return found, err
-}
-
 // retireObsolete is reached only where a suite holds the answer (judgeSuites). It reads this
 // request's own pull request at most once each thirty minutes, including failed attempts, and
 // keeps the full verify reads unchanged. A missing or unreadable stored row, or a request with no
@@ -920,7 +1004,12 @@ func (r *Reconciler) retireObsolete(ctx context.Context, writer Writer, request 
 	}
 	head := request.Head
 	fields := retirementFields(request)
-	found, err := r.hasPullRow(ctx, head)
+	number, err := strconv.Atoi(head.Number)
+	if err != nil || number <= 0 || r.Pool == nil {
+		return false, true
+	}
+	repo := head.Owner + "/" + head.Repo
+	before, found, err := authoritativeHead(ctx, r.Pool, repo, number, head.SHA)
 	if err != nil {
 		if ctx.Err() == nil {
 			r.Logger.Warn("ci verify kept a running-suite hold: its pull request row could not be read", append(fields, "error", err)...)
@@ -949,9 +1038,16 @@ func (r *Reconciler) retireObsolete(ctx context.Context, writer Writer, request 
 	if evidence.state == "open" && evidence.sha == head.SHA {
 		return false, true
 	}
-	return r.finishRetirement(ctx, writer, request, fields, func(revision uint64) {
+	return r.finishRetirement(ctx, writer, request, fields, func(tx pgx.Tx) (bool, error) {
+		after, found, err := authoritativeHead(ctx, tx, repo, number, head.SHA)
+		return found && after.sameHeadVersion(before), err
+	}, func(outcome retirementOutcome, revision uint64) {
 		held.retired = true
 		remember(&r.verifyCurrentness, key, held)
+		if !retirementStopped(outcome) {
+			r.Logger.Info("ci verify found an obsolete episode already ended", append(fields, evidence.fields()...)...)
+			return
+		}
 		r.Logger.Info("ci verify retired an obsolete episode",
 			append(append(fields, evidence.fields()...), "stop_revision", revision)...)
 	})
@@ -963,11 +1059,34 @@ func retirementFields(request contracts.CIVerifyRequest) []any {
 		"request", request.Revision, "episode", request.Episode, "stream", request.Stream}
 }
 
+func (r *Reconciler) retireUnderHeadLock(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, number int, check func(pgx.Tx) (bool, error)) (outcome retirementOutcome, revision uint64, ran bool, err error) {
+	head := request.Head
+	var writeErr error
+	ran, err = r.writeUnderHeadLock(ctx, head.Owner+"/"+head.Repo, number, head.SHA, check, func() {
+		outcome, revision, writeErr = writer.RetireVerify(ctx, request)
+	})
+	if err == nil {
+		err = writeErr
+	}
+	return
+}
+
 // finishRetirement runs RetireVerify's stream and episode guards and deletes request only when the
 // stop commits or the episode already ended. Before deleting, recordStop records and logs a newly
 // proved retirement when supplied.
-func (r *Reconciler) finishRetirement(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, fields []any, recordStop func(revision uint64)) (retired, goOn bool) {
-	outcome, revision, err := writer.RetireVerify(ctx, request)
+func (r *Reconciler) finishRetirement(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, fields []any, check func(pgx.Tx) (bool, error), recordStop func(outcome retirementOutcome, revision uint64)) (retired, goOn bool) {
+	var outcome retirementOutcome
+	var revision uint64
+	var err error
+	if check == nil {
+		outcome, revision, err = writer.RetireVerify(ctx, request)
+	} else {
+		number, parseErr := strconv.Atoi(request.Head.Number)
+		if parseErr != nil {
+			return false, true
+		}
+		outcome, revision, _, err = r.retireUnderHeadLock(ctx, writer, request, number, check)
+	}
 	if err != nil {
 		r.Logger.Warn("ci verify did not retire an obsolete episode", append(fields, "error", err)...)
 		return false, ctx.Err() == nil
@@ -976,7 +1095,7 @@ func (r *Reconciler) finishRetirement(ctx context.Context, writer Writer, reques
 		return false, true
 	}
 	if recordStop != nil {
-		recordStop(revision)
+		recordStop(outcome, revision)
 	}
 	r.doneVerifying(ctx, writer, request)
 	return true, true
@@ -985,7 +1104,7 @@ func (r *Reconciler) finishRetirement(ctx context.Context, writer Writer, reques
 // read answers one read request (Verify), and reports whether the pass goes on to the next: false
 // when a limit on the App's budget stopped it, or the pass ended. Its calls to GitHub count under
 // the verify loop's caller kind (verifyCaller), which answer tags, as a verify request's do.
-func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.CIReadRequest) bool {
+func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.CIReadRequest) (goOn bool) {
 	head, key := request.Head, verifyHeadKey(request.Head)
 	now := r.clock()
 	failed, held := r.readFailed[key]
@@ -997,6 +1116,27 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		return true
 	}
 	fields := []any{"repository", head.Owner + "/" + head.Repo, "pr", head.Number, "sha", head.SHA, "request", request.Revision}
+	var decided bool
+	fail := func(what string, err error) {
+		decided = true
+		failed, retry := failure(&r.readFailed, key, failed, 0, request.Revision, now, err)
+		if failed.gaveUp {
+			r.Logger.Error("ci verify gave up a read request: no later read of the head mends its failure",
+				append(fields, "reason", what, "failures", failed.failures, "error", err)...)
+			r.doneReading(ctx, writer, request)
+			return
+		}
+		r.Logger.Warn("ci verify did not answer a read request: "+what,
+			append(fields, "failures", failed.failures, "retry_in", retry.String(), "error", err)...)
+	}
+	defer func() {
+		if context.Cause(ctx) == errVerifyRequestTimeout {
+			if !decided {
+				fail("the read request ran out of time", errVerifyRequestTimeout)
+			}
+			goOn = true
+		}
+	}()
 	standing, err := r.openHead(ctx, r.Pool, head, request.Created)
 	if err != nil {
 		r.Logger.Warn("ci verify did not read whether a held head is still open; it reads the head at its next pass", append(fields, "error", err)...)
@@ -1006,28 +1146,27 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		// The pull request closed or merged, moved on to a head the row learned after the
 		// listener asked, or replaced this head with a push: no settlement of this head is waited
 		// on, and a read would buy nothing.
+		decided = true
 		r.doneReading(ctx, writer, request)
 		return true
 	}
 	var c counts
 	read := r.readRequested(ctx, writer, head, request.Created, &standing, &c, nil)
 	r.readRequestCalls.Add(int64(c.restRequests))
+	if !read.stopped && read.err == nil {
+		decided = true
+		delete(r.readFailed, key)
+	}
+	if ctx.Err() != nil {
+		return false
+	}
 	if read.stopped {
 		return read.goOn
 	}
 	if read.err != nil {
-		failed, retry := failure(&r.readFailed, key, failed, 0, request.Revision, now, read.err)
-		if failed.gaveUp {
-			r.Logger.Error("ci verify gave up a read request: no later read of the head mends its failure",
-				append(fields, "reason", read.what, "failures", failed.failures, "error", read.err)...)
-			r.doneReading(ctx, writer, request)
-			return true
-		}
-		r.Logger.Warn("ci verify did not answer a read request: "+read.what,
-			append(fields, "failures", failed.failures, "retry_in", retry.String(), "error", read.err)...)
+		fail(read.what, read.err)
 		return true
 	}
-	delete(r.readFailed, key)
 	r.readRequestsRead.Add(1)
 	r.doneReading(ctx, writer, request)
 	if read.changed {

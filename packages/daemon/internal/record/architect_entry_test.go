@@ -13,17 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A root's architect holds a row of the phases record carrying the entry its work stands at,
-// that entry's task and the moment it was raised (PhaseRow.Entry, EntryTask, EntryRaisedAt), as a
-// phase worker's run carries its own (Run.Entry, Run.StartedAt): the architect runs no step, so its
-// entry stays on its row (ArchitectRow), and a worker's is the run its start raised
-// (RoleEntryRun). Its claim carries the entry it was queued a task of and the entry its worker
-// took (supervise.Claim.GivenEntry and ServedEntry) exactly as a phase worker's claim does, read
-// back through the same statements. So what the architect was handed, what that work is and how
-// long it has stood are facts of the record, and a reader asks the architect's standing the same
-// question it asks a tester's: is the entry the role stands on above the entry the claim was
-// given?
 func TestARootArchitectEntryIsHeldOnItsPhasesRowAsAPhaseWorkersIsOnItsRun(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -40,14 +31,12 @@ func TestARootArchitectEntryIsHeldOnItsPhasesRowAsAPhaseWorkersIsOnItsRun(t *tes
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: testerToken}))
 		seedEntry(t, tx, issue.Key, claim.RoleTester, RunEntry{Entry: 2, Task: testerTask}, raised)
 	})
-	// The architect was queued the work of entry 2 and its turn took it; the tester holds the
-	// work of the entry its own run names. Both claims are read the same way.
-	must(t, st.PutClaim(ctx, supervise.Claim{Token: architectToken, Project: issue.Project, Tree: issue.Tree,
+	must(t, claimWritten(st.PutClaim(ctx, supervise.Claim{Token: architectToken, Project: issue.Project, Tree: issue.Tree,
 		Issue: issue.Key, Role: claim.RoleArchitect, Generation: issue.Generation, State: supervise.StateReady,
-		GivenEntry: 2, ServedEntry: 2}))
-	must(t, st.PutClaim(ctx, supervise.Claim{Token: testerToken, Project: issue.Project, Tree: issue.Tree,
+		GivenEntry: 2, ServedEntry: 2})))
+	must(t, claimWritten(st.PutClaim(ctx, supervise.Claim{Token: testerToken, Project: issue.Project, Tree: issue.Tree,
 		Issue: issue.Key, Role: claim.RoleTester, Generation: issue.Generation, State: supervise.StateWorking,
-		GivenEntry: 2, ServedEntry: 2}))
+		GivenEntry: 2, ServedEntry: 2})))
 
 	rows := map[claim.Role]PhaseRow{}
 	var tester Run
@@ -76,11 +65,8 @@ func TestARootArchitectEntryIsHeldOnItsPhasesRowAsAPhaseWorkersIsOnItsRun(t *tes
 		t.Fatalf("the tester's run = entry %d, task %q, started at %s; want entry 2 carrying %q, started at %s",
 			tester.Entry.Entry, tester.Entry.Task, tester.StartedAt, testerTask, raised)
 	}
-	// standsOn is the entry each role stands on: the architect's row's, the tester's run's.
 	standsOn := map[claim.Role]int64{claim.RoleArchitect: architect.Entry, claim.RoleTester: tester.Entry.Entry}
 
-	// The two roles are read through one statement, and the architect's run answers as the
-	// tester's does: its claim, and the entry that claim was queued a task of.
 	assertOwed := func(what string, wantArchitect, wantTester bool) {
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {
@@ -109,15 +95,11 @@ func TestARootArchitectEntryIsHeldOnItsPhasesRowAsAPhaseWorkersIsOnItsRun(t *tes
 	}
 	assertOwed("as the fixture wrote them", true, false)
 
-	// The entry the architect's claim is queued is what closes that difference, as it is for a
-	// phase worker: queue it the work of the entry its row names and it holds its work.
-	must(t, st.PutClaim(ctx, supervise.Claim{Token: architectToken, Project: issue.Project, Tree: issue.Tree,
+	must(t, claimWritten(st.PutClaim(ctx, supervise.Claim{Token: architectToken, Project: issue.Project, Tree: issue.Tree,
 		Issue: issue.Key, Role: claim.RoleArchitect, Generation: issue.Generation, State: supervise.StateWorking,
-		GivenEntry: 3, ServedEntry: 2}))
+		GivenEntry: 3, ServedEntry: 2})))
 	assertOwed("once the architect's claim was queued entry 3's task", false, false)
 
-	// The entry its worker took is the claim's own record of the turn that confirmed that task,
-	// and it is read back for the architect as for the tester.
 	claims, err := testpg.ClaimSnapshot(ctx, st, issue.Project)
 	must(t, err)
 	served := map[claim.Token]supervise.Claim{}
@@ -133,13 +115,8 @@ func TestARootArchitectEntryIsHeldOnItsPhasesRowAsAPhaseWorkersIsOnItsRun(t *tes
 	}
 }
 
-// A root architect's row keeps the wait a person answered where the resume of that answer raised
-// its entry (PhaseRow.EntryAwaiting), which the sweep's send of the entry again renders at its
-// send. The record holds it as it holds the task: written with the row and read back with it,
-// each moment as the same instant, and taken away by a put that carries none. A re-admission
-// clears it with the task (Store.ClearGeneration and ClearTreeGeneration, which the workflow
-// engine calls with its forget for the kept decisions), and workflow's clear tests read it.
 func TestTheArchitectEntryWaitRoundTrips(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

@@ -38,15 +38,13 @@ func (s *server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Req
 	}
 	for key := range held {
 		switch key {
-		case "run", "lines", "write_recipients": // The keyed layer refreshes recipients separately.
+		case "run", "lines", "write_recipients":
 		default:
 			writeGoingRunNotFound(w, r)
 			return false
 		}
 	}
 	if len(lines) == 0 {
-		// An empty receipt names no effect, including when the original write
-		// omitted effects its caller could not see.
 		return true
 	}
 	plans, rowNumbers := make([]int32, len(lines)), make([]int32, len(lines))
@@ -66,8 +64,6 @@ func (s *server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Req
 }
 
 func storedGoingReversalVisible(ctx context.Context, reader *planBackend, run string, held json.RawMessage, plans, rowNumbers []int32) (bool, error) {
-	// A run can have effects the original reply omitted. Look up only the
-	// rows in that reply, in the newest-first order used by undoGoingEffects.
 	rows, err := reader.q.Query(ctx, `select plan, row, effect, reversal
 		from going_plan_landings where run_id = $1::uuid and (plan, row) in
 		(select held.plan, held.row from unnest($2::integer[], $3::integer[]) as held(plan, row))
@@ -112,8 +108,6 @@ func storedGoingReversalVisible(ctx context.Context, reader *planBackend, run st
 	return true, nil
 }
 
-// appendGoingReversalTargets uses the landed fields, not the proposed plan or
-// the current issue links. A receipt can report a field even if Undo kept it.
 func appendGoingReversalTargets(keys []string, l goingplan.Landing, receipt *goingplan.UndoLine) ([]string, bool) {
 	effect := l.Effect
 	if effect == nil || effect.Item == "" || receipt == nil || receipt.Plan != l.Plan || receipt.Row != l.Row ||
@@ -121,7 +115,7 @@ func appendGoingReversalTargets(keys []string, l goingplan.Landing, receipt *goi
 		return nil, false
 	}
 	switch effect.Kind {
-	case "create", "claim", "field": // These are the issue effects the write routes record.
+	case "create", "claim", "field":
 	case "suggestion":
 		if effect.Artifact == "" || effect.Comment == "" || len(effect.Fields) != 1 || effect.Fields[0] != "suggestion" {
 			return nil, false
@@ -236,7 +230,6 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 		return out, err
 	}
 	if len(keys) != 0 {
-		// A later row may have blocked while access to an earlier issue, link or document changed.
 		reader, err := s.goingPlanReader(ctx, pool, person)
 		if err != nil {
 			return out, err
@@ -274,9 +267,6 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			id, l.Plan, l.Row).Scan(&saved)
 		return saved, err
 	}
-	// Each caller walks the same newest-first order, and cannot pass a row
-	// until its receipt commits or the row is hidden. Take the run's existing
-	// write lock on the canonical transaction, not on a second connection.
 	prepare := func(ctx context.Context, tx pgx.Tx) error {
 		if err := lockGoingWrites(ctx, tx, id); err != nil {
 			return err
@@ -324,8 +314,6 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			if err := goingplan.KeepReversal(ctx, tx, id, l, line); err != nil {
 				return err
 			}
-			// The owner lock, the canonical write and the receipt write can
-			// wait. Recheck authority before committing any of them.
 			if err := s.confirmGoingSignInOn(ctx, tx, signIn); err != nil {
 				return err
 			}
@@ -433,8 +421,6 @@ func goingEffectVisible(ctx context.Context, reader *planBackend, effect *goingp
 	return err
 }
 
-// The receipt already checked issue and link visibility in bulk. A suggestion
-// also names a particular live document, not just its containing issue.
 func goingReversalArtifactVisible(ctx context.Context, reader *planBackend, effect *goingplan.Effect) (bool, error) {
 	if effect.Kind != "suggestion" {
 		return true, nil

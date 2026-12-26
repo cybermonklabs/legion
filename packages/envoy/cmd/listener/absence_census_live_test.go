@@ -34,9 +34,6 @@ func censusMetric(body, name string) (float64, bool) {
 	return 0, false
 }
 
-// The actual /metrics of two listener processes reports one owner and one aggregate. The
-// surviving process takes over after the owner stops, reads the records through its existing
-// known-session watcher and keeps the count; a restarted listener exports no second aggregate.
 func TestTwoListenerCensusesExportOneAggregateAcrossAnOwnerRestart(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{
@@ -50,7 +47,7 @@ func TestTwoListenerCensusesExportOneAggregateAcrossAnOwnerRestart(t *testing.T)
 	first.waitHealthy(t)
 	second.waitHealthy(t)
 	const sessionID = "census_actual_surface"
-	postListener(t, first.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch"))
+	registerAsTheClientDoes(t, first.port, consumerRegistration(sessionID, "epoch"))
 	if status, _ := callListener(t, first.port, http.MethodPost, "/v1/interests/subscribe", `{}`); status != http.StatusBadRequest {
 		t.Fatalf("an invalid registration answered %d, want 400", status)
 	}

@@ -36,10 +36,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// barrierRig is one cloned database whose pool's transactions take testpg.Project's barrier, with
-// the outbox and the workflow runtime the writer rows call, each built from that pool alone. A
-// writer that takes the barrier waits on it before it runs a statement of its body, so the rows
-// on this rig need no state beyond what each writer reads before its transaction.
 type barrierRig struct {
 	st     *store.Store
 	pool   *store.Pool
@@ -58,15 +54,11 @@ func newBarrierRig(t *testing.T) *barrierRig {
 	}
 }
 
-// writerRow is one writer that takes the barrier: prepare builds what the writer reads before its
-// transaction and answers a pool of the writer's database and the call of the writer, which the
-// test makes once with the barrier held and once, on a fresh prepare, with none.
 type writerRow struct {
 	name    string
 	prepare func(t *testing.T) (*store.Pool, func(context.Context) error)
 }
 
-// onBarrierRig is the row of write called on a fresh barrierRig, after setup where set.
 func onBarrierRig(name string, setup func(*testing.T, *barrierRig), write func(context.Context, *barrierRig) error) writerRow {
 	return writerRow{name: name, prepare: func(t *testing.T) (*store.Pool, func(context.Context) error) {
 		rig := newBarrierRig(t)
@@ -77,23 +69,16 @@ func onBarrierRig(name string, setup func(*testing.T, *barrierRig), write func(c
 	}}
 }
 
-// withWorkflowEngine gives rig's workflow runtime an engine: recoverLateCounts opens no transaction
-// without one, and waitHolds' body calls it once the barrier is taken.
 func withWorkflowEngine(_ *testing.T, rig *barrierRig) {
 	rig.w.engine = workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 }
 
-// withWorkflowCore gives rig's workflow runtime an engine over the runtime's own workflow core
-// (workflowCore), as openWorkflow builds the daemon's, so the runtime holds the core's runner on its
-// pool, which the owed delivery and the core-point lane apply through.
 func withWorkflowCore(_ *testing.T, rig *barrierRig) {
 	rig.w.engine = workflow.New(rig.w.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), rig.w.workflowCore)
 }
 
-// onOwner is the row of an owner of success work (commit_outcome_owners_test.go), run once over
-// its rig, whose pool no fault cuts holds the barrier.
 func onOwner(name string, open func(*testing.T) *ownerRig) writerRow {
 	return writerRow{name: name, prepare: func(t *testing.T) (*store.Pool, func(context.Context) error) {
 		rig := open(t)
@@ -101,10 +86,6 @@ func onOwner(name string, open func(*testing.T) *ownerRig) writerRow {
 	}}
 }
 
-// inRunnerStandIn runs write in a transaction of rig's pool that stands for one the runner opened
-// (treelock.Held.MarkRunner) and has taken nothing yet: the shape of a *Tx helper's caller, whose
-// take of the barrier (treelock.Ensure) is then the helper's own. A plain transaction is refused
-// that take (treelock.ErrNotRunner); the helpers' production callers have their own rows.
 func inRunnerStandIn(ctx context.Context, rig *barrierRig, write func(context.Context, pgx.Tx) error) error {
 	return store.Transact(pg.InClass(ctx, pg.ClassFacts), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		treelock.HeldOf(ctx).MarkRunner()
@@ -112,7 +93,6 @@ func inRunnerStandIn(ctx context.Context, rig *barrierRig, write func(context.Co
 	})
 }
 
-// inPlainTransaction runs write in a plain transaction of rig's pool, which takes no barrier.
 func inPlainTransaction(ctx context.Context, rig *barrierRig, write func(context.Context, pgx.Tx) error) error {
 	return store.Transact(pg.InClass(ctx, pg.ClassFacts), rig.pool, write)
 }
@@ -120,8 +100,6 @@ func inPlainTransaction(ctx context.Context, rig *barrierRig, write func(context
 var barrierClaim = supervise.Claim{Token: claim.Token("barrier-claim"), Project: testpg.Project, Tree: "TEST-1", Issue: "TEST-1",
 	Role: claim.RoleImplementer, Generation: 1, TreeEpoch: 1}
 
-// barrierConsumers opens this test's own durable consumers of an in-process stream over pool, for
-// CAPTURE's issues and acme/widgets, and answers the stream's JetStream too.
 func barrierConsumers(t *testing.T, pool *store.Pool) (jetstream.JetStream, *intake.Consumers) {
 	t.Helper()
 	conn := testnats.Connect(t, workflowNATS(t))
@@ -141,8 +119,6 @@ func barrierConsumers(t *testing.T, pool *store.Pool) (jetstream.JetStream, *int
 	return js, consumers
 }
 
-// consumeUntil runs consumers with handlers until handled closes, the fact handled, or ctx ends,
-// and answers the run's error, a run its own stop ended aside.
 func consumeUntil(ctx context.Context, consumers *intake.Consumers, handled <-chan struct{}, handlers ...intake.Handler) error {
 	run, stop := context.WithCancel(ctx)
 	defer stop()
@@ -165,11 +141,6 @@ func consumeUntil(ctx context.Context, consumers *intake.Consumers, handled <-ch
 	}
 }
 
-// checksThroughTheConsumer is the row of a GitHub checks settlement published to the stream, as
-// Envoy relays GitHub's check report (intake/testdata/github/checks.json), which the consumer
-// decodes and applies (intake.ApplyFact) before its handler sees it. The settlement names
-// CAPTURE-1's recorded pull request acme/widgets#7: one of a pull request the daemon does not
-// record is acknowledged with no transaction.
 func checksThroughTheConsumer(t *testing.T) (*store.Pool, func(context.Context) error) {
 	t.Helper()
 	pool := testpg.CloneStore(t, "legion_writer_barrier").Pool()
@@ -217,10 +188,6 @@ func checksThroughTheConsumer(t *testing.T) (*store.Pool, func(context.Context) 
 	return pool, func(ctx context.Context) error { return consumeUntil(ctx, consumers, handled, handler) }
 }
 
-// duplicateThroughTheConsumer is the row of a Dispatch event delivered again after its fact
-// applied: its id is already in processed_events, so the consumer keeps the duplicate's bookkeeping
-// (intake's recordDuplicate) and runs no handler. The fact is handled once the Dispatch consumer's
-// acknowledged floor passes the event.
 func duplicateThroughTheConsumer(t *testing.T) (*store.Pool, func(context.Context) error) {
 	t.Helper()
 	pool := testpg.CloneStore(t, "legion_writer_barrier").Pool()
@@ -252,12 +219,8 @@ func duplicateThroughTheConsumer(t *testing.T) (*store.Pool, func(context.Contex
 	}
 }
 
-// listenerOK is a publisher that takes every publish, as the listener's 200 does.
 func listenerOK() outboxNotices { return &outboxPublisher{} }
 
-// refusedNoReaderNotice is the row of the architect's notice of a pod no path can read whose
-// message the listener refused for the message itself: its run finishes it with the end of the
-// store's record of that read (endRefusedNoReader).
 func refusedNoReaderNotice(t *testing.T) (*store.Pool, func(context.Context) error) {
 	t.Helper()
 	runner, id, _ := queueNoReaderNotice(t, newListenerStandIn(t, 413, listenerTooLarge))
@@ -268,8 +231,6 @@ func refusedNoReaderNotice(t *testing.T) (*store.Pool, func(context.Context) err
 	return runner.pool, func(ctx context.Context) error { return runner.runRow(ctx, queued) }
 }
 
-// deliveredConflictNotice is the row of the merge-conflict notice to LEGION-208's tester, taken by
-// the listener, whose finish runs once its publish is answered (conflictRoleMessage's end).
 func deliveredConflictNotice(t *testing.T) (*store.Pool, func(context.Context) error) {
 	t.Helper()
 	runner, id, _ := queueConflictNoticeOn(t, listenerOK())
@@ -280,8 +241,6 @@ func deliveredConflictNotice(t *testing.T) (*store.Pool, func(context.Context) e
 	return runner.pool, func(ctx context.Context) error { return runner.runRow(ctx, queued) }
 }
 
-// closeWaitWithWithdrawal is the row of close-wait.md's upload for LEGION-208 whose stored wait
-// holds a withdrawal, which the row takes out once the upload succeeds (closeWaitPublish).
 func closeWaitWithWithdrawal(t *testing.T) (*store.Pool, func(context.Context) error) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -298,23 +257,16 @@ func closeWaitWithWithdrawal(t *testing.T) (*store.Pool, func(context.Context) e
 	return pool, func(ctx context.Context) error { return runner.execute(ctx, row) }
 }
 
-// noReaderRecord is the rig of LEGION-1's pod no path can read with its two notices queued
-// (newNoReaderReholdRig), whose architect claim works on ses_arch.
 func noReaderRecord(t *testing.T, write func(context.Context, *testing.T, *noReaderReholdRig) error) (*store.Pool, func(context.Context) error) {
 	t.Helper()
 	rig := newNoReaderReholdRig(t, false, nil)
 	return rig.pool, func(ctx context.Context) error { return write(ctx, t, rig) }
 }
 
-// pauseThroughTheService is the row of the project's pause as the operator's route makes it, through
-// the pause service (pause.Service.Pause), built with runtime: kubernetes, the idle release on and
-// a wake pacing, which a pause needs (pause.Unavailable).
 func pauseThroughTheService(t *testing.T) (*store.Pool, func(context.Context) error) {
 	t.Helper()
 	r := newPauseRig(t, claim.RoleArchitect)
-	capable := config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}},
-		WorkerWakesPerMinute: 8}
-	service, err := pause.New(pause.Options{Store: r.st, Records: record.NewStore(), Project: "LEGION", Config: capable, Log: quietLogger()})
+	service, err := pause.New(pause.Options{Store: r.st, Records: record.NewStore(), Project: "LEGION", Log: quietLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,21 +276,15 @@ func pauseThroughTheService(t *testing.T) (*store.Pool, func(context.Context) er
 	}
 }
 
-// declinedRelease is the row of the outbox's decline of LEGION-208's release, a workspace check
-// that found a commit origin does not hold (declineRelease).
-func declinedRelease(t *testing.T) (*store.Pool, func(context.Context) error) {
+func leftPodPass(t *testing.T) *ownerRig {
 	t.Helper()
-	r := newPauseRig(t, claim.RoleImplementer)
-	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, supervisor: &supervisor{}, project: "legion",
-		backstop: r.pauses.backstop, now: time.Now, log: quietLogger()}
-	check := record.IssueWorkspaceCheck{Tree: pauseIssue, Role: claim.RoleImplementer}
-	return r.pool, func(ctx context.Context) error {
-		return runner.declineRelease(ctx, pauseIssue, 0, check, true, runner.checkRead(pauseIssue, check, time.Now(), idleRigUnpushed, nil))
-	}
+	rig := newLeftPodRig(t, true)
+	return &ownerRig{db: rig.pool, run: func(*testing.T) error {
+		rig.w.closeLeftPods(context.Background())
+		return nil
+	}}
 }
 
-// followedResolution is the row of the follow of Dispatch's resolution that moves LEGION-400 onto
-// acme/tools (followListing), as the boot's listing asks for it.
 func followedResolution(t *testing.T) (*store.Pool, func(context.Context) error) {
 	t.Helper()
 	r, w, branches := newRuntimeCorrectionRig(t)
@@ -355,18 +301,12 @@ func followedResolution(t *testing.T) (*store.Pool, func(context.Context) error)
 	}
 }
 
-// reconciled is the row of the reconcile of the listing of CAPTURE-1 (newReconcileRig).
 func reconciled(t *testing.T) (*store.Pool, func(context.Context) error) {
 	t.Helper()
 	rig := newReconcileRig(t)
 	return rig.direct, rig.reconcile
 }
 
-// writerRows is one row per writer that takes the barrier, by the categories of R3: each writer
-// through its production caller where it has one, and each *Tx helper in a transaction that stands
-// for its caller's. The two writers an API route calls (the handoff completion and the pod
-// release confirmation) are rows of internal/api's TestEveryRouteWriterTakesTheSharedBarrier,
-// whose server and harness are that package's.
 var writerRows = []writerRow{
 	{name: "intake handler: a GitHub checks fact published to the consumer", prepare: checksThroughTheConsumer},
 	{name: "intake handler: a redelivered applied fact (recordDuplicate)", prepare: duplicateThroughTheConsumer},
@@ -385,10 +325,6 @@ var writerRows = []writerRow{
 		_, err := rig.w.waitHolds(ctx, barrierClaim, supervise.Delivery{})
 		return err
 	}),
-	onBarrierRig("timer: the backstop pass's PodBackstopDue", nil, func(ctx context.Context, rig *barrierRig) error {
-		_, err := intake.ApplyFact(ctx, rig.pool, "backstop", "barrier-backstop", intake.PodBackstopDue{})
-		return err
-	}),
 	onBarrierRig("timer: the owed-pass timer's OwedPass", nil, func(ctx context.Context, rig *barrierRig) error {
 		_, err := intake.ApplyFact(ctx, rig.pool, "owed-pass", "barrier-owed", intake.OwedPass{})
 		return err
@@ -401,9 +337,6 @@ var writerRows = []writerRow{
 			Obligation: record.ObligationRef{Kind: "work", Subject: barrierClaim.Issue, Episode: 1}, Point: "due"})
 	}),
 	{name: "outbox lane: conflictRoleMessage", prepare: deliveredConflictNotice},
-	onBarrierRig("outbox lane: endMergeForwardAsk", nil, func(ctx context.Context, rig *barrierRig) error {
-		return rig.runner.endMergeForwardAsk(ctx, record.OutboxRow{ID: 1, Issue: "TEST-1"}, record.MergeForwardMessage{}, "barrier-token", false, 0, nil)
-	}),
 	onBarrierRig("outbox lane: dropHandover", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.runner.dropHandover(ctx, "TEST-1", record.StatusWrite{})
 	}),
@@ -429,12 +362,10 @@ var writerRows = []writerRow{
 	}},
 	{name: "outbox lane: the finish of a refused no-reader notice (endRefusedNoReader)", prepare: refusedNoReaderNotice},
 	onOwner("outbox lane: checkLeftPodWorkspace", leftPodCloseOwner),
-	{name: "outbox lane: declineRelease", prepare: declinedRelease},
-	onOwner("outbox lane: cancelRelease", releaseCancelOwner),
 	onBarrierRig("repository cache: refreshLive", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.refreshLive(ctx)
 	}),
-	onOwner("store: ReleaseIdleIssue, through the idle pass", idleReleaseOwner),
+	onOwner("store: ReleaseIdleIssue, through the left pod close", leftPodPass),
 	onBarrierRig("store: ReleaseIdleIssueTx in its caller's transaction", nil, func(ctx context.Context, rig *barrierRig) error {
 		return inRunnerStandIn(ctx, rig, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := rig.st.ReleaseIdleIssueTx(ctx, tx, testpg.Project, "TEST-1", func(pods.IdleView) (store.IdleReleaseMark, error) {
@@ -447,25 +378,12 @@ var writerRows = []writerRow{
 		_, err := rig.st.DeclinePodReplacement(ctx, testpg.Project, "TEST-1", store.IdleReleaseDecline{At: time.Now(), Role: claim.RoleImplementer, Reason: pods.DeclineUnpushedWork})
 		return err
 	}),
-	onBarrierRig("store: the issue release", nil, func(ctx context.Context, rig *barrierRig) error {
-		_, err := rig.st.IssueRelease(ctx, testpg.Project, store.IssueReleased{Issue: "TEST-1", Tree: "TEST-1", IssueGeneration: 1, TreeGeneration: 1, Row: 1},
-			func(string) bool { return false })
-		return err
-	}),
 	onBarrierRig("store: the suspend", nil, func(ctx context.Context, rig *barrierRig) error {
 		_, err := rig.st.IssueSuspension(ctx, testpg.Project, store.IssueClose{Issue: "TEST-1", Tree: "TEST-1", IssueGeneration: 1, TreeGeneration: 1, Row: 1},
 			func(string) bool { return false })
 		return err
 	}),
 	{name: "store: Pause, through the pause service", prepare: pauseThroughTheService},
-	onBarrierRig("store: cancelIssueRelease", nil, func(ctx context.Context, rig *barrierRig) error {
-		_, err := rig.st.CancelIssueRelease(ctx, testpg.Project, "TEST-1",
-			func(claim.Token, claim.Role, store.IssueRun, store.DroppedWake) (store.IdleReleaseRow, error) {
-				return store.IdleReleaseRow{}, nil
-			},
-			func(string) bool { return false }, store.ReleaseCancelPause{At: time.Now()})
-		return err
-	}),
 	onBarrierRig("store: ReopenTreeForRetro", func(t *testing.T, rig *barrierRig) {
 		t.Helper()
 		if _, err := rig.st.OpenTreeLifecycle(context.Background(), testpg.Project, "TEST-1", treelifecycle.AuthorityOperator); err != nil {
@@ -487,7 +405,7 @@ var writerRows = []writerRow{
 		return err
 	}),
 	onBarrierRig("store: UsePodReleaseConfirmation", nil, func(ctx context.Context, rig *barrierRig) error {
-		_, err := rig.st.UsePodReleaseConfirmation(ctx, testpg.Project, "TEST-1", "pod-1", 1, store.PodReleaseIdleRelease, time.Now())
+		_, err := rig.st.UsePodReleaseConfirmation(ctx, testpg.Project, "TEST-1", "pod-1", 1, store.PodReleaseLeftPodClose, time.Now())
 		return err
 	}),
 	onBarrierRig("store: EndNoReaderNoticeTx in its caller's transaction", nil, func(ctx context.Context, rig *barrierRig) error {
@@ -499,12 +417,6 @@ var writerRows = []writerRow{
 	onBarrierRig("store: ReopenNoReaderNoticeTx in its caller's transaction", nil, func(ctx context.Context, rig *barrierRig) error {
 		return inRunnerStandIn(ctx, rig, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := store.ReopenNoReaderNoticeTx(ctx, tx, 1)
-			return err
-		})
-	}),
-	onBarrierRig("store: NoteConfirmedIssueReleaseTx in its caller's transaction", nil, func(ctx context.Context, rig *barrierRig) error {
-		return inRunnerStandIn(ctx, rig, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := store.NoteConfirmedIssueReleaseTx(ctx, tx, testpg.Project, "TEST-1", 1, store.PauseStopFence{Pod: "pod-1"})
 			return err
 		})
 	}),
@@ -542,11 +454,6 @@ var writerRows = []writerRow{
 	{name: "boot: the reconcile", prepare: reconciled},
 }
 
-// TestEveryTreeWriterTakesTheSharedBarrier holds the project barrier exclusive and calls each
-// writer on a tree no other transaction holds: the writer's transaction waits behind the holder,
-// so it takes part in the barrier whatever its tree key does. Its control, for each row, is the
-// same writer with no barrier held, which returns at once; and a plain transaction, which takes
-// no barrier, is answered as one that does not wait, so the check can fail.
 func TestEveryTreeWriterTakesTheSharedBarrier(t *testing.T) {
 	t.Parallel()
 	t.Run("control: a plain transaction does not wait", func(t *testing.T) {

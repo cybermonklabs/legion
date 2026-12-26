@@ -16,23 +16,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// releasePodRuntime is a runtime that runs pods, as the Kubernetes runtime does: the fake runtime,
-// with pods as the project's pods it gives the release (runtime.ProjectPods).
 type releasePodRuntime struct {
 	*fake.Runtime
 	*releasePods
 }
 
-// PodWorkspaceWork is the pods' launcher read, which the fake runtime declares too.
-func (r releasePodRuntime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	return r.releasePods.PodWorkspaceWork(ctx, issue, allHeads, mergedHeads)
+func (r releasePodRuntime) PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	return r.releasePods.PodWorkspaceWork(ctx, issue, mergedHeads)
 }
 
-// A daemon of a runtime that runs pods and no workflow — its configuration names no dispatch_url,
-// so serve builds its release with no workflow (newProjectReleaser) — refuses the release, a dry
-// run included, through the operator's route: 409 PROJECT_RELEASE_NO_WORKFLOW with the sentence
-// that says why, before anything of it acts. No release is recorded, no Sandbox is listed, read or
-// deleted, and the mark is not set, so the daemon goes on starting what it starts.
 func TestProjectReleaseRefusesADaemonThatRunsNoWorkflow(t *testing.T) {
 	t.Parallel()
 	st := outboxTreeStore(t, isolatedOutboxPool(t))

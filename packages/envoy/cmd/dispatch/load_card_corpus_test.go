@@ -22,9 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// writeLoadPlan writes steps as the plan load-card-corpus reads, one JSON object a line.
 func writeLoadPlan(t *testing.T, steps []any) string {
 	t.Helper()
 	var plan bytes.Buffer
@@ -41,8 +41,6 @@ func writeLoadPlan(t *testing.T, steps []any) string {
 	return path
 }
 
-// loadPlanDocument is the plan's statements that make document id under issue <project>-1: its
-// project, its issue and its row.
 func loadPlanDocument(project, id string) []any {
 	return []any{
 		map[string]string{"sql": `insert into projects (key, name, default_assignee) values ('` + project + `', 'Card', 'card-questions@example.test')`},
@@ -53,10 +51,6 @@ func loadPlanDocument(project, id string) []any {
 	}
 }
 
-// load-card-corpus writes each version a plan names through the accessor (versions.Insert), at
-// the plan's number and time, with the schema version its own text needs (pmdoc.DocumentSince of
-// the tree it parses to), as the server's own writers record it.
-//
 //nolint:paralleltest // the command installs pmdoc's process-wide block schema from the store.
 func TestLoadCardCorpusWritesEachVersionThroughTheAccessorInOneTransaction(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))
@@ -142,30 +136,182 @@ func TestLoadCardCorpusWritesEachVersionThroughTheAccessorInOneTransaction(t *te
 	}
 }
 
-// load-card-corpus runs each statement of the plan as one insert, update or delete inside the
-// plan's transaction, once Postgres has explained it, and only its version steps write a version.
-// A step Postgres will not explain (COPY, transaction control, TRUNCATE, ANALYZE, more than one
-// command, a relation it cannot find) is refused before it runs, and a sequence it names keeps its
-// value; a step of another kind, a statement that writes a version table and a load whose session
-// counts no writes are refused after; in each, nothing of the plan is written. A commit whose
-// answer is an error, and a step whose reply is lost, exit 3, since the database may then hold
-// part of the plan; and a statement that only names a version table in a string literal, as a
-// production document's text may, loads.
-//
+func TestLoadedPlanRunStartsFollowVersionNumbers(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	const document = "5b0c1a3e-8d4f-4c41-9a51-2f6d3c7e9a10"
+	const first = ":::plan_task{#review steps=\"tester\"}\nReview the first draft.\n:::\n"
+	const second = ":::plan_task{#review steps=\"tester\"}\nReview the second draft.\n:::\n"
+	at := time.Date(2026, time.December, 19, 10, 0, 0, 0, time.UTC)
+	plan := append(loadPlanDocument("CARD", document),
+		map[string]any{"version": map[string]any{"artifact_id": document, "number": 2, "markdown": second, "created_at": at.Add(time.Hour)}},
+		map[string]any{"version": map[string]any{"artifact_id": document, "number": 1, "markdown": first, "created_at": at}},
+	)
+	steps, err := readLoadPlan(writeLoadPlan(t, plan))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := testwait.Context(t)
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, loaded, err := runLoadPlan(ctx, tx, steps); err != nil || loaded != 2 {
+		t.Fatalf("load the two plan versions: loaded %d, error %v", loaded, err)
+	}
+	got := migrateRead[string](t, db, `
+		select jsonb_object_agg(v.number, to_jsonb(f)->'task_run_starts')::text
+		from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1`, document)
+	const want = `{"1": {"review": 1}, "2": {"review": 1}}`
+	if got != want {
+		t.Fatalf("loaded task run starts %s, want %s", got, want)
+	}
+}
+
+func TestIncrementalCorpusLoadContinuesTheReadableRunAfterAnUnreadableVersion(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	ctx := testwait.Context(t)
+	const document = "5b0c1a3e-8d4f-4c41-9a51-2f6d3c7e9a10"
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+	const malformed = ":::unknown\nThe plan_task history cannot be parsed.\n:::\n"
+	created := time.Now().UTC().Format(time.RFC3339Nano)
+	version := func(number int, markdown string) any {
+		return map[string]loadPlanVersion{"version": {ArtifactID: document, Number: number, Markdown: markdown, CreatedAt: created}}
+	}
+	load := func(plan []any, want int) {
+		t.Helper()
+		steps, err := readLoadPlan(writeLoadPlan(t, plan))
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := db.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(conn.Release)
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		if _, loaded, err := runLoadPlan(ctx, tx, steps); err != nil || loaded != want {
+			t.Fatalf("loaded %d versions, want %d: %v", loaded, want, err)
+		}
+	}
+	load(append(loadPlanDocument("CARD", document), version(1, task), version(2, malformed), version(3, task)), 3)
+	load([]any{version(4, task)}, 1)
+	got := migrateRead[string](t, db, `
+		select jsonb_object_agg(v.number, f.task_run_starts)::text
+		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1`, document)
+	const want = `{"1": {"review": 1}, "2": null, "3": {"review": 3}, "4": {"review": 3}}`
+	if got != want {
+		t.Fatalf("starts after the second load = %s, want %s", got, want)
+	}
+}
+
+func TestLoadedPlanLeavesUnreadableMarkerlessVersionForStartup(t *testing.T) {
+	t.Parallel()
+	const document = "5b0c1a3e-8d4f-4c41-9a51-2f6d3c7e9a10"
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+	const malformed = ":::unknown\nHistorical content.\n:::\n"
+	for _, fixture := range []struct {
+		name       string
+		initial    []string
+		additional []string
+		want       string
+	}{
+		{
+			name:    "one import with a malformed middle version",
+			initial: []string{task, malformed, task},
+			want:    `{"1": {"review": 1}, "2": null, "3": {"review": 3}}`,
+		},
+		{
+			name:       "a later import turns a taskless history into a plan",
+			initial:    []string{"A draft.\n", malformed},
+			additional: []string{task},
+			want:       `{"1": {}, "2": null, "3": {"review": 3}}`,
+		},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			db := storetest.Open(t)
+			ctx := testwait.Context(t)
+			created := time.Now().UTC().Format(time.RFC3339Nano)
+			load := func(plan []any, start int, texts []string) {
+				t.Helper()
+				for index, text := range texts {
+					plan = append(plan, map[string]loadPlanVersion{
+						"version": {ArtifactID: document, Number: start + index, Markdown: text, CreatedAt: created},
+					})
+				}
+				steps, err := readLoadPlan(writeLoadPlan(t, plan))
+				if err != nil {
+					t.Fatal(err)
+				}
+				conn, err := db.Pool.Acquire(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(conn.Release)
+				tx, err := conn.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+				if _, loaded, err := runLoadPlan(ctx, tx, steps); err != nil || loaded != len(texts) {
+					t.Fatalf("loaded %d versions, want %d: %v", loaded, len(texts), err)
+				}
+			}
+			load(loadPlanDocument("CARD", document), 1, fixture.initial)
+			if len(fixture.additional) != 0 {
+				if got := migrateRead[string](t, db, `
+					select f.task_run_starts::text
+					from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+					where v.artifact_id = $1 and v.number = 2`, document); got != `{}` {
+					t.Fatalf("version 2 in the taskless history has map %s, want {}", got)
+				}
+				load(nil, len(fixture.initial)+1, fixture.additional)
+			}
+
+			got := migrateRead[string](t, db, `
+				select jsonb_object_agg(v.number, f.task_run_starts)::text
+				from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+				where v.artifact_id = $1`, document)
+			if got != fixture.want {
+				t.Errorf("loaded task run starts %s, want %s", got, fixture.want)
+			}
+
+			env := stepEnvironment(t, db)
+			delete(env, "DISPATCH_MIGRATE_STEP")
+			p := stepProcess(t, db, env)
+			waitReadyz(t, p)
+			var reported []string
+			for _, line := range strings.Split(p.Output.String(), "\n") {
+				if strings.Contains(line, "ERROR") && strings.Contains(line, "artifact="+document) {
+					reported = append(reported, line)
+				}
+			}
+			if len(reported) != 1 || !strings.Contains(reported[0], "version=2") {
+				t.Errorf("startup should report unreadable version 2 once, got %q", reported)
+			}
+		})
+	}
+}
+
 //nolint:paralleltest // the command installs pmdoc's process-wide block schema from the store.
 func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))
 	ctx := context.Background()
 	database := storetest.Open(t)
 	databaseURL := database.Pool.Config().ConnString()
-	// A plan step of DDL is refused, so the deferred constraint the commit-error row's insert breaks
-	// at commit is the database's before the plan runs.
 	if _, err := database.Pool.Exec(ctx, `create table load_deferred (x int unique deferrable initially deferred)`); err != nil {
 		t.Fatalf("make the table whose constraint is checked at commit: %v", err)
 	}
 	text := "# Pager\n\nThe night watch hands the pager over.\n"
 	sql := func(statement string) any { return map[string]string{"sql": statement} }
-	// plan is the statements that make the row's document and its project, then more.
 	plan := func(project, document string, more ...any) []any {
 		return append(loadPlanDocument(project, document), more...)
 	}
@@ -176,18 +322,13 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 	const lost = `insert into projects (key, name, default_assignee) values ('LSTB', 'Lost', 'a@example.test')`
 	for _, row := range []struct {
 		name, project, document string
-		// steps is the row's plan, built from its project and document alone.
-		steps func(project, document string) []any
-		// loseReplyTo sends the load through a proxy that drops the reply to this statement.
-		loseReplyTo string
-		// trackCountsOff turns track_counts off for the load's session.
-		trackCountsOff bool
-		// sequence names a sequence whose value the load must leave as it found it.
-		sequence string
-		code     int
-		says     []string
-		// kept is how many of the plan's projects, documents and versions the database holds after it.
-		kept [3]int
+		steps                   func(project, document string) []any
+		loseReplyTo             string
+		trackCountsOff          bool
+		sequence                string
+		code                    int
+		says                    []string
+		kept                    [3]int
 	}{
 		{
 			name: "a statement whose relation does not exist", project: "ERR", document: "2f4a6c8e-1b3d-4f5a-9c7e-0d2f4a6c8e1b",
@@ -203,7 +344,6 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 			code: 1, says: []string{"step 4, a statement: its explain failed, so it did not run: ERROR: cannot insert multiple commands into a prepared statement"},
 		},
 		{
-			// Through the simple protocol, an EXPLAIN of this step would run its commit.
 			name: "an insert and a commit in one step", project: "ICM", document: "4b6d8f0a-3c5e-4a7b-9d0f-2a4c6e8b0d3f",
 			steps: func(p, d string) []any {
 				return plan(p, d, version(d, 1), sql(`insert into projects (key, name, default_assignee) values ('ICMB', 'Two', 'a@example.test'); commit`))
@@ -236,8 +376,6 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 			code:  1, says: []string{`step 5, a statement: its explain failed, so it did not run: ERROR: syntax error at or near "savepoint"`},
 		},
 		{
-			// The truncate would take the version's form row and reset the transaction's count of the
-			// table, so the forged row the next step inserts would read as the version's own.
 			name: "a truncate step", project: "TRN", document: "0d2b4f6a-9e1c-4a5d-8f0b-2c4d6e8a0b19",
 			steps: func(p, d string) []any {
 				return plan(p, d, version(d, 1), sql(`truncate artifact_version_forms`),
@@ -247,14 +385,11 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 			code: 1, says: []string{`step 5, a statement: its explain failed, so it did not run: ERROR: syntax error at or near "truncate"`},
 		},
 		{
-			// A COPY from the client waits for copy data, which the loader never sends.
 			name: "a copy from stdin step", project: "CPY", document: "5c7e9a1b-4d6f-4b8c-8a0e-3c5e7a9b1d4f",
 			steps: func(p, d string) []any { return plan(p, d, version(d, 1), sql(`copy load_deferred from stdin`)) },
 			code:  1, says: []string{`step 5, a statement: its explain failed, so it did not run: ERROR: syntax error at or near "copy"`},
 		},
 		{
-			// Prefixed with a bare `explain `, this step would be EXPLAIN ANALYZE, which runs the setval,
-			// and no rollback undoes a sequence's move.
 			name: "an analyze step", project: "ANL", document: "8e0a2c4d-7f9b-4d1e-9c3a-6e8f0a2c4d7b",
 			steps: func(p, d string) []any {
 				return plan(p, d, version(d, 1), sql(`analyze select setval('merge_window_queue_requests', 42)`))
@@ -329,7 +464,6 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 					t.Fatalf("parse the test database's URL: %v", err)
 				}
 				query := target.Query()
-				// No space after -c: pgx reads the + that Encode writes for a space as a +.
 				query.Set("options", "-ctrack_counts=off")
 				target.RawQuery = query.Encode()
 				loadURL = target.String()
@@ -345,7 +479,6 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 			if row.sequence != "" {
 				sequenceBefore = sequenceValue()
 			}
-			// A step that hangs fails the row at this deadline rather than holding the test.
 			rowCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
 			var out, errOut bytes.Buffer
@@ -378,12 +511,6 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 	}
 }
 
-// loseReplyTo starts a proxy to the Postgres server databaseURL names and answers the URL that
-// reaches the server through it. The proxy passes each connection through, but once a client sends
-// statement in a Parse message, as load-card-corpus sends a plan's statement, it drops what the
-// server sends from then on and, once the server is ready for the next query, so the statement has
-// run, closes the client's connection: the statement takes effect in the server, and its reply is
-// lost.
 func loseReplyTo(t *testing.T, databaseURL, statement string) string {
 	t.Helper()
 	target, err := url.Parse(databaseURL)
@@ -407,14 +534,11 @@ func loseReplyTo(t *testing.T, databaseURL, statement string) string {
 	proxied := *target
 	proxied.Host = listener.Addr().String()
 	query := proxied.Query()
-	// The proxy reads the protocol's messages, which TLS would hide.
 	query.Set("sslmode", "disable")
 	proxied.RawQuery = query.Encode()
 	return proxied.String()
 }
 
-// passLosingReply carries one connection of loseReplyTo's proxy between client and the server at
-// address.
 func passLosingReply(client net.Conn, address, statement string) {
 	defer func() { _ = client.Close() }()
 	server, err := net.Dial("tcp", address)
@@ -425,8 +549,6 @@ func passLosingReply(client net.Conn, address, statement string) {
 	var losing atomic.Bool
 	answered := make(chan struct{})
 	go func() {
-		// Closing the client once the server's side ends lets a client waiting for the server to
-		// hang up, as pgconn's cancel request does for up to 15 s, see it at once.
 		defer func() {
 			_ = client.Close()
 			close(answered)
@@ -462,7 +584,6 @@ func passLosingReply(client net.Conn, address, statement string) {
 			return
 		}
 		if message[0] == 'P' {
-			// A Parse message's body is the statement's name and its text, each ended by a zero byte.
 			parts := bytes.SplitN(message[5:], []byte{0}, 3)
 			if len(parts) == 3 && string(parts[1]) == statement {
 				losing.Store(true)
@@ -478,8 +599,6 @@ func passLosingReply(client net.Conn, address, statement string) {
 	}
 }
 
-// readPostgresMessage reads one message of the Postgres protocol: a type byte, where typed, then a
-// length that counts itself, then the body. Only the startup message has no type byte.
 func readPostgresMessage(reader *bufio.Reader, typed bool) ([]byte, error) {
 	head := 4
 	if typed {

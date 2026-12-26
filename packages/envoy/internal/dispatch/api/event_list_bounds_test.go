@@ -6,13 +6,6 @@ import (
 	"testing"
 )
 
-// An event list's after and before are positions in its owner's event sequence, and events keeps
-// that sequence in an integer column (events.seq), so a position above its range names no event.
-// Both lists that page by it, an issue's and a project document's, refuse it as they refuse any
-// position that is not one, 400 INVALID_QUERY, and never answer 500, which reads as a fault of the
-// server. It is the class dispatch://INFRA-175 closed for a version number and a delivery attempt
-// (artifacts.go fitsIntegerColumn). The control is the largest position the column holds, which
-// both lists answer 200.
 func TestAnEventPositionAboveTheColumnsRangeIsRefusedNotAFault(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -40,12 +33,6 @@ func TestAnEventPositionAboveTheColumnsRangeIsRefusedNotAFault(t *testing.T) {
 	}
 }
 
-// The same positions on two /api/v2 logs that page by seq, an issue's and a project
-// document's: each refuses an after or a before above the column's range as it refuses any
-// position that is none of its positions, the code its row declares for one (400
-// POSITION_INVALID), and never answers 500. The control is the largest position the column holds:
-// a before there answers 200, and an after there is above the log's last seq, which the row
-// refuses as it always has.
 func TestAnEventPositionAboveTheColumnsRangeIsRefusedNotAFaultUnderV2(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

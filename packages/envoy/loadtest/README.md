@@ -18,7 +18,7 @@ same step before and after its change, and compares the two rows.
 
 | File | What it is |
 | --- | --- |
-| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `seed-polls`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `server-latency`, `codepaths`, `backlog`, `restart-report`, `series-sessions`, `open-docs-day`, `open-docs`, `open-docs-series`, `open-docs-judge`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
+| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `seed-polls`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `server-latency`, `codepaths`, `backlog`, `restart-report`, `route-cost`, `series-sessions`, `open-docs-day`, `open-docs`, `open-docs-series`, `open-docs-judge`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
 | `api.go` | The Dispatch HTTP client, with the request trace that gives the arrival time; the refusal code of a failed answer, whether an answer is an attachment (a stored file's bytes, `isAttachment`), and the class of a connection-level failure; `callRaw` sends a body of any type (a multipart upload), and `callKeyed` and `callRetryKeyed` send a write under an idempotency key |
 | `seed.go` | The seed: 4 projects, 1,000 issues and 8,000 comments through Dispatch's API, and `seed.json` |
 | `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the wait for the outbox, the wait for the block-index backfill, `vacuum analyze`, the commit-time trigger), which `stack.sh seed` and `cluster.sh seed` both run |
@@ -45,6 +45,8 @@ same step before and after its change, and compares the two rows.
 | `loopsessions.go` | The spec loop's own sessions (`loadgen run -unit-starts`): the short-lived unit sessions, one per proposal, and the one driver session, their registrations, heartbeats, exit messages and the four times the delivery join reads a session's life from (Sessions, below) |
 | `backlog.go` | `loadgen backlog`: the publisher of a session backlog, for the listener restart (The listener restart, below) |
 | `restartreport.go` | `loadgen restart-report`: one restart run's backlog times and duplicate verdicts |
+| `routecost.go` | `loadgen route-cost`: the server elapsed-ms p95, request count, 304 count and other non-2xx count of seven reads (four required routes, the comment list and two warm conditional reads), from the step's `dispatch.log` and `meta.json` |
+| `conditionalreads.go` | The `GET-IF` route's conditional read (`sendRoute`): the ETag each reader and URL retained, sent as `If-None-Match` under `User-Agent: dispatch-loadgen-conditional`, and its unmeasured priming before the load, `conditional-prime.json` |
 | `events.go` | The five write kinds, the event mix and each write's plan |
 | `marker.go` | The write marker `lgm<nonce><counter>x`: its format, the run's nonce and the parse that keeps one run's markers |
 | `routes.go` | The route-mix file parser and the request paths |
@@ -56,7 +58,8 @@ same step before and after its change, and compares the two rows.
 | `xactsampler.go` | The 10 ms sampler of `pg_stat_activity` that times how long each Dispatch transaction holds a transaction id (`-xact-interval`) |
 | `pgpoll.go` | The poll loop of the lock probes and the transaction-id hold sampler (`pollPG`) and of the room sampler (`poll`), and the error policy of the probes' reads, which the 5 s sampler shares: failed reads are counted, the first three are logged, and so is their total past three |
 | `live.go` | The dashboard live sockets' reader of `GET /ws/live` event frames, and the live frame latencies |
-| `editors.go` | The browser-editor workload: Yjs peers on the document websocket, the relay latency and the durable-latency probe (Editors, below) |
+| `editors.go` | The browser-editor workload: Yjs peers on the document websocket, the relay latency and the markers the durable-latency probe times (Editors, below) |
+| `durable_probe.go` | The editors' durable-latency probe: each marker's time from its send to the commit of the `doc_updates` row that holds it, read through `commit-trigger.sql`'s copy (Editors, below) |
 | `rooms.go` | The document rooms' measurements: the 100 ms sampler of the connections rooms hold, and the window's readings of the proxy's wire counts, `dispatch_rooms` and `artifact_versions` (Document rooms, below) |
 | `opendocs.go` | `loadgen open-docs`, the open-documents drive: it holds a whole-number multiple of the reading file's documents open on one Dispatch, each of its row's size with its row's sockets, each socket an editor of `editors.go` that types at the drive's rate, and writes `open-docs.json` (Open documents, below) |
 | `opendocs_lines.go` | The document sockets' access lines: the parse of Dispatch's access line; the readers of Cloud Logging (`entries:list`), of the extract file (`-lines`) and of Dispatch's own stderr text (`-access-log`), each of which drops a copied entry; the extract's writer (`-lines-out`); the count of open documents by R1's rule, and a day's `peak.json` |
@@ -74,6 +77,7 @@ same step before and after its change, and compares the two rows.
 | `proxy.go` | The TCP latency proxy toward Postgres, and toward the listener for `--envoy-rtt`, and its wire-count endpoint |
 | `pgwire.go` | The proxy's reading of the Postgres wire protocol: round trips, room work and the timing of version inserts |
 | `tables.go` | `TABLES.md` from one or more `summary.json` files, the pprof tops and the goroutine summary |
+| `hold_check.go` | `TABLES.md`'s store wait parts and the hold check: its three judgments of each step with editors, with their named limits and floors |
 | `cgroup.go` | `loadgen cgroup-merge`: a step's `cgroup.json` from the cluster sampler's `cgroup.jsonl` (cores, working set and per-minute figures per container, and the sampler-gap failure) |
 | `vmsample.go` | `loadgen vm-sample`: one long-lived ssh per virtual machine, each running `vm/sample.sh`, every reading appended to the `cgroup.jsonl` that `cgroup-merge` already merges |
 | `cloudsqlcpu.go` | `loadgen cloudsql-cpu`: a step's Cloud SQL instance CPU and memory over its window, from Cloud Monitoring's `database/cpu/utilization` and `database/memory/total_usage` at their own 60 s alignment, as `cloudsql-cpu.json`. It is where the database's cores and bytes come from when the database is an instance and not a container, and pass criterion (h) reads it. |
@@ -109,6 +113,7 @@ same step before and after its change, and compares the two rows.
 | `commit-trigger.sql` | The commit-time trigger for the delivery latency from commit |
 | `refs-sample-2026-10-27.json` | The reference seed's input: for each of 160 production issues sampled on 2026-10-27, the version count of every member of its references answer. 160 arrays of numbers, no issue key and no name. |
 | `routes-2026-10-26-1719Z.txt` | The default route mix |
+| `routes-conditional.txt` | The default route mix plus two `GET-IF` routes, the issue events and the comment list, for the warm conditional reads `route-cost` reports (Conditional reads, below) |
 | `routes-spec-loop-2026-11-03.txt` | The spec loop's route mix: the seven routes of its driver's reads (Route mix, below) |
 | `routes-spec-loop-sensitivity-2026-11-07.txt` | That mix with its two meaning searches served by the proposal's own comment listing, for INFRA-988's report (The sensitivity mix, below) |
 | `routes-polls.txt` | The polls run's route mix: the question map and the answers poll at ten times production's mean rates (The polls run, below) |
@@ -121,8 +126,9 @@ same step before and after its change, and compares the two rows.
 | `restart-step.sh` | One step whose listener is killed in the middle of the window, and its report (The listener restart, below) |
 | `common.sh` | What the step scripts share, sourced by each: the `LOADTEST_ROOT`, `LOADTEST_SRC` and `LOADTEST_DISPATCH_SRC` paths, the run lock (One run at a time, below), and the setup, start, seed and migration check before a step. The CPU lists' checks (`check_cpu_lists`, which settles the generator's list against the pod's CPU quota with `generator_cpus`, `quota_cpus` and `cpu_quota`, and `check_cpu_affinity`, whose verdict that the pin binds is kept in `$LOADTEST_ROOT/affinity.json` for the rest of the boot; Environment, below), the server list's CPU count (`server_cpu_count`), Dispatch's `GOMAXPROCS` and its refusal (`gomaxprocs`), the refusal a step's `meta.json` gives (`gomaxprocs_refusal`), the wait for a step's window, which a step that ends without one ends at once with its not-run record (`wait_for_window`, `not_run_record`, `window_start`; Acting at a moment of the window, below), and the quiet-box gate before a step (`wait_for_quiet_box`, which reads the box with `box_busy_reading`; A quiet box before each step, Environment, below). Also the replay's download and verify of the manifest's parts, file artifacts of `LOADTEST_REPLAY_ISSUE` (`replay_fetch_parts`, `replay_get_bundle`), which `stack.sh replay-get` and `cluster/cluster.sh replay-prepare` both call |
 | `cmd/webhook-corpus/` | The signed webhook input generator and its `mix` subcommand. It writes 10,000 mixed GitHub/Slack deliveries plus check-run minute templates and a 604,604,194-byte CI-lane volume. Its [README](cmd/webhook-corpus/README.md) gives fixture paths, flags, phase selection and 61-minute replay rules, schema inventory and exclusions, named tests, staging and read-back verification. The committed mix is provisional. An action-labelled session-listener capture is committed, and the production reading remains to be taken. |
-| `*_test.go` | Credential and private-name protection tests. They need no Postgres and no NATS: `cd packages/envoy && go test ./loadtest/` |
+| `*_test.go` | Unit tests, including conditional reads, route-cost reporting, and credential and private-name protection. They need no Postgres and no NATS: `cd packages/envoy && go test ./loadtest/` |
 | `testdata/opendocs/` | Captured, scrubbed fixtures used by credential and private-name protection checks: Cloud Logging and Cloud Monitoring pages and an artifact answer. Its `README.md` gives the capture commands and what the scrub replaced. |
+| `testdata/route-cost/` | The `route-cost` tests' fixtures: access lines of a real stack step on the synthetic seed, priming's 304s among them, the fields of its `meta.json` the reducer reads, a priming window drawn around the real lines, and expected rows computed apart from the reducer; its `README.md` gives the capture, the selection and the versions. |
 | `stack.test.sh` | The stack's migration, startup and readiness checks, and the shell readers of Dispatch build records, using fake Dispatch, Postgres, NATS and curl. |
 | `cluster/cluster.sh` | The load test on a full-size copy in a Kubernetes namespace (Running on a cluster copy, below) |
 | `cluster/manifests/` | The copy's templates: `postgres.yaml`, `dispatch.yaml`, `listener.yaml`, `oidc-issuer.yaml` (the copy's own token issuer, Dispatch's identity at the copy's listener, below), `runner.yaml`, `secrets.yaml.tmpl`, and `nats.yaml`, the committed render of chart `nats/nats` 2.15.1 |
@@ -163,7 +169,7 @@ cd packages/envoy && (rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do 
   Its extension directory must supply `vector`, contrib `btree_gin`, and `pg_textsearch` with default version **1.5.1**.
   `setup` checks their control files and shared libraries through that installation's own `pg_config`.
   It also checks `pg_textsearch--1.5.1.sql`.
-  The image definitions are `packages/daemon/docker/worker.Dockerfile` and `.github/docker/browser.Dockerfile`.
+  The worker image recipe is `packages/daemon/docker/worker.Dockerfile`.
   On another machine, install these server, client and extension files before setup.
   The harness installs or modifies none of them.
   It needs no Docker, Python, `uv`, extension compiler or wheel.
@@ -960,7 +966,7 @@ packages/envoy/loadtest/run-step.sh editors-10x-over-0.25x --events 1 --sessions
 
 | Command | What it does |
 | --- | --- |
-| `stack.sh setup` | Builds `envoy-dispatch` (from `LOADTEST_DISPATCH_SRC`, or `LOADTEST_DISPATCH_COMMIT`'s commit), `envoy-listener`, `dev-oidc-issuer`, `fixturebuckets` and `loadgen` into `$LOADTEST_ROOT/bin`. Writes `bin/envoy-dispatch.json`, including whether the built tree supports `migrate` (`migrate_step`). Builds `nats-server` there too, on every run, from the module `packages/envoy/go.mod` links for it: the nats-server fork's release its `replace` names. Checks the selected native PostgreSQL 18 installation and its extensions without changing them. Runs `initdb` under the root for a new data directory. Writes `stack.json`, including `pg_bindir` and `postgres_version`. Later builds are incremental and compatible existing data is kept. |
+| `stack.sh setup` | Builds `envoy-dispatch` (from `LOADTEST_DISPATCH_SRC`, or `LOADTEST_DISPATCH_COMMIT`'s commit), `envoy-listener`, `dev-oidc-issuer`, `fixturebuckets` and `loadgen` into `$LOADTEST_ROOT/bin`. Writes `bin/envoy-dispatch.json`, including whether the built tree supports `migrate` (`migrate_step`). Builds `nats-server` there too, on every run, from the module `packages/envoy/go.mod` pins for it. Checks the selected native PostgreSQL 18 installation and its extensions without changing them. Runs `initdb` under the root for a new data directory. Writes `stack.json`, including `pg_bindir` and `postgres_version`. Later builds are incremental and compatible existing data is kept. |
 | `stack.sh start` | Starts Postgres, the proxy, NATS and the listener. NATS starts on a fresh store, and `fixturebuckets` gives it the buckets a listener copies before the listener starts; where `$LOADTEST_ROOT/bin` holds no `fixturebuckets`, `start` stops and says to run `stack.sh setup` first. It keeps a process that already runs. It refuses a port that another process holds, and names that process when this PID namespace can see it. Dispatch (and the listener's latency proxy) start only in `seed` and `reset`. |
 | `stack.sh seed [--force] [--min-events N] [--polls]` | Makes the seed template `dispatch_seed` (The seed, below). It does nothing when `dispatch_seed` and `seed.meta.json` exist. `--force` drops the old seed and seeds again. `--min-events N` extends the event log to N rows (The seed, below); on an existing seed with fewer rows, it extends that seed in place, in seconds, without seeding again. `--polls` runs `loadgen seed-polls` after `seed-refs`, links the recorded reply chains' `reply_to` in one statement before `seed-finish`, writes `polls-seed.json` and marks `seed.meta.json` with `polls`; over a kept seed without that mark it is refused, naming `--force --polls` (The polls run, above). |
 | `stack.sh reset [LOG]` | Resets the stack to the seed and starts Dispatch, with its log in `LOG` (default `$LOADTEST_ROOT/logs/dispatch.log`). `run-step.sh` does this before each step. |
@@ -1420,6 +1426,62 @@ inside the step. With a seed made by the same build, eight 1x runs committed 0.7
 only this pod's CPU: other pods on the same node are not in `/proc/stat`. So a before and after
 compares several runs of each side (five or more), and their medians, not one run of each.
 
+### Server time by read (`route-cost`)
+
+After `run-step.sh` stops Dispatch, reduce its access log:
+
+```bash
+packages/envoy/loadtest/stack.sh loadgen route-cost --step "$LOADTEST_ROOT/runs/<name>" \
+  --out "$LOADTEST_ROOT/runs/<name>/route-cost.json"
+```
+
+`--step` is required; `--out` defaults to `<step>/route-cost.json`.
+The command writes the JSON report and prints it.
+It reports seven rows, each named by its method and templated `route`, not by an issue's concrete path: `GET /api/v1/issues/{key}/events`, `GET /api/v1/inbox`, `GET /api/v1/references?to=`, `GET /api/v1/search` (the search path the default route mix sends), `GET /api/v1/issues/{key}/comments`, and the warm conditional reads `GET-IF /api/v1/issues/{key}/events` and `GET-IF /api/v1/issues/{key}/comments`.
+The access line logs no query string, so the comment-list row holds the mix's comment reads with and without `?artifact=spec`.
+For the same reason the driver tags each references request's `user_agent` with `loadgen-route-cost/references-to` or `loadgen-route-cost/references-from`.
+The references-to row holds only the first, and an untagged references line is refused rather than guessed to be a backlinks read.
+A GET-IF row holds the reads of a GET-IF route (Conditional reads, below) that sent a retained ETag, whose `user_agent` is `dispatch-loadgen-conditional`.
+The plain GET row of the same route holds neither those reads nor the route's unvalidated ones.
+
+The measured window is `[window_start, window_end)` in the step's `meta.json`.
+A request starts at its access line's `time` minus `elapsed_ms`.
+Only starts in that window count, including requests that finish after the window.
+Each row gives `count`, `not_modified` (its 304s), `other_non_2xx` (every other status outside 200–299), `p95_ms`, `statuses` (each status's count), `ended_after_window` and `outside_window`.
+The p95 is over every status, 304s and failures included.
+A GET-IF row also gives `unvalidated`: its route's reads that carried no ETag, `in_window` and `outside_window`.
+None of them is in `count` or the p95.
+The p95 uses `pct` in `sample.go`: sort elapsed milliseconds and select index `floor(0.95 × (count − 1))`.
+These are server elapsed times, not the client's request latencies in `TABLES.md`.
+
+The command exits nonzero, naming what, for a missing `meta.json` or `dispatch.log`, an absent or invalid window, a row with no request that started in the window, a references line with no direction tag, or a cut or unparseable line of a row.
+A row with no request in the window is a missing measurement, never a pass: a GET-IF row whose window holds only unvalidated reads is missing, and no cold or combined p95 stands in for it.
+It adds no latency gate.
+
+#### Conditional reads (`GET-IF`)
+
+A route-mix line whose method is `GET-IF` is a conditional read (Route mix, below).
+Its name is `<caller> GET-IF <path template>`, so it stays apart from the plain `GET` route of the same template in `summary.json` and `TABLES.md`, and a route-mix file may hold both.
+For each reader (the person a person's route reads as, or the agent bearer) and rendered URL, a GET-IF route sends the ETag of its previous answer as `If-None-Match`, with `User-Agent: dispatch-loadgen-conditional`.
+With no ETag to send, as on the first read of a reader and URL, it sends no `If-None-Match` and `User-Agent: dispatch-loadgen-conditional-unvalidated`, which `route-cost` counts apart.
+A 2xx replaces the retained ETag with its own, or drops it when it carries none; a 304 keeps the ETag it confirmed, or takes the one it names; a transport error or any other status changes nothing.
+A GET-IF route's 304 is an answer, not a failure: `summary.json` counts it under the route's `tolerated`.
+A plain `GET` route never sends `If-None-Match`.
+
+`routes-conditional.txt` is the default mix plus two lines, `2 browser person GET-IF /api/v1/issues/{key}/events?after=0&limit=200` and `3 pod agent GET-IF /api/v1/issues/{key}/comments`.
+Pass it with `--route-mix` to every step of both sides of a comparison.
+
+So that the window's GET-IF reads carry validators, `loadgen run` primes them before the step's sessions register and before the load's clock starts, so nothing of the priming is measured.
+It draws again from the seed every reader and URL the step's GET-IF arrivals will read, and reads each twice through its route, at most eight reads at once: first with no ETag, then with the ETag the first read retained.
+No read is tried a third time.
+`conditional-prime.json` records each pass's start, end, statuses, transport errors and validated reads, each key's two statuses, and how many keys hold no ETag for the load.
+A key whose priming failed holds no ETag, and its first read after priming goes out unvalidated: in the window it counts in `unvalidated.in_window`, not in the warm row.
+Priming changes neither the route mix nor the seed, the rates or the arrival schedule, and both sides of a comparison run the same priming.
+A step whose route mix has no GET-IF route, and a replay step, prime nothing.
+
+For a before/after comparison, use the same driver, route mix and seed against both Dispatch checkouts, repeat five matched pairs, and report each pair's counts and p95 plus each side's median p95.
+Keep the commits and each step's set-aside status beside those measurements.
+
 ## The load
 
 ### Sessions
@@ -1662,13 +1724,14 @@ The request generator sends GET requests at `--requests` per second, picked from
 One route per line. Blank lines and lines that start with `#` are skipped.
 
 ```text
-<weight> <caller> <identity: person|agent> GET <path template>
+<weight> <caller> <identity: person|agent> <GET|GET-IF> <path template>
 22 browser person GET /api/v1/issues/{key}
 ```
 
 - The weights are relative and must be more than 0.
 - `person` sends `X-Dispatch-User: person-<0..6>`. `agent` sends the stack's bearer token.
-- A route's name in `summary.json` and `TABLES.md` is `<caller> GET <path template>`.
+- `GET-IF` is a conditional read: it sends its reader's last ETag for the rendered URL as `If-None-Match` (Conditional reads, above).
+- A route's name in `summary.json` and `TABLES.md` is `<caller> <method> <path template>`.
 - Placeholders:
   - `{key}`: the key of a random issue among the issues in use.
   - `{project}`: a random seeded project key.
@@ -1689,7 +1752,7 @@ One route per line. Blank lines and lines that start with `#` are skipped.
 - a field count other than 5,
 - a weight that is not a positive number,
 - an identity other than `person` or `agent`,
-- a method other than `GET` (writes belong to the event generator),
+- a method other than `GET` or `GET-IF` (writes belong to the event generator),
 - a path template that does not start with `/`, or has a `{` or `}` without its pair,
 - an unknown placeholder,
 - the same route as an earlier line.
@@ -1763,15 +1826,21 @@ document websocket, as the dashboard's editor does
 
 - Editor i edits spec i mod D of the first D seeded specs in key order (`--editor-docs`), as the
   person `person-<i>`: the request carries `X-Dispatch-User: person-<i>`, the stack's header
-  identity. The api package reads it as the document websocket's sign-in and hands that person
-  to the document service (`api.refuseDocumentSocketCredential`, `docs.Service.requestCaller`).
+  identity, which the document websocket takes as a person (`docs.Service.resolveSocketCaller`).
 - It connects to `/ws/doc/{artifact_id}?schema_version=<pmdoc.SchemaVersion()>`, on Hocuspocus
   framing (each frame starts with the document's name). As `@hocuspocus/provider` does, it sends
   the token frame (the dashboard's token is its schema version), then sync step 1. It answers the
   room's sync step 1 and applies every update the room relays. It is synced once the room's sync
   step 2 has arrived.
-- The editors connect when the step starts, at the start of the warm-up. An editor whose
-  connection ends or fails connects again 1 s later, with a new copy of the document.
+- The editors connect before the step starts, and the step waits, up to 2 min, until every editor
+  is synced (`run.log`: `editors: <n> of <N> synced <t> after the first dial, before the load
+  starts`); only then do the warm-up, the events and the requests start. Dialled under a load that
+  saturates the server, an editor's upgrade can wait past its 10 s handshake timeout again and
+  again, and an editor that is not synced sends nothing, so the step would measure a fraction of
+  the editors' rate. An editor whose connection ends or fails connects again 1 s later, with a new
+  copy of the document: the edits its old copy held that the room had not stored are dropped, and
+  nothing sends them again (a real page keeps them and sends them after its reload). So a marker
+  edit whose room closed with 4412 before storing it is lost by the editor, not resent.
 - Each editor sends updates at `--editor-rate` per second, open-loop Poisson from the RNG seed
   (stream 3 + i, which also picks each update's word), from the step's start to the window's end.
   Where an update lands in the document comes from another stream, so a skipped update does not
@@ -1798,18 +1867,55 @@ The two latencies:
   synced when the update was sent counts one receipt. Both times are `loadgen`'s clock. The value
   includes `loadgen`'s own scheduling of its readers. A document with one editor has no relay
   latency; `TABLES.md` names those documents. That happens when N < 2D.
-- **Durable**: from the same send time to when a probe finds the marker's row in `doc_updates`.
-  The probe has its own direct Postgres connection (`application_name` `loadgen-durable-probe`),
-  not through the proxy. Every 10 ms it sends, in one pipelined batch, for each marker not yet
-  found, `select version from doc_updates where artifact_id = $1 and version > $2 and
-  position($3 in update) > 0`, so it reads the documents with a marker pending only. `$2` is the
-  highest version the probe had seen on the document before the marker was sent: its read of each
-  document's head before the first editor connects, then the versions of the markers it found. The
-  found time is when the batch's answer arrives, so the value is up to 10 ms plus the batch's
-  time late (±10 ms). A marker not found 60 s after its send is given up: `markers` minus
-  `markers_found`.
+- **Durable**: from the same send time to the commit of the transaction that stored the marker's
+  row in `doc_updates`. A probe finds the row over its own direct Postgres connection
+  (`application_name` `loadgen-durable-probe`), not through the proxy. Every 10 ms it sends, in one
+  pipelined batch, for each marker not yet found, `select d.version,
+  pg_xact_commit_timestamp(c.xmin) from doc_updates d join public.loadtest_doc_update_commits c
+  using (artifact_id, version) where artifact_id = $1 and version > $2 and position($3 in update) >
+  0`, so it reads the documents with a marker pending only. `$2` is the highest version the probe
+  had seen on the document before the marker was sent: its read of each document's head before the
+  first editor connects, then the versions of the markers it found. The value ends at the commit of
+  the transaction that stored the row, not at the look's answer, which can come long after it under
+  load. The probe does not read that commit from the `doc_updates` row's own `xmin`: Dispatch
+  rewrites a row in place when a guarded landing moves parked bytes out of it
+  (`docs.landedGuardRewrites`) or a refusal cuts a client's bytes out of it
+  (`docs.PgVersioned.RefuseGuarded`), and compaction folds it after 2 min, each of which gives the
+  row a new `xmin`. It reads the `xmin` of the row's copy in `public.loadtest_doc_update_commits`,
+  which `commit-trigger.sql`'s trigger on `doc_updates` inserts inside the storing transaction, for
+  each row that holds `lge`, and which nothing rewrites. A marker row with no copy is never found,
+  so it counts in `markers` minus `markers_found`. Postgres takes the commit time just before it
+  flushes the commit to the WAL, so the value leaves out that flush and Dispatch's read of the
+  commit's answer; the probe's own timing is not in it. The commit time needs
+  `track_commit_timestamp = on`, which the local stack and the cluster copy set, and the trigger,
+  which `loadgen seed-finish` installs: on a Postgres without either the probe does not start, and
+  `durable_note` says which. The trigger adds one small insert to each storing transaction of a
+  marker row (every 50th update of an editor), as the events trigger does to each event's. The
+  commit time is Postgres's clock: on the local stack that is the box's clock, and elsewhere the
+  value needs `loadgen` and Postgres on one clock, as the delivery latency from commit does. A
+  marker not found 60 s after
+  its send is given up: `markers` minus `markers_found`.
 
-Both latencies count only the updates whose schedule is in the window, as the other workloads do.
+- **Delivery beyond the store**: for each marker update, each of its relay latencies minus that
+  same marker's durable latency (`editors.delivery_over_store_ms`): the delivery delay one edit
+  sees beyond its own store, paired edit by edit rather than as two percentiles over different
+  edits. `editors.paired_markers` counts the markers with both a durable latency and a receipt.
+  The durable side ends at the commit time (above), so a value also holds the commit's WAL flush
+  and Dispatch's read of its answer. On one clock, a value below 0 is a delivery before the edit's
+  commit.
+- **Marker deliveries** (`editors.marker_deliveries`): for every in-window marker update, whether
+  the probe found its row, how many other editors of its document were relaying when it was sent,
+  how many of them received it by the step's end and the first receipt's delay, and its delivery:
+  `delivered` when one received it, `not delivered` when it had a receiver and every receiver's
+  connection lasted to the step's end or ended on the room's close frame (any code but 1006) without
+  receiving it, and `unknown` when it had no receiver, or a receiver's connection ended with no close
+  frame, on a read error or on a frame it could not read before receiving it. A receipt after the
+  sender's own connection ended still counts. Of the markers the probe never found,
+  `markers_delivered_not_found` were delivered (an editor read an edit the store never held),
+  `markers_delivery_unknown_not_found` have a delivery that cannot be told, and
+  `markers_neither_stored_nor_delivered` were neither.
+
+The latencies count only the updates whose schedule is in the window, as the other workloads do.
 
 ### Open documents
 
@@ -3079,6 +3185,8 @@ Every percentile in the harness is the lower nearest rank: the value at index
 | `pg-statements.json` | Postgres's slowest statements over the step's window and the lock waits beside them, which R6 of dispatch://INFRA-988 asks for; `loadgen pg-statements` writes it (The step's Postgres readings, below). `statements` is the slowest by total time first, each with `query` (normalized by `pg_stat_statements`), `queryid`, `calls`, `total_ms`, `mean_ms`, `rows`, `shared_blks_read` and `shared_blks_hit`, a column the installed extension does not offer being null. `lock_waits` is one entry per (lock, waiter, blocker) its samples of `pg_locks` saw, each with `lock_type`, `target`, `mode`, `waiter_query`, `blocker_query`, `observations`, `first_seen`, `last_seen`, `seen_for_s` and, where the server has `pg_locks.waitstart`, `wait_ms_max` and `wait_ms_mean`, longest wait first. `reset` records the reset at the window's start — its `call`, `result_type`, `ok`, `at`, `returned` and `error` — so a step whose reset failed is not read as a step with few statements, and `lock_samples`, `lock_sample_failures`, `lock_interval_s` and `lock_wait_source` say how the waits were sampled. `loadgen step-check` reads it: the file must be there with at least one statement, and `lock_waits` must be there and may be empty, which is a step where nothing waited. |
 | `pg-size.json` | The database's size in bytes at the step's start and at its end (`start_bytes`, `end_bytes`, with `start_at` and `end_at`), which R6 asks for; the two phases of `loadgen pg-size` write it. `end_bytes` is null until the end phase has run. `loadgen step-check` takes both above 0 and the end at or above the start: a step adds rows and drops no table. |
 | `dispatch.log` | Dispatch's log for the step. |
+| `route-cost.json` | Written on request by `loadgen route-cost`: server elapsed-ms p95, request counts, 304 counts and other non-2xx counts of seven reads (Before and after across commits, above). |
+| `conditional-prime.json` | Only in a step whose route mix has a `GET-IF` route: the two unmeasured priming reads of each of its readers and URLs before the load, their statuses, and the keys left with no ETag (Conditional reads, above). |
 | `listener.log`, `nats.log` | The listener's and NATS's logs since their restart in the reset. |
 | `envoy-proxy.log` | Under `--envoy-rtt`: the log of the latency proxy in front of the listener. |
 | `restart.json`, `backlog.json`, `warm.json`, `restart-report.json` | Of a `restart-step.sh` step only: the restart's times and start attempts, the backlog runs' summaries, and the report (The listener restart, above). |
@@ -3678,13 +3786,15 @@ warm-up and grace included.
 | `updates/s target / sent` | updates per second | Editors × `--editor-rate`, then the updates sent in the window divided by the window. | `editors.target_per_s`, `editors.sent_per_s` |
 | `updates sent / acknowledged / refused` | count | The updates sent, then those the room answered with SyncStatus 1, then with 0. The rest had no answer by the end of the grace. | `editors.sent`, `editors.acknowledged`, `editors.refused` |
 | `updates not sent` | count | The updates scheduled in the window that were not sent, then the count per reason: `disconnected` (the editor was not connected and synced), `no paragraph` (its copy held no paragraph it may edit) or `write failed` (the socket refused the frame). | `editors.not_sent` |
-| `relay ms p50 / p99` | ms | Relay latency over every receipt (Editors, above). | `editors.relay_ms` |
-| `durable ms p50 / p99 (found / markers)` | ms, then count | Durable latency, ±10 ms, then the markers found and the markers sent. `-` when the probe could not connect or read the heads; a note names why. | `editors.durable_ms`, `editors.markers_found`, `editors.markers`, `editors.durable_note` |
+| `relay ms p50 / p95 / p99` | ms | Relay latency over every receipt (Editors, above). | `editors.relay_ms` |
+| `durable ms p50 / p99 / max (found / markers)` | ms, then count | Durable latency, send to the row's commit, then the markers found and the markers sent. `-` when the probe could not connect, found `track_commit_timestamp` off or `commit-trigger.sql` missing, or could not read the heads; a note names why. The max is `-` too where no marker was measured. | `editors.durable_ms`, `editors.markers_found`, `editors.markers`, `editors.durable_note` |
 | `connects / connect failures` | count | The connections opened, then the connection attempts that failed, with the count per reason: `http <status>` for a refused upgrade, `dial` for any other failure. | `editors.connects`, `editors.connect_failures` |
 | `closes by code` | count | The connections the room ended, per WebSocket close code (`1006`: no close frame), most first; `read error` and `unreadable frame` for the other ends. `0` when the room ended none. | `editors.closes` |
 
 `editors` also holds `readonly_connections` (the room admitted the editor read-only, so it
-refused its updates) and `auth_denied` (the room refused the token frame).
+refused its updates), `auth_denied` (the room refused the token frame), and `paired_markers` and
+`delivery_over_store_ms` (Delivery beyond the store, Editors, above), which the Hold check table
+reads.
 
 ### Document rooms
 
@@ -3759,6 +3869,47 @@ prepares the insert is not timed.
 | `artifact_versions KiB/s` | KiB per second | The growth of `artifact_versions` divided by the seconds between the two reads. Postgres grows a relation by 8 KiB pages, so the growth is exact to a few pages per relation. | `rooms.versions.bytes_per_s` |
 | `versions written` | count | The rows `artifact_versions` gained. | `rooms.versions.written` |
 | `version insert ms p50 / p99 (count, total ms)` | ms, then count and ms | The timed version inserts: p50 / p99 over those the proxy's ring of the latest 16,384 still held (`insert_samples_missing` counts the rest), then their count and their time in all, which are exact. | `rooms.versions.insert_ms`, `.insert_count`, `.insert_total_ms` |
+
+### Store wait parts
+
+Only for a build that serves `dispatch_rooms.hold_ms`, Dispatch's store hold:
+each part of a browser update's wait for its store, as the window's difference of five
+histograms whose buckets end at 1, 2, 5, 10, 20, 50, 100, 200, 500, 1,000, 2,000, 5,000 and
+10,000 ms. Each cell is p50 / p95 / p99, each the upper bound of the bucket it falls in
+(`> 10,000` past the last), then the count.
+
+| Column | What it counts |
+| --- | --- |
+| `queued` | Each stored update, from its classification to the start of the room append that stores it: the wait for the room's appender. |
+| `locked` | From that start, or its classification if later, to the answer of the append's opening pipeline: a room-appends connection, the document's advisory lock, begin and the gate's read. |
+| `committed` | From there to the commit's answer. |
+| `released` | Once per releaser wait that ends in a release, for the oldest held commit position it waited for: from the last commit of that position's updates that the room's own append stamped to the end of the wait. The positions let go with it add none, and a wait whose updates a joined writer stored, so carrying no stamp, adds none. The hold's own lag. |
+| `held` | Once per held commit position let go, from the offer of its first message to its release: the whole wait that position saw. The messages offered at one position share one wait, so a position counts once, however many messages and sockets it held. |
+
+### Hold check
+
+The store hold's delivery judgments, for each step with editors.
+Five floors keep a judgment from passing without making a measured failure UNKNOWN: a step whose
+editors sent under 90% of their target rate (every judgment), judgment 2 under 1,000 paired
+markers, judgment 3 with no store wait measured, judgments 2 and 3 with a marker the probe never
+found whose delivery cannot be told (Marker deliveries, Editors, above), or that a summary written
+before deliveries were recorded gives no delivery, and judgments 2 and 3 on a summary.json written
+before stats held a p95 (`p95 not recorded`, `delivery p95 not recorded`; the tables show such a
+p95 as `-`, never 0). Under a floor, a judgment that would pass is `UNKNOWN`, naming the floor,
+and one that fails on what was measured is `FAIL`; a step short of the rate ends its `FAIL` cells
+with the share sent. A marker the probe never found that an editor received fails judgments 2 and
+3, naming the count delivered and never stored. A marker
+neither found nor delivered measures no delivery beyond the store and floors nothing; the cell
+counts it after the verdict, as `PASS (27 / 53 (1,389)), 1 marker neither stored nor delivered`.
+A judgment with nothing measured is `UNKNOWN`. Which step each judgment binds at is the
+measurement's (10x for 1 and 2, 5x for 3), not the table's.
+
+| Column | Judgment | Source |
+| --- | --- | --- |
+| `editors sent of target` | - | `editors.sent_per_s` / `editors.target_per_s` |
+| `1: hold's own part p95 ≤ 50, p99 ≤ 200 ms` | The `released` part's p95 at most 50 ms and its p99 at most 200 ms, each by its bucket's upper bound. `UNKNOWN` on a build that serves no parts, or with no held message. | `rooms.batches.hold_ms.released` |
+| `2: delivery − own store wait p95 ≤ 50, p99 ≤ 200 ms` | Delivery beyond the store (Editors, above): p95 at most 50 ms and p99 at most 200 ms; the cell ends with the paired markers. Under 1,000 paired markers, or with a marker the probe never found whose delivery cannot be told, a pass is `UNKNOWN`, naming the floor, and a failure is `FAIL`; with no paired marker it is `UNKNOWN`. A marker never found that an editor received is `FAIL`. Markers neither found nor delivered are counted after the verdict. `editors.marker_pairs` keeps each paired marker's store wait and deliveries. | `editors.delivery_over_store_ms`, `editors.paired_markers`, `editors.markers_found`, `editors.markers`, `editors.markers_delivered_not_found`, `editors.markers_delivery_unknown_not_found`, `editors.markers_neither_stored_nor_delivered` |
+| `3: delivery p95 ≤ 500 ms, p99 ≤ 2 s, longest store wait < 10 s` | Relay p95 at most 500 ms and p99 at most 2 s, and the longest durable latency under 10 s. With no relay latency measured, a longest store wait at or over 10 s is `FAIL` and anything else `UNKNOWN`. When the probe found no marker, failing relay limits are `FAIL` and passing ones `UNKNOWN`. When it found some but not all, the markers it did not find are read as in judgment 2: one an editor received is `FAIL`, one whose delivery cannot be told floors a pass to `UNKNOWN`, and one neither found nor delivered is counted after the verdict. | `editors.relay_ms`, `editors.durable_ms.max`, `editors.markers_found`, `editors.markers`, and the three counts of judgment 2 |
 
 ### Requests by route
 
@@ -4743,19 +4894,12 @@ its cores and working set from `cgroup.json`. It also holds:
 
 ### An image for a commit
 
-`up` resolves `--dispatch-commit` to `ghcr.io/cybermonklabs/legion/envoy:<full sha>` by digest. A main
-commit that touches the image's inputs (`packages/envoy` among them) gets its image on push. A
-branch head gets one from:
+`up --dispatch-commit` resolves `ghcr.io/cybermonklabs/legion/envoy:<full sha>` by digest.
+If that production tag is missing, it tries `envoy:test-<full sha>`.
+If neither tag is available, `up` refuses before creating resources and names the newest first-parent ancestor on `main` with an image.
 
-```bash
-gh workflow run release-envoy-listener.yaml --ref <branch>
-```
-
-That run builds and smoke-tests the branch head's images, pushes nothing itself and releases nothing
-off main. Once it ends green, `.github/workflows/image-candidate.yaml` pushes its image as
-`envoy:<sha>`, a few minutes later; the image carries no attestation. `up` refuses a commit with no
-image before it creates anything. It names the commit and the newest first-parent ancestor on main
-that has an image.
+To publish images for a test, run `gh workflow run release.yaml --ref <branch-or-tag>` on the non-main ref with the loadtest code you want to run.
+Wait for the `Publish test images · <full sha>` run and use its `ghcr.io/cybermonklabs/legion/loadtest@sha256:…` digest for `cluster.sh run-job --image` on a ref that provides that command.
 
 ### Clean up after a killed run
 
@@ -5125,8 +5269,8 @@ them, above):
 | `load-listener-1` to `-4` | 500m | 512 MiB | The listeners the loop's sessions register on: the unit sessions round-robin over the first three and the driver takes the fourth | its environment file, mode 600, read by `docker` as root |
 
 NATS and the hub listener have no limit, as production's hub VM gives its two processes the whole
-machine. Dispatch's container names its own entrypoint because the Envoy image carries four
-binaries and its entrypoint is `envoy-listener`: without `--entrypoint envoy-dispatch` that
+machine. Dispatch's container names its own entrypoint because the Envoy image carries several
+programs and its entrypoint is `envoy-listener`: without `--entrypoint envoy-dispatch` that
 container runs a second listener, which on a machine with host networking binds the port the
 real listener already holds and exits "address already in use".
 
@@ -5303,6 +5447,10 @@ leaves half:
   - no delivery latency from commit when its database has the trigger but
     `track_commit_timestamp` is off: `commit_times_missing` counts those events, and the
     committed counts, receipts and the other latencies stay,
+  - no editors' durable latency, store waits or paired markers when its database has
+    `track_commit_timestamp` off or lacks `commit-trigger.sql`'s `doc_updates` trigger: the durable
+    probe does not start, `editors.durable_note` names what is missing, and the Hold check reads
+    judgments 2 and 3 `UNKNOWN`, or `FAIL` on failing delivery limits, never `PASS`,
   - no reset per step. `cluster.sh` resets its copy before each step (Running on a cluster copy,
     above).
 - `cluster.sh` runs the 10-minute steps, the hour with its trend, and INFRA-639's replay of

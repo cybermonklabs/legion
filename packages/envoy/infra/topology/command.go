@@ -1,4 +1,3 @@
-// Package topology runs the commands that apply and check Envoy's declared JetStream topology.
 package topology
 
 import (
@@ -14,8 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natscred"
@@ -26,26 +24,25 @@ import (
 const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--admit-wait <duration>] [--placement-wait <duration>]
        envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
        envoy-infra topology list --json
-  apply makes missing stores and their declared consumers, but in fresh consumer-name mode no
-    consumer Dispatch names afresh, and updates toward the declared settings without deleting
-    anything or lowering a limit. While every failure of a run is a create, or an update that
-    raises a stream's replicas, answered "no suitable peers for placement, peer offline" (error
-    code 10005), as a hub answers after a member's route pool registers again until that
-    member's next statistics reach the meta leader and while a member is down; a request answered
-    "JetStream system temporarily unavailable" (error code 10008); or a read of a stream no member
-    answers within 5 seconds, the last two as a hub leaves them while it elects a leader, apply
-    runs again after each pause of 1 second, a chosen length, until a run is taken or fails
-    another way, --placement-wait passes, or the command is stopped. It logs each such answer
-    with the time. A create or an update answered 10008, which the hub may still have made, is
-    listed once a later run is taken.
+  apply makes missing stores and their declared consumers, and updates toward the declared
+    settings without deleting anything or lowering a limit. While every failure of a run is a
+    create, or an update that raises a stream's replicas, answered "no suitable peers for
+    placement, peer offline" (error code 10005), as a hub answers after a member's route pool
+    registers again until that member's next statistics reach the meta leader and while a member
+    is down; a request answered "JetStream system temporarily unavailable" (error code 10008); or
+    a read of a stream no member answers within 5 seconds, the last two as a hub leaves them while
+    it elects a leader, apply runs again after each pause of 1 second, a chosen length, until a
+    run is taken or fails another way, --placement-wait passes, or the command is stopped. It logs
+    each such answer with the time. A create or an update answered 10008, which the hub may still
+    have made, is listed once a later run is taken.
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
-    key. In fresh consumer-name mode a missing consumer Dispatch names afresh is reported as owed
-    to Dispatch, not as a difference.
-  list prints the declared table as one JSON object without connecting: the table's version, its
-    inputs' digest, fileStore (the bytes each hub member's file store needs: the byte limits of the
-    stores that have one, with a tenth more for Raft; an unbounded bucket adds nothing), and each
-    store's name, kind, owner, byte and message limits, age, copies and durables.
+    key.
+  Neither reads, reports or changes a stream the table does not declare.
+  list prints the declared table as one JSON object without connecting: fileStore (the bytes
+    each hub member's file store needs: the byte limits of the stores that have one, with a tenth
+    more for Raft; an unbounded bucket adds nothing), and each store's name, kind, owner, byte and
+    message limits, age, copies and durables.
   --servers is the hub's NATS URLs, comma-separated.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. apply also takes --google-audience for a Google
@@ -58,25 +55,18 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     apply until the command gets SIGINT or SIGTERM, as a Job's deadline sends it. apply alone takes
     it.
   --help prints this help.
-  ENVOY_CONSUMER_NAMES: unset or fixed makes every declared consumer; fresh leaves the creation of
-    each consumer Dispatch names afresh to Dispatch. Any other value is a usage error.
   Exit codes: 0 applied or no differences; 1 a difference, refusal or failed request; 2 usage.
 `
 
-// admissionInterval is the fixed wait between authorization refusals, not a reconnect backoff.
 const admissionInterval = 10 * time.Second
 
-// admissionTimer starts each wait between refusals. A test plants a recorder in it to judge the
-// spacing the loop chose, which the connect attempt after each wait does not change however long a
-// loaded machine takes over it. It is a function, not a clock.Clock (internal/clock): the test
-// records real waits against a real callout service and needs no fake, and Command has no struct to
-// hold a clock.
-var admissionTimer = time.NewTimer
-
 // Command runs `envoy-infra topology` with args, the words after "topology", and returns its
-// exit code. It reads the consumer-name mode once through the caller's environment lookup before
-// connecting, so concurrent calls need not change the process environment.
-func Command(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+// exit code.
+func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return commandWithClock(ctx, args, stdout, stderr, clock.Real())
+}
+
+func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writer, c waitClock) int {
 	word := ""
 	if len(args) > 0 {
 		word = args[0]
@@ -89,7 +79,6 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 		return list(args[1:], stdout, stderr)
 	case "apply", "check":
 	default:
-		// A seed pasted as a word must never be repeated in a usage error.
 		stderrf(stderr, "envoy-infra topology: the subcommand is apply, check or list\n")
 		stderrf(stderr, "%s", usageText)
 		return 2
@@ -116,7 +105,6 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 			stderrf(stderr, "%s", usageText)
 			return 0
 		}
-		// flag's own error quotes rejected words and values, which may hold a credential.
 		return usage("a flag it does not take, or a value it cannot parse")
 	}
 	if flags.NArg() > 0 {
@@ -151,17 +139,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 			return usage("--placement-wait is a flag of apply alone")
 		}
 	}
-	value := getenv(core.EnvConsumerNames)
-	if err := core.CheckConsumerNames(core.EnvConsumerNames, value); err != nil {
-		return usage(err.Error())
-	}
-	names := reconcile.FixedNames
-	if value == reconcile.FreshNames.String() {
-		names = reconcile.FreshNames
-	}
 
-	// A publish denied by the grant gets an asynchronous permissions error, not a JetStream
-	// reply. End that request with its refusal rather than leaving it waiting for a reply.
 	work, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	handler := nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
@@ -173,15 +151,15 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	if googleAudience != "" {
 		reader = natscred.ServiceGoogle(googleAudience, "--google-audience")
 	}
-	conn, err := awaitAdmission(work, *servers, *seedFile, reader, *admitWait, stderr, handler)
+	conn, err := awaitAdmission(work, c, *servers, *seedFile, reader, *admitWait, stderr, handler)
 	if err != nil {
 		stderrf(stderr, "%s: connect: %v\n", program, err)
 		return 1
 	}
 	defer conn.Close()
 	if word == "apply" {
-		changes, err := applyWhileMomentary(work, clock.Real(), stderr, *placementWait, func(ctx context.Context) ([]reconcile.Change, error) {
-			return reconcile.Apply(ctx, conn, topology.Declared(), names)
+		changes, err := applyWhileMomentary(work, c, stderr, *placementWait, func(ctx context.Context) ([]reconcile.Change, error) {
+			return reconcile.Apply(ctx, conn, topology.Declared())
 		})
 		var printErr error
 		for _, change := range changes {
@@ -196,21 +174,14 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 		}
 		return 0
 	}
-	differences, owed, err := reconcile.Check(work, conn, topology.Declared(), names)
+	differences, err := reconcile.Check(work, conn, topology.Declared())
 	var printErr error
 	for _, difference := range differences {
 		if _, printErr = fmt.Fprintln(stdout, difference.String()); printErr != nil {
 			break
 		}
 	}
-	if printErr == nil {
-		for _, consumer := range owed {
-			if _, printErr = fmt.Fprintln(stdout, consumer.String()); printErr != nil {
-				break
-			}
-		}
-	}
-	printOutputError(stderr, program, "the differences and owed consumers it found", printErr)
+	printOutputError(stderr, program, "the differences it found", printErr)
 	if err != nil {
 		printErrors(stderr, program, requestError(work, err))
 		return 1
@@ -221,8 +192,6 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	return 0
 }
 
-// connect reads the chosen credential on each attempt. File errors name the flag and system
-// reason, never the path: a pasted token or seed may have been given where the path belongs.
 func connect(servers, seedFile string, reader natscred.TokenReader, handler nats.Option) (*nats.Conn, error) {
 	options := []nats.Option{nats.Name("envoy-infra-topology"), nats.CustomInboxPrefix(natsgrant.TopologyInbox),
 		nats.Timeout(10 * time.Second), nats.MaxReconnects(0), handler}
@@ -245,10 +214,8 @@ func connect(servers, seedFile string, reader natscred.TokenReader, handler nats
 	return nats.Connect(servers, options...)
 }
 
-// awaitAdmission retries only the server's authorization refusals, every ten seconds, until
-// wait passes. A cancelled context interrupts the wait without another connection attempt.
-func awaitAdmission(ctx context.Context, servers, seedFile string, reader natscred.TokenReader, wait time.Duration, stderr io.Writer, handler nats.Option) (*nats.Conn, error) {
-	end := time.Now().Add(wait)
+func awaitAdmission(ctx context.Context, c waitClock, servers, seedFile string, reader natscred.TokenReader, wait time.Duration, stderr io.Writer, handler nats.Option) (*nats.Conn, error) {
+	end := c.Now().Add(wait)
 	ended := func(err error) error {
 		return fmt.Errorf("admission wait of %s ended; last refusal: %w", wait, err)
 	}
@@ -263,60 +230,30 @@ func awaitAdmission(ctx context.Context, servers, seedFile string, reader natscr
 		if !authorizationRefusal(err) {
 			return nil, err
 		}
-		stderrf(stderr, "%s refused: %v\n", time.Now().Format(time.RFC3339Nano), err)
+		stderrf(stderr, "%s refused: %v\n", c.Now().Format(time.RFC3339Nano), err)
 		if wait == 0 {
 			return nil, err
 		}
-		remaining := time.Until(end)
+		remaining := end.Sub(c.Now())
 		if remaining <= 0 {
 			return nil, ended(err)
 		}
-		timer := admissionTimer(min(admissionInterval, remaining))
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, ctx.Err()
-		case <-timer.C:
+		if err := c.Sleep(ctx, min(admissionInterval, remaining)); err != nil {
+			return nil, err
 		}
-		if !time.Now().Before(end) {
+		if !c.Now().Before(end) {
 			return nil, ended(err)
 		}
 	}
 }
 
-// momentaryPause is the pause between two applies while a run's only error is
-// reconcile.IsMomentary. Its length is a choice: it only spaces the runs. The meta leader takes a
-// member back at that member's next STATSZ, which the topology user can neither read nor cause: its
-// grant names no $SYS subject, and no account but the system account imports nats-server's STATSZ
-// ping (addSystemAccountExports and the imports of registerSystemImports,
-// server/events.go:1702-1748 and :2512-2519 of v2.15.4). Nor can it read the hub's election. So a
-// request's own answer is the one fact of either that it can read, and applying again is the wait.
 const momentaryPause = time.Second
 
-// waitClock is the part of clock.Clock that applyWhileMomentary reads.
 type waitClock interface {
 	Now() time.Time
 	Sleep(ctx context.Context, d time.Duration) error
 }
 
-// applyWhileMomentary runs apply, and while a run ends on reconcile.IsMomentary it logs the answer
-// with the time on stderr and runs apply again after momentaryPause on c, until a run ends
-// otherwise or ctx ends. A positive bound also ends it once bound has passed on c since the first
-// such end, a last pause ending where the bound does; 0 sets no bound, since a span of its own
-// would let a loaded machine, which delays a member's STATSZ, decide the result. It returns the
-// changes of every run, each once, in the order they were first made or tried, and the last run's
-// error, its refusals among them. A write the hub answered "temporarily unavailable"
-// (reconcile.UnansweredWrite) may have been made, so its changes count where a later run is taken,
-// which leaves each store as declared, and where the wait ends on an error only those a later run
-// made. A ctx that ends during a pause, or as it ends, adds ctx's error to that one; a ctx that
-// ends during a later run, which then fails, adds the last such answer to that run's error, so an
-// answer that lasts until the caller's signal is named either way.
-//
-// Running reconcile.Apply whole again is safe: it reads each declared store before it writes it,
-// so a store one run made the next compares as one the hub held, and sends it nothing where it
-// matches. A store that a lagging member still answers as missing it creates again, which
-// nats-server answers as made where the configuration is equal (jsClusteredStreamRequest,
-// server/jetstream_cluster.go:11589-11604), so a change two runs report is listed once.
 func applyWhileMomentary(ctx context.Context, c waitClock, stderr io.Writer, bound time.Duration, apply func(context.Context) ([]reconcile.Change, error)) ([]reconcile.Change, error) {
 	var changes, tentative []reconcile.Change
 	finish := func(err error) ([]reconcile.Change, error) {
@@ -365,7 +302,6 @@ func applyWhileMomentary(ctx context.Context, c waitClock, stderr io.Writer, bou
 		stderrf(stderr, "%s %v; applying again until %s\n", now.Format(time.RFC3339Nano), err, until)
 		ended := c.Sleep(ctx, pause)
 		if ended == nil {
-			// Sleep can report its timer when ctx ended at the same moment.
 			ended = ctx.Err()
 		}
 		if ended != nil {
@@ -374,15 +310,11 @@ func applyWhileMomentary(ctx context.Context, c waitClock, stderr io.Writer, bou
 	}
 }
 
-// authorizationRefusal is the same set of credential refusals the bus's connection loop uses.
-// No dial, protocol or file-read error belongs to this set.
 func authorizationRefusal(err error) bool {
 	return errors.Is(err, nats.ErrAuthorization) || errors.Is(err, nats.ErrAuthExpired) ||
 		errors.Is(err, nats.ErrAuthRevoked) || errors.Is(err, nats.ErrAccountAuthExpired)
 }
 
-// requestError preserves the request's error and any asynchronous permission refusal that
-// cancelled it, so a refused publish is not reported merely as context cancellation.
 func requestError(ctx context.Context, err error) error {
 	if errors.Is(err, context.Canceled) && !errors.Is(context.Cause(ctx), context.Canceled) {
 		return errors.Join(err, context.Cause(ctx))
@@ -390,7 +322,6 @@ func requestError(ctx context.Context, err error) error {
 	return err
 }
 
-// printErrors prints every joined error on its own line, including each Refusal Apply returns.
 func printErrors(w io.Writer, program string, err error) {
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
 		for _, child := range joined.Unwrap() {
@@ -401,16 +332,12 @@ func printErrors(w io.Writer, program string, err error) {
 	stderrf(w, "%s: %v\n", program, err)
 }
 
-// printOutputError reports a line stdout refused and leaves the exit code alone, since the code
-// says what was applied or found whether or not the lines were read.
 func printOutputError(stderr io.Writer, program, what string, err error) {
 	if err != nil {
 		stderrf(stderr, "%s: could not print %s: %v\n", program, what, err)
 	}
 }
 
-// stderrf drops a failed write: stderr is where a failure is reported, so it has nowhere else to
-// go, and the exit code still carries the outcome.
 func stderrf(stderr io.Writer, format string, args ...any) {
 	_, _ = fmt.Fprintf(stderr, format, args...)
 }

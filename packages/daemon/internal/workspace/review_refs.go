@@ -10,19 +10,14 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
-const reviewRefLimit = 4096 // Linux's path limit, including the symbolic target.
+const reviewRefLimit = 4096
 
-// reviewPackedRefsLimit is the most bytes of the clone's packed-refs the negotiation tip scans: a
-// few megabytes for a repository of hundreds of thousands of refs.
 const reviewPackedRefsLimit = 64 << 20
 
-// reviewNegotiationTip reads only the clone's HEAD and the branch it names.
-// Its result can reduce a fetch, but cannot select or verify review evidence.
-func reviewNegotiationTip(gitDir string) string {
+func reviewNegotiationTip(gitDir string, format reviewFormat) string {
 	fd, err := rolefile.OpenDirectory(unix.AT_FDCWD, gitDir, gitDir)
 	if err != nil {
 		return ""
@@ -33,7 +28,7 @@ func reviewNegotiationTip(gitDir string) string {
 		return ""
 	}
 	value := strings.TrimSpace(string(data))
-	if reviewround.IsHead(value) {
+	if format.valid(value) {
 		return value
 	}
 	ref, ok := strings.CutPrefix(value, "ref: ")
@@ -43,7 +38,7 @@ func reviewNegotiationTip(gitDir string) string {
 	data, err = readReviewRef(fd, ref)
 	if err == nil {
 		value = strings.TrimSpace(string(data))
-		if reviewround.IsHead(value) {
+		if format.valid(value) {
 			return value
 		}
 		return ""
@@ -59,7 +54,7 @@ func reviewNegotiationTip(gitDir string) string {
 	scan := bufio.NewScanner(io.LimitReader(file, reviewPackedRefsLimit))
 	for scan.Scan() {
 		oid, name, ok := bytes.Cut(scan.Bytes(), []byte{' '})
-		if ok && string(name) == ref && reviewround.IsHead(string(oid)) {
+		if ok && string(name) == ref && format.valid(string(oid)) {
 			return string(oid)
 		}
 	}

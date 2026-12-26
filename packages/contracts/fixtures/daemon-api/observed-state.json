@@ -91,10 +91,6 @@
             "ephemeral_storage_request": "1Gi"
           }
         },
-        "idle_release": {
-          "idle_minutes": 10,
-          "backstop_minutes": 60
-        },
         "memory_guard": {
           "issue_pods": {
             "enabled": true,
@@ -214,6 +210,7 @@
     "production_check_hours": 240,
     "pod_update_grace_minutes": 30,
     "stalled_tree_notice_hours": 6,
+    "goal_check_interval_minutes": 60,
     "worker_silence_minutes": 45,
     "worker_background_hours": 6,
     "pod_update_max_open_rounds": 6,
@@ -262,6 +259,63 @@
   },
   "admission": {
     "cap": 7,
+    "flow": {
+      "repositories": [
+        {
+          "repo": "acme/gadgets",
+          "inFlight": 0,
+          "delivered": 0,
+          "reasons": []
+        },
+        {
+          "repo": "acme/widgets",
+          "inFlight": 1,
+          "delivered": 1,
+          "reasons": [
+            "merges-before-record",
+            "repository-change-pending"
+          ]
+        },
+        {
+          "repo": "sjawhar/legion",
+          "inFlight": 0,
+          "delivered": 0,
+          "reasons": []
+        },
+        {
+          "repo": "zeta/archive",
+          "inFlight": 0,
+          "delivered": 0,
+          "reasons": []
+        },
+        {
+          "repo": "zeta/tools",
+          "inFlight": 0,
+          "delivered": 0,
+          "reasons": []
+        }
+      ],
+      "runs": [
+        {
+          "id": 1,
+          "issue": "LEGION-212",
+          "repo": "acme/widgets",
+          "admittedAt": "2126-09-22T08:01:30Z",
+          "endedAt": null,
+          "deliveredAt": null,
+          "deliveryRepo": null
+        },
+        {
+          "id": 2,
+          "issue": "LEGION-207",
+          "repo": "acme/widgets",
+          "admittedAt": "2126-09-22T08:01:30Z",
+          "endedAt": "2126-09-22T08:40:12Z",
+          "deliveredAt": "2126-09-22T08:40:12Z",
+          "deliveryRepo": "acme/widgets"
+        }
+      ]
+    },
     "p0Holders": 1,
     "p0Bound": {
       "bound": 3,
@@ -359,7 +413,8 @@
       "workers": {
         "implementer": {
           "claim": {
-            "state": "working"
+            "state": "running",
+            "inTurn": true
           }
         }
       }
@@ -373,17 +428,20 @@
         "index": 0
       },
       "architect": {
-        "state": "ready"
+        "state": "running",
+        "inTurn": false
       },
       "workers": {
         "implementer": {
           "claim": {
-            "state": "working"
+            "state": "running",
+            "inTurn": true
           }
         },
         "planner": {
           "claim": {
-            "state": "suspended"
+            "state": "queued",
+            "inTurn": false
           }
         }
       }
@@ -405,7 +463,8 @@
       "workers": {
         "implementer": {
           "claim": {
-            "state": "failed"
+            "state": "failed to start",
+            "inTurn": false
           }
         }
       }
@@ -418,7 +477,8 @@
       "workers": {
         "implementer": {
           "claim": {
-            "state": "suspended"
+            "state": "queued",
+            "inTurn": false
           }
         }
       }
@@ -441,7 +501,8 @@
       "workers": {
         "tester": {
           "claim": {
-            "state": "retired"
+            "state": "queued",
+            "inTurn": false
           }
         }
       }
@@ -473,17 +534,20 @@
         "index": 3
       },
       "architect": {
-        "state": "suspended"
+        "state": "queued",
+        "inTurn": false
       },
       "workers": {
         "implementer": {
           "claim": {
-            "state": "idle"
+            "state": "running",
+            "inTurn": false
           }
         },
         "reviewer": {
           "claim": {
-            "state": "idle"
+            "state": "running",
+            "inTurn": false
           }
         }
       }
@@ -497,17 +561,20 @@
         "index": 4
       },
       "architect": {
-        "state": "retired"
+        "state": "queued",
+        "inTurn": false
       },
       "workers": {
         "implementer": {
           "claim": {
-            "state": "idle"
+            "state": "starting",
+            "inTurn": false
           }
         },
         "reviewer": {
           "claim": {
-            "state": "idle"
+            "state": "running",
+            "inTurn": false
           }
         }
       }
@@ -521,12 +588,14 @@
         "index": 5
       },
       "architect": {
-        "state": "failed"
+        "state": "failed to start",
+        "inTurn": false
       },
       "workers": {
         "implementer": {
           "claim": {
-            "state": "working"
+            "state": "running",
+            "inTurn": true
           }
         }
       }
@@ -553,7 +622,8 @@
       "workers": {
         "checker": {
           "claim": {
-            "state": "failed"
+            "state": "failed to start",
+            "inTurn": false
           }
         }
       }

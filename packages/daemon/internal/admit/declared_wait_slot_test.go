@@ -16,16 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ciWait is what the implementer of these cases declares it waits on.
 const ciWait = "CI on head-42"
 
-// A phase worker that declares a wait on CI gives its issue's admission slot back at the pass its
-// declaration owes, as a wait on a blocked_by link does, and the root waiting in the line takes it.
-// The state and the line's reason say the issue waits on its worker's declared wait, and no row of
-// `admission.blocked` names the wait as an issue. CI settles on the pull request's head while the
-// cap is full: the implementer is sent the settlement, and once its session reports that news, the
-// wait ends and the issue takes its row back at once, above the cap, since a return within an
-// admitted run needs no spare slot.
 func TestADeclaredWaitGivesTheSlotBackAndItsReturnNeedsNoSpareSlot(t *testing.T) {
 	t.Parallel()
 	const (
@@ -40,7 +32,7 @@ func TestADeclaredWaitGivesTheSlotBackAndItsReturnNeedsNoSpareSlot(t *testing.T)
 	seedStarted(t, pool, waiter, phase.Implementing, nil)
 	seedMirror(t, pool, waiter, "in_progress")
 	pwPullRequest(t, pool, waiter, record.PullRequestOpen)
-	implementer := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateIdle, "")
+	implementer := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateIdle)
 	session := pnSession(t, pool, implementer)
 	seedWaiting(t, pool, root, "B")
 	seedMirror(t, pool, root, "todo")

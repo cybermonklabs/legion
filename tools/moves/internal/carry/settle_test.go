@@ -33,14 +33,8 @@ func splitShow(r *gitx.Repo, rev, path string) (string, bool) {
 	return string(out), err == nil
 }
 
-// Each settle rule the map declares settles the one overlap it names on a per-entry file, which
-// git's merge leaves in conflict, and the carry merges clean: removed (one side removed an entry
-// and the other changed only its comment lines), reason (both added one entry and only one wrote
-// comment lines) and appended (one side only added comment lines above the entry's unchanged
-// body). A conflict no rule covers, or one only an undeclared rule covers, stays: exit 2. Under
-// jj, a settled entry is written and the conflict left beside it is jj's own.
 func TestTransformedBaseCarrySettleRules(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	all := []string{"removed", "reason", "appended"}
 	for _, tc := range []struct {
 		name         string
@@ -160,7 +154,7 @@ func TestTransformedBaseCarrySettleRules(t *testing.T) {
 			if !strings.Contains(o.stdout, "legion-carry: SETTLED ["+tc.rule+"]: "+tc.path+": ") {
 				t.Fatalf("the report does not say %s was settled by %s:\n%s", tc.path, tc.rule, o)
 			}
-			got, ok := splitShow(openRepo(t, s.dir), "HEAD", tc.path)
+			got, ok := splitShow(s.repo, "HEAD", tc.path)
 			switch {
 			case tc.gone && ok:
 				t.Fatalf("%s is still in the carried tree:\n%s", tc.path, got)
@@ -182,6 +176,7 @@ func TestTransformedBaseCarrySettleRules(t *testing.T) {
 	beta := entryPath("beta")
 
 	t.Run("settled beside a conflict, git", func(t *testing.T) {
+		t.Parallel()
 		dir := t.TempDir()
 		testrepo.Git(t, dir, "clone", "-q", "--no-local", s.dir, ".")
 		testrepo.Git(t, dir, "checkout", "-q", s.head)
@@ -204,6 +199,7 @@ func TestTransformedBaseCarrySettleRules(t *testing.T) {
 		testrepo.RequireJJ(t)
 		for _, mode := range []string{"--colocate", "--no-colocate"} {
 			t.Run(mode, func(t *testing.T) {
+				t.Parallel()
 				ws := filepath.Join(t.TempDir(), "ws")
 				testrepo.JJ(t, filepath.Dir(ws), "git", "clone", mode, s.dir, ws)
 				testrepo.JJ(t, ws, "new", s.head)
@@ -211,20 +207,27 @@ func TestTransformedBaseCarrySettleRules(t *testing.T) {
 				if o.err != nil || o.code != 2 || !slices.Equal(o.result.Conflicted, []string{beta}) {
 					t.Fatalf("want exit 2 with only %s in conflict:\n%s\nConflicted: %v", beta, o, o.result.Conflicted)
 				}
-				if got := testrepo.JJ(t, ws, "file", "list", "-r", "@", "-T", `if(conflict, path ++ "\n")`); got != beta {
+				listed := testrepo.JJ(t, ws, "file", "list", "-r", "@", "-T", `path ++ if(conflict, " (conflict)") ++ "\n"`)
+				var conflicted []string
+				for line := range strings.Lines(listed) {
+					if p, ok := strings.CutSuffix(strings.TrimSuffix(line, "\n"), " (conflict)"); ok {
+						conflicted = append(conflicted, p)
+					}
+				}
+				if got := strings.Join(conflicted, "\n"); got != beta {
 					t.Fatalf("@'s conflicted paths are %q, want %s", got, beta)
 				}
-				if files := testrepo.JJ(t, ws, "file", "list", "-r", "@"); strings.Contains(files, entryPath("alpha")) {
-					t.Fatalf("@ still holds the settled-away %s:\n%s", entryPath("alpha"), files)
+				if strings.Contains(listed, entryPath("alpha")) {
+					t.Fatalf("@ still holds the settled-away %s:\n%s", entryPath("alpha"), listed)
 				}
-				noLeftovers(t, ws)
+				noLeftovers(t, openRepo(t, ws))
 			})
 		}
 	})
 }
 
 func TestCarryLeavesModeChangesInConflict(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	alpha, delta := entryPath("alpha"), entryPath("delta")
 	for _, tc := range []struct {
 		rule, path   string
@@ -247,6 +250,7 @@ func TestCarryLeavesModeChangesInConflict(t *testing.T) {
 		},
 	} {
 		t.Run(tc.rule, func(t *testing.T) {
+			t.Parallel()
 			s := newSplit(t, splitGuideMap(tc.rule), tc.main, nil, tc.branch)
 			testrepo.Git(t, s.dir, "checkout", "-q", "main")
 			if err := os.Chmod(filepath.Join(s.dir, tc.path), 0o755); err != nil {
@@ -268,7 +272,7 @@ func TestCarryLeavesModeChangesInConflict(t *testing.T) {
 }
 
 func TestCarryLeavesUnsplitDestinationInConflict(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	delta := entryPath("delta")
 	s := newSplit(t, splitGuideMap("reason"),
 		map[string]string{
@@ -287,7 +291,7 @@ func TestCarryLeavesUnsplitDestinationInConflict(t *testing.T) {
 }
 
 func TestCarryLeavesReusedSplitDestinationInConflict(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	alpha, draft := entryPath("alpha"), "draft.txt"
 	archived := "archive/entry-alpha"
 	dir := testrepo.Init(t, map[string]string{

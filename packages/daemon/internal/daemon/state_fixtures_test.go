@@ -42,23 +42,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// updateStateFixtures is this package's `-update` flag: it writes the state fixtures the test
-// below composes again, and state-events.json, the state lane's golden (TestStateEventsGolden).
 var updateStateFixtures = flag.Bool("update", false, "rewrite the daemon-api state fixtures this package writes")
 
-// apiGoldenFile is internal/api's file of goldens, which declares the two legion.yaml files the
-// goldens load: settingsFixtureFile, the maximal kubernetes file, and minimalSettingsFile, the
-// smallest tmux one.
 var apiGoldenFile = filepath.Join("..", "api", "state_golden_test.go")
 
-// apiSettings is the legion.yaml text that apiGoldenFile declares as the constant name, read from
-// that file's source, so each state fixture is composed on the very file internal/api's settings
-// tests hold the state's settings to. The settings text stays at its public path because the leak
-// guard the pushes run, the shared public leak check, published by tag from a repository the
-// deployment names (docs/kubernetes/worker-image.md), honours no reviewed-lines row for a line that holds a
-// key format marker (its leak-check/public_leak_check.py, method Reviewed.marker), and a copy
-// would publish its credential-shaped lines at a new path. A read that fails fails the test,
-// naming the file and the constant (stringConstant).
 func apiSettings(t testing.TB, name string) string {
 	t.Helper()
 	text, err := stringConstant(apiGoldenFile, name)
@@ -68,10 +55,6 @@ func apiSettings(t testing.TB, name string) string {
 	return text
 }
 
-// stringConstant is the value of the string constant name that the Go source file at path
-// declares. The error names the file and the constant where the file does not parse, declares no
-// such constant, or declares it as anything but one non-empty string literal: what the next
-// reader sees is that the fixture moved, never an empty settings file.
 func stringConstant(path, name string) (string, error) {
 	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
 	if err != nil {
@@ -112,26 +95,6 @@ func stringConstant(path, name string) (string, error) {
 	return "", fmt.Errorf("%s declares no constant %s: the settings fixture moved, and this read must follow it", path, name)
 }
 
-// The state fixtures are the daemon's own answer over a seeded record. Each case seeds a cloned
-// database through the stores' own writers, builds this daemon's state source over it as serve
-// builds it (stateSource), over a supervision of the stored claims and capability reports as
-// openSupervision builds one (newSupervision) and the workflow's own admission (workflowAdmission),
-// and asks GET /legion/v1/state of the API server over that source as `legion state` asks it
-// (served). So each fixture is what (*source).State, the deployment as
-// supervision.deploymentWith states it and the state route's own reads beside its source answer
-// over the seed: a value no writer accepts fails the seed, a field the source adds, drops or
-// moves moves the fixture, and a value no rule of the daemon serves over the seed cannot reach one.
-//
-// Each fixture is the body as the route serves it to a caller at this daemon's own contract (what
-// served answers), with 0 in place of `daemon.schemaVersion` (withNoSchemaVersion) and less the
-// route's `contract` mark (api's stateFor; apifixture.WithoutContractMarks), both taken off here,
-// in the test, before the fixture is compared or written. Both numbers of the mark name this
-// daemon's own contract, which is LastNumberedContract plus the build's count of entries, so a
-// fixture that held it would be an edit of every contract change. The marks taken off are held to
-// that number instead, and the plugin's schema reads the mark as optional. The served schema
-// version is held to the newest migration the store embeds, for the same reason at every
-// migration. internal/api's populatedState reads state.json back for that package's goldens, and
-// every route that package serves the state through writes the mark again.
 func TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -178,63 +141,26 @@ func TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds(t *testing.T) {
 	}
 }
 
-// composition is what the daemon of one state holds beside the seeded store: its configuration,
-// the one settings file, and what it knows in memory alone, which no store holds and so no seed
-// can write. Each field names the place the daemon keeps it, which is where served puts it.
 type composition struct {
-	cfg config.Config
-	// now is the daemon's one clock at the read (plan.clock), which the source, the workflow
-	// engine and the admission read (source.now, workflow.Config.Clock, admit's UseClock).
-	now time.Time
-	// startedAt is when this daemon became ready (source.startedAt). Each seed records its newest
-	// boot's row at that moment too, as a daemon without the workflow records it; a daemon with the
-	// workflow records its row earlier, before its readiness probes (workflowRuntime.recordBoot).
-	startedAt time.Time
-	// wakes are the launches the pacing holds in the machines (supervision.waitingWakes). A
-	// machine holds one only inside a wave, and none restored from the store does, so this is one
-	// of the two inputs of the source served gives by hand.
-	wakes []supervise.WaitingWake
-	// dispatchTokens are the Sandbox runtime's counts of the Dispatch tokens its launches handed
-	// out (sandbox.Runtime.DispatchTokens), which the source reads under dispatch_token_broker
-	// alone (dispatchTokensOf); nil is a deployment without the setting, whose state carries no
-	// `dispatchCredential`. The runtime counts them in memory as it launches, and the composition
-	// runs no runtime, so this is the other input served gives by hand.
+	cfg            config.Config
+	now            time.Time
+	startedAt      time.Time
+	wakes          []supervise.WaitingWake
 	dispatchTokens *sandbox.DispatchTokens
-	// secretsIssued is whether the daemon's broker login holds a credential (plan.secretsLogin,
-	// issuedSecretsLogin); false is a deployment that enrolls no pod, whose daemon holds no login.
-	secretsIssued bool
-	// probed and image are what the worker image's probe reported (supervision.probed and
-	// imageReport): whether it passed, the model-fallback mark it read, and how many of its
-	// attempts waited on the pool's capacity, with the scheduler's reason.
-	probed bool
-	image  bootprobe.ImageReport
-	// caches are the runtime's repository caches as their last health read found them
-	// (supervision.cacheStatuses); nil is a runtime that keeps none.
-	caches []sandbox.CacheStatus
-	// repositories is the repository state (plan.repositories), holding what GitHub and Dispatch
-	// last answered of each name as the refresher's writers keep it (repositories.keepRead,
-	// keepWebhookAnswer); nil is the boot's own, which holds no answer yet.
-	repositories *repositories
-	// consumers is the durable consumers' lag as NATS answers it after the state's commit
-	// (api.Options.ConsumerLag); nil is a daemon with no workflow, which serves none.
-	consumers []intake.ConsumerLag
-	// armed restores each claim's machine with the read's clock and a fake runtime, as the boot
-	// restores one (supervisorOn): a claim restored not yet ready arms its boot and registration
-	// timers on them. false restores each with neither (supervisorOf), which every fixture's claims
-	// allow.
-	armed bool
+	secretsIssued  bool
+	probed         bool
+	image          bootprobe.ImageReport
+	caches         []sandbox.CacheStatus
+	repositories   *repositories
+	consumers      []intake.ConsumerLag
+	armed          bool
 }
 
-// served is GET /legion/v1/state of the daemon c describes over s's store, asked as `legion state`
-// asks it: a caller in no pod, stating no contract, which the route serves the body this
-// daemon's own contract writes (api's contractsFor).
 func (s *seeding) served(c composition) []byte {
 	s.t.Helper()
 	cfg, log := c.cfg, quietLogger()
 	projectToken, err := claim.ProjectToken(cfg.Project)
 	s.must("the project token of "+cfg.Project, err)
-	// What the boot reads of the store before it serves (openSupervision): the project's claims,
-	// each restored to a machine of its own, and its sessions' capability reports.
 	claims, err := snapshotClaims(s.ctx, s.st, projectToken)
 	s.must("the claims", err)
 	reports, err := s.st.CapabilityReports(s.ctx)
@@ -248,13 +174,13 @@ func (s *seeding) served(c composition) []byte {
 	if c.secretsIssued {
 		p.secretsLogin = issuedSecretsLogin(s.t)
 	}
-	// The supervision the boot builds over them (newSupervision, as openSupervision builds it),
-	// with no runtime: the composition runs none, and gives the repository caches and the Dispatch
-	// token counts by hand. It holds no refresh gate, which openSupervision adds for the run path and
-	// the state route never reads. The image probe's report is set after, as run sets it.
 	var machines *supervisor
 	if c.armed {
-		machines = supervisorOn(s.t, supervise.Deps{Clock: clock, Runtime: fake.NewRuntime()}, claims...)
+		if !c.startedAt.IsZero() {
+			clock.at = c.startedAt
+		}
+		machines = armedStateFixtureMachines(s.t, cfg, clock, claims)
+		clock.at = c.now
 	} else {
 		machines = supervisorOf(s.t, claims...)
 	}
@@ -263,18 +189,10 @@ func (s *seeding) served(c composition) []byte {
 	if c.caches != nil {
 		supervising.cacheStatuses = func() []sandbox.CacheStatus { return c.caches }
 	}
-	// The workflow's records, engine and admission (openWorkflow), over the seed's own record store:
-	// the admission's reading is the state's architect-stalled arms. The composition runs no wake
-	// pacer, so it holds no place for a held catch-up (catchUpPacing). The seed's one catch-up row
-	// has a due moment of its own and is not held (record.CatchUpIsHeld), so pacedCatchUps names it
-	// by that moment, as a daemon with or without the pacing does.
 	records := projectRecords{Store: s.records, project: cfg.Project}
 	engineCfg := engineConfig(cfg, "", nil)
 	engineCfg.Clock = clock.Now
 	admission := workflowAdmission(records, workflow.New(records, engineCfg, log, workflowtest.Core), cfg, clock.Now, log)
-	// A daemon with a workflow serves its own run as `daemon.stateRun` (workflowRuntime.stateRun),
-	// here stateTestRun; one with no `dispatch_url` runs no workflow, publishes no state event and
-	// serves no run, as the boot decides it (openWorkflow).
 	stateRun := ""
 	if cfg.DispatchURL != "" {
 		stateRun = stateTestRun
@@ -302,13 +220,27 @@ func (s *seeding) served(c composition) []byte {
 	return recorder.Body.Bytes()
 }
 
-// withNoSchemaVersion is body, the state route's answer, with 0 written where it names the
-// store's schema version (api.DaemonInfo.SchemaVersion). The route serves the version the clone's
-// store reads (store.Store.SchemaVersionTx), which every migration added moves; a fixture that
-// held it would go stale at every migration and conflict as text between any two pull requests
-// that add one. So the served version is held here to the newest migration the store embeds
-// (migrations.All), and the fixture holds 0 in its place, as apifixture.WithoutContractMarks
-// takes off the marks of this daemon's own contract.
+func armedStateFixtureMachines(t *testing.T, cfg config.Config, clock *heldClock, claims []supervise.Claim) *supervisor {
+	t.Helper()
+	deps := supervise.Deps{
+		Clock: clock, Runtime: fake.NewRuntime(), PluginContract: api.DaemonAPIVersion(),
+		Limits: supervise.Limits{LaunchFailures: cfg.LaunchFailureLimit, PromptFailures: cfg.PromptFailureLimit, PromptRetires: cfg.PromptRetireLimit},
+		Timeouts: supervise.Timeouts{Boot: cfg.WorkerBootTimeout, RegistrationIntervals: cfg.WorkerBootRegistrationDeadlineIntervals,
+			RPC: cfg.WorkerRPCTimeout, Probe: cfg.ProbeInterval, Stop: cfg.WorkerStopTimeout, LaunchBackoff: time.Millisecond},
+	}
+	all := make([]*supervise.Machine, 0, len(claims))
+	for _, c := range claims {
+		m, err := supervise.NewMachine(context.Background(), deps, c)
+		if err != nil {
+			t.Fatalf("restore the state fixture's claim %s: %v", c.Token, err)
+		}
+		all = append(all, m)
+	}
+	sup := &supervisor{}
+	sup.all.Store(&all)
+	return sup
+}
+
 func withNoSchemaVersion(t testing.TB, body []byte) []byte {
 	t.Helper()
 	var served struct {
@@ -334,9 +266,6 @@ func withNoSchemaVersion(t testing.TB, body []byte) []byte {
 	return bytes.Replace(body, version, []byte(`"schemaVersion":0`), 1)
 }
 
-// issuedSecretsLogin is the daemon's broker login holding a credential, logged in as the boot's
-// login loop logs in (cipher.Client.Login) at a stand-in of the broker's token route that issues
-// one for an hour of the wall clock, the clock the login's state is read on (LoginStatus).
 func issuedSecretsLogin(t *testing.T) *cipher.Client {
 	t.Helper()
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -364,8 +293,6 @@ func issuedSecretsLogin(t *testing.T) *cipher.Client {
 	return login
 }
 
-// seeding is one cloned database of this package's template, written through the stores' own
-// writers, and the one record store every writer of the seed writes through and the state reads.
 type seeding struct {
 	t       *testing.T
 	ctx     context.Context
@@ -373,11 +300,6 @@ type seeding struct {
 	records *record.Postgres
 }
 
-// newSeeding is a seeding over a clone of this package's template (testpg.CloneStore), which
-// skips the test where LEGION_TEST_PG_DSN names no server. Under -update it fails there instead:
-// internal/api's goldens are written from state.json after this test writes it
-// (apifixture.StateFixturesRewrite), so a skip that exits 0 would leave them written from the old
-// state.json, and the rewrite would look done.
 func newSeeding(t *testing.T) *seeding {
 	t.Helper()
 	if *updateStateFixtures && os.Getenv("LEGION_TEST_PG_DSN") == "" {
@@ -386,7 +308,6 @@ func newSeeding(t *testing.T) *seeding {
 	return &seeding{t: t, ctx: context.Background(), st: testpg.CloneStore(t, "legion_state_fixtures"), records: record.NewStore()}
 }
 
-// in runs write in one transaction of the store, as the workflow's own writes run (store.Transact).
 func (s *seeding) in(what string, write func(ctx context.Context, tx pgx.Tx) error) {
 	s.t.Helper()
 	if err := store.Transact(pg.InClass(s.ctx, pg.ClassFacts), s.st.Pool(), write); err != nil {
@@ -394,14 +315,6 @@ func (s *seeding) in(what string, write func(ctx context.Context, tx pgx.Tx) err
 	}
 }
 
-// published writes project's state counter row as a daemon that has published 43 state events
-// leaves it, which the daemon block serves as `stateSeq` and `stateId`
-// (record.Store.StatePublication). A daemon with a workflow commits its boot event before it
-// serves, so it never serves a store with no state event. The commit trigger of migration
-// 20261126163320_state_events writes that row for each transaction that queued state events, and
-// no seed queues one, so the seed of each daemon with a workflow writes the row itself. The store
-// id is a fixed one in place of the random one the row's default makes, so each fixture holds the
-// same id at every run.
 func (s *seeding) published(project string, at time.Time) {
 	s.t.Helper()
 	s.in("the state publication", func(ctx context.Context, tx pgx.Tx) error {
@@ -411,10 +324,6 @@ func (s *seeding) published(project string, at time.Time) {
 	})
 }
 
-// ranked seeds the last decision Dispatch returned for the fixture's waiting line and holders,
-// read for the line's keys in waiting, the first of which in the decision's line is first. Each
-// band lists its returned issues in the line's own order, which the decision must keep to stand
-// read for the line (record.RankDecision.CoversReturned).
 func (s *seeding) ranked(project string, readAt time.Time, first string, waiting []string, holders []record.RankHolder, bands ...record.RankBand) {
 	s.t.Helper()
 	s.in("the delivery rank decision", func(ctx context.Context, tx pgx.Tx) error {
@@ -425,7 +334,6 @@ func (s *seeding) ranked(project string, readAt time.Time, first string, waiting
 	})
 }
 
-// must fails the seed where a writer of the store refused what it was given.
 func (s *seeding) must(what string, err error) {
 	s.t.Helper()
 	if err != nil {
@@ -433,7 +341,6 @@ func (s *seeding) must(what string, err error) {
 	}
 }
 
-// token is the claim token of role on issue in project.
 func (s *seeding) token(project, issue string, role claim.Role) claim.Token {
 	s.t.Helper()
 	projectToken, err := claim.ProjectToken(project)
@@ -443,18 +350,12 @@ func (s *seeding) token(project, issue string, role claim.Role) claim.Token {
 	return token
 }
 
-// recorded is one issue record and what Dispatch said of it, as admission records an issue from
-// the reading that handed it over (admit's record, admit.go): the record, its mirror row
-// (blockers.Mirror's write of the same reading), and the moment the daemon last saw it move
-// (record.Store.MarkIssueMoved, the one writer of that column).
 type recorded struct {
 	issue  record.Issue
 	mirror record.DispatchReading
 	moved  time.Time
 }
 
-// putRecorded writes each of rs: the mirror row first, then the record standing at its Phase on
-// the rows the daemon computes it from (seedIssueAt), and its movement.
 func (s *seeding) putRecorded(rs ...recorded) {
 	s.t.Helper()
 	for _, r := range rs {
@@ -470,7 +371,6 @@ func (s *seeding) putRecorded(rs ...recorded) {
 	}
 }
 
-// mirrorOnly writes what Dispatch says of an issue the daemon keeps no record of.
 func (s *seeding) mirrorOnly(reading record.DispatchReading) {
 	s.t.Helper()
 	s.in("the mirror row of "+reading.Key, func(ctx context.Context, tx pgx.Tx) error {
@@ -478,8 +378,6 @@ func (s *seeding) mirrorOnly(reading record.DispatchReading) {
 	})
 }
 
-// openTrees opens each tree's lifecycle under the workflow, as admission's promotion does
-// (record.Store.OpenTreeLifecycle in the fact's transaction).
 func (s *seeding) openTrees(project string, trees ...string) {
 	s.t.Helper()
 	projectToken, err := claim.ProjectToken(project)
@@ -495,24 +393,15 @@ func (s *seeding) openTrees(project string, trees ...string) {
 	}
 }
 
-// claimAs admits c's claim to its tree's open lifecycle (store.Store.AdmitClaim, the one way a
-// claim enters the store) and then writes it as its machine last persisted it (store.Store.PutClaim,
-// or PutClaimAndDelivery where it holds a pending task), with the step the stream last reported
-// (store.Store.PutClaimStep).
 func (s *seeding) claimAs(c supervise.Claim) supervise.Claim {
 	s.t.Helper()
 	admitted, err := s.st.AdmitClaim(s.ctx, supervise.Claim{Token: c.Token, Project: c.Project, Tree: c.Tree, Issue: c.Issue,
-		Role: c.Role, Generation: c.Generation, State: supervise.StateQueued})
+		Role: c.Role, State: supervise.StateQueued})
 	s.must("the admission of claim "+string(c.Token), err)
 	c.TreeEpoch = admitted.TreeEpoch
 	return s.writeAdmitted(c)
 }
 
-// claimMovedTo writes c over the claim the store holds of its token (store.Store.ReadClaim), and
-// fails the test where the store holds none. It admits that stored claim as it stands, as the
-// daemon's revive admits it (supervise's revive), and then writes c as claimAs does, so the write
-// moves the claim from the state it stood in, as a decision of its machine does, and the claim
-// store dates that move (store's upsertClaim).
 func (s *seeding) claimMovedTo(c supervise.Claim) supervise.Claim {
 	s.t.Helper()
 	stored, held, err := s.st.ReadClaim(s.ctx, c.Token)
@@ -526,17 +415,16 @@ func (s *seeding) claimMovedTo(c supervise.Claim) supervise.Claim {
 	return s.writeAdmitted(c)
 }
 
-// writeAdmitted writes c, a claim the store has admitted, as its machine last persisted it
-// (store.Store.PutClaim, or PutClaimAndDelivery where it holds a pending task), with the step the
-// stream last reported (store.Store.PutClaimStep), and answers c.
 func (s *seeding) writeAdmitted(c supervise.Claim) supervise.Claim {
 	s.t.Helper()
 	if pending := c.Pending; pending != nil {
 		c.Pending = nil
-		s.must("the claim "+string(c.Token)+" and its task", s.st.PutClaimAndDelivery(s.ctx, c, *pending))
+		_, err := s.st.PutClaimAndDelivery(s.ctx, c, *pending)
+		s.must("the claim "+string(c.Token)+" and its task", err)
 		c.Pending = pending
 	} else {
-		s.must("the claim "+string(c.Token), s.st.PutClaim(s.ctx, c))
+		_, err := s.st.PutClaim(s.ctx, c)
+		s.must("the claim "+string(c.Token), err)
 	}
 	if !c.Step.At.IsZero() {
 		known, err := s.st.PutClaimStep(s.ctx, c.Token, c.Step)
@@ -548,14 +436,6 @@ func (s *seeding) writeAdmitted(c supervise.Claim) supervise.Claim {
 	return c
 }
 
-// claimAt is claimAs with the claim's row then dated at at: the moment the claim's machine last
-// persisted it (updated_at), and, for a claim the write left suspended or retired, the moment it
-// stopped (the claim store's stopped_at, which the write stamps with Postgres's now()), which the
-// state dates a slot holder's `stopped` by (record.Store.HolderClaims), and for a claim the write
-// left in a start that has not reached its agent's ready, the moment its start began (the claim
-// store's starting_since, stamped the same way), which the state dates such a claim's `working` by
-// alongside any pending task, start row or wake of its role. A zero at leaves the row as claimAs
-// wrote it, at the wall clock.
 func (s *seeding) claimAt(at time.Time, c supervise.Claim) supervise.Claim {
 	s.t.Helper()
 	c = s.claimAs(c)
@@ -563,19 +443,12 @@ func (s *seeding) claimAt(at time.Time, c supervise.Claim) supervise.Claim {
 		return c
 	}
 	if _, err := s.st.Pool().Exec(s.ctx, `update claims set updated_at = $2::timestamptz,
-		stopped_at = case when stopped_at is null then null else $2::timestamptz end,
 		starting_since = case when starting_since is null then null else $2::timestamptz end where token = $1`, string(c.Token), at); err != nil {
 		s.t.Fatalf("date the claim %s at %s: %v", c.Token, at, err)
 	}
 	return c
 }
 
-// enqueue queues payload for issue due at nextAt (record.Store.Enqueue), as the writer of that
-// row does, dates the row queued at nextAt, and answers the row's id. The outbox stamps a row's
-// created_at with Postgres's now(), and the slots reading dates a working holder by the queued
-// time of each start of its roles (record.Store.HolderClaims), so a seed's start row dated so
-// would put the wall clock into the state; the row's created_at is written at nextAt instead, as
-// claimAt dates a claim.
 func (s *seeding) enqueue(issue string, payload record.OutboxPayload, nextAt time.Time) int64 {
 	s.t.Helper()
 	row, err := record.NewOutboxRow(issue, payload, nextAt)
@@ -592,8 +465,6 @@ func (s *seeding) enqueue(issue string, payload record.OutboxPayload, nextAt tim
 	return id
 }
 
-// lease takes row id's lease at at for leaseFor, as a lane claims a row it runs
-// (record.Store.ClaimRow), and answers the leased row.
 func (s *seeding) lease(id int64, at time.Time, leaseFor time.Duration) record.OutboxRow {
 	s.t.Helper()
 	var row record.OutboxRow

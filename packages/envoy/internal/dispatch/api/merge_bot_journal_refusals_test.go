@@ -1,7 +1,6 @@
 package api
 
 import (
-	"reflect"
 	"strings"
 	"testing"
 
@@ -9,30 +8,34 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 )
 
-// The journal route's document lists as refused_kind's values "" and each of mergebot's refusal
-// kinds, the values the journal holds.
-func TestMergeBotJournalDocumentsEachRefusalKind(t *testing.T) {
+func TestMergeBotJournalDescribesEachRefusalKind(t *testing.T) {
 	t.Parallel()
-	field, found := reflect.TypeFor[mergeBotJournalEntryV2]().FieldByName("RefusedKind")
-	if !found {
-		t.Fatal("the journal entry has no RefusedKind")
+	const name = "GET /api/v2/merge-bot/journal"
+	var description string
+	for _, route := range (&server{}).routes() {
+		if route.Method+" "+route.Pattern == name {
+			description = route.Description
+		}
 	}
-	if got, want := field.Tag.Get("enum"), strings.Join(append([]string{""}, mergebot.RefusalKinds...), ","); got != want {
-		t.Fatalf("refused_kind's enum tag is %q, want %q", got, want)
+	if description == "" {
+		t.Fatalf("no route %s, so this check reads nothing", name)
+	}
+	for _, refusal := range mergebot.Refusals {
+		if strings.TrimSpace(refusal.Meaning) == "" {
+			t.Errorf("mergebot.Refusals gives %s no meaning", refusal.Kind)
+		}
+		if named := refusal.Kind + " (" + refusal.Meaning + ")"; !strings.Contains(description, named) {
+			t.Errorf("%s's description does not name %q: %s", name, named, description)
+		}
 	}
 }
 
-// GET /api/v2/merge-bot/journal answers a refused row's refused_kind, the kind the bot recorded its
-// refusal as, and refused_at, when it recorded it, and lists the row on that day too. A row no
-// refusal stopped answers refused_kind "" and null for refused_at and failure_posted_at.
 func TestMergeBotJournalAnswersARefusalsKindAndWhenItWasRecorded(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)
 	seedPeople(t, db, "alice")
 	bot := mergebotstore.New(db.Pool)
 	staging := landingStaging(t, db)
-	// #5's row is written the day it is refused; #6's two days before, so no time of its write
-	// names the day: the row is on it as a row open at its start; #7's is not refused.
 	today, earlier := intendMerge(t, bot, staging, 5), intendMerge(t, bot, staging, 6)
 	writtenDaysAgo(t, db, earlier)
 	before := databaseClock(t, db)

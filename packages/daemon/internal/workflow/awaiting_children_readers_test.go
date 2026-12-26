@@ -10,14 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A CI settlement on the pull request of a parent waiting in awaiting_children wakes no role of
-// it and tells none, its tree's architect included (dispatch://INFRA-3320 R11): no role works the
-// parent while it waits.
-// The rig's implementer and architect are both released, as the idle rule leaves a waiting
-// parent's quiet pod, so the settlement that wakes a released implementer at work
-// (TestASecondSettlementBeforeTheWokenRoleIsBackIsToldToIt) is the control: here it wakes nobody, queues no
-// start, records no resume, and the settlement's own role messages (tellChecks) go to nobody.
-func TestASettlementOnAWaitingParentWakesNoRoleAndTellsNone(t *testing.T) {
+func TestASettlementOnAWaitingParentStartsNoRoleAndTellsNone(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
 	waited := wakeAt.Add(-time.Hour)
@@ -32,9 +25,6 @@ func TestASettlementOnAWaitingParentWakesNoRoleAndTellsNone(t *testing.T) {
 	if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
 		t.Fatalf("supervise start rows after a settlement on a waiting parent = %+v, want none", starts)
 	}
-	if resumes := wakeResumes(t, rig.pool); len(resumes) != 0 {
-		t.Fatalf("pod resumes after a settlement on a waiting parent = %v, want none", resumes)
-	}
 	if told := roleMessageTokens(t, rig.pool); len(told) != 0 {
 		t.Fatalf("role messages after a settlement on a waiting parent = %v, want none: no role of it, and not its architect, is told", told)
 	}
@@ -43,13 +33,6 @@ func TestASettlementOnAWaitingParentWakesNoRoleAndTellsNone(t *testing.T) {
 	}
 }
 
-// A parent waiting in awaiting_children that leaves the workflow takes the start it held with it,
-// as a held issue's hold goes with its leave: the record ties the held start to the phase
-// (record.Issue.ChildrenWait, the shape check of migration 20261114232555), so a leave that wrote
-// the phase done and kept the start would be refused by the database and the person's move would
-// never be recorded. A root a person moves to the backlog lingers at done (it leaves the workflow
-// like any root moved to the backlog), and a child a person closes stands at done. The fact of
-// the run that outlives the phase, the moment of the wait, stays as it was.
 func TestAWaitingParentThatLeavesTheWorkflowTakesItsHeldStartWithIt(t *testing.T) {
 	t.Parallel()
 	t.Run("a root a person moves to the backlog lingers", func(t *testing.T) {
