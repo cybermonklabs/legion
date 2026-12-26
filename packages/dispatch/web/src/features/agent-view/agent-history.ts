@@ -572,6 +572,15 @@ export function acceptHistoryReplay(
     inline || gaps.some((gap) => gap.kind === "gap" && gap.replayBefore === earlier)
       ? undefined
       : issued;
+  const noticeCursor =
+    issued &&
+    kept.some(
+      (message) =>
+        isTruncatedBackgroundNotice(message) &&
+        (coverage === undefined || !reachesOlder(coverage, message))
+    )
+      ? issued
+      : undefined;
   const firstHeld = kept[0];
   let top = history.top.kind === "loading" ? history.top.page : history.top;
   const awaitingTop = top.kind === "error" && top.awaitingReplay;
@@ -591,7 +600,10 @@ export function acceptHistoryReplay(
       : priorReplay?.awaitingTurn === undefined
         ? priorReplay
         : { cursor: priorReplay.cursor, replay: priorReplay.replay };
-  if (firstHeld !== undefined && provesStart) {
+  if (noticeCursor !== undefined) {
+    // History can already be complete in order while a retained notice still needs its full text.
+    top = topAt("page", noticeCursor, replay);
+  } else if (firstHeld !== undefined && provesStart) {
     top = { kind: "start" };
   } else if (
     firstHeld !== undefined &&
@@ -672,25 +684,22 @@ function directTop(top: HistoryTop): PageableTop | undefined {
 
 export function historyTopControl(history: AgentHistory, hasTurns = false): HistoryTopControl {
   const { top, gaps, pendingGap } = history;
+  if (top.kind === "start") return undefined;
   const direct = directTop(top);
   if (direct !== undefined) {
     return { error: direct.kind === "error", kind: "page", read: { cursor: direct, kind: "top" } };
   }
-  const gap = top.kind === "start" ? undefined : gaps.find((candidate) => candidate.kind === "gap");
+  const gap = gaps.find((candidate) => candidate.kind === "gap");
   if (gap?.kind === "gap") {
     return { error: gap.error, kind: "page", read: { cursor: gap, kind: "gap" } };
   }
-  if (
-    pendingCursor(pendingGap) &&
-    (top.kind !== "start" || isTruncatedBackgroundNotice(pendingGap.older))
-  ) {
+  if (pendingCursor(pendingGap)) {
     return {
       error: pendingGap.error,
       kind: "page",
       read: { cursor: pendingGap, kind: "pending" },
     };
   }
-  if (top.kind === "start") return undefined;
   if (top.kind === "unsupported" || (top.kind === "probe" && top.previous === "unsupported")) {
     return { kind: "unavailable" };
   }

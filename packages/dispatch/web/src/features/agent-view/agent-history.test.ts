@@ -834,32 +834,60 @@ const clippedNotice = {
   },
 } as const satisfies AgentStreamFrame;
 
-test("a retained clipped native notice exposes its recovery cursor after reconnect", () => {
-  const opened = acceptHistoryReplay(empty, [turn(1)], null, 1, true, undefined);
-  const live = { ...opened, conversation: applyFrame(opened.conversation, clippedNotice) };
-  const reconnected = acceptHistoryReplay(
-    { ...live, history: pauseHistory(live) },
-    [{ kind: "turn", running: true, seq: 3, stoppable: true, v: 1 }],
-    "tail",
-    2,
-    true,
-    undefined
-  );
-  const read = readAtTop(reconnected.history);
-  expect(read.kind).toBe("pending");
-  expect(read.cursor.before).toBe("tail");
-  expect(reconnected.history.run).toBeUndefined();
+test.each(["as the last row", "before a later assistant reply"])(
+  "a retained clipped native notice %s keeps its explicit recovery cursor",
+  (placement) => {
+    const baseReply = turn(3, "a3");
+    const reply = { ...baseReply, message: { ...baseReply.message, role: "assistant" as const } };
+    const withReply = placement === "before a later assistant reply";
+    const opened = acceptHistoryReplay(empty, [turn(1)], null, 1, true, undefined);
+    const clipped = applyFrame(opened.conversation, clippedNotice);
+    const live = { ...opened, conversation: withReply ? applyFrame(clipped, reply) : clipped };
+    const reconnected = acceptHistoryReplay(
+      { ...live, history: pauseHistory(live) },
+      [
+        ...(withReply ? [reply] : []),
+        { kind: "turn", running: true, seq: 4, stoppable: true, v: 1 },
+      ],
+      "before clipped notice",
+      2,
+      true,
+      undefined
+    );
+    const read = readAtTop(reconnected.history);
+    expect(read.cursor.before).toBe("before clipped notice");
+    expect(dueTopRead(reconnected.history)).toBeUndefined();
 
-  const completed = acceptHistoryPage(
-    { ...reconnected, history: beginHistoryPage(reconnected.history, read, "top") },
-    read,
-    [turn(1), wholeNotice],
-    undefined,
-    2
-  );
-  expect(completed.conversation.messages).toEqual([turn(1).message, wholeNotice.message]);
-  expect(historyTopControl(completed.history)).toBeUndefined();
-});
+    const completed = acceptHistoryPage(
+      { ...reconnected, history: beginHistoryPage(reconnected.history, read, "top") },
+      read,
+      withReply ? [wholeNotice] : [turn(1), wholeNotice],
+      withReply ? "older page" : undefined,
+      2
+    );
+    expect(completed.conversation.messages).toEqual([
+      turn(1).message,
+      wholeNotice.message,
+      ...(withReply ? [reply.message] : []),
+    ]);
+    expect(dueTopRead(completed.history)).toBeUndefined();
+    if (withReply) {
+      const next = readAtTop(completed.history);
+      expect(next.cursor.before).toBe("older page");
+      const done = acceptHistoryPage(
+        { ...completed, history: beginHistoryPage(completed.history, next, "top") },
+        next,
+        [turn(1)],
+        undefined,
+        2
+      );
+      expect(done.conversation.messages).toEqual(completed.conversation.messages);
+      expect(historyTopControl(done.history)).toBeUndefined();
+    } else {
+      expect(historyTopControl(completed.history)).toBeUndefined();
+    }
+  }
+);
 
 test("a full native replay upgrades its clipped live copy at the same sequence", () => {
   const opened = acceptHistoryReplay(empty, [], null, 1, true, undefined);
@@ -874,6 +902,22 @@ test("a full native replay upgrades its clipped live copy at the same sequence",
   );
   expect(reconnected.conversation.messages).toEqual([wholeNotice.message]);
   expect(historyTopControl(reconnected.history)).toBeUndefined();
+});
+
+test("replay does not reopen history when it already covers the clipped native notice", () => {
+  const opened = acceptHistoryReplay(empty, [turn(1)], null, 1, true, undefined);
+  const live = { ...opened, conversation: applyFrame(opened.conversation, clippedNotice) };
+  const reconnected = acceptHistoryReplay(
+    { ...live, history: pauseHistory(live) },
+    [clippedNotice],
+    "before clipped notice",
+    2,
+    true,
+    undefined
+  );
+  expect(reconnected.conversation.messages).toEqual([turn(1).message, clippedNotice.message]);
+  expect(historyTopControl(reconnected.history)).toBeUndefined();
+  expect(dueTopRead(reconnected.history)).toBeUndefined();
 });
 
 test("history upgrades a native notice only with the matching full stored text", () => {
