@@ -56,6 +56,36 @@ The optional XML index maps each `test.xml` URI from the event file to the actua
 Pass `--termination timed_out` or `--termination interrupted`, not `exited`, if the runner stopped the command or did not observe an orderly exit.
 For the predecessor, pass its own event file, revision and run identity; never fill these from the candidate's event stream.
 
+## Build failure observations
+
+The offline SDK repository fetch reports bounded phase and input identities when its subprocess fails, including the helper stages and the outer archive step.
+Its diagnostics stay outside the exported fetch archive; the native 300-second payload timeout and proxy refusal accounting stay unchanged.
+Input identities are hashes, not copied manifest contents, request URLs or environment variables.
+Missing, unreadable, oversized or time-limited observations are incomplete evidence, not an empty result.
+The fetch emits no diagnostic dump on success.
+
+The Bun output wrapper records install publication and payload boundaries on stderr.
+The OMP cache preparer separately records native-cache preparation, direct models-process exit observation, stderr-drain completion and complete parse retention.
+Native-cache preparation includes locking, validation and publication, not only extraction.
+Complete parse retention includes its existence check, normalization and size marker.
+The models exit record retains Bun's raw exit and signal fields without identifying a signal sender.
+An absent marker, exit 143 or null signal field does not identify a timeout cause.
+These fixed-count observations change no command, child timeout or cache assertion and are not written into cache artifacts.
+
+The CI disk observer reserves a fixed 99 KiB pressure record before the build.
+Low free space or inodes trigger one bounded directory sample without stopping the build.
+Partial counts, missing roots and unmeasured rows remain explicit.
+Parent context totals and paths that share hardlinks are not disjoint usage totals.
+The observer resolves command-line roots and can follow their symlinks.
+Its sample and command limits do not guarantee interruption of blocked filesystem I/O.
+The before, observe and after commands use the candidate checkout's observer, while the build executor stays in the target checkout.
+The workflow records the observer revision and digest before reservation.
+A missing observer supplies no directory or pressure observation.
+The reserved record can survive a local allocation failure, but summary writes and artifact uploads can still fail.
+The before-build free-space reading is retained in the existing BEP artifact when collection succeeds.
+
+A successful later build is not evidence of the earlier failure's cause or a functional repair.
+
 ## Cache and reruns
 
 Declared test data affect Bazel's cache key.

@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { writeSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -19,8 +20,11 @@ if (!binary) throw new Error("Oh My Pi cache setup finds no omp on PATH");
 const home = await mkdtemp(path.join(tmpdir(), "pi-legion-warm-"));
 try {
   await mkdir(path.join(home, ".omp", "agent"), { recursive: true });
+  recordPhase("native-cache-preparation-composite-begin");
   const cache = await fillNativesCache(path.resolve(output), binary);
+  recordPhase("native-cache-preparation-composite-end");
   await linkTree(cache, path.join(home, ".omp", "natives"));
+  recordPhase("models-begin");
   const probe = Bun.spawn(
     [
       binary,
@@ -51,8 +55,18 @@ try {
       timeout: 60_000,
     }
   );
-  const [code, stderr] = await Promise.all([probe.exited, new Response(probe.stderr).text()]);
+  const [code, stderr] = await Promise.all([
+    probe.exited.then((code) => {
+      recordPhase("models-exit-observed", probe);
+      return code;
+    }),
+    new Response(probe.stderr).text().then((stderr) => {
+      recordPhase("models-stderr-drain-complete");
+      return stderr;
+    }),
+  ]);
   if (code !== 0) throw new Error(`Oh My Pi cache setup exited ${code}: ${stderr}`);
+  recordPhase("parse-retention-begin");
   const kept = parseCachePath(cache);
   await keepParseCache(kept, home);
   if (!(await Bun.file(kept).exists())) {
@@ -62,8 +76,18 @@ try {
   }
   orderRowsForIdenticalBuilds(kept);
   await writeBuiltSize(cache, binary);
+  recordPhase("parse-retention-complete");
 } finally {
   await rm(home, { recursive: true, force: true });
+}
+
+function recordPhase(phase: string, probe?: Bun.Subprocess): void {
+  try {
+    writeSync(
+      2,
+      `omp-prewarm phase=${phase} elapsed_ms=${Math.round(performance.now())}${probe ? ` exitCode=${probe.exitCode} signalCode=${probe.signalCode}` : ""}\n`
+    );
+  } catch {}
 }
 
 function orderRowsForIdenticalBuilds(parseCache: string): void {

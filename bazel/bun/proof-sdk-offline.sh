@@ -4,6 +4,26 @@ set -euo pipefail
 proxy_script=${CI_FAULT_PROXY:-bazel/bun/ci-fault-proxy.py}
 fault_hosts=api.github.com,codeload.github.com,objects.githubusercontent.com
 pid=
+diagnostics=
+diagnostic_phase=
+diagnostic_records=0
+
+phase() {
+  [ -n "$diagnostics" ] || return 0
+  [ "$diagnostic_records" -lt 48 ] || return 0
+  diagnostic_records=$((diagnostic_records + 1))
+  { printf '%s %s %s %s\n' "${EPOCHREALTIME:-$SECONDS}" "$1" "$2" "${3:-}" >>"$diagnostics/phases"; } 2>/dev/null || true
+}
+
+begin_phase() {
+  diagnostic_phase=$1
+  phase enter "$1"
+}
+
+end_phase() {
+  phase exit "$diagnostic_phase" "${1:-0}"
+  diagnostic_phase=
+}
 
 start_proxy() {
   log="$1/proxy.log"
@@ -37,6 +57,9 @@ stop_proxy() {
 cleanup() {
   status=$?
   trap - EXIT
+  if [ -n "$diagnostic_phase" ]; then
+    phase stopped "$diagnostic_phase" "$status"
+  fi
   if [ -n "$pid" ]; then
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
@@ -74,10 +97,18 @@ fetch() {
   local cache out work seed seeded status=0
   cache=${1:?usage: proof-sdk-offline.sh fetch <out>}/cache
   out=$1/proxy.log
+  diagnostics=${2:-}
   work=$(mktemp -d)
   mkdir -p "$cache"
   seed="$work/seed"
   mkdir -p "$seed"
+  if [ -n "$diagnostics" ]; then
+    { ln -s "$work/proxy.log" "$diagnostics/proxy.log"
+      ln -s "$seed/package.json" "$diagnostics/seed-package.json"
+      ln -s "$seed/bun.lock" "$diagnostics/seed-bun.lock"
+    } 2>/dev/null || true
+  fi
+  begin_phase seed-manifest
   SEED_MANIFEST="$seed/package.json" bun -e '
     const deps = (await Bun.file("packages/pi-legion/package.json").json()).dependencies ?? {};
     const superpowers = deps.superpowers, compound = deps["compound-engineering"];
@@ -90,7 +121,11 @@ fetch() {
       name: "role-skill-cache", private: true,
       dependencies: { superpowers, "compound-engineering": compound },
     }));'
+  end_phase
+  begin_phase seed-install
   BUN_INSTALL_CACHE_DIR="$work/seed-cache" bun install --cwd "$seed" --ignore-scripts
+  end_phase
+  begin_phase seed-copy
   seeded=0
   for dir in "$work/seed-cache"/@T@sha512-*@@@1; do
     [ -d "$dir" ] || continue
@@ -103,15 +138,20 @@ fetch() {
     exit 1
   fi
   export BUN_INSTALL_CACHE_DIR=$cache
-
+  end_phase
+  begin_phase proxy-probes
   start_proxy "$work"
   if ! http_proxy="$proxy" https_proxy="$proxy" curl -sS -o /dev/null --max-time 60 https://registry.npmjs.org/; then
     echo "::error::the proxy refused registry.npmjs.org, so it faults more than the old proof SDK route"
     exit 1
   fi
   grep -F 'ci-fault-proxy: pass CONNECT registry.npmjs.org:443' "$log"
+  end_phase
   : > "$log"
+  begin_phase frozen-install
   http_proxy="$proxy" https_proxy="$proxy" bun install --frozen-lockfile --ignore-scripts || status=$?
+  end_phase "$status"
+  begin_phase proxy-tally
   stop_proxy
   tally "$log"
   if [ "$status" != 0 ] && [ "$refused" = 0 ]; then
@@ -119,12 +159,15 @@ fetch() {
     exit 1
   fi
   { printf '# proof-sdk-offline fetch: the cold frozen install exited %s\n' "$status"; cat "$log"; } > "$out"
+  end_phase
+  begin_phase prune
   if [ "$status" = 0 ] && [ "$refused" = 0 ]; then
     find "$cache" -type l -delete
     find "$cache" -mindepth 1 -type d -empty -delete
   else
     find "$cache" -mindepth 1 -delete
   fi
+  end_phase
 }
 
 check() {
