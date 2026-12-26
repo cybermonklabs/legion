@@ -32,6 +32,13 @@ _EVENT_STORE_PARTS = [
 ]
 
 # keep
+MEASUREMENTS = [
+    "TestHundredSmallEditsAddATenthOfTheVersionTextBytes",
+    "TestTheRepackCheckReadsTheSourceWithinItsLoginsTimeouts",
+    "TestTheRepackCheckRepacksACopyAndPrintsNoText",
+]
+
+# keep
 _PLAIN_BINARY = {
     "binaries": [{
         "flags": [
@@ -466,7 +473,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored([case for _, case, _ in _EVENT_STORE_PARTS] + [case for part in _DISPATCH_TEST_PARTS for case in part["cases"]]),
+        anchored([case for _, case, _ in _EVENT_STORE_PARTS] + MEASUREMENTS + [case for part in _DISPATCH_TEST_PARTS for case in part["cases"]]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test.tsv",
     data = _DISPATCH_TEST_DATA,  # keep
@@ -1090,6 +1097,7 @@ dispatch_build_test(
         "DISPATCH_RANK_FIRST_BUILD": "//packages/envoy/scripts:dispatch_rank_first_release",
         "DISPATCH_RETRY_ROLLBACK_BUILD": "//packages/envoy/scripts:dispatch_retry_rollback_release",
         "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
+        "DISPATCH_VERSION_PASS_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_version_pass_floor_release",
     },
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
     data = _CURRENT_DATA,
@@ -1105,6 +1113,7 @@ dispatch_build_test(
             "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
             "TestTwoBuildsKeepThePriorityMembersEqualToTheWalk",
         ]),
+        DISPATCH_TWOBUILD_READ_BACK_RESTORE = "off",
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
@@ -1186,7 +1195,10 @@ dispatch_build_test(
         "resources:memory:3700",
         "x86_64",
     ],
-    tools = ["bun"],
+    tools = [
+        "bun",
+        "postgresql",
+    ],
 )
 
 # keep
@@ -1276,4 +1288,10 @@ exports_files(
         "startup_github_loops.go",
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["twobuild_versions_test.go"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
 )

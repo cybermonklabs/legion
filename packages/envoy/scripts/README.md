@@ -1961,9 +1961,8 @@ The copy stays in the Job.
 For its own tests, it can also restore a local directory that holds a dump of a seeded database.
 It prints the restored database's `DATABASE_URL`.
 It restores each table that `corpus-copy-tables.txt` lists.
-A table marked `optional` there is restored where the night holds its file, and a night without that file is still whole.
-`artifact_version_forms` is optional, so a restore from an export without it writes each document version with no form row, which reads as a whole version that records no schema version.
-This release writes whole versions only, so such a restore reads each version's text as written; a delta row restored without its form row would read as a file and lose its text.
+A night that lacks the file of a listed table is partial: the restore names the missing table and takes the newest whole night, and it fails where `--night` names a partial night or no night is whole.
+So no night without `artifact_version_forms` is restored: a delta row restored without its form row would read as a file and lose its text.
 
 Run `search-smoke.sh` inside the same Job with `--no-snippets`.
 For each query in `--queries` (for example, `search-smoke-queries.txt`), it prints totals, a `took_ms` line, and one `pos kind owner id` line per hit.
@@ -2144,12 +2143,29 @@ lets a later reader check a fact.
 
 ## build-dispatch-build.sh
 
+`//packages/envoy/scripts:build_dispatch_build_test` declares its `tar` tool and runs the archive checks under CI's restricted tool path.
+
+`build-dispatch-archive.sh` holds the shared archive extraction, install, compilation, output-layout and receipt operations.
+`build-dispatch-build.sh` sources it and supplies either a validated Git commit or a source archive.
+The shared output check reuses a complete build before reading an input archive or creating the isolated Git repository.
+Git ref resolution, ancestry and floor checks, and isolated archiving belong only to `build-dispatch-build.sh`.
+
 Builds one Dispatch build from a commit of this repository into a directory, for the two-build
 test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild`), which runs it beside this tree
 on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
 the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
-worktree or branch, and runs `bun install --frozen-lockfile --ignore-scripts`, the contracts'
+worktree or branch. The archive is read from an empty bare repository, made with no template, that
+borrows the checkout's objects and, where the checkout is a partial clone, each remote it fetches
+missing objects from (`remote.<name>.promisor`, or `extensions.partialClone`). Its
+`git init`, `git config` and `git archive` run under `env -i` with `PATH` alone, no `HOME`, and
+`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_ATTR_NOSYSTEM=1` and
+`GIT_NO_REPLACE_OBJECTS=1`, so git reads no configuration, attributes or replace ref but the bare
+repository's own, and no `GIT_DIR`, `GIT_COMMON_DIR` or other git variable of the caller reaches it:
+no filter, attribute, replace ref, graft, template or setting such as `core.autocrlf` or `tar.umask`
+of the checkout, the system or the caller changes a file of `<commit>`. Both scripts unset
+`TAR_OPTIONS`, so no option such as `--exclude` drops a file. The shared archive core then runs
+`bun install --frozen-lockfile --ignore-scripts`, the contracts'
 explicit `gen:go` and `build`, `bun --bun run build:web`, the commit's own
 `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build -tags testhooks ./cmd/dispatch`
 with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. The install, the codegen and
@@ -2166,6 +2182,16 @@ packages/envoy/scripts/build-dispatch-build.sh --commit <sha> --archive <tar> [-
 packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --repo <git-dir> --web-only --out <dir> [--receipt <file>]
 packages/envoy/scripts/build-dispatch-build.sh (--commit <sha|tag> | --previous-release) --resolve
 ```
+
+The archive core also runs directly with the archive form of these arguments:
+
+```bash
+packages/envoy/scripts/build-dispatch-archive.sh --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]
+```
+
+It requires a full 40-hex commit supplied by the caller and performs no Git resolution or history checks.
+The public entry keeps its Git prerequisite unless both `--archive` and `--node-modules` are supplied.
+The direct core needs `tar`, `bun` and `sha256sum`, plus `go` for a full build, and never invokes Git.
 
 `--previous-release` builds the newest `legion-envoy-v*` tag that is an ancestor of the merge base
 of `HEAD` and `origin/main`. `DISPATCH_RELEASE_BASE`, when set, names another commit or ref in place
@@ -2267,13 +2293,16 @@ from.
 The Go two-build tests read their builds as Bazel outputs. Each `dispatch_release_sources`
 repository fetches one pinned commit, archives its tree, installs its locked Bun dependencies
 without lifecycle scripts, adds the cyclic bin links, and downloads the Go modules the commit
-pins. `dispatch_release_build` takes the two archives and the files in the Go proxy as declared
-inputs, then runs `build-dispatch-build.sh` with no registry or Git access. The action cache holds
-the compiled results. Within a CI runner, Bazel's `--repo_contents_cache` reuses the fetched
+pins. `dispatch_release_build` takes the two archives, the files in the Go proxy, the archive core,
+and the Bun and Go toolchains as declared inputs. It runs `build-dispatch-archive.sh` directly
+with no registry or Git access; `build-dispatch-build.sh` is neither executed nor an input of that
+action. Scripts run from the extracted release, including the CLI builder, are inputs through
+the source archive. The action cache holds the compiled results. Within a CI runner, Bazel's
+`--repo_contents_cache` reuses the fetched
 files in another output base when the pin, floor, tools and fetch rule match. The release targets
 include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
 `:dispatch_include_parent_release`, `:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`,
-`:dispatch_rollback_floor_release` and `:dispatch_base_release`.
+`:dispatch_rollback_floor_release`, `:dispatch_version_pass_floor_release` and `:dispatch_base_release`.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release
 N+1, this tree with shipped migrations edited, offline in one action from `dispatch_go_sources`, the
@@ -2288,6 +2317,9 @@ The script exports each build's runfiles path and runs the inner Go test binary 
 `require-one-go-test-pass.sh` checks in `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`.
 When a tagged test target lists tests in `DISPATCH_TWOBUILD_DEDICATED_TESTS`, each listed test
 runs on its own shard, and the remaining shards exclude those tests.
+With `tools`, names of `bazel/tools/defs.bzl`'s tools, `with-tools.sh` readies each tool before the
+runner and puts its directory first on `PATH`, as `postgresql` gives the read-back test in
+`dispatch_twobuild_same_test` the `pg_dump` and `pg_restore` of the test server's PostgreSQL.
 
 In `//packages/envoy/cmd/dispatch`, `dispatch_twobuild_previous_test` pairs this tree with
 the pinned previous release and includes the protocol-0 refusal rows against the pinned
@@ -2298,6 +2330,52 @@ as `$TMPDIR/base-dispatch`) hold every build, run in the sandbox with a Postgres
 own, and are cacheable.
 On the release route, `TWO_BUILDS_PREVIOUS` selects the full earlier commit in place of
 `PREVIOUS_RELEASE_COMMIT`. Bazel fetches that release in the repository phase, before the offline build.
+`dispatch_twobuild_previous_test` also declares the version pass floor (`VERSION_PASS_FLOOR_COMMIT`,
+the lowest build a rollback can go to once the pass has written a delta row) as
+`DISPATCH_VERSION_PASS_FLOOR_BUILD`. The version pass's two-build tests, each on one document (the
+reading build beside this one while the pass writes delta rows, and the reading build alone after a
+rollback), read with that
+build where it is set, and with the previous build where it is not, as in
+`dispatch_twobuild_same_test`, where that is this tree's own build.
+`dispatch_twobuild_previous_test` also sets `DISPATCH_TWOBUILD_READ_BACK_RESTORE=off`, so beside the
+previous release the read-back test runs no restore subtest and no control of it, and logs why;
+`dispatch_twobuild_same_test` and `version-pass-beside.sh` run both.
+
+`version-pass-beside.sh <commit> <test pattern>` runs the named tests of `twobuild_versions_test.go`
+(tag `twobuild`) outside Bazel beside a build of `<commit>`, which `dispatch-build-prepare.sh prepare
+previous` builds: the read-back test beside a build of the merge base, and a control beside a release
+before the reading build. `<test pattern>` is `go test`'s `-run`: `^<Test>$` or `^(<Test>|<Test>...)$`,
+naming only tests the script holds a list of subtests for (`subtests`: each test's control subtests,
+and the read-back test's restore subtest), and it refuses any other test before any build.
+`version-pass-beside.test.sh` checks that the list's controls are the `control:` and `restore control:`
+subtests that `twobuild_versions_test.go` names.
+Run it with agent-infra's `legion-remote-test` (`--script packages/envoy/scripts/version-pass-beside.sh
+<commit> '<test pattern>'`) with `--mem 16Gi` and `--work-disk 64Gi`: it builds `<commit>`'s server,
+web app and CLI beside this checkout's, the read-back test runs three servers at once, and it reads
+the test server from `LEGION_TEST_PG_DSN`, which the route sets.
+
+It starts `git`, each build and `go test` under `env -i`, with only the variables of its allow-list
+(`allowed`: `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `PATH`, `TMPDIR`, the route's Go module and
+cache settings `GOPATH`, `GOCACHE`, `GOMODCACHE`, `GOPROXY` and `GOTOOLCHAIN`, and the route's caches
+`XDG_CACHE_HOME`, `BUN_INSTALL_CACHE_DIR` and `BUN_RUNTIME_TRANSPILER_CACHE_PATH`), `GOENV=off`, so go
+reads no Go environment file, and `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`,
+`GIT_ATTR_NOSYSTEM=1` and `core.attributesFile=/dev/null` in the command's scope, so no git that the
+script, `dispatch-build-prepare.sh`'s fetch or a build runs reads the system's or the caller's
+configuration or attributes; `build-dispatch-build.sh` archives `<commit>` with a git of its own,
+under `env -i`.
+No other variable of the caller (`GOFLAGS`, `GOWORK`, `GOEXPERIMENT`,
+`GOENV`, a `DISPATCH_`, `ENVOY_TEST_` or `TEST_` variable, `LEGION_TEST_CHECKOUT`) reaches a build or
+`go test` but `DISPATCH_BUILD_CACHE`, a cache of builds that the caller is trusted to keep: the caller
+can neither skip the read-back's restore or a control nor put another build, binary, CLI bundle or
+source in place of this checkout's and `<commit>`'s, save through that cache. It checks that `bun` is on
+`PATH`, and that a `pg_dump` and a `pg_restore` of the test server's major version or later run:
+`PATH`'s, else those of `@postgresql//:psql`, which it builds and puts first on `PATH`. `--tools` makes
+those checks alone and stops. `dispatch-build-prepare.sh` takes `TWO_BUILDS_PREVIOUS` and the caller's
+`DISPATCH_BUILD_CACHE`, and `go test` takes `DISPATCH_TEST_DATABASE_URL` and `DISPATCH_PREVIOUS_BUILD`. It
+keeps `go test`'s whole output in a file it names, and fails unless `go test` passed, each test the
+pattern names and each subtest on that test's list printed its `--- PASS` line, no `control` or
+`restore_control` subtest ran that the list lacks, and no `--- SKIP` line appears, so a control left
+out by any means, which `go test` passes over with no line, fails the run.
 
 ## capture-stored-formats.sh
 

@@ -75,6 +75,7 @@ func (startup *startupState) startStoreLoops() {
 	} else if !boot.MigrateStep {
 		startup.startTextTreeFill()
 	}
+	startVersionPass(ctx, boot, database, slog.Default())
 	go (&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,
 		Every: boot.HNSWFreezeInterval}).Run(ctx, leases.hnswFreeze)
 	go documentService.RunEditNotices(ctx, editNoticesLeases, editNoticesWake)

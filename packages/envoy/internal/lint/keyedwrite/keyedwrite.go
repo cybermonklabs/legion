@@ -112,6 +112,7 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/api/server.go", "server.optionalActor"}, Reason: "the caller is resolved before the key is claimed"},
 	{Function: Function{"internal/dispatch/api/results.go", "server.readThroughPullRequests"}, Reason: "stores what GitHub says about a commit's pull requests, after the result marked its key"},
 	{Function: Function{"internal/dispatch/api/document_as_of.go", "server.versionAtTheCut"}, Reason: "reads at a cut, which no keyed write's context carries"},
+	{Function: Function{"internal/dispatch/versions/pass.go", "Pass"}, Reason: "the version pass's own work, which only its test hook runs inside a request: it repacks each document in a transaction of its own under the document's room lock and deletes the document's owed mark only once the document has no change left, so work a crash cuts short stays owed for a later call of the pass, whatever the request's key answers"},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.QueryRow"}, Reason: pool},

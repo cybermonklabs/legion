@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -173,7 +174,7 @@ type storedFormatDocument struct {
 
 func writeStoredFormat(t *testing.T, rows [3]storedFormatRow) *storedFormatDocument {
 	t.Helper()
-	handler, database, _ := newTestServer(t, testServerOptions{})
+	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
 	addVersionFormTable(t, database)
 	createReferenceAPIProject(t, handler, storedFormatProject)
 	d := &storedFormatDocument{
@@ -200,6 +201,37 @@ func writeStoredFormat(t *testing.T, rows [3]storedFormatRow) *storedFormatDocum
 	storeCapturedRow(t, database, d.id, 2, rows[1])
 	storeCapturedRow(t, database, d.id, 3, rows[2])
 	return d
+}
+
+func (d *storedFormatDocument) runVersionPass(t *testing.T) {
+	t.Helper()
+	if *updateStoredFormats {
+		return
+	}
+	const hook = "/api/v1/artifacts/_test/version-pass"
+	if response := dispatchRequest(t, d.handler, http.MethodPost, hook, nil, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("POST %s answered %d %s, want 200: the version pass run to its end", hook, response.Code, response.Body.String())
+	}
+	var whole []int
+	if err := d.database.Pool.QueryRow(context.Background(), `
+		select coalesce(array_agg(v.number order by v.number), '{}')
+		  from artifact_versions v
+		  left join public.artifact_version_forms f on f.version_id = v.id
+		 where v.artifact_id = $1::uuid
+		   and v.number < (select max(number) from artifact_versions where artifact_id = $1::uuid)
+		   and not (v.markdown is null and f.text_form is not distinct from 2)`, d.id).Scan(&whole); err != nil {
+		t.Fatalf("read the stored forms once the version pass ran: %v", err)
+	}
+	if len(whole) > 0 {
+		t.Errorf("versions %v are not delta rows once the version pass ran", whole)
+	}
+}
+
+func storedFormatNumber(value *int) string {
+	if value == nil {
+		return "null"
+	}
+	return fmt.Sprint(*value)
 }
 
 func (d *storedFormatDocument) upload(t *testing.T, number int) uploadedArtifact {
@@ -415,6 +447,7 @@ func TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase(t *testing.T) {
 		t.Run(fixture, func(t *testing.T) {
 			t.Parallel()
 			d := writeStoredFormat(t, readStoredFormatRows(t, fixture))
+			d.runVersionPass(t)
 			holdStoredFormatAnswers(t, fixture, d.answers(t))
 		})
 	}
@@ -444,6 +477,18 @@ func TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase(t *testing.T) {
 		}
 		storeCapturedRow(t, d.database, d.id, 1, declared)
 		d.rows[0] = declared
+		d.runVersionPass(t)
+		var form, schemaVersion *int
+		if err := d.database.Pool.QueryRow(t.Context(), `
+			select f.text_form, f.schema_version
+			  from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+			 where v.artifact_id = $1::uuid and v.number = 1`, d.id).Scan(&form, &schemaVersion); err != nil {
+			t.Fatalf("read the form row of the declared version 1: %v", err)
+		}
+		if form == nil || *form != 2 || schemaVersion == nil || *schemaVersion != pmdoc.SchemaVersion()+1 {
+			t.Errorf("once the version pass ran, the declared version 1's form row holds text_form %s and schema_version %s, want the delta form 2 and its declared %d",
+				storedFormatNumber(form), storedFormatNumber(schemaVersion), pmdoc.SchemaVersion()+1)
+		}
 
 		document := "/api/v1/artifacts/" + d.id
 		for _, target := range []string{document + "/versions/1?blocks=true", document + "/changes?from=1&to=2"} {

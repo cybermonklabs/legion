@@ -3,7 +3,7 @@ projects
 issues
 artifacts
 artifact_versions
-artifact_version_forms optional
+artifact_version_forms
 comments
 asks
 messages

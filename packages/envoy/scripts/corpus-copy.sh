@@ -13,16 +13,13 @@ usage_error() { printf 'corpus-copy: %s\nSee the usage in corpus-copy.sh.\n' "$*
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 table_list="$here/corpus-copy-tables.txt"
-[[ -f $table_list && -r $table_list ]] && mapfile -t lines < "$table_list" &&
-  ((${#lines[@]})) || fail 'cannot read a nonempty corpus-copy-tables.txt'
-tables=() data_tables=()
+[[ -f $table_list && -r $table_list ]] && mapfile -t tables < "$table_list" &&
+  ((${#tables[@]})) || fail 'cannot read a nonempty corpus-copy-tables.txt'
+data_tables=()
 declare -A listed=()
-for line in "${lines[@]}"; do
-  [[ $line =~ ^([a-z_]+)( optional)?$ ]] || fail 'invalid line in corpus-copy-tables.txt'
-  table=${BASH_REMATCH[1]} kind=required
-  [[ -z ${BASH_REMATCH[2]} ]] || kind=optional
-  tables+=("$table")
-  listed["$table"]=$kind
+for table in "${tables[@]}"; do
+  [[ $table =~ ^[a-z_]+$ ]] || fail 'invalid line in corpus-copy-tables.txt'
+  listed["$table"]=1
 done
 
 source_path= account= night= pg_data= port= migrate= migrations_dir= rewrite= report= omit=
@@ -61,7 +58,7 @@ done
 port=$((10#$port))
 night_pattern='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
 [[ -z $night || $night =~ $night_pattern ]] || usage_error 'expected --night YYYY-MM-DD'
-[[ -z $omit || ( $omit =~ ^[a-z_]+$ && ${listed[$omit]:-} == required ) ]] || usage_error 'unknown or optional --omit-table'
+[[ -z $omit || ( $omit =~ ^[a-z_]+$ && ${listed[$omit]+yes} ) ]] || usage_error 'unknown --omit-table'
 [[ -d $migrations_dir ]] || usage_error '--migrations-dir is not a directory'
 command -v "$migrate" >/dev/null || usage_error '--dispatch-migrate is not executable'
 if [[ $source_path == gs://* ]]; then
@@ -189,7 +186,7 @@ missing_files() {
   local table
   missing=()
   for table in "${tables[@]}"; do
-    [[ ${listed[$table]} == optional || ${objects[$1/$table]+yes} ]] || missing+=("$table")
+    [[ ${objects[$1/$table]+yes} ]] || missing+=("$table")
   done
 }
 choose_files() {
@@ -237,7 +234,6 @@ choose_files() {
     fi
   done
   for table in "${tables[@]}"; do
-    [[ ${objects[$chosen/$table]+yes} ]] || continue
     [[ $table == schema_migrations ]] || data_tables+=("$table")
     item=${objects[$chosen/$table]}
     if [[ $source_path == gs://* ]]; then

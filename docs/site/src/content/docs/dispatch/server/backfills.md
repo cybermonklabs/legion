@@ -184,6 +184,53 @@ The pointer pass skips a link whose block's node the store does not hold or hold
 So a run interrupted anywhere carries on from where it stopped, and a run over tables whose every row names its node writes no node, no tuple and no node column (`TestASecondBackfillWritesNothingOverMarkedRows`).
 It migrates the database first, as the other backfills do, and exits 1 when it skipped a row or left one naming no node.
 
+### The version pass
+
+Every process runs the version pass (`versions.Pass`; [Background loops](/legion/dispatch/server/background-loops/#the-version-pass) says how it runs and what it logs), which stores each older version of a document as a delta, `artifact_version_forms.text_form` 2, and repacks the versions stored before it.
+The newest version of each document stays whole in `markdown`.
+A run of versions with equal text keeps one body, held by the run's highest version, and each other version of the run stores one copy of that text that names the highest version as its base.
+Every other older version is a delta against the version after it, but for a whole text kept so that a read of any version reaches one within 15 steps.
+A version write still stores a whole row, and each version keeps its stored search vector; the pass changes only how the text is stored, and every version reads back as it did.
+Each call first reads the live processes, and a call that finds one with no row in `server_process_version_forms` writes nothing ([Running more than one process](/legion/dispatch/server/processes/), "Stored versions").
+
+The pass works from owed marks, one row of `artifact_version_pass_owed` for each document it owes: each insert of a document version stamps its document's mark, and the sweep marks each stored document once.
+A call claims up to 16 owed documents, the oldest mark first, for 5 minutes, and plans at most 64 changes and reads at most 32 MiB of version text to compute deltas.
+A change is one version turned into a delta, or the repoint of one run, which counts as one change and updates every member of the run; each document the call reaches gets its first change even where that change passes what is left of either budget.
+It writes each document in one transaction under the document's room lock, reads the changed versions back in that transaction, and deletes the mark once the document has no change left; a document whose room another transaction holds, or that a save reached after the call read it, keeps its mark for a later call.
+A document whose work an error rolls back is logged by its id and keeps its mark, and its claim lapses after its 5 minutes.
+
+The sweep is the row of `artifact_version_pass_sweep`, of which there is one.
+While its `finished_at` is null, each call of the pass first makes one call of the sweep: one short transaction, under a lock timeout of 100 ms, that takes the row unless another process holds it, marks owed the next 500 documents after `after_artifact` in id order, moves `after_artifact` to the last of them and adds them to `marked`.
+A call of the sweep that finds no document left sets `finished_at`.
+The sweep marks and changes nothing else, so a version a build of the previous release writes during a roll, behind the sweep's cursor, is marked by its insert and taken by a later call.
+
+The pass is done for a database once `artifact_version_pass_owed` holds no row and the sweep row's `finished_at` is set.
+To read where it stands:
+
+- `select after_artifact, marked, finished_at, left_rows, left_at from artifact_version_pass_sweep`: the sweep's cursor, the documents it has marked, when it finished, and the latest count of the rows the pass still owes with its time.
+
+- `select count(*), count(*) filter (where claimed_until is null or claimed_until < now()) from artifact_version_pass_owed`: the documents still owed, and those that no live claim holds.
+
+- The log line `dispatch: version pass` of each call that changed, marked or failed anything: its `owed_left` counts documents still owed, and its `changed` counts rows.
+
+- The line `dispatch: version pass sweep finished`, once, on the call whose sweep finished, with the documents the sweep marked (`marked`) and the rows the pass still owed then (`left`), and the line `dispatch: version pass left` (`rows`), the count that at most one process an hour takes while documents are owed, which also writes `left_rows` and `left_at`.
+
+`owed_left` counts documents and `left` counts rows: each version the pass would still make a delta, and each member of a run whose base it would still move to the run's highest version.
+
+`envoy-dispatch versions-repack-check --source-url-file <path> --pg-bin <dir> [--documents 100] [--min-versions 10000] [--max-text-bytes 32GiB] [--batch-bytes 16MiB] [--connect-for 30m] [--stop-after 2]` runs the pass over a copy of the documents of a database that hold the most versions, in a PostgreSQL cluster of its own that it makes from the binaries `--pg-bin` names and removes at its end, and compares what each version reads before and after.
+Of those documents it copies each one whose text fits within `--max-text-bytes` beside the ones before it, leaves out one whose text would pass it, and goes on to the next.
+It reads the source database's URL only from the file `--source-url-file` names, and prints how many documents it copied and how many it left out for size, counts, byte totals, the time to read the oldest version of the longest run of equal versions, and digests, never a version's text.
+It reads the source on one connection, in short `SELECT` statements outside any transaction, each read whole before the copy is written: the choice of documents, then each document's versions up to the highest the choice read, in batches of at most `--batch-bytes` of stored bytes.
+The stored-byte total includes copied task-run maps when the source schema holds them; a row larger than the batch limit is read alone.
+It sets nothing on the source's session, so the login's own statement and idle timeouts hold, and it prints how many statements it sent and the longest of them.
+On its own cluster it writes the copy and measures it on a session with no `statement_timeout`, `lock_timeout` or `idle_in_transaction_session_timeout`, so neither the copy nor its `VACUUM FULL` is cut at a limit that a setting of the role or the database gives the session there, such as the 30-second `statement_timeout` that the migrations give the role; the pass itself runs on sessions that keep that default, as the server's do.
+When the source refuses the connection for the login's connection limit, it waits 30 seconds and tries again, until `--connect-for` has passed.
+It refuses, before the pass, a copy with a version it cannot read, such as a delta whose base the source wrote after the choice of documents, and names that document and version.
+It prints `versions-repack-check: ok` and exits 0 when every version reads the same and no row is left in the old form; otherwise it prints a `versions-repack-check: differs …` line for each version that reads differently, or the rows left in the old form, and exits 1, as it does when the pass stops with work left.
+
+The text the pass removes from `artifact_versions` frees space in the table's TOAST relation.
+Postgres reuses that space for the rows written after it, so new versions fill it before the table's files grow again; only a rewrite of the table, such as `VACUUM FULL`, which locks it for its whole run, returns that space to the disk.
+
 ### Backfilling the file text of uploaded files
 
 **The file text extractor** (`api.RunFileTextExtractor`, `store.ExtractFileTexts`) writes the file text of each uploaded file's latest version that no upload wrote (`file_text`, the [store documentation](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md)): each file of an issue or a project stored before migration `20261224024627`, read once after the deploy, and each version the release before this one inserts during a roll; a file an agent's conversation owns has no file text.

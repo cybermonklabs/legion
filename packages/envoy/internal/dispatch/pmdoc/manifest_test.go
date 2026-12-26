@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -207,36 +206,56 @@ func TestDocumentSinceIsTheHighestSinceTheDocumentHolds(t *testing.T) {
 }
 
 // AdmitDeclared admits a stored version by the schema version it declares: no declaration (0),
-// this build's own version and every version below it are admitted, and a declaration above it is
-// refused as an element this build does not know, naming both versions. The refusal is the
-// installed manifest's, so a build installed at an earlier version refuses what this one reads.
+// this build's own version and every version below it are admitted, whatever the text holds, and a
+// declaration above it is refused as an element this build does not know, naming both versions.
+// Where the version's text holds such an element, the refusal names it first, in the words and
+// with the elements its parse refuses it with (UnknownElements); where the text holds none, the
+// refusal names the versions alone. The refusal is the installed manifest's, so a build installed
+// at an earlier version refuses what this one reads.
 //
 //nolint:paralleltest // it installs an earlier manifest (pmdoc.UseManifestForTest), a package variable.
 func TestAdmitDeclared(t *testing.T) {
 	reads := SchemaVersion()
+	const known = "# Known\n\nWords this build reads.\n"
+	const unknown = ":::plan_task{#a nosuch=\"x\"}\nWords.\n:::\n"
+	_, parsed := ParseRendering(unknown)
+	if !errors.Is(parsed, ErrUnknownElement) {
+		t.Fatalf("ParseRendering of a plan task with an undeclared attribute = %v, want ErrUnknownElement", parsed)
+	}
 	for _, declared := range []int{0, 1, reads - 1, reads} {
-		if err := AdmitDeclared(declared); err != nil {
-			t.Errorf("AdmitDeclared(%d) under schema version %d = %v, want nil", declared, reads, err)
+		for _, text := range []string{known, unknown} {
+			if err := AdmitDeclared(declared, text); err != nil {
+				t.Errorf("AdmitDeclared(%d, %q) under schema version %d = %v, want nil", declared, text, reads, err)
+			}
 		}
 	}
-	refused := AdmitDeclared(reads + 1)
+	versionsOnly := fmt.Sprintf("the version declares schema version %d, and this build reads schema version %d and below", reads+1, reads)
+	refused := AdmitDeclared(reads+1, known)
 	if !errors.Is(refused, ErrUnknownElement) || !errors.Is(refused, ErrSchema) {
-		t.Fatalf("AdmitDeclared(%d) under schema version %d = %v, want ErrUnknownElement and ErrSchema", reads+1, reads, refused)
+		t.Fatalf("AdmitDeclared(%d, known text) under schema version %d = %v, want ErrUnknownElement and ErrSchema", reads+1, reads, refused)
 	}
-	for _, named := range []string{"schema version " + strconv.Itoa(reads+1), "schema version " + strconv.Itoa(reads) + " and below"} {
-		if !strings.Contains(refused.Error(), named) {
-			t.Errorf("AdmitDeclared(%d) = %q, want it to name %q", reads+1, refused, named)
-		}
+	if !strings.HasSuffix(refused.Error(), versionsOnly) || len(UnknownElements(refused)) != 0 {
+		t.Errorf("AdmitDeclared(%d, known text) = %q naming elements %v, want the versions alone: %q", reads+1, refused, UnknownElements(refused), versionsOnly)
+	}
+	named := AdmitDeclared(reads+1, unknown)
+	if !errors.Is(named, ErrUnknownElement) || !errors.Is(named, ErrSchema) {
+		t.Fatalf("AdmitDeclared(%d, a text holding an undeclared attribute) = %v, want ErrUnknownElement and ErrSchema", reads+1, named)
+	}
+	if want := parsed.Error() + "; " + versionsOnly; named.Error() != want {
+		t.Errorf("AdmitDeclared(%d, a text holding an undeclared attribute) = %q, want the parse's refusal, then the versions: %q", reads+1, named, want)
+	}
+	if got, want := UnknownElements(named), UnknownElements(parsed); !slices.Equal(got, want) || len(want) == 0 {
+		t.Errorf("AdmitDeclared names the elements %v, want the parse's %v", got, want)
 	}
 	restore, err := UseManifestForTest(manifestAsOf(t, reads-1))
 	if err != nil {
 		t.Fatalf("install the manifest at version %d: %v", reads-1, err)
 	}
 	defer restore()
-	if err := AdmitDeclared(reads); !errors.Is(err, ErrUnknownElement) {
+	if err := AdmitDeclared(reads, known); !errors.Is(err, ErrUnknownElement) {
 		t.Errorf("AdmitDeclared(%d) under the manifest at version %d = %v, want ErrUnknownElement", reads, reads-1, err)
 	}
-	if err := AdmitDeclared(reads - 1); err != nil {
+	if err := AdmitDeclared(reads-1, known); err != nil {
 		t.Errorf("AdmitDeclared(%d) under the manifest at version %d = %v, want nil", reads-1, reads-1, err)
 	}
 }

@@ -1,0 +1,61 @@
+package api
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/poolguard"
+)
+
+type versionPassHookAnswer struct {
+	Documents int `json:"documents"`
+	Changed   int `json:"changed"`
+	Repointed int `json:"repointed"`
+	Skipped   int `json:"skipped"`
+	Failed    int `json:"failed"`
+}
+
+func noLiveProcessWaited(context.Context, versions.Querier) ([]string, error) { return nil, nil }
+
+func (s *server) runVersionPassHook(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	ctx := poolguard.WithTransactionTracking(r.Context())
+	pool := s.deps.Store.Pool
+	var answer versionPassHookAnswer
+	var failed []string
+	for {
+		report, err := versions.Pass(ctx, pool, noLiveProcessWaited, versions.DefaultPassLimits, s.log())
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		answer.Documents += report.Documents
+		answer.Changed += report.Changed
+		answer.Repointed += report.Repointed
+		answer.Skipped += report.Skipped
+		answer.Failed += report.Failed
+		failed = append(failed, report.FailedArtifacts...)
+		var swept bool
+		if err := pool.QueryRow(ctx, `select finished_at is not null from artifact_version_pass_sweep`).Scan(&swept); err != nil {
+			s.writeHandlerError(w, r, fmt.Errorf("read whether the version pass's sweep has finished: %w", err))
+			return
+		}
+		if report.OwedLeft == 0 && swept {
+			WriteJSON(w, http.StatusOK, answer)
+			return
+		}
+		if report.Changed == 0 && report.Documents == 0 && report.SweepMarked == 0 {
+			writeError(w, r, apicode.InternalError, fmt.Sprintf(
+				"the version pass stopped with work left (owed documents: %d, sweep finished: %t); the documents its calls failed: %s",
+				report.OwedLeft, swept, cmp.Or(strings.Join(failed, ", "), "none")))
+			return
+		}
+	}
+}

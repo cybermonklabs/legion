@@ -43,3 +43,5 @@ To run the server on a database that keeps what you put in it, follow [Running i
 ## Tests
 
 Run `bazel test //packages/envoy/cmd/dispatch:dispatch_test` from the repository root.
+`dispatch_test` skips the cases of `MEASUREMENTS`, the measurements no CI configuration can give their inputs: the version size test's hundred uploads of a megabyte, and the repack check's own PostgreSQL 18 cluster with pgvector and pg_textsearch.
+Run them by name from `packages/envoy`, since the 60-second case cap refuses them under Bazel: `go test -count=1 -timeout 90m -run '^<name>$' ./cmd/dispatch`, with `DISPATCH_TEST_DATABASE_URL` naming a test PostgreSQL server and `pg_config` on `PATH` naming a PostgreSQL 18 whose library holds pgvector and pg_textsearch.
