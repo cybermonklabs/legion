@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -34,22 +35,23 @@ const IssuePatchApplicationName = "dispatch-issue-patch"
 const issueUpdatedNow = "greatest(updated_at, clock_timestamp())"
 
 type updateIssueInput struct {
-	Title         *string               `json:"title"`
-	Status        *string               `json:"status"`
-	Rank          *rankInput            `json:"rank"`
-	Labels        *[]string             `json:"labels"`
-	LabelsAdd     *[]string             `json:"labels_add"`
-	ExpectedSeq   *int64                `json:"expected_sequence"`
-	Priority      json.RawMessage       `json:"priority"`
-	Route         *string               `json:"route"`
-	ExternalLinks *[]model.ExternalLink `json:"external_links"`
-	Assignee      json.RawMessage       `json:"assignee"`
-	Parent        json.RawMessage       `json:"parent"`
-	Needs         json.RawMessage       `json:"needs"`
-	BlockedBy     json.RawMessage       `json:"blocked_by"`
-	waits         issueWaitsInput
-	NeedsAdd      *[]string `json:"needs_add"`
-	NeedsRemove   *[]string `json:"needs_remove"`
+	Title          *string               `json:"title"`
+	Status         *string               `json:"status"`
+	Rank           *rankInput            `json:"rank"`
+	Labels         *[]string             `json:"labels"`
+	LabelsAdd      *[]string             `json:"labels_add"`
+	ExpectedSeq    *int64                `json:"expected_sequence"`
+	CheckAdmission bool                  `json:"check_admission"`
+	Priority       json.RawMessage       `json:"priority"`
+	Route          *string               `json:"route"`
+	ExternalLinks  *[]model.ExternalLink `json:"external_links"`
+	Assignee       json.RawMessage       `json:"assignee"`
+	Parent         json.RawMessage       `json:"parent"`
+	Needs          json.RawMessage       `json:"needs"`
+	BlockedBy      json.RawMessage       `json:"blocked_by"`
+	waits          issueWaitsInput
+	NeedsAdd       *[]string `json:"needs_add"`
+	NeedsRemove    *[]string `json:"needs_remove"`
 	// may change at most one relation (refuseAdvancesRevision).
 	Advances         *[]string       `json:"advances"`
 	AdvancesRevision *int64          `json:"advances_revision"`
@@ -94,13 +96,72 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call i
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if written.admissionReply != nil {
+		WriteJSON(w, http.StatusOK, written.admissionReply)
+		return
+	}
 	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &written.issue)
-	WriteJSON(w, http.StatusOK, withAdvice(issuePatchAnswer{Issue: written.issue, NeedsChange: written.needsChange}, written.advice))
+	WriteJSON(w, http.StatusOK, withAdvice(issuePatchAnswer{Issue: written.issue, NeedsChange: written.needsChange,
+		AdmissionChecked: call.fields.CheckAdmission}, written.advice))
 }
 
 type issuePatchAnswer struct {
 	model.Issue
-	NeedsChange *issueNeedsChange `json:"needs_change,omitempty"`
+	NeedsChange      *issueNeedsChange `json:"needs_change,omitempty"`
+	AdmissionChecked bool              `json:"admission_checked,omitempty"`
+}
+
+type issueAdmissionRecovery struct {
+	Reply    string  `json:"admission_reply"`
+	Issue    string  `json:"admission_issue"`
+	Project  string  `json:"admission_project"`
+	Revision int     `json:"admission_revision"`
+	EventIDs []int64 `json:"event_ids"`
+}
+
+func (s *server) replayIssueAdmission(w http.ResponseWriter, r *http.Request, point issueAdmissionRecovery, _ []byte) {
+	ctx := r.Context()
+	writer, err := s.requestWriter(r, nil)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !writer.provesProjectDaemon(point.Project) {
+		s.writeHandlerError(w, r, errorf(apicode.StatusWriteNotPermitted, "only the issue project's daemon can recover its admission receipt"))
+		return
+	}
+	reply, _, err := projectKeptIssueKeys(ctx, s.deps.Store.Pool, http.StatusOK, []byte(point.Reply))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	reply, err = projectAdmissionLinks(ctx, s.deps.Store.Pool, reply)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	eventIDs, err := s.visibleAdmissionEventIDs(ctx, point.EventIDs)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, recipientJSON{body: reply, recipients: s.writeRecipients(ctx, eventIDs)})
+}
+
+func (s *server) visibleAdmissionEventIDs(ctx context.Context, ids []int64) ([]int64, error) {
+	if !viewerHidesRows(ctx) || len(ids) == 0 {
+		return ids, nil
+	}
+	viewer, _ := viewerFrom(ctx)
+	rows, err := s.deps.Store.Pool.Query(ctx, `
+		select e.id from unnest($1::bigint[]) with ordinality r(id, place)
+		join events e on e.id = r.id
+		where e.issue_key is not null and `+access.IssueProjectClause("e.issue_key", "$2")+`
+		order by r.place`, ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read visible admission receipt events: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
 }
 
 type issueWriteCall struct {
@@ -167,6 +228,7 @@ type issueWriteResult struct {
 	moved           *statusChangeMove
 	needsChange     *issueNeedsChange
 	reopenedAbove   reopenedIssues
+	admissionReply  json.RawMessage
 }
 
 func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
@@ -356,7 +418,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 
-	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
+	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided ||
+		input.RefuseOpenForeignChildren || input.Status != nil || input.CheckAdmission
 	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
 	var checkStatusRights bool
 	var project string
@@ -365,7 +428,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 		checkStatusRights = ruleStatus && s.deps.ParentStatusRule.holds(project)
-		dependencyWrite = dependencyWrite || (closes && checkStatusRights)
 		if dependencyWrite {
 			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, targets, parentKey); err != nil {
 				return issueWriteResult{}, err
@@ -478,6 +540,14 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, errorf(apicode.IssueChanged, "the issue changed since the sequence you read")
 		}
 		return issueWriteResult{}, errIssueChanged()
+	}
+	if input.CheckAdmission {
+		if input.ExpectedSeq == nil {
+			return issueWriteResult{}, errorf(apicode.StatusWriteInput, "expected_sequence is required to check issue admission")
+		}
+		if err := checkIssueAdmission(ctx, tx, before, call.writer); err != nil {
+			return issueWriteResult{}, err
+		}
 	}
 	if step != nil && step.leaves != nil {
 		leaves, err := step.leaves(ctx, tx, before)
@@ -1067,7 +1137,38 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
+	goingCommit := s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)
+	var admissionReply json.RawMessage
+	if _, keyed := ctx.Value(requestKeyClaimKey{}).(requestKeyClaim); keyed && input.CheckAdmission && statusChanged {
+		priorCommit := goingCommit
+		goingCommit = func(ctx context.Context, tx pgx.Tx) error {
+			if priorCommit != nil {
+				if err := priorCommit(ctx, tx); err != nil {
+					return err
+				}
+			}
+			issue := after
+			issue.LastSeq = appendedIssueLastSeq(key, appended)
+			projectWrittenIssue(ctx, tx, &issue)
+			reply, err := json.Marshal(withAdvice(issuePatchAnswer{Issue: issue, NeedsChange: needsChange, AdmissionChecked: true}, advice))
+			if err != nil {
+				return fmt.Errorf("encode the checked admission reply: %w", err)
+			}
+			reply, err = projectAdmissionLinks(ctx, tx, reply)
+			if err != nil {
+				return err
+			}
+			admissionReply = reply
+			point := issueAdmissionRecovery{Reply: string(reply), Issue: issue.Key, Project: issue.Project, Revision: issue.LastSeq}
+			for _, event := range appended {
+				if event.ID != 0 && !slices.Contains(point.EventIDs, event.ID) {
+					point.EventIDs = append(point.EventIDs, event.ID)
+				}
+			}
+			return bindRequestKeyRecovery(ctx, tx, point)
+		}
+	}
+	if err := ledger.CommitReading(ctx, goingCommit); err != nil {
 		return issueWriteResult{}, writeIDTaken(err, call.writeID)
 	}
 	after.LastSeq = appendedIssueLastSeq(key, appended)
@@ -1090,7 +1191,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	return issueWriteResult{
 		issue: after, advice: advice, previousLastSeq: before.LastSeq, wrote: true, appended: appended,
 		namedEvents: namedEvents, closed: closing, withdrawn: withdrawn, moved: moved, needsChange: needsChange,
-		reopenedAbove: movedAbove,
+		reopenedAbove: movedAbove, admissionReply: admissionReply,
 	}, nil
 }
 

@@ -338,6 +338,31 @@ func (r *retroRig) person(t *testing.T, key, status string) {
 	}
 }
 
+func (r *retroRig) personConfirmsNeverMerged(t *testing.T, key string) {
+	t.Helper()
+	fact := r.moved(t, key, "backlog", "")
+	fact.PersonActor = "a-person"
+	fact.StatusChanged = true
+	mustTake(t, "the person's backlog confirming the closed work never merged",
+		r.apply(fmt.Sprintf("%s-confirms-never-merged-%d", key, fact.Seq), fact))
+	// This rig substitutes an empty admission handler. Record the backlog just
+	// as admission does when workflow leaves the observation unconsumed.
+	onStored(t, r.pool, r.engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		if issue.Outdates(record.EventSeq, fact.Seq) {
+			return nil
+		}
+		issue.Status = fact.Status
+		return r.engine.keepStatus(ctx, tx, issue, fact)
+	})
+	if got := issueRecord(t, r.pool, key); got.Status != "backlog" || got.DispatchStatus != "backlog" || got.LastDispatchSeq != fact.Seq {
+		t.Fatalf("%s did not observe the confirmed backlog: %+v", key, got)
+	}
+	var confirmed bool
+	if err := r.pool.QueryRow(t.Context(), `select never_merged_confirmed from issues where key = $1`, key).Scan(&confirmed); err != nil || !confirmed {
+		t.Fatalf("%s did not retain the person's confirmation: confirmed=%t error=%v", key, confirmed, err)
+	}
+}
+
 const ownerSession = "ses-root-architect"
 
 func (r *retroRig) owner(t *testing.T, key, status string) {
@@ -1053,6 +1078,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 			r.runTo(t, "LEGION-209", phase.Implementing)
 			r.person(t, "LEGION-209", "done")
+			r.personConfirmsNeverMerged(t, "LEGION-209")
 			r.person(t, "LEGION-209", "todo")
 			if child := issueRecord(t, r.pool, "LEGION-209"); child.Phase != phase.Admitted || child.Generation != 4 {
 				t.Fatalf("the child set back to todo = %+v, want run 2 (generation 4) at admitted", child)
@@ -1206,7 +1232,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.runTo(t, "LEGION-209", phase.Implementing)
 			r.person(t, "LEGION-209", "done")
 			end.end(t, r)
-			r.person(t, "LEGION-209", "backlog")
+			r.personConfirmsNeverMerged(t, "LEGION-209")
 			mark := lastOutboxID(t, r.pool)
 			r.person(t, "LEGION-209", "done")
 			assertNoRetroQueued(t, r.pool, "LEGION-209", mark)
@@ -1456,6 +1482,7 @@ func TestATodoOnAClosedIssueEndsItsOpenRetro(t *testing.T) {
 	r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 	r.runTo(t, "LEGION-209", phase.Implementing)
 	r.person(t, "LEGION-209", "done")
+	r.personConfirmsNeverMerged(t, "LEGION-209")
 	mark := lastOutboxID(t, r.pool)
 	r.person(t, "LEGION-209", "todo")
 	if child := issueRecord(t, r.pool, "LEGION-209"); child.Phase != phase.Admitted || child.Generation != 4 {
@@ -2118,6 +2145,7 @@ func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 			case tc.end == endBound:
 				h.apply(fmt.Sprintf("retro-bound:%s:%d", key, run), intake.RetroBoundEnded{Issue: key, Generation: run})
 			case tc.end == endChildTodo && !tc.left:
+				h.personConfirmsNeverMerged(t, key)
 				h.person(t, key, "todo")
 			default:
 				h.readmits(t, key)

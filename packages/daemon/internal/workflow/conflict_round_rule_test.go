@@ -45,7 +45,7 @@ func TestMovesBackAtAConflictingHeadStillCount(t *testing.T) {
 		t.Fatalf("after the tester's fail the issue is in %s, want implementing", got)
 	}
 	pairs, prompts := backwardMoves(t, pool)["testing-implementing"], len(hookPrompts(t, pool))
-	reviewerRequestsChanges(t, pool, engine, "conflicting-head", headOne)
+	returnsFromAcceptedReview(t, pool, engine, "conflicting-head", headOne)
 	if got := issuePhase(t, pool); got != phase.Implementing {
 		t.Fatalf("after the request for changes the issue is in %s, want implementing", got)
 	}

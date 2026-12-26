@@ -609,14 +609,14 @@ func TestReviewRejectionAndCompletionKeepTheReportInEitherOrder(t *testing.T) {
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 				planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
 			pr := f.pulls["c"]
-			rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested",
+			rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: 37, SubmittedAt: stepClock, State: "changes_requested",
 				CommitID: "head-c", HeadSHA: "head-c", Author: "maintainer", AuthorCanWrite: true,
 				Body: "Full rejection body.\nKeep the second paragraph."}
 			apply := applyFactsRaw(t, f.pool, f.engine)
 			if first == "completion" {
 				mustTake(t, "the report before the event", f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report", "a"))
 			}
-			mustTake(t, "the rejection event", apply("rejection", rejection))
+			returnJoinedInputFromRetainedReview(t, rejoinedReviewer{f: f, apply: apply}, rejection)
 			if tasks := tasksOf(t, f.pool, f.engine, f.issue.Key); tasks["a"].Counts.Pass != 1 || tasks["c"].StepWait != record.StepWaitAttestation {
 				t.Fatalf("the rejection did not return A once and preserve C's wait: %+v", tasks)
 			}

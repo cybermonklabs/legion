@@ -1,10 +1,12 @@
 package workflow
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -32,16 +34,36 @@ type githubFake struct {
 func newGitHubFake(t *testing.T, pool *pgxpool.Pool, engine *Engine, state record.MergeState) *githubFake {
 	g := &githubFake{t: t, pool: pool, engine: engine, mergeable: record.MergeabilityMergeable, state: state,
 		checks: record.HeadChecksConcluded, at: time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC), step: conflictConfirmWait}
-	engine.cfg.ReadMergeState = func(PullRequestKey) { g.reads++ }
+	engine.cfg.ReadMergeState = func(pr PullRequestKey) {
+		if pr.Repo != "sjawhar/legion" || pr.Number != 42 {
+			t.Fatalf("the requested mergeability read names %s#%d, want sjawhar/legion#42", pr.Repo, pr.Number)
+		}
+		g.reads++
+	}
 	return g
 }
 
 func (g *githubFake) apply(id string, fact intake.Fact) {
 	g.t.Helper()
-	if result := applyFacts(g.t, g.pool, g.engine)(id, fact); result.Refusal != nil {
+	if review, ok := fact.(intake.PullRequestReview); ok {
+		g.retainApproval(id, review)
+	} else if result := applyFacts(g.t, g.pool, g.engine)(id, fact); result.Refusal != nil {
 		g.t.Fatalf("%s was refused: %+v", id, result.Refusal)
 	}
 	g.serve()
+}
+
+func (g *githubFake) retainApproval(id string, review intake.PullRequestReview) {
+	g.t.Helper()
+	observeReviewWithoutMoving(g.t, g.pool, g.engine, id, review)
+	row := reviewerRow(g.t, g.pool)
+	row.Decision = &record.ReviewDecision{
+		State: "approved", Head: review.CommitID, Body: review.Body, ReviewID: review.ID,
+	}
+	seedPhase(g.t, g.pool, row)
+	applyInTx(g.t, g.pool, g.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return g.engine.askMergeState(ctx, tx, review)
+	})
 }
 
 func (g *githubFake) serve() {
@@ -63,6 +85,24 @@ func (g *githubFake) read() {
 		ReviewsRequested: new(g.requested), HeadChecks: g.checks, ReadAt: g.at}); result.Refusal != nil {
 		g.t.Fatalf("GitHub's answer %s for %s was refused: %+v", g.state, head, result.Refusal)
 	}
+	onStored(g.t, g.pool, g.engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		if issue.Phase != phase.Reviewing {
+			return nil
+		}
+		s, err := g.engine.mergingScope(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		row, err := g.engine.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleReviewer)
+		if err != nil {
+			return err
+		}
+		pull, err := g.engine.scopePullRequestRow(ctx, tx, s)
+		if err != nil || g.engine.pullRound(s.roundAt(), row, pull, true).outcome != roundApproved {
+			return err
+		}
+		return g.engine.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pull, "")
+	})
 }
 
 func waitsOnGitHub(t *testing.T, pool *pgxpool.Pool) bool {
@@ -101,7 +141,7 @@ func TestAReadThatFindsTheChecksConcludedEndsAnApprovedRoundNoSettlementReached(
 		}
 		return pool, newGitHubFake(t, pool, testEngine(config.DesignGateRootIssues, nil), record.MergeStateBlocked)
 	}
-	approve := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
+	approve := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne,
 		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
 
 	t.Run("the read the approval asked for", func(t *testing.T) {
@@ -112,9 +152,7 @@ func TestAReadThatFindsTheChecksConcludedEndsAnApprovedRoundNoSettlementReached(
 
 	t.Run("the reviewer's completion over a stored read", func(t *testing.T) {
 		pool, github := rig(t)
-		if result := applyFacts(t, pool, github.engine)("approve", approve); result.Refusal != nil {
-			t.Fatalf("the approval was refused: %+v", result.Refusal)
-		}
+		github.retainApproval("approve", approve)
 		if _, err := pool.Exec(t.Context(), `update pull_requests set mergeability = 'MERGEABLE', merge_state = 'blocked',
 			reviews_requested = 0, head_checks = 'concluded', state_read_at = $1, evidence_read_at = $1 where issue = 'LEGION-208'`, github.at); err != nil {
 			t.Fatalf("store GitHub's read: %v", err)
@@ -162,7 +200,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		seedMergeStateRound(t, pool, record.MergeStateUnread)
 		return pool, newGitHubFake(t, pool, testEngine(config.DesignGateRootIssues, nil), state)
 	}
-	approve := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
+	approve := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne,
 		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
 
 	t.Run("GitHub answers blocked once every check run on the head concluded", func(t *testing.T) {
@@ -235,9 +273,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		seedMergeStateRound(t, pool, record.MergeStateUnread)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		github := newGitHubFake(t, pool, engine, record.MergeStateBlocked)
-		if result := applyFacts(t, pool, engine)("approve", approve); result.Refusal != nil {
-			t.Fatalf("the approval was refused: %+v", result.Refusal)
-		}
+		github.retainApproval("approve", approve)
 		if github.reads != 1 {
 			t.Fatalf("the approval asked GitHub for %d reads, want one: the round waits on GitHub's answer", github.reads)
 		}
@@ -338,9 +374,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 			}
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			github := newGitHubFake(t, pool, engine, record.MergeStateBlocked)
-			if result := applyFacts(t, pool, engine)("approve", approve); result.Refusal != nil {
-				t.Fatalf("the approval was refused: %+v", result.Refusal)
-			}
+			github.retainApproval("approve", approve)
 			waits(t, pool, "no read of this release has counted the review requests or read the rollup")
 			github.serve()
 			standsUntold(t, pool, phase.Accepting, "the read wrote a count of none and a rollup with nothing running")

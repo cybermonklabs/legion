@@ -129,7 +129,7 @@ func TestMovingBackFromReviewTellsTheImplementerOfTheConflict(t *testing.T) {
 	assertRoleMessages(t, pool, key, []record.RoleMessage{reviewerNotice})
 
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.PullRequestReview{
+	observeAndContinueReview(t, pool, readsAfter(2*time.Minute), "rejection", intake.PullRequestReview{
 		Repo: pr.Repo, Number: pr.Number, ID: 1, State: "changes_requested", CommitID: conflictHead,
 		Author: testReviewApp, Body: "fix the defect in the change", Submitted: reviewerSubmitted(conflictHead),
 		SubmittedAt: firstConflictRead.Add(2 * time.Minute),

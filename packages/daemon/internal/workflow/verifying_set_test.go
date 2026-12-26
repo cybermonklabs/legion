@@ -37,6 +37,21 @@ func TestAPullRequestLinkedInVerifyingHoldsTheClose(t *testing.T) {
 	t.Parallel()
 	nine := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
 	ten := nine.Add(time.Hour)
+	readPassing := func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key, id, repo, merge string) {
+		t.Helper()
+		issue := storedIssue(t, pool, key)
+		wait, err := storedWaitOf(issue)
+		if err != nil || wait.Entered.IsZero() {
+			t.Fatalf("%s has no entry into verifying: %+v (%v)", key, wait, err)
+		}
+		pass := passing("c-after", merge)
+		pass.ComparedWith[0].Repo = repo
+		answer := answerOf(key, nil, pass)
+		blocks := []dispatch.DocumentBlock{{ID: "c-after", Type: record.CheckBlockType, Text: "The change works after the merge."}}
+		answer.Approval = &record.CheckApproval{Version: 1, Approved: blocks, Current: blocks}
+		mustSpend(t, "the read of the approved check of "+key, apply(id, intake.CloseChecksRead{Issue: key,
+			Generation: issue.Generation, ReadAt: wait.Entered.Add(time.Second), Answer: &answer}))
+	}
 	for _, tc := range []struct {
 		name    string
 		release func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key string)
@@ -45,6 +60,7 @@ func TestAPullRequestLinkedInVerifyingHoldsTheClose(t *testing.T) {
 			name: "its link removed",
 			release: func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key string) {
 				mustSpend(t, "the removal of the link of "+linkedPR, apply("unlinked-6990", linkEvent(t, pool, key, "", 3)))
+				closeAskedThenClosed(t, pool, apply, key)
 				if got := storedIssue(t, pool, key); got.Phase != phase.Done || got.Status != "done" {
 					t.Fatalf("after the removal of the link of %s %s stands in %s at %s, want done: the read of its checks passed", linkedPR, key, got.Phase, got.Status)
 				}
@@ -55,13 +71,8 @@ func TestAPullRequestLinkedInVerifyingHoldsTheClose(t *testing.T) {
 			release: func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key string) {
 				mustSpend(t, "the read of "+linkedPR+", merged at 10:00", apply("read-6990", mergedDeployRead(key, ten, ten.Add(30*time.Minute))))
 				closedDone(t, pool, key, "the merge of "+linkedPR)
-				wait, err := storedWaitOf(storedIssue(t, pool, key))
-				if err != nil {
-					t.Fatal(err)
-				}
-				mustSpend(t, "the read of the checks after the merge of "+linkedPR, apply("close-read-after-6990", intake.CloseChecksRead{Issue: key,
-					Generation: storedIssue(t, pool, key).Generation, ReadAt: wait.Entered.Add(time.Second),
-					Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key}}}))
+				readPassing(t, pool, apply, key, "close-read-after-6990", deployLink.Repo, "merge-6990")
+				closeAskedThenClosed(t, pool, apply, key)
 				if got := storedIssue(t, pool, key); got.Phase != phase.Done || got.Status != "done" {
 					t.Fatalf("after the merge of %s and the read of its checks %s stands in %s at %s, want done", linkedPR, key, got.Phase, got.Status)
 				}
@@ -79,12 +90,13 @@ func TestAPullRequestLinkedInVerifyingHoldsTheClose(t *testing.T) {
 			apply := applyFacts(t, pool, engine)
 			own := ownMergedFact()
 			own.MergedAt = nine
+			own.Base = "main"
 			mustSpend(t, "the merge of #42", apply("merged-42", own))
 			closedDone(t, pool, root.Key, "the merge of #42")
 
 			clock.now = clock.now.Add(time.Minute)
 			mustSpend(t, "the link of "+linkedPR, apply("linked-6990", linkEvent(t, pool, root.Key, "", 2, deployLink)))
-			readTheChecks(t, pool, apply, root.Key)
+			readPassing(t, pool, apply, root.Key, "close-read-42", "sjawhar/legion", "merge-42")
 			heldInVerifying(t, pool, root.Key, record.PullRequestHoldUnread, "the passing read of its checks while "+linkedPR+" holds its close unread")
 			holdToldOnce(t, pool, root.Key, linkedPR, "the link of "+linkedPR+" in verifying and the passing read of its checks")
 			mustSpend(t, "the read of "+linkedPR+", open", apply("read-6990-open", linkRead(root.Key, deployLink.Repo, deployLink.Number,
@@ -245,6 +257,19 @@ func lateMergeRecordedNothing(t *testing.T, r *retroRig, what string, standing p
 		Base: "main", HeadSHA: retroHead(44), UpdatedAt: r.clock.now.Add(20 * time.Minute)}))
 }
 
+func reopenUnmergedVerificationRun(t *testing.T, r *retroRig, key string) {
+	t.Helper()
+	r.personConfirmsNeverMerged(t, key)
+	r.person(t, key, "todo")
+	if issue := issueRecord(t, r.pool, key); issue.Generation != 4 || issue.Phase != phase.Admitted || issue.NextChange != 0 {
+		t.Fatalf("premise: after the person's backlog and todo %s stands in %s at generation %d with next change %d, want admitted at generation 4 with no next change",
+			key, issue.Phase, issue.Generation, issue.NextChange)
+	}
+	if row, found := runRetroOf(t, r.pool, key, 4); found {
+		t.Fatalf("premise: after the person's todo %s's run 4 has row %+v, want no start yet", key, row)
+	}
+}
+
 func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
@@ -267,7 +292,7 @@ func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 			r.at(time.Hour)
 			r.person(t, child, "done")
 			r.at(3 * time.Hour)
-			r.person(t, child, "todo")
+			reopenUnmergedVerificationRun(t, r, child)
 			if pr := storedPullRequest(t, r.pool, "sjawhar/legion", 43); pr == nil || pr.State != record.PullRequestOpen {
 				t.Fatalf("premise: after the next run's clear #43 is %+v, want its open row kept", pr)
 			}
@@ -288,7 +313,7 @@ func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 			r.at(time.Hour)
 			r.person(t, child, "done")
 			r.at(2 * time.Hour)
-			r.person(t, child, "todo")
+			reopenUnmergedVerificationRun(t, r, child)
 			r.at(2*time.Hour + 10*time.Minute)
 			mustSpend(t, "the close of #43 before the next run starts", r.apply("closed-43", intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 43,
 				HeadSHA: retroHead(43), UpdatedAt: r.clock.now}))
@@ -315,7 +340,7 @@ func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 			r.at(time.Hour)
 			r.person(t, child, "done")
 			r.at(3 * time.Hour)
-			r.person(t, child, "todo")
+			reopenUnmergedVerificationRun(t, r, child)
 			if pr := storedPullRequest(t, r.pool, "sjawhar/legion", 43); pr == nil || pr.State != record.PullRequestOpen || !pr.HeadUpdatedAt.Equal(changed) {
 				t.Fatalf("premise: after the next run's clear #43 is %+v, want its open row kept, last changed at %s", pr, changed.Format(time.RFC3339))
 			}
@@ -398,7 +423,7 @@ func TestAnOwnMergeRecordedBeforeTheRunStartsIsTheRunsMerge(t *testing.T) {
 	r.at(time.Hour)
 	r.person(t, child, "done")
 	r.at(2 * time.Hour)
-	r.person(t, child, "todo")
+	reopenUnmergedVerificationRun(t, r, child)
 	if pr := storedPullRequest(t, r.pool, "sjawhar/legion", 43); pr == nil || pr.State != record.PullRequestOpen {
 		t.Fatalf("premise: after the next run's clear #43 is %+v, want its open row kept", pr)
 	}
@@ -543,7 +568,7 @@ func TestAReadThatFindsAClearedLinkOpenRecordsItAndItHoldsTheClose(t *testing.T)
 		t.Fatalf("premise: after its close %s is %+v, want it closed", linkedPR, pr)
 	}
 	r.at(3 * time.Hour)
-	r.person(t, child, "todo")
+	reopenUnmergedVerificationRun(t, r, child)
 	r.at(4 * time.Hour)
 	closed := linkRead(child, deployLink.Repo, deployLink.Number, record.PullRequestClosed, "fix/deploy")
 	closed.HeadSHA = retroHead(deployLink.Number)

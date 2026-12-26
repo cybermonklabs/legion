@@ -586,6 +586,13 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 		if err := taskReport.workflow.SettleProducerCI(ctx, write.tx, taskReport.attempt); err != nil {
 			return nil, err
 		}
+		joinOwed := taskReport.decision == "pass" && hasJoinedMerge(taskReport.workflow)
+		reviewOwed := taskReport.decision == "waiting" && receipt.Verdict == "pass" && taskReport.attempt.Definition.ReviewsWork()
+		if joinOwed || reviewOwed {
+			if _, err := write.tx.Exec(ctx, `select check_states_owe($1)`, write.issue); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if err := bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID}); err != nil {
 		return nil, err

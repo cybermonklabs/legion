@@ -43,15 +43,15 @@ func TestAHookFiresOnTheMovesItSelects(t *testing.T) {
 		},
 		{
 			moved: "a review's request for changes, the 2nd move back and the 1st the review-loop hook counts",
-			drive: func() { reviewerRequestsChanges(t, pool, engine, "1", headOne) },
+			drive: func() { returnsFromAcceptedReview(t, pool, engine, "1", headOne) },
 		},
 		{
 			moved: "a review's request for changes, the 3rd move back and the 2nd the review-loop hook counts",
-			drive: func() { reviewerRequestsChanges(t, pool, engine, "2", headOne) },
+			drive: func() { returnsFromAcceptedReview(t, pool, engine, "2", headOne) },
 		},
 		{
 			moved:      "a review's request for changes, the 4th move back and the 3rd the review-loop hook counts",
-			drive:      func() { reviewerRequestsChanges(t, pool, engine, "3", headOne) },
+			drive:      func() { returnsFromAcceptedReview(t, pool, engine, "3", headOne) },
 			reviewLoop: []int{3},
 		},
 		{
@@ -64,26 +64,26 @@ func TestAHookFiresOnTheMovesItSelects(t *testing.T) {
 			moved: "a review's request for changes at a conflicting head, the 6th move back and the 4th review",
 			drive: func() {
 				marksConflicting(t, pool, engine, headOne)
-				reviewerRequestsChanges(t, pool, engine, "conflict", headOne)
+				returnsFromAcceptedReview(t, pool, engine, "conflict", headOne)
 			},
 			everyMove:  []int{5},
 			reviewLoop: []int{3},
 		},
 		{
 			moved:      "a review's request for changes, the 7th move back and the 5th review",
-			drive:      func() { reviewerRequestsChanges(t, pool, engine, "4", headOne) },
+			drive:      func() { returnsFromAcceptedReview(t, pool, engine, "4", headOne) },
 			everyMove:  []int{5},
 			reviewLoop: []int{3},
 		},
 		{
 			moved:      "a review's request for changes, the 8th move back and the 6th review",
-			drive:      func() { reviewerRequestsChanges(t, pool, engine, "5", headOne) },
+			drive:      func() { returnsFromAcceptedReview(t, pool, engine, "5", headOne) },
 			everyMove:  []int{5},
 			reviewLoop: []int{3, 6},
 		},
 		{
 			moved:      "a review's request for changes, the 9th move back and the 7th review",
-			drive:      func() { reviewerRequestsChanges(t, pool, engine, "6", headOne) },
+			drive:      func() { returnsFromAcceptedReview(t, pool, engine, "6", headOne) },
 			everyMove:  []int{5},
 			reviewLoop: []int{3, 6},
 		},

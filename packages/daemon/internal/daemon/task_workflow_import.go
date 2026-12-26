@@ -52,11 +52,14 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
 		if err := w.outbox.keepTaskImportAncestry(ctx, issue, stage, source, &input); err != nil {
 			return err
 		}
+		if err := w.keepPreparedTaskBranches(ctx, issue, team, &stage, &input); err != nil {
+			return err
+		}
 		body, err := json.Marshal(input)
 		if err != nil {
 			return err
 		}
-		stage.Payload, err = store.KeepTaskWorkflowImport(ctx, w.pool, issue, stage.ID, body)
+		stage.Payload, err = store.KeepTaskWorkflowImport(ctx, w.pool, issue, stage, body)
 		if err != nil {
 			return err
 		}
@@ -80,6 +83,9 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
 		}
 		if receipt.ID != stage.ID || receipt.Plan != planID {
 			return fmt.Errorf("Dispatch returned another import receipt for %s", issue)
+		}
+		if err := w.verifyImportedTaskEvidence(ctx, issue, input); err != nil {
+			return err
 		}
 		receiptBody, err = json.Marshal(receipt)
 		if err != nil {

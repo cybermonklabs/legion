@@ -79,12 +79,19 @@ func (e *Engine) NeedsTaskRootReopen(issue record.Issue) bool {
 		issue.ClosedOnChecksAt != nil && issue.Phase == phase.Done && issue.MergeReadWaits)
 }
 
-// TaskRootStatusWaitsForHistory reports whether an admission or stop could overtake a stored close.
+// TaskRootStatusWaitsForHistory reports whether an admission or stop needs its preceding Dispatch events.
 func (e *Engine) TaskRootStatusWaitsForHistory(issue record.Issue, fact intake.DispatchIssue) bool {
+	if !e.taskSynchronize {
+		return false
+	}
+	// An actorless listing at todo must leave the person’s status event available.
+	if fact.Type == "" && fact.Status == "todo" && parkedVerificationRoot(issue) && !personMovesToTodo(issue, fact) {
+		return true
+	}
 	read := fact.TaskRootHistory
 	admissionOrStop := fact.Status == "todo" || dispatch.Parked(fact.Status) || fact.Status == "triage" ||
 		fact.Status != record.DoneStatus && !fact.HandedOver
-	return e.taskSynchronize && admissionOrStop && issue.TaskRootNeedsHistory(fact.Seq) &&
+	return admissionOrStop && issue.TaskRootNeedsHistory(fact.Seq) &&
 		(read == nil || read.After != issue.LastDispatchSeq || read.Through != fact.Seq)
 }
 

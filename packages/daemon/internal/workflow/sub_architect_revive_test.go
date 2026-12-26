@@ -113,8 +113,20 @@ var reviewerApproves = reviveMove{
 		if err != nil {
 			t.Fatalf("the reviewer token of %s: %v", key, err)
 		}
-		applyFacts(t, pool, engine)("approved-"+key, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 43, State: "approved",
-			CommitID: headOne, Author: testReviewApp, Body: "ship it", Submitted: submittedAt(reviewer, headOne, 0)})
+		review := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 43, ID: 11, State: "approved",
+			CommitID: headOne, Author: testReviewApp, Body: "ship it", Submitted: submittedAt(reviewer, headOne, 0)}
+		before := roleRowOf(t, pool, engine, key, claim.RoleReviewer)
+		mustTake(t, "the original review observation", applyFacts(t, pool, engine)("approved-"+key, review))
+		observed := storedPullRequest(t, pool, review.Repo, review.Number)
+		if observed == nil || observed.Issue != key || observed.ReviewSeen.ID != review.ID {
+			t.Fatalf("the child's review observation was not stored: %+v", observed)
+		}
+		if got := roleRowOf(t, pool, engine, key, claim.RoleReviewer); !reflect.DeepEqual(got, before) || phaseOf(t, pool, key) != phase.Reviewing {
+			t.Fatalf("the repository observation moved the child's authored review: %+v", got)
+		}
+		before.Decision = &record.ReviewDecision{State: review.State, Head: review.CommitID, Body: review.Body, ReviewID: review.ID}
+		seedPhase(t, pool, before)
+		move(t, pool, engine, key, TriggerReviewApproved, record.TaskPlace{}, before)
 	},
 }
 

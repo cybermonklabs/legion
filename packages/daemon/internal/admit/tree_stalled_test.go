@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -903,7 +905,14 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 			Steps: config.DesignGate("").Steps(), Clock: freeAdmission.now}, nil, workflowtest.Core)
 
 		seedFixtureRank(t, freePool, freeAdmission)
-		tick(t, freePool, freeAdmission, "released-slot-moves-the-line")
+		ctx := context.WithValue(t.Context(), taskAdmissionReadKey{}, map[string]taskAdmissionRead{
+			deadChild: {parent: deadParent, revision: issue(t, freePool, deadChild).LastDispatchSeq,
+				facts: dispatch.WorkflowAdmission{Eligible: true}},
+		})
+		if _, err := applyRankedFact(t, ctx, freePool, "controller", "released-slot-moves-the-line",
+			intake.ControllerTick{}, engineStub{}, freeAdmission); err != nil {
+			t.Fatalf("apply the pass with the waiting child’s current Dispatch binding: %v", err)
+		}
 
 		if got := issue(t, freePool, deadParent); got.ReleasedForWaitAt == nil || holdsSlot(t, freePool, deadParent) {
 			t.Fatalf("%s = %+v holding a slot %t, want it released for the wait on its child: the premise of this case", deadParent,

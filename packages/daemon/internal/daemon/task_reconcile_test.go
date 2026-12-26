@@ -835,3 +835,78 @@ func TestTaskCustodyResumesOnlyTheIssueExplicitlyResumed(t *testing.T) {
 	t.Logf("the sibling’s own resume replaced attempt %s with %s for team %s. Nested attempt %s stayed non-current through root close.",
 		oldSibling, newSibling, siblingTeam, oldNested)
 }
+
+func TestTaskStopRequiresPersonTodoForARoot(t *testing.T) {
+	const root = "LEGION-896"
+	for _, tc := range []struct {
+		name, actorKind, actor, statusRole string
+		child, clears                      bool
+	}{
+		{name: "controller cannot resume the root", actorKind: "session", actor: "bound-controller", statusRole: "controller"},
+		{name: "person can resume the root", actorKind: "user", actor: "a-person", clears: true},
+		{name: "controller can resume the child", actorKind: "session", actor: "bound-controller", statusRole: "controller", child: true, clears: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st := openOutboxStore(t, isolatedOutboxPool(t))
+			if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, stopped_by)
+				values ($1, $1, 'LEGION', 'Root', 'implementing', 1, 'backlog', 'B', 14, $1)`, root); err != nil {
+				t.Fatal(err)
+			}
+			key := root
+			snapshot := dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Open: true, Labeled: true, Status: "todo", Revision: 15}
+			payload := map[string]any{"key": key, "title": "Ready", "status": "todo", "rank": "B",
+				"labels": []string{"legion"}, "status_role": tc.statusRole, "changed": []string{"status"}}
+			if tc.child {
+				key = "LEGION-897"
+				if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, parent, project, title, phase, generation, status, rank, last_dispatch_seq, stopped_by)
+					values ($1, $2, $2, 'LEGION', 'Child', 'implementing', 1, 'backlog', 'B', 14, $1)`, key, root); err != nil {
+					t.Fatal(err)
+				}
+				snapshot.Issue = key
+				snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: root, TaskKey: "default/child"}
+				payload["key"], payload["parent"] = key, root
+			}
+			raw, err := json.Marshal(map[string]any{
+				"id": 301, "issue_key": key, "seq": 15, "type": "issue.updated", "notify": true,
+				"created_at": time.Now().UTC(), "actor": map[string]string{"kind": tc.actorKind, "id": tc.actor}, "payload": payload,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := &stoppedTaskEvent{issue: key, raw: raw}
+			work := &workflowRuntime{pool: st.Pool(), dispatch: client, dispatchProject: "LEGION", projectID: "legion",
+				records: record.NewStore(), log: quietLogger()}
+			queue := &taskIssueQueue{work: work}
+			hint := intake.IssueHint{Issue: key, Kind: "issue.updated", Event: 301, Revision: 15, Lifecycle: true}
+			if _, err := queue.applyLifecycle(ctx, snapshot, hint); err != nil {
+				t.Fatal(err)
+			}
+			want := key
+			if tc.clears {
+				want = ""
+			}
+			if got, err := st.IssueStopSource(ctx, key); err != nil || got != want {
+				t.Fatalf("%s left %s stopped by %q, want %q: %v", tc.actor, key, got, want, err)
+			}
+			if tc.child {
+				if got, err := st.IssueStopSource(ctx, root); err != nil || got != root {
+					t.Fatalf("resuming the child changed the root stop to %q: %v", got, err)
+				}
+			}
+		})
+	}
+}
+
+type stoppedTaskEvent struct {
+	dispatch.Client
+	issue string
+	raw   json.RawMessage
+}
+
+func (e *stoppedTaskEvent) IssueEvent(_ context.Context, issue string, id int64) (json.RawMessage, bool, error) {
+	if issue != e.issue || id != 301 {
+		return nil, false, fmt.Errorf("unexpected Dispatch event %d for %s", id, issue)
+	}
+	return e.raw, true, nil
+}

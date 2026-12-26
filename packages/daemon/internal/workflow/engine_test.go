@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -252,11 +251,11 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head-captured", CheckedHead: "head-captured", Failing: []string{}})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: "head-captured"})
 	var mu sync.Mutex
-	var asked []string
+	var asked []intake.PullRequestReview
 	writers := func(_ context.Context, review intake.PullRequestReview) (bool, error) {
 		mu.Lock()
 		defer mu.Unlock()
-		asked = append(asked, review.Repo+" "+review.Author)
+		asked = append(asked, review)
 		return review.Repo == "sjawhar/legion" && review.Author == "reviewer", nil
 	}
 	js := testJetStream(t)
@@ -292,8 +291,12 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 	assertOutboxKinds(t, pool, []string{"notice", "notice"})
 	mu.Lock()
 	defer mu.Unlock()
-	if want := []string{"sjawhar/legion reviewer"}; !slices.Equal(asked, want) {
-		t.Fatalf("the consumer asked GitHub about %v, want %v", asked, want)
+	if len(asked) != 1 {
+		t.Fatalf("the consumer asked GitHub about %v, want one review", asked)
+	}
+	if got := asked[0]; got.Repo != "sjawhar/legion" || got.Author != "reviewer" || got.Number != 42 ||
+		got.State != "approved" || got.CommitID != "head-captured" || got.HeadSHA != "head-captured" || got.Body != "Captured review" {
+		t.Fatalf("the consumer decoded %+v, want the approval of sjawhar/legion#42 at head-captured by reviewer", got)
 	}
 }
 
@@ -495,7 +498,7 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
 			},
 			fact: func(*testing.T, *pgxpool.Pool) intake.Fact {
-				return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
+				return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
 			},
 			wantPhase: phase.Accepting, wantStatus: "needs_review", wantOutbox: []string{"notice", "notice"},
 		},
@@ -525,8 +528,19 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 				tc.setup(t, pool)
 			}
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "fact", tc.name, tc.fact(t, pool), completion(pool, engine, tc.name), engine, admissionStub{}); err != nil {
+			fact := tc.fact(t, pool)
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "fact", tc.name, fact, completion(pool, engine, tc.name), engine, admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact: %v", err)
+			}
+			if review, ok := fact.(intake.PullRequestReview); ok {
+				pr := storedPullRequest(t, pool, review.Repo, review.Number)
+				row := reviewerRow(t, pool)
+				if pr == nil || pr.ReviewSeen.ID != review.ID || row.Decision != nil || issuePhase(t, pool) != phase.Reviewing {
+					t.Fatalf("ingesting GitHub review %d did not preserve the pending round: pull %+v, reviewer %+v", review.ID, pr, row)
+				}
+				assertOutboxKinds(t, pool, nil)
+				row.Decision = &record.ReviewDecision{State: "approved", Head: headOne, ReviewID: 42, Body: "ship it"}
+				move(t, pool, engine, "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, row)
 			}
 			var gotPhase, gotStatus string
 			if err := pool.QueryRow(t.Context(), "select phase, status from issues where key = $1", "LEGION-208").Scan(&gotPhase, &gotStatus); err != nil {

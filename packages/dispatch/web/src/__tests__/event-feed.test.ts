@@ -2405,6 +2405,12 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     issue: "CORE-1",
     reason: "The run was against the wrong commit.",
   }),
+  "result.superseded": event("result.superseded", {
+    result_id: "result-2",
+    supersedes: "result-1",
+    check_block_id: "k1",
+    commit_sha: "1111111111111111111111111111111111111111",
+  }),
   "issue.pull_request_attribution_changed": event("issue.pull_request_attribution_changed", {
     repo: "acme/widgets",
     number: 42,
@@ -2478,6 +2484,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     receipt: "receipt-1",
   }),
   "workflow.task.changed": event("workflow.task.changed", { task: "review" }),
+  "workflow.task.github_readiness.changed": event("workflow.task.github_readiness.changed", {
+    repository: "example/widgets",
+    number: 7,
+    head: "2222222222222222222222222222222222222222",
+  }),
   "workflow.wait.acknowledged": event("workflow.wait.acknowledged", {
     wait_id: "first-wait",
     answer_event_id: 24,
@@ -2492,6 +2503,7 @@ const eventsByType: Record<EventType, DispatchEvent> = {
 
 const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
   "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],
+  "result.superseded": ["detail", "labelledProjectList", "log", "projectList", "results"],
 };
 
 test.each(

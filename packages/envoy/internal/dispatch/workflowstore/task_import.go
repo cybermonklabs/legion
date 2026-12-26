@@ -5,12 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 type TaskWorkflowImport struct {
@@ -30,24 +34,25 @@ type TaskImportPlan struct {
 }
 
 type TaskImportAttempt struct {
-	ID             string             `json:"id" required:"true"`
-	Task           string             `json:"task" required:"true"`
-	TeamRun        string             `json:"team_run" required:"true"`
-	Current        bool               `json:"current"`
-	StartedAt      *time.Time         `json:"started_at,omitempty"`
-	Previous       string             `json:"previous_attempt,omitempty"`
-	Inputs         []AttemptInput     `json:"inputs,omitempty"`
-	Launches       []TaskImportLaunch `json:"launches,omitempty"`
-	Report         *report.Receipt    `json:"report,omitempty"`
-	Decision       string             `json:"decision,omitempty"`
-	CheckSerial    int64              `json:"check_serial,omitempty"`
-	PlanVersion    *int               `json:"plan_version,omitempty"`
-	Role           string             `json:"role,omitempty"`
-	Type           string             `json:"type,omitempty"`
-	Model          string             `json:"model,omitempty"`
-	LegacyTask     string             `json:"legacy_task,omitempty"`
-	LegacyPlace    int                `json:"legacy_place,omitempty"`
-	LegacyReviewID int64              `json:"legacy_review_id,omitempty"`
+	ID                string             `json:"id" required:"true"`
+	Task              string             `json:"task" required:"true"`
+	TeamRun           string             `json:"team_run" required:"true"`
+	Current           bool               `json:"current"`
+	StartedAt         *time.Time         `json:"started_at,omitempty"`
+	Previous          string             `json:"previous_attempt,omitempty"`
+	Inputs            []AttemptInput     `json:"inputs,omitempty"`
+	Launches          []TaskImportLaunch `json:"launches,omitempty"`
+	PreparedPlacement *report.Placement  `json:"prepared_placement,omitempty"`
+	Report            *report.Receipt    `json:"report,omitempty"`
+	Decision          string             `json:"decision,omitempty"`
+	CheckSerial       int64              `json:"check_serial,omitempty"`
+	PlanVersion       *int               `json:"plan_version,omitempty"`
+	Role              string             `json:"role,omitempty"`
+	Type              string             `json:"type,omitempty"`
+	Model             string             `json:"model,omitempty"`
+	LegacyTask        string             `json:"legacy_task,omitempty"`
+	LegacyPlace       int                `json:"legacy_place,omitempty"`
+	LegacyReviewID    int64              `json:"legacy_review_id,omitempty"`
 }
 
 type TaskImportLaunch struct {
@@ -155,6 +160,11 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 		if written.Document != nil {
 			version = written.Document.Version
 		}
+		if attempt.PreparedPlacement != nil {
+			if err := w.validateImportedPreparedPlacement(ctx, tx, task, attempt, version); err != nil {
+				return answer, false, err
+			}
+		}
 		if attempt.PlanVersion != nil {
 			version = *attempt.PlanVersion
 		}
@@ -212,6 +222,41 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 		return answer, false, err
 	}
 	return answer, true, nil
+}
+
+func (w *TaskWorkflow) validateImportedPreparedPlacement(ctx context.Context, tx pgx.Tx, task PlanTask, attempt TaskImportAttempt, version int) error {
+	if !w.Open || !attempt.Current || len(attempt.Launches) != 0 || attempt.Report != nil || attempt.Decision != "" ||
+		attempt.CheckSerial != 0 || attempt.LegacyReviewID != 0 || attempt.PlanVersion != nil && *attempt.PlanVersion != version ||
+		!w.preparedPlacementMatches(task, attempt.PreparedPlacement) {
+		return ErrTaskStale
+	}
+	var queued bool
+	err := tx.QueryRow(ctx, `select
+		exists (select from workflow_task_slots where issue_key = $1 and task_key = $2
+			and attempt is null and closed_at is null and not cancelled)
+		and not exists (select from workflow_run_launches where issue_key = $1 and run_id = $3::uuid)
+		and not exists (select from workflow_run_reports where issue_key = $1 and run_id = $3::uuid)`,
+		w.Issue, task.TaskKey(), attempt.ID).Scan(&queued)
+	if err != nil {
+		return err
+	}
+	if !queued {
+		return ErrTaskStale
+	}
+	return nil
+}
+
+func (w *TaskWorkflow) preparedPlacementMatches(task PlanTask, place *report.Placement) bool {
+	workspace, key := "issue", w.Issue
+	if task.Workspace != nil && *task.Workspace != "issue" {
+		workspace, key = *task.Workspace, w.Issue+"/"+task.TaskKey()
+	}
+	_, _, repoErr := refs.SplitGitHubRepo(place.Repository)
+	return place.Workspace == workspace && place.PlaceKey == key &&
+		repoErr == nil && !strings.HasSuffix(strings.ToLower(place.Repository), ".git") &&
+		w.Repository != nil && strings.EqualFold(place.Repository, *w.Repository) && strings.EqualFold(place.Repository, task.Repository) &&
+		place.PullRequest > 0 && place.PullRequest <= math.MaxInt32 && place.PullRequest == task.PullRequest &&
+		commitid.Valid(place.Revision) && !commitid.Zero(place.Revision)
 }
 
 func putImportedPlan(ctx context.Context, tx pgx.Tx, w *TaskWorkflow, input TaskImportPlan, actor model.Actor, at time.Time) (Plan, error) {

@@ -165,6 +165,10 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			fact:  given(intake.PullRequestDraft{Repo: repo, Number: 45, HeadSHA: "head-b", Draft: true, UpdatedAt: at}),
 			state: record.TaskRunning, place: stepPlace(2)},
 		{name: "a review", at: phase.Reviewing, a: aReviewing, b: bReviewing,
+			prepare: func(t *testing.T, pool *pgxpool.Pool, _ *Engine) {
+				seedRunAt(t, pool, "LEGION-208", 1, stepPlace(2).StepPlace("b"), agentClaim(t, "LEGION-208", "reviewer-2"),
+					record.RunEntry{Entry: 3}, stepClock, true)
+			},
 			fact: given(intake.PullRequestReview{Repo: repo, Number: 45, ID: 1, State: "changes_requested", CommitID: "head-b",
 				Author: "a-writer", AuthorCanWrite: true, Body: "rename it", SubmittedAt: at}),
 			state: record.TaskRunning, place: stepPlace(1)},
@@ -222,7 +226,9 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			if isJoin {
 				apply = applyFactsRaw
 			}
-			if result := apply(t, pool, engine)("fact-of-b", fact); result.Refusal != nil || result.Unspent {
+			if review, ok := fact.(intake.PullRequestReview); ok {
+				finishRetainedTaskReview(t, pool, engine, root.Key, "b", review)
+			} else if result := apply(t, pool, engine)("fact-of-b", fact); result.Refusal != nil || result.Unspent {
 				t.Fatalf("%s = %+v (refusal %+v), want it spent with no refusal", row.name, result, result.Refusal)
 			}
 			if isJoin {

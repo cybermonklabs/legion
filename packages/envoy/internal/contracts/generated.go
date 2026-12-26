@@ -549,6 +549,7 @@ var DispatchEventTypes = []string{
 	"user_thread_state.updated",
 	"workflow.report.accepted",
 	"workflow.task.changed",
+	"workflow.task.github_readiness.changed",
 	"workflow.wait.acknowledged",
 	"workflow.wait.declared",
 }

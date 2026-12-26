@@ -65,6 +65,21 @@ func reviewAppRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, 
 		Body: "the round " + round + " findings", Submitted: reviewerSubmitted(head)})
 }
 
+func returnsFromAcceptedReview(t *testing.T, pool *pgxpool.Pool, engine *Engine, round, head string) {
+	t.Helper()
+	standsIn(t, pool, phase.Reviewing, "needs_review")
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
+		HandoffCommit: "review-" + round})
+	seen := recordedPR(t, pool, "LEGION-208").ReviewSeen
+	review := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: seen.ID + 1, State: "changes_requested",
+		CommitID: head, HeadSHA: head, Author: testReviewApp, Submitted: reviewerSubmitted(head),
+		Body: "the round " + round + " findings", SubmittedAt: reviewTestedAt.Add(time.Duration(seen.ID) * time.Minute)}
+	observeReviewWithoutMoving(t, pool, engine, "review-"+round, review)
+	row := reviewerRow(t, pool)
+	row.Decision = &record.ReviewDecision{State: review.State, Head: review.CommitID, Body: review.Body, ReviewID: review.ID}
+	move(t, pool, engine, "LEGION-208", TriggerReviewRejected, record.TaskPlace{}, row)
+}
+
 func architectMovesBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, to phase.Phase) {
 	t.Helper()
 	standsIn(t, pool, phase.Accepting, "needs_review")
@@ -95,7 +110,7 @@ func TestEveryBackwardMoveIsCountedByItsPair(t *testing.T) {
 	seedWorkBackIssue(t, pool, headOne)
 
 	testerFails(t, pool, engine, "1")
-	reviewerRequestsChanges(t, pool, engine, "1", headOne)
+	returnsFromAcceptedReview(t, pool, engine, "1", headOne)
 	architectMovesBack(t, pool, engine, phase.Planning)
 	architectMovesBack(t, pool, engine, phase.Implementing)
 
@@ -109,7 +124,7 @@ func TestEveryBackwardMoveIsCountedByItsPair(t *testing.T) {
 		by    string
 	}{
 		{pair: "testing-implementing", count: 1, by: "the tester's fail"},
-		{pair: "reviewing-implementing", count: 1, by: "the review App's request for changes"},
+		{pair: "reviewing-implementing", count: 1, by: "the reviewer's accepted request for changes"},
 		{pair: "accepting-implementing", count: 1, by: "the architect's move back to the implementer"},
 		{pair: "accepting-planning", count: 1, by: "the architect's move back to the plan"},
 	} {
@@ -126,7 +141,7 @@ func TestEveryBackwardMoveIsCountedByItsPair(t *testing.T) {
 	if pr := recordedPR(t, pool, "LEGION-208"); pr.ConflictingHead != headOne {
 		t.Fatalf("before the review, conflict = %q, want %s", pr.ConflictingHead, headOne)
 	}
-	reviewerRequestsChanges(t, pool, engine, "2", headOne)
+	returnsFromAcceptedReview(t, pool, engine, "2", headOne)
 
 	if pass := implementerPass(t, pool); pass != 5 {
 		t.Fatalf("after the request for changes at a conflicting head, the implementer's row counts %d passes, want 5", pass)

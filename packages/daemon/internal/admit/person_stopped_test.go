@@ -91,7 +91,7 @@ func TestNothingAPersonStoppedIsStarted(t *testing.T) {
 	if got := slots(t, pool); !reflect.DeepEqual(got, slotsBefore) {
 		t.Fatalf("slots after the pass = %#v, want %#v", got, slotsBefore)
 	}
-	assertWaiting(t, pool, nil)
+	assertWaitingForSlot(t, pool, nil)
 
 	if refusal := releaseInto(t, pool, admission, "release", liveTree,
 		intake.AdoptedChild{Issue: closedMember, Parent: liveTree}); refusal != nil {

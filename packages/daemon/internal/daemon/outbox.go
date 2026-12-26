@@ -232,14 +232,25 @@ func (r *outbox) firstPublish(ctx context.Context, row record.OutboxRow, message
 	if first := row.FirstPublish; first != nil {
 		return first.Message, json.RawMessage(first.Payload), first.DedupeKey, nil
 	}
+	kept, same, err := r.keepFirstPublish(ctx, row, message, payload, dedupeKey, "")
+	if err != nil {
+		return "", nil, "", err
+	}
+	if same {
+		return message, payload, dedupeKey, nil
+	}
+	return kept.Message, json.RawMessage(kept.Payload), kept.DedupeKey, nil
+}
+
+func (r *outbox) keepFirstPublish(ctx context.Context, row record.OutboxRow, message string, payload any, dedupeKey, topic string) (record.FirstPublish, bool, error) {
 	if r.pool == nil || r.records == nil {
-		return "", nil, "", fmt.Errorf("outbox row %d: the outbox has no store to keep its first publish in", row.ID)
+		return record.FirstPublish{}, false, fmt.Errorf("outbox row %d: the outbox has no store to keep its first publish in", row.ID)
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
-		return "", nil, "", fmt.Errorf("encode the payload of outbox row %d: %w", row.ID, err)
+		return record.FirstPublish{}, false, fmt.Errorf("encode the payload of outbox row %d: %w", row.ID, err)
 	}
-	composed := record.FirstPublish{Message: message, Payload: string(encoded), DedupeKey: dedupeKey}
+	composed := record.FirstPublish{Message: message, Payload: string(encoded), DedupeKey: dedupeKey, Topic: topic}
 	var kept record.FirstPublish
 	keeping, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
 	defer cancel()
@@ -248,12 +259,9 @@ func (r *outbox) firstPublish(ctx context.Context, row record.OutboxRow, message
 		kept, err = r.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, composed)
 		return err
 	}); err != nil {
-		return "", nil, "", fmt.Errorf("keep the first publish of outbox row %d before it is sent: %w", row.ID, err)
+		return record.FirstPublish{}, false, fmt.Errorf("keep the first publish of outbox row %d before it is sent: %w", row.ID, err)
 	}
-	if kept != composed {
-		return kept.Message, json.RawMessage(kept.Payload), kept.DedupeKey, nil
-	}
-	return message, payload, dedupeKey, nil
+	return kept, kept == composed, nil
 }
 
 func (r *outbox) heldBack(ctx context.Context, topic, dedupeKey string) error {
@@ -904,6 +912,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.message(ctx, row, value)
 	case record.ClaimRelease:
 		return r.releaseClaim(ctx, row, value)
+	case record.ClosedChildCheckNotice:
+		return r.deliverClosedChildCheckNotice(ctx, row, value)
 	case record.Notice:
 		if err := r.waitRetainedTaskNotice(ctx, row); err != nil {
 			return err
@@ -2008,20 +2018,8 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		return waits
 	}
-	if earlier, due, held := earlierNoticeFor(tree, architect, r.ownerRuns(tree.coming)); earlier != 0 {
-		if held {
-			estimate := r.catchUps.estimate(earlier)
-			if !estimate.After(r.now()) {
-				estimate = r.now().Add(parkedWakeBound)
-			}
-			return r.parkedWait(estimate, fmt.Sprintf("%s's notice row %d waits behind its catch-up, row %d, which the wake pacing holds",
-				architect, row.ID, earlier))
-		}
-		if now := r.now().UTC(); due.After(now) {
-			return wait.Until(due, fmt.Sprintf("%s's notice row %d waits behind its row %d, due at %s",
-				architect, row.ID, earlier, due.Format(time.RFC3339)))
-		}
-		return fmt.Errorf("%w: %s's notice row %d waits behind its row %d", errNoticeWaits, architect, row.ID, earlier)
+	if err := r.waitForEarlierNotice(row, tree, architect, r.ownerRuns(tree.coming)); err != nil {
+		return err
 	}
 	if withheld {
 		if err := r.withheldKept(ctx, tree.root.Key, key); err != nil {
@@ -2929,6 +2927,15 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 					"issue", issue.Key, "status", issue.Status, "role", payload.Role)
 				return r.owedRowDropped(ctx, issue.Key, payload)
 			}
+			if (!found || !machine.Claim().Launched()) && ordinaryFirstArchitectStart(issue, payload) {
+				stopped, _, err := firstArchitectAdmissionStopped(ctx, r.dispatch, issue)
+				if err != nil {
+					return err
+				}
+				if stopped {
+					return r.owedRowDropped(ctx, issue.Key, payload)
+				}
+			}
 			if record.HeldFor(issue, record.HoldTaskStopped) {
 				var stopped claim.Role
 				if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -3365,6 +3372,41 @@ func (r *outbox) startAgent(ctx context.Context, issue string, token claim.Token
 		return named, nil
 	}
 	return store.ClaimAgentFromSteps(ctx, r.pool, issue, token)
+}
+
+func ordinaryFirstArchitectStart(issue record.Issue, payload record.SuperviseRequest) bool {
+	return issue.Phase == phase.Admitted && payload.Role == claim.RoleArchitect && payload.Phase == "" &&
+		payload.Readmission == nil && payload.Awaiting == nil && payload.WakeKind == "" && !payload.News &&
+		!payload.AfterSignOff && payload.RetroRun == 0
+}
+
+func firstArchitectAdmissionStopped(ctx context.Context, client any, issue record.Issue) (stopped, native bool, err error) {
+	reader, ok := client.(interface {
+		WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
+	})
+	if !ok {
+		return false, false, nil
+	}
+	current, err := reader.WorkflowSnapshot(ctx, issue.Key)
+	switch {
+	case dispatch.NoRouteAtV2(err):
+		return false, false, nil
+	case dispatch.Missing(err):
+		return true, true, nil
+	case err != nil:
+		return false, false, fmt.Errorf("check admission before the first architect starts for %s: %w", issue.Key, err)
+	}
+	if current.Issue != issue.Key || current.Project != issue.Project {
+		return false, false, fmt.Errorf("received workflow %s in %s for the first architect of %s in %s",
+			current.Issue, current.Project, issue.Key, issue.Project)
+	}
+	if !current.Open || !current.Labeled || record.OutOfWorkflow(current.Status) {
+		return true, true, nil
+	}
+	if current.Revision < issue.LastDispatchSeq || current.Status == "todo" || current.Status == "" {
+		return false, true, wait.Routine(wait.Errorf("the first architect of %s is awaiting current Dispatch admission", issue.Key))
+	}
+	return false, true, nil
 }
 
 func childArchitectFirstStart(issue record.Issue, payload record.SuperviseRequest) bool {

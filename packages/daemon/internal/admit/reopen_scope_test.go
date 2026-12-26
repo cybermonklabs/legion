@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -64,5 +65,37 @@ func TestNativeReopenCarriesItsRequestIndependentlyOfTheLateFailure(t *testing.T
 	brief := architectStart(t, pool, admission, root, "")
 	if !strings.Contains(brief, scope) || !strings.Contains(brief, result) || strings.Contains(brief, "reopened for the following check failures") {
 		t.Fatalf("the first brief did not keep the request and prior result distinct: %s", brief)
+	}
+}
+
+func TestNativeVerifiedReopenKeepsReadmissionWithoutALateFailure(t *testing.T) {
+	pool := migratedPool(t)
+	admission := quiet(t, 1)
+	admission.engine.UseTaskSynchronize()
+	const root = "LEGION-897"
+	const reopenSeq = 16
+	putIssue(t, pool, record.Issue{
+		Key: root, Tree: root, Project: testProject, Title: "reopen without a retained failure", Rank: "A", HandedOver: true,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Done,
+		Generation: 3, Status: "todo", DispatchStatus: "todo", LastDispatchSeq: reopenSeq, ClosedOnChecksAt: new(fixedNow),
+	})
+	ctx := intake.WithTaskRootReopen(pg.InClass(t.Context(), pg.ClassFacts), root, reopenSeq)
+	if err := store.Transact(ctx, testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
+		started, err := admission.engine.StartRequestedChange(ctx, tx, root, workflow.Request{
+			Requester: record.RequesterPerson, Person: "alice", Text: "Update the handover text.",
+		}, workflow.ChangePlace{Tree: root})
+		if err != nil || started == nil {
+			t.Fatalf("start the authorized change: %+v, %v", started, err)
+		}
+		if got := started.Readmitted(); got == nil || got.Issue != root || got.Seq != reopenSeq || started.Generation != 4 {
+			t.Fatalf("verified reopen without a retained failure has generation %d and readmission %+v, want 4 and %s/%d",
+				started.Generation, got, root, reopenSeq)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -40,13 +40,13 @@ func TestAReviewStepOfAnOwnersPlanIsToldTheCommitTheReviewBeforeItRead(t *testin
 		{name: "control: the record of the first review removed", removed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool, engine, apply := plannedReviewRoundOne(t)
+			pool, engine, _ := plannedReviewRoundOne(t)
 			first := reviewerEntry(t, pool)
 			readsReviewingTask(t, "review step 1", first.Entry.Task, 1)
 			if !strings.Contains(first.Entry.Task, reviewedPartOf("none")) {
 				t.Fatalf("the first review step's task = %q, want it to name no reviewed commit (%q): no review came before it", first.Entry.Task, reviewedPartOf("none"))
 			}
-			apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
+			observeAndContinueReview(t, pool, engine, "request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 			assertWalksAt(t, pool, engine, "LEGION-208", phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 			if tc.removed {
 				if _, err := pool.Exec(context.Background(), "update phases set reviewed_head = '', reviewed_heads = '{}'::jsonb where issue = 'LEGION-208' and role = 'reviewer'"); err != nil {

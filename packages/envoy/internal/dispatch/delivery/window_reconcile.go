@@ -1064,7 +1064,10 @@ type windowGitHubPull struct {
 	Draft          bool            `json:"isDraft"`
 	Mergeable      string          `json:"mergeable"`
 	ReviewDecision json.RawMessage `json:"reviewDecision"`
-	ReadinessBase  *struct {
+	ReviewRequests *struct {
+		TotalCount *int `json:"totalCount"`
+	} `json:"reviewRequests"`
+	ReadinessBase *struct {
 		Target windowReadinessOID `json:"target"`
 	} `json:"baseRef"`
 	ReadinessHead       json.RawMessage            `json:"readinessHead"`

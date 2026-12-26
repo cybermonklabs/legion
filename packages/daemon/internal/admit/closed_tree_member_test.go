@@ -161,7 +161,7 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 				t.Fatalf("Dispatch writes after %s = %d, want none: the daemon starts no issue of a closed tree", id, writes)
 			}
 			assertHeld(t, pool, admission, record.HeldTreeClosed, members...)
-			assertWaiting(t, pool, nil)
+			assertWaitingForSlot(t, pool, nil)
 		}
 
 		if refusal := releaseInto(t, pool, admission, "release", liveTree,
@@ -196,7 +196,7 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 		if writes := dispatchWrites(t, pool); writes != 0 {
 			t.Fatalf("Dispatch writes after the release = %d, want none: the adoption writes the record alone", writes)
 		}
-		assertWaiting(t, pool, []string{plain, deep})
+		assertWaitingForSlot(t, pool, []string{plain, deep})
 		assertHeld(t, pool, admission, record.HeldDispatchBlocker, blocked)
 		assertSlots(t, pool, []record.Slot{{Issue: liveTree, Index: 0, AdmittedAt: fixedNow}})
 		if starts := architectStarts(t, pool, plain); starts != 0 {
@@ -228,7 +228,7 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 		if writes := dispatchWrites(t, pool); writes != 0 {
 			t.Fatalf("Dispatch writes after the release = %d, want none: a parked member is recorded, never started", writes)
 		}
-		assertWaiting(t, pool, nil)
+		assertWaitingForSlot(t, pool, nil)
 	})
 
 	t.Run("one child it cannot take refuses the whole wave", func(t *testing.T) {

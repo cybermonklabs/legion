@@ -145,16 +145,7 @@ func TestAGitHubFactNamingARenamedRepositoryAppliesToTheTreeRecordedUnderItsOldN
 				return intake.PullRequestReview{Repo: repo, Number: 42, ID: 7, State: "approved", CommitID: headOne, HeadSHA: headOne,
 					Author: testReviewApp, SubmittedAt: renamedUpdated, Body: "ship it", Submitted: submittedAt(renamedReviewer, headOne, 0)}
 			},
-			want: func(t *testing.T, _ string, after recordSnapshot) {
-				t.Helper()
-				if pr := after.PR; pr == nil || pr.ReviewSeen.ID != 7 {
-					t.Fatalf("LEGION-209's pull request = %+v, want the review it has seen recorded as 7", pr)
-				}
-				reviewer := snapshotPhaseRow(t, after.Phases, claim.RoleReviewer)
-				if reviewer.Decision == nil || reviewer.Decision.State != "approved" || reviewer.Decision.Head != headOne {
-					t.Fatalf("the reviewer's row = %+v, want its round decided by an approval of head", reviewer)
-				}
-			},
+			want: func(t *testing.T, _ string, after recordSnapshot) { assertRenamedReviewObserved(t, after) },
 		},
 		{
 			name:   "a merge",
@@ -251,16 +242,7 @@ func TestAPullRequestOpenAtTheTransferTakesTheFactsNamingTheRepositoryItMovedTo(
 				return intake.PullRequestReview{Repo: repo, Number: 42, ID: 7, State: "approved", CommitID: headOne, HeadSHA: headOne,
 					Author: testReviewApp, SubmittedAt: renamedUpdated, Body: "ship it", Submitted: submittedAt(renamedReviewer, headOne, 0)}
 			},
-			want: func(t *testing.T, after recordSnapshot) {
-				t.Helper()
-				if pr := after.PR; pr == nil || pr.ReviewSeen.ID != 7 {
-					t.Fatalf("LEGION-209's pull request = %+v, want the review it has seen recorded as 7", pr)
-				}
-				reviewer := snapshotPhaseRow(t, after.Phases, claim.RoleReviewer)
-				if reviewer.Decision == nil || reviewer.Decision.State != "approved" || reviewer.Decision.Head != headOne {
-					t.Fatalf("the reviewer's row = %+v, want its round decided by an approval of head", reviewer)
-				}
-			},
+			want: assertRenamedReviewObserved,
 		},
 		{
 			name: "its merge",
@@ -298,6 +280,21 @@ func TestAPullRequestOpenAtTheTransferTakesTheFactsNamingTheRepositoryItMovedTo(
 				}
 			})
 		})
+	}
+}
+
+func assertRenamedReviewObserved(t *testing.T, after recordSnapshot) {
+	t.Helper()
+	if pr := after.PR; pr == nil || pr.Number != 42 || pr.HeadSHA != headOne ||
+		pr.ReviewSeen.ID != 7 || !pr.ReviewSeen.SubmittedAt.Equal(renamedUpdated) {
+		t.Fatalf("LEGION-209's pull request = %+v, want review 7 at %s on #42 at its original head", pr, renamedUpdated)
+	}
+	reviewer := snapshotPhaseRow(t, after.Phases, claim.RoleReviewer)
+	if reviewer.HandoffCommit != "head" || reviewer.Summary != "reviewed" || reviewer.Decision != nil || reviewer.ReviewedHead != "" {
+		t.Fatalf("the renamed repository observation changed the reviewer's evidence: %+v", reviewer)
+	}
+	if after.Issue == nil || after.Issue.Phase != phase.Reviewing || after.Outbox != 0 {
+		t.Fatalf("the renamed repository observation advanced the issue or queued effects: %+v", after)
 	}
 }
 

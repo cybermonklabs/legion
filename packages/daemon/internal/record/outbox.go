@@ -234,6 +234,7 @@ var validNoticeKinds = []NoticeKind{
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice,
 	CoreObligationOwnerNotice,
+	ClosedCheckFailedNotice,
 	OwnerStepNotice, VerificationBranchEntryNotice,
 }
 
@@ -299,6 +300,7 @@ type FirstPublish struct {
 	Message   string `json:"message"`
 	Payload   string `json:"payload"`
 	DedupeKey string `json:"dedupe_key"`
+	Topic     string `json:"topic,omitempty"`
 }
 
 func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (OutboxRow, error) {
@@ -349,11 +351,17 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		}
 		payload = value
 	case OutboxKindNotice:
-		value := Notice{}
+		value := struct {
+			Notice
+			Proof *ClosedChildNoticeProof `json:"closed_child,omitempty"`
+		}{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
-		payload = value
+		payload = value.Notice
+		if value.Proof != nil {
+			payload = ClosedChildCheckNotice{Notice: value.Notice, Proof: *value.Proof}
+		}
 	case OutboxKindControllerNotice:
 		value := ControllerNotice{}
 		if err := decoder.Decode(&value); err != nil {
