@@ -1,4 +1,5 @@
 import { type ReactNode, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 
 import { SearchBox } from "../../components/SearchBox";
 import { useNamedScrollers } from "../../components/scroll-box-names";
@@ -11,10 +12,17 @@ import {
   textMutedOnSurface,
 } from "../../theme/shell-classes";
 import { REF_PICKER_TRIGGERS, type RefPickerDoor } from "../refs/ref-picker";
-import { type KeyBindingDescription, type KeymapScope, keyTokens } from "./keymap";
+import {
+  appKeymap,
+  type KeyBindingDescription,
+  type KeymapScope,
+  keyTokens,
+  useKeymapRevision,
+} from "./keymap";
+import { LINK_COPY_KEY, LINK_COPY_LABEL } from "./link-copy";
 import { useCloseOnNavigation, useDialog } from "./useDialog";
 
-const SCOPE_LABELS: Record<KeymapScope, string> = {
+export const SCOPE_LABELS: Record<KeymapScope, string> = {
   "agent-live": "Agent workspace",
   agents: "Agents",
   answers: "Answered by you",
@@ -30,7 +38,7 @@ const SCOPE_LABELS: Record<KeymapScope, string> = {
   project: "Project",
 };
 
-const SCOPE_ORDER: readonly KeymapScope[] = [
+export const SCOPE_ORDER: readonly KeymapScope[] = [
   "ask",
   "global",
   "project",
@@ -47,6 +55,7 @@ const SCOPE_ORDER: readonly KeymapScope[] = [
 ];
 
 export const SHORTCUT_LIST = "Shortcut list";
+export const SHORTCUTS_SECTION_ID = "keyboard-shortcuts";
 
 type ShortcutRow = Pick<KeyBindingDescription, "enabled" | "id" | "keys" | "label">;
 
@@ -162,6 +171,7 @@ export function ShortcutHelp({
   const list = useRef<HTMLDivElement>(null);
   useNamedScrollers(list, { enabled: open, name: SHORTCUT_LIST, selfOnly: true });
   useCloseOnNavigation(open, onClose);
+  useKeymapRevision();
 
   if (snapshot === null) {
     return null;
@@ -170,7 +180,22 @@ export function ShortcutHelp({
   const needle = filter.trim().toLowerCase();
   const matches = (entry: ShortcutRow, scope: string) =>
     `${entry.label} ${entry.keys.join(" ")} ${scope}`.toLowerCase().includes(needle);
-  const keyed = snapshot.filter((entry) => entry.keys.length > 0);
+  const registeredKeys = new Map(
+    appKeymap.describe().map(({ scope, id, keys }) => [`${scope}.${id}`, keys])
+  );
+  const keyed = [
+    ...snapshot.map((entry) => ({
+      ...entry,
+      keys: registeredKeys.get(`${entry.scope}.${entry.id}`) ?? entry.keys,
+    })),
+    {
+      enabled: true,
+      id: "copy-link-address",
+      keys: [LINK_COPY_KEY],
+      label: LINK_COPY_LABEL,
+      scope: "global" as const,
+    },
+  ].filter((entry) => entry.keys.length > 0);
   const shown = needle === "" ? keyed : keyed.filter((entry) => matches(entry, entry.scope));
   const scopes = SCOPE_ORDER.filter((scope) => shown.some((entry) => entry.scope === scope));
   const writing =
@@ -207,6 +232,13 @@ export function ShortcutHelp({
               Close
             </button>
           </div>
+          <Link
+            className={`block px-3 py-2 text-sm ${textMutedOnSurface}`}
+            onClick={onClose}
+            to={`/settings#${SHORTCUTS_SECTION_ID}`}
+          >
+            Change shortcuts in Settings
+          </Link>
           <div className="overflow-y-auto p-3" ref={list}>
             {shown.length === 0 && writing.length === 0 ? (
               <p className={`px-2 py-3 text-sm ${textMutedOnSurface}`}>No shortcuts match</p>
@@ -259,7 +291,7 @@ function ShortcutSection({
   );
 }
 
-const kbdClass = `rounded px-1.5 py-0.5 font-mono text-xs font-medium ${kbdHint}`;
+export const kbdClass = `rounded-md px-1 font-mono text-xs font-medium ${kbdHint}`;
 
 export function KeyHints({ keys }: { keys: readonly string[] }): ReactNode {
   const first = keys[0];

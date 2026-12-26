@@ -1,19 +1,33 @@
 import { type ReactNode, useLayoutEffect } from "react";
 
 import { ChordIndicator } from "./ChordIndicator";
-import { appKeymap } from "./keymap";
+import { appKeymap, KeymapPersonContext } from "./keymap";
+import { NO_PERSON_KEYS, type PersonKeys } from "./keymap-catalogue";
+import { copyFocusedLink } from "./link-copy";
 
-export function KeymapProvider({ children }: { children: ReactNode }): ReactNode {
+export function KeymapProvider({
+  children,
+  login,
+  personKeys = NO_PERSON_KEYS,
+  update = () => undefined,
+}: {
+  children: ReactNode;
+  login?: string;
+  personKeys?: PersonKeys;
+  update?: (keys: PersonKeys) => void;
+}): ReactNode {
   useLayoutEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => appKeymap.handleKeyDown(event);
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!copyFocusedLink(event)) appKeymap.handleKeyDown(event);
+    };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
   return (
-    <>
+    <KeymapPersonContext value={{ login, personKeys, update }}>
       {children}
       <ChordIndicator />
-    </>
+    </KeymapPersonContext>
   );
 }

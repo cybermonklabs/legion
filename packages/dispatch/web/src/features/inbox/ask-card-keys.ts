@@ -18,6 +18,7 @@ export interface AskCardActions {
 const cards = new WeakMap<Element, AskCardActions>();
 
 const ANSWERING = "[data-ask-answering]";
+const ASK_CARD = "[data-ask-card]";
 
 export function registerAskCard(element: Element, actions: AskCardActions): () => void {
   cards.set(element, actions);
@@ -26,9 +27,13 @@ export function registerAskCard(element: Element, actions: AskCardActions): () =
   };
 }
 
+function askCardBody(element: Element | null): Element | null {
+  return element?.closest(ANSWERING) ?? element?.querySelector(ANSWERING) ?? null;
+}
+
 export function askCardActions(element: Element | null): AskCardActions | undefined {
-  const body = element?.closest(ANSWERING) ?? element?.querySelector(ANSWERING);
-  return body === null || body === undefined ? undefined : cards.get(body);
+  const body = askCardBody(element);
+  return body === null ? undefined : cards.get(body);
 }
 
 export function askCardLeadKeys(card: () => Element | null): KeyBinding[] {
@@ -67,7 +72,7 @@ export function useAskCardKeys(
 ): void {
   const actions = () => askCardActions(card());
   const options = () => card()?.querySelectorAll<HTMLElement>("[data-ask-option]");
-  useKeymap(scope, [
+  const bindings: KeyBinding[] = [
     ...lead,
     ...OPTION_PLACES.map(
       (place): KeyBinding => ({
@@ -101,7 +106,12 @@ export function useAskCardKeys(
       keys: "b",
       label: "Ask back",
       run: () => actions()?.askBack?.(),
-      when: () => actions()?.askBack !== undefined,
+      when: () => {
+        const body = askCardBody(card());
+        if (body === null || cards.get(body)?.askBack === undefined) return false;
+        const cardRoot = body.closest(ASK_CARD) ?? body;
+        return cardRoot.contains(document.activeElement);
+      },
     },
     {
       effect: "moves the reader",
@@ -160,5 +170,9 @@ export function useAskCardKeys(
       run: () => actions()?.closeDefinition?.(),
       when: () => actions()?.closeDefinition !== undefined,
     },
-  ]);
+  ];
+  useKeymap(
+    scope,
+    bindings.map((binding) => ({ ...binding, suppressRepeat: true }))
+  );
 }

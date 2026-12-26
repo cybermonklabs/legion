@@ -9,11 +9,10 @@ test("RailButton shows its keys, announces them and opens what it stands for", a
   let opened = 0;
   const view = render(
     <RailButton
-      ariaKeyshortcuts="C"
+      action="global.create"
       className="mt-1"
       label="New issue"
       onOpen={() => (opened += 1)}
-      shortcut="c"
     />
   );
 

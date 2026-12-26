@@ -32,6 +32,26 @@ key would be too easy to press by mistake: **Close issue**, **Reopen issue**, an
 `/` opens the palette for search alone, with your last search selected so that typing replaces
 it. `g p` opens it as a project list.
 
+## Change the keys
+
+Open **Settings → Keyboard shortcuts**, or choose **Change these keys in Settings** in the shortcut help.
+Sign in to make changes and use **Filter actions** to find the action you want.
+
+- Select a key to replace it or choose **Add key** to give the action another shortcut.
+- Choose **×** beside a key to remove it.
+- Choose **Reset** to restore one action’s defaults or **Reset all** to restore them all.
+
+Press a key to record it.
+To record a sequence such as `g r`, press the second key within one second.
+Press `Escape` to cancel, or move focus away after the first press to save it as a single key.
+
+Settings names an action when it already owns a conflicting key.
+When a page action shares a global key, Settings shows where the page action takes precedence.
+The browser keeps its own shortcuts, and fixed keys such as `Tab` and the arrow keys keep their assigned actions.
+
+Dispatch saves your changes for your sign-in in this browser.
+The keys take effect in the tabs you already have open.
+
 ## Global
 
 These work on every page.
@@ -50,6 +70,9 @@ These work on every page.
 | `g p` | Go to project… |
 | `Shift+S` | Toggle the sidebar (wide screens) |
 | `Shift+M` | Toggle the margin (wide screens, on a page with a document) |
+| `y` on a focused link | Copy its `dispatch://` reference for a Dispatch item, or its URL for another link |
+
+The focused link takes priority over the page’s own `y`, including in the Inbox drawer and other dialogs.
 
 ## Inbox
 

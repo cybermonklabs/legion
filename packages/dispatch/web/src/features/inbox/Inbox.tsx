@@ -3246,7 +3246,8 @@ function InboxBody({
           askCardActions(cardHand())?.canDefine() !== true &&
           quotableSelection()?.define !== undefined
       ),
-    ])
+    ]),
+    "inbox",
   );
   const inboxKeys: KeyBinding[] = [
     // Movement is what the arrow keys are for; a palette row that moves the cursor helps nobody.
@@ -3554,7 +3555,7 @@ function InboxBody({
     {
       effect: "moves the reader",
       id: "snooze",
-      keys: "h",
+      keys: ["b", "h"],
       // One key for both: with rows marked it is the whole selection, otherwise the row in hand.
       label: "Snooze the focused ask, or every selected ask",
       run: (event) => {
@@ -3590,8 +3591,9 @@ function InboxBody({
       // Plain keys otherwise belong to the open panel, not the Inbox behind it.
       effect: "moves the reader",
       id: "snooze-in-selection-actions",
+      actionId: "inbox.snooze",
       inEditable: true,
-      keys: "h",
+      keys: ["b", "h"],
       label: "Snooze every selected ask",
       palette: false,
       run: () => phoneOverflow.current?.focus(BULK_PICKER_SELECTOR),
@@ -3686,7 +3688,7 @@ function InboxBody({
       when: () => searchRef.current !== null && document.activeElement === searchRef.current,
     },
   ];
-  useKeymap(keymapScope, listKeys(inboxKeys));
+  useKeymap(keymapScope, listKeys(inboxKeys), "inbox");
 
   /** The rows a Snooze of this view is taking, by id, each with the reads the list drew while its
    *  write was out and the write that named it, the row's own or the bar's: from the pick until the

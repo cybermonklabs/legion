@@ -1,0 +1,102 @@
+import { expect, test } from "bun:test";
+import { renderHook } from "@testing-library/react";
+import type { ReactNode } from "react";
+
+import { appKeymap, createKeymap, KeymapPersonContext, useKeymap } from "./keymap";
+import { keysOfAction } from "./keymap-catalogue";
+import { readPersonKeys } from "./keymap-keys";
+import { refusalOf } from "./keymap-refusal";
+
+test("Settings refuses a chord that would begin by composing an Inbox message", () => {
+  expect(refusalOf("global.go-inbox", ["n i"], {})).toMatchObject({
+    kind: "refused",
+    other: "inbox.compose",
+  });
+});
+
+test("Settings refuses chords that would begin with an Inbox range action", () => {
+  for (const [key, action] of [
+    ["Shift+X i", "inbox.select-range"],
+    ["Shift+J i", "inbox.next-in-range"],
+    ["Shift+K i", "inbox.previous-in-range"],
+  ] as const) {
+    expect(refusalOf("global.go-inbox", [key], {})).toMatchObject({
+      kind: "refused",
+      other: action,
+    });
+  }
+});
+
+test("only two fresh presses complete a two-press key", () => {
+  const keymap = createKeymap({ strict: true });
+  let runs = 0;
+  keymap.register("global", [
+    {
+      effect: "moves the reader",
+      id: "test-chord",
+      keys: "x x",
+      label: "Test chord",
+      run: () => {
+        runs += 1;
+      },
+      suppressRepeat: true,
+    },
+  ]);
+  const press = (repeat = false) => {
+    const event = new KeyboardEvent("keydown", { cancelable: true, code: "KeyX", key: "x", repeat });
+    keymap.handleKeyDown(event);
+    return event.defaultPrevented;
+  };
+  expect(press()).toBe(true);
+  expect(press(true)).toBe(true);
+  expect(runs).toBe(0);
+  expect(press()).toBe(true);
+  expect(runs).toBe(1);
+});
+
+test("rejecting an old shortcut cannot restore a conflicting default", () => {
+  const stored = readPersonKeys('{"global.create":["Alt+Enter"],"global.go-inbox":["c"]}');
+  expect(keysOfAction("global.create", stored)).toEqual(["c"]);
+  expect(keysOfAction("global.go-inbox", stored)).toEqual(["g i"]);
+});
+
+test("a legitimate saved transfer between two global actions survives serialization order", () => {
+  const stored = readPersonKeys('{"global.go-inbox":["c"],"global.create":["Alt+F7"]}');
+  expect(keysOfAction("global.create", stored)).toEqual(["Alt+F7"]);
+  expect(keysOfAction("global.go-inbox", stored)).toEqual(["c"]);
+});
+
+test("a second shortcut keeps an action in the command bar", () => {
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <KeymapPersonContext.Provider
+      value={{
+        login: "alice",
+        personKeys: { "global.go-inbox": ["g i", "Alt+Shift+I"] },
+        update: () => {},
+      }}
+    >
+      {children}
+    </KeymapPersonContext.Provider>
+  );
+  const hook = renderHook(
+    () =>
+      useKeymap("global", [
+        {
+          effect: "moves the reader",
+          id: "go-inbox",
+          keys: "g i",
+          label: "Go to Inbox",
+          run: () => {},
+        },
+      ]),
+    { wrapper }
+  );
+  try {
+    expect(appKeymap.actions().find(({ id }) => id === "go-inbox")?.keys).toEqual([
+      "g i",
+      "Alt+Shift+I",
+    ]);
+  } finally {
+    hook.unmount();
+  }
+});

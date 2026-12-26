@@ -98,9 +98,9 @@ import { KeymapProvider } from "./features/shell/KeymapProvider";
 import {
   appKeymap,
   type KeyBindingDescription,
-  MOD_KEY_LABEL,
   useKeymap,
 } from "./features/shell/keymap";
+import { readPersonKeys } from "./features/shell/keymap-keys";
 import { RailButton } from "./features/shell/RailButton";
 import { focusPageMain } from "./features/shell/roving";
 import { ShortcutHelp } from "./features/shell/ShortcutHelp";
@@ -461,25 +461,23 @@ function NavigationContents({
       </div>
       {}
       <RailButton
-        ariaKeyshortcuts={MOD_KEY_LABEL === "⌘" ? "Meta+K" : "Control+K"}
+        action="global.search"
         className="mt-4"
         label="Search"
         onOpen={() => {
           onClose();
           onSearch();
         }}
-        shortcut={MOD_KEY_LABEL === "⌘" ? "⌘K" : "Ctrl K"}
       />
       {}
       <RailButton
-        ariaKeyshortcuts="C"
+        action="global.create"
         className="mt-1"
         label="New issue"
         onOpen={() => {
           onClose();
           onCreateIssue();
         }}
-        shortcut="c"
       />
       <Sidebar
         onHide={compact ? undefined : onHideSidebar}
@@ -1188,6 +1186,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
 function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
   const queryClient = useQueryClient();
   const login = user.login;
+  const [personKeys, setPersonKeys] = useUserPreference("shell.keymap", readPersonKeys, JSON.stringify);
   useEffect(() => {
     writesOf(queryClient).resume(login);
   }, [login, queryClient]);
@@ -1202,7 +1201,7 @@ function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
   );
   useEventFeed();
   return (
-    <KeymapProvider>
+    <KeymapProvider login={login} personKeys={personKeys} update={setPersonKeys}>
       <AgentRegistryPoller />
       {navigator.serviceWorker ? (
         <Suspense fallback={null}>
