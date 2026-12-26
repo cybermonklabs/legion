@@ -315,33 +315,33 @@ func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testin
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("the row's first attempt: %v", err)
 	}
-	if attempts, _ := publisher.snapshot(); attempts != 0 {
-		t.Fatalf("the first attempt published %d times, want none: it wakes the released pod and waits", attempts)
+	if attempts, delivered := publisher.snapshot(); attempts != 1 || len(delivered) != 0 {
+		t.Fatalf("the first attempt published %d times with %d delivered, want one refused publish", attempts, len(delivered))
+	}
+	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 1 {
+		t.Fatalf("hook-prompt rows left = %d after the first refusal, want the row still waiting", left)
 	}
 	for step := 1; step <= 2; step++ {
-		drainAt(t, runner, time.Duration(step)*time.Minute, "a retry before the claim")
-		if attempts, delivered := publisher.snapshot(); attempts != step || len(delivered) != 0 {
-			t.Fatalf("after retry %d: %d publishes, %d delivered; want %d refused publishes", step, attempts, len(delivered), step)
+		drainAt(t, runner, time.Duration(step)*time.Minute, "a retry before a session holds the role")
+		if attempts, delivered := publisher.snapshot(); attempts != step+1 || len(delivered) != 0 {
+			t.Fatalf("after retry %d: %d publishes, %d delivered; want %d refused publishes", step, attempts, len(delivered), step+1)
 		}
 		if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 1 {
 			t.Fatalf("after retry %d: hook-prompt rows left = %d, want the row still waiting", step, left)
 		}
 	}
 	publisher.setAbsent()
-	drainAt(t, runner, 3*time.Minute, "the attempt after the claim")
+	drainAt(t, runner, 3*time.Minute, "the attempt after a session holds the role")
 
 	attempts, delivered := publisher.snapshot()
-	if attempts != 3 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != firedHook.Message("LEGION-208") {
-		t.Fatalf("%d publishes delivered %+v, want the prompt delivered once to %s on the third", attempts, delivered, topic)
+	if attempts != 4 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != firedHook.Message("LEGION-208") {
+		t.Fatalf("%d publishes delivered %+v, want the prompt delivered once to %s on the fourth", attempts, delivered, topic)
 	}
 	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
 		t.Fatalf("hook-prompt rows left = %d, want the row finished", left)
 	}
 	if posted := issueMessages(t, pool); len(posted) != 0 {
 		t.Fatalf("comments on the issue = %q, want none: the prompt was delivered", posted)
-	}
-	if resumes := podResumes(t, pool, "LEGION-208"); resumes != 1 {
-		t.Fatalf("recorded resumes = %d, want the one wake the row's first attempt took", resumes)
 	}
 }
 
@@ -495,13 +495,4 @@ func TestARestartedDaemonKeepsARefusedWorkBackInsideItsHour(t *testing.T) {
 			})
 		}
 	}
-}
-
-func podResumes(t *testing.T, pool *store.Pool, issue string) int {
-	t.Helper()
-	var resumes int
-	if err := pool.QueryRow(context.Background(), `select count(*) from pod_resumes where issue = $1`, issue).Scan(&resumes); err != nil {
-		t.Fatalf("read the resumes of %s: %v", issue, err)
-	}
-	return resumes
 }

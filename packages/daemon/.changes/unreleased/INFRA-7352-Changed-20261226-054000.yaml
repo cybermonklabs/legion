@@ -1,6 +1,7 @@
 kind: Changed
 body: |-
   Verify that a reasoned Dispatch issue close and its supplemental snapshot produce one daemon status move, including when an event page contains only the supplement.
+  Honor a single-role launcher's configured GitHub directory during credential refreshes.
 time: 2026-12-26T05:40:00Z
 custom:
   Issue: INFRA-7352

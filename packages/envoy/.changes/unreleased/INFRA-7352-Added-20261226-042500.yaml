@@ -1,6 +1,10 @@
 kind: Added
 body: |-
   Dispatch v2 accepts quoted idempotency keys without changing their echoed spelling, groups keyed writes into owner-scoped invocations, and exposes each invocation's step states. A new issue-state PUT commits the status and its reason together. DISPATCH_INVOCATIONS controls the served OpenAPI declaration without disabling invocation handling.
+  Inbox selection checkboxes retain their full press area in the scrolling columns view.
+  The new issue page's Dashboard, header and outline share one coverage read; today's tabs keep their plain read.
+  Browser bundles load Going values and classify Stop refusals without importing unrelated contract schemas.
+  The rollback test runs ordinary down scripts atomically while preserving concurrent index drops and file-owned transactions.
 time: 2026-12-26T04:25:00Z
 custom:
   Issue: INFRA-7352

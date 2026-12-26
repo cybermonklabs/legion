@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -115,7 +116,7 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	}); err != nil {
 		t.Fatalf("seed the plan of %s as legion-v34.1.0 left it: %v", key, err)
 	}
-	seedWorkflowTreeIn(t, st, project, startedAgainIssue(cfg, key, key, phase.Reviewing))
+	seedV34WorkflowTreeIn(t, st, project, startedAgainIssue(cfg, key, key, phase.Reviewing))
 	recordOutboxWrites(t, pool)
 
 	stepsOf := func(tasks ...string) []string {
@@ -274,6 +275,23 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	}
 	if launched := launchesOf(rt, tester); len(launched) != 0 {
 		t.Fatalf("the boots launched cutover's tester %s %d times, want none before its implementer prepares the branch", tester, len(launched))
+	}
+}
+
+func seedV34WorkflowTreeIn(t *testing.T, st *store.Store, project string, root record.Issue) {
+	t.Helper()
+	ctx := context.Background()
+	records := record.NewStore()
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutStanding(ctx, tx, root, record.PhaseCopy{Phase: root.Phase}); err != nil {
+			return err
+		}
+		return records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now()})
+	}); err != nil {
+		t.Fatalf("record the tree of %s in the legion-v34.1.0 schema: %v", root.Key, err)
+	}
+	if _, err := st.OpenTreeLifecycle(ctx, project, root.Key, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatalf("open the lifecycle of %s: %v", root.Key, err)
 	}
 }
 
@@ -889,7 +907,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	}); err != nil {
 		t.Fatalf("seed task d of %s waiting for its join as legion-v34.1.0 left it: %v", key, err)
 	}
-	seedWorkflowTreeIn(t, st, project, startedAgainIssue(cfg, key, key, phase.Reviewing))
+	seedV34WorkflowTreeIn(t, st, project, startedAgainIssue(cfg, key, key, phase.Reviewing))
 	if got := textRows(t, pool, `select version || ' ' || source from issue_plans where issue = $1 order by version`, key); !slices.Equal(got, []string{"1 owner"}) {
 		t.Fatalf("the plan versions of %s = %q, want only the architect's version 1", key, got)
 	}
@@ -906,13 +924,13 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	}
 	if github != nil {
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			stored, err := records.Plan(ctx, tx, key, 1)
-			if err != nil {
+			if _, err := tx.Exec(ctx, `insert into plan_branches (issue, generation, branch, one_task)
+				values ($1, 1, $2, false)`, key, taskBranch); err != nil {
 				return err
 			}
-			d, _ := stored.TaskOf("d")
-			branch, err := records.AssignTaskBranch(ctx, tx, d.ID)
-			if err != nil {
+			var branch string
+			if err := tx.QueryRow(ctx, `update plan_tasks set branch = $2
+				where issue = $1 and generation = 1 and task = 'd' returning branch`, key, taskBranch).Scan(&branch); err != nil {
 				return err
 			}
 			if branch != taskBranch {

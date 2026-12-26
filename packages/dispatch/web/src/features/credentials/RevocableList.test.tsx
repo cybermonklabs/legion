@@ -199,6 +199,24 @@ test("a sign-in holding approve is marked, and one without is not", async () => 
   }
 });
 
+test("Sign-ins: declining confirmation for the selected machine sends no revoke", async () => {
+  const section = sections.find((section) => section.heading === "Sign-ins");
+  if (section === undefined) throw new Error("Missing Sign-ins fixture");
+  const user = userEvent.setup();
+  const stubs = section.stub(() => Promise.resolve());
+  const confirm = spyOn(window, "confirm").mockReturnValue(false);
+  try {
+    await user.click(await renderSection(section));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("devbox.example.com"));
+    expect(stubs.revokeCalls()).toEqual([]);
+  } finally {
+    cleanup();
+    confirm.mockRestore();
+    stubs.restore();
+  }
+});
+
 for (const section of sections) {
   test(`${section.heading}: Revoke, held while its revoke is out, keeps the focus, and a second press sends nothing`, async () => {
     const user = userEvent.setup();
