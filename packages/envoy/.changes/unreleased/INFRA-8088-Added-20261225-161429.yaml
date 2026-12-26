@@ -1,0 +1,5 @@
+kind: Added
+body: "`DISPATCH_TEST_OIDC_GIVE_UP` ends each OIDC read a test process makes (each discovery attempt, key-set read and token request of the sign-in issuer, the service-account token issuers and Identity-Aware Proxy's key set) at an RFC 3339 moment, or never with `none`, instead of 10 seconds after the read starts. It is test-only: it needs `DISPATCH_TEST_HOOKS=1`, and a deployment never sets it, so a deployment's OIDC reads keep their 10-second bounds."
+time: 2026-12-25T16:14:29Z
+custom:
+    Issue: INFRA-8088

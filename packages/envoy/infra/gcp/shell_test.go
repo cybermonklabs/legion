@@ -46,6 +46,11 @@ func shellCommandUntilTheTestDeadline(t testing.TB, args ...string) *exec.Cmd {
 	return shellCommandIn(t, untilTheTestDeadline(t), deadlineMargin.String()+" before go test's -timeout", args...)
 }
 
+func shellCommandUntilTheTestEnds(t testing.TB, args ...string) *exec.Cmd {
+	t.Helper()
+	return shellCommandIn(t, t.Context(), "the test's end", args...)
+}
+
 func shellCommandIn(t testing.TB, ctx context.Context, bound string, args ...string) *exec.Cmd {
 	t.Helper()
 	shell := strings.Fields(os.Getenv("ENVOY_TEST_SHELL"))

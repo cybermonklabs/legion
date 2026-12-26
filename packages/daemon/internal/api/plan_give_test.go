@@ -94,6 +94,7 @@ func legacyReader(t *testing.T) (planWorld, dispatch.DocumentBlock, dispatch.Doc
 }
 
 func TestALaterPlanKeepsACompletedLegacyPullRequestReader(t *testing.T) {
+	t.Parallel()
 	w, a, b := legacyReader(t)
 	w.firstStep(t)
 	var active string
@@ -114,6 +115,7 @@ func TestALaterPlanKeepsACompletedLegacyPullRequestReader(t *testing.T) {
 }
 
 func TestAFreshRunStopsAnUnpreparedTaskFromAnEarlierPlan(t *testing.T) {
+	t.Parallel()
 	w, _, _ := legacyReader(t)
 	if _, err := w.h.store.Pool().Exec(t.Context(), `update issues set generation = 2 where key = 'LEGION-209'`); err != nil {
 		t.Fatalf("record a fresh generation: %v", err)

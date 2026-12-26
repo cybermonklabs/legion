@@ -1,0 +1,5 @@
+kind: Fixed
+body: Gcloud-backed tests using the ordinary or configuration stub wait for settings until the test gives up, while tests with an explicit clock keep that clock.
+time: 2026-12-25T17:10:00Z
+custom:
+  Issue: INFRA-8088

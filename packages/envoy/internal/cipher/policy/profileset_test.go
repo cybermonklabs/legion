@@ -199,6 +199,137 @@ func TestAFailedProfileIsRefusedAloneAndTheOthersServe(t *testing.T) {
 	}
 }
 
+// TestLoginAliasCannotChangeTheSourcePolicy: a login alias that sets a policy field of its own is
+// refused at parse time, and the load refuses an alias of a source that is no person's own direct
+// login, leaving the source as it was.
+func TestLoginAliasCannotChangeTheSourcePolicy(t *testing.T) {
+	const alias = `{"name":"OWNER_SLACK_LOGIN","source":"SLACK_LOGIN","loginAlias":true}`
+	for _, override := range []string{`"tier":"human"`, `"requesters":["other@example.com"]`, `"maxGrant":"1h"`, `"github":{}`, `"google":{}`, `"proxy":"example"`, `"allow":[]`} {
+		t.Run(override, func(t *testing.T) {
+			file := policytest.KindsFile(strings.TrimSuffix(alias, "}") + "," + override + "}")
+			if _, err := policy.ParseProfiles([]byte(file)); err == nil || !strings.Contains(err.Error(), "accepts no profile overrides") {
+				t.Fatalf("ParseProfiles returned %v for a login alias with an override", err)
+			}
+		})
+	}
+	for _, c := range []struct{ name, alias string }{
+		{"no source", `{"name":"OWNER_SLACK_LOGIN","loginAlias":true}`},
+		{"its own name as its source", `{"name":"SLACK_LOGIN","source":"SLACK_LOGIN","loginAlias":true}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := policy.ParseProfiles([]byte(policytest.KindsFile(c.alias))); err == nil || !strings.Contains(err.Error(), "loginAlias needs a source of another name") {
+				t.Fatalf("ParseProfiles returned %v for a login alias with %s", err, c.name)
+			}
+		})
+	}
+	t.Run("a raw stored credential", func(t *testing.T) {
+		source := policytest.Secret("SLACK_LOGIN", appOwner, policy.TierAgent, "fixture-raw")
+		cur, _ := profiled(t, []memory.Secret{source}, alias)
+		refusedProfile(t, cur.Get(), "OWNER_SLACK_LOGIN", policy.ReasonProfileBlockMismatch)
+		if source, ok := cur.Get().Secrets["SLACK_LOGIN"]; !ok || source.Profile != nil {
+			t.Fatal("the raw stored credential lost its own name")
+		}
+	})
+	t.Run("a login no person owns", func(t *testing.T) {
+		source := policytest.TypeSecret("SLACK_LOGIN", policy.OwnerShared, policy.TierHuman, policy.TypeSlackLogin, policytest.TypeValue(policy.TypeSlackLogin))
+		cur, _ := profiled(t, []memory.Secret{source}, alias)
+		refusedProfile(t, cur.Get(), "OWNER_SLACK_LOGIN", policy.ReasonProfileBlockMismatch)
+		if source, ok := cur.Get().Secrets["SLACK_LOGIN"]; !ok || source.Profile != nil {
+			t.Fatal("the refused alias changed its source's access")
+		}
+	})
+	t.Run("a source another profile is served in place of", func(t *testing.T) {
+		source := policytest.TypeSecret("SLACK_LOGIN", appOwner, policy.TierAgent, policy.TypeSlackLogin, policytest.TypeValue(policy.TypeSlackLogin))
+		cur, _ := profiled(t, []memory.Secret{source}, `{"name":"PLAIN_SLACK_LOGIN","source":"SLACK_LOGIN"}`, alias)
+		refusedProfile(t, cur.Get(), "OWNER_SLACK_LOGIN", policy.ReasonProfileBlockMismatch)
+	})
+	t.Run("a narrowed Slack source", func(t *testing.T) {
+		source := policytest.TypeSecret("SLACK_LOGIN", appOwner, policy.TierAgent, policy.TypeSlackLogin, policytest.TypeValue(policy.TypeSlackLogin))
+		source.Tags[policy.TagProxy] = "example"
+		source.Tags[policy.TagProxyNarrowed] = policy.ProxyNarrowedTrue
+		const restricted = `{"name":"SCOPED_SLACK_LOGIN","source":"SLACK_LOGIN","allow":[{"method":"POST","pathPrefix":"/mcp"}]}`
+		cur, _ := profiled(t, []memory.Secret{source}, restricted, alias)
+		set := cur.Get()
+		refusedProfile(t, set, "OWNER_SLACK_LOGIN", policy.ReasonProfileBlockMismatch)
+		if _, ok := set.Secrets["SLACK_LOGIN"]; ok {
+			t.Fatal("the narrowed source became directly reachable")
+		}
+		if got := servedProfile(t, set, "SCOPED_SLACK_LOGIN"); got.Proxy != "example" {
+			t.Fatalf("the regular profile uses proxy %q, want example", got.Proxy)
+		}
+	})
+}
+
+// TestLoginAliasServesExactlyItsSourcesAudience: an alias of a person's direct slack-login or
+// google-login secret is served whatever the source's requesters tag and tier, and Evaluate gives
+// every requester the same decision under the alias as under the source's own name: the owner,
+// another person, a service, and the owner with the alias withheld, which withholds the source
+// too. The source stays served by its own name.
+func TestLoginAliasServesExactlyItsSourcesAudience(t *testing.T) {
+	requesters := []struct {
+		name      string
+		requester policy.Requester
+	}{
+		{"the owner", policy.Requester{Operator: appOwner}},
+		{"another person", policy.Requester{Operator: "bob@example.com"}},
+		{"a service", policy.Requester{Service: daemonService}},
+		{"the owner, the alias withheld", policy.Requester{Operator: appOwner, Withheld: []string{"OWNER_LOGIN"}}},
+	}
+	for _, c := range []struct{ name, secretType, tier, requesters string }{
+		{"a Slack login of its owner alone", policy.TypeSlackLogin, policy.TierAgent, appOwner},
+		{"a Slack login that lists a service", policy.TypeSlackLogin, policy.TierAgent, listedRequesters},
+		{"a Google login with no requesters tag at human tier", policy.TypeGoogleLogin, policy.TierHuman, ""},
+		{"a Google login with no requesters tag at agent tier", policy.TypeGoogleLogin, policy.TierAgent, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			source := policytest.TypeSecret("LOGIN", appOwner, c.tier, c.secretType, policytest.TypeValue(c.secretType))
+			if c.requesters != "" {
+				source.Tags[policy.TagRequesters] = c.requesters
+			}
+			cur, _ := profiled(t, []memory.Secret{source}, `{"name":"OWNER_LOGIN","source":"LOGIN","loginAlias":true}`)
+			set := cur.Get()
+			got, own := servedProfile(t, set, "OWNER_LOGIN"), set.Secrets["LOGIN"]
+			if own.Profile != nil || own.Name != "LOGIN" {
+				t.Fatalf("the source is served as %+v, want its own stored secret by its own name", own)
+			}
+			if got.Source != own.Source || got.Owner != appOwner || got.Tier != c.tier || got.Requesters != own.Requesters || got.Proxy != "" {
+				t.Fatalf("the alias is served as %+v, want the source %+v's value, owner, tier and requesters, behind no kind", got, own)
+			}
+			for _, r := range requesters {
+				alias, aliasErr := set.Evaluate("OWNER_LOGIN", r.requester)
+				direct, directErr := set.Evaluate("LOGIN", r.requester)
+				if aliasErr != nil || directErr != nil || !reflect.DeepEqual(alias, direct) {
+					t.Errorf("for %s the alias is decided %+v, %v and the source %+v, %v; want the same decision", r.name, alias, aliasErr, direct, directErr)
+				}
+			}
+		})
+	}
+}
+
+// TestLoginAliasRefusesAnOverrideWhateverItsValue: a login alias that writes a policy field is
+// refused for that field, whatever its value, an empty one or a JSON null among them, and
+// whatever the case it writes the field's name in, which the file's read matches case-blind.
+func TestLoginAliasRefusesAnOverrideWhateverItsValue(t *testing.T) {
+	const alias = `{"name":"OWNER_SLACK_LOGIN","source":"SLACK_LOGIN","loginAlias":true,`
+	for _, c := range []struct{ field, value string }{
+		{"tier", `""`}, {"tier", `null`}, {"Tier", `""`},
+		{"requesters", `[]`}, {"requesters", `null`},
+		{"maxGrant", `""`}, {"maxGrant", `null`}, {"MAXGRANT", `null`},
+		{"github", `{}`}, {"github", `null`},
+		{"google", `{}`}, {"google", `null`},
+		{"proxy", `""`}, {"proxy", `null`},
+		{"allow", `[]`}, {"allow", `null`},
+	} {
+		override := `"` + c.field + `":` + c.value
+		t.Run(override, func(t *testing.T) {
+			_, err := policy.ParseProfiles([]byte(policytest.KindsFile(alias + override + "}")))
+			if err == nil || !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(c.field)) {
+				t.Fatalf("ParseProfiles of a login alias that writes %s = %v; want a refusal naming %s", override, err, c.field)
+			}
+		})
+	}
+}
+
 // TestAProfileWhoseSourceIsItsOwnNameAndAbsentIsRefusedAsAbsent: a profile that names no other
 // source is made from the stored secret of its own name, and with none in the store it is refused
 // profile-source-missing with the detail that its source is absent. Its own name is no other

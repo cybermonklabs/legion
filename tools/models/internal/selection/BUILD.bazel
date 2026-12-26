@@ -21,11 +21,14 @@ go_test(
     srcs = [
         "depths_test.go",
         "legs_test.go",
+        "matrix_test.go",
         "replacement_link_test.go",
         "select_test.go",
         "stages_test.go",
+        "test_fault_test.go",
         "workspace_test.go",
     ],
+    data = ["//tests/models:manifest.json"],  # keep
     deadline = 30,  # keep
     embed = [":selection"],
     tools = ["go"],  # keep

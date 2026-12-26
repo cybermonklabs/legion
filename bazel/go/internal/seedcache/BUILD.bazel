@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+# gazelle:prefix github.com/sjawhar/legion/bazel/go/internal/seedcache
+
+go_library(
+    name = "seedcache_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/bazel/go/internal/seedcache",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "seedcache",
+    embed = [":seedcache_lib"],
+    visibility = [
+        "//tools/models:__subpackages__",
+        "//tools/moves:__subpackages__",
+    ],
+)
+
+go_test(
+    name = "seedcache_test",
+    size = "small",
+    srcs = ["main_test.go"],
+    embed = [":seedcache_lib"],
+    tools = ["go"],  # keep
+)

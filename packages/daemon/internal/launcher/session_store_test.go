@@ -24,10 +24,10 @@ import (
 
 func shortenResumeLookup(t *testing.T) {
 	t.Helper()
-	savedBackoff, savedTimeout := resumeLookupBackoff, resumeLookupTimeout
-	resumeLookupBackoff, resumeLookupTimeout = []time.Duration{100 * time.Millisecond}, 3*time.Second
-	t.Cleanup(func() { resumeLookupBackoff, resumeLookupTimeout = savedBackoff, savedTimeout })
+	withLauncher(t, func(cfg *Config) { cfg.resumeLookup = shortResumeLookup })
 }
+
+var shortResumeLookup = resumeLookup{timeout: 3 * time.Second, backoff: []time.Duration{100 * time.Millisecond}}
 
 func TestStartUnderSQLStorageResumesOnlyASessionTheTableHolds(t *testing.T) {
 	t.Parallel()
@@ -112,8 +112,8 @@ func resumesTold(t *testing.T, told string) []string {
 	return resumes
 }
 
-//nolint:paralleltest // it writes the package variable resumeLookupBackoff (shortenResumeLookup), which parallel tests read.
 func TestStartUnderSQLStorageResumesASessionNamedByItsIDAlone(t *testing.T) {
+	t.Parallel()
 	const (
 		sessions = "/home/legion/.omp/profiles/legion/agent/sessions"
 		folder   = sessions + "/--legion-workspaces-cybermonklabs-legion-infra-4108--"
@@ -209,6 +209,7 @@ func TestStartRefusesAResumeWithNoURLFile(t *testing.T) {
 }
 
 func TestAResumeIsToldWhetherItsWorkspaceWasRecreatedSinceTheTableWroteItsSession(t *testing.T) {
+	// Not parallel: it sets the whole process's WorkspaceRecreatedVariable environment variable
 	t.Setenv(WorkspaceRecreatedVariable, "true")
 	_, dsnFile := testdb.DSNFile(t, "legion_launcher_recreated_test")
 	g := newRig(t)
@@ -285,7 +286,7 @@ func TestAResumeUnderSQLStorageWaitsOutAnUnreachableSessionDatabase(t *testing.T
 	unreachable := "postgres://legion:unused@127.0.0.1:1/none?sslmode=disable&connect_timeout=1"
 	writeURL(unreachable)
 	env := []string{ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile}
-	sessions, err := newSessionDial(env, "")
+	sessions, err := newSessionDial(env, "", resumeLookup{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,8 +343,16 @@ func sessionDatabaseAt(t *testing.T, dsn string) (ompsessions.Database, *session
 	return database, &sessionDialer{addr: address}
 }
 
-//nolint:paralleltest // it writes the package variable resumeLookupBackoff (shortenResumeLookup), which parallel tests read.
+// Under a session database of the pod's own, the launcher's own resume lookup reaches the table
+// through the generation's socket: a session the table holds resumes, and one it does not hold is
+// refused with the same message as under any other SQL storage. The generation's environment points
+// OMP_SESSION_SQL_DSN_FILE at the file the launcher wrote, as the pod manifest does, and that file
+// holds the agent's spelling of the endpoint, which pgx does not read: a launcher that looked there
+// would reach no database at all.
+//
+//nolint:paralleltest // it sets PGPASSWORD for the process (sessionDatabaseAt).
 func TestAResumeUnderASessionDatabaseIsServedThroughTheProxy(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (sessionDatabaseAt).
 	dsn := testdb.PlainDatabase(t, "legion_launcher_proxy_test")
 	database, dialer := sessionDatabaseAt(t, dsn)
 	shortenResumeLookup(t)
@@ -451,12 +460,9 @@ func TestAnAgentKeepsWritingPastItsCredentialsExpiry(t *testing.T) {
 	g.stop(2)
 }
 
-//nolint:paralleltest // it writes the package variable roleFixedRoot, which parallel tests read.
 func TestAnIssuePodsSessionURLNamesTheSocketAsTheRoleSeesIt(t *testing.T) {
+	t.Parallel()
 	fixed := t.TempDir()
-	saved := roleFixedRoot
-	roleFixedRoot = fixed
-	t.Cleanup(func() { roleFixedRoot = saved })
 	if FixedRoot != "/var/run/legion" {
 		t.Fatalf("the role's fixed root is %q, so a deployed role's view is not /var/run/legion", FixedRoot)
 	}
@@ -473,7 +479,7 @@ func TestAnIssuePodsSessionURLNamesTheSocketAsTheRoleSeesIt(t *testing.T) {
 	dialer := &sessionDialer{addr: idleUpstream(t)}
 	managers, err := newManagers(Config{
 		Connect: "tcp://127.0.0.1:1", Sandbox: "legion-legion-legion-208", RolesDir: rolesDir, Roles: []string{role},
-		StopGrace: 2 * time.Second, SessionDatabase: testDatabase, SessionDialer: dialer.build,
+		StopGrace: 2 * time.Second, SessionDatabase: testDatabase, SessionDialer: dialer.build, roleFixedRoot: fixed,
 	}, &pidGuard{})
 	if err != nil {
 		t.Fatal(err)

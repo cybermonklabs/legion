@@ -17,7 +17,9 @@ key-value buckets are `envoy_dpop_proofs`, `legion_agents`, `legion_tasks`, `env
 `envoy_ci_evidence`, `envoy_fanout` and `envoy_fanout_liveness`.
 Apply the intake rows before starting the [webhook intake receiver](../../cmd/intake-receiver/README.md).
 `apply` and `check` read only the stores the table declares. They do not report, change, or
-delete undeclared streams such as `ENVOY_CI_REVISIONS`. See
+delete undeclared streams such as `ENVOY_CI_REVISIONS`.
+The CI evidence lane's copies and receipts use `ENVOY_CI_COPIES` and `ENVOY_CI_RECEIPTS`, and its
+repair answers `ENVOY_NOTIFICATIONS`; see
 [the CI copy stream purge procedure](nats-hub.md#purging-the-ci-copy-stream).
 
 `ENVOY_CONTROL` captures `notifications.envoy.control.>` for 48 hours with deletes and purges
@@ -69,6 +71,17 @@ Three replicas need a hub of three or more servers.
 Until a provisioning Job runs `apply`, the webhook listener creates the stream and `clickhouse-ci`
 at its start when the hub lacks them, exactly as the table declares them, and never updates either:
 it logs each way a held stream or durable differs from its row and uses it as the hub holds it.
+
+`ENVOY_CI_COPIES` holds the webhook listener's copy of each GitHub CI delivery on
+`envoy.ci.copies.>`, and `ENVOY_CI_RECEIPTS` its receipt of each copy on `envoy.ci.receipts.>`.
+Each uses limits retention, file storage, three replicas, discard new, no delete of one message,
+and an age limit and duplicate window of 12 hours for copies and 72 hours for receipts; at its byte
+limit it refuses new messages.
+Each has one declared consumer, Dispatch's `dispatch-ci` and `dispatch-ci-receipts`: a pull
+consumer of explicit acknowledgement over the stream's whole subject space, from the first
+message, replayed at once, with no redelivery limit, at most 1,000 deliveries unacknowledged and a
+2-minute ack wait.
+Dispatch binds them and creates neither.
 
 ```sh
 envoy-infra topology apply --servers nats://hub.internal.example:4222 \

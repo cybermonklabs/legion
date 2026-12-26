@@ -782,14 +782,17 @@ func checkBypassActors(out *result, rules ruleset) {
 		out.unread("ruleset bypass_actors is unreadable")
 		return
 	}
+	if len(rules.BypassActors) != 1 {
+		out.fail("ruleset has %d bypass actors, not exactly one", len(rules.BypassActors))
+	}
 	for _, actor := range rules.BypassActors {
-		if actor.ActorType == "RepositoryRole" && actor.ActorID != nil && *actor.ActorID == repositoryAdminRole && actor.BypassMode == "pull_request" {
+		if actor.ActorType == "RepositoryRole" && actor.ActorID != nil && *actor.ActorID == repositoryAdminRole && actor.BypassMode == "always" {
 			continue
 		}
 		id := "with no id"
 		if actor.ActorID != nil {
 			id = fmt.Sprint(*actor.ActorID)
 		}
-		out.fail("ruleset bypass actor %s %s in mode %q is not RepositoryRole %d in mode %q", actor.ActorType, id, actor.BypassMode, repositoryAdminRole, "pull_request")
+		out.fail("ruleset bypass actor %s %s in mode %q is not RepositoryRole %d in mode %q", actor.ActorType, id, actor.BypassMode, repositoryAdminRole, "always")
 	}
 }

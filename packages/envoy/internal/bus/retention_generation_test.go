@@ -221,7 +221,7 @@ func TestAStartCreatesItsRetentionDurableBeforeItWritesTheStream(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := sniffer.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := sniffer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	startOnCluster(t, cluster, answered(t, withRetentionDurable(), WithInterestRetention(true))...)

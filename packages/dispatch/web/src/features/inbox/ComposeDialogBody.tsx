@@ -9,8 +9,8 @@ import {
   useState,
 } from "react";
 
-import { api, type WriteMethod } from "../../api/client";
-import { agentMessagesQuery, broadcastQuery } from "../../api/queries";
+import type { WriteMethod } from "../../api/client";
+import { agentMessageThreadQuery, broadcastQuery } from "../../api/queries";
 import type {
   Agent,
   BroadcastCreated,
@@ -206,11 +206,7 @@ function SentOutcomes({
   const messageId = one?.answer?.id;
   const commentId = sent.kind === "comment" ? sent.answer?.id : undefined;
   const broadcastId = sent.kind === "broadcast" ? sent.answer?.id : undefined;
-  const message = useQuery({
-    enabled: messageId !== undefined,
-    queryFn: () => api.getMessageThread(messageId ?? ""),
-    queryKey: [...agentMessagesQuery(one?.sessionId ?? "").queryKey, "message", messageId],
-  });
+  const message = useQuery(agentMessageThreadQuery(one?.sessionId ?? "", messageId));
   const comment = useQuery({ ...commentQuery(commentId), enabled: commentId !== undefined });
   const broadcast = useQuery({
     ...broadcastQuery(broadcastId ?? ""),

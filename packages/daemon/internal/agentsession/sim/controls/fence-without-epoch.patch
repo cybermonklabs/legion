@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/sessionlog/append.go
++++ b/packages/daemon/internal/agentsession/sessionlog/append.go
+@@ -275,7 +275,7 @@ type lockedHead struct {
+ func lockHead(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64) (*lockedHead, error) {
+ 	where, args := "id = $1", []any{sid}
+ 	if epoch != nil {
+-		where += " and " + fence("$2", "clock_timestamp()")
++		where += " and $2::bigint is not null and lease_expires_at > clock_timestamp()"
+ 		args = append(args, *epoch)
+ 	}
+ 	h := &lockedHead{sid: sid}
