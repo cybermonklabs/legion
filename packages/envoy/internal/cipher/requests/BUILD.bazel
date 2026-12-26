@@ -136,6 +136,7 @@ go_test(
         "list_clock_test.go",
         "list_rows_test.go",
         "live_grants_snapshot_test.go",
+        "login_alias_test.go",
         "machine_read_test.go",
         "machine_requester_test.go",
         "machine_test.go",
