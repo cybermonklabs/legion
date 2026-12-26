@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { HttpError } from "../../../http";
 import { type Bindings, iso, type SelectionRead } from "../../../selection";
 import type { MergedPull, OpenPull, PullHolds, readPullHolds } from "../../pulls/holds";
+import { type Production, readProduction } from "../deploys";
 import { openPrerequisites } from "../work/read";
 import type { CheckinMerged, CheckinOpenPull, NotMergedReason, PullHold } from "./contract";
 import { dispatchLink } from "./links";
@@ -20,6 +21,8 @@ export type PullsInput = {
   prerequisites: boolean;
   /** Whether every source of the open pull requests is ready, so a row with no hold has none. */
   searched: boolean;
+  /** Whether to read how far each merge has reached the running builds of its programs. */
+  production: boolean;
 };
 
 /** The Not merged group of each kind of hold: the Pulls holds and the Overview's prerequisite. */
@@ -116,6 +119,8 @@ export type CheckinPulls = {
   /** The pull requests whose rows the last read left behind, or null when none is behind. */
   behind: PullHolds["behind"];
   coverage: PullHolds["coverage"];
+  /** How far the merges have reached the running builds; null while no refresh prepared them. */
+  production: Production | null;
 };
 /**
  * Every credited pull request of the selection, in one read, and what holds each open one, or
@@ -173,6 +178,12 @@ export function readPulls(
     };
     return { pull, reason: notMergedReason(row, hold, input.searched) };
   });
+  const production = input.production
+    ? readProduction(
+        db,
+        source.merged.rows.map((row) => ({ repository: row.repo, number: row.number }))
+      )
+    : null;
   const merged: CheckinMerged[] = source.merged.rows.map((row) => ({
     repository: row.repo,
     number: row.number,
@@ -181,6 +192,7 @@ export function readPulls(
     href: row.url,
     creditAtMerge: credits.get(`${row.repo}#${row.number}`) ?? null,
     mergedAt: row.mergedAt,
+    production: production?.rows.get(`${row.repo.toLowerCase()}#${row.number}`) ?? null,
   }));
   return {
     open,
@@ -192,5 +204,6 @@ export function readPulls(
     },
     behind: source.behind,
     coverage: source.coverage,
+    production,
   };
 }

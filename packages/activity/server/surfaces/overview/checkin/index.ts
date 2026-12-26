@@ -335,6 +335,7 @@ class CheckinRead {
       credits: merges && current,
       prerequisites: current,
       searched: claims.openPulls.state === "complete",
+      production: merges,
     });
     if (this.pullRead === null) this.sources = pullsRefused(this.sources);
     else
@@ -342,6 +343,14 @@ class CheckinRead {
         ...this.sources,
         pullsUnknown: this.pullRead.counts.unknown,
         pullsBehind: this.pullRead.behind,
+        ...(this.pullRead.production
+          ? {
+              productionNotKnown: {
+                merges: this.pullRead.production.counts.notKnown,
+                reasons: this.pullRead.production.reasons,
+              },
+            }
+          : {}),
       };
     return this.pullRead;
   }
@@ -631,6 +640,22 @@ function invalidCursor() {
   return new HttpError(400, "invalid_cursor", "Use the cursor from the previous check-in page.");
 }
 
+/** The production card of these merges, with every time in the response's own shape. */
+function productionOf(pulls: CheckinPulls | null): Checkin["production"] {
+  const production = pulls?.production;
+  if (!production) return null;
+  return {
+    ...production.counts,
+    reasons: production.reasons,
+    repositories: production.repositories.map((row) => ({
+      repository: row.repository,
+      programs: row.programs,
+      newestDeployAt: iso(row.newestDeployAt),
+    })),
+    newestDeployAt: production.newestDeployAt === null ? null : iso(production.newestDeployAt),
+  };
+}
+
 /**
  * Reads the check-in for a selection inside its `withSelection` transaction, with each figure's
  * claim. A list whose claim is unknown is empty and its count is null.
@@ -667,6 +692,7 @@ export function readCheckin(
     claims: {
       hosts: claims.hosts,
       merged: claims.merged,
+      production: claims.production,
       finished: claims.finished,
       doneThrough: claims.doneThrough,
       agentHours: claims.agentHours,
@@ -679,6 +705,7 @@ export function readCheckin(
     coverage: [...(pullLists?.coverage ?? []), ...read.hosts()],
     counts: read.counts(),
     pullCounts: pullLists?.counts ?? null,
+    production: productionOf(pullLists),
     doneByIssue,
     notMerged: read.notMerged(),
     changes: read.changes(),

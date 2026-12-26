@@ -108,10 +108,22 @@ export const notMergedSchema = z
     ({ total, groups }) => groups.reduce((sum, { count }) => sum + count, 0) === total,
     "The Not merged groups must sum to the open pull requests."
   );
+/**
+ * How a merged pull request stands in the running builds: in the build of `deployed` of the
+ * `affected` programs its changed paths reach, which the page reads as "in the running build of N
+ * of M programs". Both are null when the answer is not known, and `reason` then says why.
+ */
+export const mergeProductionSchema = z.strictObject({
+  deployed: z.int().nonnegative().nullable(),
+  affected: z.int().nonnegative().nullable(),
+  reason: z.string().min(1).nullable(),
+});
 export const checkinMergedSchema = z.strictObject({
   ...pullFields,
   creditAtMerge: issueKeySchema.nullable(),
   mergedAt: timestampSchema,
+  /** Null while no refresh has prepared the production tables. */
+  production: mergeProductionSchema.nullable(),
 });
 /** One reason, with the count of a single issue's own open pull requests that have it. */
 const issueReasonSchema = z.strictObject({
@@ -170,6 +182,30 @@ export const checkinChangeSchema = z.strictObject({
     })
     .nullable(),
 });
+/**
+ * The production card: the merges of the check-in by how far they have reached the running
+ * builds, each reason some of them are not known, and the newest deploy of the repositories
+ * those merges are in. A merge that is not known is never counted as waiting for a deploy.
+ */
+export const productionSchema = z.strictObject({
+  inProduction: z.int().nonnegative(),
+  partly: z.int().nonnegative(),
+  waiting: z.int().nonnegative(),
+  notKnown: z.int().nonnegative(),
+  /** Each reason, the commonest first, with the merges it covers. */
+  reasons: z.array(z.strictObject({ reason: z.string().min(1), merges: z.int().positive() })),
+  /** The repositories of these merges that have deploy records, by name. */
+  repositories: z.array(
+    z.strictObject({
+      repository: z.string().min(1),
+      programs: z.int().nonnegative(),
+      newestDeployAt: timestampSchema,
+    })
+  ),
+  /** The newest deploy of those repositories' programs; null when none of them has one. */
+  newestDeployAt: timestampSchema.nullable(),
+});
+
 export const checkinSchema = z.strictObject({
   checkpoint: z.strictObject({
     kind: z.enum(["explicit", "comment", "window_start"]),
@@ -189,6 +225,7 @@ export const checkinSchema = z.strictObject({
   claims: claimsSchema.pick({
     hosts: true,
     merged: true,
+    production: true,
     finished: true,
     doneThrough: true,
     agentHours: true,
@@ -219,6 +256,8 @@ export const checkinSchema = z.strictObject({
       unknown: z.int().nonnegative(),
     })
     .nullable(),
+  /** Null when the merges are unknown, or while no refresh has prepared the production tables. */
+  production: productionSchema.nullable(),
   /** Null when both the merges and the issues done are unknown. */
   doneByIssue: doneByIssueSchema.nullable(),
   /** Null when the open pull requests are unknown. */
@@ -263,6 +302,8 @@ export type CheckinDecision = z.infer<typeof checkinDecisionSchema>;
 export type CheckinOpenPull = z.infer<typeof checkinOpenPullSchema>;
 export type CheckinMerged = z.infer<typeof checkinMergedSchema>;
 export type CheckinDoneIssue = z.infer<typeof doneIssueSchema>;
+export type CheckinProduction = z.infer<typeof productionSchema>;
+export type CheckinMergeProduction = z.infer<typeof mergeProductionSchema>;
 export type PullHold = z.infer<typeof pullHoldSchema>;
 /** A check-in read: its checkpoint, caller, observation time and window selector. */
 export interface CheckinInput {
