@@ -51,7 +51,6 @@ export function useReplyPrefill({
     const takeFocus = () => {
       if (standing || replyKept) return;
       const from = document.activeElement;
-      if (focusLost() && (from === null || !causedByReader(from))) return;
       field.current?.textarea()?.focus();
     };
     if (
