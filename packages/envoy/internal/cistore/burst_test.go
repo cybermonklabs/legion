@@ -947,7 +947,7 @@ func TestAQueuedCallerWhoseContextEndsLeavesTheQueue(t *testing.T) {
 func TestALastingKVErrorFailsAWriteAtOnce(t *testing.T) {
 	for _, lasting := range []error{
 		natsgo.ErrInvalidConnection, natsgo.ErrAuthorization, natsgo.ErrAuthExpired,
-		natsgo.ErrPermissionViolation, natsgo.ErrJetStreamNotEnabled, natsgo.ErrJetStreamNotEnabledForAccount,
+		fmt.Errorf("swapped: %w", natsgo.ErrPermissionViolation), natsgo.ErrJetStreamNotEnabled, natsgo.ErrJetStreamNotEnabledForAccount,
 	} {
 		t.Run(lasting.Error(), func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
