@@ -248,7 +248,7 @@ check_case_records() {
 if [ -z "$check" ]; then
   inner_status=0
   run_inner "$@" || inner_status=$?
-  finish_record "$inner_status" || exit "$?"
+  finish_record "$inner_status"
   [ "$inner_status" -eq 0 ] || exit "$inner_status"
   if [ -n "$shard_filter" ]; then
     check_case_records
@@ -268,7 +268,7 @@ tee_status=0
   printf '%s\n' "$status" > "$status_file"
 ) 2>&1 | (trap '' TERM; exec tee "$log") || tee_status=$?
 read -r status < "$status_file" || case_error "$target: could not read Go converter status"
-finish_record "$status" || exit "$?"
+finish_record "$status"
 [ "$status" -eq 0 ] || exit "$status"
 [ "$tee_status" -eq 0 ] || exit "$tee_status"
 check_case_records

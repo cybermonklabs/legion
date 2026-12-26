@@ -10,7 +10,7 @@
 // run that did not end cleanly, each raw file it could not read whole, each test whose record is
 // not complete and each test line it could write no record for. It exits 0 where every record was
 // written, 1 where a path could not be read or a record could not be written, and 2 where its
-// flags are wrong.
+// flags are wrong, a -store that is no absolute path among them.
 package main
 
 import (
@@ -80,7 +80,7 @@ func command(ctx context.Context, args []string, notes io.Writer) int {
 	records, err := reuse.Dir(*store)
 	if err != nil {
 		fmt.Fprintln(notes, err)
-		return codeFailed
+		return codeUsage
 	}
 	options := convert.Options{Target: *target, Run: *run, Commit: *commit, Writer: *writer, Shard: *shard, Exit: *exit}
 	if err := convert.Run(ctx, records, options, flags.Args(), notes); err != nil {
