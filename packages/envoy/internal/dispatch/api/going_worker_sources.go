@@ -16,17 +16,21 @@ const goingSourceLimit = 128
 // recordReleasedSource keeps what the server released to a worker. The worker's own steps are no
 // record of a read: it can receive an answer and never describe it, which is why a publication is
 // held to these rows and not to the history the worker chose to write.
-func (a *AgentListener) recordReleasedSource(ctx context.Context, run, tool, path string, args json.RawMessage) {
+func (a *AgentListener) recordReleasedSource(ctx context.Context, run, tool, path string, args json.RawMessage) *agentwire.Error {
 	if run == "" || path == "" {
-		return
+		return nil
 	}
 	if _, err := a.s.deps.Store.Pool.Exec(ctx, `
 		insert into going_run_sources (run_id, tool, arguments, path)
 		values ($1::uuid, $2, $3::jsonb, $4)
 		on conflict (run_id, tool, path) do nothing
 	`, run, tool, argumentsOrNull(args), path); err != nil {
-		a.s.log().Warn("dispatch: record the source released to the command worker", "run", run, "tool", tool, "error", err)
+		// A read whose source the server could not record would be a read no later publication
+		// is held to, so the answer is withheld rather than released without its record.
+		a.s.log().Error("dispatch: record the source released to the command worker", "run", run, "tool", tool, "error", err)
+		return goingAgentFailed(agentwire.CallCall, err)
 	}
+	return nil
 }
 
 func argumentsOrNull(args json.RawMessage) any {
@@ -70,6 +74,12 @@ func (a *AgentListener) confirmWorkerPublication(ctx context.Context, tx pgx.Tx,
 	}
 	checked := make(map[string]bool)
 	for _, source := range sources {
+		// The roster read is compared against the body the run saved, which only the saved
+		// evidence check holds; rechecking it from this record alone would refuse every
+		// publication of a run that ever read the roster.
+		if source.tool == agentwire.ReadRoster {
+			continue
+		}
 		if refusal := a.checkSavedRead(ctx, caller, run, source.tool, source.args, nil, checked); refusal != nil {
 			return refusal
 		}
