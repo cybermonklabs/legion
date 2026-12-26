@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { hashKey, useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
   type FormEvent,
@@ -18,9 +18,13 @@ import {
   type ConversationNodesPage,
   isNotOfferedYet,
   type WriteBounds,
+  writeRequest,
 } from "../../api/client";
 import type { Body } from "../../api/paths";
 import { buildIssuePath } from "../refs/page-routes";
+import { retriesUnderItsKey } from "../writes/keyed-write";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { isLive, signedInLogin, useWrites } from "../writes/write-store";
 
 type AuthoredNode = ConversationNodesPage["nodes"][number];
 type Operation = Body<"/api/v2/issues/{key}/node-operations", "post">["ops"][number];
@@ -335,8 +339,73 @@ function useAuthoringWrite(issue: string) {
   });
 }
 
+function useAuthoringCreate(issue: string, saved: () => void) {
+  const query = useQueryClient();
+  const writes = useWrites();
+  const target = `conversation-create:${issue}`;
+  const recovered = useRef<number | undefined>(undefined);
+  const [recovering, setRecovering] = useState(false);
+  const [recoveryError, setRecoveryError] = useState<Error | null>(null);
+  const request = (operation: Operation) =>
+    writeRequest("post", "/api/v2/issues/{key}/node-operations", { key: issue }, { ops: [operation] });
+  const finish = useCallback(async () => {
+    await query.invalidateQueries({ queryKey: ["conversation-nodes", issue] });
+    saved();
+  }, [issue, query, saved]);
+  const write = useKeyedWrite({
+    issue,
+    label: (operation: Operation) => `Create ${operation.kind ?? "conversation node"}`,
+    onError: (error) =>
+      error instanceof ApiError && error.code === "NODE_CHANGED"
+        ? query.invalidateQueries({ queryKey: ["conversation-nodes", issue] })
+        : undefined,
+    request,
+    target: () => target,
+    onSuccess: (answer) => (answer === null ? undefined : finish()),
+  });
+
+  useEffect(
+    () =>
+      writes.onOutcome((outcome) => {
+        if (outcome.write.id !== recovered.current) return;
+        recovered.current = undefined;
+        setRecovering(false);
+        if (outcome.kind === "landed") void finish();
+        if (outcome.kind === "refused") setRecoveryError(outcome.refusal);
+      }),
+    [finish, writes]
+  );
+
+  const submit = (operation: Operation) => {
+    if (recovered.current !== undefined || write.isPending) return;
+    setRecoveryError(null);
+    const body = hashKey([request(operation).body]);
+    const login = signedInLogin(query);
+    const held =
+      login === undefined
+        ? undefined
+        : writes.picked({ target }).find(
+            (entry) =>
+              entry.login === login &&
+              (isLive(entry) ||
+                (entry.status === "refused" && retriesUnderItsKey(entry.refusal))) &&
+              hashKey([writes.requestOf(entry.id)?.body]) === body
+          );
+    if (held === undefined) {
+      write.mutate(operation);
+      return;
+    }
+    recovered.current = held.id;
+    setRecovering(true);
+    if (held.status === "refused") writes.retry(held.id);
+  };
+  return { submit, isPending: write.isPending || recovering, error: recoveryError ?? write.error };
+}
+
 function AuthoringForm({ draft, held }: { draft: Draft; held: Authoring }): ReactNode {
-  const write = useAuthoringWrite(held.issue);
+  const { setDraft } = held;
+  const saved = useCallback(() => setDraft(null), [setDraft]);
+  const write = useAuthoringCreate(held.issue, saved);
   const words = useRef<HTMLTextAreaElement>(null);
   useEffect(() => words.current?.focus(), []);
   const [text, setText] = useState(draft.selected.quote);
@@ -365,15 +434,7 @@ function AuthoringForm({ draft, held }: { draft: Draft; held: Authoring }): Reac
       },
       ...(check ? { serves, fields: { negative_control: control } } : {}),
     };
-    write.mutate(
-      {
-        signature: JSON.stringify(operation),
-        send: (bounds) => api.writeConversationNodes(held.issue, { ops: [operation] }, bounds),
-      },
-      {
-        onSuccess: () => held.setDraft(null),
-      }
-    );
+    write.submit(operation);
   };
   return (
     <form className="my-2 grid gap-2 border-l pl-3" onSubmit={submit}>
@@ -718,7 +779,12 @@ export function AuthoredConversationProjection({
                 )}
                 {(node.serves ?? []).map((ref) => {
                   const requirement = requirements.nodes.find((one) => one.ref === ref);
-                  return <p key={ref}>Serves · {requirement?.text ?? ref}</p>;
+                  return (
+                    <p key={ref}>
+                      Serves · {requirement?.text ?? ref}
+                      {node.removed_serves?.includes(ref) ? " (removed)" : ""}
+                    </p>
+                  );
                 })}
               </li>
             ))}

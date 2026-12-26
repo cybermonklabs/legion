@@ -4476,6 +4476,7 @@ type GraphNode struct {
 	Text           string            `json:"text,omitempty"`
 	Revision       string            `json:"revision,omitempty"`
 	Serves         []string          `json:"serves,omitempty"`
+	RemovedServes  []string          `json:"removed_serves,omitempty"`
 	Fields         map[string]string `json:"fields,omitempty"`
 	Pin            *BlockPin         `json:"pin,omitempty"`
 	NamedDocument

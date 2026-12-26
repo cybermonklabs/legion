@@ -23,6 +23,8 @@ go_library(
 
 go_test(
     name = "conversationnodes_test",
+    size = "small",  # keep
+    timeout = "short",  # keep
     srcs = [
         "imports_test.go",
         "lock_order_test.go",

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -57,11 +58,18 @@ func lockSelectedAnswers(ctx context.Context, tx pgx.Tx, viewer model.Viewer, is
 	return nil
 }
 
-func selectedRange(ctx context.Context, tx pgx.Tx, viewer model.Viewer, project string, placement graphstore.SourcePlacement, selection Selection) (pmdoc.Range, error) {
+func selectedRange(ctx context.Context, tx pgx.Tx, actor model.Actor, project string, placement graphstore.SourcePlacement, selection Selection) (pmdoc.Range, error) {
+	credential, err := access.CredentialArgument(actor)
+	if err != nil {
+		return pmdoc.Range{}, err
+	}
 	var answer *model.AskAnswer
-	err := tx.QueryRow(ctx, `select a.answer from asks a join issues i on i.key=a.issue_key
-		where a.id=$1 and ($2::boolean or i.project_key=$3 or i.project_key=any($4::text[]))`,
-		placement.ParentID, viewer.All, project, viewer.Sees).Scan(&answer)
+	err = tx.QueryRow(ctx, `with source_viewer as materialized (select `+access.ResolveArgumentSQL("$2")+` as arg)
+		select a.answer from asks a join issues i on i.key=a.issue_key
+		join projects p on p.key=i.project_key cross join source_viewer
+		where a.id=$1 and (i.project_key=$3 or p.visibility='public')
+			and `+access.ProjectClause("i.project_key", "source_viewer.arg"),
+		placement.ParentID, credential, project).Scan(&answer)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return pmdoc.Range{}, err
 	}

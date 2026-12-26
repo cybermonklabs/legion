@@ -151,7 +151,7 @@ test("the check reads only its own history when an older server returns all chec
     observed: "Third evidence",
   });
   const kept = { ...check("c1", [newest]), result_count: 3 };
-  const { getIssueResults } = renderTab(
+  const { getIssueResults, view } = renderTab(
     verification,
     [kept],
     [
@@ -161,6 +161,10 @@ test("the check reads only its own history when an older server returns all chec
       check("c1", [newest, older, oldest]),
     ]
   );
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
   await screen.findByText("Newest evidence");
   expect(screen.queryByText("Second evidence")).toBeNull();
   expect(getIssueResults).toHaveBeenCalledTimes(1);

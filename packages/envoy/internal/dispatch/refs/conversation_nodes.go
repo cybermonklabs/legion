@@ -29,13 +29,15 @@ func loadConversationNodes(ctx context.Context, q store.Queryer, who model.Actor
 	rows, err := q.Query(ctx, `select held.id, held.made_by, held.made_at, held.state, held.visibility,
 		coalesce(held.project_key,''), `+conversationIssueSQL(`held.kind`, `held.id`)+`,
 		coalesce(heads.last_transaction_id::text,''), `+StandingTextSQL(`held`, `$4`)+`,
-		parent.to_kind,parent.to_id,parent_row.project_key, array(select related.to_kind || '/' || related.to_id from (
+		parent.to_kind,parent.to_id,parent_row.project_key, coalesce((select jsonb_agg(
+			jsonb_build_object('kind',related.to_kind,'id',related.to_id,'removed',served.state='gone')
+			order by related.to_kind,related.to_id) from (
 			`+graphstore.CurrentTupleRead(`t.to_kind,t.to_id`, `t.to_kind,t.to_id,t.asserted`,
 		`t.from_kind=held.kind and t.from_id=held.id and t.kind='serves'`)+`
 		) related join graph_nodes served on served.kind=related.to_kind and served.id=related.to_id
-		where related.asserted and served.state<>'gone'
+		where related.asserted
 			and (served.project_key=held.project_key or $5::boolean or served.project_key=any($6::text[]))
-			and `+VisibleRow(`served`, `$4`)+` order by related.to_kind,related.to_id)
+			and `+VisibleRow(`served`, `$4`)+`),'[]'::jsonb)
 	from graph_nodes held left join graph_node_heads heads on heads.kind=held.kind and heads.id=held.id
 	left join lateral (`+CurrentFarEndSQL(`held.kind`, `held.id`, graphstore.TuplePartOf)+`) parent on true
 	left join graph_nodes parent_row on parent_row.kind=parent.to_kind and parent_row.id=parent.to_id
@@ -50,8 +52,12 @@ func loadConversationNodes(ctx context.Context, q store.Queryer, who model.Actor
 		var madeAt time.Time
 		var body string
 		var pKind, pID, pProject *string
+		var serves []struct {
+			Kind, ID string
+			Removed  bool
+		}
 		if err := rows.Scan(&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility, &node.Project,
-			&node.IssueKey, &node.Revision, &body, &pKind, &pID, &pProject, &node.Serves); err != nil {
+			&node.IssueKey, &node.Revision, &body, &pKind, &pID, &pProject, &serves); err != nil {
 			rows.Close()
 			return err
 		}
@@ -63,9 +69,12 @@ func loadConversationNodes(ctx context.Context, q store.Queryer, who model.Actor
 		if pKind != nil && pID != nil && (pProject == nil || *pProject == node.Project || all || slices.Contains(projects, *pProject)) {
 			node.Parent = &model.NodeParent{Kind: *pKind, ID: *pID, Ref: conversationReference(*pKind, *pID)}
 		}
-		for index, held := range node.Serves {
-			toKind, toID, _ := strings.Cut(held, "/")
-			node.Serves[index] = conversationReference(toKind, toID)
+		for _, target := range serves {
+			ref := conversationReference(target.Kind, target.ID)
+			node.Serves = append(node.Serves, ref)
+			if target.Removed {
+				node.RemovedServes = append(node.RemovedServes, ref)
+			}
 		}
 		loaded = append(loaded, resolvedNode{GraphNode: node, text: body, wholeText: true})
 	}

@@ -259,7 +259,7 @@ func write(ctx context.Context, tx pgx.Tx, actor model.Actor, viewer model.Viewe
 		return "", false, err
 	}
 	if op.Op == "create" {
-		state, err := create(ctx, tx, actor, viewer, at, issue, project, op)
+		state, err := create(ctx, tx, actor, at, issue, project, op)
 		return state, err == nil, err
 	}
 	stored, held, err := graphstore.ReadAnyNode(ctx, tx, op.node.Kind, op.node.ID)
@@ -288,7 +288,7 @@ func write(ctx context.Context, tx pgx.Tx, actor model.Actor, viewer model.Viewe
 	return update(ctx, tx, actor, at, stored, facts, op)
 }
 
-func create(ctx context.Context, tx pgx.Tx, actor model.Actor, viewer model.Viewer, at time.Time, issue, project string, op prepared) (string, error) {
+func create(ctx context.Context, tx pgx.Tx, actor model.Actor, at time.Time, issue, project string, op prepared) (string, error) {
 	state := graphstore.StartState(actor)
 	storedActor := actor.Recorded()
 	node := graphstore.Node{Kind: op.node.Kind, ID: op.node.ID, Supertag: op.node.Kind, State: state,
@@ -311,7 +311,7 @@ func create(ctx context.Context, tx pgx.Tx, actor model.Actor, viewer model.View
 		if err := graphstore.CheckSource(ctx, tx, placement); err != nil {
 			return "", err
 		}
-		span, err := selectedRange(ctx, tx, viewer, project, placement, *picked)
+		span, err := selectedRange(ctx, tx, actor, project, placement, *picked)
 		if err != nil {
 			return "", err
 		}

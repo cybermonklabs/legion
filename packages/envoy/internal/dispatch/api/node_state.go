@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -234,17 +235,36 @@ func (s *server) writeNodeStateAttempt(ctx context.Context, proving, writer mode
 		return nodeStateWritten{}, err
 	}
 	reader := proving.Recorded()
+	kind, _, _ := decodeNodeAddress(id)
+	typed := graphstore.IsConversationNode(kind)
+	var project, status string
+	if typed {
+		err := tx.QueryRow(ctx, `select project_key,status from issues where key=$1`, key).Scan(&project, &status)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nodeStateWritten{}, errorf(apicode.IssueNotFound, "issue not found")
+		}
+		if err != nil {
+			return nodeStateWritten{}, err
+		}
+		if err := store.LockOwnersShared(ctx, tx, store.ProjectOwner(project)); err != nil {
+			return nodeStateWritten{}, err
+		}
+		viewer, err := access.Resolve(ctx, tx, proving)
+		if err != nil {
+			return nodeStateWritten{}, err
+		}
+		if !viewerReads(viewer, project) {
+			return nodeStateWritten{}, errorf(apicode.IssueNotFound, "issue not found")
+		}
+		reader.Viewer = &viewer
+	}
 	found, end, err := findWrittenNode(ctx, tx, reader, key, id)
 	if err != nil {
 		return nodeStateWritten{}, err
 	}
 	target := stateTarget{kind: found.Kind, address: cmp.Or(found.Ref, id), end: end.stored()}
-	if graphstore.IsConversationNode(target.kind) {
+	if typed {
 		writer.Credential = proving.Credential
-		var status string
-		if err := tx.QueryRow(ctx, `select status from issues where key=$1`, key).Scan(&status); err != nil {
-			return nodeStateWritten{}, err
-		}
 		if status == "done" {
 			return nodeStateWritten{}, errorf(apicode.IssueClosed, "issue %s is done", key)
 		}
@@ -254,6 +274,13 @@ func (s *server) writeNodeStateAttempt(ctx context.Context, proving, writer mode
 			return nil
 		}); err != nil {
 			return nodeStateWritten{}, err
+		}
+		viewer, err := access.Resolve(ctx, tx, proving)
+		if err != nil {
+			return nodeStateWritten{}, err
+		}
+		if !viewerReads(viewer, project) {
+			return nodeStateWritten{}, errorf(apicode.IssueNotFound, "issue not found")
 		}
 		if rule.revision != nil {
 			revision, err := graphstore.NodeRevision(ctx, tx, target.end.kind, target.end.id)

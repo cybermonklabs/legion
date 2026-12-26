@@ -130,6 +130,12 @@
     "ref": {
       "type": "string"
     },
+    "removed_serves": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "revision": {
       "type": "string"
     },

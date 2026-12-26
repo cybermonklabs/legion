@@ -2,6 +2,7 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import type { ConversationNodesPage } from "../web/src/api/client";
+import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
 import {
   answerAsk,
   createAsk,
@@ -82,6 +83,110 @@ async function phoneTapPoint(target: Locator): Promise<{ x: number; y: number }>
   expect(point).toMatchObject({ viewportWidth: 390, fullyOnScreen: true, canReceiveTap: true });
   return point;
 }
+
+test("a committed authoring create keeps its key when the reply is lost and the page reloads", async ({
+  browser,
+}) => {
+  await resetDatabase();
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Author across a lost reply" });
+  const ask = await createAsk(issue.key, { question: "Which rows stay visible?" });
+  await answerAsk(ask.id, { selected: [], text: `${quote} visible.`, expected_edited_at: null });
+  const writer = await asUser(browser, "alice", { viewport: { width: 1440, height: 1000 } });
+  try {
+    const page = await writer.newPage();
+    const endpoint = `/api/v2/issues/${issue.key}/node-operations`;
+    const keys: (string | undefined)[] = [];
+    let allowReplay = false;
+    const landed = Promise.withResolvers<number>();
+    await page.route(`**${endpoint}`, async (route) => {
+      keys.push(route.request().headers()["idempotency-key"]);
+      if (keys.length !== 1)
+        return allowReplay ? route.continue() : route.abort("internetdisconnected");
+      const response = await route.fetch();
+      await route.abort("failed");
+      landed.resolve(response.status());
+    });
+    const submit = async (retry = false) => {
+      await dragWords(page, answerOf(page, issue.key, ask.id), 0);
+      await page.getByRole("button", { name: "Make a requirement from these words" }).click();
+      await page.getByRole("textbox", { name: "Requirement" }).fill(requirementWords);
+      allowReplay = retry;
+      await page.getByRole("button", { name: "Create requirement" }).click();
+    };
+    await page.clock.install();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await submit();
+    expect(await landed.promise).toBe(200);
+    const before = await authored(page, issue.key);
+    expect(before).toHaveLength(1);
+    expect(before[0]).toMatchObject({ text: requirementWords, parent: { id: ask.id } });
+    await page.clock.fastForward(KEPT_SEND_RESUME_MS + 1_000);
+    await page.reload();
+    const resent = page.waitForResponse(
+      (response) => response.url().endsWith(endpoint) && response.request().method() === "POST"
+    );
+    await submit(true);
+    expect((await resent).status()).toBe(200);
+    expect(keys[0]).toBeTruthy();
+    expect(keys.length).toBeGreaterThanOrEqual(2);
+    expect(keys.every((key) => key === keys[0])).toBe(true);
+    expect(await authored(page, issue.key)).toEqual(before);
+  } finally {
+    await writer.close();
+  }
+});
+
+test("Verification keeps the visible removed requirement on its check", async ({ browser }) => {
+  await resetDatabase();
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "A removed served requirement" });
+  const ask = await createAsk(issue.key, { question: "Which rows stay visible?" });
+  await answerAsk(ask.id, { selected: [], text: `${quote} visible.`, expected_edited_at: null });
+  const writer = await asUser(browser, "alice");
+  try {
+    const page = await writer.newPage();
+    await page.goto(`/issues/${issue.key}/verification`);
+    const endpoint = `/api/v2/issues/${issue.key}/node-operations`;
+    const write = async (operation: Record<string, unknown>) => {
+      const response = await page.request.post(endpoint, {
+        data: { ops: [operation] },
+        headers: { Origin: dashboardOrigin },
+      });
+      expect(response.status(), await response.text()).toBe(200);
+      const result: unknown = await response.json();
+      if (result === null || typeof result !== "object" || !("nodes" in result) || !Array.isArray(result.nodes))
+        throw new Error("The operation returned no nodes array");
+      const [node]: unknown[] = result.nodes;
+      if (node === null || typeof node !== "object" || !("address" in node) || typeof node.address !== "string")
+        throw new Error("The operation returned no node address");
+      return node;
+    };
+    const under = `dispatch://${issue.key}/ask/${ask.id}`;
+    const requirement = await write({
+      op: "create",
+      kind: "requirement",
+      under,
+      text: requirementWords,
+    });
+    await write({
+      op: "create",
+      kind: "check",
+      under,
+      text: checkWords,
+      serves: [requirement.address],
+      fields: { negative_control: failingCondition },
+    });
+    const removed = await write({ op: "delete", node: requirement.address });
+    expect(removed).toMatchObject({ state: "gone" });
+    await page.reload();
+    const check = page.getByRole("region", { name: "Authored checks" });
+    await expect(check).toContainText(checkWords);
+    await expect(check.getByText(`Serves · ${requirement.address} (removed)`, { exact: true })).toBeVisible();
+  } finally {
+    await writer.close();
+  }
+});
 
 test("selected answers author and settle durable linked nodes in two browser contexts", async ({
   browser,
