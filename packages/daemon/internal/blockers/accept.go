@@ -41,10 +41,10 @@ func acceptMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[s
 	var merged, done, refuted, unread, closedAgain []string
 	for _, key := range row.Blockers {
 		kind := row.Accepted[key]
-		if kind == "merge" || kind == "done" && !started {
+		blocker, present := rows[key]
+		if kind == "merge" || kind == "done" && !started && blocker.CancelledCloseSeq == 0 {
 			continue
 		}
-		blocker, present := rows[key]
 		var merge *record.BlockerMerge
 		var linked, window bool
 		if started {
@@ -56,18 +56,18 @@ func acceptMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[s
 		switch {
 		case kind == "done":
 			switch {
-			case window:
+			case window || blocker.CancelledCloseSeq > 0 && blocker.confirmedMerge():
 				merged = append(merged, key)
-			case blocker.Status == record.DoneStatus:
+			case blocker.completedByClose():
 				closedAgain = append(closedAgain, key)
-			case !present || linked && merge.Known && !merge.CurrentGenerationUnknown():
+			case blocker.CancelledCloseSeq > 0 || !present || linked && merge.Known && !merge.CurrentGenerationUnknown():
 				refuted = append(refuted, key)
 			case blocker.Merge != nil:
 				unread = append(unread, key)
 			}
 		case window || blocker.confirmedMerge():
 			merged = append(merged, key)
-		case blocker.Status == record.DoneStatus:
+		case blocker.completedByClose():
 			done = append(done, key)
 		}
 	}

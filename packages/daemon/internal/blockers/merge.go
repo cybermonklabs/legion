@@ -4,7 +4,11 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 
 func finished(rows map[string]Row, key string) bool {
 	row, ok := rows[key]
-	return ok && (row.Status == record.DoneStatus || row.confirmedMerge())
+	return ok && (row.completedByClose() || row.confirmedMerge())
+}
+
+func (row Row) completedByClose() bool {
+	return row.Status == record.DoneStatus && row.CancelledCloseSeq == 0
 }
 
 func (row Row) confirmedMerge() bool {
@@ -23,7 +27,8 @@ func UnfinishedStarted(rows map[string]Row, key string) []string {
 	row := rows[key]
 	unfinished := []string{}
 	for _, blocker := range row.Blockers {
-		if row.Accepted[blocker] != "" || finished(rows, blocker) {
+		kind := row.Accepted[blocker]
+		if kind == "merge" || (kind == "done" && rows[blocker].CancelledCloseSeq == 0) || finished(rows, blocker) {
 			continue
 		}
 		merge := rows[blocker].currentMerge()

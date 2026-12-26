@@ -24,9 +24,13 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if fact, err = SettleRetainedRepository(fact, issue); err != nil {
 		return intake.Result{}, err
 	}
+	cancelled := fact.Status == record.DoneStatus && fact.Parent != "" && fact.CancelledCloseSeq > 0 && fact.CancelledCloseSeq <= fact.Seq
 	if issue == nil {
 		if fact.OutdatedBy != 0 {
 			return intake.Result{}, nil
+		}
+		if cancelled {
+			return intake.Result{}, e.wakeParentOfCancelledChild(ctx, tx, fact.Parent)
 		}
 		return e.recordChildUnderLiveTree(ctx, tx, fact)
 	}
@@ -72,6 +76,12 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 				return intake.Result{}, err
 			}
 		}
+	}
+	if cancelled && !issue.Outdates(record.EventSeq, fact.CancelledCloseSeq) {
+		if err := e.wakeParentOfCancelledChild(ctx, tx, fact.Parent); err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.leaveCancelledChild(ctx, tx, *issue, fact)
 	}
 	if err := e.askAncestorsReadOnShownChange(ctx, tx, *issue, fact); err != nil {
 		return intake.Result{}, err
@@ -173,6 +183,19 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, e.ReenterChild(ctx, tx, *issue, fact)
 	}
 	return intake.Result{}, nil
+}
+
+func (e *Engine) wakeParentOfCancelledChild(ctx context.Context, tx pgx.Tx, parentKey string) error {
+	parent, err := e.store.Issue(ctx, tx, parentKey)
+	if err != nil || parent == nil {
+		return err
+	}
+	if parent.Phase == phase.Verifying {
+		if err := e.askCloseRead(ctx, tx, *parent); err != nil {
+			return err
+		}
+	}
+	return e.askAncestorsRead(ctx, tx, *parent)
 }
 
 func runsNextChange(issue record.Issue) bool {

@@ -32,6 +32,7 @@ const refusalCode = z.enum(VerifiedCloseRefusalCodes);
 export const VerifiedCloseRequestSchema = z.object({
   request_id: z.uuid(),
   expected_revision: revision,
+  reason: z.string().refine((reason) => reason.trim().length > 0 && !reason.includes("\0")).optional(),
 });
 
 /**
@@ -67,18 +68,19 @@ export const VerifiedCloseStateSchema = z.object({
   revision,
   state: z.enum(["open", "closed"]),
   blockers: z.array(blocker),
-  disposition: z.enum(["verified", "ordinary"]).nullable(),
+  disposition: z.enum(["verified", "ordinary", "cancelled"]).nullable(),
   request: VerifiedCloseRecordSchema.nullable(),
 });
 
 /**
- * The `close` member of an `issue.closed` event: `verified` for a close Dispatch's verified close
- * committed, named by its request, and `ordinary` for any other done write.
+ * The `close` member of an `issue.closed` event identifies a verified, cancelled, or ordinary
+ * close. A parent cancellation records the same reason as the close request.
  */
 export const IssueClosedDispositionSchema = z.object({
-  disposition: z.enum(["verified", "ordinary"]),
+  disposition: z.enum(["verified", "ordinary", "cancelled"]),
   request_id: z.uuid().nullable(),
   actor,
+  reason: z.string().min(1).optional(),
 });
 
 /**

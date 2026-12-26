@@ -24,9 +24,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"work. A check blocker lists check block IDs, and the generated production check's task key where that check holds " +
 			"the close. " + closeVerificationDescription +
 			"Dispatch reads the standing check verdicts before the database snapshot used for the other close facts. Disposition is " +
-			"verified or ordinary for a closed issue, as its newest issue.closed marks it (ordinary where it marks none), and null " +
-			"for an open one. Request is the record of the issue's newest close request or null where it has none. Its reason " +
-			"names open children and joining pull requests the reader may read and counts the rest. 404 ISSUE_NOT_FOUND.",
+			"verified, cancelled or ordinary for a closed issue, as its newest issue.closed marks it (ordinary where it marks none), " +
+			"and null for an open one. Request is the record of the issue's newest close request, or null if it has none. A cancelled " +
+			"request records the parent's reason. A refusal names open children and joining pull requests the reader may read and counts the rest. 404 ISSUE_NOT_FOUND.",
 		Handler: s.readIssueClose, Resource: "close", Kind: kindSingleton, Key: "{key}",
 		Shape:     routeShape{Status: http.StatusOK, Response: issueCloseState{}},
 		NoCommand: "program-only:verified-close",
