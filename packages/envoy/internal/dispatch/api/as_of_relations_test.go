@@ -485,6 +485,7 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 		t.Fatalf("make the planted partitioned projection and its partition %s: %v", plantedPartition, err)
 	}
 
+	outside[plantedTable] = true
 	plans := map[string]map[string]bool{}
 	scannedOutside := map[string]int{}
 	recorded, bound := 0, 0
