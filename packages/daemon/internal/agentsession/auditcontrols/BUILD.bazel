@@ -134,6 +134,13 @@ _CORE = "//packages/daemon/internal/core/agentsession"
             "turn code mismatch for context_overflow",
         ),
         (
+            "swap-wire-reason",
+            "//packages/envoy/legionacp",
+            "e2e_turns",
+            "TestEveryTurnEndCode/run/output_limit",
+            "stop reason mismatch for output_limit",
+        ),
+        (
             "refused-loop-threshold-four",
             _HARNESS + "driver",
             "e2e_turns",

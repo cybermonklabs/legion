@@ -108,6 +108,42 @@ func (m *mockModel) forRule(t *testing.T, rule string) []modelRequest {
 	return out
 }
 
+func (m *mockModel) forModel(t *testing.T, model string) []modelRequest {
+	t.Helper()
+	var out []modelRequest
+	for _, r := range m.requests(t) {
+		if r.Model == model {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// carriesReasoning reports whether the request's history holds the opaque reasoning blocks that
+// a history refusal's retry removes.
+func (r modelRequest) carriesReasoning() bool {
+	var req struct {
+		Messages []struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	_ = json.Unmarshal(r.Request, &req)
+	for _, m := range req.Messages {
+		var blocks []struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(m.Content, &blocks) != nil {
+			continue
+		}
+		for _, b := range blocks {
+			if b.Type == "thinking" || b.Type == "redacted_thinking" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (r modelRequest) toolResults() []toolResultBlock {
 	var req struct {
 		Messages []struct {

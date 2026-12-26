@@ -180,6 +180,8 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
     models:
       mock-model:
         price: {input: 0.01, output: 0.01}
+      fallback-model:
+        price: {input: 0.01, output: 0.01}
       costly:
         price: {input: 1000000, output: 1}
       tiny:
@@ -188,6 +190,20 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 `, r.model.url, filepath.Join(r.dir, "model-token")))
 	for _, name := range []string{"costly", "tiny"} {
 		r.file("agents/"+name+".md", fmt.Sprintf("---\nname: %s\nmodel: mock/%s\ncompaction: []\n---\nTest turn outcomes.\n", name, name))
+	}
+	// A second, distinguishable model shows whether a code that forbids a fallback request sent one.
+	r.file("agents/pair.md", "---\nname: pair\nmodel: mock/mock-model\nfallback_models: [mock/fallback-model]\n---\nTest turn outcomes.\n")
+	wantStop := map[event.TurnCode]acp.StopReason{
+		"done":             acp.StopReasonEndTurn,
+		"cancelled":        acp.StopReasonCancelled,
+		"cost_limit":       acp.StopReasonMaxTurnRequests,
+		"context_overflow": acp.StopReasonMaxTokens,
+		"output_limit":     acp.StopReasonMaxTokens,
+		"step_limit":       acp.StopReasonMaxTurnRequests,
+		"model_refused":    acp.StopReasonRefusal,
+		"provider_error":   acp.StopReasonEndTurn,
+		"refused_loop":     acp.StopReasonMaxTurnRequests,
+		"history_refused":  acp.StopReasonEndTurn,
 	}
 	r.startAll()
 	c := r.dial()
@@ -222,6 +238,9 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 		if end.Code != want || clientEnd.Code != string(want) || end.Turn != 1 {
 			t.Fatalf("turn code mismatch for %s: committed %+v, client code %s", want, end, clientEnd.Code)
 		}
+		if got := pending.stopReason(t); got != wantStop[want] {
+			t.Fatalf("stop reason mismatch for %s: got %s", want, got)
+		}
 		return sid
 	}
 
@@ -239,6 +258,22 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 			t.Fatalf("committed %d patch refusals, want %d", len(results), want)
 		}
 	}
+	sentTo := func(t *testing.T, model, rule string) []modelRequest {
+		t.Helper()
+		var out []modelRequest
+		for _, req := range r.model.forModel(t, model) {
+			if req.Rule == rule {
+				out = append(out, req)
+			}
+		}
+		return out
+	}
+	checkNoFallback := func(t *testing.T, code event.TurnCode) {
+		t.Helper()
+		if n := len(r.model.forModel(t, "fallback-model")); n != 0 {
+			t.Fatalf("the %s case sent %d requests to fallback-model, want none", code, n)
+		}
+	}
 	checkStoppedAfter := func(t *testing.T, evs []event.Event, rule string, want int) {
 		t.Helper()
 		if n := len(ofKind(evs, event.KindModelReply)); n != want {
@@ -254,11 +289,11 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 		"cancelled":        {"worker", "e2e-actors"},
 		"cost_limit":       {"costly", "e2e-idle"},
 		"context_overflow": {"tiny", strings.Repeat("oversized context window ", 512)},
-		"output_limit":     {"worker", "e2e-turn-output-limit"},
-		"step_limit":       {"worker", "e2e-turn-step-limit"},
+		"output_limit":     {"pair", "e2e-turn-output-limit"},
+		"step_limit":       {"pair", "e2e-turn-step-limit"},
 		"model_refused":    {"worker", "e2e-turn-refusal"},
 		"provider_error":   {"worker", "e2e-turn-provider-error"},
-		"history_refused":  {"worker", "e2e-turn-history-refused"},
+		"history_refused":  {"pair", "e2e-turn-history-refused"},
 		"refused_loop":     {"worker", "e2e-turn-refused-loop"},
 	}
 	if len(cases) != len(event.TurnCodes()) {
@@ -272,9 +307,23 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 			}
 			sid := do(t, tc.agent, tc.prompt, code)
 			if code == event.CodeHistoryRefused {
-				checkStoppedAfter(t, r.events(sid), "turn-history-refused", 1)
+				checkNoFallback(t, code)
+				if n := len(ofKind(r.events(sid), event.KindModelReply)); n != 1 {
+					t.Fatalf("the refused turn committed %d model replies, want 1", n)
+				}
+				sent, want := sentTo(t, "mock-model", "turn-history-refused"), 1
+				if len(sent) > 0 && sent[0].carriesReasoning() {
+					want = 2
+				}
+				if len(sent) != want {
+					t.Fatalf("the history_refused case sent %d requests to mock-model, want %d", len(sent), want)
+				}
 			}
 			if code == event.CodeOutputLimit {
+				checkNoFallback(t, code)
+				if n := len(sentTo(t, "mock-model", "turn-output-limit")); n != 1 {
+					t.Fatalf("the output_limit case sent %d requests to mock-model, want 1", n)
+				}
 				evs := r.events(sid)
 				replies := ofKind(evs, event.KindModelReply)
 				if len(replies) != 1 {
@@ -286,8 +335,11 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 					t.Fatalf("cut response was not retained as a partial reply: %+v", reply)
 				}
 			}
-			if code == event.CodeStepLimit && len(r.model.forRule(t, "turn-step-limit")) != modelStepLimit {
-				t.Fatalf("the harness did not stop the provider after %d model steps", modelStepLimit)
+			if code == event.CodeStepLimit {
+				checkNoFallback(t, code)
+				if n := len(sentTo(t, "mock-model", "turn-step-limit")); n != modelStepLimit {
+					t.Fatalf("the step_limit case sent %d requests to mock-model, want %d", n, modelStepLimit)
+				}
 			}
 			if code == "refused_loop" {
 				evs := r.events(sid)

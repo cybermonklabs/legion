@@ -533,16 +533,29 @@ func TestHistoryRecoveryNoticesReachConnectedClients(t *testing.T) {
 	}
 }
 
-// Every turn code the harness ends a turn with has an ACP stop reason in legionacp's table.
+// Every turn code the harness ends a turn with has T1's ACP stop reason in legionacp's table.
 func TestEveryTurnCodeHasAStopReason(t *testing.T) {
 	t.Parallel()
+	want := map[event.TurnCode]acp.StopReason{
+		"done":             acp.StopReasonEndTurn,
+		"cancelled":        acp.StopReasonCancelled,
+		"cost_limit":       acp.StopReasonMaxTurnRequests,
+		"context_overflow": acp.StopReasonMaxTokens,
+		"output_limit":     acp.StopReasonMaxTokens,
+		"step_limit":       acp.StopReasonMaxTurnRequests,
+		"model_refused":    acp.StopReasonRefusal,
+		"provider_error":   acp.StopReasonEndTurn,
+		"refused_loop":     acp.StopReasonMaxTurnRequests,
+		"history_refused":  acp.StopReasonEndTurn,
+	}
 	codes := event.TurnCodes()
-	if len(codes) == 0 {
-		t.Fatal("event.TurnCodes lists no turn code")
+	if len(codes) != len(want) {
+		t.Errorf("event.TurnCodes() lists %d codes %v; T1 maps %d", len(codes), codes, len(want))
 	}
 	for _, code := range codes {
-		if _, ok := legionacp.StopReason(string(code)); !ok {
-			t.Errorf("turn code %q has no stop reason in legionacp's table", code)
+		got, ok := legionacp.StopReason(string(code))
+		if !ok || got != want[code] {
+			t.Errorf("turn code %q has stop reason %q (in legionacp's table: %v); want %q", code, got, ok, want[code])
 		}
 	}
 }
