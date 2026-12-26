@@ -16,8 +16,9 @@ func freshNow() reuse.Freshness {
 }
 
 const (
-	diffCaseCount = 12000
-	classFloor    = 1000
+	diffCaseCount   = 12000
+	diffCaseMinimum = 10000
+	classFloor      = 1000
 )
 
 // TestDifferenceShippedMatchesProvedRule is the shipped half of c-core-proof: the Go decision and
@@ -37,30 +38,15 @@ func TestDifferenceShippedMatchesProvedRule(t *testing.T) {
 	oracle := NewOracle(built)
 
 	cases := generateCases(diffCaseCount)
-	if len(cases) < 10000 {
-		t.Fatalf("incomplete: generated %d cases, c-core-proof needs at least 10000", len(cases))
+	if v := judgeCounts(cases); v.state != "pass" {
+		t.Fatalf("%s", v)
 	}
 
 	classCount := map[string]int{}
-	comboCount := map[string]int{}
 	lines := make([]string, len(cases))
 	for i, c := range cases {
 		classCount[c.class]++
-		for _, combo := range c.combos {
-			comboCount[combo]++
-		}
 		lines[i] = c.wire()
-	}
-
-	for _, class := range requiredClasses {
-		if classCount[class] < classFloor {
-			t.Fatalf("incomplete: class %q has %d cases, under the floor of %d", class, classCount[class], classFloor)
-		}
-	}
-	for _, combo := range requiredCombos {
-		if comboCount[combo] == 0 {
-			t.Fatalf("incomplete: required combination %q never occurred", combo)
-		}
 	}
 
 	answers, err := oracle.Answer(ctx, lines)

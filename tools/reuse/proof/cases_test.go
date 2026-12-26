@@ -131,10 +131,17 @@ func generateCases(n int) []genCase {
 		valueResult := i%7 == 0
 		c := genCase{id: fmt.Sprintf("c%d", i), kind: kind, world: map[string]genAnswer{}, class: class}
 		nq := 1 + rng.IntN(3)
-		for range nq {
+		for j := range nq {
 			qi++
 			q := fmt.Sprintf("decl_q%d", qi)
 			c.order = append(c.order, q)
+			// Every third case leaves its first question unanswered, so the difference test
+			// compares the absence path of the shipped answer set and of the oracle's world too.
+			if i%3 == 0 && j == 0 {
+				c.world[q] = genAnswer{absent: true}
+				c.combos = append(c.combos, "absent-answer")
+				continue
+			}
 			c.world[q] = newAnswer()
 		}
 		if nq >= 2 {
@@ -224,4 +231,56 @@ var requiredCombos = []string{
 	"kind-analysis-step",
 	"result-value",
 	"no-record",
+	"absent-answer",
+}
+
+// verdict is what c-core-proof reports: pass, fail or incomplete, with the reason. The difference
+// test and its negative controls read the same judgement through judgeCounts and compare, so a
+// control exercises the gate the real run uses, not a copy of it.
+type verdict struct {
+	state  string
+	reason string
+}
+
+func (v verdict) String() string { return v.state + ": " + v.reason }
+
+// judgeCounts applies the check's incomplete conditions to a set of cases, before any comparison:
+// too few cases, a class under the floor, or a required combination that never occurred.
+func judgeCounts(cases []genCase) verdict {
+	if len(cases) < diffCaseMinimum {
+		return verdict{"incomplete", fmt.Sprintf("fewer than %d cases", diffCaseMinimum)}
+	}
+	classCount := map[string]int{}
+	comboCount := map[string]int{}
+	for _, c := range cases {
+		classCount[c.class]++
+		for _, combo := range c.combos {
+			comboCount[combo]++
+		}
+	}
+	for _, class := range requiredClasses {
+		if classCount[class] < classFloor {
+			return verdict{"incomplete", fmt.Sprintf("class %q has %d cases, under the floor of %d", class, classCount[class], classFloor)}
+		}
+	}
+	for _, combo := range requiredCombos {
+		if comboCount[combo] == 0 {
+			return verdict{"incomplete", fmt.Sprintf("required combination %q never occurred", combo)}
+		}
+	}
+	return verdict{"pass", "every class and combination present"}
+}
+
+// compare runs decide over the cases against the proved answers and reports the check's verdict.
+func compare(cases []genCase, answers []Answer, decide func(genCase) (bool, string)) verdict {
+	if len(answers) != len(cases) {
+		return verdict{"incomplete", "the oracle answered a different number of cases"}
+	}
+	for i, c := range cases {
+		reuseIt, result := decide(c)
+		if reuseIt != answers[i].Reuse || result != answers[i].Result {
+			return verdict{"fail", "case " + c.id + " disagreed with the proved rule"}
+		}
+	}
+	return verdict{"pass", "every case agreed"}
 }

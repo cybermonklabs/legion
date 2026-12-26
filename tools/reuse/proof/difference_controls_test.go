@@ -8,54 +8,6 @@ import (
 	"github.com/sjawhar/legion/tools/reuse"
 )
 
-// verdict is what c-core-proof reports: pass, fail or incomplete, with the reason.
-type verdict struct {
-	state  string
-	reason string
-}
-
-func (v verdict) String() string { return v.state + ": " + v.reason }
-
-// judgeCounts applies the check's incomplete conditions to a set of cases, before any comparison.
-func judgeCounts(cases []genCase) verdict {
-	if len(cases) < 10000 {
-		return verdict{"incomplete", "fewer than 10000 cases"}
-	}
-	classCount := map[string]int{}
-	comboCount := map[string]int{}
-	for _, c := range cases {
-		classCount[c.class]++
-		for _, combo := range c.combos {
-			comboCount[combo]++
-		}
-	}
-	for _, class := range requiredClasses {
-		if classCount[class] < classFloor {
-			return verdict{"incomplete", "class " + class + " is under the floor"}
-		}
-	}
-	for _, combo := range requiredCombos {
-		if comboCount[combo] == 0 {
-			return verdict{"incomplete", "combination " + combo + " never occurred"}
-		}
-	}
-	return verdict{"pass", "every class and combination present"}
-}
-
-// compare runs decide over the cases against the proved answers and reports the check's verdict.
-func compare(cases []genCase, answers []Answer, decide func(genCase) (bool, string)) verdict {
-	if len(answers) != len(cases) {
-		return verdict{"incomplete", "the oracle answered a different number of cases"}
-	}
-	for i, c := range cases {
-		reuseIt, result := decide(c)
-		if reuseIt != answers[i].Reuse || result != answers[i].Result {
-			return verdict{"fail", "case " + c.id + " disagreed with the proved rule"}
-		}
-	}
-	return verdict{"pass", "every case agreed"}
-}
-
 func shippedDecide(c genCase) (bool, string) {
 	dec := reuse.Decide(c.request())
 	if dec.Reuse && dec.Record != nil {
