@@ -299,6 +299,12 @@ export type ModUnreadMessage =
       readonly dispatchMessageId?: string
     }
 
+/** A notice that asks nothing of the model: always a row, never the prompt of a new turn. */
+export interface ModStatusMessage {
+  readonly kind: "status"
+  readonly text: string
+}
+
 const PROMPT_FENCE_CHARS = 8
 
 function promptFence(unread: readonly ModUnreadMessage[]): string {
@@ -384,7 +390,7 @@ export interface ModCallArguments {
   "session.message": {
     readonly eventId?: string
     readonly content: readonly ModContentBlock[]
-    readonly message: ModUnreadMessage
+    readonly message: ModUnreadMessage | ModStatusMessage
   }
   "session.state": undefined
   "session.withdraw": {

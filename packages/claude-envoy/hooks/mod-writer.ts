@@ -227,39 +227,15 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     })
   }
 
-  const writeMessage = async (
+  const appendRow = async (
     engine: WriterHost,
-    args: ModCallArguments["session.message"],
-  ): Promise<ModCallResults["session.message"]> => {
-    const note = noting
-    if (note !== undefined) await note.promise
-    if (args.message.kind === "person" && pointing !== undefined) await pointing
-    if (args.message.kind === "person" && unread().length >= WITHDRAWABLE_MESSAGE_LIMIT) {
-      return {
-        as: "prompt",
-        deny: `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
-      }
-    }
-    let stoppedCard = false
-    const { message } = args
-    const stamp: RowStamp =
-      message.kind === "card" && message.dispatchMessageId !== undefined
-        ? { wrote: "message", dispatchMessageId: message.dispatchMessageId }
-        : { wrote: "message" }
-    if (turn === undefined && !prompting) {
-      const sent = await submitPrompt(
-        engine,
-        args.message.text,
-        args.message.kind === "person",
-        stamp,
-      )
-      if (sent.drop === undefined) return { as: "prompt" }
-      if (sent.drop !== HOST_STOPPED || args.message.kind === "person") {
-        return { deny: sent.drop, as: "prompt" }
-      }
-      stoppedCard = true
-    }
-    const answer = await engine.append({ message: { type: "user", content: args.content } })
+    content: ModCallArguments["session.message"]["content"],
+    stamp: RowStamp,
+  ): Promise<
+    | { readonly as: "row"; readonly uuid: string; readonly deny?: undefined }
+    | { readonly deny: string; readonly as: "row"; readonly uuid?: undefined }
+  > => {
+    const answer = await engine.append({ message: { type: "user", content } })
     if (answer.deny !== undefined) return { deny: answer.deny, as: "row" }
     send({
       kind: "append",
@@ -270,15 +246,49 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       message: answer.message,
       ...stamp,
     })
-    watched.set(answer.uuid, {
-      message: args.message,
+    return { uuid: answer.uuid, as: "row" }
+  }
+
+  const writeMessage = async (
+    engine: WriterHost,
+    args: ModCallArguments["session.message"],
+  ): Promise<ModCallResults["session.message"]> => {
+    const note = noting
+    if (note !== undefined) await note.promise
+    const { message } = args
+    if (message.kind === "status")
+      return await appendRow(engine, args.content, { wrote: "message" })
+    if (message.kind === "person" && pointing !== undefined) await pointing
+    if (message.kind === "person" && unread().length >= WITHDRAWABLE_MESSAGE_LIMIT) {
+      return {
+        as: "prompt",
+        deny: `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
+      }
+    }
+    let stoppedCard = false
+    const stamp: RowStamp =
+      message.kind === "card" && message.dispatchMessageId !== undefined
+        ? { wrote: "message", dispatchMessageId: message.dispatchMessageId }
+        : { wrote: "message" }
+    if (turn === undefined && !prompting) {
+      const sent = await submitPrompt(engine, message.text, message.kind === "person", stamp)
+      if (sent.drop === undefined) return { as: "prompt" }
+      if (sent.drop !== HOST_STOPPED || message.kind === "person") {
+        return { deny: sent.drop, as: "prompt" }
+      }
+      stoppedCard = true
+    }
+    const written = await appendRow(engine, args.content, stamp)
+    if (written.deny !== undefined) return written
+    watched.set(written.uuid, {
+      message,
       at: Date.now(),
       ...(turn === undefined ? {} : { turnId: turn }),
     })
     if (turn === undefined && !prompting && !stoppedCard) {
-      pointAtUnread((uuid) => uuid === answer.uuid)
+      pointAtUnread((uuid) => uuid === written.uuid)
     }
-    return { uuid: answer.uuid, as: "row" }
+    return written
   }
 
   const writeOnce = (

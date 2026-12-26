@@ -310,6 +310,27 @@ describe("createCodexDelivery", () => {
     delivery.stop()
   })
 
+  test("a status line is never queued as a turn: it waits for the hook, idle or not", async () => {
+    const directory = inbox()
+    const { delivery, queued } = harness(directory)
+    await delivery.deliver({ content: "idle status", status: true })
+    expect(waitingLines(directory)).toBe(1)
+    expect(queued).toEqual([])
+
+    delivery.turnStarted()
+    await delivery.deliver({ content: "turn status", status: true })
+    await delivery.turnEnded()
+    await Bun.sleep(50)
+    expect(queued).toEqual([])
+    expect(await takeInbox(directory, "server")).toEqual([])
+
+    expect((await takeInbox(directory, "hook")).map(({ item }) => item)).toEqual([
+      { content: "idle status", status: true },
+      { content: "turn status", status: true },
+    ])
+    delivery.stop()
+  })
+
   test("a line no tool call took goes to codex queue when the turn ends", async () => {
     const directory = inbox()
     const { delivery, queued } = harness(directory)

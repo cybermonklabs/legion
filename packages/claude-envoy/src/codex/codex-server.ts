@@ -179,12 +179,13 @@ export function codexCardNotifier(
   deliver: (item: CodexInboxItem) => Promise<void>,
 ): ChannelNotifier {
   return {
-    notification: ({ content, eventId, dispatchMessageId, take }) =>
+    notification: ({ content, eventId, dispatchMessageId, take, status }) =>
       deliver({
         content,
         ...(eventId === undefined ? {} : { eventId }),
         ...(dispatchMessageId === undefined ? {} : { cardDispatchMessageId: dispatchMessageId }),
         ...(take === undefined ? {} : { take }),
+        ...(status === true ? { status } : {}),
       }),
   }
 }

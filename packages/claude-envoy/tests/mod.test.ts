@@ -496,6 +496,16 @@ function message(
   })
 }
 
+function status(text: string): Promise<ModCallResults["session.message"]> {
+  const { server } = started()
+  return server.request("session.message", {
+    content: [{ text, type: "text" }],
+    message: { kind: "status", text },
+  })
+}
+
+const NO_PROMPT_MS = 200
+
 async function turn(turnId: string, requests: number, inside?: () => Promise<void>): Promise<void> {
   const { engine, turnStart, turnComplete } = started()
   await turnStart(engine, { text: "go", turnId }, async (e) => ({ turnId: e.turnId }))
@@ -708,6 +718,28 @@ test("an idle session takes the message as its prompt, answered as a prompt and 
   await turn("turn-after-person", 1)
 })
 
+test("a status line to an idle session is a row, and no prompt goes out for it", async () => {
+  const sent = submits.length
+  const stored = appends.length
+  const line = "envoy:\n  notice: Envoy inbound unavailable\n  error: The operation timed out."
+
+  expect(await status(line)).toEqual({ as: "row", uuid: appendedRow(stored + 1) })
+  expect(appends[stored]).toEqual({ text: line, uuid: appendedRow(stored + 1) })
+  expect((await rowReported(appendedRow(stored + 1))).wrote).toBe("message")
+  await Bun.sleep(NO_PROMPT_MS)
+  expect(submits.length).toBe(sent)
+  await turn("turn-after-status", 1)
+  await Bun.sleep(NO_PROMPT_MS)
+  expect(submits.length).toBe(sent)
+})
+test("a status line stored after a turn's last request is quoted by no prompt", async () => {
+  const sent = submits.length
+  await turn("turn-status-unread", 2, async () => {
+    expect((await status("envoy:\n  notice: Envoy inbound restored")).as).toBe("row")
+  })
+  await Bun.sleep(NO_PROMPT_MS)
+  expect(submits.length).toBe(sent)
+})
 test("a subagent's turn inside the main turn is none of the main turn's", async () => {
   const { appended, engine, turnStart, turnComplete } = started()
   const sent = submits.length

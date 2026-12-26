@@ -283,12 +283,18 @@ export interface ChannelNotification {
   readonly dispatchMessageId?: string
   readonly take?: TakenMessage
   readonly blocks?: readonly ModContentBlock[]
+  /** True for a notice that asks nothing of the model, which starts no turn in an idle session. */
+  readonly status?: true
   readonly carried?: string
 }
 
-export function terminalNotifier(claude: Pick<ModSession, "show">): ChannelNotifier {
+export function terminalNotifier(claude: Pick<ModSession, "show" | "showStatus">): ChannelNotifier {
   return {
-    notification: async ({ content, blocks, eventId, dispatchMessageId }) => {
+    notification: async ({ content, blocks, eventId, dispatchMessageId, status }) => {
+      if (status === true) {
+        await claude.showStatus(content)
+        return "taken"
+      }
       await claude.show({
         content: blocks ?? [{ type: "text", text: content }],
         text: content,
@@ -371,6 +377,8 @@ type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused" | "passed over"
 export interface ChannelDeliveryPath extends ChannelDelivery {
   markWaitingPersonMessages(): StopQueueMark
   notice(content: string, addressed?: string): Promise<void>
+  /** Shows a notice that asks nothing of the model and wakes no idle session. */
+  status(content: string): Promise<void>
 }
 
 export interface FollowResult {
@@ -1071,6 +1079,16 @@ export function createChannelDelivery(input: {
         }
       })
     },
+    status(content) {
+      return queued(async () => {
+        if (input.stopping?.() === true) return
+        if (input.notifier.card !== undefined) {
+          await input.notifier.card({ content, status: true })
+        } else {
+          await input.notifier.notification({ content, status: true })
+        }
+      })
+    },
     inbox() {
       return [...inbox]
     },
@@ -1231,6 +1249,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         })
   const showNotice = (content: string, addressed?: string): Promise<void> =>
     shuttingDown ? Promise.resolve() : delivery.notice(content, addressed)
+  const showStatus = (content: string): Promise<void> =>
+    shuttingDown ? Promise.resolve() : delivery.status(content)
   const handoffFile =
     options.handoffPid === undefined
       ? undefined
@@ -1677,10 +1697,12 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
 
   const inboundOutage = inboundUnavailable(
     (outage) => {
-      const { line, told } = INBOUND_UNAVAILABLE_LINES[outage.kind]
+      const { line, told, wakes } = INBOUND_UNAVAILABLE_LINES[outage.kind]
       const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT)
       sessionStderr(line(outage.why, retrying))
-      showNotice(inboundUnavailableNoticeText(outage, retrying)).catch((noticeError: unknown) => {
+      const text = inboundUnavailableNoticeText(outage, retrying)
+      const shown = wakes ? showNotice(text) : showStatus(text)
+      shown.catch((noticeError: unknown) => {
         sessionStderr(
           `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
         )
@@ -1688,9 +1710,11 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     },
     {
       restored: ({ kind }) => {
-        const { line, told } = INBOUND_RESTORED_LINES[kind]
+        const { line, told, wakes } = INBOUND_RESTORED_LINES[kind]
         sessionStderr(line)
-        showNotice(inboundRestoredNoticeText(kind)).catch((noticeError: unknown) => {
+        const text = inboundRestoredNoticeText(kind)
+        const shown = wakes ? showNotice(text) : showStatus(text)
+        shown.catch((noticeError: unknown) => {
           sessionStderr(
             `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
           )

@@ -11,6 +11,8 @@ export interface CodexInboxItem {
   readonly dispatchMessageId?: string
   readonly cardDispatchMessageId?: string
   readonly take?: TakenMessage
+  /** True for a status line, which only the `PostToolUse` hook takes and no sweep queues. */
+  readonly status?: true
 }
 
 export type CodexInboxTaker = "hook" | "server"
@@ -104,7 +106,7 @@ export async function takeInbox(
   await mkdir(destination, { recursive: true, mode: 0o700 })
   const taken: { name: string; item: CodexInboxItem }[] = []
   for (const name of names) {
-    if (maxContextBytes !== undefined) {
+    if (maxContextBytes !== undefined || taker === "server") {
       let waitingItem: unknown
       try {
         waitingItem = JSON.parse(await readFile(join(waiting, name), "utf8"))
@@ -112,8 +114,11 @@ export async function takeInbox(
         continue
       }
       if (typeof (waitingItem as CodexInboxItem | null)?.content !== "string") continue
-      const items = [...taken.map(({ item }) => item), waitingItem as CodexInboxItem]
-      if (Buffer.byteLength(inboxContext(items)) > maxContextBytes) break
+      if (taker === "server" && (waitingItem as CodexInboxItem).status === true) continue
+      if (maxContextBytes !== undefined) {
+        const items = [...taken.map(({ item }) => item), waitingItem as CodexInboxItem]
+        if (Buffer.byteLength(inboxContext(items)) > maxContextBytes) break
+      }
     }
     try {
       await rename(join(waiting, name), join(destination, name))

@@ -115,6 +115,10 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
           "the Codex session changed while its transcript was being read; the message is sent again",
         )
       }
+      if (item.status === true) {
+        await putInbox(options.inboxDirectory(options.sessionId()), item)
+        return
+      }
       if (!running) {
         await options.queue(item)
         return
