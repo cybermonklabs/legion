@@ -74,13 +74,33 @@ func TestWorkspaceInitProvisionsTheTaskCopyAtItsRevision(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(taskDir, "later.txt")); !os.IsNotExist(err) {
 		t.Errorf("task copy includes a file from the newer branch tip: %v", err)
 	}
-	args[len(args)-1] = strings.Repeat("f", 40)
-	args[len(args)-3] = "legion/LEGION-42.missing"
-	if code, _, stderr := v.answered(t, "pod workspace init with a missing revision", args); code == 0 {
-		t.Errorf("workspace-init accepted a missing revision: %s", stderr)
-	}
-	if _, err := os.Stat(issueDir + ".missing"); !os.IsNotExist(err) {
-		t.Errorf("workspace-init left a copy for the missing revision: %v", err)
+	t.Run("missing revision", func(t *testing.T) {
+		missing := strings.Repeat("f", 40)
+		args := append(v.args(issue), "--task-branch", "legion/LEGION-42.missing", "--task-revision", missing)
+		code, _, stderr := v.answered(t, "pod workspace init with a missing revision", args)
+		if code != workspace.InitExitOutsideVolume || !strings.Contains(stderr, missing) {
+			t.Errorf("workspace-init with a missing revision exited %d: %s; want exit %d naming %s", code, stderr, workspace.InitExitOutsideVolume, missing)
+		}
+		if _, err := os.Stat(issueDir + ".missing"); !os.IsNotExist(err) {
+			t.Errorf("workspace-init left a copy for the missing revision: %v", err)
+		}
+	})
+	for _, fetch := range []struct {
+		name, said string
+		code       int
+	}{
+		{"failed task branch fetch from GitHub", "fatal: unable to access 'https://github.com/acme/widgets/': The requested URL returned error: 503", workspace.InitExitOutsideVolume},
+		{"failed task branch fetch for an unknown cause", "error: the task branch fetch failed here", 1},
+	} {
+		t.Run(fetch.name, func(t *testing.T) {
+			v.env["PATH"] = v.bin + string(filepath.ListSeparator) + v.env["PATH"]
+			v.env["WINIT_FAIL_TASK_FETCH"] = fetch.said
+			args := append(v.args(issue), "--task-branch", "legion/LEGION-42.unfilled", "--task-revision", at)
+			code, _, stderr := v.answered(t, "pod workspace init with a failed task branch fetch", args)
+			if code != fetch.code || !strings.Contains(stderr, fetch.said) {
+				t.Errorf("workspace-init with a failed task branch fetch exited %d: %s; want exit %d with the fetch error %q", code, stderr, fetch.code, fetch.said)
+			}
+		})
 	}
 	gitHub.TokensPresented(t, provisionToken)
 }
@@ -94,6 +114,10 @@ if [ -n "$WINIT_CUT_CHECKOUT" ] && [ "$1 $2" = "sparse reset" ]; then
 fi
 if [ -n "$WINIT_FAIL_FSMONITOR" ] && [ "$1 $2 $3 $4" = "config set --repo fsmonitor.backend" ]; then
 	printf '%s\n' "$WINIT_FAIL_FSMONITOR" >&2
+	exit 1
+fi
+if [ -n "$WINIT_FAIL_TASK_FETCH" ] && [ "$1 $2 $3 $4 $5" = "git fetch --remote origin --branch" ]; then
+	printf '%s\n' "$WINIT_FAIL_TASK_FETCH" >&2
 	exit 1
 fi
 PATH="${PATH#*:}" WINIT_GIT_STARTER=jj exec "$WINIT_REAL_JJ" ${pin:+"$pin"} "$@"
@@ -193,24 +217,25 @@ func newIssueVolume(t *testing.T) *issueVolume {
 	}
 	v.proc.standardLog = false
 	v.env = map[string]string{
-		"PATH":                 bin + string(filepath.ListSeparator) + os.Getenv("PATH"),
-		"TMPDIR":               tmp,
-		"WINIT_REAL_JJ":        realJJ,
-		"WINIT_REAL_GIT":       realGit,
-		"WINIT_REMOTE":         filepath.Join(dir, "no-remote.git"),
-		"WINIT_JJ_LOG":         v.jjLog,
-		"WINIT_CREDENTIAL_LOG": v.credentialLog,
-		"WINIT_FETCH_FAILURES": "",
-		"WINIT_FETCH_SLEEP":    "",
-		"WINIT_CUT_CHECKOUT":   "",
-		"WINIT_FAIL_FSMONITOR": "",
-		"WINIT_GIT_CONFIG_LOG": "",
-		"WINIT_GIT_STARTER":    "",
-		"WATCHMAN_SOCK":        filepath.Join(dir, "no-watchman.sock"),
-		"JJ_USER":              "Legion test",
-		"JJ_EMAIL":             "legion-test@example.invalid",
-		"XDG_CONFIG_HOME":      filepath.Join(dir, "config"),
-		"JJ_CONFIG":            filepath.Join(dir, "no-user-config.toml"),
+		"PATH":                  bin + string(filepath.ListSeparator) + os.Getenv("PATH"),
+		"TMPDIR":                tmp,
+		"WINIT_REAL_JJ":         realJJ,
+		"WINIT_REAL_GIT":        realGit,
+		"WINIT_REMOTE":          filepath.Join(dir, "no-remote.git"),
+		"WINIT_JJ_LOG":          v.jjLog,
+		"WINIT_CREDENTIAL_LOG":  v.credentialLog,
+		"WINIT_FETCH_FAILURES":  "",
+		"WINIT_FETCH_SLEEP":     "",
+		"WINIT_CUT_CHECKOUT":    "",
+		"WINIT_FAIL_FSMONITOR":  "",
+		"WINIT_FAIL_TASK_FETCH": "",
+		"WINIT_GIT_CONFIG_LOG":  "",
+		"WINIT_GIT_STARTER":     "",
+		"WATCHMAN_SOCK":         filepath.Join(dir, "no-watchman.sock"),
+		"JJ_USER":               "Legion test",
+		"JJ_EMAIL":              "legion-test@example.invalid",
+		"XDG_CONFIG_HOME":       filepath.Join(dir, "config"),
+		"JJ_CONFIG":             filepath.Join(dir, "no-user-config.toml"),
 	}
 	return v
 }

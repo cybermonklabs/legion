@@ -12,8 +12,8 @@ judge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(judge)
 
 ISSUE_COPY = '/legion/workspaces/tmux/tmux/place-1'
-ISSUE_SANDBOX = 'legion-place-place-1'
-TASK_SANDBOX = 'legion-place-place-1-pod-01234567890123456789abcd'
+ISSUE_SANDBOX = 'sandbox-owner-of-the-issue'
+TASK_SANDBOX = 'sandbox-owner-of-task-d'
 WORKTREE_COPY = ISSUE_COPY + '.place-1-task-b-0123456789ab'
 POD_COPY = ISSUE_COPY + '.place-1-task-d-abcdef012345'
 POD_BRANCH = 'legion/PLACE-1.place-1-task-d-abcdef012345'
@@ -75,6 +75,11 @@ class PlacementTest(unittest.TestCase):
         data = observations()
         data['sandboxes'].append('unexpected-sandbox')
         self.assertEqual(judge.workspace_failures(data), {'resources'})
+        data = observations()
+        stray_owner = 'sandbox-owner-of-a-stray-pod'
+        data['sandboxes'].append(stray_owner)
+        data['pods']['stray-uid'] = {'sandbox': stray_owner, 'directories': [ISSUE_COPY], 'task_branch': ''}
+        self.assertEqual(judge.workspace_failures(data), {'resources'})
         for pod in ('issue-uid', 'task-uid'):
             with self.subTest(pod=pod):
                 data = observations()
@@ -83,6 +88,12 @@ class PlacementTest(unittest.TestCase):
         data = observations()
         data['pods']['task-uid']['directories'].remove(ISSUE_COPY)
         self.assertEqual(judge.workspace_failures(data), {'resources'})
+
+    def test_task_pod_requires_its_own_sandbox(self):
+        data = observations()
+        data['pods']['task-uid']['sandbox'] = ISSUE_SANDBOX
+        data['sandboxes'].remove(TASK_SANDBOX)
+        self.assertEqual(judge.workspace_failures(data), {'d-placement', 'resources'})
 
     def test_pod_init_must_name_the_binding_branch(self):
         data = observations()
@@ -105,6 +116,9 @@ class PlacementTest(unittest.TestCase):
                 data = observations(control)
                 data['pods']['issue-uid']['directories'].append(ISSUE_COPY + '.extra')
                 self.assertEqual(judge.workspace_failures(data, control), {control, 'resources'})
+                data = observations(control)
+                data['processes'][{'b-placement': 'b', 'd-placement': 'd'}[control]]['cwd'] = '/legion/workspaces/tmux/tmux'
+                self.assertEqual(judge.workspace_failures(data, control), {control, 'control-fallback'})
                 self.assertNotEqual(judge.workspace_failures(observations(), control), {control})
 
     def test_missing_evidence_is_unknown_even_with_a_correct_control_failure(self):
@@ -122,10 +136,10 @@ class PlacementTest(unittest.TestCase):
                 judge.workspace_failures(data, 'b-placement')
 
     def test_cli_verdict_and_exit_status(self):
-        for control in ('b-placement', 'd-placement', None):
+        for arm, control in (('drop-worktree', 'b-placement'), ('drop-pod', 'd-placement'), ('placed', None)):
             accepted = observations(control)
             collateral = observations(control)
-            collateral['sandboxes'].append('unexpected-sandbox')
+            collateral['sandboxes'].append('sandbox-owner-of-nothing')
             missing = observations(control)
             del missing['processes']['issue']
             reject = ['--reject', control] if control else []
@@ -133,10 +147,10 @@ class PlacementTest(unittest.TestCase):
                 with self.subTest(control=control, verdict=verdict), tempfile.TemporaryDirectory() as temp:
                     path = Path(temp) / 'observations.json'
                     path.write_text(json.dumps(data))
-                    result = subprocess.run([sys.executable, '-B', str(JUDGE), str(path), *reject],
+                    result = subprocess.run([sys.executable, '-B', str(JUDGE), str(path), '--arm', arm, *reject],
                                             capture_output=True, text=True, check=False)
                     self.assertEqual(result.returncode, status, result.stdout + result.stderr)
-                    self.assertTrue(result.stdout.startswith(verdict + ' '), result.stdout)
+                    self.assertTrue(result.stdout.startswith(f'{verdict} {arm}: '), result.stdout)
 
 
 if __name__ == '__main__':

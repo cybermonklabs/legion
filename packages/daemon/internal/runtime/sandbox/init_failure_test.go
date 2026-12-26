@@ -265,6 +265,35 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 		keeps(t, g, log, next(t, g), before, old.Sandbox.PodUID, true)
 	})
 
+	t.Run("task workspace init retry keeps its claim", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, nil, withOptions(kept))
+		spec := withTaskPlace(workerSpec(t), runtime.PlacePod, "review")
+		old := g.spawn(spec)
+		name := old.Sandbox.Name
+		before := g.sandbox(name)
+		claimName := issueClaimName(name)
+		if disk := podDiskSource(t, g.pod(name).Spec).PersistentVolumeClaim; !ownsKeptVolume(before) || disk == nil || disk.ClaimName != claimName {
+			t.Fatalf("task pod disk = %+v, want the task's kept claim %s", disk, claimName)
+		}
+		if err := g.r.Suspend(g.ctx, old); err != nil {
+			t.Fatal(err)
+		}
+		g.editPod(name, "the task pod store to see the failed init", status(corev1.PodPending, restarting(initContainer, initRestartGrace+1, workspace.InitExitOutsideVolume)))
+		g.clearActions()
+		spec.Generation = 2
+		retry := g.spawn(spec)
+		if retry.Sandbox.Name != name || retry.Sandbox.PodUID == old.Sandbox.PodUID {
+			t.Fatalf("retry = %+v, want a new pod in the task's Sandbox %s", retry.Sandbox, name)
+		}
+		if after := g.sandbox(name); after == nil || after.UID != before.UID || len(sandboxRemakes(g, name)) != 0 {
+			t.Fatalf("retry replaced the task's Sandbox %s, which owns kept claim %s", before.UID, claimName)
+		}
+		if disk := podDiskSource(t, g.pod(name).Spec).PersistentVolumeClaim; disk == nil || disk.ClaimName != claimName {
+			t.Fatalf("retry uses disk %+v, want the same task claim %s", disk, claimName)
+		}
+	})
+
 	for _, down := range takeDowns {
 		t.Run("workspace-init ended 1, and "+down.name+" took the pod down", func(t *testing.T) {
 			t.Parallel()

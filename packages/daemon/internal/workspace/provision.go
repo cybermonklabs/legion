@@ -539,6 +539,11 @@ func provisionTaskAt(ctx, checkout context.Context, run Runner, issue Workspace,
 		return Workspace{}, fmt.Errorf("the shared clone %s is not there; the working copy of branch %s is a workspace of it, which the issue's provisioning makes", task.Clone, branch)
 	}
 
+	if !restore {
+		if err := os.MkdirAll(filepath.Dir(task.Dir), 0o700); err != nil {
+			return Workspace{}, fmt.Errorf("create workspace parent: %w", err)
+		}
+	}
 	unlockCopy, err := lockTaskCopy(ctx, task.Dir, log)
 	if err != nil {
 		return Workspace{}, err
@@ -647,6 +652,9 @@ func fetchTaskBranch(ctx context.Context, run Runner, task Workspace, source Sou
 	result, runErr := runCommand(ctx, run, argv, credential.env, task.Clone)
 	result.Stderr = credential.scrub(result.Stderr)
 	_, err = checkedResult(argv, result, runErr)
+	if err != nil && runErr == nil && (result.TimedOut || gitOriginFailure(result.Stderr)) {
+		err = OutsideVolume(err)
+	}
 	return errors.Join(err, credential.remove())
 }
 
@@ -654,14 +662,12 @@ func registerAt(ctx context.Context, run Runner, task Workspace, at string) erro
 	if _, err := runCheckedOnClone(ctx, run, task.Clone, "git", "import"); err != nil {
 		return err
 	}
-	argv, err := onClone(task.Clone, "log", "-r", byCommitID(at), "--no-graph", "-T", "commit_id")
+	found, err := runCheckedOnClone(ctx, run, task.Clone, "log", "-r", "present("+byCommitID(at)+")", "--no-graph", "-T", "commit_id")
 	if err != nil {
 		return err
 	}
-	if found, err := runCommand(ctx, run, argv, nil, task.Clone); err != nil {
-		return runFailure(argv, found, err)
-	} else if found.ExitCode != 0 || strings.TrimSpace(found.Stdout) != at {
-		return fmt.Errorf("the working copy %s of %s is made at %s, which the shared clone %s does not hold after the fetch of %s", task.Dir, task.Bookmark, at, task.Clone, task.Bookmark)
+	if strings.TrimSpace(found.Stdout) != at {
+		return OutsideVolume(fmt.Errorf("the working copy %s of %s is made at %s, which the shared clone %s does not hold after the fetch of %s", task.Dir, task.Bookmark, at, task.Clone, task.Bookmark))
 	}
 	return registerWorkspace(ctx, run, task, at, nil)
 }

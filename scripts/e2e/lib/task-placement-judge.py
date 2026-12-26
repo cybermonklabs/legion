@@ -4,7 +4,6 @@ from pathlib import Path
 
 
 ISSUE_COPY = '/legion/workspaces/tmux/tmux/place-1'
-ISSUE_SANDBOX = 'legion-place-place-1'
 
 
 class Unknown(ValueError):
@@ -43,7 +42,7 @@ def workspace_failures(row, control=None):
         raise Unknown('invalid Sandbox listing')
 
     inventory = {}
-    task_sandboxes = []
+    issue_pods, task_pods = [], []
     for uid in pods:
         pod = require(pods, uid, dict)
         owner = require(pod, 'sandbox')
@@ -53,25 +52,31 @@ def workspace_failures(row, control=None):
         branch = pod.get('task_branch')
         if type(branch) is not str:
             raise Unknown(f'missing or invalid workspace-init task branch for pod {uid}')
-        if owner != ISSUE_SANDBOX and branch == pod_branch:
-            task_sandboxes.append(owner)
+        if not branch:
+            issue_pods.append(uid)
+        elif branch == pod_branch:
+            task_pods.append(uid)
         inventory[uid] = (owner, set(dirs))
-    task_sandbox = task_sandboxes[0] if len(task_sandboxes) == 1 else None
 
     for proc in (issue, b, d):
         check_process(proc)
         if proc['pod'] not in inventory:
             raise Unknown(f"no workspace listing for process pod {proc['pod']}")
 
-    def at(proc, sandbox, cwd):
-        return inventory[proc['pod']][0] == sandbox and proc['cwd'] == cwd
+    issue_pod = issue['pod'] if issue['pod'] in issue_pods else (issue_pods[0] if len(issue_pods) == 1 else None)
+    task_pod = task_pods[0] if len(task_pods) == 1 else None
+    if task_pod is not None and issue_pod is not None and inventory[task_pod][0] == inventory[issue_pod][0]:
+        task_pod = None
+
+    def at(proc, pod, cwd):
+        return proc['pod'] == pod and proc['cwd'] == cwd
 
     failures = set()
-    if not at(issue, ISSUE_SANDBOX, ISSUE_COPY):
+    if not at(issue, issue_pod, ISSUE_COPY):
         failures.add('issue-placement')
-    if not at(b, ISSUE_SANDBOX, worktree_copy):
+    if not at(b, issue_pod, worktree_copy):
         failures.add('b-placement')
-    if not at(d, task_sandbox, pod_copy):
+    if not at(d, task_pod, pod_copy):
         failures.add('d-placement')
     if not all(proc['alive'] for proc in (issue, b, d)):
         failures.add('agents-running')
@@ -79,21 +84,18 @@ def workspace_failures(row, control=None):
         failures.add('workspace-environment')
 
     parents = {'/legion/workspaces/tmux', '/legion/workspaces/tmux/tmux'}
-    expected = {ISSUE_SANDBOX: parents | {ISSUE_COPY}}
+    expected = {issue_pod: parents | {ISSUE_COPY}}
     if control != 'b-placement':
-        expected[ISSUE_SANDBOX].add(worktree_copy)
+        expected[issue_pod].add(worktree_copy)
     if control != 'd-placement':
-        if task_sandbox is None:
-            failures.add('resources')
-        else:
-            expected[task_sandbox] = parents | {ISSUE_COPY, pod_copy}
-    if (sorted(sandboxes) != sorted(expected) or
-            sorted(owner for owner, _ in inventory.values()) != sorted(expected) or
-            any(expected.get(owner) != dirs for owner, dirs in inventory.values())):
+        expected[task_pod] = parents | {ISSUE_COPY, pod_copy}
+    if (inventory.keys() != expected.keys() or
+            any(inventory[uid][1] != dirs for uid, dirs in expected.items()) or
+            sorted(sandboxes) != sorted(owner for owner, _ in inventory.values())):
         failures.add('resources')
 
     dropped = {'b-placement': b, 'd-placement': d}.get(control)
-    if dropped is not None and not at(dropped, ISSUE_SANDBOX, ISSUE_COPY):
+    if dropped is not None and not at(dropped, issue_pod, ISSUE_COPY):
         failures.add('control-fallback')
     return failures
 
@@ -101,9 +103,10 @@ def workspace_failures(row, control=None):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('observations', type=Path)
+    parser.add_argument('--arm', required=True)
     parser.add_argument('--reject', choices=('b-placement', 'd-placement'))
     args = parser.parse_args()
-    arm = args.observations.stem
+    arm = args.arm
     try:
         row = json.loads(args.observations.read_text())
         failures = workspace_failures(row, args.reject)

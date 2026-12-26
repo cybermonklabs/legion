@@ -219,8 +219,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
   The task brief names the working copy and the exact checkout it should use.
-  A launch that names a task's place starts its process in that task's own working copy, which the runtime finds, or makes at the launch's revision, and `LEGION_WORKSPACE` still names the issue's.
-  A tmux deployment refuses a launch whose binding requires a pod, even if it accepted the task before an edit changed a later attempt's placement. A relaunch still uses the binding of its own attempt.
+  Every role gets the issue's working copy as `LEGION_WORKSPACE`. A task's own copy is a sibling named for its branch.
+  A launch that places its task in a working copy or pod of its own starts its process in that task's copy, which the runtime finds or makes at the launch's revision.
+  A tmux deployment refuses a launch whose binding requires a pod, even if it accepted the task before an edit changed a later attempt's placement. A relaunch still uses its own attempt's binding.
   In a virtual pod, secondary tasks' working copies live on the issue volume and the issue's working copy uses the virtual path.
   The daemon's delivery of a task changes no working copy.
   Before delivery, a launch can provision the issue's working copy: on tmux the daemon does (`provisionIn` in `internal/daemon/outbox.go`), and under Kubernetes the pod's `workspace-init` does.

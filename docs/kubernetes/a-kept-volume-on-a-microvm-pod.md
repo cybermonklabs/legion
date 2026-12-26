@@ -139,6 +139,8 @@ A reset loses all the work on the volume that no role pushed.
   the repository cache, a cache request that refuses or does not answer, or a transfer or ref
   listing from GitHub that fails.
 
+- A task's revision that the shared clone does not hold after the fetch of the task's branch.
+
 - A refusal while restoring a running task's working copy, such as a conflicting local bookmark or an incomplete checkout that Jujutsu cannot finish.
 
 Exit 2 is the usage error of every `legion` command.

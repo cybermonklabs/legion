@@ -91,7 +91,7 @@ run_arm() {
   cp "$result" "$arm_evidence/observations.json"
 
   begin "$arm-judge"
-  python3 -B "$lib/task-placement-judge.py" "$arm_evidence/observations.json" "$@"
+  python3 -B "$lib/task-placement-judge.py" "$arm_evidence/observations.json" --arm "$arm" "$@"
   begin "$arm-teardown"
   kind_sandbox_teardown 0 "$arm_evidence"
   clusters=$("$kind_bin" get clusters) || fail "could not verify deletion of cluster $kind_cluster"
