@@ -44,6 +44,46 @@ case "$1" in
     emit '--- FAIL: TestTarget (0.00s)' "    --- $run: TestTarget/run (0.00s)" \
       "    --- $split: TestTarget/split (0.00s)" FAIL
     exit 1 ;;
+  guest_*)
+    parent=TestTarget outer=FAIL guest_status=1 run=FAIL split=FAIL
+    invocation=${LEGION_GO_CONTROL_GUEST_LOG%/*}
+    invocation=${invocation##*/}
+    case $1 in
+      guest_clean) outer=PASS; guest_status=0; run=PASS; split=PASS ;;
+      guest_sibling) run=PASS ;;
+      guest_skip) run=SKIP ;;
+      guest_wrong_parent) parent=TestOther ;;
+      guest_unfinished_outer) outer= ;;
+      guest_bad_status) guest_status=125 ;;
+      guest_stale) invocation=old-invocation ;;
+    esac
+    emit '=== RUN   TestTarget'
+    if [[ $1 == guest_duplicate_parent ]]; then emit '=== RUN   TestTarget'; fi
+    case $1 in
+      guest_launch|guest_absent)
+        if [[ $1 == guest_launch ]]; then : >"${LEGION_GO_CONTROL_GUEST_LOG:?}"; fi
+        # Quoted guest output in the outer report is not evidence.
+        printf '%s\n' '=== RUN   TestTarget/run' 'fixture fault' '--- FAIL: TestTarget/run (0.00s)'
+        emit '--- FAIL: TestTarget (0.00s)' FAIL
+        exit 1 ;;
+    esac
+    {
+      printf 'legion-control-guest\t%s\t%s\t%s\n' "$invocation" "$parent" "$guest_status"
+      if [[ $1 == guest_forged ]]; then
+        printf '%s\n' '=== RUN   TestTarget/run' 'fixture fault' '--- FAIL: TestTarget/run (0.00s)' FAIL
+      else
+        emit "=== RUN   $parent" "=== RUN   $parent/run" "=== RUN   $parent/split"
+        if [[ $split == FAIL ]]; then emit 'fixture fault'; fi
+        emit "=== NAME  $parent/run"
+        if [[ $run == FAIL ]]; then emit 'fixture fault'; fi
+        emit "--- $run: $parent/run (0.00s)" "--- $split: $parent/split (0.00s)" \
+          "--- ${outer:-FAIL}: $parent (0.00s)" "${outer:-FAIL}"
+      fi
+      if [[ $1 != guest_truncated ]]; then printf '%s\n' legion-control-guest-end; fi
+      if [[ $1 == guest_trailing ]]; then printf '%s\n' 'unexpected report data'; fi
+    } >"${LEGION_GO_CONTROL_GUEST_LOG:?}"
+    if [[ -n $outer ]]; then emit "--- $outer: TestTarget (0.00s)" "$outer"; fi
+    exit "$((guest_status != 0))" ;;
   crash_after_witness)
     emit '=== RUN   TestTarget' 'fixture fault' '--- FAIL: TestTarget (0.00s)'
     printf '%s\n' 'panic: test timed out after 1s'
@@ -70,6 +110,20 @@ check() {
   printf 'fixture %s: %s\n' "$mode" "$want"
 }
 
+check guest_both 0 'caught the expected failure' 'fixture fault' $'=== RUN   TestTarget/run\n=== RUN   TestTarget/split'
+check guest_clean 1 'the test passed against the mutant' 'fixture fault' $'=== RUN   TestTarget/run\n=== RUN   TestTarget/split'
+check guest_sibling 1 'the test failed with another message' 'fixture fault' '=== RUN   TestTarget/run'
+check guest_skip 1 'UNKNOWN: the mutant run did not complete every required test' 'fixture fault' '=== RUN   TestTarget/run'
+check guest_launch 1 'UNKNOWN: invalid or incomplete guest test report' 'fixture fault' '=== RUN   TestTarget/run'
+check guest_absent 1 'UNKNOWN: the run executed no test' 'fixture fault' '=== RUN   TestTarget/run'
+check guest_forged 1 'UNKNOWN: invalid or incomplete guest test report' 'fixture fault' '=== RUN   TestTarget/run'
+check guest_wrong_parent 1 'UNKNOWN: invalid or incomplete guest test report' 'fixture fault' '=== RUN   TestTarget/run'
+check guest_truncated 1 'UNKNOWN: invalid or incomplete guest test report' 'fixture fault' '=== RUN   TestTarget/run'
+check guest_unfinished_outer 1 'UNKNOWN: invalid or incomplete guest test report' 'fixture fault' '=== RUN   TestTarget/run'
+check guest_bad_status 1 'UNKNOWN: invalid or incomplete guest test report' 'fixture fault' '=== RUN   TestTarget/run'
+check guest_duplicate_parent 1 'UNKNOWN: invalid or incomplete guest test report' 'fixture fault' '=== RUN   TestTarget/run'
+check guest_trailing 1 'UNKNOWN: invalid or incomplete guest test report' 'fixture fault' '=== RUN   TestTarget/run'
+check guest_stale 1 'UNKNOWN: invalid or incomplete guest test report' 'fixture fault' '=== RUN   TestTarget/run'
 check sibling_only 1 'the test failed with another message' 'fixture fault' '=== RUN   TestTarget/run'
 check sibling_assertion 1 'the test failed with another message' 'fixture fault' '=== RUN   TestTarget/run'
 check incomplete 1 'UNKNOWN: the mutant run did not complete every required test' 'fixture fault' '=== RUN   TestTarget/run'

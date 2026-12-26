@@ -8,7 +8,6 @@
 package credentialtest
 
 import (
-	"bytes"
 	"context"
 	"io"
 	"os"
@@ -36,9 +35,11 @@ type File struct {
 // Run copies the guest test executable and its files into the declared image,
 // creates a non-root tool account, then runs the matching top-level test as root. The guest
 // gets the account name in LEGION_TEST_TOOL_USER and switches only its tool to
-// that account. A skipped, missing, or failing guest test fails the outer test.
-func Run(t *testing.T, guest string, files []File, env ...string) {
+// that account. Each name in leaves is relative to the top-level test and must
+// start and pass; a skipped, missing, or failing guest case fails the outer test.
+func Run(t *testing.T, guest string, leaves []string, files []File, env ...string) {
 	t.Helper()
+	report := openGuestReport(t)
 	image := os.Getenv("LEGION_TEST_CREDENTIAL_IMAGE")
 	if image == "" {
 		if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
@@ -86,14 +87,9 @@ func Run(t *testing.T, guest string, files []File, env ...string) {
 	ctx, stop := context.WithTimeout(t.Context(), 6*time.Minute)
 	defer stop()
 	args := append([]string{"env", "-i", "PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=/root", "LEGION_TEST_TOOL_USER=" + toolUser}, env...)
-	args = append(args, executable, "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.v", "-test.count=1", "-test.timeout=5m", "-test.paniconexit0")
+	args = append(args, executable, "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.v=test2json", "-test.count=1", "-test.timeout=5m", "-test.paniconexit0")
 	code, out = run(t, ctx, ctr, args, tcexec.WithWorkingDir(GuestDir))
-	if _, err := os.Stdout.Write(out); err != nil {
-		t.Fatalf("print the credential scenario output: %v", err)
-	}
-	if code != 0 || !bytes.Contains(out, []byte("\n--- PASS: "+t.Name()+" (")) || bytes.Contains(out, []byte("--- SKIP: ")) {
-		t.Fatalf("credential scenario %s failed or skipped in the container (exit %d)", t.Name(), code)
-	}
+	reportGuest(t, report, code, out, leaves)
 }
 
 func containerFile(t *testing.T, source, guestPath string, mode int64) testcontainers.ContainerFile {
