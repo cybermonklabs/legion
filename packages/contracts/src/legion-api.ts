@@ -274,6 +274,8 @@ const legionTaskView = z.object({
   role: nonEmptyString.optional(),
   agent: nonEmptyString.optional(),
   claim: nonEmptyString.optional(),
+  workerState: nonEmptyString.optional(),
+  lastMovedAt: timestamp.optional(),
   phaseEntry: z.number().int().nonnegative().optional(),
   givenEntry: z.number().int().nonnegative().optional(),
   phaseEntryRole: nonEmptyString.optional(),
@@ -704,6 +706,13 @@ const legionIssue = z.object({
     )
     .optional(),
   tasks: z.array(legionTaskView).optional(),
+  plan: z
+    .object({
+      document: nonEmptyString.optional(),
+      version: z.number().int().nonnegative().optional(),
+      source: nonEmptyString.optional(),
+    })
+    .optional(),
   podReleaseRecords: legionPodReleaseRecords.optional(),
 });
 
@@ -2166,8 +2175,16 @@ const ISSUE_RECORD_READS = [
   "phase",
   "completionPhase",
   "completionRetroReport",
+  "tree",
+  "goal",
+  "plan",
+  "plan.document",
+  "plan.version",
   "waits[].id",
   "tasks",
+  "tasks[].id",
+  "tasks[].lastMovedAt",
+  "tasks[].workerState",
   "tasks[].claim",
   "tasks[].state",
   "tasks[].wait",

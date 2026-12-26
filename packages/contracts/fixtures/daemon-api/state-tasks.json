@@ -158,7 +158,8 @@
           },
           "counts": {
             "pass": 3
-          }
+          },
+          "lastMovedAt": "2126-11-22T08:00:00Z"
         },
         {
           "id": "b",
@@ -192,7 +193,8 @@
           },
           "counts": {
             "pass": 0
-          }
+          },
+          "lastMovedAt": "2126-11-22T08:00:00Z"
         },
         {
           "id": "c",
@@ -230,7 +232,8 @@
           "phaseEntryRole": "implementer",
           "counts": {
             "pass": 0
-          }
+          },
+          "lastMovedAt": "2126-11-22T08:00:00Z"
         },
         {
           "id": "e",
@@ -246,9 +249,15 @@
           "holdReason": "escalated",
           "counts": {
             "pass": 0
-          }
+          },
+          "lastMovedAt": "2126-11-22T08:00:00Z"
         }
-      ]
+      ],
+      "plan": {
+        "document": "plan-tasks",
+        "version": 1,
+        "source": "owner"
+      }
     },
     "LEGION-209": {
       "key": "LEGION-209",
@@ -296,7 +305,11 @@
             "pass": 0
           }
         }
-      ]
+      ],
+      "plan": {
+        "version": 0,
+        "source": "default"
+      }
     }
   },
   "pendingStatusWrites": [],

@@ -85,6 +85,10 @@
       "types": "./src/daemon-client.ts",
       "bun": "./src/daemon-client.ts"
     },
+    "./goal-context": {
+      "types": "./src/goal-context.ts",
+      "bun": "./src/goal-context.ts"
+    },
     "./handoff-record": {
       "types": "./src/handoff-record.ts",
       "bun": "./src/handoff-record.ts"

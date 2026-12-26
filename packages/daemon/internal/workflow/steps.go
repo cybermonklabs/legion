@@ -270,6 +270,10 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end Step
 	if err != nil || !ok {
 		return false, err
 	}
+	endedAt := e.now()
+	if err := e.store.MarkRunEnded(ctx, tx, ended.Ref, endedAt); err != nil {
+		return false, err
+	}
 	write := identity(ended)
 	write.StepPullRequest = end.PullRequest
 	if write.StepPullRequest == nil {
@@ -278,7 +282,7 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end Step
 	if !ended.StartedAt.IsZero() {
 		write.StartedAt = new(ended.StartedAt)
 	}
-	write.EndedAt, write.Result, write.ReturnedTo = new(e.now()), new(string(end.Result)), end.ReturnedTo
+	write.EndedAt, write.Result, write.ReturnedTo = new(endedAt), new(string(end.Result)), end.ReturnedTo
 	if end.Report != "" {
 		write.Report = new(end.Report)
 	}
