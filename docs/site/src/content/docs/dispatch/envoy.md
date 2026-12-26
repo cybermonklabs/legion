@@ -202,8 +202,9 @@ CI observation store logs `github recorded` with
 `delivery`, `target_id`, `kind`, `repository`, `object_id`, `head_sha`, `status` and `conclusion`.
 A `check_run` or completed `check_suite` delivery that names no pull request (GitHub lists only
 open pull requests on a check run, so a run that ends or is rerun after its pull request merges
-names none) goes onto every record the listener already holds of that commit, under any spelling
-of the repository; it makes no record. Each record it changes logs one `github recorded` line with
+names none) and passes the shared CI record's verdict and suite filters goes onto every record
+the listener already holds of that commit, under any spelling of the repository; it makes no record.
+Each record it changes logs one `github recorded` line with
 the same fields, plus `number`, that record's pull request, and `held="true"`; a record that
 already holds the run changes nothing and logs no line, and a record past its bounds keeps none
 of it: its refusal logs `github ci record refused` (or `github ci suite record refused`), the line
@@ -337,7 +338,7 @@ It carries `id`, `issue_key` and `project` (the issue the record is about), `typ
 `changed` names each field the write stored, a field it stored as null among them: a default plan's first write names `artifact_id` and `version`, which it stores empty.
 So a reader learns each run's plan, when each run of a step started and ended, its result, and the step a failed or stopped run returned its task to (`returned_to`).
 A run's `attempt` is its place among the issue's runs of its task, step and kind as that write left them: a later write of another run of the same step can move it with no event of its own, so a reader that needs it current orders those runs by `generation`, then `started_at` (a run with none first), then `id`.
-The records wake no session, and a session's Envoy plugin shows them only to a Legion controller; a controller that wants them subscribes to `notifications.dispatch.record.<PROJECT>.<KEY>.>`.
+The records go to no route or claimant, and a session's Envoy plugin shows them only to a Legion controller; a controller that wants them subscribes to `notifications.dispatch.record.<PROJECT>.<KEY>.>` and receives cards that can start a turn.
 At an edge listener a session receives the records of the projects its token lists and no other, as it receives an issue's events.
 A shared listener serves a session that subscribes to them every project's records but a private project's that the session's broker token does not name: it refuses a topic of such a project, or a wildcard that reaches one.
 A record can reach a reader twice, since the outbox sends a failed send again, and the records of one run can arrive out of order, since each write's record is sent on its own: keep one copy per event `id`, and take a run's newest write by event `id`, which rises with the order the run's writes committed in.

@@ -7,7 +7,9 @@ sidebar:
 
 The merge bot records groups of ready pull-request heads, tests their exact combined tree and, in
 land mode, merges a passed group into the default branch itself, with no merge queue.
-Its GitHub reads run outside the merge-window evaluator's passes. Each repository has one mode:
+Its staging, landing and outcome reads run in its own loop.
+The merge-window evaluator also asks whether the bot would take a pull request, which can read GitHub for that pull request's own `ci` run.
+Each repository has one mode:
 
 - **Off** performs no merge-bot work.
 - **Print** records changed proposals, queue outcomes and failed-run causes. It creates no branch,
@@ -137,7 +139,7 @@ While stage, drain or land mode is active, the window uses the same head-check l
 strict success, so neutral and skipped runs do not count. Off and
 print modes leave the window's policy unchanged. Both exclude the window's check, by either name,
 `merge-window` or `Legion merge order`, and the bot's own `merge-bot` check: a run of App 5341240,
-which posts it only right before it merges, and a `merge-bot` that no rule pins to an App, which
+which posts success on it only right before it merges, and failure when it revokes or sweeps an unused success, and a `merge-bot` that no rule pins to an App, which
 that run satisfies. A `merge-bot` that the rules take from another App is a check the bot does
 not post, and it counts as any other required check. For each required check,
 every App named by the rules (`integration_id` in `/rules/branches/{branch}`) must report a passing
@@ -172,13 +174,14 @@ request is not ready. A parameter the rule does not enforce, and an approval tha
 answer before the checks.
 
 In every mode but off, the window judges each open pull request that is not a draft and lands on
-the default branch, approved or not, and its reconcile reads each of them, so a push, a draft
-change or a close whose event was lost reaches the verdict at the next pass. A pull request holds
-others by its rank only while the bot would take it at its current head: every fact of this
-section holds there, and the bot did not exclude that head. A member of a group the bot tests or
-merges holds a conflicting pull request at any rank, since it merges first. A fact of the bot's
-that the window cannot read, such as an issue's results or design gate whose read failed, leaves
-each verdict it could change not judged. The groups the bot records hold, as members or left
+the default branch, approved or not.
+With the event feed connected, intervening reconcile passes can read only owed repairs.
+A lost push, draft change or close can wait for the periodic whole-repository read; a recorded event gap or base move can trigger that read sooner.
+A pull request holds others by its rank while it is queued or the bot would take it at its current head.
+For an unqueued head, every fact of this section holds and the bot did not exclude it.
+A member of a group the bot tests or merges holds a conflicting pull request at any rank, since it merges first.
+A fact of the bot's that the window cannot read, such as an issue's results or design gate whose read failed, leaves each verdict it could change not judged.
+The groups the bot records hold, as members or left
 out, only the pull requests that are not drafts and that are queued, hold the approval evidence of
 the repository's mode (a standing approval, or a run of the approval check) or have that evidence
 unread (`mergewindow.ApprovalSubject`).
@@ -211,7 +214,7 @@ facts unread and the head out. These fixed reasons contain no private step, test
 If a standalone `Dispatch: KEY` line names no issue of the pull request's repository, because no issue has that key or the issue belongs to another repository, the bot leaves only that pull request out.
 The verdict is `dispatch_claim_unknown_issue` for both keys.
 Fix the issue key in the pull request body, or, for an issue of another repository, add the pull request's URL as an external link on the Dispatch issue (`dispatch issue-update --issue KEY --external-link URL`).
-A failed attribution read instead leaves the rank unread, because the bot cannot decide whether issue checks apply.
+A failed read of the pull request's issue claim instead leaves the rank unread, because the bot cannot decide whether issue checks apply.
 
 One exception holds while no check of the issue names branches (`branches`): a `before_merge`
 check that names no branch keeps no pull request out where its answer at the head is no result,

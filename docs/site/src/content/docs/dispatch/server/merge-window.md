@@ -73,8 +73,10 @@ It discards the observations and deletes the migration record in the same transa
 
 ### The `merge-window` check run
 
-The window counts an approval as GitHub counts it under rules that neither dismiss an approval on a push nor require an approval of the last push: an approving review GitHub has not dismissed counts at every later head, after an ordinary commit, a merge of the base or of another branch, a merge of three or more parents, and a rebase or force push alike.
-A review GitHub dismissed counts for nothing, and a writer's request for changes stands at every head until that writer approves or GitHub dismisses it.
+When approval is by review, the window counts it as GitHub counts it under rules that neither dismiss an approval on a push nor require an approval of the last push: an approving review GitHub has not dismissed counts at every later head, after an ordinary commit, a merge of the base or of another branch, a merge of three or more parents, and a rebase or force push alike.
+A review GitHub dismissed counts for nothing.
+In review approval mode, a writer's request for changes stands at every head until that writer approves or GitHub dismisses it.
+When the base's rules require the configured approval check, that check supplies approval instead.
 
 A pull request that is not in the merge queue waits while its merge would add a conflict to an entry that a queue read found in the queue at its head and that lands on the default branch, whatever that entry's rank, until that entry leaves the queue, and the check names that entry as the holder: the queue lands the entry first, so the pull request could not merge before it, and GitHub would only take it out of the queue later for the conflict.
 
@@ -83,7 +85,7 @@ A layer of a stack enters the queue only after every layer below it, and GitHub 
 A passing check at a shared head could let every pull request at that head enter GitHub's queue.
 A member keeps its own verdict if its stack is stale, or if strict head checks leave its readiness dependent on an unread queue place.
 The merge bot must not admit that member on a sibling's verdict.
-A queue cap reserves no place for a shared head whose check it cannot free.
+A queue cap charges no place to a shared head whose check fails for a member that keeps its own unread run; at any other shared head, a pull request that may already be in the queue still takes a place even when another member fails the head's check.
 A confirmed queued member still keeps the shared check successful during its stay, and the window's give-way rule still applies.
 
 An evaluator must run and reach its database and GitHub to replace an existing failure with a success.
