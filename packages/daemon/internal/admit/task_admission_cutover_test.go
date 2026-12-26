@@ -123,6 +123,88 @@ func TestTaskAdmissionWakesReturningMemberWithoutPositionalStart(t *testing.T) {
 	t.Run("only current runnable work in the same tree can return to a slot", testReturnedSlotAuthority)
 }
 
+func TestPendingAdmissionWaitsForTheRankedIssueAndReleasesARefusedCheckout(t *testing.T) {
+	const first, next = "LEGION-900", "LEGION-901"
+	for _, race := range []string{"locked ranked issue", "operator checkout"} {
+		t.Run(race, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedWaiting(t, pool, first, "A")
+			seedWaiting(t, pool, next, "B")
+			seedNoRankRoute(t, pool)
+			admission := quiet(t, 1)
+			admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+				return dispatch.WorkflowSnapshot{Issue: key, Project: testProject, Revision: 1,
+					Open: true, Labeled: true, Status: "todo", Admission: dispatch.WorkflowAdmission{Eligible: true}}, nil
+			}, func(string) {})
+			admission.UseTaskGrantFence(func(context.Context, string, int64) (bool, error) { return true, nil })
+			read := admission.ReadTaskAdmission(t.Context(), []string{first, next})
+			pass := func(ctx context.Context) {
+				t.Helper()
+				if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := admission.Apply(ctx, tx, intake.ControllerTick{})
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pending := func() []record.SlotReservation {
+				t.Helper()
+				rows, err := store.ReadOnly(t.Context(), pool, "read pending admission slots", record.NewStore().SlotReservations)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return rows
+			}
+			if race == "locked ranked issue" {
+				tx, err := pool.Begin(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = tx.Rollback(t.Context()) })
+				if _, err := tx.Exec(t.Context(), `select key from issues where key = $1 for update`, first); err != nil {
+					t.Fatal(err)
+				}
+				pass(read)
+				if rows := pending(); len(rows) != 0 {
+					t.Fatalf("the later candidate reserved the last slot while the ranked issue was locked: %+v", rows)
+				}
+				if err := tx.Rollback(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				pass(read)
+				if rows := pending(); len(rows) != 1 || rows[0].Issue != first {
+					t.Fatalf("reservation after unlocking the ranked issue = %+v, want %s", rows, first)
+				}
+				return
+			}
+			pass(read)
+			original := pending()
+			if len(original) != 1 || original[0].Issue != first {
+				t.Fatalf("initial reservation = %+v, want %s", original, first)
+			}
+			if _, err := pool.Exec(t.Context(), `insert into tree_lifecycles (project, tree, epoch, authority)
+				values ('legion', $1, 1, 'operator')`, first); err != nil {
+				t.Fatal(err)
+			}
+			checked, err := admission.ReadTaskGrantChecks(read, original)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pass(checked)
+			rows := pending()
+			if len(rows) != 1 || rows[0].Issue != next || rows[0].Index != original[0].Index {
+				t.Fatalf("reservation after workflow checkout refusal = %+v, want %s at index %d", rows, next, original[0].Index)
+			}
+			checked, err = admission.ReadTaskGrantChecks(read, rows)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pass(checked)
+			assertSlots(t, pool, []record.Slot{rows[0].Slot})
+		})
+	}
+}
+
 func testReturnedSlotAuthority(t *testing.T) {
 	const root, member = "LEGION-900", "LEGION-901"
 	for _, tc := range []struct {
@@ -270,6 +352,12 @@ func testReturnedSlotAuthority(t *testing.T) {
 			if wantPending && (reservations[0].ID == "" || reservations[0].Issue != member ||
 				reservations[0].Revision != tc.revision || reservations[0].Index != 1) {
 				t.Fatalf("reserved the wrong issue, revision or index: %+v", reservations[0])
+			}
+			if wantPending {
+				runPass(ctx)
+				if owed, paid, _ := admission.OwedPasses(); owed <= paid {
+					t.Errorf("a tick paid the unchecked reservation: owed %d, paid %d", owed, paid)
+				}
 			}
 			ctx, err = admission.ReadTaskGrantChecks(ctx, reservations)
 			if err != nil {

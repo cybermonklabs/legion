@@ -2300,6 +2300,14 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if a.cap <= 0 {
 		return 0, released, nil
 	}
+	defer func() {
+		for _, reservation := range pending {
+			if reservation.Project == a.project {
+				a.fact.owes = true
+				break
+			}
+		}
+	}()
 	waits := a.readWaits()
 	if !facts.RankCurrent && !facts.RankFallback {
 		waits.stop(judgement.line[len(rankedAdmissionPrefix(judgement.line, facts.RankRanked)):])
@@ -2413,20 +2421,35 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			} else if takes && canonical && a.taskGrantCurrent != nil {
 				read, _ := knownTaskAdmission(ctx, issue)
 				if read.err == nil && !(candidate.Kind == record.LineQueuedRoot && store.InAdmission(ctx) && issue.MembersOwed) {
+					if candidate.Kind == record.LineQueuedRoot {
+						reason, err := a.reserveTreeHold(ctx, tx, issue)
+						if err != nil {
+							return admitted, released, err
+						}
+						if reason != "" {
+							moves.pass(candidate, place, reason)
+							continue
+						}
+					}
 					stands, err := lockIssueForAdmission(ctx, tx, issue)
 					if err != nil {
 						return admitted, released, err
 					}
-					if stands {
-						slot := record.Slot{Issue: issue.Key, Index: nextSlotIndex(pending.withSlots(slots)), AdmittedAt: a.now()}
-						r, err := a.store.ReserveAdmissionSlot(ctx, tx, issue, slot, read.revision)
-						if err != nil {
-							return admitted, released, err
-						}
-						pending[issue.Key] = r
-						held.Add(issue)
-						a.fact.owes, a.fact.wrote = true, true
+					if !stands {
+						a.fact.owes = true
+						moves.pass(candidate, place, record.PassedHeldKey)
+						waits.stop(line[at:])
+						stopped = true
+						break
 					}
+					slot := record.Slot{Issue: issue.Key, Index: nextSlotIndex(pending.withSlots(slots)), AdmittedAt: a.now()}
+					r, err := a.store.ReserveAdmissionSlot(ctx, tx, issue, slot, read.revision)
+					if err != nil {
+						return admitted, released, err
+					}
+					pending[issue.Key] = r
+					held.Add(issue)
+					a.fact.wrote = true
 					moves.pass(candidate, place, record.PassedHeldKey)
 					continue
 				}
@@ -2443,6 +2466,14 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 				lifecycle, err := a.store.OpenTreeLifecycle(ctx, tx, project, issue.Tree, treelifecycle.AuthorityWorkflow)
 				if err != nil {
+					if reserved && (errors.Is(err, treelifecycle.ErrCleanupReserved) || errors.Is(err, treelifecycle.ErrAuthorityHeld)) {
+						if err := a.store.ReleaseAdmissionReservation(ctx, tx, reservation); err != nil {
+							return admitted, released, err
+						}
+						delete(pending, issue.Key)
+						refused[issue.Key] = true
+						held = record.HoldersOf(issues, pending.withSlots(slots))
+					}
 					if errors.Is(err, treelifecycle.ErrCleanupReserved) {
 						a.log.Info("admission waits for tree cleanup", "issue", issue.Key, "tree", issue.Tree)
 						moves.pass(candidate, place, record.PassedTreeCleanup)

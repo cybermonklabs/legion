@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -25,7 +27,14 @@ func (a *Admission) ReadTaskGrantChecks(ctx context.Context, reservations []reco
 		}
 		current, err := a.taskGrantCurrent(ctx, reservation.Issue, reservation.Revision)
 		if err != nil {
-			return ctx, fmt.Errorf("check the Dispatch revision before granting the reserved slot to %s: %w", reservation.Issue, err)
+			if ctx.Err() != nil {
+				return ctx, ctx.Err()
+			}
+			a.log.Warn("could not check the Dispatch revision of a reserved slot", "issue", reservation.Issue, "error", err)
+			if !dispatch.Unlanded(err) {
+				continue
+			}
+			current = false
 		}
 		checked[reservation.ID] = current
 	}
@@ -101,4 +110,23 @@ func (r slotReservations) rankedPrefix(line []record.LineEntry, ranked int) []re
 		}
 	}
 	return kept
+}
+
+func (a *Admission) reserveTreeHold(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.SlotPassedReason, error) {
+	project, err := claim.ProjectToken(a.project)
+	if err != nil {
+		return "", fmt.Errorf("read admission lifecycle of %s: %w", issue.Key, err)
+	}
+	lifecycle, _, err := a.store.TreeLifecycle(ctx, tx, project, issue.Tree)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case lifecycle.CleanupStarted && lifecycle.CleanupConfirmedAt.IsZero():
+		return record.PassedTreeCleanup, nil
+	case lifecycle.HeldByOperator():
+		return record.PassedOperatorTree, nil
+	default:
+		return "", nil
+	}
 }
