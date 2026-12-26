@@ -18,13 +18,38 @@ import (
 
 const MaxWaitAhead = 24 * time.Hour
 
+func (e *Engine) WaitRun(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token) (record.Run, bool, error) {
+	return waitRun(ctx, e.store, tx, issue, token)
+}
+
+func waitRun(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token) (record.Run, bool, error) {
+	if _, agent, _ := token.Cut(); agent == claim.Agent(claim.RoleArchitect) {
+		acceptance, err := openOwnersAcceptance(ctx, records, tx, issue)
+		if err != nil {
+			return record.Run{}, false, err
+		}
+		if acceptance != nil && acceptance.run.Claim == token {
+			return acceptance.run, true, nil
+		}
+	}
+	return records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, token)
+}
+
 func StandingWait(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token) (record.Run, bool, error) {
-	run, found, err := records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, token)
-	if err != nil || !found || run.Wait == nil || run.Wait.EndedAt != nil {
+	run, found, err := waitRun(ctx, records, tx, issue, token)
+	if err != nil || !found {
 		return record.Run{}, false, err
 	}
+	stands, err := runWaitStands(ctx, records, tx, issue, run)
+	return run, stands, err
+}
+
+func runWaitStands(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, run record.Run) (bool, error) {
+	if run.Wait == nil || run.Wait.EndedAt != nil {
+		return false, nil
+	}
 	cause, err := record.WaitEndCause(ctx, records, tx, issue, run)
-	return run, cause == "" && err == nil, err
+	return cause == "" && err == nil, err
 }
 
 func endRunWait(ctx context.Context, tx pgx.Tx, records record.Store, run record.Run, cause, by string, at time.Time) (bool, error) {
@@ -61,7 +86,7 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if !found || run.Claim != fact.Claim || run.Role == claim.RoleArchitect {
+	if !found || run.Claim != fact.Claim {
 		return refused("WAIT_NOT_OPEN_PHASE", "this claim does not work that open phase run")
 	}
 	issue, err := e.store.Issue(ctx, tx, run.Ref.Issue())
@@ -70,6 +95,15 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 	}
 	if issue == nil {
 		return refused("WAIT_NOT_OPEN_PHASE", "the issue is no longer recorded")
+	}
+	if run.Role == claim.RoleArchitect {
+		acceptance, err := openOwnersAcceptance(ctx, e.store, tx, *issue)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if acceptance == nil || acceptance.run.Ref != run.Ref {
+			return refused("WAIT_NOT_OPEN_PHASE", "this claim does not work that open phase run")
+		}
 	}
 	session, _, err := e.store.ClaimSession(ctx, tx, run.Claim)
 	if err != nil {
@@ -150,7 +184,7 @@ func (e *Engine) waitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (i
 		return intake.Result{}, err
 	}
 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree,
-		Role: run.Role, Claim: named, Generation: issue.Generation, Task: text, WaitID: fact.ID}
+		Role: run.Role, Claim: named, Generation: issue.GenerationOf("start", run.Role), Task: text, WaitID: fact.ID}
 	if run.Branch != claim.IssueBranch(issue.Key) {
 		start.Branch = run.Branch
 	}

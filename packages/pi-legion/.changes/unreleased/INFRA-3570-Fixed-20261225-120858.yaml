@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  A native background job result ends the receiving architect's declared wait.
+time: 2026-12-25T12:08:58Z
+custom:
+  Issue: INFRA-3570

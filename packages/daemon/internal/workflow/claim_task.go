@@ -52,11 +52,7 @@ func (e *Engine) ownersOwedStep(ctx context.Context, tx pgx.Tx, key string, toke
 	if err != nil || issue == nil {
 		return nil, err
 	}
-	owner, err := record.OwnerClaim(*issue)
-	if err != nil || owner != token {
-		return nil, nil
-	}
-	run, err := e.store.RoleRun(ctx, tx, owner, *issue, claim.RoleArchitect)
+	run, err := e.store.RoleRun(ctx, tx, token, *issue, claim.RoleArchitect)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +61,7 @@ func (e *Engine) ownersOwedStep(ctx context.Context, tx pgx.Tx, key string, toke
 		return nil, nil
 	}
 	owed, ok, err := e.owedOwnersStep(ctx, tx, *issue)
-	if err != nil || !ok {
+	if err != nil || !ok || owed.run.Claim != token {
 		return nil, err
 	}
 	return &ownerOwing{issue: *issue, claim: *c, step: owed}, nil

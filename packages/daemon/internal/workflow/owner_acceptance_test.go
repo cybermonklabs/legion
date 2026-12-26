@@ -209,6 +209,68 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 	}
 }
 
+func TestASameSessionCatchUpTellsTheOwnersAcceptanceOnlyAfterItsWaitEnds(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := acceptingRoot(t, pool)
+	seedIdleOwner(t, pool, root.Key, root.Key)
+	owner := treeRoleToken(t, root.Key, claim.RoleArchitect)
+	sessionOf := func() string {
+		t.Helper()
+		var session string
+		if err := pool.QueryRow(t.Context(), `select session from claims where token = $1`, owner).Scan(&session); err != nil {
+			t.Fatalf("read the session of %s: %v", owner, err)
+		}
+		return session
+	}
+	catchUp := func(engine *Engine, id string) {
+		t.Helper()
+		applyWaitFacts(t, pool, engine, id, intake.ClaimReady{Issue: root.Key, Role: claim.RoleArchitect, Launch: 1, Paced: true})
+	}
+	run := claimRunOf(t, pool, root.Key, root.Generation, claim.Token(owner))
+	declared := stepClock.Add(time.Hour)
+	waiting := engineAt(declared)
+	session := sessionOf()
+	declaration := declareWaitOn(t, pool, waiting, run, session, "owner-acceptance-wait", declared)
+
+	catchUp(waiting, "start-running:"+owner+":during-the-wait")
+	if caught := noticesOf(t, pool, root.Key, "catch-up"); len(caught) != 1 || caught[0].CatchUp == nil || caught[0].CatchUp.Launch != 1 {
+		t.Fatalf("the ready during the wait queued the catch-ups %+v, want one of launch 1", caught)
+	}
+	if standing := runWaitOf(t, pool, run.Ref); standing.Wait == nil || standing.Wait.EndedAt != nil {
+		t.Fatalf("after the catch-up the acceptance's wait is %+v, want it still standing", standing.Wait)
+	}
+	if told := ownerSteps(t, pool, root.Key); len(told) != 0 {
+		t.Fatalf("the catch-up during the wait queued the owner-steps %+v, want none before %s", told, declaration.Wait.WakeAt)
+	}
+
+	ended := engineAt(declaration.Wait.WakeAt)
+	applyWaitFacts(t, pool, ended, "owner-acceptance-wait-due", intake.WaitDue{Issue: root.Key, ID: declaration.Wait.ID})
+	kept := runWaitOf(t, pool, run.Ref)
+	if kept.Wait == nil || kept.Wait.EndedAt == nil || !kept.Wait.EndedAt.Equal(declaration.Wait.WakeAt) {
+		t.Fatalf("the wait's deadline left the wait %+v, want it ended at %s", kept.Wait, declaration.Wait.WakeAt)
+	}
+	if kept.Mark != record.RunOpen {
+		t.Fatalf("the wait's deadline left the acceptance's attempt %s, want it open", kept.Mark)
+	}
+	if told := ownerSteps(t, pool, root.Key); len(told) != 0 {
+		t.Fatalf("the wait's end queued the owner-steps %+v before any catch-up, want none", told)
+	}
+
+	catchUp(ended, "start-running:"+owner+":after-the-wait")
+	told := ownerSteps(t, pool, root.Key)
+	if len(told) != 1 {
+		t.Fatalf("the catch-up after the wait queued the owner-steps %+v, want exactly one", told)
+	}
+	want := run.Ref.Notice()
+	if told[0].OwnerStep == nil || *told[0].OwnerStep != want {
+		t.Fatalf("the catch-up after the wait told the owner-step of %+v, want the acceptance attempt %+v", told[0].OwnerStep, want)
+	}
+	if after := sessionOf(); after != session {
+		t.Fatalf("the owner runs session %q after the catch-up, want the session %q its wait was declared in", after, session)
+	}
+}
+
 func TestAParentReturningFromItsChildrenIsToldItsAcceptance(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
