@@ -308,6 +308,11 @@ func newParityLatencyScriptRig(t *testing.T) *parityLatencyScriptRig {
 	r.write(filepath.Join(r.harness, "git"), []byte("#!/bin/sh\ncase \"$*\" in *HEAD*) printf '%040d\\n' 2 ;; *) printf '%040d\\n' 1 ;; esac\n"), 0o755)
 	r.write(filepath.Join(r.harness, "stack.sh"), []byte(`#!/usr/bin/env bash
 case $1 in
+  build-loadgen)
+    [ "${FAKE_BUILD_LOADGEN_RC:-0}" = 0 ] || exit "$FAKE_BUILD_LOADGEN_RC"
+    mkdir -p "$LOADTEST_ROOT/bin"
+    cp -- "${BASH_SOURCE[0]%/*}/loadgen" "$LOADTEST_ROOT/bin/loadgen"
+    exit 0 ;;
   setup)
     mkdir -p "$LOADTEST_ROOT/bin"
     printf '{"dispatch_binary_sha256":"0123456789abcdef0123456789abcdef"}\n' >"$LOADTEST_ROOT/bin/envoy-dispatch.json"
@@ -322,6 +327,7 @@ case $1 in
     if [ "$1" = -remeasure ]; then
       printf '%s\n' "$*" >>"$LOADTEST_ROOT/aggregate-calls"
       if [ "${FAKE_AGGREGATE_KILL:-}" = before ]; then kill -KILL "$PPID"; exit 1; fi
+      if [ "${FAKE_REAL_REMEASURE:-}" = 1 ]; then exec "$LOADTEST_ROOT/bin/loadgen" recipients-parity "$@"; fi
       for ((at=1; at<=$#; at++)); do
         if [ "${!at}" = -remeasure-head ]; then
           at=$((at + 1))
@@ -362,7 +368,7 @@ case $1 in
       exit $?
     fi
     if [ "$1" = -judge-latency ]; then
-      exec "$PARITY_LATENCY_TEST_EXECUTABLE" -test.run '^TestRecipientsParityLatencyScriptCommand$' -- "$@"
+      exec "$LOADTEST_ROOT/bin/loadgen" recipients-parity "$@"
     fi
     outf=""
     while [ $# -gt 0 ]; do
@@ -378,6 +384,14 @@ case $1 in
 esac
 exit 2
 `), 0o755)
+	r.write(filepath.Join(r.harness, "loadgen"), []byte(`#!/usr/bin/env bash
+if [ "$1" = recipients-parity ]; then shift; fi
+exec "$PARITY_LATENCY_TEST_EXECUTABLE" -test.run '^TestRecipientsParityLatencyScriptCommand$' -- "$@"
+`), 0o755)
+	r.write(filepath.Join(r.root, "bin", "loadgen"), []byte(`#!/usr/bin/env bash
+if [ "$1" = recipients-parity ]; then shift; fi
+exec "$PARITY_LATENCY_TEST_EXECUTABLE" -test.run '^TestRecipientsParityLatencyScriptCommand$' -- "$@"
+`), 0o755)
 	r.write(filepath.Join(r.harness, "run-step.sh"), []byte(`#!/usr/bin/env bash
 dir=$LOADTEST_ROOT/runs/$1
 mkdir -p "$dir"
@@ -389,14 +403,21 @@ if [[ $1 == parity-lat-* ]]; then printf '0\n' >"$dir/run-exit-status"; fi
 	r.write(filepath.Join(r.harness, "psql"), []byte(`#!/usr/bin/env bash
 if [ "${1:-}" = --version ]; then echo "psql (PostgreSQL) 18.1"; exit 0; fi
 sql=""
+fixture=${BASH_SOURCE[0]%/*}
 while [ $# -gt 0 ]; do
-  if [ "$1" = -c ]; then sql=$2; shift 2; continue; fi
-  shift
+  case $1 in
+    -c) sql=$2; shift 2 ;;
+    -f) sql="migration $2"; shift 2 ;;
+    *) shift ;;
+  esac
 done
+printf '%s\n' "$sql" >>"$fixture/sql-calls"
 case $sql in
   "select count(*) from pg_database"*) echo 0 ;;
-  "select to_regprocedure"*) echo f ;;
-  *) exit 0 ;;
+  "select to_regprocedure"*)
+    if [ -f "$fixture/probe-reply" ]; then cat "$fixture/probe-reply"; else echo f; fi
+    if [ -f "$fixture/probe-status" ]; then exit "$(cat "$fixture/probe-status")"; fi ;;
+  "select count(*) from public.artifact_versions"*) cat "$fixture/authors-count" ;;
 esac
 `), 0o755)
 	r.write(filepath.Join(r.harness, "polls-limits.sh"), []byte(`#!/usr/bin/env bash
