@@ -338,7 +338,7 @@ func assertObsoleteHoldsTerminalStart(t *testing.T, pool *store.Pool, f obsolete
 		coalesce(i.children_waited_at::text, ''),
 		exists (select 1 from core_live_obligations l where l.core = 'workflow' and l.issue = i.key and l.kind = 'start'
 			and l.episode = p.agent_wait_effect and l.subject like i.key || '/' || p.task || '/%/agent-wait')
-		from issues i join plan_tasks p on (p.issue, p.generation) = (i.key, i.generation)
+		from issues i join retained_tasks p on (p.issue, p.generation) = (i.key, i.generation)
 		where i.key = $1 and i.generation = $2 and p.task = $3 and p.running_kind = $4 and p.position = $5`,
 		f.Issue, f.Generation, f.Task, f.Kind, f.Place).Scan(&at, &phase, &state, &wait, &fence, &held); err != nil {
 		t.Fatalf("obsolete-holds terminal place is not at its original task and generation: %v", err)
@@ -355,7 +355,7 @@ func assertObsoleteHoldsTerminalStart(t *testing.T, pool *store.Pool, f obsolete
 func countObsoleteHoldsTerminalRuns(t *testing.T, pool *store.Pool, f obsoleteHoldsFixture) int {
 	t.Helper()
 	var n int
-	if err := pool.QueryRow(t.Context(), `select count(*) from step_starts
+	if err := pool.QueryRow(t.Context(), `select count(*) from retained_runs
 		where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5`,
 		f.Issue, f.Generation, f.Task, f.Kind, f.Place).Scan(&n); err != nil {
 		t.Fatal(err)
@@ -375,7 +375,7 @@ func observeObsoleteHoldsTerminalStart(t *testing.T, r *stepRecordsRig, board *s
 	})
 	var starts int
 	var at string
-	if err := pool.QueryRow(t.Context(), `select s.starts, coalesce(i.children_wait_start, '') from step_starts s
+	if err := pool.QueryRow(t.Context(), `select s.starts, coalesce(i.children_wait_start, '') from retained_runs s
 		join issues i on (i.key, i.generation) = (s.issue, s.generation)
 		where s.issue = $1 and s.generation = $2 and s.task = $3 and s.kind = $4 and s.place = $5`,
 		f.Issue, f.Generation, f.Task, f.Kind, f.Place).Scan(&starts, &at); err != nil || starts != 1 || at != "" {

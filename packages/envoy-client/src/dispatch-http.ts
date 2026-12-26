@@ -168,6 +168,9 @@ import {
   type WorkflowRunReportInput,
   type WorkflowRunReportReceipt,
   WorkflowRunReportReceiptSchema,
+  type WorkflowWait,
+  type WorkflowWaitAcknowledgement,
+  type WorkflowWaitRequest,
 } from "@legion/contracts/dispatch-api-v2";
 import { holdSecret, holdUrlUserinfo, scrubError } from "@legion/contracts/held-secrets";
 import {
@@ -2575,6 +2578,36 @@ export class DispatchClient {
       undefined,
       read
     );
+  }
+
+  async writePersonWait(
+    issue: string,
+    id: string,
+    input:
+      | Required<Pick<WorkflowWaitRequest, "ask_id" | "ask_revision" | "deadline">>
+      | (WorkflowWaitAcknowledgement & { disposition: "received" }),
+    signal?: AbortSignal
+  ): Promise<WorkflowWait> {
+    const path = ["api", "v2", "issues", issue, "workflow", "waits", id];
+    if ("disposition" in input) path.push("acknowledgement");
+    const wait = await this.#json<WorkflowWait>("PUT", path, input, undefined, signal);
+    if (
+      wait?.id !== id ||
+      !wait.declared?.event_id ||
+      ("disposition" in input
+        ? !wait.acknowledged_event_id ||
+          wait.disposition !== input.disposition ||
+          (input.answer_event_id !== undefined
+            ? wait.answered?.event_id !== input.answer_event_id
+            : wait.declared.event_id !== input.deadline_event_id || wait.answered != null)
+        : wait.ask_id !== input.ask_id ||
+          wait.ask_revision !== input.ask_revision ||
+          !wait.deadline ||
+          Date.parse(wait.deadline) !== Date.parse(input.deadline))
+    ) {
+      throw new Error("Dispatch did not confirm the requested wait. Retry with the same wait_id.");
+    }
+    return wait;
   }
 
   async reportWorkflowRun(

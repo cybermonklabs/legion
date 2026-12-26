@@ -159,7 +159,8 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 		return decodedMessage{}, err
 	}
 	eventID := envelope.factID()
-	if _, rank := fact.(ProjectUpdated); rank {
+	switch fact.(type) {
+	case ProjectUpdated, RankOrder:
 		eventID = rankEventID(project, eventID)
 	}
 	return decodedMessage{Source: envelope.Source, EventID: eventID, EnvelopeID: envelope.EventID, Fact: fact, Unread: unread, LegacyName: legacy, Refused: refused,
@@ -329,10 +330,25 @@ func (event projectEvent) decoded(subject string) (dispatchDecoded, error) {
 		return dispatchDecoded{}, fmt.Errorf("invalid Dispatch %s event", event.Type)
 	}
 	var project struct {
-		RankRevision *int64 `json:"rank_revision"`
+		RankRevision *int64          `json:"rank_revision"`
+		RankOrder    json.RawMessage `json:"rank_order"`
 	}
 	if err := json.Unmarshal(event.Payload, &project); err != nil {
 		return dispatchDecoded{}, fmt.Errorf("decode Dispatch project rank revision: %w", err)
+	}
+	if event.Type == "project.updated" && isJSONObject(project.RankOrder) {
+		var order struct {
+			Revision int64    `json:"revision"`
+			Keys     []string `json:"keys"`
+		}
+		if err := json.Unmarshal(project.RankOrder, &order); err != nil {
+			return dispatchDecoded{}, fmt.Errorf("decode Dispatch project rank order: %w", err)
+		}
+		if order.Revision <= 0 || order.Keys == nil || project.RankRevision != nil && *project.RankRevision != order.Revision {
+			return dispatchDecoded{}, fmt.Errorf("invalid Dispatch rank order of %s at revision %d", event.Project, order.Revision)
+		}
+		return dispatchDecoded{fact: RankOrder{Project: event.Project, Seq: event.Seq, Revision: order.Revision,
+			Keys: order.Keys}, id: event.ID, seq: event.Seq}, nil
 	}
 	return dispatchDecoded{fact: ProjectUpdated{Project: event.Project, Seq: event.Seq, RankRevision: project.RankRevision}, id: event.ID, seq: event.Seq}, nil
 }

@@ -190,7 +190,7 @@ func (f *routeFlow) standing(task string) string {
 	var state, kind, wait string
 	var position, pass int
 	if err := f.h.store.Pool().QueryRow(f.t.Context(), `select state::text, coalesce(running_kind::text, ''), coalesce(position, 0), pass,
-		coalesce(step_wait::text, '') from plan_tasks where issue = $1 and generation = 1 and task = $2`, f.key, task).Scan(&state, &kind, &position, &pass, &wait); err != nil {
+		coalesce(step_wait::text, '') from retained_tasks where issue = $1 and generation = 1 and task = $2`, f.key, task).Scan(&state, &kind, &position, &pass, &wait); err != nil {
 		f.t.Fatalf("read task %s: %v", task, err)
 	}
 	return fmt.Sprintf("%s %s/%d pass=%d wait=%q", state, kind, position, pass, wait)
@@ -198,7 +198,7 @@ func (f *routeFlow) standing(task string) string {
 
 func (f *routeFlow) starts() string {
 	f.t.Helper()
-	rows, err := f.h.store.Pool().Query(f.t.Context(), `select task, place, entry, run::text from step_starts
+	rows, err := f.h.store.Pool().Query(f.t.Context(), `select task, place, entry, run::text from retained_runs
 		where issue = $1 and kind = 'step' order by task, place, entry`, f.key)
 	if err != nil {
 		f.t.Fatalf("read the starts of %s: %v", f.key, err)
@@ -223,7 +223,7 @@ func (f *routeFlow) starts() string {
 func (f *routeFlow) openEntry(task string, place int) (int64, bool) {
 	f.t.Helper()
 	var entry int64
-	err := f.h.store.Pool().QueryRow(f.t.Context(), `select entry from step_starts
+	err := f.h.store.Pool().QueryRow(f.t.Context(), `select entry from retained_runs
 		where issue = $1 and task = $2 and kind = 'step' and place = $3 and run = 'open'`, f.key, task, place).Scan(&entry)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false

@@ -145,7 +145,7 @@ func standsAt(issue record.Issue) (record.StepPlace, bool) {
 
 func assertNoRunOpenWhereItsIssueNoLongerStands(t *testing.T, pool *pgxpool.Pool, what string, now time.Time, lingerClosed bool) {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), `select issue, task, kind, place, coalesce(record->>'generation', '') from step_starts where run = 'open' order by issue, kind, place`)
+	rows, err := pool.Query(context.Background(), `select issue, task, kind, place, coalesce(record->>'generation', '') from retained_runs where run = 'open' order by issue, kind, place`)
 	if err != nil {
 		t.Fatalf("read the open runs: %v", err)
 	}

@@ -340,7 +340,7 @@ func (r *earlierReleaseRig) taskPlace() (string, int) {
 	r.t.Helper()
 	var kind string
 	var position int
-	if err := r.st.Pool().QueryRow(context.Background(), `select running_kind, position from plan_tasks
+	if err := r.st.Pool().QueryRow(context.Background(), `select running_kind, position from retained_tasks
 		where issue = $1 and generation = 1 and task = 'a'`, r.key).Scan(&kind, &position); err != nil {
 		r.t.Fatalf("read where %s's task a stands: %v", r.key, err)
 	}

@@ -434,12 +434,22 @@ func TestAConflictAfterTheReviewLandsThroughTheMerger(t *testing.T) {
 		}
 	}
 
-	approvesAsTheReviewer(t, pool, readsAfter(-time.Minute), 1, conflictHead, firstConflictRead.Add(-time.Minute))
+	github := newGitHubFake(t, pool, readsAfter(-time.Minute), record.MergeStateDirty)
+	github.mergeable, github.at = record.MergeabilityConflicting, firstConflictRead.Add(-conflictConfirmWait)
+	github.retainApproval("approved", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42,
+		ID: 1, State: "approved", CommitID: conflictHead, HeadSHA: conflictHead, Author: testReviewApp,
+		Body: "ship it", Submitted: reviewerSubmitted(conflictHead), SubmittedAt: firstConflictRead.Add(-time.Minute)})
 	staysIn(phase.Reviewing)
-	apply(0, conflictingRead())
+	github.read()
 	staysIn(phase.Reviewing)
-	apply(conflictConfirmWait, conflictingRead())
+	if pr := recordedPR(t, pool, "LEGION-208"); pr.ConflictRead == nil || pr.ConflictingHead != "" {
+		t.Fatalf("the first read did not preserve a pending conflict: %+v", pr)
+	}
+	github.read()
 	staysIn(phase.Accepting)
+	if pr := recordedPR(t, pool, "LEGION-208"); pr.ConflictingHead != conflictHead || pr.ConflictRead != nil {
+		t.Fatalf("the second read did not confirm this round's conflict: %+v", pr)
+	}
 	apply(3*time.Minute, rootsSignOff(t, pool, readsAfter(3*time.Minute), "LEGION-208"))
 	staysIn(phase.Retro)
 	apply(4*time.Minute, conflictingRead())
@@ -462,7 +472,7 @@ func TestAConflictAfterTheReviewLandsThroughTheMerger(t *testing.T) {
 	})
 	staysIn(phase.Merging)
 
-	apply(6*time.Minute, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"})
+	apply(6*time.Minute, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, HeadSHA: forwardHead, MergeSHA: "merge"})
 	if got := issuePhase(t, pool); got != phase.Verifying {
 		t.Fatalf("after GitHub merged the pull request the issue is in %s, want verifying: its close waits for its checks", got)
 	}

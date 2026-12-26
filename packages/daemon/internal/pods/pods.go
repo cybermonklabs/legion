@@ -95,7 +95,7 @@ var legionStepRoles = builtSQL("'" + strings.Join([]string{string(claim.RolePlan
 	string(claim.RoleTester), string(claim.RoleReviewer), "acceptance"}, "', '") + "'")
 
 func StepRoleSQL(key, generation string) string {
-	return `coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation
+	return `coalesce((select s.role from retained_tasks t join retained_roles s on s.issue = t.issue and s.generation = t.generation
 		and s.task = t.task and s.position = t.position
 		where t.issue = ` + key + ` and t.generation = ` + generation + ` and t.running_kind = 'step' and s.role not in (` + string(legionStepRoles) + `)
 		and t.state in ('running', 'held') and t.step_wait = '' order by t.task limit 1), '')`
@@ -120,16 +120,16 @@ func RunningColumn(key, generation string) string {
 }
 
 func JoinedReviewColumn(key, generation string) string {
-	return `case when exists (select 1 from plan_steps p where p.issue = ` + key + ` and p.generation = ` + generation + ` and p.together) then ` +
-		`(select array_agg(t.task order by t.task) from plan_tasks t ` +
+	return `case when exists (select 1 from retained_roles p where p.issue = ` + key + ` and p.generation = ` + generation + ` and p.together) then ` +
+		`(select array_agg(t.task order by t.task) from retained_tasks t ` +
 		`where t.issue = ` + key + ` and t.generation = ` + generation + ` and t.state in ('running', 'held') and t.running_kind = 'step' ` +
-		`and exists (select 1 from plan_steps j where j.issue = t.issue and j.generation = t.generation and j.task = t.task ` +
+		`and exists (select 1 from retained_roles j where j.issue = t.issue and j.generation = t.generation and j.task = t.task ` +
 		`and j.position = t.position + 1 and j.together) ` +
-		`and exists (select 1 from plan_steps s where s.issue = t.issue and s.generation = t.generation and s.task = t.task ` +
+		`and exists (select 1 from retained_roles s where s.issue = t.issue and s.generation = t.generation and s.task = t.task ` +
 		`and s.role = 'reviewer' and ` + joinedToPlaceSQL + `)) end`
 }
 
-const joinedToPlaceSQL = `(s.position >= t.position and not exists (select 1 from plan_steps g where g.issue = t.issue ` +
+const joinedToPlaceSQL = `(s.position >= t.position and not exists (select 1 from retained_roles g where g.issue = t.issue ` +
 	`and g.generation = t.generation and g.task = t.task and g.position > t.position and g.position <= s.position and not g.together))`
 
 func StoppedColumn(key, generation string) string {
@@ -149,13 +149,13 @@ func stepsColumn(key, generation, which, order string) string {
 		`coalesce((with task_steps as materialized (`) +
 		(`select t.issue, t.generation, t.task, t.state, t.running_kind, t.position, t.step_wait_since, t.agent_wait_effect,
 			a.role, a.agent_key, a.agent, a.position as at,
-			case when t.running_kind = 'step' then coalesce((select l.role from plan_steps l
+			case when t.running_kind = 'step' then coalesce((select l.role from retained_roles l
 			where l.issue = t.issue and l.generation = t.generation and l.task = t.task and l.position = t.position), '') else '' end as lead
-			from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from plan_steps s
+			from retained_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from retained_roles s
 			where s.issue = t.issue and s.generation = t.generation and s.task = t.task
 			and (t.running_kind = 'step' and ` + joinedToPlaceSQL + ` and not s.position = any(t.join_reported)
 			or t.running_kind = 'retro' and s.type = 'implementation' `) +
-		(`and not exists (select 1 from plan_steps r where r.issue = t.issue and r.generation = t.generation and r.task = t.task
+		(`and not exists (select 1 from retained_roles r where r.issue = t.issue and r.generation = t.generation and r.task = t.task
 			and r.type = 'implementation' and r.position > s.position))) a on true
 			where t.issue = ` + key + ` and t.generation = ` + generation + ` and ` + which +
 			` and (t.running_kind in ('retro', 'merge') or t.running_kind = 'step' and a.role is not null)),
@@ -178,7 +178,7 @@ func AgentRoleSQL(step string) string {
 	token := (`'legion-' || (select regexp_replace(lower(agent_issue.project), '[^a-z0-9]', '', 'g') from issues agent_issue ` +
 		`where agent_issue.key = ` + step + `.issue) || '-' || lower(` + step + `.issue) || '-' || `) + step + `.agent`
 	return (`coalesce((select nullif(agent_claim.role, '') from claims agent_claim where agent_claim.token = ` + token + `), `) +
-		(`(select agent_step.role from plan_steps agent_step where agent_step.issue = ` + step + `.issue ` +
+		(`(select agent_step.role from retained_roles agent_step where agent_step.issue = ` + step + `.issue ` +
 			`and agent_step.generation = ` + step + `.generation and agent_step.agent = ` + step + `.agent ` +
 			`and agent_step.agent_key <> 'owner' order by agent_step.task collate "C", agent_step.position limit 1))`)
 }

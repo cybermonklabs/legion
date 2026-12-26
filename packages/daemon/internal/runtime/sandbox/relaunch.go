@@ -866,7 +866,9 @@ func (r *Runtime) retryIssuedStop(token claim.Token, name, uid string, generatio
 				return nil
 			}
 		}
-		return r.launchers.stop(stopping, token, uid, r.stopFrame(generation))
+		stop := r.stopFrame(generation)
+		stop.ID += "-" + uuid.NewString()
+		return r.launchers.stop(stopping, token, uid, stop)
 	}
 }
 

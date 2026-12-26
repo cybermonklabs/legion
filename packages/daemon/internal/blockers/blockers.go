@@ -284,6 +284,11 @@ func JudgeLineForAdmission(ctx context.Context, tx pgx.Tx, store record.Store, p
 	facts.RankCurrent, facts.RankFallback, facts.RankRefresh, facts.RankRanked, facts.RankReason = false, false, false, 0, ""
 	decision, unread := facts.RankState.Decision, facts.RankState.Unread
 	switch {
+	case decision != nil && decision.Project == project && decision.Committed != nil && unread == nil:
+		waiting := SlotWaiters(line, Blocked(rows, issues, line, facts))
+		line = decision.OrderLine(line, waiting, slots)
+		facts.RankCurrent, facts.RankRanked = true, len(line)
+		return rows, facts, line, held, nil
 	case unread != nil && unread.Reason == record.RankReasonNoRoute:
 		facts.RankReason = unread.Reason
 		line, facts.RankFallback = record.LineBeforeRank(issues, line, facts), true

@@ -74,7 +74,7 @@ func (s *Postgres) RunOfWait(ctx context.Context, tx pgx.Tx, issue, id string) (
 		return Run{}, false, errors.New("read a wait: its issue and id are required")
 	}
 	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+`
-		from step_starts where issue = $1 and declared_wait->>'id' = $2`, issue, id))
+		from retained_runs where issue = $1 and declared_wait->>'id' = $2`, issue, id))
 	if err != nil {
 		return Run{}, false, fmt.Errorf("read wait %s of %s: %w", id, issue, err)
 	}
@@ -86,7 +86,7 @@ func (s *Postgres) RunOfClaimWait(ctx context.Context, tx pgx.Tx, issue string, 
 		return Run{}, false, errors.New("read a reported wait: its issue and id are required")
 	}
 	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+`
-		from step_starts where issue = $1 and claim = $2 and declared_wait->>'id' = $3`, issue, string(token), id))
+		from retained_runs where issue = $1 and claim = $2 and declared_wait->>'id' = $3`, issue, string(token), id))
 	if err != nil {
 		return Run{}, false, fmt.Errorf("read wait %s of %s on %s: %w", id, token, issue, err)
 	}
@@ -97,7 +97,7 @@ func (s *Postgres) WaitingRuns(ctx context.Context, tx pgx.Tx, project string) (
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
-	runs, err := queryRuns(ctx, tx, `select `+string(runColumns)+` from step_starts
+	runs, err := queryRuns(ctx, tx, `select `+string(runColumns)+` from retained_runs
 		where declared_wait is not null and not (declared_wait ? 'endedAt')
 		and issue in (select key from issues where project = $1)
 		order by issue, task, kind, place, starts`, project)

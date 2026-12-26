@@ -335,6 +335,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		"DaemonBooted":   {rule: runsItsPass, arrange: waiting(intake.DaemonBooted{Boot: 1})},
 		"TaskConfirmed":  {rule: owesItsPass, arrange: waiting(intake.TaskConfirmed{})},
 		"ProjectUpdated": {rule: runsItsPass, arrange: waiting(intake.ProjectUpdated{Project: "OTHER", Seq: 1})},
+		"RankOrder":      {rule: runsItsPass, arrange: waiting(intake.RankOrder{Project: testProject, Revision: 1, Keys: []string{inventoryRoot}})},
 		"RankExpired":    {rule: runsItsPass, arrange: waiting(intake.RankExpired{})},
 		"ControllerTick": {rule: runsItsPass, arrange: waiting(intake.ControllerTick{})},
 		"SignalDeadline": {rule: runsItsPass, arrange: waiting(intake.SignalDeadline{})},

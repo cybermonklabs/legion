@@ -565,7 +565,7 @@ func observeSizeRun(r *ownerStepsRig, worker *stepClaimant) sizeRunObservation {
 	r.t.Helper()
 	got := sizeRunObservation{Task: r.taskRow("a"), Spawn: r.launchCount(worker.token, "Spawn"), Resume: r.launchCount(worker.token, "Resume"), Starts: r.stepStarts()}
 	if err := r.st.Pool().QueryRow(r.t.Context(), `select coalesce(jsonb_agg(to_jsonb(s) order by position), '[]'::jsonb)::text
-		from plan_steps s where issue = $1 and task = 'a'`, r.key).Scan(&got.Steps); err != nil {
+		from retained_roles s where issue = $1 and task = 'a'`, r.key).Scan(&got.Steps); err != nil {
 		r.t.Fatal(err)
 	}
 	if err := r.st.Pool().QueryRow(r.t.Context(), `select to_jsonb(p)::text from phases p where issue = $1 and role = 'implementer'`, r.key).Scan(&got.Phases); err != nil {

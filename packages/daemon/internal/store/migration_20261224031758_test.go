@@ -187,10 +187,11 @@ func TestALegionV34StoreWithAnUnpreparedTaskMigratesAndKeepsItsPlan(t *testing.T
 		values ($1, 1, 'cutover', 1, 'tester', 'testing', '', 'tester'), ($1, 1, 'cutover', 2, 'reviewer', 'review', '', 'reviewer-6'),
 			($1, 1, 'cutover', 3, 'acceptance', 'review', 'owner', '')`, key)
 
+	roles, tasks := "plan_steps", "plan_tasks"
 	snapshot := func() []string {
 		return slices.Concat(
-			rowsAsText(t, st, `select row(task, position, role, type, agent_key, agent, together)::text from plan_steps where issue = $1 order by task, position`, key),
-			rowsAsText(t, st, `select row(task, plan_version, needs, state, running_kind, position)::text from plan_tasks where issue = $1 order by task`, key),
+			rowsAsText(t, st, `select row(task, position, role, type, agent_key, agent, together)::text from `+roles+` where issue = $1 order by task, position`, key),
+			rowsAsText(t, st, `select row(task, plan_version, needs, state, running_kind, position)::text from `+tasks+` where issue = $1 order by task`, key),
 			rowsAsText(t, st, `select row(generation, version, source, artifact_id)::text from issue_plans where issue = $1`, key),
 			rowsAsText(t, st, `select payload::text from outbox where issue = $1 order by id`, key))
 	}
@@ -203,6 +204,7 @@ func TestALegionV34StoreWithAnUnpreparedTaskMigratesAndKeepsItsPlan(t *testing.T
 	if applied, err := st.Migrate(ctx); err != nil || applied != newer {
 		t.Fatalf("the first boot on legion-v34.1.0's store applied %d migrations, error %v; want all %d newer ones", applied, err, newer)
 	}
+	roles, tasks = "retained_roles", "retained_tasks"
 	if after := snapshot(); !slices.Equal(after, before) {
 		t.Fatalf("the rows of OSSV-1424 after the first boot = %q, want them as legion-v34.1.0 left them, %q", after, before)
 	}

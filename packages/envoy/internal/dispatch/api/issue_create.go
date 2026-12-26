@@ -436,13 +436,32 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			}
 		}
 	}
+	rankProjects, err := rankOrderProjects(r.Context(), tx, blockers)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	projectOwners := []store.Owner{store.ProjectOwner(input.Project)}
+	for _, project := range rankProjects {
+		projectOwners = append(projectOwners, store.ProjectOwner(project))
+	}
+	// Board moves take this lock before the project owners whose order they publish.
+	if err := boardrank.Lock(r.Context(), tx, input.Project); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	// Take the project owner lock before authorizing against its controller row. A
 	// publication or clear takes these locks in the same order.
 	var number int
 	var artifactID string
-	if err := store.LockOwnerAndRead(r.Context(), tx, store.ProjectOwner(input.Project), `
+	if err := store.LockOwnersAndRead(r.Context(), tx, projectOwners, `
 		select next_number, gen_random_uuid()::text from projects where key = $1
 	`, []any{input.Project}, &number, &artifactID); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	rankOrdersBefore, err := readRankOrders(r.Context(), tx, rankProjects)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -594,11 +613,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	case assignee == nil && !input.Unassigned:
 		assignee = defaultAssignee(actor, parentAssignee, projectDefaultAssignee)
 	}
-	if err := boardrank.Lock(r.Context(), tx, input.Project); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-
 	issueRank, err := boardrank.NewIssueRank(r.Context(), tx, input.Project, boardParent)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -708,6 +722,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	var orders []*model.Event
+	if err := s.queueRankOrderChanges(r.Context(), tx, ledger, actor, rankOrdersBefore, &orders); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var outageComment *model.Event
 	if outage != nil {
 		if err := store.LockOwner(r.Context(), tx, store.IssueOwner(key)); err != nil {
@@ -753,6 +772,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// transaction is durable.
 	s.deps.Docs.ScheduleSettlement(artifactID)
 	s.publish(r.Context(), *event)
+	s.publish(r.Context(), appendedEvents(orders...)...)
 	if outageComment != nil {
 		s.publish(r.Context(), *outageComment)
 	}

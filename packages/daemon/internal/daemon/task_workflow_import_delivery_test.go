@@ -35,7 +35,7 @@ func TestTaskImportWakesTheEarlierWorkerAtItsRetainedDeadline(t *testing.T) {
 	deadline := time.Now().UTC().Truncate(time.Microsecond)
 	pool := isolatedOutboxPool(t)
 	ctx := t.Context()
-	if _, err := pool.Exec(ctx, `insert into step_starts (issue, task, kind, place, starts, claim, run, generation, role, entry, branch, declared_wait)
+	if _, err := pool.Exec(ctx, `insert into step_starts (issue, task, kind, attempt.place, attempt.starts, claim, run, generation, role, entry, branch, declared_wait)
 		values ('LEGION-209', 'build', 'step', 1, 1, 'legion-legion-legion-209-implementer', 'open', 1, 'implementer', 13, 'legion/LEGION-209',
 		jsonb_build_object('id', 'waiting-for-builder', 'session', 'original-worker-session', 'waitingOn', 'The earlier builder result',
 			'wakeAt', $1::timestamptz, 'declaredAt', $1::timestamptz - interval '1 hour', 'takenEntry', 13, 'takenDelivery', 'earlier-delivery'))`, deadline); err != nil {

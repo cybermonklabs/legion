@@ -130,16 +130,16 @@ func seedTasksWaitingOnInputs(t *testing.T, rig *waitRig) {
 	t.Helper()
 	if _, err := rig.pool.Exec(t.Context(), `insert into plan_tasks
 		select (jsonb_populate_record(null::plan_tasks, to_jsonb(m) || jsonb_build_object('task', w.task, 'merges', false,
-			'needs', jsonb_build_array(m.task), 'state', w.state, 'running_kind', w.kind, 'position', w.position, 'step_wait', w.wait,
+			'needs', jsonb_build_array(m.task), 'state', w.state, 'running_kind', w.kind, 'progress', jsonb_set(to_jsonb(m.progress), '{position}', to_jsonb(w.position)), 'step_wait', w.wait,
 			'step_wait_since', w.since, 'branch', ''))).*
 		from plan_tasks m, (values ('b', 'waiting', '', 0, '', null::timestamptz), ('c', 'passed', 'step', 1, 'attestation', $3::timestamptz))
 			as w(task, state, kind, position, wait, since)
 		where m.issue = $1 and m.generation = $2`, waitRoot, waitGeneration, rig.now); err != nil {
 		t.Fatalf("seed the tasks of %s waiting on their inputs: %v", waitRoot, err)
 	}
-	if _, err := rig.pool.Exec(t.Context(), `insert into plan_steps
-		select (jsonb_populate_record(null::plan_steps, to_jsonb(s) || jsonb_build_object('task', w.task))).*
-		from plan_steps s, (values ('b'), ('c')) as w(task)
+	if _, err := rig.pool.Exec(t.Context(), `insert into retained_task_roles
+		select (jsonb_populate_record(null::retained_task_roles, to_jsonb(s) || jsonb_build_object('task', w.task))).*
+		from retained_task_roles s, (values ('b'), ('c')) as w(task)
 		where s.issue = $1 and s.generation = $2`, waitRoot, waitGeneration); err != nil {
 		t.Fatalf("seed the steps of %s's tasks waiting on their inputs: %v", waitRoot, err)
 	}

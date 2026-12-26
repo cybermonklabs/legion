@@ -451,11 +451,33 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 		return err
 	}
 	w.oweListedWrites(leftOut)
+	if err := w.readRankOrder(ctx); err != nil {
+		return err
+	}
 	if len(refused) != 0 {
 		w.log.Info("workflow: the boot's listing was older than an issue fact the daemon had applied for these issues, so it recorded nothing of them; each waits for its next event or the next boot",
 			"issues", refused)
 	}
 	return nil
+}
+
+func (w *workflowRuntime) readRankOrder(ctx context.Context) error {
+	reader, ok := w.dispatch.(dispatch.RankOrderClient)
+	if !ok {
+		return nil
+	}
+	order, err := reader.RankOrder(ctx, w.dispatchProject)
+	if dispatch.NoRouteAtV2(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read Dispatch's committed order of %s: %w", w.dispatchProject, err)
+	}
+	fact := intake.RankOrder{Project: order.Project, Revision: order.Revision, Keys: order.Keys}
+	return store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := w.admission.Apply(ctx, tx, fact)
+		return err
+	})
 }
 
 func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatch.IssueSummary, keep func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool, boot bool, watch *listingWatch) ([]string, map[string]listedWriteOwed, error) {

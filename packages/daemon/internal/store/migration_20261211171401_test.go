@@ -37,6 +37,7 @@ func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T)
 	applyVersion(t, st, verifyingOverVersion)
 	applyVersion(t, st, carriedTaskAttestationsVersion)
 	applyVersion(t, st, migrations.ExplicitNonMergingTasks)
+	applyVersion(t, st, migrations.MergeHeadConfirmation)
 	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
 		repo, github_repo, default_branch, children_wait_start, children_wait_task, children_wait_reason,
 		children_wait_since, children_wait_owner, children_wait_children)
@@ -63,6 +64,8 @@ func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T)
 	}
 	assertSnapshots := func(want record.PullRequestSnapshot, first bool) {
 		t.Helper()
+		applyVersion(t, st, positionalTaskStorageVersion)
+		defer restorePositionalStorage(t, st)
 		if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			records := record.NewStore()
 			issue, err := records.Issue(ctx, tx, "LEGION-804")

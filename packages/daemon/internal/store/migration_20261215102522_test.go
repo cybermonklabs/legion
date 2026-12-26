@@ -35,7 +35,7 @@ func TestARunIsOfAGenerationFromOneAndAPlanFromZero(t *testing.T) {
 	exec := func(sql string) error { _, err := store.Pool().Exec(ctx, sql); return err }
 
 	t.Run("a run", func(t *testing.T) {
-		const run = `insert into step_starts (issue, generation, task, kind, place, starts, claim, run, entry, branch, role)
+		const run = `insert into step_starts (issue, generation, task, kind, attempt.place, attempt.starts, claim, run, entry, branch, role)
 			values ('LEGION-1', %d, 'a', 'step', 1, %d, 'legion-legion-legion-1-implementer', 'open', 0, 'legion/LEGION-1', 'implementer')`
 		if err := exec(fmt.Sprintf(run, 0, 1)); !refusedBy(err, "23514", "step_starts_generation_check") {
 			t.Fatalf("a run at generation 0 = %v, want step_starts_generation_check to refuse it (23514)", err)
@@ -51,8 +51,8 @@ func TestARunIsOfAGenerationFromOneAndAPlanFromZero(t *testing.T) {
 				values ('LEGION-2', %d, 1, 'owner', 'doc', 'legion-legion-legion-2-architect', now())`, generation),
 			fmt.Sprintf(`insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
 				values ('LEGION-2', %d, 'a', 1, 'Build it.', 'waiting')`, generation),
-			fmt.Sprintf(`insert into plan_steps (issue, generation, task, position, role, type)
-				values ('LEGION-2', %d, 'a', 1, 'implementer', 'implementation')`, generation),
+			fmt.Sprintf(`insert into retained_task_roles (issue, generation, task, member, role, type)
+				values ('LEGION-2', %d, 'a', row(1, false), 'implementer', 'implementation')`, generation),
 		}
 	}
 	for _, generation := range []int{0, 1} {
@@ -84,6 +84,7 @@ func TestTheGenerationBoundsWayBackRestoresTheReleaseBeforeAndRunsTwice(t *testi
 		and conname in ('step_starts_generation_check', 'issue_plans_generation_check', 'plan_tasks_generation_check', 'plan_steps_generation_check')
 		order by conname`
 
+	restorePositionalStorage(t, store)
 	for pass := 1; pass <= 2; pass++ {
 		execAll(t, store, wayBackOf(t, generationBoundsVersion, generationBoundsRelease))
 		if got, want := rowsAsText(t, store, checks), []string{"step_starts CHECK ((generation >= 0))"}; !reflect.DeepEqual(got, want) {
@@ -114,8 +115,8 @@ func TestTheGenerationBoundsWayBackRestoresTheReleaseBeforeAndRunsTwice(t *testi
 	}
 	execAll(t, store, `delete from issue_plans where issue = 'LEGION-2'`)
 
-	if applied, err := store.Migrate(ctx); err != nil || applied != 1 {
-		t.Fatalf("the roll forward applied %d migrations, %v; want this one, over the rows the release before wrote", applied, err)
+	if applied, err := store.Migrate(ctx); err != nil || applied != 2 {
+		t.Fatalf("the roll forward applied %d migrations, %v; want the generation bounds and retained task history, over the rows the release before wrote", applied, err)
 	}
 	if got := schemaShape(t, store); !reflect.DeepEqual(got, shape) {
 		extra, missing := shapeDiff(got, shape)
@@ -129,11 +130,13 @@ func TestTheGenerationBoundsWayBackRestoresTheReleaseBeforeAndRunsTwice(t *testi
 		"plan_tasks_generation_check true", "step_starts_generation_check true"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the generation checks after the roll forward = %q, want all four validated: %q", got, want)
 	}
-	const moved = `select concat_ws(' ', issue, generation, task, place, starts, run) from step_starts where issue = 'LEGION-1' order by starts`
+	const moved = `select concat_ws(' ', issue, generation, task, place, starts, run) from retained_runs where issue = 'LEGION-1' order by starts`
 	if got, want := rowsAsText(t, store, moved), []string{"LEGION-1 1 a 1 1 ended"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the release before's run after the roll forward = %q, want it moved to generation 1 and ended, %q: the record holds no issue of it", got, want)
 	}
-	if err := exec(fmt.Sprintf(run, 2)); !refusedBy(err, "23514", "step_starts_generation_check") {
+	const after = `insert into step_starts (issue, generation, task, kind, attempt.place, attempt.starts, claim, run, entry, branch, role)
+		values ('LEGION-1', 0, 'a', 'step', 1, 2, 'legion-legion-legion-1-implementer', 'open', 0, 'legion/LEGION-1', 'implementer')`
+	if err := exec(after); !refusedBy(err, "23514", "step_starts_generation_check") {
 		t.Fatalf("a run at generation 0 after the roll forward = %v, want step_starts_generation_check to refuse it (23514)", err)
 	}
 }

@@ -57,6 +57,8 @@ export const issueFields = {
   parent: z.string().nullable(),
   blocked_by: z.array(z.string()),
   needs: z.array(z.string()).optional(),
+  eligible: z.boolean().optional(),
+  unmet_blockers: z.array(z.string()).optional(),
   advances: z
     .array(z.strictObject({ id: z.string(), inherited: z.boolean() }).readonly())
     .nullable()

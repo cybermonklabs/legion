@@ -1177,7 +1177,7 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 	defer cancel()
 	var event json.RawMessage
 	var found bool
-	_, projectUpdate := decoded.Fact.(ProjectUpdated)
+	projectUpdate := decoded.ProjectKey != ""
 	if projectUpdate {
 		event, found, err = spec.ReadDispatchProjectEvent(read, decoded.ProjectKey, id)
 	} else {
@@ -1195,7 +1195,7 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 	}
 	var stored dispatchDecoded
 	switch decoded.Fact.(type) {
-	case ProjectUpdated:
+	case ProjectUpdated, RankOrder:
 		stored, err = decodeProjectReadBack(decoded.ProjectKey, event)
 	case ForeignIssue:
 		stored, err = decodeForeignIssueEvent(decoded.IssueKey, event, spec.RankWatch)
@@ -1210,7 +1210,7 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 	}
 	eventID := DispatchEventID(stored.id)
 	switch decoded.Fact.(type) {
-	case ProjectUpdated, ForeignIssue:
+	case ProjectUpdated, RankOrder, ForeignIssue:
 		eventID = rankEventID(spec.Project, eventID)
 	}
 	decoded.Fact, decoded.Unread, decoded.EventID = stored.fact, stored.unread, eventID

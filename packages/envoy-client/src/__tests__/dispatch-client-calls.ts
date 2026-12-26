@@ -100,6 +100,17 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     }),
   carryResult: (client) => client.carryResult("DSP-1", carry),
   dryRunCarryResult: (client) => client.dryRunCarryResult("DSP-1", carry),
+  writePersonWait: (client) => {
+    const id = "00000000-0000-4000-8000-000000000001";
+    return Promise.allSettled([
+      client.writePersonWait("DSP-1", id, {
+        ask_id: "00000000-0000-4000-8000-000000000002",
+        ask_revision: 8,
+        deadline: AT.asOf,
+      }),
+      client.writePersonWait("DSP-1", id, { answer_event_id: 12, disposition: "received" }),
+    ]);
+  },
   reportWorkflowRun: (client) =>
     client.reportWorkflowRun("DSP-1", "00000000-0000-4000-8000-000000000001", {
       launch: 1,

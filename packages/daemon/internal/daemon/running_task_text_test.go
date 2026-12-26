@@ -92,7 +92,7 @@ func (r *ownerStepsRig) taskRow(task string) string {
 	var state, kind, moves string
 	var position, pass int
 	if err := r.st.Pool().QueryRow(context.Background(), `select state, running_kind, position, pass,
-		backward_moves::text from plan_tasks where issue = $1 and task = $2`, r.key, task).
+		backward_moves::text from retained_tasks where issue = $1 and task = $2`, r.key, task).
 		Scan(&state, &kind, &position, &pass, &moves); err != nil {
 		r.t.Fatalf("read task %s of %s: %v", task, r.key, err)
 	}
@@ -153,7 +153,7 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 			var definition string
 			if err := r.st.Pool().QueryRow(context.Background(), `select jsonb_build_object(
 				'text', t.block_text, 'needs', t.needs, 'merges', t.merges, 'does_not_merge', t.does_not_merge, 'steps_by_default', t.steps_by_default,
-				'steps', (select jsonb_agg(to_jsonb(s) order by s.position) from plan_steps s
+				'steps', (select jsonb_agg(to_jsonb(s) order by s.position) from retained_roles s
 					where s.issue = t.issue and s.generation = t.generation and s.task = t.task))::text
 				from plan_tasks t where t.issue = $1 and t.task = 'b'`, r.key).Scan(&definition); err != nil {
 				t.Fatalf("read task b's definition: %v", err)

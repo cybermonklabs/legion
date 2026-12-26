@@ -322,7 +322,7 @@ func treeClearRestart(t *testing.T, pool *pgxpool.Pool, admission *Admission, si
 func treeClearMergerRows(t *testing.T, pool *pgxpool.Pool) string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select format('[step %s/%s commit %L completed %s]', step_task, step_place, handoff_commit, completed_at)
-		from phases where issue = $1 and role = $2 order by step_task, step_place`, tcMember, string(claim.RoleMerger))
+		from retained_phases where issue = $1 and role = $2 order by step_task, step_place`, tcMember, string(claim.RoleMerger))
 	if err != nil {
 		t.Fatalf("read the merger rows of %s: %v", tcMember, err)
 	}

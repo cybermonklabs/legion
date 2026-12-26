@@ -180,8 +180,8 @@ func lostObsoleteHoldsEntry(t *testing.T, pool *store.Pool, logs *syncBuffer, f 
 	}
 	again := now.Starts - f.Entry.Starts
 	var ended int64
-	if err := pool.QueryRow(t.Context(), `select count(*) from step_starts s
-		join step_starts o on (o.issue, o.generation, o.task, o.kind, o.place, o.starts) = (s.issue, s.generation, s.task, s.kind, s.place, $5)
+	if err := pool.QueryRow(t.Context(), `select count(*) from retained_runs s
+		join retained_runs o on (o.issue, o.generation, o.task, o.kind, o.place, o.starts) = (s.issue, s.generation, s.task, s.kind, s.place, $5)
 		where s.issue = $1 and s.task = $2 and s.kind = $3 and s.place = $4 and s.starts >= $6 and s.starts < $5
 			and s.run = 'ended' and s.claim = o.claim and s.entry = o.entry and s.entry_task = o.entry_task`,
 		f.Issue, f.Task, f.Entry.Kind, f.Entry.Place, now.Starts, f.Entry.Starts).Scan(&ended); err != nil {
@@ -230,7 +230,7 @@ func v87PlanVersion(t *testing.T, owner *ownerStepsRig, architect *stepClaimant,
 
 func v87UnattestedSteps(t *testing.T, pool *store.Pool, f obsoleteHoldsFixture) []string {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select task, position, role, type from plan_steps
+	rows, err := pool.Query(t.Context(), `select task, position, role, type from retained_roles
 		where issue = $1 and generation = $2 order by task, position`, f.Issue, f.Generation)
 	if err != nil {
 		t.Fatalf("read the stored steps of %s: %v", f.Issue, err)

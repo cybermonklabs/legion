@@ -3254,6 +3254,44 @@ test("read_build takes no field, and refuses one it is given before any request"
   expect(routes).toEqual([]);
 });
 
+test("an architect declares and acknowledges an exact ask through Dispatch without ending a worker wait", async () => {
+  const ask_id = "fbf34c5b-5499-49b0-820a-a2a0709d3f3e";
+  const wait_id = "45f00caf-8152-4b90-9d57-a77b9cfeaac0";
+  const wake_at = new Date().toISOString();
+  const input = { op: "declare_wait", ask_id, ask_revision: 8, wait_id, wake_at };
+  const { ops, routes } = runtime({ ...implementer, role: "architect" });
+  const puts: unknown[] = [];
+  const dispatch = new DispatchClient("http://dispatch.test", bearerCredential("test"), (async (
+    url,
+    init
+  ) => {
+    const path = new URL(String(url)).pathname;
+    puts.push([init?.method, path, JSON.parse(String(init?.body))]);
+    return Response.json({
+      id: wait_id,
+      ask_id,
+      ask_revision: 8,
+      deadline: wake_at,
+      declared: { event_id: 19 },
+      answered: { event_id: 17 },
+      ...(path.endsWith("/acknowledgement")
+        ? { acknowledged_event_id: 20, disposition: "received" }
+        : {}),
+    });
+  }) as typeof fetch);
+  const session = { ...ops, dispatch: async () => dispatch };
+  await expect(executePhaseOp({ ...session, claim: implementer }, input)).rejects.toThrow();
+  await expect(executePhaseOp(session, { ...input, ask_revision: undefined })).rejects.toThrow();
+  await executePhaseOp(session, input);
+  await executePhaseOp(session, { op: "acknowledge_wait", wait_id, answer_event_id: 17 });
+  const path = `/api/v2/issues/${implementer.issue}/workflow/waits/${wait_id}`;
+  expect(puts).toEqual([
+    ["PUT", path, { ask_id, ask_revision: 8, deadline: wake_at }],
+    ["PUT", `${path}/acknowledgement`, { answer_event_id: 17, disposition: "received" }],
+  ]);
+  expect(routes).toEqual([]);
+});
+
 test("declare_wait posts its own claim and session, then tells the host the returned wait id", async () => {
   const { ops } = runtime();
   const posted: { route: string; body: unknown }[] = [];

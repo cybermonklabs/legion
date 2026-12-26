@@ -90,10 +90,10 @@ const legacyRuns = `select concat_ws(' ', issue, generation, task, kind, place, 
 	coalesce(pr_repo || '#' || pr_number, 'no-pull-request'),
 	coalesce(to_char(started_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), 'no-moment'),
 	case when record is null then 'unrecorded' else 'recorded' end)
-	from step_starts order by issue, task, kind, place, starts`
+	from retained_runs order by issue, task, kind, place, starts`
 
 const legacyStanding = `select concat_ws(' ', 'issue', key, generation, phase, coalesce(held_from, '-'), quote_literal(issue_state)) from issues
-	union all select concat_ws(' ', 'task', issue, generation, task, state, running_kind, position, quote_literal(hold_reason)) from plan_tasks
+	union all select concat_ws(' ', 'task', issue, generation, task, state, running_kind, position, quote_literal(hold_reason)) from retained_tasks
 	union all select concat_ws(' ', 'queued', kind, issue) from outbox
 	order by 1`
 
@@ -260,6 +260,8 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 	store.ApplyVersion(t, st, store.CarriedTaskAttestationsVersion)
 	store.ApplyVersion(t, st, pullRequestMergeReadFenceVersion)
 	store.ApplyVersion(t, st, migrations.ExplicitNonMergingTasks)
+	store.ApplyVersion(t, st, migrations.MergeHeadConfirmation)
+	store.ApplyVersion(t, st, migrations.RetainedTaskHistory)
 
 	keys := []string{"LEGION-301", "LEGION-303", "LEGION-305", "LEGION-307"}
 	const reviewer305 = "legion-legion-legion-305-reviewer"
@@ -282,6 +284,17 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 		t.Fatalf("the runs after the rolled-back starts = %q, want them as they stood: %q", got, runs)
 	}
 
+	restore := func() {
+		t.Helper()
+		block, err := migrations.WayBack(migrations.RetainedTaskHistory)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Pool().Exec(ctx, block); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restore()
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -337,8 +350,9 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 	}
 	assertServed("after the way back")
 
-	if applied, err := st.Migrate(ctx); err != nil || applied != 1 {
-		t.Fatalf("the roll forward = %d migrations, %v; want this one again", applied, err)
+	restore()
+	if applied, err := st.Migrate(ctx); err != nil || applied != 2 {
+		t.Fatalf("the roll forward = %d migrations, %v; want the reviewer runs and the retained history again", applied, err)
 	}
 	if got := legacyRows(t, st, legacyVersionRows); !reflect.DeepEqual(got, []string{"1"}) {
 		t.Fatalf("the version rows of the migration after the roll forward = %q, want one", got)

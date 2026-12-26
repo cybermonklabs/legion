@@ -180,3 +180,42 @@ func TestLostArchitectPaneReplyReapsOnlyThatStart(t *testing.T) {
 		t.Fatalf("after the lost reply tmux has panes %q, want only %s", panes, peer.Tmux.Pane)
 	}
 }
+
+func TestLostPaneReplySettlesWhenItsTmuxTargetDisappears(t *testing.T) {
+	t.Parallel()
+	gone := result{exitCode: 1, stderr: "no server running on /tmp/tmux-1000/legion-test"}
+	consumed := result{stdout: "consumed\n"}
+	killed := result{exitCode: -1, signal: "signal: killed", stderr: gone.stderr}
+	for _, tc := range []struct {
+		name           string
+		revoke, listed result
+		unresolved     bool
+	}{
+		{"server disappeared", gone, gone, false},
+		{"session disappeared", result{exitCode: 1, stderr: "can't find session: legion-test"}, result{stdout: "listed\n"}, false},
+		{"server disappeared before listing", consumed, gone, false},
+		{"revocation client killed", killed, gone, true},
+		{"listing client killed", consumed, killed, true},
+		{"no revocation reply", result{}, gone, true},
+		{"no listing reply", consumed, result{}, true},
+		{"permission denied", result{exitCode: 1, stderr: "permission denied"}, gone, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &Runtime{socket: "legion-test"}
+			r.run = func(_ context.Context, argv []string) (result, error) {
+				switch verb(argv) {
+				case "if-shell":
+					return tc.revoke, nil
+				case "list-panes":
+					return tc.listed, nil
+				default:
+					t.Fatalf("unexpected command during cleanup: %q", argv)
+					return result{}, nil
+				}
+			}
+			if err := r.recoverPane(t.Context(), "@legion_start_test"); (err != nil) != tc.unresolved {
+				t.Fatalf("lost pane reply cleanup = %v, want unresolved %t", err, tc.unresolved)
+			}
+		})
+	}
+}

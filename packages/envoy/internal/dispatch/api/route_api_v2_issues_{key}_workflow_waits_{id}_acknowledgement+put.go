@@ -11,9 +11,9 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/waits/{id}/acknowledgement", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
-		Description: "The current proven architect records that it received the exact answer of this wait, " +
-			"or that the answer is superseded. The request names the answer event ID. A different event or " +
-			"wait cannot clear the notice. Repeating the same disposition returns the existing receipt. A daemon can settle the wait for its exact task launch.",
+		Description: "The current proven architect acknowledges the first matching answer or deadline. " +
+			"For an answer, send answer_event_id. For a deadline, send the declaration event ID in deadline_event_id. " +
+			"Repeating the same disposition returns the existing receipt. A daemon can settle the wait for its exact task launch.",
 		Handler: s.putWorkflowWaitAcknowledgement, Resource: "acknowledgement", Kind: kindSingleton, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: workflowWaitAcknowledgement{}},
 		Shape: routeShape{Status: http.StatusOK, Response: workflowstore.WorkflowWait{}},

@@ -102,14 +102,27 @@ func obsoleteHoldsReview(form string) bool {
 	return form == "review-handoff-undecided" || form == "review-handoff-approved" || form == "review-handoff-stale-approval"
 }
 
+func holdRecordTables(t *testing.T, pool *store.Pool) (tasks, runs, phases string) {
+	t.Helper()
+	var retained bool
+	if err := pool.QueryRow(t.Context(), `select to_regclass('retained_runs') is not null`).Scan(&retained); err != nil {
+		t.Fatal(err)
+	}
+	if retained {
+		return "retained_tasks", "retained_runs", "retained_phases"
+	}
+	return "plan_tasks", "step_starts", "phases"
+}
+
 func readObsoleteReviewHandoff(t *testing.T, pool *store.Pool, f obsoleteHoldsFixture, repo string) obsoleteReviewHandoff {
 	t.Helper()
+	_, _, phases := holdRecordTables(t, pool)
 	r := obsoleteReviewHandoff{Issue: f.Issue, Task: f.Task, Repo: repo}
 	var report string
 	if err := pool.QueryRow(t.Context(), `select p.handoff_record,p.handoff_version,p.handoff_session,p.handoff_commit,
 		p.handoff_report,p.completed_at,pr.head_sha,coalesce(p.decision->>'state',''),coalesce(p.decision->>'head',''),
 		coalesce(pr.review_decision->>'state',''),coalesce(pr.review_decision->>'head','')
-		from phases p join pull_requests pr on pr.issue=p.issue and pr.number=$5 and lower(pr.repo)=lower($6)
+		from `+phases+` p join pull_requests pr on pr.issue=p.issue and pr.number=$5 and lower(pr.repo)=lower($6)
 		where (p.issue,p.step_task,p.step_place,p.claim)=($1,$2,$3,$4) and p.role='reviewer'`,
 		f.Issue, f.Task, f.Place, f.Entry.Claim, f.Pull, repo).Scan(&r.Handoff, &r.Version, &r.Session, &r.Head,
 		&report, &r.CompletedAt, &r.PullHead, &r.Verdict, &r.VerdictHead, &r.PullVerdict, &r.PullVerdictHead); err != nil {
@@ -527,10 +540,11 @@ func captureChildrenRetroHold(t *testing.T, r *ownerStepsRig, f *obsoleteHoldsFi
 
 func readObsoleteHoldsFixture(t *testing.T, pool *store.Pool, f *obsoleteHoldsFixture) {
 	t.Helper()
+	tasks, _, _ := holdRecordTables(t, pool)
 	if err := pool.QueryRow(t.Context(), `select i.tree, coalesce(i.parent, ''), i.generation, i.phase, i.status,
 		coalesce(to_jsonb(i)->>'held_from', ''), coalesce(to_jsonb(p)->>'hold_reason', ''), p.running_kind, p.position,
 		coalesce((to_jsonb(p)->>'agent_wait_effect')::bigint, 0)
-		from issues i join plan_tasks p on p.issue = i.key and p.generation = i.generation
+		from issues i join `+tasks+` p on p.issue = i.key and p.generation = i.generation
 		where i.project = $1 and i.key = $2 and p.task = $3`, f.Project, f.Issue, f.Task).
 		Scan(&f.Tree, &f.Parent, &f.Generation, &f.Phase, &f.Status, &f.HeldFrom, &f.Reason, &f.Kind, &f.Place, &f.AgentWait); err != nil {
 		t.Fatalf("obsolete-holds fixture is missing its current issue and task: %v", err)
@@ -542,12 +556,13 @@ func readObsoleteHoldsFixture(t *testing.T, pool *store.Pool, f *obsoleteHoldsFi
 
 func readObsoleteHoldsEntry(t *testing.T, pool *store.Pool, issue, task string) obsoleteHoldsEntry {
 	t.Helper()
+	tasks, runs, _ := holdRecordTables(t, pool)
 	var e obsoleteHoldsEntry
 	var entryTask string
 	if err := pool.QueryRow(t.Context(), `select s.task, s.kind, s.place, s.role, s.claim, s.entry, s.starts, s.branch,
 		s.entry_task, c.session, c.generation, c.state
-		from step_starts s join issues i on i.key = s.issue and i.generation = s.generation
-		join plan_tasks p on p.issue = s.issue and p.generation = s.generation and p.task = s.task
+		from `+runs+` s join issues i on i.key = s.issue and i.generation = s.generation
+		join `+tasks+` p on p.issue = s.issue and p.generation = s.generation and p.task = s.task
 		join claims c on c.token = s.claim
 		where s.issue = $1 and s.task = $2 and s.run = 'open' and s.kind = p.running_kind and s.place = p.position`, issue, task).
 		Scan(&e.Task, &e.Kind, &e.Place, &e.Role, &e.Claim, &e.Entry, &e.Starts, &e.Branch, &entryTask, &e.Session, &e.Launch, &e.ClaimState); err != nil {

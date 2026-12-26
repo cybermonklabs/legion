@@ -106,7 +106,7 @@ func TestSeveralMergesKeepAVerifyingTaskWhenTheNewestMergeIsLinked(t *testing.T)
 	m := mergingTasks(t)
 	m.merge(t)
 	m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
-		if _, err := tx.Exec(ctx, `update plan_tasks set merges = true, state = 'done', running_kind = 'merge', position = 0
+		if _, err := tx.Exec(ctx, `update plan_tasks set merges = true, state = 'done', running_kind = 'merge', progress.position = 0
 			where issue = $1 and generation = $2`, child.Key, int64(child.Generation)); err != nil {
 			return err
 		}

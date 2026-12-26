@@ -651,7 +651,7 @@ func planRowsOf(t *testing.T, pool *pgxpool.Pool, key string) [3]int {
 	t.Helper()
 	var rows [3]int
 	if err := pool.QueryRow(t.Context(), `select (select count(*) from issue_plans where issue = $1),
-		(select count(*) from plan_tasks where issue = $1), (select count(*) from plan_steps where issue = $1)`, key).Scan(&rows[0], &rows[1], &rows[2]); err != nil {
+		(select count(*) from plan_tasks where issue = $1), (select count(*) from retained_roles where issue = $1)`, key).Scan(&rows[0], &rows[1], &rows[2]); err != nil {
 		t.Fatalf("count the plan rows of %s: %v", key, err)
 	}
 	return rows

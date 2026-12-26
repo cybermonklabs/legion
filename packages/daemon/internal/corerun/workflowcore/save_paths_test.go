@@ -47,7 +47,7 @@ func TestSaveRecordsTheAttesterAttemptAndInputsBeforeStartingTheStep(t *testing.
 		b.At, b.State, b.JoinAttempt = 1, workflow.TaskRunning, 1
 		b.JoinedInputs = []workflow.Input{{Key: "a", Head: "head-a"}}
 	})
-	if n := r.count(`select count(*) from plan_tasks where issue = $1 and task = 'b' and state = 'running'
+	if n := r.count(`select count(*) from retained_tasks where issue = $1 and task = 'b' and state = 'running'
 		and position = 1 and step_wait = '' and join_attempt = 1 and joined_head = '' and joined_inputs->>'a' = 'head-a'`, issueKey); n != 1 {
 		t.Fatalf("tasks with the new attestation attempt and saved input = %d, want 1", n)
 	}

@@ -316,7 +316,7 @@ func TestAFreshRunGivesAnUnpreparedTaskFromAnEarlierPlanItsImplementer(t *testin
 	w.firstStep(t)
 	var previous, current, upstream, steps string
 	if err := w.h.store.Pool().QueryRow(t.Context(), `select old.state, copy.state, upstream.state,
-		(select string_agg(position || ' ' || role, ', ' order by position) from plan_steps
+		(select string_agg(position || ' ' || role, ', ' order by position) from retained_roles
 			where issue = copy.issue and generation = copy.generation and task = copy.task)
 		from plan_tasks old join plan_tasks copy on copy.issue = old.issue and copy.task = old.task
 		join plan_tasks upstream on upstream.issue = copy.issue and upstream.generation = copy.generation and upstream.task = 'a'

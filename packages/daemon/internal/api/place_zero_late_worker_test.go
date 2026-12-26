@@ -115,7 +115,7 @@ func TestALateReportBesideTheRolesNewerRunOfTheSameTask(t *testing.T) {
 						return err
 					}
 				}
-				if _, err := tx.Exec(ctx, `delete from plan_steps where issue = $1 and generation = 1 and task = 't' and position in (2, 3)`, key); err != nil {
+				if _, err := tx.Exec(ctx, `delete from retained_roles where issue = $1 and generation = 1 and task = 't' and position in (2, 3)`, key); err != nil {
 					return err
 				}
 				records := record.NewStore()
@@ -184,7 +184,7 @@ func TestALateReportOfAStepItsRoleKeepsAnotherPlaceForAnswersAsTheCore(t *testin
 						return err
 					}
 				}
-				if _, err := tx.Exec(ctx, `update plan_steps set
+				if _, err := tx.Exec(ctx, `update retained_roles set
 						role = case position when 2 then 'reviewer' else 'tester' end,
 						type = case position when 2 then 'review' else 'testing' end,
 						agent = case position when 2 then 'reviewer' else 'tester-2' end

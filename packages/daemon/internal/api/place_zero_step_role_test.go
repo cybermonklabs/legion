@@ -139,7 +139,7 @@ func TestADeploymentRolesLateReportOfARemovedStep(t *testing.T) {
 				if err := start(tt.ID, "t", 1, "checker", checker.token, 1, true); err != nil {
 					return err
 				}
-				_, err = tx.Exec(ctx, `delete from plan_steps where issue = $1 and generation = 1 and task = 't' and position = 2`, key)
+				_, err = tx.Exec(ctx, `delete from retained_roles where issue = $1 and generation = 1 and task = 't' and position = 2`, key)
 				return err
 			}); err != nil {
 				t.Fatalf("seed the runs of %s: %v", key, err)
@@ -154,7 +154,7 @@ func TestADeploymentRolesLateReportOfARemovedStep(t *testing.T) {
 				t.Helper()
 				var state, kind string
 				var position, pass int
-				if err := h.store.Pool().QueryRow(ctx, `select state, running_kind, position, pass from plan_tasks
+				if err := h.store.Pool().QueryRow(ctx, `select state, running_kind, position, pass from retained_tasks
 					where issue = $1 and generation = 1 and task = $2`, key, id).Scan(&state, &kind, &position, &pass); err != nil {
 					t.Fatalf("read task %s: %v", id, err)
 				}

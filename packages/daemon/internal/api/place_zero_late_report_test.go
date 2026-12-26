@@ -160,7 +160,7 @@ func seedRemovedTesterStep(t *testing.T, h *harness, key string, mAgent claim.Ag
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, `delete from plan_steps where issue = $1 and generation = 1 and task = 't' and position = 2`, key); err != nil {
+		if _, err := tx.Exec(ctx, `delete from retained_roles where issue = $1 and generation = 1 and task = 't' and position = 2`, key); err != nil {
 			return err
 		}
 		records := record.NewStore()
@@ -429,7 +429,7 @@ func TestANumberedAgentsLateReportBesideAJoinedStep(t *testing.T) {
 						return err
 					}
 				}
-				_, err := tx.Exec(ctx, `delete from plan_steps where issue = $1 and generation = 1 and task = 't' and position = 3`, key)
+				_, err := tx.Exec(ctx, `delete from retained_roles where issue = $1 and generation = 1 and task = 't' and position = 3`, key)
 				return err
 			})
 			c := claimInTurn(t, h, key, claim.RoleReviewer, second, phase.Reviewing, tc.served)
@@ -479,7 +479,7 @@ func TestAnArchitectsLateReportOfARemovedAcceptanceStep(t *testing.T) {
 		if err := startStepRun(ctx, t, tx, key, "t", 2, own, 0, at, false); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `delete from plan_steps where issue = $1 and generation = 1 and task = 't' and position = 2`, key); err != nil {
+		if _, err := tx.Exec(ctx, `delete from retained_roles where issue = $1 and generation = 1 and task = 't' and position = 2`, key); err != nil {
 			return err
 		}
 		records := record.NewStore()

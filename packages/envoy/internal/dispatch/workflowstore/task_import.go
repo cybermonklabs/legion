@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -18,6 +21,7 @@ import (
 )
 
 type TaskWorkflowImport struct {
+	TeamRun                string                `json:"team_run,omitempty"`
 	ID                     string                `json:"import_id" required:"true"`
 	Plan                   TaskImportPlan        `json:"plan"`
 	Attempts               []TaskImportAttempt   `json:"attempts" required:"true"`
@@ -103,6 +107,14 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 		return answer, false, err
 	case w.Plan.TaskForm():
 		return answer, false, ErrTaskStale
+	}
+	if input.TeamRun != "" {
+		team, err := uuid.Parse(input.TeamRun)
+		if err != nil || team.String() != input.TeamRun || team == uuid.Nil || slices.ContainsFunc(input.Attempts, func(a TaskImportAttempt) bool {
+			return a.TeamRun != input.TeamRun
+		}) {
+			return answer, false, ErrTaskStale
+		}
 	}
 	var written Plan
 	if input.Plan.ID != "" {
@@ -259,14 +271,7 @@ func (w *TaskWorkflow) preparedPlacementMatches(task PlanTask, place *report.Pla
 		commitid.Valid(place.Revision) && !commitid.Zero(place.Revision)
 }
 
-func putImportedPlan(ctx context.Context, tx pgx.Tx, w *TaskWorkflow, input TaskImportPlan, actor model.Actor, at time.Time) (Plan, error) {
-	if input.ID == "" || input.Generation < 1 || input.Issue != "" && input.Issue != w.Issue || w.Plan != nil && input.Generation < w.Plan.Generation {
-		return Plan{}, ErrTaskStale
-	}
-	var document PlanDocument
-	if input.ArtifactID != nil && input.Version != nil {
-		document = PlanDocument{ArtifactID: *input.ArtifactID, Version: *input.Version}
-	}
+func importedTaskDefinitions(input TaskImportPlan) []PlanTask {
 	tasks := make([]PlanTask, len(input.Tasks))
 	for i, task := range input.Tasks {
 		tasks[i] = PlanTask{
@@ -277,6 +282,18 @@ func putImportedPlan(ctx context.Context, tx pgx.Tx, w *TaskWorkflow, input Task
 			FixesDefect: task.FixesDefect, Text: task.Text, Guidance: task.Guidance, RolePrompt: task.RolePrompt,
 		}
 	}
+	return tasks
+}
+
+func putImportedPlan(ctx context.Context, tx pgx.Tx, w *TaskWorkflow, input TaskImportPlan, actor model.Actor, at time.Time) (Plan, error) {
+	if input.ID == "" || input.Generation < 1 || input.Issue != "" && input.Issue != w.Issue || w.Plan != nil && input.Generation < w.Plan.Generation {
+		return Plan{}, ErrTaskStale
+	}
+	var document PlanDocument
+	if input.ArtifactID != nil && input.Version != nil {
+		document = PlanDocument{ArtifactID: *input.ArtifactID, Version: *input.Version}
+	}
+	tasks := importedTaskDefinitions(input)
 	written, changed, err := PutPlan(ctx, tx, PlanWrite{
 		ID: input.ID, Issue: w.Issue, Group: input.PlanGroup, Generation: &input.Generation,
 		Project: &w.Project, Source: &input.Source, Document: document, Tasks: tasks,
@@ -381,4 +398,247 @@ func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue string, attempt Ta
 		receipt.Commit, receipt.FailedTasks, receipt.HandoffID, receipt.Status, receipt.Reason, receipt.Body,
 		attempt.Decision, attempt.CheckSerial, receipt.PullRequest, receipt.ReturnTo)
 	return err
+}
+
+type TaskImportContinuation struct {
+	ID         string            `json:"import_id" required:"true"`
+	Plan       string            `json:"plan_id" required:"true"`
+	Generation int64             `json:"generation" required:"true"`
+	Start      int64             `json:"start" required:"true"`
+	Attempt    TaskImportAttempt `json:"attempt" required:"true"`
+}
+
+type TaskContinuationReceipt struct {
+	ID   string `json:"import_id"`
+	Plan string `json:"plan_id"`
+	Run  string `json:"run"`
+}
+
+func (w *TaskWorkflow) ContinueImport(ctx context.Context, tx pgx.Tx, input TaskImportContinuation, writer string) (TaskContinuationReceipt, bool, error) {
+	a := input.Attempt
+	answer := TaskContinuationReceipt{ID: input.ID, Plan: input.Plan, Run: a.ID}
+	body, err := json.Marshal(input)
+	if err != nil {
+		return answer, false, err
+	}
+	var exact bool
+	err = tx.QueryRow(ctx, `select contents = $3::jsonb from workflow_task_import_continuations
+		where issue_key = $1 and run_id = $2::uuid`, w.Issue, a.ID, body).Scan(&exact)
+	if err == nil {
+		if !exact {
+			return answer, false, ErrTaskStale
+		}
+		return answer, false, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return answer, false, err
+	}
+	if !w.Open || !w.Plan.TaskForm() || w.Plan.ID != input.Plan || w.Plan.Generation != input.Generation ||
+		w.Plan.TextEditBaseVersion != nil || !a.Current || a.LegacyTask == "" || a.LegacyPlace <= 0 || input.Start < 1 ||
+		a.StartedAt == nil || a.Previous != "" || a.Decision != "" || a.PreparedPlacement != nil ||
+		a.LegacyReviewID != 0 || a.CheckSerial != 0 || len(a.Launches) != 1 || a.Launches[0].Placement == nil || w.Attempt(a.ID) != nil {
+		return answer, false, ErrTaskStale
+	}
+	var original TaskWorkflowImport
+	err = tx.QueryRow(ctx, `select contents from workflow_task_imports
+		where issue_key = $1 and import_id = $2::uuid and plan_id = $3::uuid
+		and ($4::text = $5::text or $4::text = 'converted-' || md5(jsonb_build_array($1::text, $6::bigint, $5::text, $7::integer)::text))`,
+		w.Issue, input.ID, input.Plan, a.Task, a.LegacyTask, input.Generation, a.LegacyPlace).Scan(&original)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return answer, false, ErrTaskStale
+	}
+	if err != nil {
+		return answer, false, err
+	}
+	if !w.sameImportedPlan(original.Plan) || original.TeamRun != a.TeamRun && !slices.ContainsFunc(original.Attempts, func(earlier TaskImportAttempt) bool {
+		return earlier.TeamRun == a.TeamRun
+	}) {
+		return answer, false, ErrTaskStale
+	}
+	task := w.PlanTask(a.Task)
+	if task == nil || task.Role != a.Role || task.Type != a.Type || task.ChildIssue != "" || len(task.QualifiedNeeds) != 0 {
+		return answer, false, ErrTaskStale
+	}
+	slot := w.Slot(task.TaskKey())
+	if slot == nil || !slot.Ready || slot.Attempt != "" || slot.resultAttempt != "" || slot.ReleaseID != "" || slot.ClosedAt != nil || slot.Cancelled {
+		return answer, false, ErrTaskStale
+	}
+	inputs, ready := w.CurrentInputs(*task)
+	if !ready || !sameAttemptInputs(inputs, a.Inputs) {
+		return answer, false, ErrTaskStale
+	}
+	for _, edge := range inputs {
+		prior := w.Attempt(edge.Attempt)
+		if prior == nil || prior.TeamRun != a.TeamRun || prior.PlanID != input.Plan || prior.TeamProject != w.Project ||
+			prior.Report == nil || edge.Attests && prior.Report.Commit != a.Launches[0].Placement.Revision {
+			return answer, false, ErrTaskStale
+		}
+	}
+	if err := w.validateContinuingLaunch(ctx, tx, &input, writer); err != nil {
+		return answer, false, err
+	}
+	a = input.Attempt
+	version := 0
+	if w.Plan.Document != nil {
+		version = w.Plan.Document.Version
+	}
+	if a.PlanVersion != nil && *a.PlanVersion != version {
+		return answer, false, ErrTaskStale
+	}
+	if _, err := tx.Exec(ctx, `insert into workflow_task_attempts
+		(issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at)
+		values ($1, $2::uuid, $3, $4, $5::uuid, $6, $7, $8, $9, $10)`,
+		w.Issue, a.ID, slot.Key, task.ID, a.TeamRun, w.Project, input.Plan, version, *task, a.StartedAt); err != nil {
+		return answer, false, err
+	}
+	for _, edge := range inputs {
+		if _, err := tx.Exec(ctx, `insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests)
+			values ($1, $2::uuid, $3::uuid, $4)`, w.Issue, a.ID, edge.Attempt, edge.Attests); err != nil {
+			return answer, false, err
+		}
+	}
+	if err := importTaskLaunches(ctx, tx, w.Issue, a); err != nil {
+		return answer, false, err
+	}
+	updated, err := tx.Exec(ctx, `update workflow_task_slots set attempt = $3::uuid
+		where issue_key = $1 and task_key = $2 and attempt is null and closed_at is null and not cancelled`, w.Issue, slot.Key, a.ID)
+	if err != nil {
+		return answer, false, err
+	}
+	if updated.RowsAffected() != 1 {
+		return answer, false, ErrTaskStale
+	}
+	if _, err := tx.Exec(ctx, `insert into workflow_task_import_continuations (issue_key, run_id, contents)
+		values ($1, $2::uuid, $3::jsonb)`, w.Issue, a.ID, body); err != nil {
+		return answer, false, err
+	}
+	return answer, true, w.custodyChanged(ctx, tx, slot)
+}
+
+func (w *TaskWorkflow) sameImportedPlan(p TaskImportPlan) bool {
+	if p.ID != w.Plan.ID || p.Source != w.Plan.Source || p.Generation != w.Plan.Generation || p.PlanGroup != w.Plan.Group || len(p.Tasks) != len(w.Plan.Tasks) {
+		return false
+	}
+	if w.Plan.Document == nil {
+		if p.Version != nil || p.ArtifactID != nil {
+			return false
+		}
+	} else if p.Version == nil || p.ArtifactID == nil || *p.Version != w.Plan.Document.Version || *p.ArtifactID != w.Plan.Document.ArtifactID {
+		return false
+	}
+	role := ""
+	if p.ProductionCheckRole != nil {
+		role = *p.ProductionCheckRole
+	}
+	return role == w.Plan.ProductionCheckRole && reflect.DeepEqual(importedTaskDefinitions(p), w.Plan.Tasks)
+}
+
+func (w *TaskWorkflow) validateContinuingLaunch(ctx context.Context, tx pgx.Tx, input *TaskImportContinuation, writer string) error {
+	a := &input.Attempt
+	launch := a.Launches[0]
+	if launch.Number < 1 || launch.Agent == "" || launch.Session == "" || launch.Retired || launch.EndResult != "" ||
+		launch.ReadinessRevision != 0 || launch.Placement == nil || launch.Placement.PlaceKey == "" {
+		return ErrTaskStale
+	}
+	run, err := ReadReportRun(ctx, tx, w.Issue, a.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrTaskStale
+	}
+	if err != nil {
+		return err
+	}
+	if run.Writer != writer || run.Generation != input.Generation || run.Task != a.LegacyTask || run.Place != a.LegacyPlace ||
+		run.Kind != "step" || run.Role != a.Role || run.Type != a.Type || run.Agent != launch.Agent || run.Ended != (a.Report != nil) ||
+		run.StartedAt == nil || run.StartedAt.UnixMicro() != a.StartedAt.UnixMicro() || run.StartOrdinal != nil && *run.StartOrdinal != input.Start ||
+		run.Session != "" && run.Session != launch.Session || run.StartCommit != "" && run.StartCommit != launch.Placement.Revision ||
+		run.PullRequest != nil && (run.PullRequest.Number != launch.Placement.PullRequest || !strings.EqualFold(run.PullRequest.Repo, launch.Placement.Repository)) {
+		return ErrTaskStale
+	}
+	place := launch.Placement
+	branch := "legion/" + w.Issue
+	if place.Workspace == "issue" && place.PlaceKey != branch ||
+		place.Workspace == "worktree" && place.PlaceKey != branch+"."+a.LegacyTask ||
+		place.Workspace != "worktree" && place.Workspace != "issue" ||
+		w.Repository != nil && place.Repository != "" && !strings.EqualFold(*w.Repository, place.Repository) {
+		return ErrTaskStale
+	}
+	key := fmt.Sprintf("%s/%d/%s/step/%d/%d", w.Issue, input.Generation, a.LegacyTask, a.LegacyPlace, input.Start)
+	id := uuid.NewSHA1(uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record")), []byte(key))
+	if id.String() != a.ID {
+		return ErrTaskStale
+	}
+	blocked, err := run.SupersededOrUnresolved(ctx, tx, input.Start)
+	if err != nil {
+		return err
+	}
+	if blocked {
+		return ErrTaskStale
+	}
+	sealed, err := RunLaunchSealed(ctx, tx, w.Issue, a.ID, launch.Number)
+	if err != nil {
+		return err
+	}
+	if sealed {
+		return ErrTaskStale
+	}
+	if a.Report != nil {
+		if err := confirmEndedTester(ctx, tx, run, a, id); err != nil {
+			return err
+		}
+	} else if run.Result != "" {
+		return ErrTaskStale
+	}
+	kept, err := StandingRunReport(ctx, tx, w.Issue, a.ID)
+	if err == nil {
+		if a.Report == nil || !kept.ForLaunch(w.Issue, a.ID, uint64(launch.Number), launch.Session) ||
+			kept.HandoffID != a.Report.HandoffID || kept.Commit != a.Report.Commit || kept.Verdict != a.Report.Verdict || kept.Body != a.Report.Body {
+			return ErrTaskStale
+		}
+		a.Report = &kept
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	latest, err := run.LatestLaunch(ctx, tx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if uuid.NewSHA1(id, []byte(fmt.Sprintf("launch/%d", launch.Number))).String() != launch.BindingID {
+			return ErrTaskStale
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if latest.Run != a.ID || latest.Number != launch.Number || latest.Start != input.Start || latest.Retired ||
+		latest.Session != launch.Session || latest.BindingID != launch.BindingID || latest.Placement != nil {
+		return ErrTaskStale
+	}
+	return nil
+}
+
+func confirmEndedTester(ctx context.Context, tx pgx.Tx, run ReportRun, a *TaskImportAttempt, id uuid.UUID) error {
+	launch, r := a.Launches[0], a.Report
+	verdict := "pass"
+	if run.Result == "failed" {
+		verdict = "fail"
+	} else if run.Result != "passed" {
+		return ErrTaskStale
+	}
+	if a.Type != "testing" || !r.ForLaunch(run.Issue, run.ID, uint64(launch.Number), launch.Session) ||
+		r.ID != uuid.NewSHA1(id, []byte("settled report")).String() || r.Status != report.Applied || r.Verdict != verdict ||
+		r.HandoffID == "" || r.HandoffID != run.Report || r.HandoffVersion < 1 || run.Session != launch.Session ||
+		r.Commit == "" || r.Commit != run.EndCommit || r.Commit != launch.Placement.Revision ||
+		!reflect.DeepEqual(r.ReturnTo, run.ReturnedTo) || r.Reason != "" || len(r.FailedTasks) != 0 || r.Rating != nil || r.RatingReason != nil || r.PullRequest != nil {
+		return ErrTaskStale
+	}
+	var matching bool
+	err := tx.QueryRow(ctx, `select exists (select from handoffs where issue_key = $1 and id = $2::uuid and version = $3
+		and phase = 'test' and body = $4 and (step_session is null or step_session = $5))`,
+		run.Issue, r.HandoffID, r.HandoffVersion, r.Body, launch.Session).Scan(&matching)
+	if err != nil {
+		return err
+	}
+	if !matching {
+		return ErrTaskStale
+	}
+	return nil
 }

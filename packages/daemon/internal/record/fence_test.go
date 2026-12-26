@@ -238,7 +238,7 @@ insert into issue_plans (issue, generation, version, source, artifact_id, given_
 	values ('Z-9', 1, 1, 'owner', 'plan', 'architect', now());
 insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
 	values ('Z-9', 1, 't1', 1, 'one', 'waiting'), ('Z-9', 1, 't2', 1, 'two', 'waiting');
-insert into plan_steps (issue, generation, task, position, role, type) values ('Z-9', 1, 't2', 1, 'implementer', 'work')`
+insert into retained_task_roles (issue, generation, task, member, role, type) values ('Z-9', 1, 't2', row(1, false), 'implementer', 'work')`
 
 const orphanTable = `create table fence_orphans (issue text not null);
 insert into fence_orphans (issue) values ('C-1');
@@ -315,8 +315,8 @@ func TestADeleteThatCascadesFromAHeldParentPasses(t *testing.T) {
 		{name: "an issue of A holding a slot, under A", scope: a, write: `delete from issues where key = 'A-2'`, refuser: "slots"},
 		{name: "an outbox row of an issue with no record, under A", scope: a, write: `delete from outbox where issue = 'C-1'`, refuser: "outbox"},
 		{name: "a plan task of an issue with no record, under A", scope: a, write: `delete from plan_tasks where issue = 'Z-9' and task = 't1'`, refuser: "plan_tasks"},
-		{name: "a plan step of an issue with no record, under A", scope: a, write: `delete from plan_steps where issue = 'Z-9'`, refuser: "plan_steps"},
-		{name: "a plan step of an issue with no record, under None()", scope: none, write: `delete from plan_steps where issue = 'Z-9'`, refuser: "plan_steps"},
+		{name: "a plan step of an issue with no record, under A", scope: a, write: `delete from retained_task_roles where issue = 'Z-9'`, refuser: "retained_task_roles"},
+		{name: "a plan step of an issue with no record, under None()", scope: none, write: `delete from retained_task_roles where issue = 'Z-9'`, refuser: "retained_task_roles"},
 		{name: "an orphan of a key added NOT VALID, under A", scope: a, prepare: orphanTable, write: `delete from fence_orphans`, refuser: "fence_orphans"},
 		{name: "an orphan of a cycle of cascading keys, under A", scope: a, prepare: cycleTables, write: `delete from fence_cycle_a`, refuser: "fence_cycle_a"},
 		{name: "an issue of A, through a fenced table whose column ends in 0, under A", scope: a, prepare: argumentTables("col10"), write: `delete from issues where key = 'A-1'`, refuser: "fence_arg_leaf", passes: true},

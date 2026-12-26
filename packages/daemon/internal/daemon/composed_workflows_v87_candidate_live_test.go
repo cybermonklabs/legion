@@ -117,7 +117,7 @@ func proveV87EarlyCohort(t *testing.T) {
 	}
 	if control == "v87-missing-review-entry" {
 		old := v87ReviewFixture(t, db)
-		tag, err := forward.Pool().Exec(t.Context(), `update step_starts set entry = 0 where issue = $1 and generation = $2
+		tag, err := forward.Pool().Exec(t.Context(), `update retained_runs set entry = 0 where issue = $1 and generation = $2
 			and task = 'default' and kind = 'step' and place = 4 and role = 'reviewer' and run = 'open' and entry = $3`,
 			old.Issue, old.Generation, old.Entry)
 		if err != nil || tag.RowsAffected() != 1 {
@@ -404,9 +404,9 @@ func assertV87DefaultRun(t *testing.T, pool *store.Pool, old earlyV87Issue) {
 	var place int
 	var planVersion, entry int64
 	var token, role string
-	if err := pool.QueryRow(t.Context(), `select (select count(*) from plan_tasks where issue = $1 and generation = $2),
-		p.position, p.plan_version, coalesce(s.entry, 0), coalesce(s.claim, ''), coalesce(s.role, '') from plan_tasks p
-		left join step_starts s on s.issue = p.issue and s.generation = p.generation and s.task = p.task and s.kind = 'step'
+	if err := pool.QueryRow(t.Context(), `select (select count(*) from retained_tasks where issue = $1 and generation = $2),
+		p.position, p.plan_version, coalesce(s.entry, 0), coalesce(s.claim, ''), coalesce(s.role, '') from retained_tasks p
+		left join retained_runs s on s.issue = p.issue and s.generation = p.generation and s.task = p.task and s.kind = 'step'
 		and s.place = p.position and s.run = 'open' where p.issue = $1 and p.generation = $2 and p.task = 'default'`, old.Issue, old.Generation).
 		Scan(&count, &place, &planVersion, &entry, &token, &role); err != nil {
 		t.Fatalf("v87 default-plan migration did not give %s its one default task at its saved step: %v", old.Form, err)

@@ -175,7 +175,7 @@ func TestTheRetroBesideTheMergeStartsTheLastImplementationAgentOnItsOwnClaim(t *
 	r := newRetroRig(t)
 	r.root(t, phase.Admitted)
 	seedStepsPlan(t, r.pool, key, 1, "implementer:first", "implementer:second", "tester")
-	if _, err := r.pool.Exec(t.Context(), `update plan_steps set agent = 'implementer-2' where issue = $1 and position = 2`, key); err != nil {
+	if _, err := r.pool.Exec(t.Context(), `update retained_roles set agent = 'implementer-2' where issue = $1 and position = 2`, key); err != nil {
 		t.Fatalf("name the second implementation agent: %v", err)
 	}
 	move(t, r.pool, r.engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})

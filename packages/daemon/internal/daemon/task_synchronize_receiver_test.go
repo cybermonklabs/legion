@@ -55,7 +55,7 @@ func TestSelectedTaskSynchronizeKeepsTheSourceWithoutOpeningAPositionalRun(t *te
 			if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 				var worker string
 				var place int
-				if err := tx.QueryRow(ctx, `update step_starts
+				if err := tx.QueryRow(ctx, `update retained_runs
 					set entry = 1, entry_task = 'Implement the change.', pr_repo = $2, pr_number = 86
 					where issue = $1 and task = 'default' and kind = 'step' and role = 'implementer' and run = 'open'
 					returning claim, place`, issue, repo).Scan(&worker, &place); err != nil {

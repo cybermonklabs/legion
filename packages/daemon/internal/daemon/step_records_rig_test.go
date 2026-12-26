@@ -479,14 +479,17 @@ func (r *stepRecordsRig) runsTogether() bool {
 func (r *stepRecordsRig) runsTogetherOf(issue string) bool {
 	r.t.Helper()
 	ctx := context.Background()
-	var stored, joined bool
-	if err := r.st.Pool().QueryRow(ctx, `select to_regclass('plan_steps') is not null`).Scan(&stored); err != nil {
+	var stored, retained, joined bool
+	if err := r.st.Pool().QueryRow(ctx, `select to_regclass('plan_steps') is not null, to_regclass('retained_roles') is not null`).Scan(&stored, &retained); err != nil {
 		r.t.Fatalf("read whether the store holds the steps of a plan: %v", err)
 	}
-	if !stored {
+	roles := "plan_steps"
+	if retained {
+		roles = "retained_roles"
+	} else if !stored {
 		return false
 	}
-	if err := r.st.Pool().QueryRow(ctx, `select exists (select 1 from plan_steps s where s.issue = $1 and to_jsonb(s)->>'together' = 'true')`,
+	if err := r.st.Pool().QueryRow(ctx, `select exists (select 1 from `+roles+` s where s.issue = $1 and to_jsonb(s)->>'together' = 'true')`,
 		issue).Scan(&joined); err != nil {
 		r.t.Fatalf("read whether the steps of %s run together: %v", issue, err)
 	}

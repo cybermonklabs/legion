@@ -142,7 +142,7 @@ func (l *tasksLive) tasksAtOneTime() {
 		`{#c needs="`+ref("b")+`" `, `{#c `, `{#d needs="`+ref("a")+` `+ref("c")+`" `, `{#d needs="`+ref("a")+` `+ref("b")+` `+ref("c")+`" `))
 	if l.control == "rows-deleted" {
 		l.deletePlanRows()
-		l.note("control rows-deleted: deleted %s's rows from plan_steps, plan_tasks and issue_plans", l.key)
+		l.note("control rows-deleted: deleted %s's rows from retained_roles, plan_tasks and issue_plans", l.key)
 	}
 	l.tasksNow("once its plan was given")
 	l.openGate(phase.Implementing)
@@ -633,8 +633,8 @@ type liveTask struct {
 
 func (l *liveTasksRun) tasks() map[string]liveTask {
 	l.t.Helper()
-	rows, err := l.st.Pool().Query(context.Background(), `select task, state, running_kind, position, step_wait, branch from plan_tasks
-		where issue = $1 and generation = (select max(generation) from plan_tasks where issue = $1)`, l.key)
+	rows, err := l.st.Pool().Query(context.Background(), `select task, state, running_kind, position, step_wait, branch from retained_tasks
+		where issue = $1 and generation = (select max(generation) from retained_tasks where issue = $1)`, l.key)
 	if err != nil {
 		l.t.Fatalf("read the tasks of %s: %v", l.key, err)
 	}
@@ -725,7 +725,7 @@ func (l *liveTasksRun) nextVersion(artifact, text string) int {
 
 func (l *liveTasksRun) stepWords(task string) []string {
 	l.t.Helper()
-	rows, err := l.st.Pool().Query(context.Background(), `select role || coalesce(':' || nullif(agent_key, ''), '') from plan_steps
+	rows, err := l.st.Pool().Query(context.Background(), `select role || coalesce(':' || nullif(agent_key, ''), '') from retained_roles
 		where issue = $1 and task = $2 and generation = (select generation from issues where key = $1) order by position`, l.key, task)
 	if err != nil {
 		l.t.Fatalf("read the steps of task %s of %s: %v", task, l.key, err)

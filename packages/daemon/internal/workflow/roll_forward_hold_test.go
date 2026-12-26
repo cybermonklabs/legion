@@ -17,10 +17,10 @@ import (
 func rollForwardWithoutPlan(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	rollBackStepRecords(t, pool)
-	for _, table := range []string{"plan_steps", "plan_tasks", "issue_plans"} {
+	for _, table := range []string{"retained_task_roles", "plan_tasks", "issue_plans"} {
 		execSQL(t, pool, "delete from "+table+" where issue = $1", key)
 	}
-	execSQL(t, pool, `update phases set step_task = '', step_place = 0 where issue = $1`, key)
+	execSQL(t, pool, `update phases set source = default where issue = $1`, key)
 	execSQL(t, pool, `update issues set hold_reason = null where key = $1 and hold_reason in ('task-stopped', 'children')`, key)
 	execSQL(t, pool, `delete from outbox where issue = $1 and
 		(kind in ('notice', 'controller_notice') and payload->>'kind' in ('task-stopped', 'retro-held', 'plan-not-taken')
@@ -31,7 +31,7 @@ func rollForwardWithoutPlan(t *testing.T, pool *pgxpool.Pool, key string) {
 func stepRunsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select task || ' ' || kind || ' ' || place || ' ' || starts || ' ' || run
-		from step_starts where issue = $1 order by task, kind, place, starts`, key)
+		from retained_runs where issue = $1 order by task, kind, place, starts`, key)
 	if err != nil {
 		t.Fatalf("read the runs of %s: %v", key, err)
 	}

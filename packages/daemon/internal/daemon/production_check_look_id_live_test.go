@@ -437,7 +437,7 @@ func (f *lookIDFixture) runsImplementerThenTester() {
 		if err := f.records.PutPlan(context.Background(), tx, version, []record.PlanTask{task}, rows); err != nil {
 			return err
 		}
-		_, err := tx.Exec(context.Background(), `update plan_steps set agent = role where issue = $1 and generation = 1 and agent_key = ''`, f.key)
+		_, err := tx.Exec(context.Background(), `update retained_roles set agent = role where issue = $1 and generation = 1 and agent_key = ''`, f.key)
 		return err
 	})
 }

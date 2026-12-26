@@ -381,6 +381,7 @@ SQL
 subset_agent_bindings() {
   scratch_psql legion <<'SQL'
 begin read only;
+select case when to_regclass('retained_roles') is null then 'plan_steps' else 'retained_roles' end as roles \gset
 select coalesce(json_agg(binding order by task, step), '[]'::json)
 from (
   select c.operation, c.issue, c.tree, c.generation, t.block_id as block, s.task,
@@ -388,7 +389,7 @@ from (
   from task_claims c
   join plan_tasks t on t.issue = c.issue and t.generation = c.generation
     and t.block_id = any(c.block_ids)
-  join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task
+  join :"roles" s on s.issue = t.issue and s.generation = t.generation and s.task = t.task
   where c.issue = :'issue' and c.state = 'taken'
 ) binding;
 commit;

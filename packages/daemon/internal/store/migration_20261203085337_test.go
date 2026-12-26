@@ -71,6 +71,7 @@ func TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows(t *testing.T) {
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward: %v", err)
 	}
+	restorePositionalStorage(t, store)
 	if got, want := rowsAsText(t, store, key), []string{"issue,role,step_task,step_place"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the key of phases after the roll forward = %v, want %v", got, want)
 	}
@@ -80,8 +81,8 @@ func TestTheStepRecordsWayBackRunsOnceTheStepKeysWayBackFoldedARolesRows(t *test
 	t.Parallel()
 	s := newRollBackStore(t)
 	s.issue("LEGION-208", "LEGION-208", "retro", "", 1)
-	s.exec(`update phases set entry = 1, step_task = 't', step_place = 1 where issue = 'LEGION-208' and role = 'implementer'`)
-	s.exec(`insert into phases (issue, role, claim, handoff_commit, verdict, pass, entry, step_task, step_place)
+	s.exec(`update phases set entry = 1, source = row('t'::text, 1) where issue = 'LEGION-208' and role = 'implementer'`)
+	s.exec(`insert into phases (issue, role, claim, handoff_commit, verdict, pass, entry, source.step_task, source.step_place)
 		values ('LEGION-208', 'implementer', '', '', '', 1, 3, 't', 0)`)
 	s.row("LEGION-208", "retro", 0, "open")
 	s.exec(taskRetrosWayBack(t))

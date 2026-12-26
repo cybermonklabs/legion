@@ -231,7 +231,7 @@ func TestARequestForChangesOnMergedWorkWhoseRunNamesNoPullRequestReturnsNothing(
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			task := tasksOf(t, pool, engine, "LEGION-208")["default"]
 			var runs int
-			if err := pool.QueryRow(t.Context(), `select count(*) from step_starts
+			if err := pool.QueryRow(t.Context(), `select count(*) from retained_runs
 				where issue = 'LEGION-208' and generation = 1 and task = 'default' and kind = $1 and place = $2`,
 				string(task.Place.Kind), task.Place.Position).Scan(&runs); err != nil {
 				t.Fatal(err)
@@ -243,7 +243,7 @@ func TestARequestForChangesOnMergedWorkWhoseRunNamesNoPullRequestReturnsNothing(
 			if tc.runNamesNone {
 				repo, number = nil, nil
 			}
-			if _, err := pool.Exec(t.Context(), `update step_starts set pr_repo = $3, pr_number = $4
+			if _, err := pool.Exec(t.Context(), `update retained_runs set pr_repo = $3, pr_number = $4
 				where issue = 'LEGION-208' and generation = 1 and task = 'default' and kind = $1 and place = $2`,
 				string(task.Place.Kind), task.Place.Position, repo, number); err != nil {
 				t.Fatal(err)

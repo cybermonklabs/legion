@@ -46,7 +46,7 @@ func seedStepsAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64
 	t.Helper()
 	seedStepsPlan(t, pool, key, generation, words...)
 	for role, typ := range types {
-		if _, err := pool.Exec(t.Context(), "update plan_steps set type = $3 where issue = $1 and task = 'a' and role = $2", key, role, typ); err != nil {
+		if _, err := pool.Exec(t.Context(), "update retained_roles set type = $3 where issue = $1 and task = 'a' and role = $2", key, role, typ); err != nil {
 			t.Fatalf("store the type of %s: %v", role, err)
 		}
 		if _, err := pool.Exec(t.Context(), "update plan_roles set type = $3 where issue = $1 and role = $2", key, role, typ); err != nil {
@@ -89,7 +89,7 @@ func TestAPlanRoleOfAnyTypeStartsAndReports(t *testing.T) {
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", string(tc.role))
-			if _, err := pool.Exec(t.Context(), "update plan_steps set type = $2 where issue = $1 and task = 'a' and position = 2", root.Key, tc.typ); err != nil {
+			if _, err := pool.Exec(t.Context(), "update retained_roles set type = $2 where issue = $1 and task = 'a' and position = 2", root.Key, tc.typ); err != nil {
 				t.Fatalf("store the type of %s: %v", tc.role, err)
 			}
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
@@ -444,7 +444,7 @@ func TestTheSecondStepOfStepWritesItsOwnAgentsRecord(t *testing.T) {
 	types := map[string]string{"checker": "testing", "linter": "testing"}
 	root := stepRoot(t, pool, phase.Implementing)
 	seedStepsAt(t, pool, root.Key, root.Generation, 1, types, "implementer", "checker", "linter")
-	if _, err := pool.Exec(t.Context(), "update plan_steps set agent = role where issue = $1 and task = 'a'", root.Key); err != nil {
+	if _, err := pool.Exec(t.Context(), "update retained_roles set agent = role where issue = $1 and task = 'a'", root.Key); err != nil {
 		t.Fatalf("name the steps' agents: %v", err)
 	}
 	took3 := map[record.DesignStep]int{record.DesignStepSpec: 3}
@@ -692,7 +692,7 @@ func TestARefusedStartOfALostModelStartsOnceABootListsTheModelAgain(t *testing.T
 		rebooted(t, pool)
 		applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: boot})
 		assertRefusedStartHandedBack(t, pool, engine, root.Key, refused, root.Generation)
-		if runs := outboxStrings(t, pool, `select run::text from step_starts where issue = $1 and task = 'a' and kind = 'step' and place = 2`,
+		if runs := outboxStrings(t, pool, `select run::text from retained_runs where issue = $1 and task = 'a' and kind = 'step' and place = 2`,
 			root.Key); len(runs) != 1 {
 			t.Fatalf("the runs of step 2 after restart %d = %v, want the one the checker's start opened", boot, runs)
 		}
@@ -1186,7 +1186,7 @@ func TestALateCompletionBeforeAPlanRoleStepIsTakenAndMovesNothing(t *testing.T) 
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer", "checker")
-	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and role = 'checker'", root.Key); err != nil {
+	if _, err := pool.Exec(t.Context(), "update retained_roles set type = 'testing' where issue = $1 and task = 'a' and role = 'checker'", root.Key); err != nil {
 		t.Fatalf("store the type of checker: %v", err)
 	}
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
@@ -1259,7 +1259,7 @@ func TestARetryOfAPlanRoleStepRestartsItsRole(t *testing.T) {
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "critic", "implementer")
-		execSQL(t, pool, "update plan_steps set type = 'review' where issue = $1 and generation = $2 and task = 'a' and position = 1",
+		execSQL(t, pool, "update retained_roles set type = 'review' where issue = $1 and generation = $2 and task = 'a' and position = 1",
 			root.Key, root.Generation)
 		token := wakeTokenOf(t, root.Key, "critic")
 		result := applyFacts(t, pool, engine)("retry-before-gate", intake.RestartPhase{Issue: root.Key, Role: "critic", Claim: token})

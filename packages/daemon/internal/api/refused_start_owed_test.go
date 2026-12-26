@@ -127,7 +127,7 @@ func returnedToARefusedStart(t *testing.T, modelListed bool) (*harness, liveClai
 		return h, first
 	}
 	var entry int64
-	if err := h.store.Pool().QueryRow(ctx, `select entry from step_starts
+	if err := h.store.Pool().QueryRow(ctx, `select entry from retained_runs
 		where issue = $1 and task = 'a' and kind = 'step' and place = 1 and run = 'open'`, key).Scan(&entry); err != nil {
 		t.Fatalf("read the entry of first's new run of %s: %v", key, err)
 	}
@@ -149,7 +149,7 @@ func TestARefusedStartsClaimOwesNothing(t *testing.T) {
 				var state, kind string
 				var position, pass int
 				if err := h.store.Pool().QueryRow(t.Context(), `select state, coalesce(running_kind::text, ''), coalesce(position, 0), pass
-					from plan_tasks where issue = $1 and generation = 1 and task = 'a'`, refusedStartIssue).Scan(&state, &kind, &position, &pass); err != nil {
+					from retained_tasks where issue = $1 and generation = 1 and task = 'a'`, refusedStartIssue).Scan(&state, &kind, &position, &pass); err != nil {
 					t.Fatalf("read task a: %v", err)
 				}
 				return fmt.Sprintf("%s %s/%d pass=%d", state, kind, position, pass)

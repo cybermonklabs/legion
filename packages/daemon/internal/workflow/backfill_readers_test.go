@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func backfillCompletionTimes(t *testing.T, pool *pgxpool.Pool) {
@@ -28,7 +29,7 @@ func backfillCompletionTimes(t *testing.T, pool *pgxpool.Pool) {
 	if at < 0 {
 		t.Fatalf("no embedded migration has the version %d", migrations.PhaseCompletedAtBackfill)
 	}
-	if _, err := pool.Exec(t.Context(), all[at].SQL); err != nil {
+	if _, err := pool.Exec(t.Context(), testpg.WithEarlierTaskStorage(t, all[at].SQL)); err != nil {
 		t.Fatalf("run %d's statements: %v", migrations.PhaseCompletedAtBackfill, err)
 	}
 }

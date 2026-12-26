@@ -318,7 +318,7 @@ func TestAnIdlePreImplementationCriticFollowsOnlyItsOwnTasksLaterPullRequest(t *
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, `update plan_steps set role = case position when 1 then 'critic' else 'implementer' end
+		if _, err := tx.Exec(ctx, `update retained_roles set role = case position when 1 then 'critic' else 'implementer' end
 			where issue = 'CAPTURE-1' and generation = 1 and task = 'b' and position in (1, 2)`); err != nil {
 			return err
 		}
@@ -489,7 +489,7 @@ func TestAReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 	setReviewStep := func(role claim.Role, agent claim.Agent) {
 		t.Helper()
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `update plan_steps set role = $1, agent = $2
+			_, err := tx.Exec(ctx, `update retained_roles set role = $1, agent = $2
 				where issue = 'CAPTURE-1' and generation = 1 and task = 'b' and position = 2`, string(role), string(agent))
 			if err != nil {
 				return err
@@ -595,7 +595,7 @@ func TestAPlanReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 		t.Helper()
 		token := criticOf(agent).Token
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `update plan_steps set role = $1, agent = $2
+			_, err := tx.Exec(ctx, `update retained_roles set role = $1, agent = $2
 				where issue = 'CAPTURE-1' and generation = 1 and task = 'b' and position = 2`, string(role), string(agent))
 			if err != nil {
 				return err

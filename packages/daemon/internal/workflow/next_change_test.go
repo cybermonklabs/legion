@@ -496,8 +496,8 @@ func memberRows(t *testing.T, rig *waitRig, key string) map[string][]string {
 	rows := map[string][]string{}
 	for table, query := range map[string]string{
 		"issues":        "select to_jsonb(t)::text from issues t where key = $1",
-		"phases":        "select to_jsonb(t)::text from phases t where issue = $1 order by role, step_task, step_place",
-		"step_starts":   "select to_jsonb(t)::text from step_starts t where issue = $1 order by generation, task, kind, place, starts",
+		"phases":        "select to_jsonb(t)::text from retained_phases t where issue = $1 order by role, step_task, step_place",
+		"step_starts":   "select to_jsonb(t)::text from retained_runs t where issue = $1 order by generation, task, kind, place, starts",
 		"pull_requests": "select to_jsonb(t)::text from pull_requests t where issue = $1",
 		"design_gates":  "select to_jsonb(t)::text from design_gates t where issue = $1 order by step",
 		"claims":        "select to_jsonb(t)::text from claims t where issue = $1 order by role",

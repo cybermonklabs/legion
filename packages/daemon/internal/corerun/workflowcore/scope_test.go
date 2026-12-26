@@ -34,7 +34,7 @@ func TestAReportIsReadOnItsClaimsRunWhatEverItsEntry(t *testing.T) {
 	if answer := workflowcore.AnswerOf(got); answer != (workflowcore.Answer{}) || !got.Spent {
 		t.Fatalf("the implementer's report was answered %+v (effects %+v), want it taken", answer, got.Effects)
 	}
-	if n := r.count(`select count(*) from phases where issue = $1 and role = 'implementer' and handoff_commit = 'c2' and step_task = 'default'`,
+	if n := r.count(`select count(*) from retained_phases where issue = $1 and role = 'implementer' and handoff_commit = 'c2' and step_task = 'default'`,
 		issueKey); n != 1 {
 		t.Fatalf("implementer rows of task default at c2 = %d, want the report's one", n)
 	}
@@ -46,7 +46,7 @@ func TestAnIssueWithNoPlanRowsIsItsOneTask(t *testing.T) {
 	token := r.openRunClaim("implementer")
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c1"})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		for _, table := range []string{"plan_steps", "plan_tasks", "issue_plans"} {
+		for _, table := range []string{"retained_task_roles", "plan_tasks", "issue_plans"} {
 			if _, err := tx.Exec(ctx, `delete from `+table+` where issue = $1`, issueKey); err != nil {
 				return err
 			}

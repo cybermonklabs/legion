@@ -74,7 +74,7 @@ func TestOwnerStepsLive(t *testing.T) {
 			l.t.Fatalf("control: the default steps' rows on %s do not hold before deletion: %v", rowsDeleted, err)
 		}
 		l.deletePlanRows()
-		l.note("deleted %s's rows from plan_steps, plan_tasks and issue_plans after its default walk and row check passed", rowsDeleted)
+		l.note("deleted %s's rows from retained_roles, plan_tasks and issue_plans after its default walk and row check passed", rowsDeleted)
 		err := l.defaultRowsHold()
 		if want := rowsDeleted + "'s issue_plans rows are []"; err == nil || !strings.Contains(err.Error(), want) {
 			l.t.Fatalf("control: the check of the default steps' rows on %s, whose rows were deleted, says %v, want it to say %q", rowsDeleted, err, want)
@@ -556,7 +556,7 @@ func (l *ownerStepsLive) defaultRowsHold() error {
 		return fmt.Errorf("%s's task default is %s, want done", l.key, state)
 	}
 	var places []string
-	rows, err = pool.Query(ctx, "select position || ' ' || role from plan_steps where issue = $1 and task = 'default' order by position", l.key)
+	rows, err = pool.Query(ctx, "select position || ' ' || role from retained_roles where issue = $1 and task = 'default' order by position", l.key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -569,7 +569,7 @@ func (l *ownerStepsLive) defaultRowsHold() error {
 	}
 	rows.Close()
 	if want := []string{"1 planner", "2 implementer", "3 tester", "4 reviewer", "5 acceptance"}; !slices.Equal(places, want) {
-		return fmt.Errorf("%s's plan_steps of task default are %v, want %v", l.key, places, want)
+		return fmt.Errorf("%s's retained_roles of task default are %v, want %v", l.key, places, want)
 	}
 	starts := l.stepStarts()
 	for place := 1; place <= len(ownerStepsDefault); place++ {
@@ -578,7 +578,7 @@ func (l *ownerStepsLive) defaultRowsHold() error {
 			return fmt.Errorf("%s's step starts are %v, want task default's step %d started once", l.key, starts, place)
 		}
 	}
-	l.note("%s holds issue_plans %v, task default done, plan_steps %v, and one start of each step", l.key, versions, places)
+	l.note("%s holds issue_plans %v, task default done, retained_roles %v, and one start of each step", l.key, versions, places)
 	return nil
 }
 
@@ -606,7 +606,7 @@ func (l *ownerStepsLive) noPlanRows() {
 	t.Helper()
 	l.givePlan(ownerStepsPlan...)
 	l.deletePlanRows()
-	l.note("gave %s the plan %v and deleted its rows from plan_steps, plan_tasks and issue_plans before its gate opened", l.key, ownerStepsPlan)
+	l.note("gave %s the plan %v and deleted its rows from retained_roles, plan_tasks and issue_plans before its gate opened", l.key, ownerStepsPlan)
 	err := l.ownersPlanWalked(ownerStepsPlan)
 	if err == nil || !strings.Contains(err.Error(), "first step is planning") {
 		t.Fatalf("control: the check of the walk of %s, whose plan rows were deleted, says %v, want it to name planning as its first step", l.key, err)

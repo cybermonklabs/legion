@@ -483,18 +483,18 @@ func seedPreparedTaskImport(t *testing.T, st *store.Store, issue, repo, branch, 
 		values ($1, 'LEGION', $1, 'Older branch preparation', 'reviewing', 1, 'in_progress', 'A', 1, $2, $2, 'main')`, issue, repo)
 	exec(`insert into issue_plans (issue, generation, version, artifact_id, source, given_by, given_at)
 		values ($1, 1, 1, $2, 'owner', 'owner', now())`, issue, planID)
-	exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position, branch, passed_head, needs)
-		values ($1, 1, 'a', 1, 'Implement a.', 'done', 'step', 1, '', $2, '{}'),
-		       ($1, 1, 'd', 1, 'Review the port.', 'running', 'step', 1, $3, '', '{a}')`, issue, inputHead, branch)
+	exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, progress, branch, passed_head, needs)
+		values ($1, 1, 'a', 1, 'Implement a.', 'done', 'step', row(1, '{}'::integer[], 0), '', $2, '{}'),
+		       ($1, 1, 'd', 1, 'Review the port.', 'running', 'step', row(1, '{}'::integer[], 0), $3, '', '{a}')`, issue, inputHead, branch)
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		_, err := recordtest.SeedLegacyJoinWait(ctx, tx, issue, 1, "d", time.Now().UTC())
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
-	exec(`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
-		values ($1, 1, 'a', 1, 'implementer', 'implementation', '', 'implementer'),
-		       ($1, 1, 'd', 1, 'reviewer', 'review', '', 'reviewer')`, issue)
+	exec(`insert into retained_task_roles (issue, generation, task, member, role, type, agent_key, agent)
+		values ($1, 1, 'a', row(1, false), 'implementer', 'implementation', '', 'implementer'),
+		       ($1, 1, 'd', row(1, false), 'reviewer', 'review', '', 'reviewer')`, issue)
 	defs := json.RawMessage(`[
 		{"id":"a","generation":1,"legacy_task":"a","legacy_place":1,"role":"implementer","type":"implementation","body":"Implement a."},
 		{"id":"d","generation":1,"legacy_task":"d","legacy_place":1,"role":"reviewer","type":"review","body":"Review the port.","needs":["a"]}

@@ -117,7 +117,7 @@ func holdFrom(t *testing.T, pool *pgxpool.Pool, key string, from phase.Phase) {
 
 func startedUncounted(t *testing.T, pool *pgxpool.Pool, key string, at record.StepPlace) {
 	t.Helper()
-	execSQL(t, pool, `delete from step_starts where issue = $1 and task = $2 and kind = $3 and place = $4`, key, at.Task, at.Kind, at.Place)
+	execSQL(t, pool, `delete from retained_runs where issue = $1 and task = $2 and kind = $3 and place = $4`, key, at.Task, at.Kind, at.Place)
 }
 
 func releaseBeforeEntry(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, entry int64, raised time.Time) {
@@ -130,7 +130,7 @@ func releaseBeforeEntry(t *testing.T, pool *pgxpool.Pool, key string, role claim
 
 func entryOnOpenRun(t *testing.T, pool *pgxpool.Pool, key string, place record.StepPlace, entry record.RunEntry) {
 	t.Helper()
-	tag, err := pool.Exec(t.Context(), `update step_starts set entry = $5, entry_task = $6, given_task = $7
+	tag, err := pool.Exec(t.Context(), `update retained_runs set entry = $5, entry_task = $6, given_task = $7
 		where issue = $1 and task = $2 and kind = $3 and place = $4 and run = 'open'`, key, place.Task, place.Kind, place.Place, entry.Entry, entry.Task, entry.Given)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("write entry %d on the open run of %s at %+v: %d rows, %v", entry.Entry, key, place, tag.RowsAffected(), err)
@@ -247,7 +247,7 @@ func TestTheStartAndTheEndOfARunShareAnIDAcrossARestart(t *testing.T) {
 		t.Fatalf("the end of testing has id %s after the restart, want the start's %s", end.ID, start.ID)
 	}
 	var starts int64
-	if err := pool.QueryRow(t.Context(), `select starts from step_starts where issue = 'LEGION-208' and task = 'default' and kind = 'step' and place = 3`).Scan(&starts); err != nil || starts != 1 {
+	if err := pool.QueryRow(t.Context(), `select starts from retained_runs where issue = 'LEGION-208' and task = 'default' and kind = 'step' and place = 3`).Scan(&starts); err != nil || starts != 1 {
 		t.Fatalf("starts of default/step/3 = %d, %v; want the one raise of the start", starts, err)
 	}
 	t.Run("control", func(t *testing.T) {
@@ -431,7 +431,7 @@ func TestThePromotionRecordsEachJoinedStepsOwnNumberedAgent(t *testing.T) {
 				return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a"), stepPlace(2), record.TaskRunning)
 			})
 			standAsRows(t, pool, root.Key)
-			if _, err := pool.Exec(t.Context(), `update plan_steps set agent = role || '-2'
+			if _, err := pool.Exec(t.Context(), `update retained_roles set agent = role || '-2'
 				where issue = $1 and generation = $2 and position in (2, 3)`, root.Key, int64(root.Generation)); err != nil {
 				t.Fatalf("name the joined agents: %v", err)
 			}

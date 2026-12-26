@@ -72,7 +72,7 @@ func TestAStoredSerialRunKeepsTheTesterBeforeTheReviewerOnTheStagedRelease(t *te
 
 	keys := []string{tested.key, implemented.key, r.later.key}
 	var joined int
-	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_steps where issue = any($1) and together`, keys).Scan(&joined); err != nil {
+	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from retained_roles where issue = any($1) and together`, keys).Scan(&joined); err != nil {
 		t.Fatal(err)
 	}
 	if joined != 0 {
@@ -94,7 +94,7 @@ func (r *stepRecordsRig) testerBeforeReviewer() error {
 	var tester string
 	if err := r.st.Pool().QueryRow(context.Background(), `select coalesce(max(starts) filter (where place = 4), 0),
 		coalesce(max(starts || ' ' || run) filter (where place = 3), '')
-		from step_starts where issue = $1 and task = 'default' and kind = 'step' and place in (3, 4)`,
+		from retained_runs where issue = $1 and task = 'default' and kind = 'step' and place in (3, 4)`,
 		r.key).Scan(&reviewerStarts, &tester); err != nil {
 		return fmt.Errorf("read the starts of %s's tester and reviewer: %w", r.key, err)
 	}

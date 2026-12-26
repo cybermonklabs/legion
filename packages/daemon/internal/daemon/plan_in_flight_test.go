@@ -88,7 +88,7 @@ func TestAnIssueThatRanBeforeTheReleaseGoesOn(t *testing.T) {
 	var invalid, unstamped int
 	if err := r.st.Pool().QueryRow(ctx, `select
 		(select count(*) from step_starts where issue = any($1) and (generation <> 1 or task <> 'default' or claim = '' or role = '')),
-		(select count(*) from phases where issue = any($1) and role <> 'architect' and step_task <> 'default')`,
+		(select count(*) from retained_phases where issue = any($1) and role <> 'architect' and step_task <> 'default')`,
 		keys).Scan(&invalid, &unstamped); err != nil {
 		t.Fatal(err)
 	}
@@ -97,12 +97,12 @@ func TestAnIssueThatRanBeforeTheReleaseGoesOn(t *testing.T) {
 	}
 	var plans, tasks, steps int
 	if err := r.st.Pool().QueryRow(ctx, `select (select count(*) from issue_plans where issue = any($1)),
-		(select count(*) from plan_tasks where issue = any($1)), (select count(*) from plan_steps where issue = any($1))`,
+		(select count(*) from plan_tasks where issue = any($1)), (select count(*) from retained_roles where issue = any($1))`,
 		keys).Scan(&plans, &tasks, &steps); err != nil {
 		t.Fatal(err)
 	}
 	if plans != len(keys) || tasks != len(keys) || steps != len(record.TodaysSteps)*len(keys) {
-		t.Fatalf("the upgraded issues hold %d issue_plans, %d plan_tasks and %d plan_steps rows, want one default plan and its %d steps per issue", plans, tasks, steps, len(record.TodaysSteps))
+		t.Fatalf("the upgraded issues hold %d issue_plans, %d plan_tasks and %d retained_roles rows, want one default plan and its %d steps per issue", plans, tasks, steps, len(record.TodaysSteps))
 	}
 
 	r.waitPhaseOf(r.control.key, phase.Planning)

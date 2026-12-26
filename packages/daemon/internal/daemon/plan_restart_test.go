@@ -1051,9 +1051,9 @@ func (r *ownerStepsRig) putSeededChild(ctx context.Context, tx pgx.Tx, issue rec
 	if err := r.records.PutPhase(ctx, tx, row); err != nil {
 		return 0, err
 	}
-	if _, err := tx.Exec(ctx, `update step_starts set entry = $4, entry_task = $5, entry_from = $6, started_at = $7
+	if _, err := tx.Exec(ctx, `update retained_runs set entry = $4, entry_task = $5, entry_from = $6, started_at = $7
 		where issue = $1 and generation = $2 and role = $3 and starts = (
-			select max(starts) from step_starts where issue = $1 and generation = $2 and role = $3)`,
+			select max(starts) from retained_runs where issue = $1 and generation = $2 and role = $3)`,
 		issue.Key, issue.Generation, row.Role, row.Entry, row.EntryTask, from, row.EntryRaisedAt); err != nil {
 		return 0, err
 	}

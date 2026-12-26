@@ -98,7 +98,7 @@ func taskStands(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, pl
 	var stood record.TaskPlace
 	var stoodState record.TaskState
 	if err := pool.QueryRow(t.Context(), `select i.phase, t.running_kind, t.position, t.state from issues i
-		join plan_tasks t on t.issue = i.key and t.generation = i.generation where i.key = $1`, key).
+		join retained_tasks t on t.issue = i.key and t.generation = i.generation where i.key = $1`, key).
 		Scan(&got, &stood.Kind, &stood.Position, &stoodState); err != nil {
 		return fmt.Errorf("read the phase and the task of %s: %w", key, err)
 	}

@@ -37,8 +37,8 @@ func TestTheRetroEndCausesAdmitTheRestartAndTheMoveOfTheMergeAndGoBackToAReturn(
 		`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, does_not_merge)
 		 values ('LEGION-3', 1, 'docs', 1, 'Read the guide.', 'waiting', true),
 		   ('LEGION-3', 1, 'code', 1, 'Change the code.', 'waiting', false)`,
-		`insert into plan_steps (issue, generation, task, position, role, type, agent)
-		 values ('LEGION-3', 1, 'code', 1, 'implementer', 'implementation', 'implementer')`,
+		`insert into retained_task_roles (issue, generation, task, member, role, type, agent)
+		 values ('LEGION-3', 1, 'code', row(1, false), 'implementer', 'implementation', 'implementer')`,
 		`insert into task_retros (issue, generation, task, tree, retro_started_at, opened_at, bound_at, agent, entry, ended_at, outcome, ended_by)
 		 values ('LEGION-3', 1, 'code', 'LEGION-3', now(), now(), now(), 'legion-legion-legion-3-implementer', 0, now(), 'passed', 'report')`)
 

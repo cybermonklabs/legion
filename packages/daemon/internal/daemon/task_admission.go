@@ -23,7 +23,10 @@ func (w *workflowRuntime) reconcileTaskAdmissionAtBoot(ctx context.Context) erro
 	if err != nil {
 		return fmt.Errorf("list Dispatch issues for admission: %w", err)
 	}
-	return w.reconcileTaskAdmission(ctx, listed, true)
+	if err := w.reconcileTaskAdmission(ctx, listed, true); err != nil {
+		return err
+	}
+	return w.readRankOrder(ctx)
 }
 
 func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []dispatch.IssueSummary, boot bool) error {

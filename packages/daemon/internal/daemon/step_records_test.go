@@ -249,7 +249,19 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 		t.Fatalf("the way back changed step_starts beyond its four commit fields:\nwant %+v\nafter %+v", expectedStarts, afterStarts)
 	}
 
-	testerRow := r.phaseOf(claim.RoleTester)
+	earlierTester := func() record.PhaseRow {
+		t.Helper()
+		var row record.PhaseRow
+		if err := r.st.Pool().QueryRow(t.Context(), `select claim, handoff_commit, handoff_record, handoff_version, verdict,
+			summary, decision, completed_at, pass, entry, coalesce(entry_raised_at, '0001-01-01 00:00:00+00')
+			from phases where issue = $1 and role = 'tester'`, r.key).
+			Scan(&row.Claim, &row.HandoffCommit, &row.HandoffRecord, &row.HandoffVersion, &row.Verdict,
+				&row.Summary, &row.Decision, &row.CompletedAt, &row.Pass, &row.Entry, &row.EntryRaisedAt); err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	testerRow := earlierTester()
 	if testerRow.CompletedAt.IsZero() || testerRow.HandoffRecord == "" {
 		t.Fatalf("at the rollback the tester's row is %+v, want its first round completed: a clear of nothing proves nothing", testerRow)
 	}
@@ -257,7 +269,7 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	r.exec(`update issues set phase = 'testing' where key = $1`, r.key)
 	r.exec(`update phases set handoff_commit = '', handoff_record = '', handoff_version = 0, verdict = '', summary = '', decision = null,
 		completed_at = $3, entry = entry + 1, entry_raised_at = $2 where issue = $1 and role = 'tester'`, r.key, earlierStart, time.Time{})
-	if got := r.phaseOf(claim.RoleTester); got.HandoffCommit != "" || got.HandoffRecord != "" || got.HandoffVersion != 0 ||
+	if got := earlierTester(); got.HandoffCommit != "" || got.HandoffRecord != "" || got.HandoffVersion != 0 ||
 		got.Verdict != "" || got.Summary != "" || got.Decision != nil || !got.CompletedAt.IsZero() ||
 		got.Claim != testerRow.Claim || got.Pass != testerRow.Pass ||
 		got.Entry != testerRow.Entry+1 || !got.EntryRaisedAt.Equal(earlierStart) {
@@ -315,7 +327,7 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 		t.Fatalf("the implementer's run open at rollback reads %+v, want %s stopped at %s", ended, id, rolledBackAt)
 	}
 	var run string
-	if err := r.st.Pool().QueryRow(ctx, `select run from step_starts where issue = $1 and task = 'default' and kind = 'step' and place = 3
+	if err := r.st.Pool().QueryRow(ctx, `select run from retained_runs where issue = $1 and task = 'default' and kind = 'step' and place = 3
 		order by starts desc limit 1`, r.key).Scan(&run); err != nil || run != "uncounted" {
 		t.Fatalf("roll-forward marked the earlier tester entry %q, %v, want uncounted", run, err)
 	}
@@ -398,8 +410,9 @@ func seedPredecessorStepWalk(t *testing.T) *stepRecordsRig {
 			values ('supervise', $1, '{"op":"start","role":"implementer","generation":1}', 0, now(), '')`, r.key); err != nil {
 			return err
 		}
-		return r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: r.key, Role: claim.RoleTester, Claim: r.token(claim.RoleTester),
-			Entry: 1, EntryRaisedAt: at, CompletedAt: at.Add(time.Minute), HandoffRecord: "old-test-report"})
+		_, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, verdict, completed_at, handoff_record)
+			values ($1, 'tester', $2, '', '', $3, 'old-test-report')`, r.key, string(r.token(claim.RoleTester)), at.Add(time.Minute))
+		return err
 	}); err != nil {
 		t.Fatalf("seed the released predecessor's walk: %v", err)
 	}

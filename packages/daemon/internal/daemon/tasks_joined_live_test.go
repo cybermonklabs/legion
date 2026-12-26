@@ -447,7 +447,7 @@ func (j *joinedRun) staleRejected() {
 	j.waitProcessed(j.personReviews(j.pull, "APPROVED", j.firstJoined))
 	j.note("a person's approval of #%d at the first joined head %s, taken", j.pull, j.firstJoined)
 	if j.control == "joined-stale-evidence" {
-		if _, err := j.st.Pool().Exec(context.Background(), `update phases set verdict = 'fail', summary = $2
+		if _, err := j.st.Pool().Exec(context.Background(), `update retained_phases set verdict = 'fail', summary = $2
 			where issue = $1 and role = 'tester' and step_task = 'c'`, j.key, j.firstTest.Summary); err != nil {
 			j.t.Fatalf("control joined-stale-evidence: write the first attempt's verdict on c's tester's row: %v", err)
 		}
@@ -840,7 +840,7 @@ func launchedAgain(before, after map[claim.Token]int) []string {
 func (j *joinedRun) verdicts() string {
 	j.t.Helper()
 	rows, err := j.st.Pool().Query(context.Background(), `select role, coalesce(step_place, 0), verdict, handoff_commit, coalesce(completed_at::text, '')
-		from phases where issue = $1 and step_task = 'c' order by role, step_place`, j.key)
+		from retained_phases where issue = $1 and step_task = 'c' order by role, step_place`, j.key)
 	if err != nil {
 		j.t.Fatalf("read c's phases rows on %s: %v", j.key, err)
 	}
@@ -864,7 +864,7 @@ func (j *joinedRun) verdicts() string {
 func (j *joinedRun) reviewerCommit() string {
 	j.t.Helper()
 	var commit string
-	if err := j.st.Pool().QueryRow(context.Background(), `select handoff_commit from phases where issue = $1 and role = 'reviewer' and step_task = 'c'
+	if err := j.st.Pool().QueryRow(context.Background(), `select handoff_commit from retained_phases where issue = $1 and role = 'reviewer' and step_task = 'c'
 		order by step_place limit 1`, j.key).Scan(&commit); err != nil {
 		return ""
 	}
@@ -917,7 +917,7 @@ func (j *joinedRun) mergeCounts() (starts, launches, claims int) {
 func (j *joinedRun) placeStarts(task, kind string, place int) int {
 	j.t.Helper()
 	var starts int
-	if err := j.st.Pool().QueryRow(context.Background(), `select coalesce(sum(starts), 0) from step_starts
+	if err := j.st.Pool().QueryRow(context.Background(), `select coalesce(sum(starts), 0) from retained_runs
 		where issue = $1 and task = $2 and kind = $3 and place = $4`, j.key, task, kind, place).Scan(&starts); err != nil {
 		j.t.Fatalf("count the starts of task %s's %s %d of %s: %v", task, kind, place, j.key, err)
 	}

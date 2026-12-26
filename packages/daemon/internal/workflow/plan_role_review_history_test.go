@@ -510,7 +510,7 @@ func seedLegacyReviewEnd(t *testing.T, pool *pgxpool.Pool, run record.Run, head,
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(t.Context(), `update step_starts set record = $7
+		_, err = tx.Exec(t.Context(), `update retained_runs set record = $7
 			where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
 			run.Ref.Issue(), int64(run.Ref.Generation()), run.Ref.Task().String(), run.Ref.Kind(), run.Ref.Position(), run.Ref.Starts(), body)
 		return err

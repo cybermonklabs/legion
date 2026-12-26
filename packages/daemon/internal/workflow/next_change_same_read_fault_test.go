@@ -31,9 +31,9 @@ func sameReadDurable(t *testing.T, rig *waitRig) map[string][]string {
 		"close_reads":       `select to_jsonb(t)::text from close_reads t where issue = $1`,
 		"production_checks": `select to_jsonb(t)::text from production_checks t where issue = $1 order by opened_at`,
 		"outbox":            `select to_jsonb(t)::text from outbox t where issue = $1 order by id`,
-		"phases":            `select to_jsonb(t)::text from phases t where issue = $1 order by role, step_task, step_place`,
+		"phases":            `select to_jsonb(t)::text from retained_phases t where issue = $1 order by role, step_task, step_place`,
 		"plan_tasks":        `select to_jsonb(t)::text from plan_tasks t where issue = $1 order by generation, task`,
-		"step_starts":       `select to_jsonb(t)::text from step_starts t where issue = $1 order by task, kind, place`,
+		"step_starts":       `select to_jsonb(t)::text from retained_runs t where issue = $1 order by task, kind, place`,
 	} {
 		got[table] = outboxStrings(t, rig.pool, query, waitRoot)
 	}
