@@ -140,6 +140,7 @@ func (startup *startupState) openDatabase() {
 			failure string
 		}{
 			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},
+			{taskRunStartsReleasePass, "dispatch: fill task run starts for stored document versions"},
 			{decisionsReleasePass, "dispatch: the decisions step's backfill"},
 		} {
 			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {

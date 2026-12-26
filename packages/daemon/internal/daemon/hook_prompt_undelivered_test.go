@@ -113,7 +113,7 @@ func failedClaim(t *testing.T, sup *supervisor, role claim.Role) {
 	t.Helper()
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role),
 		Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: role, Generation: 1, ServingGeneration: 1,
-		State: supervise.StateFailed}, ""); err != nil {
+		State: supervise.StateFailed}); err != nil {
 		t.Fatalf("create the failed %s's claim: %v", role, err)
 	}
 }
@@ -201,7 +201,7 @@ func TestAHookPromptToARoleThatIsNotComingEndsAtOnceWithAMessageOnTheIssue(t *te
 				evictedRetiredClaim(t, sup, pool, token, claim.RoleImplementer)
 			} else if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token,
 				Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 1, ServingGeneration: 1,
-				State: state}, ""); err != nil {
+				State: state}); err != nil {
 				t.Fatalf("create the %s implementer's claim: %v", state, err)
 			}
 			hookRowMadeAt(t, runner, pool, firedHook, time.Now().Add(-time.Minute))

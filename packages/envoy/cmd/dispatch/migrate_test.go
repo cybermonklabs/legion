@@ -242,6 +242,7 @@ func TestMigrateExitsNonZeroWhenTheOutsideAnchorCountCannotBeRead(t *testing.T) 
 
 var undoneReleasePass = map[string]struct{ change, table, verb, when, missing string }{
 	readiness.PassVersionCountsFill:  {`delete from release_pass_receipts where pass = 'version-counts-fill'`, "release_pass_receipts", "insert", "new.pass = 'version-counts-fill'", "pass version-counts-fill"},
+	readiness.PassTaskRunStartsFill:  {`delete from release_pass_receipts where pass = 'task-run-starts-fill'`, "release_pass_receipts", "insert", "new.pass = 'task-run-starts-fill'", "pass task-run-starts-fill"},
 	readiness.PassDecisionsPhase1:    {`delete from release_pass_receipts where pass = 'decisions-phase-1'`, "release_pass_receipts", "insert", "new.pass = 'decisions-phase-1'", "pass decisions-phase-1"},
 	readiness.PassParentStatusRepair: {`delete from release_pass_receipts where pass = 'parent-status-repair'`, "release_pass_receipts", "insert", "new.pass = 'parent-status-repair'", "pass parent-status-repair"},
 	readiness.PassProjectOwners:      {migrateOwnerless, "projects", "update", "", "pass project-owners"},

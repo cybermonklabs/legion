@@ -39,6 +39,7 @@ type releasePassEnv struct {
 
 const (
 	versionCountsReleasePass = iota
+	taskRunStartsReleasePass
 	decisionsReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
@@ -57,6 +58,19 @@ var releasePasses = [...]releasePass{
 				slog.Info("dispatch: filled artifact_version_counts for the artifacts stored before this release", "rows", filled)
 			}
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassVersionCountsFill, env.Build)
+		},
+	},
+	taskRunStartsReleasePass: {
+		Name: readiness.PassTaskRunStartsFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			filled, err := store.FillReadableTaskRunStarts(poolguard.WithTransactionTracking(ctx), env.Database.Pool)
+			if err != nil {
+				return err
+			}
+			if filled > 0 {
+				slog.Info("dispatch: filled task run starts for stored document versions", "rows", filled)
+			}
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassTaskRunStartsFill, env.Build)
 		},
 	},
 	decisionsReleasePass: {
