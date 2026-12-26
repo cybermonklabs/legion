@@ -163,8 +163,10 @@ const sections: Section[] = [
   },
 ];
 
-async function renderSection(section: Section): Promise<HTMLElement> {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+async function renderSection(
+  section: Section,
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+): Promise<HTMLElement> {
   render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
   const region = within(await screen.findByRole("region", { name: section.heading }));
   return region.findByRole("button", { name: "Revoke" });
@@ -196,6 +198,38 @@ test("a sign-in holding approve is marked, and one without is not", async () => 
   } finally {
     cleanup();
     list.mockRestore();
+  }
+});
+
+test("Sign-ins: Revoke requires confirmation and cancellation keeps the sign-in", async () => {
+  const user = userEvent.setup();
+  const section = sections[2];
+  const stubs = section.stub(async () => stubs.clearList());
+  const confirm = spyOn(window, "confirm").mockReturnValue(false);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    const button = await renderSection(section, queryClient);
+    const row = screen.getByRole("row", { name: /devbox\.example\.com/ });
+
+    await user.click(button);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(confirm.mock.calls[0]?.[0]?.trim()).toBeTruthy();
+    expect(stubs.revokeCalls()).toEqual([]);
+    expect(row).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Revoke" })).toBe(button);
+    expect(button).not.toHaveAttribute("aria-disabled");
+
+    confirm.mockReturnValue(true);
+    await user.click(button);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(await screen.findByText(section.empty)).toBeInTheDocument();
+    expect(row).not.toBeInTheDocument();
+    expect(stubs.revokeCalls()).toEqual([[section.rowId, keyedAttempt]]);
+  } finally {
+    cleanup();
+    queryClient.clear();
+    confirm.mockRestore();
+    stubs.restore();
   }
 });
 
