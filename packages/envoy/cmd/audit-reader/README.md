@@ -42,6 +42,7 @@ envoy-audit-reader \
 
 `/readyz` answers 200 while the reader reads and its latest heartbeat counts a whole minute since its start or its latest gap, and 503 with the reason otherwise.
 A reader whose output takes no line answers 503 too.
+The readiness reply checks for a connection close again after writing any heartbeat, since output can block while the connection ends.
 
 ## The lines
 
@@ -97,6 +98,7 @@ An event is counted in the oldest minute not yet decided when the reader takes i
 The first settled event with a readable answer uses the connection's liveness at consumption, before clock sampling or decoding, to establish its reading epoch.
 An event whose answer cannot be read never starts reading, but the event ID still counts for delivery comparison and duplicate protection.
 An overlapping replacement must have read such a readable answer before a handover, and starts its epoch no earlier than its promotion to the current connection.
+Delivery comparison uses the time the reader consumed each old-link event, including events read while the confirmed replacement still waits for adoption.
 An independent close or a terminal drain after live consumption preserves the reading interval already earned; an event first consumed from a closed connection earns none.
 
 The reader reads its buffer's count of drops several times a second.
@@ -106,10 +108,12 @@ Then it shares them out over those minutes, at least one to each, so none of the
 Before closing a minute, the reader accounts for each connection that was current during it, also one that delivered no event.
 For the connection that is still current, it sends a new PING after the minute's end and waits at most 2 seconds for the matching PONG, then reads the finite snapshot of queued events and the cumulative drop count.
 A replacement that is not yet current has no coverage obligation, so a failed or rejected replacement withholds nothing.
-A connection that the reader retires stops its subscription, waits at most 2 seconds for a matching PONG, and accounts its queued events and drops before it closes.
+A connection that the reader retires stops its subscription, waits at most 2 seconds for a matching PONG, and accounts its queued events and drops.
+If the terminal proof fails, it closes local delivery and accounts the residual queue and final drops before disposing of the connection.
 A terminal flush that times out or loses its connection before that matching PONG fails, whoever closed the connection; the failure stands for each minute until the reader has accounted the connection's events and closed it, and retirement writes no disconnect gap.
 When the hub or the client closes the current connection before retirement starts, the reader writes its disconnect gap and still writes the heartbeat, with any gap part that starts before the minute's end written before the heartbeat.
 A live flush that finds such an independent close follows the same rule, and an earlier gap does not excuse a failed flush of the connection that is current at the minute's end.
+A connection promoted after a minute ended has no proof obligation for that earlier minute; accounting still discovers any backdated losses it delivered.
 
 The fence accounts for the connection's messages ordered before its matching PONG.
 It does not fence events still awaiting server publication or route delivery.
@@ -156,6 +160,9 @@ An already-known backdated loss still precedes its affected heartbeat when the c
 So lines of the cause `disconnect` in which one's `end` is the next one's `start` are one gap, and a reader that is killed in a gap has already shown the minutes that it closed.
 
 A connection that the reader replaces before its user ends, or because its server shuts down for an update, gives no gap.
+Expiry-based renewal uses the earlier of the admitted user's end and its token's expiry.
+When the token ends first, renewal requires a later token in the file even after the nominal user-renewal boundary.
+Lame-duck renewal does not wait for a later file token.
 
 Shutdown takes its cutoff before accounting for closed connections.
 It applies no reading epoch after that cutoff and ends an open disconnect there, while retaining terminal writes and all pending drop records.

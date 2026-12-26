@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -101,7 +102,12 @@ func Start(ctx context.Context, settings Settings) (_ *Hub, err error) {
 			URLs: h.URLs(i), Services: settings.Services,
 			SeedFile: filepath.Join(settings.Dir, "service.seed"), IssuerSeedFile: filepath.Join(settings.Dir, "issuer.seed"),
 			XKeySeedFile: filepath.Join(settings.Dir, "xkey.seed"),
-		}, natscallout.Deps{ServiceToken: h.verify, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}, h.decide)
+		}, natscallout.Deps{
+			ServiceToken: h.verify, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+			Introspect: func(context.Context, string) (oauthwire.Introspection, error) {
+				return oauthwire.Introspection{}, errors.New("the audit test hub does not support session logins")
+			},
+		}, h.decide)
 		if err != nil {
 			return nil, err
 		}

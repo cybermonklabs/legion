@@ -66,6 +66,7 @@ type Reader struct {
 	dialling      bool
 	dialOverlap   bool
 	dialPrefixes  []*idPrefix
+	dialReads     []comparisonRead
 	dialNext      time.Time
 	failures      int
 	complainedAt  time.Time
@@ -78,6 +79,11 @@ type Reader struct {
 type dialled struct {
 	link *link
 	err  error
+}
+
+type comparisonRead struct {
+	id string
+	at time.Time
 }
 
 func New(config Config) *Reader {
@@ -133,6 +139,8 @@ func (r *Reader) Run(ctx context.Context) error {
 			r.adopt(made)
 		case ask := <-r.asks:
 			r.ledger.roll(r.now())
+			for r.loseClosed() {
+			}
 			ask <- r.ledger.ready(r.now())
 		case <-beats.C:
 		}
@@ -196,6 +204,7 @@ func (r *Reader) tend(ctx context.Context) {
 	}
 	r.dialling = true
 	r.dialOverlap = r.current != nil
+	r.dialReads = nil
 	if r.dialOverlap {
 		r.ledger.startOverlap()
 	}
@@ -212,10 +221,14 @@ func (r *Reader) tend(ctx context.Context) {
 
 func (r *Reader) wantsConnection(now time.Time) bool {
 	l, timing := r.current, r.config.Timing
-	switch {
-	case l == nil || l.lameDuck || !now.Before(l.started.Add(timing.UserLife-timing.RenewBefore)):
+	if l == nil || l.lameDuck {
 		return true
-	case l.tokenExpiry.IsZero() || now.Before(l.tokenExpiry.Add(-timing.RenewBefore)):
+	}
+	userEnd := l.started.Add(timing.UserLife)
+	if l.tokenExpiry.IsZero() || !l.tokenExpiry.Before(userEnd) {
+		return !now.Before(userEnd.Add(-timing.RenewBefore))
+	}
+	if now.Before(l.tokenExpiry.Add(-timing.RenewBefore)) {
 		return false
 	}
 	r.dialNext = now.Add(timing.Retry)
@@ -238,6 +251,8 @@ func (r *Reader) token() (string, error) {
 }
 
 func (r *Reader) adopt(made dialled) {
+	reads := r.dialReads
+	r.dialReads = nil
 	if made.err != nil {
 		if r.dialOverlap {
 			r.endOverlap()
@@ -266,6 +281,9 @@ func (r *Reader) adopt(made dialled) {
 	}
 	r.ledger.startOverlap()
 	r.next = made.link
+	for _, read := range reads {
+		r.compare(read.id, read.at)
+	}
 }
 
 func (r *Reader) readWaiting(l *link) {
@@ -300,17 +318,28 @@ func (r *Reader) read(l *link, msg *nats.Msg) {
 			delete(l.missing, event.ID)
 			l.shared = true
 		}
-	case r.next != nil && r.next.settled(now, settle) && (r.next.comparing.IsZero() || now.Sub(r.next.comparing) < settle):
-		if r.next.comparing.IsZero() {
-			r.next.comparing = now
+	case l == r.current:
+		if r.dialling && r.dialOverlap {
+			r.dialReads = append(r.dialReads, comparisonRead{id: event.ID, at: now})
 		}
-		if _, read := r.next.ids[event.ID]; read {
-			r.next.shared = true
-		} else {
-			r.next.missing[event.ID] = struct{}{}
-		}
+		r.compare(event.ID, now)
 	}
 	r.ledger.event(now, event, write, is, err)
+}
+
+func (r *Reader) compare(id string, at time.Time) {
+	next, settle := r.next, r.config.Timing.Settle
+	if !next.settled(at, settle) || (!next.comparing.IsZero() && at.Sub(next.comparing) >= settle) {
+		return
+	}
+	if next.comparing.IsZero() {
+		next.comparing = at
+	}
+	if _, read := next.ids[id]; read {
+		next.shared = true
+	} else {
+		next.missing[id] = struct{}{}
+	}
 }
 
 func (r *Reader) readingEpoch() time.Time {
@@ -467,6 +496,9 @@ func (r *Reader) retire(l *link) {
 	r.finish(l)
 	l.ended = true
 	l.close()
+	if err != nil {
+		r.finish(l)
+	}
 	r.releasePrefixes(l.prefixes)
 	l.prefixes = nil
 	if err != nil && l == r.current {
@@ -513,7 +545,7 @@ func (r *Reader) fence(end time.Time) bool {
 		if err != nil && r.loseClosed() {
 			continue
 		}
-		if err != nil {
+		if err != nil && l.currentSince.Before(end) {
 			r.unfenced(l, end, "minute", err)
 			fenced = false
 		}

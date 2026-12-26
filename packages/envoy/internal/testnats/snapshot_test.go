@@ -3,6 +3,8 @@ package testnats_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -192,4 +194,100 @@ func TestARestoreSendsAChunkThatNoServerTookAgain(t *testing.T) {
 		require.ErrorIs(t, err, natsgo.ErrConnectionClosed)
 		require.NotErrorIs(t, err, natsgo.ErrNoResponders)
 	})
+}
+
+func TestSnapshotAndRestoreKeepTheirFailurePhase(t *testing.T) {
+	t.Parallel()
+	for _, verb := range []string{"snapshot", "restore"} {
+		for _, outcome := range []string{"unanswered", "refused", "after admission", "final refusal"} {
+			if verb == "snapshot" && outcome == "final refusal" {
+				continue
+			}
+			t.Run(verb+"/"+outcome, func(t *testing.T) {
+				t.Parallel()
+				_, url := testnats.StartConfig(t, "", nil, true)
+				client, err := natsgo.Connect(url, natsgo.NoReconnect())
+				require.NoError(t, err)
+				t.Cleanup(client.Close)
+				server, err := natsgo.Connect(url, natsgo.NoReconnect())
+				require.NoError(t, err)
+				t.Cleanup(server.Close)
+				subject := "$JS.API.STREAM." + strings.ToUpper(verb) + ".ONE"
+				requests, err := server.SubscribeSync(subject)
+				require.NoError(t, err)
+				require.NoError(t, server.Flush())
+				ctx, cancel := context.WithCancel(testwait.Context(t))
+				defer cancel()
+				done := make(chan error, 1)
+				go func() {
+					if verb == "snapshot" {
+						_, err := testnats.SnapshotStream(ctx, client, "ONE")
+						done <- err
+					} else {
+						done <- testnats.RestoreStream(ctx, client, "ONE", testnats.StreamSnapshot{})
+					}
+				}()
+				request, err := requests.NextMsgWithContext(ctx)
+				require.NoError(t, err)
+				const refusal = `{"error":{"code":400,"err_code":10130,"description":"synthetic API refusal"}}`
+				switch outcome {
+				case "unanswered":
+					cancel()
+				case "refused":
+					require.NoError(t, request.Respond([]byte(refusal)))
+				default:
+					if verb == "snapshot" {
+						var to struct {
+							Subject string `json:"deliver_subject"`
+						}
+						require.NoError(t, json.Unmarshal(request.Data, &to))
+						acks, err := server.SubscribeSync(natsgo.NewInbox())
+						require.NoError(t, err)
+						require.NoError(t, server.Flush())
+						require.NoError(t, request.Respond([]byte(`{"config":{},"state":{}}`)))
+						require.NoError(t, server.PublishRequest(to.Subject, acks.Subject, []byte("chunk")))
+						_, err = acks.NextMsgWithContext(ctx)
+						require.NoError(t, err)
+						cancel()
+					} else {
+						chunks, err := server.SubscribeSync(natsgo.NewInbox())
+						require.NoError(t, err)
+						require.NoError(t, server.Flush())
+						require.NoError(t, request.Respond([]byte(`{"deliver_subject":"`+chunks.Subject+`"}`)))
+						end, err := chunks.NextMsgWithContext(ctx)
+						require.NoError(t, err)
+						require.Empty(t, end.Data)
+						if outcome == "final refusal" {
+							require.NoError(t, end.Respond([]byte(refusal)))
+						} else {
+							cancel()
+						}
+					}
+				}
+				err = testwait.Receive(t, "the failed "+verb, done)
+				require.Error(t, err)
+				var unanswered *testnats.UnansweredRequest
+				if outcome == "unanswered" {
+					require.ErrorAs(t, err, &unanswered)
+				} else {
+					require.False(t, errors.As(err, &unanswered), "an admitted transfer cannot become an unanswered initial request")
+				}
+				if outcome == "refused" || outcome == "final refusal" {
+					var api *natsgo.APIError
+					require.ErrorAs(t, err, &api)
+					require.EqualValues(t, 10130, api.ErrorCode)
+					require.Equal(t, "synthetic API refusal", api.Description)
+				} else {
+					require.ErrorIs(t, err, context.Canceled)
+					if outcome == "after admission" {
+						phase := "chunk 1"
+						if verb == "restore" {
+							phase = "end of data"
+						}
+						require.ErrorContains(t, err, phase)
+					}
+				}
+			})
+		}
+	}
 }

@@ -530,6 +530,14 @@ func (r *run) transfer(ctx context.Context, conn *nats.Conn, of identity, verb s
 		cancel()
 		if err != nil {
 			began.Answer, began.Error = "error", err.Error()
+			var unanswered *testnats.UnansweredRequest
+			var refused *nats.APIError
+			switch {
+			case errors.As(err, &unanswered):
+				began.Answer = "none"
+			case errors.As(err, &refused):
+				began.ErrorCode = int(refused.ErrorCode)
+			}
 		}
 		r.steps.write(began)
 		if err == nil {

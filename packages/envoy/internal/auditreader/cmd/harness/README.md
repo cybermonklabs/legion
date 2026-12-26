@@ -69,7 +69,7 @@ A stop is stamped before its server goes down, so a reader's gap starts after it
 | `marker` | `text`, the description of every stream the harness creates, so a line that holds it holds a body |
 | `key` | `production_user`, a static user of a deployment's hub; `key`, the test key that stands for it |
 | `connect` | `identity`, `client_name` (the name of the connection), `client_server` (the server it is on) |
-| `request` | `identity`, `verb` (`create`, `update`, `snapshot`, `delete` or `restore`), `stream`, `client_server`, `answer` (`success`, `error`, or `none` where no answer came), and on an error `error_code` and `error` |
+| `request` | `identity`, `verb` (`create`, `update`, `snapshot`, `delete` or `restore`), `stream`, `client_server`, `answer` (`success`, `error`, or `none` where no initial API answer came), `error` on a failure, and `error_code` where the server supplied an API error code |
 | `ready` | `instances`, the reader that is ready; `server`, the server it reads on |
 | `stop` | `server`; `instances`, the readers on it, absent where there are none |
 | `start` | `server` |
@@ -78,4 +78,7 @@ A stop is stamped before its server goes down, so a reader's gap starts after it
 So a write line and its request agree on `client.user` and `identity`, on `verb`, and on `stream_name` and `stream`.
 The harness asks again after an error or no answer to a snapshot or a restore, and after no answer to any other request, with a step for each time.
 An unsuccessful restore is followed by a cleanup delete before another attempt.
+Snapshot and restore failures after initial admission remain `error`, with their transfer phase and cause in `error`, not `none`.
+Initial and final API refusals retain their supplied error code.
+The test hub explicitly refuses session credentials; it admits only its configured services and static users.
 Each operation and readiness wait has a deadline; a failure names the request or reader that did not finish.

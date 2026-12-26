@@ -172,10 +172,6 @@ func TestTheHarnessKeepsWhatEachReaderWroteOfItsSteps(t *testing.T) {
 	require.Len(t, starts, 7)
 	require.Equal(t, []string{"a"}, stops[0].Instances)
 
-	servers := map[string]string{}
-	for _, connect := range of("connect") {
-		servers[connect.ClientName] = connect.ClientServer
-	}
 	type operation struct{ user, verb, stream string }
 	identities := map[string]string{
 		"webhook-listener/gke":             "AUDIT_HARNESS_webhook-listener",
@@ -286,12 +282,8 @@ func TestTheHarnessKeepsWhatEachReaderWroteOfItsSteps(t *testing.T) {
 				require.GreaterOrEqual(t, len(attemptEvents[i]), want, "%+v", request)
 			}
 		case "error":
-			if strings.Contains(request.Error, ": request:") {
-				require.True(t, transportError(request.Error), "%+v", request)
-			} else {
-				if request.Stream != outageStream || len(attemptEvents[i]) != 0 {
-					require.NotEmpty(t, attemptEvents[i], "%+v", request)
-				}
+			if request.Stream != outageStream || len(attemptEvents[i]) != 0 {
+				require.NotEmpty(t, attemptEvents[i], "%+v", request)
 			}
 		}
 	}
@@ -337,7 +329,7 @@ func TestTheHarnessKeepsWhatEachReaderWroteOfItsSteps(t *testing.T) {
 					require.Equal(t, auditreader.Schema, one.Schema)
 					require.False(t, one.Maker)
 					require.NotEmpty(t, one.Client.Host)
-					require.Contains(t, servers, one.Client.Name)
+					require.Equal(t, "audit-harness "+request.Identity, one.Client.Name)
 					require.NotNil(t, one.Client.Start)
 					require.False(t, one.EventTime.Before(stops[0].At))
 					if request.Answer != "none" {
@@ -366,11 +358,11 @@ func TestTheHarnessKeepsWhatEachReaderWroteOfItsSteps(t *testing.T) {
 				require.Equal(t, event.Client.Name, one.Client.Name)
 				require.Equal(t, slices.Contains(makers, event.Client.User), one.Maker)
 				require.NotEmpty(t, one.Client.Host)
-				require.Contains(t, servers, one.Client.Name)
+				require.NotEmpty(t, event.Client.Server)
 				require.NotNil(t, one.Client.Start)
 				require.NotNil(t, event.Client.Start)
 				require.True(t, event.Client.Start.Equal(*one.Client.Start), "%s's client start of %s", name, event.ID)
-				if event.Server != servers[one.Client.Name] {
+				if event.Server != event.Client.Server {
 					elsewhere++
 				}
 				if record.stream != outageStream {
@@ -480,4 +472,101 @@ func TestTheHarnessTakesADeploymentsServices(t *testing.T) {
 	require.Equal(t, plain, named)
 	_, err = parseServices(strings.TrimPrefix(exampleServices, "dispatch/dispatch/*=system:serviceaccount:example:dispatch "))
 	require.ErrorContains(t, err, "0 entries of the kind dispatch")
+}
+
+func TestTransfersKeepTheirRequestOutcome(t *testing.T) {
+	t.Parallel()
+	for _, verb := range []string{"snapshot", "restore"} {
+		for _, outcome := range []string{"unanswered", "refused", "after admission", "final refusal"} {
+			if verb == "snapshot" && outcome == "final refusal" {
+				continue
+			}
+			t.Run(verb+"/"+outcome, func(t *testing.T) {
+				t.Parallel()
+				_, url := testnats.StartConfig(t, "", nil, true)
+				client, err := nats.Connect(url, nats.NoReconnect())
+				require.NoError(t, err)
+				t.Cleanup(client.Close)
+				server, err := nats.Connect(url, nats.NoReconnect())
+				require.NoError(t, err)
+				t.Cleanup(server.Close)
+				requests, err := server.SubscribeSync("$JS.API.STREAM." + strings.ToUpper(verb) + ".ONE")
+				require.NoError(t, err)
+				require.NoError(t, server.Flush())
+				ctx, cancel := context.WithCancel(testwait.Context(t))
+				defer cancel()
+				var encoded bytes.Buffer
+				r := &run{limit: time.Second, steps: &stepLog{out: &encoded}}
+				finished := make(chan error, 1)
+				go func() {
+					finished <- r.transfer(ctx, client, identity{user: "synthetic/user", stream: "ONE"}, verb, func(once context.Context) error {
+						defer cancel()
+						if verb == "snapshot" {
+							_, err := testnats.SnapshotStream(once, client, "ONE")
+							return err
+						}
+						return testnats.RestoreStream(once, client, "ONE", testnats.StreamSnapshot{})
+					}, nil)
+				}()
+				request, err := requests.NextMsgWithContext(ctx)
+				require.NoError(t, err)
+				const refusal = `{"error":{"code":400,"err_code":10130,"description":"synthetic API refusal"}}`
+				switch outcome {
+				case "unanswered":
+					cancel()
+				case "refused":
+					require.NoError(t, request.Respond([]byte(refusal)))
+				default:
+					if verb == "snapshot" {
+						var to struct {
+							Subject string `json:"deliver_subject"`
+						}
+						require.NoError(t, json.Unmarshal(request.Data, &to))
+						acks, err := server.SubscribeSync(nats.NewInbox())
+						require.NoError(t, err)
+						require.NoError(t, server.Flush())
+						require.NoError(t, request.Respond([]byte(`{"config":{},"state":{}}`)))
+						require.NoError(t, server.PublishRequest(to.Subject, acks.Subject, []byte("chunk")))
+						_, err = acks.NextMsgWithContext(ctx)
+						require.NoError(t, err)
+						cancel()
+					} else {
+						chunks, err := server.SubscribeSync(nats.NewInbox())
+						require.NoError(t, err)
+						require.NoError(t, server.Flush())
+						require.NoError(t, request.Respond([]byte(`{"deliver_subject":"`+chunks.Subject+`"}`)))
+						end, err := chunks.NextMsgWithContext(ctx)
+						require.NoError(t, err)
+						require.Empty(t, end.Data)
+						if outcome == "final refusal" {
+							require.NoError(t, end.Respond([]byte(refusal)))
+						} else {
+							cancel()
+						}
+					}
+				}
+				require.Error(t, testwait.Receive(t, "the bounded transfer", finished))
+				var record step
+				require.NoError(t, json.Unmarshal(bytes.TrimSpace(encoded.Bytes()), &record))
+				want := "error"
+				if outcome == "unanswered" {
+					want = "none"
+				}
+				require.Equal(t, want, record.Answer)
+				if outcome == "refused" || outcome == "final refusal" {
+					require.Equal(t, 10130, record.ErrorCode)
+					require.Contains(t, record.Error, "synthetic API refusal")
+				} else {
+					require.Zero(t, record.ErrorCode)
+				}
+				if outcome == "after admission" {
+					phase := "chunk 1"
+					if verb == "restore" {
+						phase = "end of data"
+					}
+					require.Contains(t, record.Error, phase)
+				}
+			})
+		}
+	}
 }

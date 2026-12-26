@@ -56,6 +56,8 @@ func TestAStreamWriteIsReadFromItsSubjectOrElseFromItsAnswer(t *testing.T) {
 			jsaudit.StreamWrite{Verb: jsaudit.Delete, ByAccount: true}},
 		{"a move of an account's stream", "$JS.API.ACCOUNT.STREAM.MOVE.$G.ONE", natsserver.JSApiStreamUpdateResponse{ApiResponse: of(natsserver.JSApiStreamUpdateResponseType), StreamInfo: config("ONE")},
 			jsaudit.StreamWrite{Verb: jsaudit.Update, Stream: "ONE", ByAccount: true}},
+		{"a refused move names its stream only in the subject", "$JS.API.ACCOUNT.STREAM.MOVE.$G.ONE", natsserver.JSApiStreamUpdateResponse{ApiResponse: refused(natsserver.JSApiStreamUpdateResponseType, 10124, "stream move already in progress")},
+			jsaudit.StreamWrite{Verb: jsaudit.Update, Stream: "ONE", ByAccount: true, Refusal: &jsaudit.Refusal{Code: 10124, Description: "stream move already in progress"}}},
 		{"a named write with an unfamiliar readable answer", "$JS.API.STREAM.DELETE.ONE", of("example.unfamiliar.response"),
 			jsaudit.StreamWrite{Verb: jsaudit.Delete, Stream: "ONE"}},
 	} {

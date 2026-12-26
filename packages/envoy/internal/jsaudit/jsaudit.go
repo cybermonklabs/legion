@@ -140,6 +140,14 @@ func (e Event) StreamWrite() (StreamWrite, bool, error) {
 		return StreamWrite{}, false, err
 	}
 	write := StreamWrite{Verb: verb, Stream: read.Config.Name, ByAccount: byAccount, Refusal: read.refusal()}
+	if write.Stream == "" {
+		if move, ok := strings.CutPrefix(e.Subject, accountAPI+"STREAM.MOVE."); ok {
+			account, stream, named := strings.Cut(move, ".")
+			if named && account != "" && stream != "" && !strings.Contains(stream, ".") {
+				write.Stream = stream
+			}
+		}
+	}
 	if verb == Restore {
 		write.Stream = restoredStream(read.DeliverSubject)
 	}

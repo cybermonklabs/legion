@@ -107,6 +107,44 @@ func TestTheOldConnectionStaysUntilTheNewOneReadsItsEvents(t *testing.T) {
 	require.Same(t, after, d.current, "the reader keeps its old connection once the new one read each of its events")
 	require.Nil(t, d.next)
 	require.Empty(t, d.out.gaps(t))
+	t.Run("pending adoption preserves the consumption comparison window", func(t *testing.T) {
+		for _, oldRead := range []string{"59s", "60.1s"} {
+			t.Run(oldRead, func(t *testing.T) {
+				t.Parallel()
+				d := drive(t)
+				d.config.Servers, d.config.Token = []string{d.url}, tokenText("test-token")
+				before := d.link(t, "0s")
+				d.current = before
+				d.reads(before, "3s", "INITIAL")
+				d.at, d.dialNext, before.lameDuck = at("57.5s"), time.Time{}, true
+				d.tend(t.Context())
+				made := testwait.Receive(t, "the confirmed dial awaiting adoption", d.dialled)
+				require.NoError(t, made.err)
+				t.Cleanup(made.link.close)
+				after := made.link
+				after.started, after.confirmed, after.checked = at("57.5s"), at("57.5s"), at("57.5s")
+				d.runs(oldRead)
+				oldEvent := audited("X", "$JS.API.INFO")
+				oldEvent.Data = append([]byte(`{"timestamp":"`+at("1s").Format(time.RFC3339Nano)+`",`), oldEvent.Data[1:]...)
+				d.read(before, oldEvent)
+				d.resume()
+				d.at, d.dialling = at("60.2s"), false
+				d.adopt(made)
+				d.reads(after, "60.5s", "Y")
+				d.reads(before, "60.5s", "Y")
+				d.tends(t, "62.5s")
+				if oldRead == "59s" {
+					require.Same(t, after, d.current, "an old delivery before confirmation plus settle is outside the comparison")
+					return
+				}
+				require.Same(t, before, d.current, "sharing Y cannot excuse X consumed before adoption")
+				d.reads(after, "62.6s", "X")
+				d.tends(t, "62.6s")
+				require.Same(t, after, d.current)
+				require.Empty(t, d.out.gaps(t))
+			})
+		}
+	})
 	t.Run("a closed replacement preserves the healthy current connection", func(t *testing.T) {
 		t.Parallel()
 		d, peer, log := fenceDriven(t)
@@ -485,12 +523,31 @@ func TestATokenThatEndsFirstIsReplacedByALaterOneAlone(t *testing.T) {
 	token := func(end string) tokenText {
 		return tokenText("e30." + base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, `{"exp":%d}`, at(end).Unix())) + ".c2ln")
 	}
-	for held, want := range map[string]bool{"420s": false, "400s": false, "421s": true} {
-		r := New(Config{Out: &written{}, Token: token(held), Log: slog.New(slog.DiscardHandler), Timing: Deployed()})
-		r.current = &link{started: at("0s"), confirmed: at("0s"), tokenExpiry: at("420s")}
-		require.False(t, r.wantsConnection(at("119s")), "more than the margin before the token's end")
-		require.Equal(t, want, r.wantsConnection(at("121s")), "the file holds a token that ends at %s", held)
+	for _, row := range []struct {
+		name, current, before, due string
+		held                       map[string]bool
+	}{
+		{"early limiting token", "420s", "119s", "121s", map[string]bool{"420s": false, "400s": false, "421s": true}},
+		{"token renewal boundary", "840s", "539s", "540s", map[string]bool{"840s": false, "620s": false, "841s": true}},
+		{"nominal renewal boundary", "840s", "539s", "600s", map[string]bool{"840s": false, "620s": false, "841s": true}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			for held, want := range row.held {
+				r := New(Config{Out: &written{}, Token: token(held), Log: slog.New(slog.DiscardHandler), Timing: Deployed()})
+				r.current = &link{started: at("0s"), confirmed: at("0s"), tokenExpiry: at(row.current)}
+				require.False(t, r.wantsConnection(at(row.before)))
+				require.Equal(t, want, r.wantsConnection(at(row.due)), "the file holds a token that ends at %s", held)
+			}
+		})
 	}
+	t.Run("user life and lame duck do not require a later token", func(t *testing.T) {
+		r := New(Config{Out: &written{}, Token: token("960s"), Log: slog.New(slog.DiscardHandler), Timing: Deployed()})
+		r.current = &link{started: at("0s"), tokenExpiry: at("960s")}
+		require.False(t, r.wantsConnection(at("599s")))
+		require.True(t, r.wantsConnection(at("600s")))
+		r.current.tokenExpiry, r.current.lameDuck = at("840s"), true
+		require.True(t, r.wantsConnection(at("100s")))
+	})
 }
 
 type advancingOutput struct {

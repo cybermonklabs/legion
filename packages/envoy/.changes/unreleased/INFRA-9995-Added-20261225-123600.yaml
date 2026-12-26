@@ -16,6 +16,13 @@ body: |-
   blocks. Known backdated loss precedes its heartbeat, and shutdown applies no reading epoch after its
   fixed cutoff while retaining terminal writes and drops. Text bounds use the output encoder's JSON
   byte sizes.
+  Pending-adoption deliveries retain their consumption-time comparison window, and later promotions
+  cannot withhold an earlier connection's heartbeat. Readiness checks transport closure after output,
+  and a failed retirement accounts the final local tail after delivery stops. Token-limited renewal
+  requires a later file token even past the nominal user-renewal boundary.
+  Account-move refusals keep the stream named in their subject. The source harness distinguishes an
+  unanswered initial request from a refusal or admitted transfer failure, retains supplied API codes,
+  and refuses unsupported session logins without ending its test hub.
   Every audit answer requires a readable type; an unreadable answer counts as a drop even when its
   subject names no stream write. Startup refuses empty or hostless server URLs, URL credentials and
   replica names over 512 bytes of JSON.

@@ -15,6 +15,15 @@ type StreamSnapshot struct {
 	chunks        [][]byte
 }
 
+// UnansweredRequest reports that a snapshot or restore received no initial API answer.
+type UnansweredRequest struct {
+	err error
+}
+
+func (e *UnansweredRequest) Error() string { return e.err.Error() }
+
+func (e *UnansweredRequest) Unwrap() error { return e.err }
+
 func SnapshotStream(ctx context.Context, conn *natsgo.Conn, stream string) (StreamSnapshot, error) {
 	inbox := natsgo.NewInbox()
 	chunks, err := conn.SubscribeSync(inbox)
@@ -28,15 +37,18 @@ func SnapshotStream(ctx context.Context, conn *natsgo.Conn, stream string) (Stre
 	}
 	answer, err := conn.RequestWithContext(ctx, "$JS.API.STREAM.SNAPSHOT."+stream, request)
 	if err != nil {
-		return StreamSnapshot{}, fmt.Errorf("snapshot %s: request: %w", stream, err)
+		return StreamSnapshot{}, fmt.Errorf("snapshot %s: request: %w", stream, &UnansweredRequest{err: err})
 	}
 	var started struct {
 		Config json.RawMessage  `json:"config"`
 		State  json.RawMessage  `json:"state"`
 		Error  *natsgo.APIError `json:"error"`
 	}
-	if err := json.Unmarshal(answer.Data, &started); err != nil || started.Error != nil {
-		return StreamSnapshot{}, fmt.Errorf("snapshot %s: %v %s", stream, err, answer.Data)
+	if err := json.Unmarshal(answer.Data, &started); err != nil {
+		return StreamSnapshot{}, fmt.Errorf("snapshot %s: read the initial answer: %w", stream, err)
+	}
+	if started.Error != nil {
+		return StreamSnapshot{}, fmt.Errorf("snapshot %s: request: %w", stream, started.Error)
 	}
 	snap := StreamSnapshot{config: started.Config, state: started.State}
 	for {
@@ -66,14 +78,17 @@ func RestoreStream(ctx context.Context, conn *natsgo.Conn, stream string, snap S
 	}
 	answer, err := conn.RequestWithContext(ctx, "$JS.API.STREAM.RESTORE."+stream, request)
 	if err != nil {
-		return fmt.Errorf("restore %s: request: %w", stream, err)
+		return fmt.Errorf("restore %s: request: %w", stream, &UnansweredRequest{err: err})
 	}
 	var started struct {
 		DeliverSubject string           `json:"deliver_subject"`
 		Error          *natsgo.APIError `json:"error"`
 	}
-	if err := json.Unmarshal(answer.Data, &started); err != nil || started.Error != nil {
-		return fmt.Errorf("restore %s: %v %s", stream, err, answer.Data)
+	if err := json.Unmarshal(answer.Data, &started); err != nil {
+		return fmt.Errorf("restore %s: read the initial answer: %w", stream, err)
+	}
+	if started.Error != nil {
+		return fmt.Errorf("restore %s: request: %w", stream, started.Error)
 	}
 	for i, chunk := range snap.chunks {
 		if _, err := requestOnceTaken(ctx, conn, started.DeliverSubject, chunk); err != nil {
@@ -91,7 +106,7 @@ func RestoreStream(ctx context.Context, conn *natsgo.Conn, stream string, snap S
 		return fmt.Errorf("restore %s: read the server's answer to the end of the data, %s: %w", stream, end.Data, err)
 	}
 	if done.Error != nil {
-		return fmt.Errorf("restore %s: the server did not restore the snapshot: %s", stream, end.Data)
+		return fmt.Errorf("restore %s: the server did not restore the snapshot: %w", stream, done.Error)
 	}
 	return nil
 }

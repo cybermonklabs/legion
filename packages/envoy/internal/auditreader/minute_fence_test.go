@@ -1031,6 +1031,47 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 		require.Error(t, d.ledger.ready(d.at))
 		require.NotContains(t, log.String(), `"minute_end"`)
 	})
+	t.Run("promotion scopes a missing PONG to the replacement current interval", func(t *testing.T) {
+		for _, closeAt := range []string{"58s", "61s"} {
+			t.Run(closeAt, func(t *testing.T) {
+				t.Parallel()
+				d, peer, log := fenceDriven(t)
+				readAt := "57s"
+				if closeAt == "61s" {
+					readAt = "59s"
+				}
+				d.receives(t, peer, readAt, "OLD")
+				before := d.current
+				after, nextPeer := newFenceLink(t, 8)
+				after.started, after.confirmed, after.qualified = at("50s"), at("50s"), at("53s")
+				d.next = after
+				d.at = at(closeAt).Add(time.Second)
+				before.closed <- closure{at: at(closeAt), err: io.EOF}
+				if closeAt == "58s" {
+					d.loseClosed()
+				}
+				nextPeer.block()
+				d.at = at("62s")
+				d.ledger.roll(d.at)
+				if closeAt == "58s" {
+					require.Empty(t, d.out.heartbeats(t), "B was current in the earlier minute and needs its own proof")
+					requireFenceDiagnostic(t, log, after, []time.Time{at("60s")}, "minute", "timeout")
+				} else {
+					require.Equal(t, []string{"12:00:00 to 12:01:00 read 1 dropped 0"}, d.out.heartbeats(t))
+					require.NotContains(t, log.String(), `"minute_end"`)
+				}
+				d.receives(t, nextPeer, "70s", "NEW")
+				d.at = at("120s")
+				d.ledger.roll(d.at)
+				if closeAt == "61s" {
+					require.Equal(t, []string{"12:00:00 to 12:01:00 read 1 dropped 0"}, d.out.heartbeats(t))
+				} else {
+					require.Empty(t, d.out.heartbeats(t))
+				}
+				require.Error(t, d.ledger.ready(d.at))
+			})
+		}
+	})
 	t.Run("natural close during handover keeps replacement current and writes real gap", func(t *testing.T) {
 		t.Parallel()
 		d, peer, log := fenceDriven(t)
@@ -1297,6 +1338,41 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 		assert.Error(t, d.ledger.ready(d.at))
 		assert.False(t, d.ledger.isReading())
 		assert.NotContains(t, log.String(), `"minute_end"`)
+	})
+	t.Run("stop accounts the tail delivered while failed terminal output blocks", func(t *testing.T) {
+		t.Parallel()
+		d, peer, log := fenceDriven(t)
+		d.receives(t, peer, "3s", "INITIAL")
+		old := d.current
+		peer.mu.Lock()
+		peer.terminal, peer.blocked = []string{"W1"}, true
+		peer.mu.Unlock()
+		d.ledger.out = advancingOutput{written: d.out, before: func() {
+			if len(d.out.lines(t, "write")) != 1 {
+				return
+			}
+			require.False(t, old.conn.IsClosed())
+			peer.send("W2")
+			testwait.Until(t, "the post-snapshot local tail", func() (int, bool) {
+				return len(old.events), len(old.events) == 1
+			})
+			d.at = at("121s")
+		}}
+		d.at = at("59s")
+		require.NoError(t, d.stop())
+		d.ledger.out = d.out
+		require.True(t, old.conn.IsClosed())
+		require.Equal(t, 3, old.taken, "the closed connection's delivered tail must be consumed")
+		writes := d.out.lines(t, "write")
+		require.Len(t, writes, 3)
+		for i, id := range []string{"INITIAL", "W1", "W2"} {
+			require.Equal(t, id, writes[i]["event_id"])
+		}
+		require.Zero(t, old.dropped)
+		require.Empty(t, d.out.gaps(t))
+		require.Empty(t, d.out.heartbeats(t), "terminal output cannot advance the fixed stop horizon")
+		require.Error(t, d.ledger.ready(d.at))
+		requireFenceDiagnostic(t, log, old, []time.Time{at("60s"), at("120s"), at("180s")}, "terminal", "timeout")
 	})
 	t.Run("a failed terminal fence remains uncertain after cleanup close", func(t *testing.T) {
 		t.Parallel()
