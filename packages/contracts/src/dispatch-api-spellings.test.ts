@@ -71,7 +71,7 @@ const SPELLED_TWICE = Object.entries(SCHEMAS)
 describe("a shape spelled twice knows the same fields in both spellings", () => {
   for (const { name, declaredName, schema } of SPELLED_TWICE) {
     const busOnly = name === "Ask" ? ["issue", "document", "last_reply"] : [];
-    const documentOnly = name === "Ask" ? ["waiting_on_person"] : [];
+    const documentOnly = name === "Ask" ? ["waiting_on_person", "question_document"] : [];
     // If this test fails because it is brittle, delete it.
     test(name, () => {
       const written = fieldsOf(schema);

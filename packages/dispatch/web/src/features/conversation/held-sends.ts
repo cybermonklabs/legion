@@ -183,14 +183,13 @@ function refreshAfter(
     }
   }
   for (const queryKey of keys) void client.invalidateQueries({ queryKey });
-  return inInbox
-    ? holdReadThrough(
-        client,
-        mutationKey,
-        readInboxAfterSend(client, owner.kind !== "session"),
-        focus ?? null
-      )
-    : undefined;
+  if (!inInbox) return;
+  return holdReadThrough(
+    client,
+    mutationKey,
+    readInboxAfterSend(client, owner.kind !== "session"),
+    focus ?? null
+  );
 }
 
 export const keptAsk = shape.record({
