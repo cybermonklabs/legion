@@ -39,6 +39,7 @@ type SessionRun struct {
 	TurnFinished  bool            `json:"turnFinished,omitempty"`
 
 	CodexFreshGeneration uint64 `json:"codexFreshGeneration,omitempty"`
+	CodexHomeGeneration  uint64 `json:"codexHomeGeneration,omitempty"`
 }
 
 func (c *Claim) authorizeFreshCodexLaunch() bool {
@@ -46,6 +47,7 @@ func (c *Claim) authorizeFreshCodexLaunch() bool {
 		return false
 	}
 	c.SessionRun.CodexFreshGeneration = c.Generation + 1
+	c.SessionRun.CodexHomeGeneration = 0
 	return true
 }
 

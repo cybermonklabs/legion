@@ -2,12 +2,14 @@ package supervise
 
 import (
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -101,6 +103,55 @@ func TestAStartForAnotherAgentLeavesTheClaimsSessionBehind(t *testing.T) {
 					t.Fatalf("the store holds the agent %q of the claim's session, want %q", stored, tc.recordsAfterward)
 				}
 			})
+		}
+	}
+}
+
+func TestCodexReplacementAgentKeepsItsNewHomeAcrossSupervisorRestart(t *testing.T) {
+	t.Parallel()
+	const priorThread = "01991617-91b2-7000-8000-000000000007"
+	h := newBareHarness(t)
+	h.deps.Specs = codexFreshLaunchSpecs{}
+	c := queuedClaim()
+	c.Generation, c.SessionAgent = 7, stepAgentA
+	c.Session = priorThread
+	c.SessionFile = "/claim/7/sessions/rollout-" + priorThread + ".jsonl"
+	c.SessionRun.Backend = runtime.BackendCodex
+	c.SessionRun.CodexFreshGeneration, c.SessionRun.CodexHomeGeneration = 7, 7
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+
+	h.must(RequestSpawn{Claim: c.Token, Start: StartWork{Agent: keyAgentB}})
+	first := h.wantCalls("Spawn", 1)[0].Spec
+	h.wantCalls("Resume", 0)
+	h.restart()
+	held := h.claim()
+	if held.SessionAgent != keyAgentB || held.Session != "" || held.Abandoned.Session != priorThread {
+		t.Fatalf("the rebuilt supervisor holds agent %q in thread %q and abandoned %+v", held.SessionAgent, held.Session, held.Abandoned)
+	}
+	h.observe(runtime.Gone)
+	retry := h.wantCalls("Spawn", 2)[1].Spec
+	h.wantCalls("Resume", 0)
+
+	for i, spec := range []runtime.SpawnSpec{first, retry} {
+		if want := uint64(8 + i); spec.Generation != want {
+			t.Fatalf("launch generation = %d, want %d", spec.Generation, want)
+		}
+		home, err := runtime.CodexHome("/claim", spec)
+		if err != nil || home != "/claim/8" {
+			t.Fatalf("launch generation %d selected home %q (%v), want /claim/8", spec.Generation, home, err)
+		}
+		env := (runtime.CodexInstall{}).Environment(home, "/prompt", spec)
+		for _, want := range []string{
+			"LEGION_CODEX_FRESH_GENERATION=8",
+			"LEGION_CODEX_RESUME_MARKER=",
+			"LEGION_CODEX_THREAD_FILE=/claim/8/thread-" + strconv.FormatUint(spec.Generation, 10) + ".json",
+		} {
+			if !slices.Contains(env, want) {
+				t.Fatalf("launch generation %d omitted %q", spec.Generation, want)
+			}
 		}
 	}
 }

@@ -209,8 +209,10 @@ func TestBridgeLossCannotCompletePrompt(t *testing.T) {
 			r.accepted(r.prompt())
 			if status == "failed" {
 				r.send(r.native, `{"method":"turn/completed","params":{"threadId":"`+rootThread+`","turn":{"id":"turn-1","status":"failed","error":{"message":"injected provider failure","codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":503}}}}}}`)
-				if got := r.finished("error"); got["error"] == nil {
-					t.Fatalf("provider failure lost: %v", got)
+				got := r.finished("error")
+				failure, _ := got["error"].(map[string]any)
+				if failure["httpStatus"] != float64(503) || failure["message"] != "Codex reported a provider error (HTTP 503)" {
+					t.Fatalf("prompt provider failure = %v, want HTTP 503 without the provider's prose", got)
 				}
 				return
 			}
@@ -273,10 +275,8 @@ func TestBridgeBindsRegistrationToNativeMarker(t *testing.T) {
 func TestBridgeFencesUnregisteredNativeLaunchAcrossGenerations(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
-		noRollout   bool
 		writeMarker bool
 	}{
-		{name: "after reservation before rollout", noRollout: true},
 		{name: "after rollout before marker"},
 		{name: "after marker before registration", writeMarker: true},
 	} {
@@ -294,19 +294,11 @@ func TestBridgeFencesUnregisteredNativeLaunchAcrossGenerations(t *testing.T) {
 			}
 
 			first := lostNativeLaunch(t, claimHome, "7", "0", nonce)
-			if tc.noRollout {
-				first.Argv[2] = `printf '%s\n' "$1" >> "$2"`
-			}
 			if err := Run(t.Context(), first, nil, io.Discard); err == nil {
 				t.Fatal("the first native process exited without registering")
 			}
 			rollout := filepath.Join(claimHome, "7", lostNativeRollout)
-			body, err := os.ReadFile(rollout)
-			if tc.noRollout {
-				if !os.IsNotExist(err) {
-					t.Fatalf("the first launch wrote a rollout before it exited: %v", err)
-				}
-			} else if err != nil || len(body) == 0 {
+			if body, err := os.ReadFile(rollout); err != nil || len(body) == 0 {
 				t.Fatalf("the first process did not persist its rollout: %v", err)
 			}
 			if _, err := os.Stat(first.ThreadFile); !os.IsNotExist(err) {
@@ -324,7 +316,7 @@ func TestBridgeFencesUnregisteredNativeLaunchAcrossGenerations(t *testing.T) {
 			wantNativeLaunches(t, nonce, "7\n")
 
 			implicit := lostNativeLaunch(t, claimHome, "8", "0", nonce)
-			err = Run(t.Context(), implicit, nil, io.Discard)
+			err := Run(t.Context(), implicit, nil, io.Discard)
 			wantNativeLaunches(t, nonce, "7\n")
 			if err == nil {
 				t.Fatal("an implicit retry passed the prior launch")
@@ -381,13 +373,116 @@ func TestBridgeRetriesSameFreshScopeAfterExecFails(t *testing.T) {
 	}
 
 	next := lostNativeLaunch(t, claimHome, "8", "7", nonce)
+	next.Env = first.Env
+	next.ThreadFile = filepath.Join(claimHome, "7", "thread-8.json")
 	err := Run(t.Context(), next, nil, io.Discard)
 	wantNativeLaunches(t, nonce, "8\n")
 	if err == nil {
 		t.Fatal("the fixture exited after startup without offering a socket")
 	}
-	if _, err := os.Stat(filepath.Join(claimHome, "8", lostNativeRollout)); err != nil {
+	if _, err := os.Stat(filepath.Join(claimHome, "7", lostNativeRollout)); err != nil {
 		t.Fatalf("the retry did not write its native rollout: %v", err)
+	}
+}
+
+func TestBridgeRetriesAnEmptyHomeAfterItsNativeProcessExits(t *testing.T) {
+	claimHome := t.TempDir()
+	nonce := filepath.Join(t.TempDir(), "native-launches")
+	first := lostNativeLaunch(t, claimHome, "7", "7", nonce)
+	first.Argv[2] = `printf '%s\n' "$1" >> "$2"`
+	if err := Run(t.Context(), first, nil, io.Discard); err == nil {
+		t.Fatal("the first fixture must exit before opening the native socket")
+	}
+	wantNativeLaunches(t, nonce, "7\n")
+
+	next := lostNativeLaunch(t, claimHome, "8", "7", nonce)
+	next.Env = first.Env
+	next.ThreadFile = filepath.Join(claimHome, "7", "thread-8.json")
+	err := Run(t.Context(), next, nil, io.Discard)
+	wantNativeLaunches(t, nonce, "7\n8\n")
+	if err == nil {
+		t.Fatal("the second fixture must exit after writing its rollout")
+	}
+	if _, err := os.Stat(filepath.Join(claimHome, "7", lostNativeRollout)); err != nil {
+		t.Fatalf("the retry did not start in the original home: %v", err)
+	}
+}
+
+func TestBridgeRecoversOpeningCheckpointAndWritesTheOrdinaryResumeMarker(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "7")
+	rollout := filepath.Join(home, lostNativeRollout)
+	if err := os.MkdirAll(filepath.Dir(rollout), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rollout, []byte(lostNativeSessionMeta+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	binding := threadMarker{ThreadID: rootThread, TranscriptPath: rollout}
+	marker, err := json.Marshal(binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "thread-opening.json"), marker, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	origin := filepath.Join(home, "thread-7.json")
+	recovered := bridgeFixture(t, func(cfg *Config) {
+		cfg.Env = []string{"CODEX_HOME=" + home, "LEGION_CODEX_FRESH_GENERATION=7"}
+		cfg.ThreadFile = filepath.Join(home, "thread-8.json")
+		lease, err := prepareNativeLaunch(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = lease.Close() })
+	})
+	resume := func(r *bridgeRig) {
+		r.initialize()
+		req := r.read(r.nativeRead, "method", "thread/resume")
+		params, _ := req["params"].(map[string]any)
+		if params["threadId"] != rootThread || params["path"] != rollout {
+			t.Fatalf("resume requested %v, want thread %s at %s", params, rootThread, rollout)
+		}
+		r.result(req, map[string]any{"thread": map[string]string{"id": rootThread, "path": rollout}})
+		r.negotiate()
+	}
+	resume(recovered)
+	if data, err := os.ReadFile(origin); err != nil {
+		t.Fatalf("implicit recovery did not establish its original marker: %v", err)
+	} else if err := json.Unmarshal(data, &binding); err != nil || binding.ThreadID != rootThread || binding.TranscriptPath != rollout {
+		t.Fatalf("the recovered original marker = %s (%v)", data, err)
+	}
+	ordinary := bridgeFixture(t, func(cfg *Config) {
+		cfg.Env = []string{"CODEX_HOME=" + home}
+		cfg.ThreadFile = filepath.Join(home, "thread-9.json")
+		cfg.ResumeMarker, cfg.ResumeThreadID, cfg.ResumeTranscript = origin, rootThread, rollout
+	})
+	resume(ordinary)
+}
+
+func TestBridgeRefusesARecoveredRolloutWithAConflictingHeader(t *testing.T) {
+	claimHome := t.TempDir()
+	nonce := filepath.Join(t.TempDir(), "native-launches")
+	cfg := lostNativeLaunch(t, claimHome, "7", "7", nonce)
+	home := filepath.Dir(cfg.ThreadFile)
+	rollout := filepath.Join(home, lostNativeRollout)
+	if err := os.MkdirAll(filepath.Dir(rollout), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rollout, []byte(`{"type":"session_meta","payload":{"id":"01a16d62-8b29-72ab-88b3-77a7bc9478d3"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkpoint, err := json.Marshal(threadMarker{ThreadID: rootThread, TranscriptPath: rollout})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "thread-opening.json"), checkpoint, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(t.Context(), cfg, nil, io.Discard); err == nil {
+		t.Fatal("the bridge accepted a rollout for a different thread")
+	}
+	if _, err := os.Stat(nonce); !os.IsNotExist(err) {
+		t.Fatalf("the conflicting rollout reached a native launcher: %v", err)
 	}
 }
 
@@ -443,6 +538,39 @@ func TestBridgeRejectsResumeResponseForAnotherThread(t *testing.T) {
 	}
 	if _, err := os.Stat(r.marker); !os.IsNotExist(err) {
 		t.Fatalf("wrong thread wrote a marker: %v", err)
+	}
+}
+
+func TestBridgeRefusesUnsupportedWorkerRequests(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		frame   string
+	}{
+		{"handoff", `{"type":"handoff","id":"unsupported","customInstructions":"Write a summary."}`},
+		{"read-unpushed", `{"type":"read-unpushed","id":"unsupported","issue":"LEGION-209","timeoutMs":1000}`},
+		{"workspace-work", `{"type":"workspace-work","id":"unsupported","issue":"LEGION-209","timeoutMs":1000}`},
+		{"agent-secrets-enrollment", `{"type":"agent-secrets-enrollment","id":"unsupported","enrollmentId":"test-enrollment"}`},
+		{"agent-secrets-token", `{"type":"agent-secrets-token","id":"unsupported"}`},
+		{"model_totals", `{"type":"model_totals","id":"unsupported"}`},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			r := bridgeFixture(t, nil)
+			r.start()
+			r.negotiate()
+			r.send(r.shim, tc.frame+"\n"+
+				`{"type":"prompt_result","id":"event","agentInvoked":true}`+"\n"+
+				`{"type":"response","id":"response","command":"prompt","success":true}`+"\n"+
+				`{"type":"get_state","id":"fence"}`)
+
+			got := r.read(r.shimRead, "id", "unsupported")
+			reason, _ := got["error"].(string)
+			if got["type"] != "response" || got["command"] != tc.command || got["success"] != false || reason == "" {
+				t.Fatalf("reply = %v, want a refusal of %s", got, tc.command)
+			}
+			if got := r.read(r.shimRead, "id", "fence"); got["command"] != "get_state" || got["success"] != true {
+				t.Fatalf("get_state reply = %v", got)
+			}
+		})
 	}
 }
 
@@ -574,6 +702,86 @@ func TestBridgeFeedsOnlyRootTurnInputAndOutputToRoleLifecycle(t *testing.T) {
 	r.read(r.shimRead, "type", "agent_end")
 	if got := r.read(events, "event", "turn-ended"); got["lastAssistantText"] != "root answer" || got["refused"] != true {
 		t.Fatalf("role lifecycle terminal event = %v", got)
+	}
+}
+
+func TestBridgeSequencesQueuedProviderOutcomesWithPromptResults(t *testing.T) {
+	role, bridge := net.Pipe()
+	t.Cleanup(func() { _ = role.Close(); _ = bridge.Close() })
+	if err := role.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	r := bridgeFixture(t, func(cfg *Config) {
+		cfg.Lifecycle = func(context.Context, []string) (io.WriteCloser, error) { return bridge, nil }
+	})
+	events := json.NewDecoder(role)
+	r.start()
+	r.negotiate()
+	r.send(r.native, `{"method":"turn/started","params":{"threadId":"`+rootThread+`","turn":{"id":"queued-failure"}}}`)
+	r.read(r.shimRead, "type", "agent_start")
+	r.read(events, "event", "turn-started")
+	r.send(r.native, `{"method":"error","params":{"threadId":"`+rootThread+`","turnId":"queued-failure","willRetry":false,"error":{"message":"provider prose","codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":429}}}}}`)
+	r.complete(rootThread, "queued-failure", "failed")
+	r.read(r.shimRead, "type", "agent_end")
+	got := r.read(events, "event", "turn-ended")
+	outcome, _ := got["outcome"].(map[string]any)
+	failure, _ := outcome["providerError"].(map[string]any)
+	if outcome["sequence"] != float64(1) || failure["httpStatus"] != float64(429) {
+		t.Fatalf("queued failure lifecycle event = %v, want unprompted sequence 1 with provider HTTP 429", got)
+	}
+	r.state("idle-after-queued-failure", false)
+
+	r.accepted(r.prompt())
+	r.read(events, "event", "turn-started")
+	r.complete(rootThread, "turn-1", "completed")
+	if result := r.finished("completed"); result["turnSequence"] != float64(2) {
+		t.Fatalf("prompt result = %v, want turn sequence 2", result)
+	}
+	got = r.read(events, "event", "turn-ended")
+	if got["outcome"] != nil {
+		t.Fatalf("prompted completion lifecycle event = %v, want its outcome only on the prompt result", got)
+	}
+
+	r.send(r.native, `{"method":"turn/started","params":{"threadId":"`+rootThread+`","turn":{"id":"queued-success"}}}`)
+	r.read(r.shimRead, "type", "agent_start")
+	r.read(events, "event", "turn-started")
+	r.send(r.native, `{"method":"error","params":{"threadId":"`+rootThread+`","turnId":"queued-success","willRetry":true,"error":{"codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":503}}}}}`)
+	r.complete(rootThread, "queued-success", "completed")
+	r.read(r.shimRead, "type", "agent_end")
+	got = r.read(events, "event", "turn-ended")
+	outcome, _ = got["outcome"].(map[string]any)
+	if outcome["sequence"] != float64(3) || outcome["providerError"] != nil {
+		t.Fatalf("queued success lifecycle event = %v, want unprompted clean sequence 3", got)
+	}
+
+	for _, tc := range []struct {
+		id, status, info string
+	}{
+		{"interrupted", "interrupted", `{"httpConnectionFailed":{"httpStatusCode":503}}`},
+		{"unknown-status", "futureStatus", `{"httpConnectionFailed":{"httpStatusCode":503}}`},
+		{"unknown-error", "failed", `"other"`},
+		{"malformed-error", "failed", `{"httpConnectionFailed":{"httpStatusCode":700}}`},
+	} {
+		r.send(r.native, `{"method":"turn/started","params":{"threadId":"`+rootThread+`","turn":{"id":"`+tc.id+`"}}}`)
+		r.read(r.shimRead, "type", "agent_start")
+		r.read(events, "event", "turn-started")
+		r.send(r.native, `{"method":"turn/completed","params":{"threadId":"`+rootThread+`","turn":{"id":"`+tc.id+`","status":"`+tc.status+`","error":{"codexErrorInfo":`+tc.info+`}}}}`)
+		r.read(r.shimRead, "type", "agent_end")
+		if got := r.read(events, "event", "turn-ended"); got["refused"] != true || got["outcome"] != nil {
+			t.Errorf("%s lifecycle event = %v, want a refused reminder with no daemon outcome", tc.id, got)
+		}
+	}
+
+	r.send(r.native, `{"method":"turn/started","params":{"threadId":"`+rootThread+`","turn":{"id":"queued-overloaded"}}}`)
+	r.read(r.shimRead, "type", "agent_start")
+	r.read(events, "event", "turn-started")
+	r.send(r.native, `{"method":"turn/completed","params":{"threadId":"`+rootThread+`","turn":{"id":"queued-overloaded","status":"failed","error":{"codexErrorInfo":"serverOverloaded"}}}}`)
+	r.read(r.shimRead, "type", "agent_end")
+	got = r.read(events, "event", "turn-ended")
+	outcome, _ = got["outcome"].(map[string]any)
+	failure, _ = outcome["providerError"].(map[string]any)
+	if outcome["sequence"] != float64(8) || failure["message"] == nil || failure["httpStatus"] != nil {
+		t.Fatalf("queued overload lifecycle event = %v, want sequence 8 with a statusless provider failure", got)
 	}
 }
 

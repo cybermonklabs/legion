@@ -17,6 +17,15 @@ var ErrCompactNotEnded = errors.New("the compaction ended and the claim could no
 
 var ErrCompactProcessGone = errors.New("the claim lost its process while its session was being compacted, so it was not given back and the task it owes was not sent")
 
+// CompactBackendError reports the backend that prevented a compaction from taking the claim.
+type CompactBackendError struct {
+	Backend runtime.Backend
+}
+
+func (e *CompactBackendError) Error() string {
+	return fmt.Sprintf("a session on %s cannot be compacted", e.Backend)
+}
+
 type compacting struct {
 	conn       runtime.Conn
 	generation uint64
@@ -105,6 +114,9 @@ func (m *Machine) returnDroppedCompaction(ctx context.Context, kind runtime.Obse
 }
 
 func compactStart(m *Machine, ctx context.Context, _ Event) error {
+	if backend := m.claim.RecordedSessionBackend(); runtime.Of(backend) != runtime.BackendOmp {
+		return &CompactBackendError{Backend: backend}
+	}
 	conn, ok := m.deps.Conns.Conn(m.claim.Token)
 	if !ok {
 		return errors.New("the claim's shim is not connected, so nothing can be asked of its session")

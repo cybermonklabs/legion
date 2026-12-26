@@ -1,9 +1,13 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { signedIn, writeSignIn } from "@legion/cipher-client/test/sign-ins";
+import { SUBJECT_TOKEN_TYPE_KUBERNETES } from "@legion/cipher-client/wire";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { span } from "@legion/test-fixtures/wait";
+import { runDispatchCli } from "../dispatch-cli";
 import type { ActiveDispatchConfig, DispatchConfigResolution } from "../dispatch-config";
 import type { SectionOff } from "../envoy-config";
 import type { EnabledEnvoySettings, EnvoySettings } from "../envoy-settings";
@@ -15,6 +19,8 @@ import {
   sessionSettings,
 } from "../session-settings";
 import { shellQuote } from "../shell-quote";
+import { createEnvoyClient } from "../transport";
+import { brokerStandIns } from "./broker-stand-ins";
 
 setDefaultTimeout(HANG_GUARD_MS);
 
@@ -131,6 +137,200 @@ test("only the current Codex pane thread can use the pane registration for Dispa
     enabled: true,
     credential: { scheme: "DPoP" },
   });
+});
+
+const nativeBroker = brokerStandIns("native-codex-session-settings");
+const nativeThread = "01900000-0000-7000-b000-000000000001";
+const foreignThread = "01900000-0000-7000-b000-000000000002";
+
+async function nativePod() {
+  const broker = nativeBroker.stubBroker(600);
+  const dispatch = nativeBroker.stubDispatch();
+  const home = tempDir();
+  const marker = path.join(home, "thread-5.json");
+  const transcriptPath = path.join(home, "sessions", "rollout-example.jsonl");
+  writeFileSync(marker, JSON.stringify({ threadId: nativeThread, transcriptPath }), {
+    mode: 0o600,
+  });
+  const receipt = `${marker}.role`;
+  writeFileSync(
+    receipt,
+    JSON.stringify({ threadId: nativeThread, claimToken: "legion-example-implementer" }),
+    { mode: 0o600 }
+  );
+  const person = await signedIn("fixture@example.com");
+  const signins = path.join(home, "signins");
+  await writeSignIn(signins, person);
+  writeFileSync(path.join(home, "key.pem"), person.box_key, { mode: 0o600 });
+  const env = {
+    ...nativeBroker.podEnvironment(broker.url, dispatch.url),
+    HOME: home,
+    CODEX_HOME: home,
+    LEGION_GENERATION: "5",
+    LEGION_CODEX_THREAD_FILE: marker,
+    DISPATCH_TOKEN_BROKER: "1",
+    AGENT_SECRETS_KEY_DIR: home,
+    AGENT_SECRETS_SIGNIN_DIR: signins,
+    AGENT_SECRETS_PERSON: person.person,
+    ENVOY_TOKEN: fixtureSecret("listener"),
+    NATS_AUTH: "none",
+    NATS_NKEY_SEED: fixtureSecret("nats"),
+    DISPATCH_TOKEN: fixtureSecret("dispatch"),
+    DISPATCH_BROKER_DPOP_KEY_FILE: path.join(home, "rogue-dpop"),
+    DISPATCH_BROKER_TOKEN_FILE: path.join(home, "rogue-token"),
+    CIPHER_TOKEN_FILE: path.join(home, "rogue-cipher"),
+  };
+  const file = {
+    path: writeFile(path.join(home, "envoy.json"), {
+      dispatch: dispatchOn,
+      envoy: { ...envoyOn, token: FILE_TOKEN },
+    }),
+    error: null,
+  };
+  return { broker, dispatch, env, home, file, receipt };
+}
+
+test("the native Kubernetes Codex thread trades its projected identity for Dispatch, Envoy and NATS", async () => {
+  const { broker, env, home, file } = await nativePod();
+  const options = { cwd: home, session: nativeThread };
+  const settings = await sessionSettings(file, env, options);
+  const { dispatch } = await sessionDispatchSettings(file, env, { ...options, tokenFiles: true });
+  const envoy = await sessionEnvoySettings(file, env, options);
+  for (const result of [settings.dispatch, settings.envoy, dispatch, envoy]) {
+    if (!result.enabled || result.credential === undefined)
+      throw new Error("expected a credential");
+    expect(result.credential.scheme).toBe("DPoP");
+    const headers = await result.credential.headers("GET", result.url);
+    expect(headers.Authorization).toStartWith("DPoP ");
+  }
+  if (
+    !envoy.enabled ||
+    !("natsCredential" in envoy.inbound) ||
+    envoy.inbound.natsCredential.kind !== "broker"
+  ) {
+    throw new Error("expected a brokered NATS connection");
+  }
+  await envoy.inbound.natsCredential.broker.ready();
+  expect(broker.trades.length).toBeGreaterThan(0);
+  for (const { form } of broker.trades) {
+    expect(form.get("session")).toBe(nativeThread);
+    expect(form.get("subject_token_type")).toBe(SUBJECT_TOKEN_TYPE_KUBERNETES);
+    expect(form.get("subject_token")).toBe(nativeBroker.projectedToken);
+  }
+  if (!dispatch.enabled) throw new Error("expected Dispatch");
+  const count = broker.trades.length;
+  await expect(
+    Promise.resolve().then(() => dispatch.credential.headers("GET", dispatch.url, foreignThread))
+  ).rejects.toThrow("different Codex thread");
+  expect(broker.trades).toHaveLength(count);
+
+  const workload = await sessionEnvoySettings(
+    file,
+    { ...env, LEGION_CODEX_THREAD_FILE: undefined },
+    options
+  );
+  expect(workload).toMatchObject({
+    enabled: true,
+    credential: { scheme: "Bearer" },
+    inbound: { natsCredential: { kind: "seed" } },
+  });
+});
+
+test("the native Kubernetes Codex paths refuse unbound sessions and unsupported broker settings", async () => {
+  const { broker, env, home, file, receipt } = await nativePod();
+  for (const row of [
+    { session: undefined, env },
+    { session: "not-a-native-uuid", env },
+    { session: foreignThread, env },
+    { session: nativeThread, env: { ...env, DISPATCH_TOKEN_BROKER: "0" } },
+    { session: nativeThread, env: { ...env, AGENT_SECRETS_MACHINE_TOKEN_FILE: undefined } },
+    { session: nativeThread, env: { ...env, AGENT_SECRETS_MACHINE_IDENTITY: "token-file" } },
+  ]) {
+    const options = { cwd: home, session: row.session };
+    const settings = await sessionSettings(file, row.env, options);
+    expect(settings.dispatch.enabled).toBe(false);
+    expect(settings.envoy.enabled).toBe(false);
+    expect((await sessionDispatchSettings(file, row.env, options)).dispatch.enabled).toBe(false);
+    expect((await sessionEnvoySettings(file, row.env, options)).enabled).toBe(false);
+  }
+  writeFileSync(
+    receipt,
+    JSON.stringify({ threadId: foreignThread, claimToken: "different-claim" })
+  );
+  expect(
+    (await sessionSettings(file, env, { cwd: home, session: nativeThread })).envoy.enabled
+  ).toBe(false);
+  expect(broker.trades).toHaveLength(0);
+});
+
+test("native Kubernetes Codex waits for the daemon role receipt without blocking its startup hook", async () => {
+  const { env, home, file, receipt } = await nativePod();
+  const pendingReceipt = `${receipt}.pending`;
+  renameSync(receipt, pendingReceipt);
+  const options = { cwd: home, session: nativeThread };
+  let resolved = false;
+  const waiting = sessionSettings(file, env, {
+    ...options,
+    codexPaneWait: AbortSignal.timeout(5_000),
+  }).then((result) => {
+    resolved = true;
+    return result;
+  });
+  expect((await sessionDispatchSettings(file, env, options)).dispatch.enabled).toBe(false);
+  await span(25, "leave the Envoy startup read pending before the daemon writes the role receipt");
+  expect(resolved).toBe(false);
+  renameSync(pendingReceipt, receipt);
+  expect((await waiting).envoy).toMatchObject({ enabled: true, credential: { scheme: "DPoP" } });
+});
+
+test("a native Kubernetes Codex worker sends no anonymous request when its projected exchange cannot mint", async () => {
+  const { broker, env, home, file } = await nativePod();
+  const settings = await sessionEnvoySettings(
+    file,
+    { ...env, AGENT_SECRETS_MACHINE_TOKEN_FILE: path.join(home, "missing-projection") },
+    { cwd: home, session: nativeThread, nats: false }
+  );
+  if (!settings.enabled || settings.credential === undefined) throw new Error("expected Envoy");
+  const requests: Request[] = [];
+  const client = createEnvoyClient({
+    baseUrl: settings.url,
+    credential: settings.credential,
+    retry: false,
+    fetch: (async (input, init) => {
+      requests.push(new Request(input, init));
+      return Response.json({ topics: [] });
+    }) as typeof fetch,
+  });
+  await expect(client.getInterest(nativeThread)).rejects.toThrow();
+  expect(requests).toHaveLength(0);
+  expect(broker.trades).toHaveLength(0);
+});
+
+test("the direct Dispatch CLI cannot run hostless from a managed native Codex worker", async () => {
+  const { broker, dispatch, env, home } = await nativePod();
+  for (const inheritedHost of [undefined, "omp", "claude"]) {
+    const output: string[] = [];
+    const code = await runDispatchCli(
+      ["api", "--method", "GET", "--path", "/api/v1/projects"],
+      {
+        ...env,
+        DISPATCH_HOST: inheritedHost,
+        DISPATCH_SESSION_ID: "unrelated-workload",
+        DISPATCH_BROKER_DPOP_KEY_FILE: undefined,
+        DISPATCH_BROKER_TOKEN_FILE: undefined,
+      },
+      {
+        cwd: home,
+        stdout: (text) => output.push(text),
+        stderr: (text) => output.push(text),
+        readText: () => "",
+      }
+    );
+    expect(code).toBe(2);
+    expect(output.join("")).toContain("CODEX_THREAD_ID is not set");
+  }
+  expect(dispatch.asked).toHaveLength(0);
+  expect(broker.trades).toHaveLength(0);
 });
 
 describe("sessionSettings", () => {

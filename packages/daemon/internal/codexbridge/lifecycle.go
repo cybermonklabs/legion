@@ -8,10 +8,22 @@ import (
 )
 
 type roleEvent struct {
-	Event             string `json:"event"`
-	Text              string `json:"text,omitempty"`
-	LastAssistantText string `json:"lastAssistantText,omitempty"`
-	Refused           bool   `json:"refused,omitempty"`
+	Event             string           `json:"event"`
+	Text              string           `json:"text,omitempty"`
+	LastAssistantText string           `json:"lastAssistantText,omitempty"`
+	Refused           bool             `json:"refused,omitempty"`
+	Outcome           *roleTurnOutcome `json:"outcome,omitempty"`
+}
+
+type roleTurnOutcome struct {
+	Sequence      uint64             `json:"sequence"`
+	ProviderError *roleProviderError `json:"providerError,omitempty"`
+}
+
+type roleProviderError struct {
+	Message    string `json:"message"`
+	HTTPStatus int    `json:"httpStatus,omitempty"`
+	Code       string `json:"code,omitempty"`
 }
 
 type roleOutput struct {

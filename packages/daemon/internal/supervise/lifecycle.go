@@ -93,7 +93,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	if leave {
 		forgetStored(&c, abandoned)
 	}
-	if freshCodex {
+	if freshCodex || another {
 		c.authorizeFreshCodexLaunch()
 	}
 	bound, err := Claim{}, m.withheld()
@@ -126,6 +126,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 		m.forget(abandoned)
 	}
 	m.claim.SessionRun.CodexFreshGeneration = c.SessionRun.CodexFreshGeneration
+	m.claim.SessionRun.CodexHomeGeneration = c.SessionRun.CodexHomeGeneration
 	if start.Agent != "" {
 		m.claim.SessionAgent = start.Agent
 	}

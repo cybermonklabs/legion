@@ -194,8 +194,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if replacement == "" {
 		replacement = volumeReset(s, pod)
 	}
-	if replacement != "" && l.runsCodex() && spec.ResumeSessionFile != "" {
-		return fail("keep the recorded Codex transcript", fmt.Errorf("its issue volume cannot be reused: %s", replacement))
+	if replacement != "" && l.runsCodex() && (spec.ResumeSessionFile != "" ||
+		(spec.CodexHomeGeneration != 0 && spec.CodexHomeGeneration < spec.Generation)) {
+		return fail("keep the Codex session home", fmt.Errorf("its issue volume cannot be reused: %s", replacement))
 	}
 	covered := roundCovers(l.kind)
 	liveVirtual := live && pod.Labels[labelWorkspace] == workspaceVirtual

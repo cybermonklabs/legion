@@ -1644,6 +1644,12 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	if r.Status == shimwire.PromptStatusCompleted && r.Error == "" {
 		m.completedTask = m.claim.Pending.ID
 	}
+	recorded := false
+	if r.TurnSequence != 0 && (r.Status == shimwire.PromptStatusCompleted || r.Error != "") {
+		recorded = m.recordTurnOutcome(TurnOutcome{
+			Generation: m.claim.Generation, Sequence: r.TurnSequence, Refused: r.Error != "", Message: r.Error,
+		})
+	}
 	if r.Error != "" {
 		return m.providerErrored(ctx, r)
 	}
@@ -1657,7 +1663,7 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		ended = m.providerErrorRunOver("supervise: a turn of this task ended with no provider error; the run of provider errors is over",
 			"delivery", r.DeliveryID)
 	}
-	if ended || again {
+	if ended || again || recorded {
 		if err := m.persist(ctx); err != nil {
 			return err
 		}
@@ -1955,26 +1961,18 @@ func reregister(m *Machine, ctx context.Context, ev Event) error {
 	return m.finishRegistration(ctx, r.PluginContract, activate)
 }
 
-type codexPaneRegistrar interface {
-	PrepareCodexPaneRegistration(context.Context, runtime.Locator, uint64, string, string) (func(context.Context) error, error)
-}
-
 func (m *Machine) prepareRegistration(ctx context.Context, r RequestRegister) (func(context.Context) error, error) {
 	if err := checkSessionNames(r.Session, r.SessionFile, m.paneDataDirs()); err != nil {
 		return nil, err
 	}
 	var activate func(context.Context) error
 	c := &m.claim
-	if c.SessionRun.Backend == runtime.BackendCodex && c.Locator != nil && c.Locator.Runtime == runtime.RuntimeTmux {
-		pane, ok := m.deps.Runtime.(codexPaneRegistrar)
-		if !ok {
-			return nil, errors.New("the tmux runtime cannot register the Codex pane's thread with the secrets broker")
-		}
-		if c.SessionFile != "" && c.SessionFile != r.SessionFile {
-			return nil, fmt.Errorf("the registering Codex transcript differs from the adopted transcript: %w", claim.SameAgentRefusal)
-		}
+	if adopter, ok := m.deps.Runtime.(runtime.SessionAdopter); ok && c.Locator != nil {
 		var err error
-		activate, err = pane.PrepareCodexPaneRegistration(ctx, *c.Locator, r.Generation, r.Session, r.SessionFile)
+		activate, err = adopter.PrepareSessionAdoption(ctx, runtime.SessionAdoption{
+			Locator: *c.Locator, Backend: c.SessionRun.Backend, Generation: r.Generation,
+			Session: r.Session, SessionFile: r.SessionFile, PreviousSessionFile: c.SessionFile,
+		})
 		if err != nil {
 			return nil, err
 		}

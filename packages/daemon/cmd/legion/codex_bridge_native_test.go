@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -36,7 +37,9 @@ func TestCodexBridgePinnedNative(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read native Codex version: %v", err)
 	}
-	t.Logf("native Codex: %s", bytes.TrimSpace(version))
+	if got := string(bytes.TrimSpace(version)); got != "codex-cli 0.171.0" {
+		t.Fatalf("the fixture requires the pinned Codex 0.171.0 executable, got %q", got)
+	}
 	root := t.TempDir()
 	t.Chdir(root)
 	home := filepath.Join(root, "codex-home")
@@ -145,6 +148,9 @@ refresh_interval_ms = 300000
 	t.Setenv("LEGION_WORKSPACE", "")
 	t.Setenv("LEGION_TEST_CODEX_BINARY", binary)
 	t.Setenv("LEGION_TEST_CODEX_PROCESS", meta)
+	t.Run("recover after bridge process loss", func(t *testing.T) {
+		testPinnedNativeBridgeRecovery(t, ctx, wrapper, config)
+	})
 	fresh := startNativeWorkerShim(t, ctx, wrapper)
 	fresh.negotiate()
 	binding := readNativeBridgeMarker(t, marker)
@@ -155,6 +161,18 @@ refresh_interval_ms = 300000
 	fresh.start("first", "native-first")
 	fresh.end("first", "completed")
 	awaitNativeModel(t, ctx, requests, "native-first")
+	fresh.send(map[string]string{"type": "model_totals", "id": "first-totals"})
+	if got := fresh.read("id", "first-totals"); got["type"] != "model_totals_result" || got["ok"] != false ||
+		got["totals"] != nil || !strings.Contains(fmt.Sprint(got["error"]), "Codex") {
+		t.Fatalf("one completed native Responses request yielded accounting %v, want a Codex refusal without counts", got)
+	}
+	if fresh.modelTotals {
+		t.Fatal("the pinned Codex worker advertised model totals")
+	}
+	if totals, _ := fresh.finalAccounting["totals"].(map[string]any); totals["unavailable"] != true || totals["read"] != float64(0) || totals["counts"] != nil {
+		t.Fatalf("the pinned Codex worker started with accounting %v, want unavailable before any prompts", fresh.finalAccounting)
+	}
+	t.Log("the pinned worker completed one Responses request to the fixture gateway and reported model totals unavailable")
 	transcript, err := os.ReadFile(binding["transcriptPath"])
 	if err != nil || !bytes.Contains(transcript, []byte("native-first")) || !bytes.Contains(transcript, []byte("native-model-answer")) {
 		t.Fatalf("native transcript did not record the turn: bytes=%d err=%v", len(transcript), err)
@@ -276,12 +294,153 @@ refresh_interval_ms = 300000
 	}
 }
 
+func testPinnedNativeBridgeRecovery(t *testing.T, ctx context.Context, wrapper, config string) {
+	t.Helper()
+	claimHome := t.TempDir()
+	home := filepath.Join(claimHome, "7")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	origin := filepath.Join(home, "thread-7.json")
+	nativeProcess := filepath.Join(claimHome, "native-process")
+	t.Setenv("CODEX_HOME", home)
+	t.Setenv("LEGION_CODEX_FRESH_GENERATION", "7")
+	t.Setenv("LEGION_CODEX_THREAD_FILE", origin)
+	t.Setenv("LEGION_TEST_CODEX_PROCESS", nativeProcess)
+
+	legion := legionCopy(t)
+	bridge := exec.CommandContext(ctx, legion, "codex-bridge", "--", wrapper, "app-server", "--disable", "plugins", "--disable", "hooks")
+	bridge.Env = append(append(os.Environ(), legionCopyEnviron()...), testMainEnv+"=1")
+	stdin, err := bridge.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := bridge.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var diagnostic bytes.Buffer
+	bridge.Stderr = &diagnostic
+	if err := bridge.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waited := false
+	t.Cleanup(func() {
+		if !waited {
+			_ = bridge.Process.Kill()
+			_ = bridge.Wait()
+		}
+	})
+	if err := json.NewEncoder(stdin).Encode(map[string]any{"type": "negotiate_protocol", "id": "ready", "protocolVersion": 2}); err != nil {
+		t.Fatal(err)
+	}
+	var reply map[string]any
+	if err := json.NewDecoder(stdout).Decode(&reply); err != nil || reply["id"] != "ready" || reply["success"] != true {
+		_ = bridge.Process.Kill()
+		_ = bridge.Wait()
+		waited = true
+		t.Fatalf("the native bridge did not reach negotiation: %v (%v), %s", reply, err, &diagnostic)
+	}
+	id, _ := readNativeBridgeProcess(t, nativeProcess)
+	native, err := os.FindProcess(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = native.Kill() })
+	binding := readNativeBridgeMarker(t, origin)
+	if err := os.Remove(origin); err != nil {
+		t.Fatal(err)
+	}
+	if err := bridge.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	if err := bridge.Wait(); err == nil {
+		t.Fatal("the killed bridge unexpectedly exited successfully")
+	}
+	waited = true
+
+	contender, err := os.OpenFile(filepath.Join(claimHome, ".native-launch.lock"), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer contender.Close()
+	if err := syscall.Flock(int(contender.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
+		t.Fatalf("Codex 0.171.0 lost the claim lock when only its bridge exited: flock returned %v", err)
+	}
+	t.Run("explicit fresh waits for the native listener", func(t *testing.T) {
+		freshHome := filepath.Join(claimHome, "9")
+		if err := os.Mkdir(freshHome, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CODEX_HOME", freshHome)
+		t.Setenv("LEGION_CODEX_THREAD_FILE", filepath.Join(freshHome, "thread-9.json"))
+		t.Setenv("LEGION_CODEX_FRESH_GENERATION", "9")
+		bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		competing := exec.CommandContext(bounded, legion, "codex-bridge", "--", wrapper, "app-server", "--disable", "plugins", "--disable", "hooks")
+		competing.Env = append(append(os.Environ(), legionCopyEnviron()...), testMainEnv+"=1")
+		out, err := competing.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "another native Codex process still holds this claim") {
+			t.Fatalf("explicit fresh while the prior listener lives = %v, %s", err, out)
+		}
+		if got, _ := readNativeBridgeProcess(t, nativeProcess); got != id {
+			t.Fatalf("the refused fresh session launched a second native process (%d)", got)
+		}
+	})
+	if err := native.Signal(os.Interrupt); err != nil {
+		t.Fatalf("shut down the old native listener: %v", err)
+	}
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		err := syscall.Flock(int(contender.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			t.Fatal(err)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("the stopped native listener kept its launch lock: %v", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+	if err := syscall.Flock(int(contender.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+
+	recoveredMarker := filepath.Join(home, "thread-8.json")
+	t.Setenv("LEGION_CODEX_THREAD_FILE", recoveredMarker)
+	recovered := startNativeBridge(t, ctx, wrapper)
+	recovered.negotiate()
+	for _, path := range []string{origin, recoveredMarker} {
+		got := readNativeBridgeMarker(t, path)
+		if got["threadId"] != binding["threadId"] || got["transcriptPath"] != binding["transcriptPath"] {
+			t.Fatalf("the recovered marker changed the native binding: before=%v after=%v", binding, got)
+		}
+	}
+	recovered.stop()
+	t.Setenv("LEGION_CODEX_THREAD_FILE", filepath.Join(home, "thread-9.json"))
+	t.Setenv("LEGION_CODEX_RESUME_MARKER", origin)
+	t.Setenv("LEGION_CODEX_RESUME_THREAD_ID", binding["threadId"])
+	t.Setenv("LEGION_CODEX_RESUME_TRANSCRIPT", binding["transcriptPath"])
+	ordinary := startNativeBridge(t, ctx, wrapper)
+	ordinary.negotiate()
+	ordinary.stop()
+}
+
 type nativeBridgeRig struct {
-	t      *testing.T
-	conn   net.Conn
-	frames *json.Decoder
-	done   chan error
-	shim   bool
+	t               *testing.T
+	conn            net.Conn
+	frames          *json.Decoder
+	done            chan error
+	shim            bool
+	modelTotals     bool
+	finalAccounting map[string]any
 }
 
 func startNativeWorkerShim(t *testing.T, ctx context.Context, codex string) *nativeBridgeRig {
@@ -335,9 +494,11 @@ func startNativeWorkerShim(t *testing.T, ctx context.Context, codex string) *nat
 		}
 	}
 	r := &nativeBridgeRig{t: t, conn: client, frames: json.NewDecoder(client), done: done, shim: true}
-	if hello := r.read("type", "hello2"); hello["bootToken"] != boot {
+	hello := r.read("type", "hello2")
+	if hello["bootToken"] != boot {
 		t.Fatalf("worker-shim hello did not carry the fixture boot token: %v", hello)
 	}
+	r.modelTotals, _ = hello["modelTotals"].(bool)
 	r.send(map[string]string{"type": "hello_ack"})
 	return r
 }
@@ -400,8 +561,13 @@ func (r *nativeBridgeRig) read(key, value string) map[string]any {
 func (r *nativeBridgeRig) negotiate() {
 	r.t.Helper()
 	r.send(map[string]any{"type": "negotiate_protocol", "id": "negotiate", "protocolVersion": 2})
-	if got := r.read("id", "negotiate"); got["success"] != true {
-		r.t.Fatalf("native bridge refused negotiation: %v", got)
+	reply := r.next()
+	if reply["type"] == "model_totals_final" {
+		r.finalAccounting = reply
+		reply = r.next()
+	}
+	if reply["id"] != "negotiate" || reply["success"] != true {
+		r.t.Fatalf("native bridge refused negotiation: %v", reply)
 	}
 }
 

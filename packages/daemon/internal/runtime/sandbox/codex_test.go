@@ -51,6 +51,10 @@ func TestCodexSandboxRendersPrivateKeptHomeAndNoOhMyPiResume(t *testing.T) {
 	l := launchOf(t, r, spec)
 	start := launcherCommand(l, r)
 	wantNoDispatchToken(t, "a Codex launch", start)
+	work := filepath.Join(filepath.Dir(home), "work")
+	if got := startEnv(start)[runtime.CodexWorkDirectoryVariable]; got != work {
+		t.Fatalf("retained Codex working directory = %q, want %q", got, work)
+	}
 	if env := startEnv(start); env["AGENT_SECRETS_URL"] != keptBrokerURL || env["AGENT_SECRETS_KEY_DIR"] != "/var/run/legion/agent-secrets" ||
 		env["AGENT_SECRETS_MACHINE_IDENTITY"] != "kubernetes" || env["AGENT_SECRETS_MACHINE_TOKEN_FILE"] != "/var/run/legion/agent-secrets-exchange/token" {
 		t.Fatal("Codex launch omitted the role pod's broker enrollment or projected exchange token")
@@ -92,6 +96,9 @@ func TestCodexSandboxRendersPrivateKeptHomeAndNoOhMyPiResume(t *testing.T) {
 "/legion/workspaces/sjawhar/legion-smoke" = true`
 	if !slices.ContainsFunc(start.Argv, func(arg string) bool { return strings.Contains(arg, roots) }) {
 		t.Fatal("native write roots do not cover the issue-local repository metadata and task workspaces")
+	}
+	if want := `"` + work + `" = true`; !slices.ContainsFunc(start.Argv, func(arg string) bool { return strings.Contains(arg, want) }) {
+		t.Fatalf("the worker shell cannot write its exact retained working directory %s", work)
 	}
 	if omp := launcherCommand(launchOf(t, r, workerSpec(t)), r); omp.AgentExecutable == "" || slices.Contains(omp.Argv, "codex-bridge") ||
 		!slices.Contains(omp.Env, "CODEX_HOME=/standalone") || !slices.Contains(omp.Env, "AGENT_SESSION_OMP_ID=standalone") {

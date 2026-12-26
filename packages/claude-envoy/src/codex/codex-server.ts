@@ -1354,10 +1354,15 @@ function startCodexThreadRuntime(
         RECORD_POLL_MS,
       )
     const id = new SessionIdentity(bound.session_id, bound.cwd)
+    const receiptWaitMs =
+      process.env["LEGION_CODEX_THREAD_FILE"] !== undefined &&
+      process.env["LEGION_CODEX_PANE_RECEIPT"] === undefined
+        ? 100_000
+        : 30_000
     const { dispatch, envoy, notice } = await sessionSettings(configFile, process.env, {
       cwd: bound.cwd,
       session: () => id.id,
-      codexPaneWait: AbortSignal.any([stopping.signal, AbortSignal.timeout(30_000)]),
+      codexPaneWait: AbortSignal.any([stopping.signal, AbortSignal.timeout(receiptWaitMs)]),
     })
     if (notice !== null) warn(notice)
     const title = await sessionTitle(

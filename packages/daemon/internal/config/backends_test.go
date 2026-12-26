@@ -94,7 +94,7 @@ func TestKubernetesCodexRequiresItsOwnBrokerIdentity(t *testing.T) {
 		{"no exchange identity", strings.Replace(kubernetesWith(dispatchTokenLine, brokerOn)+exchangeAudienceBlock,
 			"      exchange_audience: legion-broker-exchange\n", "", 1), selected,
 			"dispatch_token_broker needs runtime.kubernetes.agent_secrets.exchange_audience"},
-		{"false broker setting with shared bearer", kubernetesWith(dispatchTokenLine, dispatchTokenLine+"dispatch_token_broker: false\n")+exchangeAudienceBlock,
+		{"false broker setting with shared bearer", kubernetesWith(dispatchTokenLine, dispatchTokenLine+"dispatch_token_broker: false\n") + exchangeAudienceBlock,
 			selected, "Kubernetes Codex requires dispatch_token_broker: true for its role's own Dispatch credential"},
 		{"gateway projection has no stable mount", brokeredCodexKubernetes, selected,
 			"rotating service account token projected"},

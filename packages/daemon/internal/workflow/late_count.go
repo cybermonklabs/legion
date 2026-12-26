@@ -181,7 +181,7 @@ func (e *Engine) settleCount(ctx context.Context, tx pgx.Tx, count record.LateCo
 	if err != nil {
 		return err
 	}
-	if len(missing) > 0 {
+	if len(missing) > 0 && !countsUnavailable(spans) {
 		if len(missing) == len(count.Awaits) {
 			return nil
 		}

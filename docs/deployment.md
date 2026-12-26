@@ -1404,9 +1404,9 @@ A broker-only tmux daemon configured with Codex and Oh My Pi writes no shared Di
 The daemon resolves the Codex Envoy package through `LEGION_CODEX_PLUGIN_DIR` and the Legion role server under `LEGION_CLAUDE_PLUGIN_DIR`.
 A replacement pane resumes the exact native thread recorded by the daemon.
 Kubernetes loads the CLI and both plugin entries from the worker image and requires a non-virtual microVM issue pod with [a kept volume](kubernetes/a-kept-volume-on-a-microvm-pod.md).
-If a recorded thread's rollout is unavailable, the Codex launch refuses to replace it with a new conversation.
-The launch also refuses an automatic retry if the previous process began starting a thread but Legion never recorded its identity.
-An explicit fresh-session operation gives it a new thread.
+An automatic restart never replaces a recorded native thread with a new one. When the prior process has stopped, Legion can resume an exact, saved thread from an interrupted registration or retry an empty launch home.
+An explicit fresh-session operation opens a new thread after the previous native process stops.
+Legion reports the number of model calls for Codex steps as unknown because the native protocol does not identify each gateway call and its model.
 
 ## No limit on a session's GitHub REST calls
 

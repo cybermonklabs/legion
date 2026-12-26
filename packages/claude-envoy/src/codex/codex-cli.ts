@@ -161,7 +161,9 @@ export function askSideQuestion(
   if (managed && !isCodexQueueRemote(command.env["LEGION_CODEX_QUEUE_REMOTE"])) {
     return Promise.reject(new Error("LEGION_CODEX_QUEUE_REMOTE must name an absolute Unix socket"))
   }
-  const permissions = managed ? ["--strict-config", "--config", 'default_permissions="legion_side"'] : []
+  const permissions = managed
+    ? ["--strict-config", "--config", 'default_permissions="legion_side"']
+    : []
   return new Promise((resolve, reject) => {
     const child = spawn(
       command.executable,

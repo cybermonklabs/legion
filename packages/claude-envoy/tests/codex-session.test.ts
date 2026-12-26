@@ -1008,12 +1008,14 @@ describe("codex queue", () => {
   })
 })
 
-test.each([false, true])("a side question keeps its read-only profile (managed=%s)", async (managed) => {
-  const calls = join(directory, `side-calls-${managed}`)
-  const executable = join(directory, `side-codex-${managed}`)
-  writeFileSync(
-    executable,
-    `#!/bin/sh
+test.each([false, true])(
+  "a side question keeps its read-only profile (managed=%s)",
+  async (managed) => {
+    const calls = join(directory, `side-calls-${managed}`)
+    const executable = join(directory, `side-codex-${managed}`)
+    writeFileSync(
+      executable,
+      `#!/bin/sh
 set -eu
 printf '%s\\n' "$*" > '${calls}'
 IFS= read -r initialize
@@ -1027,17 +1029,18 @@ printf '%s\\n' '{"id":3,"result":{"turn":{"id":"answer"}}}' \\
   '{"method":"item/completed","params":{"threadId":"side","item":{"type":"agentMessage","text":"fixture answer"}}}' \\
   '{"method":"turn/completed","params":{"threadId":"side","turn":{"id":"answer","status":"completed"}}}'
 `,
-    { mode: 0o755 },
-  )
-  const env = managed ? { LEGION_CODEX_QUEUE_REMOTE: "unix:///worker/bridge.sock" } : {}
-  expect(
-    await askSideQuestion({ env, executable, codexHome: directory }, "parent", "side question"),
-  ).toBe("fixture answer")
-  const [argv, fork] = readFileSync(calls, "utf8").split("\n")
-  expect(argv?.includes("--strict-config")).toBe(managed)
-  expect(argv?.includes('default_permissions="legion_side"')).toBe(managed)
-  expect(JSON.parse(fork ?? "").params.sandbox).toBe(managed ? undefined : "read-only")
-})
+      { mode: 0o755 },
+    )
+    const env = managed ? { LEGION_CODEX_QUEUE_REMOTE: "unix:///worker/bridge.sock" } : {}
+    expect(
+      await askSideQuestion({ env, executable, codexHome: directory }, "parent", "side question"),
+    ).toBe("fixture answer")
+    const [argv, fork] = readFileSync(calls, "utf8").split("\n")
+    expect(argv?.includes("--strict-config")).toBe(managed)
+    expect(argv?.includes('default_permissions="legion_side"')).toBe(managed)
+    expect(JSON.parse(fork ?? "").params.sandbox).toBe(managed ? undefined : "read-only")
+  },
+)
 
 describe("the Codex thread a tool call comes from", () => {
   test("is only the _meta threadId Codex sends, never alternate turn metadata", () => {

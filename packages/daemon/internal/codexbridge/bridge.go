@@ -29,6 +29,7 @@ type bridge struct {
 	starting       *pendingStart
 	active         *activeTurn
 	lastTurnID     string
+	turnSequence   uint64
 	interrupting   *pendingInterrupt
 	roleLifecycle  *roleOutput
 }
@@ -124,6 +125,7 @@ func (b *bridge) reply(id, command, failure string) error {
 }
 
 func (b *bridge) fromShim(frame shimwire.Frame) error {
+	var id string
 	switch f := frame.(type) {
 	case shimwire.NegotiateProtocol:
 		if f.ProtocolVersion != 2 {
@@ -139,6 +141,18 @@ func (b *bridge) fromShim(frame shimwire.Frame) error {
 		return b.shim.WriteFrame(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
 	case shimwire.Prompt:
 		return b.startTurn(f)
+	case shimwire.Handoff:
+		id = f.ID
+	case shimwire.ReadUnpushed:
+		id = f.ID
+	case shimwire.WorkspaceWork:
+		id = f.ID
+	case shimwire.AgentSecretsEnrollment:
+		id = f.ID
+	case shimwire.AgentSecretsToken:
+		id = f.ID
+	case shimwire.ModelTotals:
+		id = f.ID
 	case shimwire.Raw:
 		var request struct {
 			ID string `json:"id"`
@@ -149,10 +163,12 @@ func (b *bridge) fromShim(frame shimwire.Frame) error {
 		if f.Type == "abort" {
 			return b.interruptTurn(request.ID)
 		}
-		return b.reply(request.ID, f.Type, "the Codex bridge does not support this worker request")
-	default:
+		id = request.ID
+	}
+	if id == "" {
 		return nil
 	}
+	return b.reply(id, frame.FrameType(), "the Codex bridge does not support this worker request")
 }
 
 func (b *bridge) startTurn(prompt shimwire.Prompt) error {
@@ -366,51 +382,92 @@ func (b *bridge) end(turn nativeTurn) error {
 	active := b.active
 	b.active = nil
 	b.lastTurnID = turn.ID
+	b.turnSequence++
 	if err := b.shim.WriteFrame(shimwire.AgentEnd{}); err != nil {
 		return err
 	}
-	result := shimwire.PromptResult{ID: active.promptID, AgentInvoked: true}
+	result := shimwire.PromptResult{ID: active.promptID, AgentInvoked: true, TurnSequence: b.turnSequence}
 	failure := turn.Error
 	if failure == nil {
 		failure = active.failure
 	}
 	refused := turn.Status != "completed" || failure != nil
+	provider := providerFailure(failure)
 	if active.promptID != "" {
 		switch {
-		case turn.Status == "interrupted" && failure == nil:
+		case turn.Status == "interrupted":
 			result.Status = "aborted"
 		case !refused:
 			result.Status = shimwire.PromptStatusCompleted
 		default:
 			result.Status = "error"
-			result.Error = providerFailure(failure)
+			result.Error = provider
+			if result.Error == nil {
+				result.Error = &shimwire.PromptError{Message: "Codex reported a failed turn"}
+			}
 		}
 		if err := b.shim.WriteFrame(result); err != nil {
 			return err
 		}
 	}
-	b.lifecycle(roleEvent{Event: "turn-ended", LastAssistantText: active.assistantText, Refused: refused})
+	event := roleEvent{Event: "turn-ended", LastAssistantText: active.assistantText, Refused: refused}
+	if active.promptID == "" {
+		switch {
+		case !refused:
+			event.Outcome = &roleTurnOutcome{Sequence: b.turnSequence}
+		case provider != nil && (turn.Status == "failed" || turn.Status == "completed"):
+			event.Outcome = &roleTurnOutcome{
+				Sequence:      b.turnSequence,
+				ProviderError: &roleProviderError{Message: provider.Message, HTTPStatus: provider.HTTPStatus, Code: provider.Code},
+			}
+		}
+	}
+	b.lifecycle(event)
 	return nil
 }
 
 func providerFailure(failure *nativeTurnError) *shimwire.PromptError {
-	result := &shimwire.PromptError{Message: "Codex reported a failed turn"}
 	if failure == nil {
-		return result
+		return nil
 	}
-	var detail map[string]struct {
-		HTTPStatus int `json:"httpStatusCode"`
-	}
-	if err := json.Unmarshal(failure.Info, &detail); err != nil {
-		return result
-	}
-	for _, value := range detail {
-		if status := value.HTTPStatus; status >= 400 && status < 600 {
-			result.HTTPStatus = status
-			result.Message = fmt.Sprintf("Codex reported a provider error (HTTP %d)", status)
-			result.Retryable = status == 429 || status >= 500
-			break
+	result := &shimwire.PromptError{Message: "Codex reported a failed turn"}
+	var kind string
+	if json.Unmarshal(failure.Info, &kind) == nil {
+		switch kind {
+		case "cyberPolicy":
+			result.Code = "cyber_policy"
+			return result
+		case "usageLimitExceeded", "rateLimitExceeded", "flexUnavailable", "serverOverloaded", "modelNotFound",
+			"policyCapacityUnavailable", "internalServerError", "unauthorized", "badRequest":
+			return result
+		default:
+			return nil
 		}
 	}
-	return result
+	var detail map[string]json.RawMessage
+	if json.Unmarshal(failure.Info, &detail) != nil || len(detail) != 1 {
+		return nil
+	}
+	for kind, body := range detail {
+		switch kind {
+		case "httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected", "responseTooManyFailedAttempts":
+			var value *struct {
+				HTTPStatus *int `json:"httpStatusCode"`
+			}
+			if json.Unmarshal(body, &value) != nil || value == nil {
+				return nil
+			}
+			if value.HTTPStatus != nil {
+				status := *value.HTTPStatus
+				if status < 400 || status >= 600 {
+					return nil
+				}
+				result.HTTPStatus = status
+				result.Message = fmt.Sprintf("Codex reported a provider error (HTTP %d)", status)
+				result.Retryable = status == 429 || status >= 500
+			}
+			return result
+		}
+	}
+	return nil
 }

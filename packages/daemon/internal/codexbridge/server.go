@@ -41,6 +41,9 @@ type Config struct {
 	Register         func(context.Context, []string) error
 	Lifecycle        func(context.Context, []string) (io.WriteCloser, error)
 	Warn             func(string)
+
+	nativeOrigin    string
+	recoveredThread threadMarker
 }
 
 // Run owns the native app server and bridges its private Unix socket to worker-shim.
@@ -50,6 +53,16 @@ func Run(ctx context.Context, cfg Config, in io.Reader, out io.Writer) error {
 	}
 	if !filepath.IsAbs(cfg.Dir) {
 		return errors.New("the Codex launch directory must be absolute")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	lock, err := prepareNativeLaunch(&cfg)
+	if err != nil {
+		return err
+	}
+	if lock != nil {
+		defer lock.Close()
 	}
 	socketBase := os.TempDir()
 	if len(filepath.Join(socketBase, "legion-codex-0123456789", "queue.sock")) >= len(syscall.RawSockaddrUnix{}.Path) {
@@ -73,17 +86,17 @@ func Run(ctx context.Context, cfg Config, in io.Reader, out io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, cfg.Argv[0], args...)
-	cfg.Env = append(shimwire.WithoutEnv(cfg.Env, queueRemoteEnv, claimFileEnv, "AGENT_SESSION_OMP_ID"),
+	cfg.Env = append(shimwire.WithoutEnv(cfg.Env, queueRemoteEnv, claimFileEnv, launchLockFDEnv, "AGENT_SESSION_OMP_ID"),
 		queueRemoteEnv+"="+remote, claimFileEnv+"="+filepath.Join(dir, "claim.json"))
 	cmd.Env = cfg.Env
 	cmd.Dir = cfg.Dir
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 3 * time.Second
-	if err := ctx.Err(); err != nil {
-		return err
+	if lock != nil {
+		cmd.ExtraFiles = append(cmd.ExtraFiles, lock)
 	}
-	if err := startNativeLaunch(cfg, cmd); err != nil {
-		return err
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start Codex app-server: %w", err)
 	}
 	exited := make(chan struct{})
 	go func() {

@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -310,11 +311,14 @@ func TestCodexPaneCredentialFollowsItsRegisteredNativeThread(t *testing.T) {
 	if err := os.WriteFile(marker, body, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	preparer, ok := any(f.Runtime).(interface {
-		PrepareCodexPaneRegistration(context.Context, runtime.Locator, uint64, string, string) (func(context.Context) error, error)
-	})
-	if !ok {
-		t.Fatal("the tmux runtime cannot prepare a native pane registration")
+	for _, other := range []runtime.SessionAdoption{
+		{Locator: loc, Backend: runtime.BackendOmp},
+		{Locator: loc, Backend: runtime.BackendClaude},
+		{Locator: runtime.Locator{Runtime: runtime.RuntimeSandbox}, Backend: runtime.BackendCodex},
+	} {
+		if activate, err := f.PrepareSessionAdoption(ctx, other); activate != nil || err != nil {
+			t.Fatalf("the tmux runtime tried to adopt a session outside its Codex launch: %+v, error %v", other, err)
+		}
 	}
 	other := loc
 	other.Claim = "legion-omp-legion-44-implementer"
@@ -330,7 +334,9 @@ func TestCodexPaneCredentialFollowsItsRegisteredNativeThread(t *testing.T) {
 		{"stale generation", loc, 6, thread, transcript},
 	} {
 		t.Run(bad.name, func(t *testing.T) {
-			if _, err := preparer.PrepareCodexPaneRegistration(ctx, bad.loc, bad.generation, bad.thread, bad.file); err == nil {
+			if _, err := f.PrepareSessionAdoption(ctx, runtime.SessionAdoption{
+				Locator: bad.loc, Backend: runtime.BackendCodex, Generation: bad.generation, Session: bad.thread, SessionFile: bad.file,
+			}); err == nil {
 				t.Fatal("the runtime accepted a registration for another native launch")
 			}
 		})
@@ -338,7 +344,13 @@ func TestCodexPaneCredentialFollowsItsRegisteredNativeThread(t *testing.T) {
 	if got := b.received("register"); len(got) != 0 {
 		t.Fatalf("refused bindings reached the broker: %+v", got)
 	}
-	activate, err := preparer.PrepareCodexPaneRegistration(ctx, loc, 7, thread, transcript)
+	adoption := runtime.SessionAdoption{Locator: loc, Backend: runtime.BackendCodex, Generation: 7, Session: thread, SessionFile: transcript}
+	changedFile := adoption
+	changedFile.PreviousSessionFile = foreignTranscript
+	if _, err := f.PrepareSessionAdoption(ctx, changedFile); !errors.Is(err, claim.SameAgentRefusal) {
+		t.Fatalf("adopting a different transcript for an already registered thread: %v", err)
+	}
+	activate, err := f.PrepareSessionAdoption(ctx, adoption)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -458,7 +470,9 @@ func TestAReopenedCodexPaneDoesNotAdoptItsPredecessorsOMPRegistration(t *testing
 	if err := os.WriteFile(filepath.Join(home, "thread-7.json"), marker, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	activate, err := restarted.PrepareCodexPaneRegistration(ctx, next, 7, thread, transcript)
+	activate, err := restarted.PrepareSessionAdoption(ctx, runtime.SessionAdoption{
+		Locator: next, Backend: runtime.BackendCodex, Generation: 7, Session: thread, SessionFile: transcript,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

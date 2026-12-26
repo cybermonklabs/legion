@@ -16,22 +16,23 @@ import (
 )
 
 const (
-	CodexHomeVariable         = "CODEX_HOME"
-	CodexThreadFileVariable   = "LEGION_CODEX_THREAD_FILE"
-	CodexResumeIDVariable     = "LEGION_CODEX_RESUME_THREAD_ID"
-	CodexResumeFileVariable   = "LEGION_CODEX_RESUME_TRANSCRIPT"
-	CodexResumeMarkerVariable = "LEGION_CODEX_RESUME_MARKER"
-	CodexPromptVariable       = "LEGION_CODEX_PROMPT_FILE"
-	CodexMarketplaceVariable  = "LEGION_CODEX_MARKETPLACE"
-	CodexPluginVariable       = "LEGION_CODEX_PLUGIN_DIR"
-	CodexBunVariable          = "LEGION_CODEX_BUN"
-	CodexRoleEntryVariable    = "LEGION_CODEX_ROLE_ENTRY"
-	CodexBinaryVariable       = "LEGION_CODEX_BINARY"
-	CodexURLVariable          = "LEGION_CODEX_BASE_URL"
-	CodexModelVariable        = "LEGION_CODEX_MODEL"
-	CodexTokenFileVariable    = "LEGION_CODEX_TOKEN_FILE"
-	CodexPodTokenFile         = "/var/run/operator/token"
-	CodexRoleEntry            = "legion/codex-role-server.js"
+	CodexHomeVariable          = "CODEX_HOME"
+	CodexThreadFileVariable    = "LEGION_CODEX_THREAD_FILE"
+	CodexResumeIDVariable      = "LEGION_CODEX_RESUME_THREAD_ID"
+	CodexResumeFileVariable    = "LEGION_CODEX_RESUME_TRANSCRIPT"
+	CodexResumeMarkerVariable  = "LEGION_CODEX_RESUME_MARKER"
+	CodexPromptVariable        = "LEGION_CODEX_PROMPT_FILE"
+	CodexMarketplaceVariable   = "LEGION_CODEX_MARKETPLACE"
+	CodexPluginVariable        = "LEGION_CODEX_PLUGIN_DIR"
+	CodexBunVariable           = "LEGION_CODEX_BUN"
+	CodexRoleEntryVariable     = "LEGION_CODEX_ROLE_ENTRY"
+	CodexBinaryVariable        = "LEGION_CODEX_BINARY"
+	CodexWorkDirectoryVariable = "LEGION_CODEX_WORK_DIR"
+	CodexURLVariable           = "LEGION_CODEX_BASE_URL"
+	CodexModelVariable         = "LEGION_CODEX_MODEL"
+	CodexTokenFileVariable     = "LEGION_CODEX_TOKEN_FILE"
+	CodexPodTokenFile          = "/var/run/operator/token"
+	CodexRoleEntry             = "legion/codex-role-server.js"
 )
 
 const CodexFreshGenerationVariable = "LEGION_CODEX_FRESH_GENERATION"
@@ -39,7 +40,9 @@ const CodexFreshGenerationVariable = "LEGION_CODEX_FRESH_GENERATION"
 var CodexRuntimeVariables = []string{
 	CodexThreadFileVariable, CodexResumeIDVariable, CodexResumeFileVariable, CodexPromptVariable,
 	CodexResumeMarkerVariable, CodexFreshGenerationVariable,
+	"LEGION_CODEX_LAUNCH_LOCK_FD",
 	CodexMarketplaceVariable, CodexPluginVariable, CodexBunVariable, CodexRoleEntryVariable, CodexBinaryVariable,
+	CodexWorkDirectoryVariable,
 	"LEGION_CODEX_QUEUE_REMOTE", "LEGION_CODEX_CLAIM_FILE", "LEGION_CODEX_LEGION_BINARY", "LEGION_CODEX_PANE_RECEIPT",
 }
 
@@ -87,7 +90,14 @@ func CodexHome(root string, spec SpawnSpec) (string, error) {
 	}
 	file, id := spec.ResumeSessionFile, spec.ResumeSessionID
 	if file == "" && id == "" {
-		return filepath.Join(root, strconv.FormatUint(spec.Generation, 10)), nil
+		generation := spec.CodexHomeGeneration
+		if generation == 0 {
+			generation = spec.Generation
+		}
+		if generation < spec.CodexFreshGeneration || generation > spec.Generation {
+			return "", errors.New("the recorded Codex home is outside the authorized fresh session's generations")
+		}
+		return filepath.Join(root, strconv.FormatUint(generation, 10)), nil
 	}
 	if !codexID.MatchString(id) || file == "" {
 		return "", errors.New("Codex resumes only from its recorded native thread ID and transcript together")
@@ -179,6 +189,20 @@ else
   chmod 00700 -- "$CODEX_HOME"
 fi
 [ "$(stat -c '%a' -- "$CODEX_HOME")" = 700 ] || fail 'Codex launch home must be mode 0700'
+lock="${CODEX_HOME%/*}/.native-launch.lock"
+[ ! -L "$lock" ] || fail 'The Codex launch lock must not be a symbolic link'
+exec 9>>"$lock"
+flock -n 9 || fail 'Another native Codex process still holds this claim'
+export LEGION_CODEX_LAUNCH_LOCK_FD=9
+if [ -n "${LEGION_CODEX_WORK_DIR:-}" ]; then
+  [ "$LEGION_CODEX_WORK_DIR" = "${CODEX_HOME%/*}/work" ] || fail 'The retained Codex work directory is outside its claim'
+  [ "$(realpath -m -- "$LEGION_CODEX_WORK_DIR")" = "$LEGION_CODEX_WORK_DIR" ] || fail 'The retained Codex work directory has a symbolic link in its path'
+  if [ ! -d "$LEGION_CODEX_WORK_DIR" ]; then
+    mkdir -- "$LEGION_CODEX_WORK_DIR"
+    chmod 00700 -- "$LEGION_CODEX_WORK_DIR"
+  fi
+  [ "$(stat -c '%u:%a' -- "$LEGION_CODEX_WORK_DIR")" = "$(id -u):700" ] || fail 'The retained Codex work directory must be private to the worker'
+fi
 git_count=${GIT_CONFIG_COUNT:-0}
 case "$git_count" in
   *[!0-9]*) fail 'The role has an invalid GIT_CONFIG_COUNT' ;;

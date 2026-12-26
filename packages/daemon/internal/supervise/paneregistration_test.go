@@ -92,40 +92,53 @@ func TestARegistrationUnderAPaneUserNamesOnlyThePanesOwnData(t *testing.T) {
 	})
 }
 
-type codexRegistrationRuntime struct {
+type registrationRuntime struct {
 	runtime.Runtime
-	prepare func(runtime.Locator, uint64, string, string) (func(context.Context) error, error)
+	prepare func(runtime.SessionAdoption) (func(context.Context) error, error)
 }
 
-func (r codexRegistrationRuntime) PrepareCodexPaneRegistration(_ context.Context, loc runtime.Locator, gen uint64, session, file string) (func(context.Context) error, error) {
-	return r.prepare(loc, gen, session, file)
+func (r registrationRuntime) PrepareSessionAdoption(_ context.Context, adoption runtime.SessionAdoption) (func(context.Context) error, error) {
+	return r.prepare(adoption)
 }
 
-func TestCodexPaneRegistrationWaitsForTheCurrentClaimToAdoptTheThread(t *testing.T) {
+func TestSessionAdoptionIsRuntimeAgnosticAndPrecedesRegistrationNotice(t *testing.T) {
 	t.Parallel()
 	const native = "01991617-91b2-7000-8000-000000000007"
 	const transcript = "/state/codex/legion-LEGION-209-implementer/7/sessions/rollout-" + native + ".jsonl"
 	h := newBareHarness(t)
 	c := queuedClaim()
-	c.State, c.Generation, c.SessionRun.Backend = StateShimConnected, 7, runtime.BackendCodex
-	c.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: c.Token, Incarnation: "4242:77",
-		Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
+	c.State, c.Generation, c.SessionRun.Backend = StateShimConnected, 7, runtime.BackendOmp
+	c.Locator = &runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: c.Token, Incarnation: "adoption-pod/7",
+		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "claim-pod", PodUID: "adoption-pod",
+			Container: runtime.IssuePodContainer, Generation: 7}}
 	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	brokerError := errors.New("broker refused the native thread registration")
-	var prepared, issued int
-	h.deps.Runtime = codexRegistrationRuntime{Runtime: h.rt, prepare: func(loc runtime.Locator, gen uint64, session, file string) (func(context.Context) error, error) {
-		prepared++
-		if loc.Claim != c.Token || loc.Incarnation != "4242:77" || gen != 7 {
-			t.Fatalf("prepared the pane %v at generation %d, want the current launch of %s", loc, gen, c.Token)
+	var prepared, issued, notified int
+	h.deps.Registered = func(_ context.Context, got Claim) {
+		notified++
+		if issued != 2 || got.Session != native || got.SessionFile != transcript || got.Generation != 7 {
+			t.Fatalf("registration notice before successful activation: %+v, activation attempts %d", got, issued)
 		}
-		if session != native || file != transcript {
+	}
+	h.deps.Runtime = registrationRuntime{Runtime: h.rt, prepare: func(adoption runtime.SessionAdoption) (func(context.Context) error, error) {
+		prepared++
+		loc := adoption.Locator
+		if loc.Claim != c.Token || loc.Incarnation != "adoption-pod/7" || loc.Runtime != runtime.RuntimeSandbox ||
+			adoption.Generation != 7 || adoption.Backend != runtime.BackendOmp {
+			t.Fatalf("prepared %+v, want the current launch of %s", adoption, c.Token)
+		}
+		if adoption.PreviousSessionFile != h.store.load(c.Token).SessionFile {
+			t.Fatalf("prepared with previous transcript %q, want the claim's durable transcript", adoption.PreviousSessionFile)
+		}
+		if adoption.Session != native || adoption.SessionFile != transcript {
 			return nil, claim.SameAgentRefusal
 		}
 		return func(context.Context) error {
 			adopted := h.store.load(c.Token)
-			if adopted.State != StateRegistered || adopted.Session != native || adopted.SessionFile != transcript || adopted.Generation != 7 {
+			if adopted.State != StateRegistered || adopted.Session != native || adopted.SessionFile != transcript ||
+				adopted.Generation != 7 || string(adopted.CapabilityHash) != "capability" {
 				t.Fatalf("issued the registration before durable adoption: %+v", adopted)
 			}
 			issued++
@@ -137,7 +150,7 @@ func TestCodexPaneRegistrationWaitsForTheCurrentClaimToAdoptTheThread(t *testing
 	}}
 	h.start(c)
 	req := RequestRegister{Claim: c.Token, Generation: 7, Session: native, SessionFile: transcript,
-		PluginContract: h.deps.PluginContract}
+		CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract}
 	stale := req
 	stale.Generation = 6
 	if err := h.handle(stale); !errors.Is(err, claim.StaleGeneration) {
@@ -156,15 +169,16 @@ func TestCodexPaneRegistrationWaitsForTheCurrentClaimToAdoptTheThread(t *testing
 	if err := h.handle(wrong); !errors.Is(err, claim.SameAgentRefusal) {
 		t.Fatalf("foreign thread: %v", err)
 	}
-	if got := h.store.load(c.Token); got.Session != "" || got.SessionFile != "" || issued != 0 {
+	if got := h.store.load(c.Token); got.State != StateShimConnected || got.Session != "" || got.SessionFile != "" ||
+		len(got.CapabilityHash) != 0 || issued != 0 || notified != 0 {
 		t.Fatalf("a foreign thread changed the claim or obtained a registration: %+v, issued=%d", got, issued)
 	}
 	if err := h.handle(req); !errors.Is(err, brokerError) {
 		t.Fatalf("registration without a broker credential = %v, want the broker failure", err)
 	}
 	h.must(req)
-	if issued != 2 {
-		t.Fatalf("the native thread made %d issuance attempts, want one failure and one successful retry", issued)
+	if issued != 2 || notified != 1 {
+		t.Fatalf("the session made %d issuance attempts and %d notices, want one failure and one announced retry", issued, notified)
 	}
 	wrongFile := req
 	wrongFile.SessionFile += ".different"
@@ -201,6 +215,10 @@ func TestCodexOperatorFreshLaunchScopeSurvivesUnregisteredRetry(t *testing.T) {
 	h.observe(runtime.Gone)
 	next := h.wantCalls("Spawn", 2)[1].Spec
 	for _, spec := range []runtime.SpawnSpec{first, next} {
+		home, err := runtime.CodexHome("/claim", spec)
+		if err != nil || home != "/claim/8" {
+			t.Fatalf("Codex launch generation %d selected home %q (%v), want /claim/8", spec.Generation, home, err)
+		}
 		env := (runtime.CodexInstall{}).Environment("/claim/home", "/prompt", spec)
 		if !slices.Contains(env, "LEGION_CODEX_FRESH_GENERATION=8") {
 			t.Fatalf("Codex launch generation %d did not carry the authorized fresh generation 8", spec.Generation)

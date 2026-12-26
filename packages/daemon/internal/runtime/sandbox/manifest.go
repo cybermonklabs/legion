@@ -1268,6 +1268,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 			name, value, _ := strings.Cut(pair, "=")
 			add(name, value)
 		}
+		add(runtime.CodexWorkDirectoryVariable, l.codex.work)
 	}
 	if l.resumesOMP() {
 		add(runtime.SessionExclusiveVariable, runtime.SessionExclusiveValue)

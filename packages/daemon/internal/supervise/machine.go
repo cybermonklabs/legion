@@ -2457,6 +2457,11 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 	recorded := worksession.Launch{Backend: string(m.claim.RecordedSessionBackend()), Role: string(m.claim.SessionRun.Role)}
 	next := worksession.Launch{Backend: string(backend), Role: string(spec.Role)}
 	if change := worksession.ChangeOfLaunch(recorded, next, claude); change != "" {
+		if change == worksession.BackendChanged &&
+			(recorded.Backend == string(runtime.BackendCodex) || backend == runtime.BackendCodex) {
+			m.claim.SessionRun.CodexFreshGeneration = m.claim.Generation
+			m.claim.SessionRun.CodexHomeGeneration = 0
+		}
 		return m.startFresh(ctx, token, SessionLoss(change), nil,
 			"sessionBackend", recorded.Backend, "launchBackend", next.Backend,
 			"sessionRole", recorded.Role, "launchRole", next.Role)
@@ -2593,7 +2598,7 @@ func (m *Machine) LaunchProfileAt(generation uint64) string {
 	return ""
 }
 
-var errForgetUnwritten = errors.New("the forget of a session another role profile ran was not written")
+var errForgetUnwritten = errors.New("the session forget was not written before its replacement")
 
 func (m *Machine) startFresh(ctx context.Context, token string, cause SessionLoss, answer error, fields ...any) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
 	line, kept := forgetLine(cause), ""
@@ -2609,7 +2614,7 @@ func (m *Machine) startFresh(ctx context.Context, token string, cause SessionLos
 	if m.deps.SessionLost != nil {
 		m.awaitRecord(afterRecord{lost: &lostSession{claim: m.current(), cause: cause, detail: detail}})
 	}
-	if cause == SessionLossProfileChanged {
+	if cause == SessionLossProfileChanged || cause == SessionLossBackendChanged {
 		if err := m.persist(ctx); err != nil {
 			return runtime.Locator{}, wayNone, ghrepo.Repository{}, fmt.Errorf("%w: %w", errForgetUnwritten, err)
 		}
@@ -2681,6 +2686,15 @@ func forgetWords(cause SessionLoss, session, answer string) (why, detail string)
 }
 
 func (m *Machine) spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if runtime.Of(spec.Backend) == runtime.BackendCodex {
+		if m.claim.SessionRun.CodexHomeGeneration == 0 {
+			m.claim.SessionRun.CodexHomeGeneration = spec.Generation
+			if err := m.persist(ctx); err != nil {
+				return runtime.Locator{}, fmt.Errorf("record the Codex claim's home before launch: %w", err)
+			}
+		}
+		spec.CodexHomeGeneration = m.claim.SessionRun.CodexHomeGeneration
+	}
 	m.sessionFrom = m.claim.Generation
 	return m.deps.Runtime.Spawn(ctx, spec)
 }
@@ -2928,7 +2942,10 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 	c.AgentResumeGeneration = 0
 	c.TurnOutcomes = nil
 	c.ProviderErrorRun = 0
-	c.SessionRun = SessionRun{CodexFreshGeneration: c.SessionRun.CodexFreshGeneration}
+	c.SessionRun = SessionRun{
+		CodexFreshGeneration: c.SessionRun.CodexFreshGeneration,
+		CodexHomeGeneration:  c.SessionRun.CodexHomeGeneration,
+	}
 }
 
 func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) error {

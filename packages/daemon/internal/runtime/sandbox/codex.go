@@ -19,9 +19,9 @@ var codexInstall = runtime.CodexInstall{
 }
 
 type codexInputs struct {
-	home, base, legion string
-	model              runtime.CodexModel
-	writableRoots      []string
+	home, work, base, legion string
+	model                    runtime.CodexModel
+	writableRoots            []string
 }
 
 func (l launch) runsCodex() bool { return runtime.Of(l.spec.Backend) == runtime.BackendCodex }
@@ -59,8 +59,9 @@ func (r *Runtime) codexInputs(l launch) (codexInputs, error) {
 	if err != nil {
 		return codexInputs{}, err
 	}
-	writableRoots := []string{filepath.Join(located.Clone, ".git"), filepath.Join(located.Clone, ".jj"), filepath.Dir(located.Dir)}
-	return codexInputs{home: home, base: base, model: model, legion: r.tools.Legion, writableRoots: writableRoots}, nil
+	work := filepath.Join(root, "work")
+	writableRoots := []string{filepath.Join(located.Clone, ".git"), filepath.Join(located.Clone, ".jj"), filepath.Dir(located.Dir), work}
+	return codexInputs{home: home, work: work, base: base, model: model, legion: r.tools.Legion, writableRoots: writableRoots}, nil
 }
 
 func (r *Runtime) checkCodexPodIdentity(l launch, pod *corev1.Pod) error {

@@ -16,7 +16,6 @@ snapshot() {
   [[ "$issue" =~ ^[A-Z][A-Z0-9]*-[1-9][0-9]*$ ]] || usage
   [[ "$expected_image" =~ ^sha256:[0-9a-f]{64}$ ]] || usage
   [[ "$expected_generation" =~ ^[1-9][0-9]*$ ]] || usage
-  [[ "$edit" =~ ^/legion/workspaces/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+/${issue,,}(\.[a-zA-Z0-9_.-]+)?/\.legion-codex-recovery$ ]] || usage
   local -a claims=(legion claims list --issue "$issue" --json --config "$LEGION_CHECK_CONFIG"
     --operator-token-file "$LEGION_CHECK_OPERATOR_TOKEN_FILE")
   local select_claim='def stamp: strings | sub("Z$"; "");
@@ -55,9 +54,11 @@ snapshot() {
   rollout=$(jq -er '.sessionFile' <<< "$observed")
   ready=$(jq -er '.lastReady' <<< "$observed")
   [[ "$rollout" == /legion/scratch/state/*/codex/"$claim"/*/sessions/*-"$thread".jsonl ]] || usage
-  marker="${rollout%%/sessions/*}/thread-$generation.json"
+  local home="${rollout%%/sessions/*}"
+  marker="$home/thread-$generation.json"
+  [[ "$edit" == "${home%/*}/work/Check.lean" ]] || usage
   volume=$(jq -er '.spec.containers[] | select(.name == "roles") | .volumeMounts[] |
-    select(.mountPath == "/legion") | .name' <<< "$pod_json")
+    select(.mountPath == "/legion" and (.subPath // "") == "" and (.subPathExpr // "") == "") | .name' <<< "$pod_json")
   disk=$(jq -er --arg volume "$volume" '.spec.volumes[] | select(.name == $volume) |
     .persistentVolumeClaim.claimName | strings | select(length > 0)' <<< "$pod_json")
   disk_uid=$("${kube[@]}" get pvc "$disk" -o json | jq -er --arg issue "$issue" '
@@ -92,11 +93,46 @@ snapshot() {
     test -s /opt/legion/claude-envoy/legion/codex-role-server.js
     test -x /opt/legion/codex-envoy/bin/dispatch
     test "$(realpath -e "$edit")" = "$edit"
-    test -s "$edit" && test -f "$edit" || exit 1
-    checkout=${edit%/*}
-    test -n "$(git -C "$checkout" status --porcelain --untracked-files=all -- "${edit##*/}")"
-    digest=$(sha256sum -- "$edit")
-    jq -c --arg version "$version" --arg sha "${digest%% *}" ". + {version: \$version, editSHA256: \$sha}" "$marker"
+    test "$(stat -c %m -- "$edit")" = /legion
+    edit_evidence=$(python3 - /legion "$marker" "$edit" <<"PY"
+import hashlib
+import json
+import os
+import stat
+import sys
+
+root, marker, edit = sys.argv[1:]
+owner = os.stat(marker, follow_symlinks=False).st_uid
+relative = os.path.relpath(edit, root).split(os.sep)
+if len(relative) < 2 or relative[0] == "..":
+    sys.exit("the partial edit must be on the issue volume")
+directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+dirfd = os.open(root, directory_flags)
+device = os.fstat(dirfd).st_dev
+for segment in relative[:-1]:
+    child = os.open(segment, directory_flags, dir_fd=dirfd)
+    os.close(dirfd)
+    dirfd = child
+name = relative[-1]
+with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dirfd), "rb") as file:
+    parent, before = os.fstat(dirfd), os.fstat(file.fileno())
+    if (
+        parent.st_uid != owner or stat.S_IMODE(parent.st_mode) != 0o700
+        or not stat.S_ISREG(before.st_mode) or before.st_uid != owner
+        or stat.S_IMODE(before.st_mode) != 0o600 or before.st_nlink != 1
+        or before.st_size <= 0 or before.st_dev != device
+    ):
+        sys.exit("the partial edit must be a private regular file on the issue volume")
+    os.set_blocking(file.fileno(), True)
+    digest = hashlib.file_digest(file, "sha256").hexdigest()
+    after = os.fstat(file.fileno())
+    if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+        sys.exit("the partial edit changed during the observation")
+    print(json.dumps({"path": edit, "bytes": before.st_size, "sha256": digest}))
+PY
+    )
+    jq -c --arg version "$version" --argjson edit "$edit_evidence" \
+      ". + {version: \$version, edit: \$edit}" "$marker"
   ' sh "$marker" "$thread" "$rollout" "$nonce" "$ready" "$edit")
   local observed_container
   observed_container=$("${kube[@]}" get pod "$pod" -o json | jq -ce '
@@ -116,11 +152,10 @@ snapshot() {
   jq -en --arg context "$context" --arg namespace "$namespace" --arg issue "$issue" \
     --arg uid "$pod_uid" --arg runtime "$runtime" --arg disk "$disk_uid" --arg claim "$claim" --arg nonce "$nonce" \
     --arg image "$expected_image" \
-    --arg edit "$edit" \
     --argjson launch "$generation" --argjson binding "$binding" \
     '{context: $context, namespace: $namespace, issue: $issue, claim: $claim, pod: $uid, runtime: $runtime, image: $image,
-      retainedVolume: $disk, generation: $launch, nonce: $nonce, binding: ($binding | del(.editSHA256)),
-      edit: {path: $edit, sha256: $binding.editSHA256}}'
+      retainedVolume: $disk, generation: $launch, nonce: $nonce, binding: ($binding | del(.edit)),
+      edit: $binding.edit}'
 }
 
 compare() {
@@ -142,6 +177,7 @@ compare() {
       (.pod | require("pod UID")) and
       (.retainedVolume | require("retained volume UID")) and
       (.edit.path | require("unfinished edit path")) and
+      (.edit.bytes | numbers | select(. > 0)) and
       (.edit.sha256 | strings | test("^[0-9a-f]{64}$")) and
       (.binding.threadId | require("native thread ID")) and
       (.binding.transcriptPath | require("native rollout")) and

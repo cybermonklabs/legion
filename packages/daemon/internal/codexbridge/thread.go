@@ -1,17 +1,19 @@
 package codexbridge
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -23,102 +25,118 @@ type threadMarker struct {
 	TranscriptPath string `json:"transcriptPath"`
 }
 
-const freshGenerationEnv = "LEGION_CODEX_FRESH_GENERATION"
+const (
+	freshGenerationEnv = "LEGION_CODEX_FRESH_GENERATION"
+	launchLockFDEnv    = "LEGION_CODEX_LAUNCH_LOCK_FD"
+	launchLockName     = ".native-launch.lock"
+	openingMarker      = "thread-opening.json"
+)
 
-func startNativeLaunch(cfg Config, cmd *exec.Cmd) error {
-	start := func() error {
-		if err := cmd.Start(); err != nil {
-			return fmt.Errorf("start Codex app-server: %w", err)
-		}
-		return nil
-	}
-	if cfg.ResumeMarker != "" || cfg.ResumeThreadID != "" || cfg.ResumeTranscript != "" {
-		return start()
-	}
+func prepareNativeLaunch(cfg *Config) (lock *os.File, err error) {
 	fresh := shimwire.EnvValue(cfg.Env, freshGenerationEnv)
 	if fresh == "" {
 		if shimwire.EnvValue(cfg.Env, "LEGION_ROLE") == "" {
-			return start()
+			return nil, nil
 		}
 		fresh = "0"
 	}
 	home := shimwire.EnvValue(cfg.Env, "CODEX_HOME")
-	generation, err := strconv.ParseUint(filepath.Base(home), 10, 64)
-	if err != nil || generation == 0 || !filepath.IsAbs(home) || home != filepath.Clean(home) ||
-		filepath.Base(home) != strconv.FormatUint(generation, 10) ||
+	homeGeneration := launchGeneration(filepath.Base(home))
+	marker := filepath.Base(cfg.ThreadFile)
+	generation := launchGeneration(strings.TrimSuffix(strings.TrimPrefix(marker, "thread-"), ".json"))
+	if homeGeneration == 0 || generation < homeGeneration || !filepath.IsAbs(home) || home != filepath.Clean(home) ||
 		cfg.ThreadFile != filepath.Join(home, fmt.Sprintf("thread-%d.json", generation)) {
-		return errors.New("a managed Codex launch needs its generation's home and thread marker paths")
+		return nil, errors.New("a managed Codex launch needs its generation's home and thread marker paths")
 	}
 	freshGeneration, err := strconv.ParseUint(fresh, 10, 64)
-	if err != nil || freshGeneration > generation || fresh != strconv.FormatUint(freshGeneration, 10) {
-		return errors.New("the Codex launch's fresh session generation is invalid")
+	if err != nil || freshGeneration > homeGeneration || fresh != strconv.FormatUint(freshGeneration, 10) {
+		return nil, errors.New("the Codex launch's fresh session generation is invalid")
 	}
-	root, err := os.OpenRoot(filepath.Dir(home))
+	claimHome, err := os.OpenRoot(filepath.Dir(home))
 	if err != nil {
-		return fmt.Errorf("open the Codex claim home: %w", err)
+		return nil, fmt.Errorf("open the Codex claim home: %w", err)
+	}
+	defer claimHome.Close()
+	owned, err := takeNativeLaunchLock(claimHome, shimwire.EnvValue(cfg.Env, launchLockFDEnv))
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			_ = owned.Close()
+		}
+	}()
+	if cfg.ResumeMarker != "" || cfg.ResumeThreadID != "" || cfg.ResumeTranscript != "" {
+		return owned, nil
+	}
+	if err := refuseUnrecordedLegacyLaunch(claimHome, filepath.Base(home), freshGeneration, generation); err != nil {
+		return nil, err
+	}
+	cfg.nativeOrigin = "thread-" + filepath.Base(home) + ".json"
+	root, err := claimHome.OpenRoot(filepath.Base(home))
+	if err != nil {
+		return nil, fmt.Errorf("open the authorized Codex home: %w", err)
 	}
 	defer root.Close()
-
-	name := ".launch-" + fresh
-	fence, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if errors.Is(err, os.ErrExist) {
-		return errors.New("a Codex launch for this claim may already have opened a native thread without a recorded binding; request a fresh session to open another")
-	}
+	cfg.recoveredThread, err = recoverNativeThread(root, home, cfg.nativeOrigin)
 	if err != nil {
-		return fmt.Errorf("reserve the Codex claim launch: %w", err)
+		return nil, err
 	}
-	defer fence.Close()
-	if err := fence.Sync(); err != nil {
-		return fmt.Errorf("sync the Codex claim launch reservation: %w", err)
-	}
-	dir, err := root.Open(".")
-	if err != nil {
-		return fmt.Errorf("open the Codex claim directory: %w", err)
-	}
-	defer dir.Close()
-	if err := dir.Sync(); err != nil {
-		return fmt.Errorf("sync the Codex claim directory: %w", err)
-	}
+	return owned, nil
+}
 
-	if err := refuseUnrecordedLegacyLaunch(root, dir, freshGeneration, generation); err != nil {
-		return err
+func launchGeneration(name string) uint64 {
+	generation, err := strconv.ParseUint(name, 10, 64)
+	if err != nil || name != strconv.FormatUint(generation, 10) {
+		return 0
 	}
-	startErr := start()
-	if startErr != nil && cmd.Process == nil {
-		if err := releaseNativeLaunch(root, dir, fence, name); err != nil {
-			return errors.Join(startErr, fmt.Errorf("release the failed Codex launch reservation: %w", err))
+	return generation
+}
+
+func takeNativeLaunchLock(root *os.Root, inherited string) (*os.File, error) {
+	var lock *os.File
+	if inherited != "" {
+		if inherited != "9" {
+			return nil, errors.New("the inherited Codex launch lock must be on file descriptor 9")
 		}
+		lock = os.NewFile(9, launchLockName)
+		syscall.CloseOnExec(9)
+	} else {
+		file, err := root.OpenFile(launchLockName, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+		if err != nil {
+			return nil, fmt.Errorf("open the Codex launch lock: %w", err)
+		}
+		lock = file
 	}
-	return startErr
+	opened, openErr := lock.Stat()
+	named, nameErr := root.Lstat(launchLockName)
+	if err := errors.Join(openErr, nameErr); err != nil {
+		lock.Close()
+		return nil, fmt.Errorf("inspect the Codex launch lock: %w", err)
+	}
+	if !named.Mode().IsRegular() || named.Mode().Perm() != 0o600 || !os.SameFile(opened, named) {
+		lock.Close()
+		return nil, errors.New("the Codex launch lock must be the claim's mode-0600 regular file")
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		lock.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+			return nil, errors.New("another native Codex process still holds this claim")
+		}
+		return nil, fmt.Errorf("lock the Codex claim for launch: %w", err)
+	}
+	return lock, nil
 }
 
-func releaseNativeLaunch(root *os.Root, dir, fence *os.File, name string) error {
-	owned, err := fence.Stat()
-	if err != nil {
-		return err
-	}
-	current, err := root.Lstat(name)
-	if err != nil {
-		return err
-	}
-	if !os.SameFile(owned, current) {
-		return errors.New("the Codex launch reservation changed before cleanup")
-	}
-	if err := root.Remove(name); err != nil {
-		return err
-	}
-	return dir.Sync()
-}
-
-func refuseUnrecordedLegacyLaunch(root *os.Root, dir *os.File, freshGeneration, generation uint64) error {
-	entries, err := dir.ReadDir(-1)
+func refuseUnrecordedLegacyLaunch(root *os.Root, home string, freshGeneration, generation uint64) error {
+	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {
 		return fmt.Errorf("read the Codex claim's legacy homes: %w", err)
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		prior, err := strconv.ParseUint(name, 10, 64)
-		if err != nil || prior == 0 || prior < freshGeneration || prior > generation || name != strconv.FormatUint(prior, 10) {
+		prior := launchGeneration(name)
+		if name == home || prior == 0 || prior < freshGeneration || prior > generation {
 			continue
 		}
 		for _, path := range []string{filepath.Join(name, "sessions"), filepath.Join(name, "thread-"+name+".json")} {
@@ -127,10 +145,94 @@ func refuseUnrecordedLegacyLaunch(root *os.Root, dir *os.File, freshGeneration, 
 			} else if err != nil {
 				return fmt.Errorf("inspect the Codex claim's legacy launch: %w", err)
 			}
-			return errors.New("this Codex claim has a prior home with native session data but no recorded binding; request a fresh session to open another")
+			return errors.New("this Codex claim has native data outside its authorized home; request a fresh session to open another")
 		}
 	}
 	return nil
+}
+
+func recoverNativeThread(root *os.Root, home, origin string) (threadMarker, error) {
+	established, err := readThreadMarker(root, origin, home)
+	if err != nil {
+		return threadMarker{}, err
+	}
+	pending, err := readThreadMarker(root, openingMarker, home)
+	if err != nil {
+		return threadMarker{}, err
+	}
+	if established.ThreadID != "" {
+		if pending.ThreadID != "" && pending != established {
+			return threadMarker{}, errors.New("the Codex origin and opening markers name different native threads")
+		}
+		return established, verifyRecoveredRollout(root, home, established)
+	}
+	if pending.ThreadID != "" {
+		err := verifyRecoveredRollout(root, home, pending)
+		if err == nil {
+			return pending, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return threadMarker{}, err
+		}
+	}
+	return threadMarker{}, requireEmptySessions(root)
+}
+
+func verifyRecoveredRollout(root *os.Root, home string, marker threadMarker) error {
+	rel, err := withinHome(home, marker.TranscriptPath)
+	if err != nil {
+		return err
+	}
+	base := filepath.Base(rel)
+	if !strings.HasPrefix(base, "rollout-") || !strings.HasSuffix(base, "-"+marker.ThreadID+".jsonl") {
+		return errors.New("the recovered Codex rollout filename does not match the recorded thread UUID")
+	}
+	file, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return fmt.Errorf("open the recovered Codex rollout: %w", err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("the recovered Codex rollout must be a regular file")
+	}
+	const headerLimit = 64 << 10
+	line, err := bufio.NewReaderSize(file, headerLimit).ReadSlice('\n')
+	if err != nil {
+		return fmt.Errorf("read the recovered Codex rollout header: %w", err)
+	}
+	var meta struct {
+		Type    string `json:"type"`
+		Payload struct {
+			ID string `json:"id"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal(line, &meta); err != nil || meta.Type != "session_meta" || meta.Payload.ID != marker.ThreadID {
+		return errors.New("the recovered Codex rollout header does not name the recorded thread UUID")
+	}
+	return nil
+}
+
+func requireEmptySessions(root *os.Root) error {
+	if _, err := root.Lstat("sessions"); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("inspect Codex session data: %w", err)
+	}
+	entries := 0
+	return fs.WalkDir(root.FS(), "sessions", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return fmt.Errorf("inspect Codex session data: %w", err)
+		}
+		entries++
+		if !entry.IsDir() || entries > 128 || strings.Count(path, "/") > 3 {
+			return errors.New("the Codex home may hold native session data without a recoverable binding")
+		}
+		return nil
+	})
 }
 
 func (b *bridge) openThread(ctx context.Context, cfg Config) error {
@@ -150,6 +252,9 @@ func (b *bridge) openThread(ctx context.Context, cfg Config) error {
 	kept, err := resumeThread(cfg, root, markerPath, home)
 	if err != nil {
 		return err
+	}
+	if cfg.recoveredThread.ThreadID != "" {
+		kept = cfg.recoveredThread
 	}
 	if _, err := b.callStartup(ctx, "initialize", map[string]any{
 		"clientInfo":   map[string]string{"name": "legion", "version": "1"},
@@ -196,6 +301,11 @@ func (b *bridge) openThread(ctx context.Context, cfg Config) error {
 		return errors.New("Codex resumed a different transcript than the launch marker")
 	}
 	if kept.ThreadID == "" {
+		if cfg.nativeOrigin != "" {
+			if err := writeThreadMarker(root, openingMarker, marker); err != nil {
+				return fmt.Errorf("record the opening Codex thread before persisting its rollout: %w", err)
+			}
+		}
 		// Naming the thread makes Codex persist its rollout before the first turn.
 		name := "Legion implementer"
 		if issue := shimwire.EnvValue(cfg.Env, "LEGION_ISSUE"); issue != "" {
@@ -207,6 +317,20 @@ func (b *bridge) openThread(ctx context.Context, cfg Config) error {
 	}
 	if err := openTranscript(root, home, marker.TranscriptPath); err != nil {
 		return fmt.Errorf("verify the native Codex transcript before registration: %w", err)
+	}
+	if cfg.nativeOrigin != "" && cfg.nativeOrigin != markerPath {
+		origin, err := readThreadMarker(root, cfg.nativeOrigin, home)
+		if err != nil {
+			return err
+		}
+		switch {
+		case origin.ThreadID == "":
+			if err := writeThreadMarker(root, cfg.nativeOrigin, marker); err != nil {
+				return fmt.Errorf("write the original Codex thread marker: %w", err)
+			}
+		case origin != marker:
+			return errors.New("the original Codex thread marker names a different native binding")
+		}
 	}
 	if err := writeThreadMarker(root, markerPath, marker); err != nil {
 		return fmt.Errorf("write the Codex thread marker: %w", err)

@@ -462,7 +462,7 @@ test("the Codex attachment deadline cancels an outstanding Envoy role request", 
   expect(held).toEqual([])
 })
 
-test("the native lifecycle delivers an owed task when a declared wait ends", async () => {
+test("the native lifecycle reports a failed queued task with its carried delivery", async () => {
   const home = scratch()
   const marker = join(home, "thread.json")
   const transcriptPath = join(home, "sessions", `rollout-example-${threadId}.jsonl`)
@@ -486,6 +486,7 @@ printf '%s' "$6" > "$CODEX_HOME/queued"
   let wakeAt: string | undefined
   const owed = { owes: true, work: "the implementation of LEGION-208" }
   const tasks: unknown[] = []
+  const outcomes: unknown[] = []
   let readWait = false
   let prematureTask = false
   const daemon = Bun.serve({
@@ -506,6 +507,15 @@ printf '%s' "$6" > "$CODEX_HOME/queued"
           if (wakeAt === undefined || Date.now() < Date.parse(wakeAt)) prematureTask = true
           tasks.push(await request.json())
           return Response.json({ task: "Check the implementation run.", deliveryId: "outbox:42" })
+        case "/legion/v1/claims/turn-outcome":
+          outcomes.push(await request.json())
+          if (outcomes.length === 1) {
+            return Response.json(
+              { code: "UNAVAILABLE", error: "fixture refused the report" },
+              { status: 500 },
+            )
+          }
+          return Response.json({ refusedRun: 0, failed: false })
         default:
           return new Response(null, { status: 404 })
       }
@@ -565,9 +575,60 @@ printf '%s' "$6" > "$CODEX_HOME/queued"
         sessionId: threadId,
         carried: "outbox:42",
       })
+      const failed = {
+        event: "turn-ended",
+        refused: true,
+        outcome: {
+          sequence: 2,
+          providerError: { message: "Codex reported a provider error (HTTP 429)", httpStatus: 429 },
+        },
+      }
+      const events = [
+        failed,
+        failed,
+        { event: "turn-started" },
+        { event: "turn-ended", refused: true },
+        { event: "turn-started" },
+        {
+          event: "turn-ended",
+          refused: true,
+          outcome: { sequence: 4, providerError: { message: "Invalid status", httpStatus: 700 } },
+        },
+        { event: "turn-started", text: "Direct daemon prompt" },
+        { event: "turn-ended", lastAssistantText: "The prompt succeeded." },
+        { event: "turn-started" },
+        { event: "turn-ended", outcome: { sequence: 6 } },
+      ]
+      lifecycle.stdin.write(events.map((event) => `${JSON.stringify(event)}\n`).join(""))
+      await lifecycle.stdin.flush()
+      const capability = {
+        claimToken: registration.claimToken,
+        secret: registration.secret,
+        sessionId: threadId,
+        generation: 3,
+      }
+      await until(
+        "the lifecycle to report the next outcomes after the rejected request",
+        () => outcomes.length >= 2 || lifecycle.exitCode !== null,
+      )
+      expect(outcomes).toEqual([
+        {
+          ...capability,
+          sequence: 2,
+          outcome: "refused",
+          message: "Codex reported a provider error (HTTP 429)",
+          httpStatus: 429,
+          unprompted: true,
+          carried: "outbox:42",
+        },
+        { ...capability, sequence: 6, outcome: "clean", unprompted: true },
+      ])
       await lifecycle.stdin.end()
       expect(await lifecycle.exited).toBe(0)
       expect(await new Response(lifecycle.stdout).text()).toBe("")
+      const stderr = await new Response(lifecycle.stderr).text()
+      expect(stderr).toContain("the Codex turn outcome did not reach the daemon")
+      expect(stderr).toContain("the Codex bridge sent an invalid turn outcome")
     } finally {
       if (lifecycle.exitCode === null) lifecycle.kill()
       await lifecycle.exited

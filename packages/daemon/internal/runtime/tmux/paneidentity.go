@@ -186,12 +186,19 @@ func (r *Runtime) codexPaneBrokerPairs(token claim.Token, generation uint64) ([]
 	return append(r.paneBroker.pairs("", codexPaneKeyDir(dir, generation)), codexPaneReceiptVar+"="+filepath.Join(dir, paneRegistrationFile)), nil
 }
 
-// PrepareCodexPaneRegistration verifies the native thread before the claim adopts it and returns the broker write for the adopted launch.
-func (r *Runtime) PrepareCodexPaneRegistration(ctx context.Context, loc runtime.Locator, generation uint64, session, transcript string) (func(context.Context) error, error) {
+// PrepareSessionAdoption verifies a Codex pane's native thread and returns the broker write for that launch.
+func (r *Runtime) PrepareSessionAdoption(ctx context.Context, adoption runtime.SessionAdoption) (func(context.Context) error, error) {
+	loc := adoption.Locator
+	if adoption.Backend != runtime.BackendCodex || loc.Runtime != runtime.RuntimeTmux {
+		return nil, nil
+	}
+	if adoption.PreviousSessionFile != "" && adoption.PreviousSessionFile != adoption.SessionFile {
+		return nil, fmt.Errorf("the registering Codex transcript differs from the adopted transcript: %w", claim.SameAgentRefusal)
+	}
 	if _, _, err := r.paneOf(loc); err != nil {
 		return nil, err
 	}
-	if _, err := r.codexPaneBrokerPairs(loc.Claim, generation); err != nil {
+	if _, err := r.codexPaneBrokerPairs(loc.Claim, adoption.Generation); err != nil {
 		return nil, err
 	}
 	if !r.tracksCodexPane(loc) {
@@ -201,13 +208,13 @@ func (r *Runtime) PrepareCodexPaneRegistration(ctx context.Context, loc runtime.
 	if err != nil {
 		return nil, err
 	}
-	wanted := paneuser.VerifyCodexThreadRequest{Root: root, Generation: generation, Session: session, Transcript: transcript}
+	wanted := paneuser.VerifyCodexThreadRequest{Root: root, Generation: adoption.Generation, Session: adoption.Session, Transcript: adoption.SessionFile}
 	if err := r.verifyCodexThread(ctx, wanted); err != nil {
 		return nil, err
 	}
 	return func(ctx context.Context) error {
 		return r.registerCodexPane(ctx, loc, runtime.SpawnSpec{
-			Backend: runtime.BackendCodex, Generation: generation, ResumeSessionID: session,
+			Backend: adoption.Backend, Generation: adoption.Generation, ResumeSessionID: adoption.Session,
 		})
 	}, nil
 }
