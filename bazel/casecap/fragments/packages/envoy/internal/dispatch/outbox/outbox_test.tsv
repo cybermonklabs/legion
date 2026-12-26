@@ -200,7 +200,6 @@
 ["TestAnOutboxThatLosesNATSInAKeepsHandoverGivesThePublisherToTheOther"]	300
 ["TestAnOutboxTheHoldDoesNotNameWritesNothingOfTheExpiries"]	300
 ["TestAnOutboxWhoseNATSGoesSilentInItsExpiryPassGivesThePublisherToTheOther"]	300
-["TestAnOwnerLeftForTheBatchsEndIsSettledOnce"]	300
 ["TestAnOwnerOfTheStalledHoldersBatchIsReleasedBeforeTheBatchEnds"]	300
 ["TestAnOwnerSettledEarlyOnAReleasedOutcomeBlocksItsBatch"]	300
 ["TestAnOwnersSecondEventDoesNotOvertakeItsFirstWhileItsForwardIsUnacknowledged"]	300

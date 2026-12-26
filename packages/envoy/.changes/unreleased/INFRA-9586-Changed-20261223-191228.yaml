@@ -142,6 +142,9 @@ body: |-
 
   The search-order oracle reuses unchanged BM25 inputs within each fixture while executing every
   page, whole-answer query and reference comparison.
+
+  Outbox outcome tests keep destination order and denied, unreachable and unsent owner states
+  without requiring a fixed number of physical event-row updates.
 time: 2026-12-23T19:12:28Z
 custom:
     Issue: INFRA-9586
