@@ -1,0 +1,4 @@
+kind: Fixed
+body: Migration tests retain their error and database assertions when migration calls also return the versions they recorded.
+custom:
+  Issue: INFRA-8500
