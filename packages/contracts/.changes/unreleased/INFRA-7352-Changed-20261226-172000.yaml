@@ -1,0 +1,5 @@
+kind: Changed
+body: The daemon API fixtures include operator compatibility entry 20261226074928; the full current operator schema still requires inTurn, including false.
+time: 2026-12-26T17:20:00Z
+custom:
+  Issue: INFRA-7352

@@ -62,6 +62,8 @@ A fact passes through one pipeline:
 
 - Go is the source of truth of the API: `packages/contracts/src/legion-api.ts` mirrors `internal/api`, and its golden fixture holds the two together.
   A contract entry can hold a key or value it adds to the state back from a caller below that entry, so an older caller reads the shape it knows.
+  The `state` and `inTurn` fields of operator claim answers use only the caller's stated contract; an unstated or invalid contract receives the pre-claim-words shape because older `legion claims` clients stated none and decode strictly.
+  The current CLI states its own contract, and the full current schema stays unchanged.
 
 - The daemon imports Envoy packages only from outside Envoy's `internal/`, which Go bars to another module.
 
