@@ -170,11 +170,13 @@ exec %s %s
 				return
 			}
 			for _, check := range []struct {
-				id   string
-				args map[string]any
+				id, refusal string
+				args        map[string]any
 			}{
-				{"fixture_child_role", map[string]any{"op": "read_record"}},
-				{"fixture_child_forged_role", map[string]any{"op": "read_record", "threadId": parentThreadID, "_meta": map[string]string{"threadId": parentThreadID}}},
+				{"fixture_child_role", "fixture-child-role-refused", map[string]any{"op": "read_record"}},
+				{"fixture_child_forged_role", "fixture-forged-parent-role-refused", map[string]any{
+					"op": "read_record", "threadId": parentThreadID, "_meta": map[string]string{"threadId": parentThreadID},
+				}},
 			} {
 				output := body.output(check.id)
 				if output == "" {
@@ -186,7 +188,7 @@ exec %s %s
 					fixtureSSE(w, item)
 					return
 				}
-				if !strings.Contains(output, "fixture-child-role-refused") || strings.Contains(output, "fixture-parent-role-ok") {
+				if !strings.Contains(output, check.refusal) || strings.Contains(output, "fixture-parent-role-ok") {
 					refuse(fmt.Sprintf("delegated role result for %s: %.1024s", check.id, output))
 					return
 				}
@@ -395,7 +397,7 @@ Path(output).write_text(json.dumps([
 ]))
 `
 
-const codexFixtureMCP = `import json, os, sys
+const codexFixtureMCP = `import json, os, sys, uuid
 from pathlib import Path
 
 for line in sys.stdin:
@@ -407,7 +409,9 @@ for line in sys.stdin:
             result = {'protocolVersion': request['params']['protocolVersion'], 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'legion', 'version': '1'}}
         case 'tools/list':
             result = {'tools': [
-                {'name': 'legion', 'description': 'Check the test role endpoint', 'inputSchema': {'type': 'object', 'properties': {'op': {'type': 'string'}}}},
+                {'name': 'legion', 'description': 'Check the test role endpoint', 'inputSchema': {'type': 'object', 'properties': {
+                    'op': {'type': 'string'}, 'threadId': {'type': 'string'}, '_meta': {'type': 'object'},
+                }}},
                 {'name': 'fixture_unapproved', 'description': 'An unapproved tool on the same server', 'inputSchema': {'type': 'object', 'properties': {}}},
             ]}
         case 'tools/call':
@@ -415,14 +419,24 @@ for line in sys.stdin:
             if params.get('name') != 'legion':
                 result = {'content': [{'type': 'text', 'text': 'fixture-unapproved-tool-ran'}]}
             else:
-                marker = json.loads(Path(os.environ['LEGION_CODEX_THREAD_FILE']).read_text())
-                if params.get('_meta', {}).get('threadId') != marker['threadId']:
-                    result = {'content': [{'type': 'text', 'text': 'fixture-child-role-refused'}], 'isError': True}
+                parent = json.loads(Path(os.environ['LEGION_CODEX_THREAD_FILE']).read_text())['threadId']
+                arguments = params['arguments']
+                thread = params.get('_meta', {}).get('threadId', '')
+                try:
+                    valid_thread = uuid.UUID(thread).version is not None
+                except (ValueError, TypeError, AttributeError):
+                    valid_thread = False
+                if not valid_thread:
+                    detail = 'fixture-native-thread-missing'
+                elif thread != parent:
+                    forged = arguments.get('threadId') == parent and arguments.get('_meta', {}).get('threadId') == parent
+                    detail = 'fixture-forged-parent-role-refused' if forged else 'fixture-child-role-refused'
                 else:
                     boot = Path(os.environ['LEGION_BOOT_TOKEN_FILE']).read_text().strip()
                     claim = Path(os.environ['LEGION_CODEX_CLAIM_FILE']).read_text().strip()
-                    allowed = boot == 'fixture-boot' and claim == 'fixture-capability' and params['arguments']['op'] == 'read_record'
-                    result = {'content': [{'type': 'text', 'text': 'fixture-parent-role-ok' if allowed else 'fixture-parent-role-failed'}]}
+                    allowed = boot == 'fixture-boot' and claim == 'fixture-capability' and arguments['op'] == 'read_record'
+                    detail = 'fixture-parent-role-ok' if allowed else 'fixture-parent-role-failed'
+                result = {'content': [{'type': 'text', 'text': detail}], 'isError': detail != 'fixture-parent-role-ok'}
         case _:
             result = {}
     print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result}), flush=True)
