@@ -1,12 +1,14 @@
 package telemetry_test
 
 import (
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // visitSegmentsFixture is TL-81, an issue of two stage visits whose times hold each segment, every
@@ -143,7 +145,32 @@ func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
 	if got := store.Query(t, telemetrytest.Reader, public); got != "0" {
 		t.Errorf("an issue whose pull request is in a private repository: the reader sees %s rows, want none", got)
 	}
+	if os.Getenv("TASK42_WITNESS") == "1" {
+		for _, statement := range []string{
+			"CREATE TABLE events.task42_probe_table (n UInt8) ENGINE = MergeTree ORDER BY n",
+			"CREATE VIEW events.task42_probe_view AS SELECT 1",
+			"CREATE ROLE task42_probe_role",
+		} {
+			if err := admin.Exec(t.Context(), statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := store.Query(t, telemetrytest.Admin, task42ProbeObjects); got != "3" {
+			t.Fatalf("TASK42_CONTROL did not see all three planted ClickHouse objects: %s", got)
+		}
+		if _, err := store.JS.Publish("notifications.legion.fixture-probe.state", []byte("task42 fixture probe")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.JS.GetLastMsg(testnatsstream.NotificationsStream, "notifications.legion.fixture-probe.state"); err != nil {
+			t.Fatalf("TASK42_CONTROL did not see the planted notification: %v", err)
+		}
+		t.Log("TASK42_CONTROL saw three database objects and one notification")
+	}
 }
+
+const task42ProbeObjects = `SELECT
+    (SELECT count() FROM system.tables WHERE database = 'events' AND name IN ('task42_probe_table', 'task42_probe_view'))
+    + (SELECT count() FROM system.roles WHERE name = 'task42_probe_role')`
 
 // gateChange is one designGate change of the state lane at hm on 2026-12-15; step "" is a stepless
 // change, which a daemon that keeps one gate per issue writes.
@@ -260,6 +287,17 @@ FROM numbers(8000)`
 // 2200-01-01 or 2299-12-31 gave it fewer segment seconds than visit_seconds after that instant.
 func TestStageVisitSegmentsRunAnOpenVisitToTheReadAndCutANewCIRowAgain(t *testing.T) {
 	store := migratedStore(t)
+	if os.Getenv("TASK42_WITNESS") == "1" {
+		got := store.Query(t, telemetrytest.Admin, task42ProbeObjects)
+		stream, err := store.JS.StreamInfo(testnatsstream.NotificationsStream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != "0" || stream.State.Msgs != 0 {
+			t.Fatalf("TASK42_ISOLATION inherited %s ClickHouse objects and %d NATS messages", got, stream.State.Msgs)
+		}
+		t.Log("TASK42_ISOLATION restored private state: zero planted ClickHouse objects and zero NATS messages")
+	}
 	holdTimelineRefreshes(t, store)
 	f := newTimelineFixture(t)
 	at := func(hm string) string { return "2026-12-17T" + hm + ":00Z" }

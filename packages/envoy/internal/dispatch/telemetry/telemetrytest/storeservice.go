@@ -7,6 +7,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,22 +70,82 @@ func awaitServiceReplica(t testing.TB, server helper.Server) {
 	}
 }
 
+func restartCheckpoint(t testing.TB, endpoint string) {
+	t.Helper()
+	u, err := url.Parse(endpoint)
+	root := os.Getenv("TEST_TMPDIR")
+	controller := os.Getenv("SVCCTL_PORT")
+	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || root == "" || controller == "" {
+		t.Fatalf("checkpoint lease needs the managed ClickHouse endpoint and controller, got %q: %v", endpoint, err)
+	}
+	generationPath := filepath.Join(root, "clickhouse-"+u.Port(), ".lease-generation")
+	readGeneration := func() int {
+		t.Helper()
+		data, err := os.ReadFile(generationPath)
+		if err != nil {
+			t.Fatalf("read the prepared lease generation: %v", err)
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		if err != nil || n < 0 {
+			t.Fatalf("invalid prepared lease generation %q: %v", data, err)
+		}
+		return n
+	}
+	generation := readGeneration()
+	ctx := testwait.Context(t)
+	request := func(action, signal string) ([]byte, error) {
+		params := url.Values{"service": {"@@//bazel/clickhouse:server_migrated_checkpoint"}}
+		if signal != "" {
+			params.Set("signal", signal)
+		}
+		address := url.URL{Scheme: "http", Host: "127.0.0.1:" + controller, Path: "/v0/" + action, RawQuery: params.Encode()}
+		return serviceResponse(ctx, address.String())
+	}
+	began := time.Now()
+	if _, err := request("kill", "SIGTERM"); err != nil {
+		t.Fatalf("stop the prepared store: %v", err)
+	}
+	status, err := request("wait", "")
+	if err != nil || string(status) != "0" {
+		t.Fatalf("the prepared store did not stop cleanly: status %q, %v", status, err)
+	}
+	stopped := time.Now()
+	if _, err := request("start", ""); err != nil {
+		t.Fatalf("restart the prepared store: %v", err)
+	}
+	testwait.Until(t, "the restored ClickHouse service to answer after restart", func() (error, bool) {
+		_, err := request("healthcheck", "")
+		return err, err == nil
+	})
+	if got := readGeneration(); got != generation+1 {
+		t.Fatalf("the restored ClickHouse generation is %d, want %d", got, generation+1)
+	}
+	if os.Getenv("TASK42_PHASES") == "1" {
+		fmt.Fprintf(os.Stderr, "TASK42_LEASE case=%s stop=%s restore_and_start=%s\n", t.Name(), stopped.Sub(began), time.Since(stopped))
+	}
+}
+
 func serviceRequest(ctx context.Context, endpoint string) error {
+	_, err := serviceResponse(ctx, endpoint)
+	return err
+}
+
+func serviceResponse(ctx context.Context, endpoint string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s: %s", resp.Status, body)
+		return nil, fmt.Errorf("%s: %s", resp.Status, body)
 	}
-	return nil
+	return body, nil
 }
