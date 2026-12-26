@@ -56,10 +56,8 @@ func (m *Machine) holdStaleRelaunch(trigger string) {
 }
 
 func (m *Machine) relaunchStale(ctx context.Context, kind WakeKind, trigger string) error {
-	if m.held == nil {
-		if err := m.checkLaunch(ctx); err != nil {
-			return err
-		}
+	if err := m.checkLaunch(ctx); err != nil {
+		return err
 	}
 	m.log.Warn("supervise: the process speaks another plugin contract; relaunching it onto the current plugin",
 		"incarnation", m.claim.Locator.Incarnation, "pluginContract", m.claim.PluginContract,
@@ -119,7 +117,7 @@ func (m *Machine) staleRegistration(ctx context.Context, got int) error {
 		return m.endCurrentPluginRound(ctx)
 	}
 	if !InstallsPlugin(m.claim, m.deps.NoPluginInstall) {
-		m.log.Warn("supervise: this claim's launch installs no plugin, so no relaunch can move its contract; the registration stands, and the pod its issue gets after its idle release brings the new image",
+		m.log.Warn("supervise: this claim's launch installs no plugin, so no relaunch can move its contract; the registration stands, and a new image reaches the issue when its pod is next made",
 			"pluginContract", got, "daemonApiVersion", m.deps.PluginContract)
 		return nil
 	}
@@ -222,14 +220,17 @@ func (m *Machine) gatePluginTask(p Delivery) bool {
 	if !m.claim.NeedsPluginContract(p.MinPluginContract) {
 		return false
 	}
-	if m.floorHeld == p.ID || m.claim.UpdateRound != "" {
+	if m.floorHeld == p.ID {
 		return true
 	}
 	m.floorHeld = p.ID
 	if why := m.floorHoldReason(p.MinPluginContract); why != "" {
 		m.log.Warn("supervise: the pending task needs a newer plugin than this session registered, and no relaunch of this daemon can bring one, so the task stays owed and is not sent",
 			"delivery", p.ID, "pluginContract", m.claim.PluginContract, "required", p.MinPluginContract, "why", why)
+		return true
 	}
+	m.log.Info("supervise: a plugin floor holds the pending task back from this session's older plugin; it goes with the relaunch that brings a plugin at the floor",
+		"delivery", p.ID, "pluginContract", m.claim.PluginContract, "required", p.MinPluginContract)
 	return true
 }
 

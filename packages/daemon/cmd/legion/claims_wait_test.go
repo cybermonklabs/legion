@@ -6,11 +6,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -51,8 +51,6 @@ func TestEveryClaimsSubcommandAnswersWithinItsWait(t *testing.T) {
 	t.Parallel()
 	port := slowDaemon(t)
 	for name, args := range map[string][]string{
-		"suspend": {"suspend", "--claim", string(architectClaim)},
-		"resume":  {"resume", "--claim", string(architectClaim)},
 		"stop":    {"stop", "--claim", string(architectClaim)},
 		"close":   {"close", "--claim", string(architectClaim)},
 		"retry":   {"retry", "--claim", string(architectClaim)},
@@ -76,31 +74,11 @@ func TestEveryClaimsSubcommandAnswersWithinItsWait(t *testing.T) {
 	}
 }
 
-func TestTheWaitBoundsTheWholeSuspendCall(t *testing.T) {
-	t.Parallel()
-	port, lists := heldSuspendDaemon(t, heldWorking)
-	var out, errb bytes.Buffer
-	var suspend clicmd.Action
-	cmd := claimsCommand("suspend", "", func(c *claimsCall) clicmd.Action {
-		c.clock = &steppedClock{now: time.Now()}
-		suspend = claimsSuspend(c)
-		return suspend
-	}, &out, &errb)
-	if err := cmd.ParseFlags([]string{"--port", port, "--operator-token-file", operatorTokenFile(t), "--claim", string(architectClaim), "--wait", "10s"}); err != nil {
-		t.Fatalf("the flags were refused: %v", err)
+func operatorTokenFile(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "operator-token")
+	if err := os.WriteFile(path, []byte(claimsOperatorToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	done := make(chan int, 1)
-	go func() { done <- suspend(context.Background(), nil) }()
-
-	code := testwait.Receive(t, "legion claims suspend with --wait 10s while its suspension stays held", done)
-
-	if code != 1 || out.String() != "" {
-		t.Fatalf("suspend exited %d printing %q while its suspension stayed held, want 1 and nothing printed", code, out.String())
-	}
-	if want := "is still working after the --wait bound of 10s, its suspension held"; !strings.Contains(errb.String(), want) {
-		t.Fatalf("suspend said %q, want %q", errb.String(), want)
-	}
-	if got, want := lists(), int(10*time.Second/suspendPoll); got != want {
-		t.Fatalf("the command listed the claims %d times, want %d, one every suspendPoll of its 10 s", got, want)
-	}
+	return path
 }
