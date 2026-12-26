@@ -613,23 +613,33 @@ func (p *premortemPlanTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d
 	}
 	p.mu.Lock()
 	p.queries = append(p.queries, data.SQL)
-	var hook func()
-	if strings.Contains(data.SQL, "public.owner_lock(") {
-		hook = p.beforeLock
-		p.beforeLock = nil
-	}
 	p.mu.Unlock()
-	if hook != nil {
-		hook()
-	}
 	return ctx
 }
 
 func (p *premortemPlanTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	if ctx.Value(premortemProofContext{}) != nil {
-		return p.BatchRecorder.TraceBatchStart(ctx, conn, data)
+	if ctx.Value(premortemProofContext{}) == nil {
+		return ctx
 	}
-	return ctx
+	if isPremortemOwnerLockBatch(data.Batch) {
+		p.mu.Lock()
+		hook := p.beforeLock
+		p.beforeLock = nil
+		p.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+	}
+	return p.BatchRecorder.TraceBatchStart(ctx, conn, data)
+}
+
+func isPremortemOwnerLockBatch(batch *pgx.Batch) bool {
+	for _, query := range batch.QueuedQueries {
+		if strings.Contains(query.SQL, "public.owner_lock(") {
+			return true
+		}
+	}
+	return false
 }
 
 // premortemEveryAttemptTrace runs change before the first owner lock of every attempt of a
@@ -644,15 +654,24 @@ type premortemEveryAttemptTrace struct {
 }
 
 func (p *premortemEveryAttemptTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if ctx.Value(premortemProofContext{}) == nil {
+	if ctx.Value(premortemProofContext{}) != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(data.SQL)), "begin") {
+		p.mu.Lock()
+		p.armed = true
+		p.mu.Unlock()
+	}
+	return ctx
+}
+
+func (p *premortemEveryAttemptTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
+}
+
+func (p *premortemEveryAttemptTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if ctx.Value(premortemProofContext{}) == nil || !isPremortemOwnerLockBatch(data.Batch) {
 		return ctx
 	}
 	p.mu.Lock()
 	var change func()
-	switch {
-	case strings.HasPrefix(strings.ToLower(strings.TrimSpace(data.SQL)), "begin"):
-		p.armed = true
-	case p.armed && strings.Contains(data.SQL, "public.owner_lock("):
+	if p.armed {
 		p.armed = false
 		p.attempts++
 		change = p.change
@@ -664,7 +683,10 @@ func (p *premortemEveryAttemptTrace) TraceQueryStart(ctx context.Context, _ *pgx
 	return ctx
 }
 
-func (p *premortemEveryAttemptTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
+func (p *premortemEveryAttemptTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {
+}
+
+func (p *premortemEveryAttemptTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {
 }
 
 // attempted is how many attempts reached their first owner lock.
@@ -772,18 +794,9 @@ func TestAConversionPlansItsWholeTransactionBeforeItsFirstLock(t *testing.T) {
 	t.Parallel()
 	t.Run("union-before-first-lock", func(t *testing.T) {
 		rig := newPremortemRig(t)
-		if _, err := rig.database.Pool.Exec(t.Context(), `
-			insert into server_processes (instance, commit, signing_keys)
-			values (gen_random_uuid(), 'earlier0build', '{fingerprint}')
-		`); err != nil {
-			t.Fatalf("register a process of an earlier build: %v", err)
-		}
-		// The rig's own work (each upload's document settlement, its detached, statistics and
-		// document-service work) ends before the fixture takes its holders: a writer of the rig
-		// that held an issue's owner lock would otherwise stand between the conversion and them.
-		// The earlier build's registration above is one autocommit insert, done by now.
+		// Drain the rig's background writers before holding the check owner and
+		// source node, so the conversion waits directly behind each fixture.
 		awaitSettledDocuments(t, rig.database)
-		t.Logf("union fixture: rig filed, earlier build registered, rig work drained")
 		trace := new(premortemPlanTrace)
 		database, pid := premortemProofStore(t, rig, trace)
 		ctx, cancel := context.WithCancel(context.WithValue(t.Context(), premortemProofContext{}, true))
@@ -797,27 +810,18 @@ func TestAConversionPlansItsWholeTransactionBeforeItsFirstLock(t *testing.T) {
 		if err := store.LockOwner(t.Context(), owner, checkOwner); err != nil {
 			t.Fatal(err)
 		}
-		legacyOwner, err := rig.database.Pool.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer legacyOwner.Rollback(context.Background())
-		if tag, err := legacyOwner.Exec(t.Context(), `select 1 from issues where key=$1 for no key update`, rig.issue); err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("hold the legacy issue-owner row: rows=%d err=%v", tag.RowsAffected(), err)
-		}
 		holder, err := rig.database.Pool.Begin(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer holder.Rollback(context.Background())
-		// The advisory owner, legacy owner row and source graph node have
-		// separate holders. No graph open may precede either owner phase.
+		// The check owner and the source graph node have separate holders.
 		if tag, err := holder.Exec(t.Context(), `select 1 from graph_nodes where kind=$1 and id=$2 for no key update`,
 			graphstore.KindArtifact, rig.refKey); err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("hold the source graph-node row: rows=%d err=%v", tag.RowsAffected(), err)
 		}
-		t.Logf("union fixture: holders taken: check owner on backend %d, legacy owner row on backend %d, graph-node row on backend %d; the conversion runs on backend %d",
-			owner.Conn().PgConn().PID(), legacyOwner.Conn().PgConn().PID(), holder.Conn().PgConn().PID(), pid)
+		t.Logf("union fixture: check owner on backend %d, graph-node row on backend %d, conversion on backend %d",
+			owner.Conn().PgConn().PID(), holder.Conn().PgConn().PID(), pid)
 		type answer struct {
 			report PremortemReport
 			err    error
@@ -828,7 +832,6 @@ func TestAConversionPlansItsWholeTransactionBeforeItsFirstLock(t *testing.T) {
 			cancel()
 			_ = owner.Rollback(context.Background())
 			_ = holder.Rollback(context.Background())
-			_ = legacyOwner.Rollback(context.Background())
 			<-exited
 		}()
 		// On a failure this runs before the rollbacks above, while the holders still hold: it names
@@ -915,42 +918,22 @@ func TestAConversionPlansItsWholeTransactionBeforeItsFirstLock(t *testing.T) {
 		if err := owner.Rollback(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("union fixture: check owner released; waiting for the conversion to queue behind the legacy owner row")
-		if answer, early := storetest.WaitForQueuedBehind(t, legacyOwner, pid, done); early {
-			t.Fatalf("conversion returned before its legacy owner-row lock: %v", answer.err)
-		}
-		var legacyWait bool
-		var legacyGraphLocks int
-		if err := legacyOwner.QueryRow(t.Context(), `
-			select exists (select 1 from pg_locks w join pg_locks h using (transactionid)
-				where w.pid=$1 and w.locktype='transactionid' and not w.granted
-				and h.pid=pg_backend_pid() and h.locktype='transactionid' and h.mode='ExclusiveLock' and h.granted
-				and pg_backend_pid()=any(pg_blocking_pids(w.pid))),
-				(select count(*) from pg_locks
-				 where pid=$1 and database=(select oid from pg_database where datname=current_database())
-				 and relation in ('graph_document_gates'::regclass, 'graph_node_heads'::regclass, 'graph_transactions'::regclass)
-				 and mode <> 'AccessShareLock' and granted)
-		`, pid).Scan(&legacyWait, &legacyGraphLocks); err != nil {
-			t.Fatal(err)
-		}
-		if !legacyWait || legacyGraphLocks != 0 || len(trace.snapshot().opens) != 0 {
-			t.Fatalf("conversion opened graph before legacy owner/domain locks: waits=%t graph locks=%d opens=%v",
-				legacyWait, legacyGraphLocks, trace.snapshot().opens)
-		}
-		if err := legacyOwner.Rollback(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("union fixture: legacy owner row released; waiting for the conversion to queue behind the graph-node row")
+		t.Logf("union fixture: check owner released; waiting for the conversion to queue behind the graph-node row")
 		if answer, early := storetest.WaitForQueuedBehind(t, holder, pid, done); early {
 			t.Fatalf("conversion returned before its first graph-node row lock: %v", answer.err)
 		}
 		var nodeWait, openedBeforeLock bool
+		var heldOwners int
 		var nodeTransaction, nodeXID string
 		if err := holder.QueryRow(t.Context(), `
 			select exists (select 1 from pg_locks w join pg_locks h using (transactionid)
 				where w.pid=$1 and w.locktype='transactionid' and not w.granted
 				and h.pid=pg_backend_pid() and h.locktype='transactionid' and h.mode='ExclusiveLock' and h.granted
 				and pg_backend_pid()=any(pg_blocking_pids(w.pid))),
+			(select count(*) from pg_locks
+				where pid=$1 and database=(select oid from pg_database where datname=current_database())
+				and locktype='advisory' and classid=$2::oid and objid in (hashtext($3)::oid, hashtext($4)::oid)
+				and objsubid=2 and mode='ExclusiveLock' and granted),
 				(select virtualtransaction from pg_locks where pid=$1 and locktype='virtualxid' and granted),
 				coalesce((select transactionid::text from pg_locks where pid=$1 and locktype='transactionid' and mode='ExclusiveLock' and granted), ''),
 				exists (select 1 from pg_locks
@@ -962,12 +945,16 @@ func TestAConversionPlansItsWholeTransactionBeforeItsFirstLock(t *testing.T) {
 				and exists (select 1 from pg_locks
 					where pid=$1 and database=(select oid from pg_database where datname=current_database())
 					and relation='graph_document_gates'::regclass and mode='RowShareLock' and granted)
-		`, pid).Scan(&nodeWait, &nodeTransaction, &nodeXID, &openedBeforeLock); err != nil {
+		`, pid, store.OwnerLockNamespace, store.IssueOwner(rig.issue).LockKey(), checkOwner.LockKey()).
+			Scan(&nodeWait, &heldOwners, &nodeTransaction, &nodeXID, &openedBeforeLock); err != nil {
 			t.Fatal(err)
 		}
 		if !nodeWait || nodeTransaction != ownerTransaction {
 			t.Fatalf("conversion did not advance the same transaction from owner to graph-node hold: backend=%d owner=%s node=%s waits=%t",
 				pid, ownerTransaction, nodeTransaction, nodeWait)
+		}
+		if heldOwners != 2 {
+			t.Fatalf("conversion holds %d of its two issue owners at the first graph-node lock", heldOwners)
 		}
 		// The backend is waiting inside the node-row statement, so the earlier
 		// open has finished, not merely reached a query-start trace callback.
@@ -1065,10 +1052,10 @@ func TestAConversionPlansItsWholeTransactionBeforeItsFirstLock(t *testing.T) {
 		request = request.WithContext(context.WithValue(request.Context(), premortemProofContext{}, true))
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
-		requireStateContended(t, response)
 		if attempts := trace.attempted(); attempts != statePlanAttempts {
-			t.Fatalf("the conversion made %d attempts; want %d", attempts, statePlanAttempts)
+			t.Fatalf("the conversion reached %d owner-lock batches, want %d (HTTP %d)", attempts, statePlanAttempts, response.Code)
 		}
+		requireStateContended(t, response)
 		if retirements := rig.retirements(rig.documentID); len(retirements) != 0 {
 			t.Fatalf("the refused conversion left the document.retired events %v; want none", retirements)
 		}
