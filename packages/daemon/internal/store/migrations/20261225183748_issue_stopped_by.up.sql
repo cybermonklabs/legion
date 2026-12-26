@@ -12,11 +12,10 @@
 -- architect's rerun does not run it again. '' is an issue no stop holds, which is every row this
 -- migration finds: no release before this one stopped an issue beneath the one a person moved.
 --
--- claims.stopped_start_row holds the outbox row of the stop that released the claim's session, and 0 a
--- claim no stop released. A launch is refused while claims.last_start_row is at or below it, that is,
--- while no start has been handed to the claim since the stop; handing a start over raises
--- last_start_row past it. This is what refuses a launch that a project pause or a pod park held across
--- a stop, after the issue's own resume has cleared stopped_by.
+-- claims.stopped_start_row holds the outbox row that a stop queued to release the claim, or 0 if none.
+-- Neither an outbox start at or before that row nor a relaunch from a last_start_row at or before it
+-- can start the claim. The fence survives the issue's own resume clearing stopped_by, because that
+-- resume does not authorize a start that a project pause or pod park held before the stop.
 --
 -- The release before reads and writes neither of these two columns, so it runs over each untouched. It
 -- refuses an outbox payload field it does not know (record.decodeOutboxJSON), and this release's stop

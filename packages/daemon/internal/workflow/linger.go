@@ -206,8 +206,8 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		}
 	}
 	spared := spareClaim(slices.Clone(retro), checking)
-	if err := e.everyClaimReleasing(ctx, tx, issue, op, cutsTurn && status != record.DoneStatus,
-		stopsWork(status) && op == "end_session", leftReason(issue.Key, status), spared...); err != nil {
+	if err := e.endClaims(ctx, tx, issue, op, cutsTurn && status != record.DoneStatus,
+		claimEndFor(stopsWork(status) && op == "end_session", holds), leftReason(issue.Key, status), spared...); err != nil {
 		return err
 	}
 	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), checking); err != nil {
@@ -870,6 +870,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	// process is the leave's own work and happens either way; what the authority decides is
 	// whether the members and the trees beneath are held until each one's own move.
 	reaches := holds && stops
+	endMode := claimEndFor(stops, holds)
 	// The member set is read before any end is queued (`members` above, and the roots beneath in
 	// stopTreesBeneath), so a run that ends while this walk runs changes no key in it.
 	var stopped []string
@@ -910,7 +911,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 				return err
 			}
 		}
-		if err := e.everyClaimReleasing(ctx, tx, member, "end_session", cutsTurn, stops,
+		if err := e.endClaims(ctx, tx, member, "end_session", cutsTurn, endMode,
 			fmt.Sprintf("the tree of %s lingers", root.Key), spared[member.Key]...); err != nil {
 			return err
 		}
@@ -999,7 +1000,7 @@ func (e *Engine) stopBeneath(ctx context.Context, tx pgx.Tx, issue, root record.
 		if err := e.endTaskWithLeave(ctx, tx, &member, status); err != nil {
 			return err
 		}
-		if err := e.everyClaimReleasing(ctx, tx, member, "end_session", cutsTurn, true,
+		if err := e.endClaims(ctx, tx, member, "end_session", cutsTurn, stopClaimStarts,
 			leftReason(issue.Key, status), spared[member.Key]...); err != nil {
 			return err
 		}
@@ -1147,7 +1148,7 @@ func (e *Engine) ApplyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 			status = "backlog"
 		}
 	}
-	if err := e.everyClaimReleasing(ctx, tx, issue, "end_session", true, true, leftReason(in.Issue, status)); err != nil {
+	if err := e.endClaims(ctx, tx, issue, "end_session", true, stopClaimStarts, leftReason(in.Issue, status)); err != nil {
 		return err
 	}
 	if err := e.stopTreesBeneath(ctx, tx, issue, status, in.By, true); err != nil {

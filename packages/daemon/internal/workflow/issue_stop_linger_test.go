@@ -88,6 +88,46 @@ func (r *stopRig) wantNoHandOver(key, why string) {
 	}
 }
 
+func TestRootStopRecordsTheReleaseRowOfEachClaimItHolds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, status, person string
+		labelled, holds      bool
+	}{
+		{"person moves the root to backlog", "backlog", "smoke", true, true},
+		{"person removes the root label", "in_progress", "smoke", false, true},
+		{"unattributed park releases without holding", "backlog", "", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newStopRig(t, phase.Implementing, "in_progress", true)
+			for _, issue := range []string{stopRoot, stopChild, stopGrandchild} {
+				rig.claimOf(issue, claim.RoleImplementer)
+			}
+			rig.apply("root-move", intake.DispatchIssue{Key: stopRoot, ResolvedRepo: "sjawhar/legion",
+				Seq: 2, Type: "issue.updated", Status: tc.status, Title: "root", Rank: "U",
+				HandedOver: tc.labelled, PersonActor: tc.person})
+
+			for _, issue := range []string{stopRoot, stopChild, stopGrandchild} {
+				var stop, saved int64
+				if err := rig.pool.QueryRow(t.Context(), `select o.id, c.stopped_start_row
+					from outbox o join claims c on c.issue = o.issue and c.role = o.payload->>'role'
+					where o.issue = $1 and o.kind = 'supervise' and o.payload->>'op' = 'end_session'
+						and o.payload->>'release' = 'true' and c.role = 'implementer'`, issue).Scan(&stop, &saved); err != nil {
+					t.Fatalf("read the claim and its queued release for %s: %v", issue, err)
+				}
+				want := int64(0)
+				if tc.holds {
+					want = stop
+				}
+				if saved != want {
+					t.Errorf("%s saved stop row = %d, want %d (queued release row %d)", issue, saved, want, stop)
+				}
+			}
+		})
+	}
+}
+
 func TestOnlyAPersonsOrTheControllersParkHoldsTheMembersBeneathIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

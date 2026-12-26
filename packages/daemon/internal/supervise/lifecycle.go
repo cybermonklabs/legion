@@ -165,6 +165,9 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 }
 
 func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
+	if errors.Is(err, ErrStartStopped) {
+		return err
+	}
 	if m.claim.Locator != nil || !slices.Contains(live, m.claim.State) {
 		if (errors.Is(err, treelifecycle.ErrCleanupReserved) || errors.Is(err, treelifecycle.ErrEpochStale) ||
 			errors.Is(err, treelifecycle.ErrLifecycleClosed) || errors.Is(err, treelifecycle.ErrLifecycleAbsent)) && m.spendStart() {

@@ -8,22 +8,57 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, op record.SuperviseOp, cutsTurn bool, reason string, except ...claim.Token) error {
-	return e.everyClaimReleasing(ctx, tx, issue, op, cutsTurn, false, reason, except...)
+type claimEndMode uint8
+
+const (
+	endClaimSession claimEndMode = iota
+	releaseClaimSession
+	stopClaimStarts
+)
+
+func claimEndFor(release, holds bool) claimEndMode {
+	switch {
+	case !release:
+		return endClaimSession
+	case !holds:
+		return releaseClaimSession
+	default:
+		return stopClaimStarts
+	}
 }
 
-func (e *Engine) everyClaimReleasing(ctx context.Context, tx pgx.Tx, issue record.Issue, op record.SuperviseOp, cutsTurn, release bool, reason string,
+func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, op record.SuperviseOp, cutsTurn bool, reason string, except ...claim.Token) error {
+	return e.endClaims(ctx, tx, issue, op, cutsTurn, endClaimSession, reason, except...)
+}
+
+func (e *Engine) endClaims(ctx context.Context, tx pgx.Tx, issue record.Issue, op record.SuperviseOp, cutsTurn bool, mode claimEndMode, reason string,
 	except ...claim.Token) error {
 	targets, err := e.claimTargets(ctx, tx, issue, except...)
 	if err != nil {
 		return err
 	}
 	for _, target := range targets {
-		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: op, Tree: issue.Tree, Role: target.role, Claim: target.token,
-			Generation: issue.Generation, Reason: reason, CutsTurn: cutsTurn, Release: release}); err != nil {
+		end := record.SuperviseRequest{Op: op, Tree: issue.Tree, Role: target.role, Claim: target.token,
+			Generation: issue.Generation, Reason: reason, CutsTurn: cutsTurn, Release: mode != endClaimSession}
+		if mode != stopClaimStarts || target.stored == "" {
+			if err := e.enqueue(ctx, tx, issue.Key, end); err != nil {
+				return err
+			}
+			continue
+		}
+		row, err := record.NewOutboxRow(issue.Key, end, e.now())
+		if err != nil {
+			return err
+		}
+		stop, err := e.store.EnqueueID(ctx, tx, row)
+		if err != nil {
+			return err
+		}
+		if err := store.RecordClaimStartStop(ctx, tx, target.stored, stop); err != nil {
 			return err
 		}
 	}
@@ -94,8 +129,9 @@ type OpenStepWorker struct {
 }
 
 type claimTarget struct {
-	role  claim.Role
-	token claim.Token
+	role   claim.Role
+	token  claim.Token
+	stored claim.Token
 }
 
 func (e *Engine) claimTargets(ctx context.Context, tx pgx.Tx, issue record.Issue, except ...claim.Token) ([]claimTarget, error) {
@@ -128,7 +164,7 @@ func (e *Engine) claimTargets(ctx context.Context, tx pgx.Tx, issue record.Issue
 		if err != nil {
 			return nil, fmt.Errorf("the claim %s of %s: %w", c.Token, issue.Key, err)
 		}
-		targets = append(targets, claimTarget{role: c.Role, token: token})
+		targets = append(targets, claimTarget{role: c.Role, token: token, stored: c.Token})
 		named[c.Token] = true
 	}
 	if !recordsSteps(issue) {

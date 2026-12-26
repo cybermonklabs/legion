@@ -59,7 +59,7 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "the claimed issue record serves the derived completionRetroReport descriptor instead of the raw retro run number"},
 	{Field: "LastStartRow", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "StoppedStartRow", Column: ColumnWithheld,
-		Reason: "the outbox row of the stop that released this claim's session, 0 for a claim no stop released: a launch held by a project pause or a pod park is refused while the claim's last start row is at or below it, so work a stop ended does not run after the issue's own resume"},
+		Reason: "the outbox row that a stop queued to release the claim, or 0 if none: it bars an older queued start or relaunch even after the issue's own resume"},
 	{Field: "Start", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "DeliveredRows", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "Locator", Column: ColumnAgents, Keys: []string{"locator"},

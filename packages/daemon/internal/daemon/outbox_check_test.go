@@ -179,6 +179,71 @@ func queuedImplementer(t *testing.T, sup *supervisor, issue record.Issue) (*supe
 	return machine, token
 }
 
+func TestAHeldStartDoesNotResumePastItsSavedStop(t *testing.T) {
+	t.Parallel()
+	const startID = 58
+	const task = "Continue the held implementation."
+	for _, tc := range []struct {
+		name    string
+		stopRow int64
+		resume  bool
+	}{
+		{"older than the stop", startID + 1, false},
+		{"at the stop", startID, false},
+		{"newer than the stop", startID - 1, true},
+		{"no stop", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Implementing, Generation: 2,
+				Status: "in_progress", DispatchStatus: "in_progress", Rank: "U"}
+			putOutboxIssue(t, pool, records, issue)
+			trees := outboxTreeStore(t, pool, issue.Tree)
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			onTheClaimsStore(sup, trees, false)
+			token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
+			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion",
+				Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued,
+				Generation: 1, ServingGeneration: 1, Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Supply the fence independently of the producer, after the supervisor has loaded the claim.
+			if tag, err := pool.Exec(ctx, `update claims set stopped_start_row = $2 where token = $1`, token, tc.stopRow); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("seed stop row %d on %s: %v (updated %d rows)", tc.stopRow, token, err, tag.RowsAffected())
+			}
+			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: trees,
+				tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now,
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+				acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + issue.Key}, nil
+				}}}
+			row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree,
+				Role: claim.RoleImplementer, Generation: 2, Task: task}, time.Now())
+			row.ID = startID
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatalf("run start row %d: %v", row.ID, err)
+			}
+			got := machine.Claim()
+			resumes := len(rt.CallsOf("Resume"))
+			if tc.resume {
+				if got.LastStartRow != startID || got.Pending == nil || got.Pending.Task != task || resumes != 1 {
+					t.Fatalf("allowed start row %d: recorded row %d, task %+v, resumes %d; want the held task and one resume",
+						startID, got.LastStartRow, got.Pending, resumes)
+				}
+				return
+			}
+			if got.LastStartRow != 0 || got.Pending != nil || resumes != 0 || len(rt.CallsOf("Spawn")) != 0 {
+				t.Fatalf("start row %d crossed saved stop row %d: recorded row %d, task accepted %t, resumes %d; want no start, task or resume",
+					startID, tc.stopRow, got.LastStartRow, got.Pending != nil, resumes)
+			}
+		})
+	}
+}
+
 func checkStart(t *testing.T, issue record.Issue, look int) record.OutboxRow {
 	t.Helper()
 	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: issue.Generation,
