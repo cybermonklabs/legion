@@ -80,9 +80,16 @@ build_tool() { # name sed-expression
 	fi
 	# build-traced-testkeys.sh names the commit of the tree it builds, so the copy needs a HEAD.
 	(cd "$copy" && git init -q . && git -c user.email=controls@legion -c user.name=controls commit -q --allow-empty -m "the copy the control builds") >/dev/null 2>&1 || true
-	"$copy/testkeys/check/trace/build-traced-testkeys.sh" "$D/$name" >"$D/$name.build.out" 2>&1 ||
+	# Both builds share one patched Go toolchain under $D/traced: the script keeps the patched copy
+	# when the Go version, the source toolchain and the patch are the same, and they are, since the
+	# two tool copies differ in one line of testkeys and in nothing of the toolchain. Patching the
+	# toolchain twice is the longest step of these controls and buys nothing.
+	mkdir -p "$D/$name"
+	"$copy/testkeys/check/trace/build-traced-testkeys.sh" "$D/traced" >"$D/$name.build.out" 2>&1 ||
 		{ say "FATAL: cannot build $name"; tail -n 20 "$D/$name.build.out"; return 1; }
-	say "$name: built $D/$name/testkeys-traced"
+	mv "$D/traced/testkeys-traced" "$D/$name/testkeys-traced" ||
+		{ say "FATAL: $name built no binary"; return 1; }
+	say "$name: built $D/$name/testkeys-traced ($(sha256sum "$D/$name/testkeys-traced" | cut -c1-12))"
 }
 build_tool control "" || exit 70
 build_tool mutant 's#r.e.Analyser, r.variant, st.inputs#r.e.Analyser, r.variant, st.pkg.ID#' || exit 70
