@@ -20,11 +20,17 @@
 # programs of the window. The one reader kept by hand is the script targets' logs, which name
 # several programs in one test and which casecap identifies no Go variant of (refmap.py).
 #
-# ONE Job per commit, with no test argument. `.bazelrc` gives `--config=ci` the test environment
-# GO_TEST_WRAP_TESTV=1, so rules_go runs each Go test binary with -test.v=test2json and its
-# test.xml holds every test and subtest it ran (measured on the probe: alertrules_test, 25 cases,
-# 19 of them subtests, with no test argument). A `-test.v` of our own would reach a script target
-# as one of its own positional arguments, which `forced-order.sh` ends with usage on.
+# No test argument. `.bazelrc` gives `--config=ci` the test environment GO_TEST_WRAP_TESTV=1, so
+# rules_go runs each Go test binary with -test.v=test2json and its test.xml holds every test and
+# subtest it ran (measured on the probe: alertrules_test, 25 cases, 19 of them subtests, with no
+# test argument). A `-test.v` of our own would reach a script target as one of its own positional
+# arguments, which `forced-order.sh` ends with usage on.
+#
+# The commit's labels are cut into chunks of at most SF_BAZEL_LABELS (400), one Job each, because
+# the runner writes them all into one argv string of its pod's command three times over and the
+# kernel refuses a single argument longer than 131072 bytes. The reference of the commit is the
+# union of what those Jobs reported, and a chunk holds whole rows of the label list, so no
+# program's targets are split between two Jobs.
 #
 # The build runner refuses a label that is no test rule, and refuses the whole Job before any test
 # runs, so one such word would cost the reference of every program of the commit. Each refusal
@@ -66,31 +72,66 @@ fi
 # A row's third column can hold something that is no Bazel label, and a row can name none at all.
 # The runner refuses such a word and makes no Job, so each is dropped here and the programs that
 # have nothing left are named; compare.py reports them incomplete, and the others still run.
+#
+# The labels of a commit do not fit in ONE Job. The runner writes every label into one argv string
+# of the command its pod runs, three times over — the test-rule loop, the `set(…)` of its rule
+# query and the `bazel test` itself (legion-remote-test.sh, `rt_cmd`) — and the kernel refuses a
+# single argument longer than 131072 bytes: the 1014 labels of f2129c8d5a47 make 192946 bytes of
+# it, and the Job of 2026-12-26T20:40:36Z died with "/usr/bin/jq: Argument list too long" before it
+# was made. So the rows are cut into chunks of at most SF_BAZEL_LABELS labels, one Job each, and
+# the reference of the commit is the union of what those Jobs reported. A chunk holds whole rows,
+# so every target of one program stays in one Job, and it keeps its own rows beside its labels: the
+# refmap of a chunk reads those rows alone and leaves every other chunk's rows as they are. 400
+# labels make 67875 bytes of that argument, half of what the kernel allows.
+cap=${SF_BAZEL_LABELS:-400}
+chunks=$W/bazel/$commit/chunks
 bad=()
-for kind in all; do
-	list=$W/bazel/$commit/labels.$kind
-	[ -s "$list" ] && continue
-	: >"$list"
+if [ ! -s "$chunks" ]; then
+	declare -A held=()
+	kind=0
+	rm -f "$W/bazel/$commit"/labels.[0-9]* "$W/bazel/$commit"/rows.[0-9]*.tsv
 	for row in "${rows[@]}"; do
 		# A tab is an IFS whitespace character, so `read` with IFS=tab collapses a run of them
 		# and a row with an empty field is read one field short: the kind of a row that names
 		# no target would arrive in the labels. The unit separator is no whitespace, so each
 		# field keeps its place, empty or not.
 		IFS=$'\x1f' read -r _ _ row_labels _ _ <<<"${row//$'\t'/$'\x1f'}"
+		good=()
 		for label in $row_labels; do
 			if [[ $label =~ ^//[A-Za-z0-9._+/-]+:[A-Za-z0-9._+/=,@~-]+$ ]]; then
-				echo "$label" >>"$list"
+				good+=("$label")
 			else
 				bad+=("$label")
 			fi
 		done
+		# A label two rows share costs the chunk nothing the second time, since the Job takes
+		# each label once: the runner refuses the same label twice with exit 64.
+		new=0
+		for label in "${good[@]}"; do [ -n "${held[$label]:-}" ] || new=$((new + 1)); done
+		if ((${#held[@]} && ${#held[@]} + new > cap)); then
+			kind=$((kind + 1))
+			held=()
+		fi
+		for label in "${good[@]}"; do
+			held[$label]=1
+			echo "$label" >>"$W/bazel/$commit/labels.$kind"
+		done
+		printf '%s\n' "$row" >>"$W/bazel/$commit/rows.$kind.tsv"
 	done
-	sort -u -o "$list" "$list"
-done
+	: >"$chunks.next"
+	for n in $(seq 0 "$kind"); do
+		[ -e "$W/bazel/$commit/labels.$n" ] || : >"$W/bazel/$commit/labels.$n"
+		sort -u -o "$W/bazel/$commit/labels.$n" "$W/bazel/$commit/labels.$n"
+		echo "$n" >>"$chunks.next"
+	done
+	mv "$chunks.next" "$chunks"
+fi
+mapfile -t kinds <"$chunks"
+((${#kinds[@]})) || { say "FATAL: $labels_file left no chunk of labels"; exit 70; }
 if ((${#bad[@]})); then
 	say "${#bad[@]} word(s) of $labels_file are no Bazel label, so no Job runs them: ${bad[*]}"
 fi
-say "$commit: ${#rows[@]} program(s), $(wc -l <"$W/bazel/$commit/labels.all") label(s) in one Job"
+say "$commit: ${#rows[@]} program(s), $(cat "$W/bazel/$commit"/labels.[0-9]* | sort -u | wc -l) label(s) in ${#kinds[@]} Job(s) of at most $cap label(s)"
 
 # leg <kind>: the Job of one kind of target, with every refused label dropped and the Job started
 # again. Writes $W/bazel/$commit/artifacts.<kind>.tar.gz, or leaves it absent.
@@ -114,21 +155,29 @@ leg() {
 		extra=()
 		log=$W/logs/bazel-$kind-$commit.$try.log
 		say "$commit $kind: Job $try over ${#labels[@]} label(s)"
+		# The runner's own words go to a file of this try's own. It writes --out only once its
+		# Job exists, so a refusal before that — "jq: Argument list too long" for a command
+		# line that does not fit — would otherwise reach the caller's log alone, and the two
+		# readings below would read a file that is not there.
 		"$runner" --owner "${SF_OWNER:-sami}" --project "${SF_PROJECT:-infra}" --ref "$commit" \
 			--deadline "${SF_BAZEL_DEADLINE:-43200}" --expect-secs "${SF_BAZEL_EXPECT:-21600}" \
 			--mem "${SF_BAZEL_MEM:-32Gi}" --work-disk "${SF_BAZEL_DISK:-64Gi}" \
-			--out "$log" --tail 40 "${extra[@]}" "${args[@]}"
+			--out "$log" --tail 40 "${extra[@]}" "${args[@]}" >"$log.runner" 2>&1
 		status=$?
-		say "$commit $kind: the Job of try $try exited $status"
-		bad_label=$(sed -nE 's#^legion-remote-test: --bazel: (//[^ ]+) is no test rule.*#\1#p' "$log" | tail -n 1)
-		if [ -n "$bad_label" ] && ((try < ${SF_BAZEL_TRIES:-25})); then
+		say "$commit $kind: the Job of try $try exited $status ($(tail -n 2 "$log.runner" | tr '\n' ' ' | cut -c1-300))"
+		bad_label=$(cat "$log" "$log.runner" 2>/dev/null |
+			sed -nE 's#^legion-remote-test: --bazel: (//[^ ]+) is no test rule.*#\1#p' | tail -n 1)
+		# A refusal of a label this list no longer holds is of an earlier try, and starting the
+		# Job again for it would drop nothing and run the same labels over.
+		if [ -n "$bad_label" ] && grep -qxF "$bad_label" "$list" && ((try < ${SF_BAZEL_TRIES:-25})); then
 			printf '%s\tthe runner refused it: no test rule of that name at this commit\n' "$bad_label" >>"$refused"
 			grep -vxF "$bad_label" "$list" >"$list.next" && mv "$list.next" "$list"
 			say "$commit $kind: dropped $bad_label, which is no test rule here; starting again"
 			try=$((try + 1))
 			continue
 		fi
-		object=$(sed -nE 's#.*--bazel: stored (gs://[^,]+/artifacts\.tar\.gz),.*#\1#p' "$log" | tail -n 1)
+		object=$(cat "$log" "$log.runner" 2>/dev/null |
+			sed -nE 's#.*--bazel: stored (gs://[^,]+/artifacts\.tar\.gz),.*#\1#p' | tail -n 1)
 		if [ -z "$object" ]; then
 			say "$commit $kind: the log names no stored artifacts, so this leg has no test log"
 			return 1
@@ -172,7 +221,7 @@ invocation() { # BEP OUT
 }
 
 failed=0
-for kind in all; do
+for kind in "${kinds[@]}"; do
 	tree=$W/bazel/$commit/tree.$kind
 	if ! leg "$kind"; then
 		say "$commit: the $kind leg made no archive; every program it would answer is incomplete"
@@ -196,18 +245,21 @@ for kind in all; do
 	configuration="bazel test --config=ci --nocache_test_results"
 	# What this gathering itself could not read. Without the file, observe of #14272's head adds
 	# an unknown item of its own and the observations are no reference.
-	: >"$W/bazel/$commit/unreadable.txt"
+	: >"$W/bazel/$commit/unreadable.$kind.txt"
 	sed -E 's/^/a label this commit has no test rule of: /' "$W/bazel/$commit/refused.$kind" \
-		>>"$W/bazel/$commit/unreadable.txt" 2>/dev/null || true
+		>>"$W/bazel/$commit/unreadable.$kind.txt" 2>/dev/null || true
 	python3 "$inventory/tools/inventory/cli.py" observe --bep "$bep" --testlogs "$testlogs" \
 		--plan "$plan" --commit "$commit" --configuration "$configuration" --role reference \
-		--unreadable "$W/bazel/$commit/unreadable.txt" \
+		--unreadable "$W/bazel/$commit/unreadable.$kind.txt" \
 		--run-id "storedfresh-${commit:0:12}" --out "$observations" \
 		>"$W/logs/observe-$kind-$commit.out" 2>&1
 	say "$commit $kind: observe exited $? over $(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(len(d["targets"]), "target(s),", len(d["unknown"]), "unknown item(s)")' "$observations" 2>/dev/null || echo "no observations")"
 	[ -s "$observations" ] || { say "$commit $kind: observe wrote nothing"; failed=$((failed + 1)); continue; }
+	# Each chunk answers its own rows and no others: a row of another chunk has its reference
+	# from that chunk's Job, and this one knows nothing of it.
 	for rows_of in go script; do
-		python3 "$here/refmap.py" --observations "$observations" --labels "$labels_file" \
+		python3 "$here/refmap.py" --observations "$observations" \
+			--labels "$W/bazel/$commit/rows.$kind.tsv" \
 			--tree "$tree" --commit "$commit" --workdir "$W" --kind "$rows_of"
 		[ $? -le 1 ] || failed=$((failed + 1))
 	done

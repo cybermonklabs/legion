@@ -131,8 +131,8 @@ $H/launch.sh arms "$RUN" 12
 # 3. Every finished program, out of the shards' stores and into one tree.
 $H/launch.sh collect "$RUN" 12 "$W"
 
-# 4. The executed reference: each commit's own test targets, run at that commit. Two Jobs a
-#    commit, since a script target reads `-test.v` as one of its own positional arguments.
+# 4. The executed reference: each commit's own test targets, run at that commit, in chunks of at
+#    most 400 labels (three Jobs at f2129c8d5a47, one after the other).
 $H/launch.sh reference "$H/labels" "$W" $(grep -v '^#' $H/commits.txt)
 
 # 5. The two programs no test target runs, from `go test -v` at each commit, in one Job.
@@ -152,7 +152,7 @@ store, and nothing of it depends on another program.
 The ten commits are checked out side by side, one worktree each, so a program moves between commits
 without a checkout and the Go build cache is shared.
 
-## Why the reference comes from Bazel, in one Job a commit
+## Why the reference comes from Bazel, in chunks of labels a commit
 
 The expected subtests are those "that an unchanged, uncached full run reports". No `--script` or
 `--go` build Job can make such a run for a program that needs a service: the runner starts
@@ -165,12 +165,27 @@ reference is `bazel test` **at each commit**, with the runner's own `--nocache_t
 (`reference.sh`). A program split into parts names every part, since a part selects its tests with
 `-test.run` and only the union over its parts is the whole list.
 
-**One Job a commit, with no test argument.** `.bazelrc` gives `--config=ci` the test environment
-`GO_TEST_WRAP_TESTV=1`, so rules_go runs each Go test binary with `-test.v=test2json` and its
-`test.xml` holds every test and subtest it ran: measured on two labels at `f2129c8d5a4` (run
+**No test argument.** `.bazelrc` gives `--config=ci` the test environment `GO_TEST_WRAP_TESTV=1`,
+so rules_go runs each Go test binary with `-test.v=test2json` and its `test.xml` holds every test
+and subtest it ran: measured on two labels at `f2129c8d5a4` (run
 `20261226T194236Z-f2129c8d5a47-49a7`), `alertrules_test` left 25 cases, 19 of them subtests, with
 no test argument given. A `-test.v` of ours would reach a script target as one of its own
 positional arguments, and `forced-order.sh` ends with usage on any `-*` it does not know.
+
+**The labels of a commit do not fit in one Job.** The runner writes every `--bazel` label into one
+argv string of the command its pod runs, three times over — the test-rule loop, the `set(…)` of its
+rule query, and the `bazel test` itself (`legion-remote-test.sh`, `rt_cmd`) — and the kernel
+refuses a single argument longer than 131072 bytes. The 1014 labels of `f2129c8d5a47` make 192946
+bytes of it, and the first Job of the whole window, at 2026-12-26T20:40:36Z, died with
+`/usr/bin/jq: Argument list too long` after 109 s, before any Job was made. So `reference.sh` cuts
+the rows into chunks of at most `SF_BAZEL_LABELS` (400, which makes 67875 bytes of that argument),
+one Job each, run one after the other so the second chunk builds against the remote cache the first
+one filled. A chunk holds whole rows, so every target of one program stays in one Job, and it keeps
+its own rows in `rows.<chunk>.tsv` beside `labels.<chunk>`: the `refmap.py` of a chunk reads those
+rows alone and leaves every other chunk's rows as they are. The reference of the commit is the
+union over its chunks. Measured on the label list of `f2129c8d5a47`: 444 rows over three chunks of
+160, 136 and 148 rows, no row in two chunks, no program split between two, and every label of a row
+in its own chunk's list.
 
 **What the run reported is read by `tools/inventory`, not by hand.** `cli.py observe` takes the
 build event file and the report of each test action and gives, for each target, its status,
@@ -188,8 +203,8 @@ column of the label list).
 The runner refuses a label that is no test rule, and refuses the whole Job before any test runs:
 the Job of 39ea9d3668e9 exited 2 at `//packages/envoy/cmd/dispatch:dispatch_basebuild`, which is
 the name of a `go_tagged_inner` binary and of no target. `reference.sh` drops each refused label,
-writes it to `refused.all`, names it in `unreadable.txt`, which `observe` records, and starts the
-Job again.
+writes it to `refused.<chunk>`, names it in `unreadable.<chunk>.txt`, which `observe` records, and
+starts the Job again.
 
 Two programs have no test target at all, and `bazel/test-inventory.sh` excludes both by name:
 `packages/envoy/alerts/check` and `packages/envoy/infra/frontdoor-tailscale/servetest`, each a
