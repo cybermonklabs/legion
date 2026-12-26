@@ -86,15 +86,31 @@ func TestThePreparationWaitRollsBackToTheSavedJoinStart(t *testing.T) {
 	execAll(t, st, `update plan_tasks set step_wait = 'preparation', step_wait_since = now(), start_reason = 'Add a preparer.',
 		step_wait_from = 'reviewing', start_task = 'Keep the saved review instructions.', start_report = 'Read the pinned input.',
 		start_pull_known = true where issue = 'LEGION-1' and task = 'a'`)
+	execAll(t, st,
+		`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		 values ('notice', 'LEGION-1', '{"kind": "task-preparation-wait", "role": "architect", "reason": "Task a needs a step that can prepare its branch."}'::jsonb, 0, now(), '')`,
+		`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		 values ('notice', 'LEGION-1', '{"kind": "task-stopped", "role": "architect", "reason": "Task a stopped."}'::jsonb, 0, now(), '')`)
+	const noticeKinds = `select payload->>'kind' from outbox where kind = 'notice' order by id`
+	if got := rowsAsText(t, st, noticeKinds); !slices.Equal(got, []string{"task-preparation-wait", "task-stopped"}) {
+		t.Fatalf("the fixture queues %v, want this release's own notice kind beside a kind the release before takes", got)
+	}
 	const savedStart = `select state || ':' || position || ':' || step_wait || ':' || step_wait_from || ':'
 		|| start_task || ':' || start_report || ':' || start_pull_known::text from plan_tasks where issue = 'LEGION-1' and task = 'a'`
 	const saved = ":reviewing:Keep the saved review instructions.:Read the pinned input.:true"
 	if got := rowsAsText(t, st, savedStart); !slices.Equal(got, []string{"running:2:preparation" + saved}) {
 		t.Fatalf("the fixture has saved start %v, want a preparation wait at step 2 with the saved instructions", got)
 	}
-	execAll(t, st, wayBackOf(t, preparationWaitVersion, "the release that waits for a preparation step"))
-	if got := rowsAsText(t, st, savedStart); !slices.Equal(got, []string{"running:2:join" + saved}) {
-		t.Fatalf("after rollback the saved start is %v, want the original instructions in a join wait at step 2", got)
+	block := wayBackOf(t, preparationWaitVersion, "the release that waits for a preparation step")
+	for run := 1; run <= 2; run++ {
+		execAll(t, st, block)
+		if got := rowsAsText(t, st, savedStart); !slices.Equal(got, []string{"running:2:join" + saved}) {
+			t.Fatalf("after run %d of the way back the saved start is %v, want the original instructions in a join wait at step 2", run, got)
+		}
+		if got := rowsAsText(t, st, noticeKinds); !slices.Equal(got, []string{"task-stopped"}) {
+			t.Fatalf("after run %d of the way back the outbox queues %v, want the task-preparation-wait row gone and task-stopped kept: "+
+				"the release before rejects this release's kind on every attempt", run, got)
+		}
 	}
 }
 

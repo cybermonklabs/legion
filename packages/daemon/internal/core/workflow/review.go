@@ -271,6 +271,27 @@ func nullOutlived(nulls int64, since, last, at core.Time) bool {
 	return nulls >= 2 && last-since >= nullMergeableFloor || at-since >= nullMergeableTellAfter
 }
 
+func (st *stepping) reportReviewed(ti int, r Report, row Row, before round, pr PullRequest, preparesForReview bool,
+	carried Handoff, ended Notice, worked StepRecord) {
+	t := st.s.Tasks[ti]
+	switch {
+	case preparesForReview:
+		st.moveOn(ti, carried, ended, worked)
+	case st.recordMergedDefects(t, row):
+		st.goesOnFailed(ti, carried, ended, worked)
+	case onMain(t) && len(namedFailed(st.s, t, row)) > 0:
+		st.returnWork(ti, 0, carried, "", ended, worked)
+	case pr.State == "" && r.Role == Reviewer && r.Commit != "" && r.Commit == readOnlyReviewHead(t):
+		if len(row.FailedTasks) > 0 {
+			st.returnWork(ti, 0, carried, "", ended, worked)
+		} else if st.approveAttestation(t, row, r.Commit) {
+			st.moveOn(ti, carried, ended, worked)
+		}
+	default:
+		st.settleRound(ti, row, before, st.at, carried, ended, worked)
+	}
+}
+
 func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, carried Handoff, ended Notice, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	r := reviewRound(st.s, t, row, at)

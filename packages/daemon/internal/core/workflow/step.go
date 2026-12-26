@@ -268,22 +268,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			}
 		}
 	case Reviewing:
-		switch {
-		case preparesForReview:
-			st.moveOn(ti, carried, ended, worked)
-		case st.recordMergedDefects(t, row):
-			st.goesOnFailed(ti, carried, ended, worked)
-		case onMain(t) && len(namedFailed(st.s, t, row)) > 0:
-			st.returnWork(ti, 0, carried, "", ended, worked)
-		case pr.State == "" && r.Role == Reviewer && r.Commit != "" && r.Commit == readOnlyReviewHead(t):
-			if len(row.FailedTasks) > 0 {
-				st.returnWork(ti, 0, carried, "", ended, worked)
-			} else if st.approveAttestation(t, row, r.Commit) {
-				st.moveOn(ti, carried, ended, worked)
-			}
-		default:
-			st.settleRound(ti, row, before, at, carried, ended, worked)
-		}
+		st.reportReviewed(ti, r, row, before, pr, preparesForReview, carried, ended, worked)
 	}
 	if stands == Retro && r.Rating != 0 {
 		st.emit(Effect{Kind: EffectRateRetro, Step: StepRecord{Task: t.ID, Place: t.At, Role: worked.Role, Claim: row.Claim,
