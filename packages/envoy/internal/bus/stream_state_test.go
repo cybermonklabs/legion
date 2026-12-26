@@ -206,8 +206,9 @@ func TestCaptureTheStreamInfoAnswerWithAHole(t *testing.T) {
 
 // The stream state SessionConsumers reads (decodeStreamState, readStreamState's decode) counts the
 // messages deleted from inside the stream, as the captured answer of the module's nats-server
-// reports them (holeFixtureFile), beside the stream's identity and its first and last sequences:
-// one deleted of three stored, the first and the last still held.
+// reports them (holeFixtureFile), beside the stream's identity, its first and last sequences, its
+// last store time and its message and byte counts: one deleted of three stored, the first and the
+// last still held.
 func TestTheStreamStateReadsItsNumberOfHoles(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("testdata", holeFixtureFile))
@@ -229,7 +230,11 @@ func TestTheStreamStateReadsItsNumberOfHoles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode the captured answer: %v", err)
 	}
-	want := sessionStreamState{id: captured.Config.Metadata[StreamIDMetadataKey], firstSeq: fixture.Stored[0], lastSeq: fixture.Stored[2], numDeleted: 1}
+	want := sessionStreamState{id: captured.Config.Metadata[StreamIDMetadataKey], firstSeq: fixture.Stored[0], lastSeq: fixture.Stored[2], numDeleted: 1,
+		lastTime: captured.State.LastTime, messages: captured.State.Msgs, bytes: captured.State.Bytes}
+	if want.lastTime.IsZero() || want.messages != 2 || want.bytes == 0 {
+		t.Fatalf("the captured answer %s holds no last store time, %d messages and %d bytes; want a time, 2 messages and some bytes", fixture.Reply, want.messages, want.bytes)
+	}
 	if state.id == "" || state != want {
 		t.Fatalf("the captured answer decodes as %+v, want %+v with the stream's identity", state, want)
 	}

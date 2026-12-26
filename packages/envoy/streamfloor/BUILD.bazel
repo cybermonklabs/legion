@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "streamfloor",
+    srcs = ["streamfloor.go"],
+    importpath = "github.com/sjawhar/envoy/streamfloor",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "streamfloor_test",
+    size = "small",
+    srcs = ["streamfloor_test.go"],
+    embed = [":streamfloor"],
+)

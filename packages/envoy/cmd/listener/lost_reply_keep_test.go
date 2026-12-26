@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -51,7 +52,7 @@ func TestAKeepWhoseAckTheDropLostAnswersTheStoredCopyAsKept(t *testing.T) {
 			got.err, time.Since(dropped), errors.Is(got.err, bus.ErrRequestLostWithConnection))
 	}
 	ctx := testwait.Context(t)
-	first, err := client.NextStoredMessage(ctx, subject, 1)
+	first, err := bustest.NextStored(ctx, client, subject, 1)
 	if err != nil {
 		t.Fatalf("read the kept lane's first copy: %v", err)
 	}
@@ -59,7 +60,7 @@ func TestAKeepWhoseAckTheDropLostAnswersTheStoredCopyAsKept(t *testing.T) {
 		t.Fatalf("the keep answered the copy at %d of event %s, want the stored copy at %d of event %s",
 			got.kept.sequence, got.kept.item.EventID, first.Sequence, item.EventID)
 	}
-	if next, err := client.NextStoredMessage(ctx, subject, first.Sequence+1); !errors.Is(err, nats.ErrMsgNotFound) {
+	if next, err := bustest.NextStored(ctx, client, subject, first.Sequence+1); !errors.Is(err, nats.ErrMsgNotFound) {
 		t.Fatalf("the kept lane holds a copy past %d (at %d, %v), want one copy", first.Sequence, next.Sequence, err)
 	}
 	t.Logf("the keep answered its own stored copy at sequence %d as kept %s after the drop", first.Sequence, time.Since(dropped))

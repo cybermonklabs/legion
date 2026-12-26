@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -238,21 +240,34 @@ func requireAnswered(t *testing.T, what string, recorder *httptest.ResponseRecor
 
 type sendCost struct {
 	frameReads, laneReads, lanePublishes atomic.Int64
+	holder                               string
+	mu                                   sync.Mutex
+	bySequence                           []uint64
 }
 
 func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 	t.Helper()
-	cost := &sendCost{}
-	agent := strconv.Quote(contracts.LegacyAgentSubject(holder))
+	cost := &sendCost{holder: contracts.LegacyAgentSubject(holder)}
+	agent := strconv.Quote(cost.holder)
 	lane := bus.KeptRoleSubject(role)
 	quotedLane := strconv.Quote(lane)
 	quotedPrefix, _ := json.Marshal(bus.KeptTopicPrefix + ">")
 	reads, err := rig.lane.Subscribe("$JS.API.STREAM.MSG.GET."+bus.Stream, func(msg *natsgo.Msg) {
+		var read struct {
+			Seq  uint64 `json:"seq"`
+			Next string `json:"next_by_subj"`
+			Last string `json:"last_by_subj"`
+		}
+		bySequence := json.Unmarshal(msg.Data, &read) == nil && read.Seq != 0 && read.Next == "" && read.Last == ""
 		switch {
 		case strings.Contains(string(msg.Data), quotedLane), strings.Contains(string(msg.Data), string(quotedPrefix)):
 			cost.laneReads.Add(1)
 		case strings.Contains(string(msg.Data), agent):
 			cost.frameReads.Add(1)
+		case bySequence:
+			cost.mu.Lock()
+			cost.bySequence = append(cost.bySequence, read.Seq)
+			cost.mu.Unlock()
 		}
 	})
 	if err != nil {
@@ -280,6 +295,16 @@ func (c *sendCost) counts(t *testing.T, rig *crashRig) (frameReads, laneReads, l
 		t.Fatalf("set a barrier behind the watch's messages: %v", err)
 	}
 	testwait.Receive(t, "the watch's handlers to count every message the flush brought", handled)
+	c.mu.Lock()
+	read := c.bySequence
+	c.bySequence = nil
+	c.mu.Unlock()
+	for _, seq := range read {
+		stored, err := rig.harness.client.StoredMessageAt(testwait.Context(t), seq)
+		if err == nil && stored.Subject == c.holder {
+			c.frameReads.Add(1)
+		}
+	}
 	return c.frameReads.Load(), c.laneReads.Load(), c.lanePublishes.Load()
 }
 
@@ -294,7 +319,7 @@ func countStoredMatching(t *testing.T, rig *crashRig, subject string, matches fu
 	t.Helper()
 	count := 0
 	for next := uint64(1); ; {
-		stored, err := rig.harness.client.NextStoredMessage(testwait.Context(t), subject, next)
+		stored, err := bustest.NextStored(testwait.Context(t), rig.harness.client, subject, next)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			return count
 		}

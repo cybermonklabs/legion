@@ -16,6 +16,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,17 +28,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// keptCopies is every copy the stream holds on role's kept lane, in the order the drain walks
-// them: from the lane's first sequence on, one NextStoredMessage per copy, which is the read the
-// listener's handover makes (cmd/listener/role_keep.go, walkKeptRole). The drain reads the lane
-// by stream sequence and not by who wrote it, so a copy Dispatch's outbox kept is read here
-// exactly as one the listener kept.
 func keptCopies(t *testing.T, client *bus.Client, role string) []contracts.Envelope {
 	t.Helper()
 	ctx := testwait.Context(t)
 	var copies []contracts.Envelope
 	for seq := uint64(1); ; {
-		stored, err := client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), seq)
+		stored, err := bustest.NextStored(ctx, client, bus.KeptRoleSubject(role), seq)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			return copies
 		}

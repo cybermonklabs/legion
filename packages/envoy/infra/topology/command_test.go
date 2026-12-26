@@ -136,6 +136,8 @@ func madeLines() []string {
 		"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
 		"made stream ENVOY_CI_RECEIPTS",
 		"made consumer dispatch-ci-receipts on stream ENVOY_CI_RECEIPTS",
+		"made stream ENVOY_KEPT_NOTICES",
+		"made consumer dispatch-kept-notices on stream ENVOY_KEPT_NOTICES",
 	}
 }
 
@@ -204,6 +206,8 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 		"consumer dispatch-ci on stream ENVOY_CI_COPIES is missing",
 		"stream ENVOY_CI_RECEIPTS is missing",
 		"consumer dispatch-ci-receipts on stream ENVOY_CI_RECEIPTS is missing",
+		"stream ENVOY_KEPT_NOTICES is missing",
+		"consumer dispatch-kept-notices on stream ENVOY_KEPT_NOTICES is missing",
 	}, lines(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t), "check must not send a create, update or delete")

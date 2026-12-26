@@ -35,6 +35,8 @@ var madeLines = []string{
 	"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
 	"made stream ENVOY_CI_RECEIPTS",
 	"made consumer dispatch-ci-receipts on stream ENVOY_CI_RECEIPTS",
+	"made stream ENVOY_KEPT_NOTICES",
+	"made consumer dispatch-kept-notices on stream ENVOY_KEPT_NOTICES",
 }
 
 func TestTopologyCommandsOnARealHub(t *testing.T) {
@@ -236,6 +238,17 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.True(t, got.DenyDelete)
 			require.False(t, got.AllowMsgTTL)
 		}},
+		{"ENVOY_KEPT_NOTICES", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"envoy.kept.notices.>"}, got.Subjects)
+			require.Equal(t, nats.LimitsPolicy, got.Retention)
+			require.Equal(t, nats.DiscardNew, got.Discard)
+			require.Equal(t, nats.FileStorage, got.Storage)
+			require.Equal(t, 72*time.Hour, got.MaxAge)
+			require.Equal(t, 72*time.Hour, got.Duplicates)
+			require.Positive(t, got.MaxBytes)
+			require.Positive(t, got.MaxMsgs)
+			require.True(t, got.DenyDelete)
+		}},
 	}
 	var names []string
 	for _, stream := range streams {
@@ -243,10 +256,11 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 	}
 	require.ElementsMatch(t, names, declared, "the streams topology.Declared() names")
 	require.Equal(t, map[string][]string{
-		"ENVOY_CI_EVENTS":   {"clickhouse-ci"},
-		"ENVOY_CI_COPIES":   {"dispatch-ci"},
-		"ENVOY_CI_RECEIPTS": {"dispatch-ci-receipts"},
-		intakeStream:        {githubDurable, slackDurable},
+		"ENVOY_CI_EVENTS":    {"clickhouse-ci"},
+		"ENVOY_CI_COPIES":    {"dispatch-ci"},
+		"ENVOY_CI_RECEIPTS":  {"dispatch-ci-receipts"},
+		"ENVOY_KEPT_NOTICES": {"dispatch-kept-notices"},
+		intakeStream:         {githubDurable, slackDurable},
 	}, durables, "the durables topology.Declared() names")
 
 	reader := h.open(t, service("jsread"))
@@ -255,7 +269,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 		t.Run(stream.name, func(t *testing.T) {
 			probe := reader
 			if stream.name == intakeStream || stream.name == bodyStream ||
-				stream.name == "ENVOY_CI_COPIES" || stream.name == "ENVOY_CI_RECEIPTS" {
+				stream.name == "ENVOY_CI_COPIES" || stream.name == "ENVOY_CI_RECEIPTS" || stream.name == "ENVOY_KEPT_NOTICES" {
 				probe = admin
 			}
 			got := probe.stream(t, stream.name)

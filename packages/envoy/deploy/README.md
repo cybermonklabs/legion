@@ -508,6 +508,16 @@ refuses the nkey (`nats: nkeys not supported by the server`) instead of connecti
 3. Before allowing new copies, check that no old Dispatch pod is pulling `ENVOY_NOTIFICATIONS.dispatch-ci` and that its pending records are no longer needed. The hub operator can then retire that old consumer under the normal hold procedure. Do not delete `ENVOY_CI_COPIES.dispatch-ci`.
 4. Run the activation gate. Enable copying only after it passes, then check that a real GitHub delivery advances the copy consumer's acknowledgement floor and Dispatch's applied counter. Keep polling on if either observation is missing.
 
+### Rolling out the kept-notices stream
+
+1. Run the topology Job (`envoy-infra topology apply`) at this release, so `ENVOY_KEPT_NOTICES` and its durable `dispatch-kept-notices` exist before any listener that publishes there rolls. Check with `envoy-infra topology check`.
+2. Install the broker grants of this release: listener users publish `envoy.kept.notices.>`, and Dispatch's user holds the durable's info, create, next and acknowledgement calls.
+3. Roll the shared listeners: the hub's session listener, the webhook listener and the listener beside Dispatch. Each stores an expiry notice on its old subject and on the new stream, and a given-up notice on the new stream alone. While the stream is missing a listener stores the notice nowhere, keeps the copy or leaves the lane's cursor before the stretch, counts `envoy_role_kept_notices_unavailable_total` and writes the notice once the stream exists. Watch `envoy_role_kept_given_up_capped_total` for the first hour: each listener's given-up budget starts empty and refills at 33.3 notices a minute, so a first pass over many lanes that hold an unended copy shows there. A refused give-up leaves the lane's cursor before its stretch, and a later pass gives it up.
+4. Roll Dispatch. It takes the durable from the stream's first message; an expiry notice the previous release already recorded from the old subject records nothing again.
+5. Do not roll a shared listener back past this release while this Dispatch runs: an older listener writes no notice Dispatch reads.
+
+After a whole-store loss the same order holds: the topology Job makes the stream again, empty, with its durable; until then listeners store no notice there and retry. Dispatch makes the durable from its row if the Job made the stream without it.
+
 ### Per-message expiry
 
 GitHub CI copies and receipts use their own stream age limits. Leave per-message expiry off for that rollout.

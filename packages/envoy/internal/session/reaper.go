@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/streamfloor"
 )
 
 const (
@@ -26,6 +27,7 @@ type SessionReaper struct {
 	Known               *KnownSessions
 	KnownWrites         bus.Sent
 	DeleteConsumer      func(ctx context.Context, sessionID string)
+	FloorBounds         streamfloor.Bounds
 }
 
 type goneCandidate struct {
@@ -210,44 +212,38 @@ func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID s
 	if reaper.Client == nil || stream.LastSeq == 0 || lastSeen <= 0 {
 		return 0, false
 	}
+	readCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	from, _, err := reaper.Client.SequenceAt(readCtx, time.UnixMilli(lastSeen).Add(time.Nanosecond))
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return 0, false
+	}
+	if err != nil {
+		return 0, true
+	}
+	floor, err := reaper.Client.CachedReadFloor(readCtx, reaper.FloorBounds)
+	if err != nil {
+		return 0, true
+	}
+	if !floor.Admits(from) {
+		from, bounded = floor.Seq, true
+	}
 	for _, subject := range contracts.TopicForms(contracts.LegacyAgentSubject(sessionID)) {
-		stored, partial := reaper.storedOnAfter(ctx, subject, lastSeen, stream, deadline)
+		walk := &storedWalk{reaper: reaper, subject: subject, floor: floor, last: stream.LastSeq, deadline: deadline}
+		stored, partial := walk.count(ctx, from)
 		count += stored
 		if partial {
 			return count, true
 		}
 	}
-	return count, false
-}
-
-func (reaper SessionReaper) storedOnAfter(ctx context.Context, subject string, lastSeen int64, stream nats.StreamState, deadline time.Time) (count int, bounded bool) {
-	walk := &storedWalk{
-		reaper:   reaper,
-		subject:  subject,
-		after:    time.UnixMilli(lastSeen),
-		stream:   stream,
-		deadline: deadline,
-	}
-	first, outcome := walk.firstAfter(ctx)
-	if outcome != storedFound {
-		return 0, outcome != storedNone
-	}
-	for seq := first; seq <= stream.LastSeq; {
-		stored, outcome := walk.next(ctx, seq)
-		if outcome != storedFound {
-			return count, outcome == storedStopped
-		}
-		count++
-		seq = stored.Sequence + 1
-	}
-	return count, false
+	return count, bounded
 }
 
 type storedWalk struct {
 	reaper   SessionReaper
 	subject  string
-	after    time.Time
-	stream   nats.StreamState
+	floor    streamfloor.Floor
+	last     uint64
 	deadline time.Time
 	reads    int
 }
@@ -260,6 +256,18 @@ const (
 	storedStopped
 )
 
+func (w *storedWalk) count(ctx context.Context, from uint64) (count int, partial bool) {
+	for seq := from; seq <= w.last; {
+		stored, outcome := w.next(ctx, seq)
+		if outcome != storedFound {
+			return count, outcome == storedStopped
+		}
+		count++
+		seq = stored.Sequence + 1
+	}
+	return count, false
+}
+
 func (w *storedWalk) next(ctx context.Context, seq uint64) (bus.StoredMessage, storedOutcome) {
 	if w.reads >= reapStoredMessageCap || time.Now().After(w.deadline) || ctx.Err() != nil {
 		return bus.StoredMessage{}, storedStopped
@@ -267,54 +275,14 @@ func (w *storedWalk) next(ctx context.Context, seq uint64) (bus.StoredMessage, s
 	w.reads++
 	readCtx, cancel := context.WithDeadline(ctx, w.deadline)
 	defer cancel()
-	stored, err := w.reaper.Client.NextStoredMessage(readCtx, w.subject, seq)
+	stored, err := w.reaper.Client.NextStoredMessageAbove(readCtx, w.floor, w.subject, seq)
 	switch {
 	case errors.Is(err, nats.ErrMsgNotFound):
 		return bus.StoredMessage{}, storedNone
 	case err != nil:
 		return bus.StoredMessage{}, storedStopped
-	case stored.Sequence > w.stream.LastSeq:
+	case stored.Sequence > w.last:
 		return bus.StoredMessage{}, storedNone
 	}
 	return stored, storedFound
-}
-
-func (w *storedWalk) firstAfter(ctx context.Context) (uint64, storedOutcome) {
-	lo, stride := w.stream.FirstSeq, uint64(1)
-	var hi uint64
-	for hi == 0 {
-		if lo > w.stream.LastSeq {
-			return lo, storedFound
-		}
-		seq := w.stream.LastSeq
-		if gap := w.stream.LastSeq - lo; stride-1 < gap {
-			seq = lo + stride - 1
-		}
-		stored, outcome := w.next(ctx, seq)
-		switch {
-		case outcome == storedStopped:
-			return 0, storedStopped
-		case outcome == storedNone || stored.Time.After(w.after):
-			if seq == lo {
-				return lo, storedFound
-			}
-			hi = seq
-		default:
-			lo = stored.Sequence + 1
-			stride *= 2
-		}
-	}
-	for lo < hi {
-		mid := lo + (hi-lo)/2
-		stored, outcome := w.next(ctx, mid)
-		switch {
-		case outcome == storedStopped:
-			return 0, storedStopped
-		case outcome == storedNone || stored.Time.After(w.after):
-			hi = mid
-		default:
-			lo = stored.Sequence + 1
-		}
-	}
-	return lo, storedFound
 }

@@ -1560,35 +1560,66 @@ restart, a rolling deploy - is picked up by a sweep every five minutes, which ha
 that holds copies after its cursor, whether the role has a live holder, a holder that is not live
 or no claim at all. Each listener sweeps at a phase of its own in each five minutes of the clock,
 read from a hash of its host name (in Kubernetes, the pod's name), so its first sweep comes within
-five minutes of its start and two listeners started together do not sweep together. A sweep's
-pass walks the kept copies of every role from where its last completed pass left off. It reads
-the stream's newest sequence as a common bound, then reads the default and keep-time copy
-families through that bound with separate filters, and the head and cursor of each lane it finds.
-An empty copy family costs no stored-message read. Only the stream leader answers these reads. Each
-read loads the file-store block that holds its message. Reading the head of every lane across the
-stream's 72 hours would load about the whole stream into the leader's memory. The next pass
-starts at the oldest copy whose cursor has not passed it or whose lane head the sweep could not
-read, and that the stream still holds. A copy at the stream's 72-hour age limit can leave between
-the walk and its lane's head read and then read as past its lane's cursor, so a pass in which a
-lane holds the walk reads the stream's first sequence once, after its last lane-head read; no copy
-below it holds the walk, whatever its lane's cursor says, since it left at its age, no handover can
-end it, and a walk held at it would start again at the stream's oldest kept copies. If no copy
-holds the walk, the next pass starts after the last copy it walked. A copy waiting inside
-its keep window keeps the walk about that window and one interval behind the stream's end. The
-first pass of a listener process walks every kept copy the stream holds. So does a pass that reads
-a stream identity other than the last
-(`envoy_stream_id`), since a stream created again numbers its messages from 1; a pass that reads no
-identity; and a pass that reads back the newest message any completed pass since the last reset
-rested on - a copy a pass set the walk start by, or a drain cursor a lane-head read returned that
-found a walked copy finished (one read, near the stream's end unless a lane holds the walk far
-back) - and finds the stream no longer holds it at its sequence with its stored time, as a stream
-restored from an older snapshot under the same identity between two passes does, and as a stream
-does once that message left at its age (the last two at WARN). Before the walk, a pass checks the
-stream identity and can read back a prior pass's mark even when the kept prefix is empty. A
-restore during the pass can still leave a copy the loop does not walk again.
+five minutes of its start and two listeners started together do not sweep together. A filtered
+stored-message read (`next_by_subj`) loads every block from its start to its next match under the
+stream's read lock, and every publish to the stream waits behind it, so no read of a pass starts
+at the oldest copy a lane holds (`keptRoleSweep`). A pass reads one filter,
+`notifications.envoy.kept.>`, only from the sequence after the one the last completed pass read
+through to the last kept message, paced by what each read cost: a read answered at the kept
+message right after its start goes on at once, one that jumped further than 1/300 of the stream
+from the floor to the last kept message makes the next wait on the listener's read pacer (one read
+every 200 ms, shared with the stretch reads and the drains), and one over one second ends the walk
+at its answer and holds the pacer 4 s; a pass that cannot read the floor does not walk. A pass
+holds each copy no lane's cursor has
+passed by its exact sequence, or as a lane's open stretch. A completed pass writes that state on
+`notifications.envoy.kept.sweep` (`bus.KeptSweepStart`) when it changed, or five minutes after
+the listener's last write. A listener's first pass takes that record when the stream has the
+record's identity and still holds at its `through` the message the record names, with its store
+time; with no usable record it lists the kept lanes from the stream's per-subject index (a
+filtered `STREAM.INFO`, which loads no block) and holds each as an unseen stretch, and so does a
+pass whose start lies below the read floor (`streamfloor`, the later of the stream's
+newest 4 h and newest 300 MB), which logs `skipped_walk_below_floor`. A pass that reads another
+stream identity, sequences that went back, or a `through` the stream no longer holds starts again
+the same way. Each pass then spends at most 300 paced reads on the open stretches: an unseen
+lane's last copy and cursor, then copies by subject, never from below the read floor; the first
+read over one second ends that pass's stretch reads. A lane's stored cursor moves only in one step
+(`roleKeepLaneCursor.advance`) that first stores one notice on
+`envoy.kept.notices.given-up.<role>` of `ENVOY_KEPT_NOTICES` of every sequence from one past the
+cursor that no evidence covers, and only then writes the cursor by compare-and-set, naming the
+notice. Three kinds of evidence count: the walk read the copy there and ended or forwarded it; a
+read by the lane's subject from at or below the sequence answered a later copy or none, and the
+stream's first sequence, read after that read, was at or below where it started; or the sweep's
+coverage, from its base through the sequence it read through, where the sweep holds no named copy
+or open stretch of the lane at or below the sequence. The base is the stream's first sequence read
+after the listing or walk that began the coverage, raised when a later listing or walk found the
+first sequence past where it started, and the record carries it (`bus.KeptSweepStart.Base`).
+Nothing else counts: not a stretch below the stream's first sequence, not a lane no listing named,
+not a named copy the stream no longer answers. So a drain whose read would start below the read
+floor or below the stream's first sequence gives up from past its cursor to below the floor or the
+next copy the sweep named, a named copy the stream no longer holds is given up at its sequence, and
+a copy found past a stretch no evidence covers is handled only after a notice of that stretch. Each
+notice names its `reason`: `below_floor`, `below_base` or `missing`. A stretch the coverage shows
+holds no copy gets no notice; the cursor moves past it alone (`listener kept role drain passed a
+stretch it could not read that the sweep proves holds no copy of the lane, with no notice`). A named
+copy leaves the sweep's state only when the cursor passes it, so a pass hands a lane whose held copy
+or stretch lies past its cursor to a drain even when the lane holds no copy. A pass whose read of a
+stretch answered a copy past where the read started reads the stream's first sequence after its
+stretch reads, and keeps that lane's stretch as it was before them when the first sequence lies
+past that start. A drain whose lane's next copy waits moves the cursor, when it names no claim of
+that copy, to just below that copy, so a floor that moves up to the copy gives up no new stretch
+before it in each later drain. A listener stores at most 2,000 notices an hour
+(`topology.KeptGivenUpPerHour`, a token bucket empty at the listener's start and holding at most an
+hour's, which also sizes `ENVOY_KEPT_NOTICES`):
+a give-up past it stores nothing, ends the walk with the cursor before the stretch, counts on
+`envoy_role_kept_given_up_capped_total`, and the lane's next walk gives the stretch up. The bucket
+holds `keptGivenUpStartTokens`, 0, at a listener's start, the one place that value is named, and
+refills at 33.3 a minute, so a lane whose cursor lies below the sweep's base or the read floor
+waits for a token before its next delivery: under about two minutes at the measured arrival rate of
+copies on the kept lanes, about 61 an hour.
 `envoy_role_kept_sweep_walked_total` counts the copies the walks read, and
-`envoy_role_kept_sweep_hold_age_seconds` is the age of the copy the next walk starts at, 0 when none
-holds it back; a pass held at a copy an hour past the end of its keep, and never under two hours
+`envoy_role_kept_sweep_hold_age_seconds` is the age of the oldest copy the sweep holds that the
+stream still holds at or past its first sequence, 0 when it holds none; a pass that holds a copy an
+hour past the end of its keep, and never under two hours
 old, names the role whose lane holds it at WARN (`listener kept role sweep's walk is held back at a
 copy two hours old or older`, with the copy's `keep_window`).
 `envoy_role_kept_sweep_passes_total` counts the passes that completed, each one whose walk read
@@ -2283,31 +2314,43 @@ and where it had taken over another walk's forward claim or its own forward may 
 stored, the cursor it writes names the copy as one whose forward may have reached the holder
 (`forward_unconfirmed` on the drain cursor, `bus.KeptRoleCursor`), which the next walk reads as
 a forward's claim, so the notice still says so.
-The subject lies under the listener's own kept
-lane. So only a NATS user whose grant publishes every notification topic writes it: `Listener`,
-`Dispatch` (its envoy-listener runs beside envoy-dispatch), and the legacy `ListenerHost` and
-`Host` sets built on the listener's (`natsgrant/natsgrant.go`). Dispatch reads it with the
-stream's stored-message read its grant holds; `ListenerHost` and `Host` also subscribe every
-notification topic, so they receive it. No session's own set (`Session`, `SessionPattern`) can
-read it: no consumer filter takes it, no session may register an interest reaching it, those sets
-hold no stream read, and the publish route refuses it. A legacy host's sessions that share its
-`Host` user share that user's reach. Dispatch's outbox reads the notices from the stream every
-30 seconds, and after every scan, with the stored-message read it already holds
-(`readKeptExpiries`). Its cursor in `outbox_kept_expiry_cursor` names the stream it counts in by
-the stream's identity (`bus.StreamIDMetadataKey`), which the outbox reads at most every 30
-seconds: a stream created again numbers its notices below a cursor of the one before it, so the
-outbox sets such a cursor back to the new stream's start, with one Error line, and reads its
-notices from the first. It passes over a notice whose role is no valid role name, that was stored
-on another role's expiry subject, whose event was never routed to that role, or that does not
-name that event's copy: the notice's sequence is not below its own; the role's kept lane holds a
-message there that no read can decode, or another copy than Dispatch's copy of that event under
-the notice's dedupe key; or the lane holds nothing there, and the sequence is at or past the
-first message the stream still holds, so the stream's retention did not remove a copy there: the
-stream removes kept-lane messages oldest first by their age alone, since it discards new messages at
-its byte limit and, under interest retention, the retention durable (`keep-to-max-age-g<stream
-generation>`) covers `notifications.envoy.kept.>`, so no acknowledgement removes one mid-stream; and
-this assumes it has no per-subject limit, which would remove older messages mid-stream. A
-passed-over notice writes no row, so nothing is kept again and nothing is recorded undelivered.
+The listener stores each notice twice in this release: on `notifications.envoy.kept.expired.<role>`
+of the notification stream, which the Dispatch release before the kept-notices stream reads, and
+on `envoy.kept.notices.expired.<role>` of `ENVOY_KEPT_NOTICES`, under one message id. That stream
+holds the listeners' kept notices alone: expiry notices and given-up notices
+(`envoy.kept.notices.given-up.<role>`, `bus.KeptLaneGivenUp`), for 72 hours, with limits retention,
+DiscardNew, three copies, a byte limit and a message limit sized so that ten times the measured
+expiry notices and the listeners' given-up cap fill half of each (`topology/kept_notices.go`). The
+topology Job makes the stream and Dispatch's durable `dispatch-kept-notices` from that row; no
+listener makes it. A notice the stream does not store because the hub holds no such stream fails
+with `bus.ErrKeptNoticesUnavailable` and is stored nowhere else: the listener keeps the copy, or
+ends the lane's walk with its cursor before the stretch, counts a given-up notice on
+`envoy_role_kept_notices_unavailable_total`, logs a WARN line for the first such refusal since the
+last given-up notice it stored, and writes the notice again on a later walk. Only listener grants
+publish on the stream, and only Dispatch's grant holds its durable's
+calls (`natsgrant/kept_notices.go`). Dispatch's outbox takes the notices from its durable every 30
+seconds and after every scan (`takeKeptNotices`), at most 20 at a time and never by subject, so a
+rare notice walks no block of `ENVOY_NOTIFICATIONS`: the stream is its own store, and every message
+on it is a notice. It acknowledges each notice only after the holder transaction that records it
+commits, so a notice whose acknowledgement was lost, or whose process stopped before it, comes again
+after the durable's AckWait, and a second record of it writes nothing. A notice the pass took and
+did not record, because the publisher hold is another process's, the record failed or the pass ran
+out of time, it gives back to the durable at once (a negative acknowledgement), so the next pass,
+its own or the new holder's, takes it again. A durable the stream lacks,
+as after the topology Job recreated a lost stream without it, Dispatch makes from the row
+(`bus.Client.EnsureKeptNoticesDurable`); it starts at the stream's first message. It passes over an
+expiry notice whose role is no valid role name, that was stored on another role's expiry subject,
+whose event was never routed to that role, or that does not name that event's copy: the notice's
+sequence is past the notification stream's last; the message there, read by its sequence, is on
+none of the role's kept lanes; it holds a message no read can decode, or another copy than
+Dispatch's copy of that event under the notice's dedupe key; or the lane holds nothing there, and
+the sequence is at or past the first message the stream still holds, so the stream's retention did
+not remove a copy there: the stream removes kept-lane messages oldest first by their age alone,
+since it discards new messages at its byte limit and, under interest retention, the retention
+durable (`keep-to-max-age-g<stream generation>`) covers `notifications.envoy.kept.>`, so no
+acknowledgement removes one mid-stream; and this assumes it has no per-subject limit, which would
+remove older messages mid-stream. A passed-over notice writes no row, so nothing is kept again and
+nothing is recorded undelivered.
 It records each other notice in `outbox_role_copy_expiries`, keyed by the event, the role and
 the attempt, which is the outbox's own next attempt for that pair (the notice's own attempt is
 logged), so a repeated notice reopens the event's delivery to that role once. It then keeps the
@@ -2340,6 +2383,32 @@ several lists, each at most 50 events and 16,000 UTF-16 units, so no block of th
 the writer's 32,000-unit block bound. A reference over 4,096 units, which only a document kept
 from before the name bound can have, is named by the document's id and the reference's length
 instead. Only the publisher hold's holder records a notice, claims an expiry or posts a window.
+A given-up notice gets no expiry notice for any copy its stretch held, so the outbox records each
+one as a row of `outbox_role_given_up_notes`: the role, the lane's keep time, the notice's reason,
+the stretch's sequences, the store times of its first and last messages read at their sequences
+when the notification stream still holds them, never the copies themselves, and whether a forward
+of a copy there had begun unconfirmed. The row is unique by the stretch, so a notice delivered
+again writes none. It passes over a notice whose role is no valid role name, that was stored on
+another role's given-up subject, that names no stream, a reason no drain gives (`below_floor`,
+`below_base`, `missing`), no stretch, or, for `below_floor`, no stretch below its floor. A notice
+of a stream identity that no longer holds the role's kept lanes, written before that stream was
+replaced, is recorded under its own stream id and told to the holder: the row's `replaced_stream`
+is set, it carries no store times, since no message of the live stream lies at its sequences, and
+its line says the copies went with the stream when it was replaced. Once the role has a live holder
+the outbox posts that session one direct message (`model.SystemMessage` with a `Target`, delivery
+`btw`) as the same system actor, naming every unposted row of the role, at most 50 in one message,
+each with its lane
+and time range: a `below_floor` stretch lay too far back in the stream to read, and a `below_base`
+or `missing` one may have held copies or none. The message says to read the events routed to the
+role in each range from the event store's public views a session's `tq sql` login reads
+(`events.github_deliveries_public`, `events.ci_runs_public`, `events.ci_jobs_public`), not from
+GitHub (`postGivenUpNotes`). The
+message's id derives from the role and the rows it names, so a post made again after a crash writes
+no second message. A role with no live holder, or whose holder cannot be read, waits 30 seconds
+before its holder is read again, doubling with each read to at most 10 minutes; a post that fails
+backs off as a window's does. A row no live holder took within 72 hours (`outbox.GivenUpNoteLife`)
+leaves the pass and is deleted, counted on `envoy_dispatch_outbox_given_up_notes_expired_total` with
+one WARN line per role.
 Each write that may append a `role.undelivered` record - a notice's record, and a record of a
 copy that cannot be kept again - is one holder transaction: it reads the hold's row first with
 no lock, and locks it for share only as its last statement before the commit, rolling back when

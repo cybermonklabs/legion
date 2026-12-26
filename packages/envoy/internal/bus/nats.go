@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/streamfloor"
 )
 
 type ConnectOption interface{ apply(*connectOpts) }
@@ -375,6 +376,8 @@ type Client struct {
 	afterPublishTransport       func(topic string, jetStream bool)
 	closedHook                  func()
 	closeSettleBound            time.Duration
+	readFloors                  streamfloor.Cache
+	ciReadFloorBounds           streamfloor.Bounds
 	mu                          sync.Mutex
 
 	eventWork         sync.WaitGroup

@@ -266,6 +266,9 @@ func setupPublishTestClientOn(t *testing.T, uri string, options ...bus.ConnectOp
 		t.Fatalf("failed to connect bus: %v", err)
 	}
 	bustest.Fixture(client.Conn)
+	if err := bustest.ProvisionKeptNotices(client.JS(), 1); err != nil {
+		t.Fatalf("provision the kept-notices stream: %v", err)
+	}
 	t.Cleanup(func() { bustest.Close(t, client) })
 	return client
 }
@@ -3180,6 +3183,9 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		now = sessionClock.Now
 	}
 	bustest.Fixture(client.Conn)
+	if err := bustest.ProvisionKeptNotices(client.JS(), 1); err != nil && !errors.Is(err, bus.ErrPublishDenied) {
+		t.Fatalf("provision the kept-notices stream: %v", err)
+	}
 	registry, err := store.Open(t.Context(), bustest.Fixture(interests), append([]store.OpenOption{store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithClock(now)}, stores...)...)
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
@@ -3206,35 +3212,40 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		}
 	})
 	deliveryConfig := listenerDeliveryHandlerConfig{
-		client:                client,
-		forwardRole:           startRoleForward(client, clock.Real()),
-		registry:              registry,
-		sessions:              sessions,
-		machineID:             "test-machine",
-		dedupeCache:           dedupeCache,
-		attemptCache:          attemptCache,
-		logger:                logging.NewWithWriter("test", logs),
-		messagesReceived:      met.NewCounter("test_messages_received", "test"),
-		messagesDelivered:     met.NewCounter("test_messages_delivered", "test"),
-		messagesNAKed:         met.NewCounter("test_messages_naked", "test"),
-		deliveryDuration:      met.NewHistogram("test_delivery_duration", "test", metrics.DefaultBuckets),
-		roleKeptExpired:       met.NewCounter("test_role_kept_expired", "test"),
-		roleDeadLetters:       met.NewCounter("test_role_dead_letters", "test"),
-		roleReceipts:          met.NewCounter("test_role_receipts", "test"),
-		roleKeptExpiryNotices: met.NewCounter("test_role_kept_expiry_notices", "test"),
-		roleKeptUndecodable:   met.NewCounter("test_role_kept_undecodable", "test"),
-		roleKeptSweepWalked:   met.NewCounter("test_role_kept_sweep_walked", "test"),
-		roleKeptSweepPasses:   met.NewCounter("test_role_kept_sweep_passes", "test"),
-		roleKeptSweepHoldAge:  met.NewGauge("test_role_kept_sweep_hold_age", "test"),
-		publishDeadLetter:     client.PublishStoredAs,
-		publishExpiryNotice:   client.PublishKeptCopyExpiry,
-		keepPublish:           client.PublishStoredAckKeptFor,
-		deferredUnplaceable:   newUnplaceableDeferrals(0),
-		roleKeepDrains:        newRoleKeepGuards(),
-		followedWakes:         &followedWakeMemo{},
-		now:                   time.Now,
-		takeoverFaults:        &takeoverFaultHooks{},
-		handoffGiveUpWindow:   legionHandoffGiveUpWindow,
+		client:                      client,
+		forwardRole:                 startRoleForward(client, clock.Real()),
+		registry:                    registry,
+		sessions:                    sessions,
+		machineID:                   "test-machine",
+		dedupeCache:                 dedupeCache,
+		attemptCache:                attemptCache,
+		logger:                      logging.NewWithWriter("test", logs),
+		messagesReceived:            met.NewCounter("test_messages_received", "test"),
+		messagesDelivered:           met.NewCounter("test_messages_delivered", "test"),
+		messagesNAKed:               met.NewCounter("test_messages_naked", "test"),
+		deliveryDuration:            met.NewHistogram("test_delivery_duration", "test", metrics.DefaultBuckets),
+		roleKeptExpired:             met.NewCounter("test_role_kept_expired", "test"),
+		roleDeadLetters:             met.NewCounter("test_role_dead_letters", "test"),
+		roleReceipts:                met.NewCounter("test_role_receipts", "test"),
+		roleKeptExpiryNotices:       met.NewCounter("test_role_kept_expiry_notices", "test"),
+		roleKeptUndecodable:         met.NewCounter("test_role_kept_undecodable", "test"),
+		roleKeptSweepWalked:         met.NewCounter("test_role_kept_sweep_walked", "test"),
+		roleKeptSweepPasses:         met.NewCounter("test_role_kept_sweep_passes", "test"),
+		roleKeptSweepRecordFailures: met.NewCounter("test_role_kept_sweep_record_failures", "test"),
+		roleKeptSweepStretchReads:   met.NewCounter("test_role_kept_sweep_stretch_reads", "test"),
+		roleKeptSweepFloorGaveUp:    met.NewCounter("test_role_kept_sweep_floor_gave_up", "test"),
+		takeoverFloorGaveUp:         met.NewCounter("test_takeover_floor_gave_up", "test"),
+		roleKeptSweepHoldAge:        met.NewGauge("test_role_kept_sweep_hold_age", "test"),
+		keptIndex:                   newKeptLaneIndex(),
+		publishDeadLetter:           client.PublishStoredAs,
+		publishExpiryNotice:         client.PublishKeptCopyExpiry,
+		keepPublish:                 client.PublishStoredAckKeptFor,
+		deferredUnplaceable:         newUnplaceableDeferrals(0),
+		roleKeepDrains:              newRoleKeepGuards(),
+		followedWakes:               &followedWakeMemo{},
+		now:                         time.Now,
+		takeoverFaults:              &takeoverFaultHooks{},
+		handoffGiveUpWindow:         legionHandoffGiveUpWindow,
 		consumerGrant: answeredBy(func(ctx context.Context) (bool, error) {
 			err := client.ProbeConsumerCalls(ctx)
 			return err == nil, err

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -76,10 +77,15 @@ func newHourRig(t *testing.T) *hourRig {
 
 func newHourRigOn(t *testing.T, uri string, options ...bus.ConnectOption) *hourRig {
 	t.Helper()
-	rig := &hourRig{t: t, uri: uri, ctx: testwait.Context(t), sessionClock: clocktest.New(time.Now())}
+	return newHourRigEach(t, [2]string{uri, uri}, options...)
+}
+
+func newHourRigEach(t *testing.T, uris [2]string, options ...bus.ConnectOption) *hourRig {
+	t.Helper()
+	rig := &hourRig{t: t, uri: uris[0], ctx: testwait.Context(t), sessionClock: clocktest.New(time.Now())}
 	for i := range rig.listeners {
 		routeClock := heldToTheGiveUp(t)
-		harness := newListenerDeliveryHarnessAt(t, setupPublishTestClientOn(t, uri, options...), rig.sessionClock.Now, []store.OpenOption{store.WithTimerClock(routeClock)})
+		harness := newListenerDeliveryHarnessAt(t, setupPublishTestClientOn(t, uris[i], options...), rig.sessionClock.Now, []store.OpenOption{store.WithTimerClock(routeClock)})
 		l := &hourListener{harness: harness, cfg: harness.config, sweep: newKeptRoleSweep()}
 		l.cfg.now = rig.now
 		l.route = harness.publishDeps(t)
@@ -328,7 +334,7 @@ func readStored(ctx context.Context, client *bus.Client, subject string) ([]bus.
 func readStoredFrom(ctx context.Context, client *bus.Client, subject string, from uint64) ([]bus.StoredMessage, error) {
 	var found []bus.StoredMessage
 	for next := from; ; {
-		stored, err := client.NextStoredMessage(ctx, subject, next)
+		stored, err := bustest.NextStored(ctx, client, subject, next)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			return found, nil
 		}

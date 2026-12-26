@@ -64,7 +64,7 @@ func newKeepingListener(t *testing.T, client *bus.Client) *keepingListener {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
-			stored, err := client.NextStoredMessage(r.Context(), bus.KeptRoleSubject(role), ack.Sequence)
+			stored, err := client.StoredMessageAt(r.Context(), ack.Sequence)
 			if err != nil {
 				t.Errorf("read the kept copy at %d back: %v", ack.Sequence, err)
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -112,6 +112,9 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 		t.Fatalf("connect the bus client: %v", err)
 	}
 	testcleanup.Add(t, func() { bustest.Close(t, client) })
+	if err := bustest.ProvisionKeptNotices(client.JS(), 1); err != nil {
+		t.Fatalf("provision the kept-notices stream: %v", err)
+	}
 	listener := newKeepingListener(t, client)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
 	ctx, cancel := context.WithCancel(context.Background())

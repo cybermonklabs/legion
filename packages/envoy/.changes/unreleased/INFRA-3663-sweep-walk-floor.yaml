@@ -1,0 +1,21 @@
+kind: Fixed
+body: |-
+  The listener's kept-role sweep no longer walks the kept prefix (`notifications.envoy.kept.>`)
+  from a sequence below the read floor, and paces the walk by what each read cost. When the
+  sequence a pass reads from lies below the floor, as after a listener adopts the record of a fleet
+  that was down for hours, the pass lists the kept lanes from the stream's per-subject index, as a
+  pass with no record does, and keeps the copies the record or its last pass held by sequence.
+  `listener kept role sweep pass started` logs `skipped_walk_below_floor`. A pass that cannot read
+  the floor does not walk (`listener kept role sweep could not read the read floor, so this pass
+  does not walk the kept copies`) and the next pass reads on from where the last one read through.
+  A read of the walk answered at the kept message right after its start, as kept messages are
+  where they are dense, waits on nothing. One whose answer jumped more than the walk's far bound
+  past its start (the stream from the floor to the last kept message over 300, the pass's stretch
+  reads: about 1 MB of the stream where the byte bound sets the floor) makes the next read wait
+  its turn on the listener's read pacer, which also spaces the stretch and drain reads, one every
+  200 ms. One that takes over 1 s ends the walk at its answer, holds the pacer for 4 s and logs
+  `listener kept role sweep ended its walk of the kept copies at a slow read, so the next pass reads
+  on from there`; the pass completes through that answer, and the next pass reads on from it.
+time: 2026-12-25T02:03:10Z
+custom:
+    Issue: INFRA-3663

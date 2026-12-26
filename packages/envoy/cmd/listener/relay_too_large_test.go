@@ -531,7 +531,7 @@ func requireRelayedWhole(t *testing.T, client *bus.Client, frame relayedFrame, t
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), listenerWaitBound(t))
 	defer cancel()
-	stored, err := client.NextStoredMessage(ctx, frame.msg.Header.Get(bus.RelayHeaderSubject), seq)
+	stored, err := client.StoredMessageAt(ctx, seq)
 	if err != nil || stored.Sequence != seq {
 		t.Fatalf("read the stored copy at stream sequence %d: sequence %d, %v", seq, stored.Sequence, err)
 	}

@@ -13,9 +13,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/streamfloor"
 )
 
+// KeptRoleWindowMax is the longest keep window of a kept role copy. A copy kept that long must lie
+// within the read floor's window (streamfloor.Window), or a read of it would be refused as below
+// the floor: the blank constant after it fails to compile when it does not.
 const KeptRoleWindowMax = 3 * time.Hour
+
+const _ = uint64(streamfloor.Window - KeptRoleWindowMax - 1)
 
 const KeptKeepForHeader = "Envoy-Keep-For"
 
@@ -232,12 +238,77 @@ func (n KeptCopyExpiry) CopyKind() KeptCopyKind {
 	return kind
 }
 
+// PublishKeptCopyExpiry stores notice on its role's KeptExpiredSubject, which the Dispatch release
+// before the kept-notices stream reads, and then on its KeptNoticeExpiredSubject of that stream,
+// both under one message id. A notice that stream did not store fails with
+// ErrKeptNoticesUnavailable, so its writer keeps the copy and stores the notice again later.
 func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpiry) error {
 	data, err := json.Marshal(notice)
 	if err != nil {
 		return fmt.Errorf("encode the expiry notice of role %s's copy %d: %w", notice.Role, notice.Sequence, err)
 	}
 	msgID := KeptExpiryMsgID(notice.Role, notice.Sequence)
-	_, err = c.publishStoredRaw(ctx, KeptExpiredSubject(notice.Role), data, msgIDHeader(msgID))
-	return err
+	if _, err := c.publishStoredRaw(ctx, KeptExpiredSubject(notice.Role), data, msgIDHeader(msgID)); err != nil {
+		return err
+	}
+	return c.publishKeptNotice(ctx, KeptNoticeExpiredSubject(notice.Role), data, msgID)
+}
+
+// The reasons a drain gives a stretch up (KeptLaneGivenUp.Reason).
+const (
+	// KeptGivenUpBelowFloor: a read by the lane's subject would start below the read floor, so the
+	// stretch may still hold copies, unread.
+	KeptGivenUpBelowFloor = "below_floor"
+	// KeptGivenUpBelowBase: the stretch starts below the stream's first sequence, or below the
+	// first sequence the sweep's coverage starts at, so it may have held copies that left the
+	// stream, or none.
+	KeptGivenUpBelowBase = "below_base"
+	// KeptGivenUpMissing: the stream no longer holds a copy the sweep named at Through, or the copy
+	// the cursor claimed in the stretch.
+	KeptGivenUpMissing = "missing"
+)
+
+// KeptLaneGivenUp names a stretch of a role's kept lane in the stream named Stream, sequences From
+// through Through, that a drain gave up unread for Reason. From is one past the lane's stored
+// cursor, the message at Cursor, and the drain moves that cursor to Through only after this notice
+// is stored, so every sequence a cursor passes with no evidence that the lane holds no copy there
+// lies in a notice stored before it. The stretch may hold copies no read named, or none: the drain
+// cannot tell. Every copy there leaves with no dead letter or expiry notice of its own. Floor is
+// the read floor, the first sequence a read by subject may start at, stored at FloorAt (Unix
+// milliseconds, 0 when unknown), when the drain read it for this notice, and 0 otherwise.
+// Claiming and ForwardUnconfirmed carry the cursor's claim when the copy it names lies in the
+// stretch: a copy a forward to the role's holder began and no walk confirmed. KeepFor is the lane's
+// keep time, empty for the role's default lane.
+type KeptLaneGivenUp struct {
+	Stream             string `json:"stream"`
+	Role               string `json:"role"`
+	KeepFor            string `json:"keep_for,omitempty"`
+	Cursor             uint64 `json:"cursor"`
+	From               uint64 `json:"from"`
+	Through            uint64 `json:"through"`
+	Reason             string `json:"reason,omitempty"`
+	Floor              uint64 `json:"floor"`
+	FloorAt            int64  `json:"floor_at,omitempty"`
+	GivenUpAt          int64  `json:"given_up_at"`
+	Claiming           uint64 `json:"claiming,omitempty"`
+	ForwardUnconfirmed uint64 `json:"forward_unconfirmed,omitempty"`
+}
+
+// MsgID is the notice's message id: its stream, lane, the cursor it gives up from and its stretch,
+// so a drain that gives up from the same stored cursor again stores no second notice within the
+// stream's duplicate window, and any other give-up is a notice of its own.
+func (n KeptLaneGivenUp) MsgID() string {
+	return "envoy.kept-given-up." + n.Stream + "." + n.Role + "." + n.KeepFor + "." + strconv.FormatUint(n.Cursor, 10) + "." +
+		strconv.FormatUint(n.From, 10) + "-" + strconv.FormatUint(n.Through, 10)
+}
+
+// PublishKeptLaneGivenUp stores notice on its role's KeptNoticeGivenUpSubject of the kept-notices
+// stream under notice.MsgID(), and nowhere else: a notice that stream did not store fails with
+// ErrKeptNoticesUnavailable, and its drain leaves the lane's cursor before the stretch.
+func (c *Client) PublishKeptLaneGivenUp(ctx context.Context, notice KeptLaneGivenUp) error {
+	data, err := json.Marshal(notice)
+	if err != nil {
+		return fmt.Errorf("encode the notice of role %s's kept copies given up from %d: %w", notice.Role, notice.From, err)
+	}
+	return c.publishKeptNotice(ctx, KeptNoticeGivenUpSubject(notice.Role), data, notice.MsgID())
 }

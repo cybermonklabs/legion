@@ -283,7 +283,7 @@ func handoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig, rec
 	}
 	check, cancel := clock.WithShownTimeout(cfg.clk(), ctx, handoverMailCheckWindow)
 	unread, err := handoverUnread(check, cfg, record)
-	unfinished := err != nil && check.Err() != nil && ctx.Err() == nil
+	unfinished := ctx.Err() == nil && err != nil && (check.Err() != nil || errors.Is(err, bus.ErrBelowFloor))
 	cancel()
 	mailCheck := handoverMailFound
 	switch {
@@ -310,6 +310,10 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 		return false, err
 	}
 	agent := contracts.LegacyAgentSubject(record.Previous)
+	floor, err := cfg.client.CachedReadFloor(ctx, cfg.keptFloorBounds())
+	if err != nil {
+		return false, fmt.Errorf("read the read floor for %s: %w", agent, err)
+	}
 	base := takeoverBase(record)
 	stall := cfg.takeoverFaults.faults().mailCheckRead
 	for {
@@ -318,7 +322,7 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 				return false, err
 			}
 		}
-		message, err := cfg.client.NextStoredMessage(ctx, agent, next)
+		message, err := cfg.client.NextStoredMessageAbove(ctx, floor, agent, next)
 		switch {
 		case errors.Is(err, nats.ErrMsgNotFound):
 			return false, nil

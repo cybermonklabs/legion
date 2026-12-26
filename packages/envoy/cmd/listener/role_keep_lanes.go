@@ -308,7 +308,16 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 		s.err = nil
 	}
 	if !head.left {
-		return true
+		empty := head.last == 0
+		cursorCtx, cancelCursor := context.WithTimeout(ctx, keptLaneHeadReadBound())
+		err := readCursorOfEmptyLane(cursorCtx, cfg.client, s.lane, &head)
+		cancelCursor()
+		if err != nil {
+			return !s.retry(ctx, laneRead, keptLaneHeadReadBound(), err)
+		}
+		if !cfg.keptIndex.view(s.lane).holdsPast(head.cursor.Kept, empty) {
+			return true
+		}
 	}
 	resolve := func() (roles.Resolution, error) {
 		holderCtx, cancelHolder := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHolderBound())
@@ -374,7 +383,7 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 			slog.String("error", holderErr.Error()))
 	}
 	switch result.end {
-	case roleKeepLaneDrained, roleKeepCopyWaits:
+	case roleKeepLaneDrained, roleKeepCopyWaits, roleKeepGiveUpLeft:
 		return true
 	case roleKeepDrainFailed:
 		s.waitOut()

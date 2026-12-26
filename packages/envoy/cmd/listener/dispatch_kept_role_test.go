@@ -13,6 +13,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -487,7 +488,7 @@ func keptRoleCopies(t *testing.T, client *bus.Client, role string) []contracts.E
 	ctx := testwait.Context(t)
 	var copies []contracts.Envelope
 	for seq := uint64(1); ; {
-		stored, err := client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), seq)
+		stored, err := bustest.NextStored(ctx, client, bus.KeptRoleSubject(role), seq)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			return copies
 		}

@@ -38,9 +38,6 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
 		return noticeHold(withheldNoticeUnread), err
 	}
 	original, err := readStoredAt(ctx, socket.sockets.client, subject, seq)
-	if err == nil && original.Subject != subject {
-		err = fmt.Errorf("the stream holds sequence %d on %s, not on %s", seq, original.Subject, subject)
-	}
 	if err == nil {
 		var current string
 		if current, err = socket.sockets.client.StreamID(ctx); err == nil && current != streamID {

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/streamfloor"
 )
 
 const takeoverRecordLife = roleKeepWindow
@@ -478,7 +479,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	base := takeoverBase(record)
 	next := record.Next
 	if next == 0 {
-		start, missed, err := takeoverStart(ctx, cfg, record, agent, base.Add(-maxRoleKeepWindow), handover)
+		start, missed, err := takeoverStart(ctx, cfg, record, base.Add(-maxRoleKeepWindow), handover)
 		if err != nil {
 			return result, err
 		}
@@ -509,8 +510,23 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		return nil
 	}
+	floor, err := cfg.client.CachedReadFloor(ctx, cfg.keptFloorBounds())
+	if err != nil {
+		return stop(fmt.Errorf("read the read floor for %s: %w", agent, err))
+	}
 	for i, scanBound := 0, cfg.keptScanBound(); i < scanBound && (!bounded || next <= last); i++ {
-		message, err := nextStoredThrough(ctx, cfg.client, agent, next, last)
+		message, err := nextStoredThrough(ctx, cfg.client, floor, agent, next, last)
+		if errors.Is(err, bus.ErrBelowFloor) {
+			if floor, err = cfg.client.ReadFloorNow(ctx, cfg.keptFloorBounds()); err != nil {
+				return stop(fmt.Errorf("read the read floor for %s: %w", agent, err))
+			}
+			if floor.Admits(next) {
+				continue
+			}
+			return giveUpTakeoverStretch(cfg, record, next, floor, func(record bus.TakeoverRecord) (takeoverPassResult, error) {
+				return written(record, false, nil)
+			})
+		}
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			reachedEnd = true
 			break
@@ -602,7 +618,7 @@ func floorStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous
 	return floor + 1, true, nil
 }
 
-func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, agent string, since time.Time, handover bool) (uint64, bool, error) {
+func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, since time.Time, handover bool) (uint64, bool, error) {
 	if refuse := cfg.takeoverFaults.faults().floorRead; refuse != nil {
 		if err := refuse(record.Previous); err != nil {
 			return 0, false, err
@@ -617,21 +633,45 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, recor
 	case !record.FloorMissed:
 		return 0, true, nil
 	}
-	var first bus.StoredMessage
-	from := since.UTC().Format(time.RFC3339)
 	if handover {
-		from = "its first message"
-		first, err = cfg.client.NextStoredMessage(ctx, agent, next)
-	} else {
-		first, err = cfg.client.FirstStoredMessageSince(ctx, agent, since)
+		return next, false, nil
 	}
+	first, _, err := cfg.client.SequenceAt(ctx, since)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return 0, false, nil
 	}
 	if err != nil {
-		return 0, false, fmt.Errorf("read %s from %s: %w", agent, from, err)
+		return 0, false, fmt.Errorf("read the first sequence stored since %s: %w", since.UTC().Format(time.RFC3339), err)
 	}
-	return first.Sequence, false, nil
+	return first, false, nil
+}
+
+func nextStoredThrough(ctx context.Context, client *bus.Client, floor streamfloor.Floor, subject string, next, last uint64) (bus.StoredMessage, error) {
+	stored, err := client.NextStoredMessageAbove(ctx, floor, subject, next)
+	if err == nil && last != 0 && stored.Sequence > last {
+		return bus.StoredMessage{}, nats.ErrMsgNotFound
+	}
+	return stored, err
+}
+
+func giveUpTakeoverStretch(cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, next uint64, floor streamfloor.Floor, write func(bus.TakeoverRecord) (takeoverPassResult, error)) (takeoverPassResult, error) {
+	if record.GivenUpThrough == 0 || record.GivenUpThrough+1 != next {
+		record.GivenUpFrom = next
+	}
+	record.GivenUpThrough, record.Next = floor.Seq-1, floor.Seq
+	result, err := write(record)
+	if err != nil {
+		return result, fmt.Errorf("store the given-up stretch %d-%d of %s's messages below the read floor %d: %w", next, floor.Seq-1, record.Previous, floor.Seq, err)
+	}
+	cfg.takeoverFloorGaveUp.Inc()
+	cfg.logger.LogEvent(slog.LevelWarn, "listener takeover gave up a stretch of the replaced session's messages below the read floor unread",
+		slog.String("role", record.Role),
+		slog.String("previous_session_id", record.Previous),
+		slog.Uint64("from", next),
+		slog.Uint64("through", floor.Seq-1),
+		slog.Uint64("floor", floor.Seq),
+		slog.Time("floor_at", floor.At))
+	return result, nil
 }
 
 func writeTakeoverRecord(ctx context.Context, cfg listenerDeliveryHandlerConfig, stored bus.StoredTakeoverRecord, record bus.TakeoverRecord) (uint64, error) {

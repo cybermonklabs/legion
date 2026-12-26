@@ -291,7 +291,7 @@ func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, wasStop
 		case wasStopped:
 			return consumernames.Start{Seq: state.firstStart()}, nil
 		}
-		first, err := s.firstOwnMessage(ctx, sessionID, state.lastSeq+1)
+		first, err := s.firstOwnMessage(ctx, sessionID, state)
 		return consumernames.Start{Seq: first}, err
 	}
 }

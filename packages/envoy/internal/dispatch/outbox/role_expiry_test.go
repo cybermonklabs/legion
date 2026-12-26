@@ -13,12 +13,14 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func keptLane(t *testing.T, client *bus.Client, role string) []bus.StoredMessage {
@@ -26,7 +28,7 @@ func keptLane(t *testing.T, client *bus.Client, role string) []bus.StoredMessage
 	ctx := testwait.Context(t)
 	var lane []bus.StoredMessage
 	for seq := uint64(1); ; {
-		stored, err := client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), seq)
+		stored, err := bustest.NextStored(ctx, client, bus.KeptRoleSubject(role), seq)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			return lane
 		}
@@ -258,10 +260,10 @@ func TestTheSameExpiryNoticeTwiceReopensTheRowOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rig.client.JS().Publish(bus.KeptExpiredSubject(role), data, natsgo.MsgId("another-listener's-store")); err != nil {
+	if _, err := rig.client.JS().Publish(bus.KeptNoticeExpiredSubject(role), data, natsgo.MsgId("another-listener's-store")); err != nil {
 		t.Fatalf("store the same notice under a second message id: %v", err)
 	}
-	if notices := storedCopies(t, rig.client, bus.KeptExpiredSubject(role)); notices != 2 {
+	if notices := keptNoticeCount(t, rig.client, bus.KeptNoticeExpiredSubject(role)); notices != 2 {
 		t.Fatalf("the stream holds %d notices of the copy, want the two the test stored", notices)
 	}
 
@@ -284,7 +286,7 @@ func TestANoticeStoredAgainByTheWalkThatTookTheClaimOverReopensTheRowOnce(t *tes
 	event := expiredOnce(t, rig, outbox, role)
 	lane := keptLane(t, rig.client, role)
 	expire(t, rig.client, role, lane[0])
-	if notices := storedCopies(t, rig.client, bus.KeptExpiredSubject(role)); notices != 1 {
+	if notices := keptNoticeCount(t, rig.client, bus.KeptNoticeExpiredSubject(role)); notices != 1 {
 		t.Fatalf("the stream holds %d notices of the copy, want the one both stores make", notices)
 	}
 
@@ -300,7 +302,7 @@ func TestANoticeStoredAgainByTheWalkThatTookTheClaimOverReopensTheRowOnce(t *tes
 	if len(after) != 2 || after[1].MsgID != bus.KeptAttemptMsgID(envelopeOf(t, lane[0]).DedupeKey, role, 2) {
 		t.Fatalf("role %s's kept lane holds %d copies (last id %q), want the scan's and one keep again under attempt 2", role, len(after), lastMsgID(after))
 	}
-	if notices := storedCopies(t, rig.client, bus.KeptExpiredSubject(role)); notices != 1 {
+	if notices := keptNoticeCount(t, rig.client, bus.KeptNoticeExpiredSubject(role)); notices != 1 {
 		t.Fatalf("the stream holds %d notices of the copy after the late store, want one", notices)
 	}
 }
@@ -344,14 +346,13 @@ func lastMsgID(lane []bus.StoredMessage) string {
 	return lane[len(lane)-1].MsgID
 }
 
-func expiryCursor(t *testing.T, database *store.Store) int64 {
+func keptNoticesAcked(t *testing.T, client *bus.Client) uint64 {
 	t.Helper()
-	var cursor int64
-	if err := database.Pool.QueryRow(context.Background(),
-		`select coalesce((select sequence from outbox_kept_expiry_cursor), 0)`).Scan(&cursor); err != nil {
-		t.Fatalf("read the expiry cursor: %v", err)
+	state, err := client.CIConsumerInfoOn(context.Background(), topology.KeptNoticesStream, topology.KeptNoticesDurable)
+	if err != nil || !state.Exists {
+		t.Fatalf("read Dispatch's durable on %s: %+v, %v", topology.KeptNoticesStream, state, err)
 	}
-	return cursor
+	return state.AckFloorStreamSeq
 }
 
 func newestCopyOf(t *testing.T, rig *roleRig, role string, eventID int64) bus.StoredMessage {
@@ -486,7 +487,7 @@ func TestANoticeForACopyTheOutboxNeverKeptIsPassedOver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ack, err := rig.client.JS().Publish(bus.KeptExpiredSubject(other), misfiled)
+	ack, err := rig.client.JS().Publish(bus.KeptNoticeExpiredSubject(other), misfiled)
 	if err != nil {
 		t.Fatalf("store the notice on another role's expiry subject: %v", err)
 	}
@@ -498,8 +499,8 @@ func TestANoticeForACopyTheOutboxNeverKeptIsPassedOver(t *testing.T) {
 			t.Fatalf("the outbox recorded %+v for role %s, want nothing", rows, r)
 		}
 	}
-	if cursor := expiryCursor(t, rig.database); cursor != int64(ack.Sequence) {
-		t.Fatalf("the expiry cursor is %d, want it at the misfiled notice's sequence %d, past both notices", cursor, ack.Sequence)
+	if cursor := keptNoticesAcked(t, rig.client); cursor != ack.Sequence {
+		t.Fatalf("Dispatch's durable acknowledged the notices through %d, want it at the misfiled notice's sequence %d, past both notices", cursor, ack.Sequence)
 	}
 	if lane := keptLane(t, rig.client, role); len(lane) != 1 {
 		t.Fatalf("role %s's kept lane holds %d copies, want the scan's one", role, len(lane))
@@ -532,7 +533,7 @@ func TestANoticeWhoseRoleIsNoRoleNameIsPassedOver(t *testing.T) {
 	if err := rig.client.PublishKeptCopyExpiry(ctx, notice); err != nil {
 		t.Fatalf("store the notice for role %s: %v", invalid, err)
 	}
-	stored, err := rig.client.NextStoredMessage(ctx, bus.KeptExpiredSubject(invalid), 1)
+	stored, err := lastKeptNotice(ctx, rig.client, bus.KeptNoticeExpiredSubject(invalid))
 	if err != nil {
 		t.Fatalf("read the notice back: %v", err)
 	}
@@ -542,8 +543,8 @@ func TestANoticeWhoseRoleIsNoRoleNameIsPassedOver(t *testing.T) {
 	if rows := expiryRows(t, rig.database, event.ID, invalid); len(rows) != 0 {
 		t.Fatalf("the outbox recorded %+v for role %s, want nothing", rows, invalid)
 	}
-	if cursor := expiryCursor(t, rig.database); cursor != int64(stored.Sequence) {
-		t.Fatalf("the expiry cursor is %d, want it at the notice's sequence %d", cursor, stored.Sequence)
+	if cursor := keptNoticesAcked(t, rig.client); cursor != stored.Sequence {
+		t.Fatalf("Dispatch's durable acknowledged the notices through %d, want it at the notice's sequence %d", cursor, stored.Sequence)
 	}
 }
 

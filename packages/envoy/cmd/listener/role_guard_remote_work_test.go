@@ -90,7 +90,7 @@ func TestASweepHandoverStartedFromAStaleLaneHeadHandsNoCopyOverAgain(t *testing.
 			}
 			ctx := testwait.Context(t)
 			lane := keptLane{role: rig.role}
-			if !laneHasCopiesLeft(ctx, rig.cfg, lane, []walkedKeptCopy{{seq: kept.sequence}}, &keptSweepHold{}) {
+			if !laneHasCopiesLeft(ctx, rig.cfg, lane, []walkedKeptCopy{{seq: kept.sequence}}, keptOpenRange{}, &keptSweepHold{}) {
 				t.Fatalf("control: the sweep's read of the lane found no copy left past its cursor; the listener log says why:\n%s", rig.harness.logs.String())
 			}
 			other := rig.cfg

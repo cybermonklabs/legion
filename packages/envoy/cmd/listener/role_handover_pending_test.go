@@ -771,3 +771,18 @@ func TestAMissingPrincipalRecordKeepsTheHandoverPendingUntilAVerifiedLink(t *tes
 		}
 	})
 }
+
+func TestAPendingHandoverDoesNotReadMailBelowTheFloor(t *testing.T) {
+	t.Parallel()
+	rig := newGateRig(t)
+	rig.sendDirect(t, gateReplaced, "dispatch", "unread mail for the replaced session")
+	record := bus.TakeoverRecord{Role: gateRole, Previous: gateReplaced, ClaimedAt: time.Now().UnixMilli()}
+	cfg := *rig.deps.delivery
+	if unread, err := handoverUnread(rig.ctx, cfg, record); !unread || err != nil {
+		t.Fatalf("control: the mail check within the floor = (%t, %v), want unread mail", unread, err)
+	}
+	cfg.keptFloorBytes = 1
+	if unread, err := handoverUnread(rig.ctx, cfg, record); unread || err == nil {
+		t.Fatalf("the mail check below the floor = (%t, %v), want an unfinished check", unread, err)
+	}
+}

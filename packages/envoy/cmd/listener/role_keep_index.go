@@ -1,0 +1,476 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/streamfloor"
+)
+
+type keptLaneIndex struct {
+	mu        sync.Mutex
+	stream    string
+	base      uint64
+	through   uint64
+	throughAt time.Time
+	walk      keptCopyWalk
+	published bool
+	found     map[keptLane]keptFound
+	floors    streamfloor.Cache
+}
+
+type keptFound struct {
+	copies []walkedKeptCopy
+	from   uint64
+}
+
+type keptIndexView struct {
+	ready     bool
+	stream    string
+	base      uint64
+	through   uint64
+	throughAt time.Time
+	copies    []uint64
+	open      keptOpenRange
+	inMemory  bool
+}
+
+type keptCover struct {
+	after, through uint64
+}
+
+func (c keptCover) reaching(start, through uint64) keptCover {
+	if start <= c.through+1 {
+		c.through = max(c.through, through)
+	}
+	return c
+}
+
+func (v keptIndexView) coverBySweep(after uint64) keptCover {
+	cover := keptCover{after: after, through: after}
+	if !v.ready || after+1 < v.base {
+		return cover
+	}
+	end := v.through
+	for _, seq := range v.copies {
+		if seq > after {
+			end = min(end, seq-1)
+		}
+	}
+	if v.open.from != 0 && v.open.through > after {
+		end = min(end, max(v.open.from, after+1)-1)
+	}
+	cover.through = max(end, after)
+	return cover
+}
+
+func (v keptIndexView) holdsPast(kept uint64, empty bool) bool {
+	if slices.ContainsFunc(v.copies, func(seq uint64) bool { return seq > kept }) {
+		return true
+	}
+	return empty && v.open.from != 0 && v.open.through > kept
+}
+
+func newKeptLaneIndex() *keptLaneIndex {
+	return &keptLaneIndex{}
+}
+
+func (x *keptLaneIndex) publish(walk keptCopyWalk, base, through uint64, throughAt time.Time, stream string) {
+	if x == nil {
+		return
+	}
+	var copied keptCopyWalk
+	walk.each(copied.add)
+	for lane, open := range walk.open {
+		copied.openLane(lane, open)
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.stream != stream {
+		x.found = nil
+	}
+	applyFound(&copied, x.found)
+	x.published, x.stream, x.base, x.through, x.throughAt, x.walk = true, stream, base, through, throughAt, copied
+}
+
+func applyFound(walk *keptCopyWalk, found map[keptLane]keptFound) {
+	for lane, noted := range found {
+		applyFoundLane(walk, lane, noted)
+	}
+}
+
+func applyFoundLane(walk *keptCopyWalk, lane keptLane, noted keptFound) {
+	open, ok := walk.open[lane]
+	if !ok || open.unseen || noted.from <= open.from {
+		return
+	}
+	for _, walked := range noted.copies {
+		if walked.seq >= open.from {
+			walk.add(lane, walked)
+		}
+	}
+	slices.SortFunc(walk.lanes[lane.role][lane.keepFor], func(a, b walkedKeptCopy) int { return cmp.Compare(a.seq, b.seq) })
+	if noted.from > open.through {
+		delete(walk.open, lane)
+	} else {
+		walk.open[lane] = keptOpenRange{from: noted.from, through: open.through}
+	}
+}
+
+func (x *keptLaneIndex) noteFound(lane keptLane, start uint64, stored bus.StoredMessage) {
+	if x == nil {
+		return
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	open, ok := x.walk.open[lane]
+	if !x.published || !ok || open.unseen || start > open.from || stored.Sequence < open.from || stored.Sequence > open.through {
+		return
+	}
+	found := walkedKeptCopy{seq: stored.Sequence, stored: stored.Time, window: keptCopyWindow(stored)}
+	x.walk.add(lane, found)
+	slices.SortFunc(x.walk.lanes[lane.role][lane.keepFor], func(a, b walkedKeptCopy) int { return cmp.Compare(a.seq, b.seq) })
+	open.from = stored.Sequence + 1
+	if open.from > open.through {
+		delete(x.walk.open, lane)
+	} else {
+		x.walk.open[lane] = open
+	}
+	if x.found == nil {
+		x.found = make(map[keptLane]keptFound)
+	}
+	noted := x.found[lane]
+	noted.copies, noted.from = append(noted.copies, found), open.from
+	x.found[lane] = noted
+}
+
+func (x *keptLaneIndex) takeFound(stream string) map[keptLane]keptFound {
+	if x == nil {
+		return nil
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	found := x.found
+	x.found = nil
+	if x.stream != stream {
+		return nil
+	}
+	return found
+}
+
+func (x *keptLaneIndex) foundIn(stream string, lane keptLane) (keptFound, bool) {
+	if x == nil {
+		return keptFound{}, false
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.stream != stream {
+		return keptFound{}, false
+	}
+	noted, ok := x.found[lane]
+	return keptFound{copies: slices.Clone(noted.copies), from: noted.from}, ok
+}
+
+func (x *keptLaneIndex) clear() {
+	if x == nil {
+		return
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.published, x.stream, x.base, x.through, x.throughAt, x.walk, x.found = false, "", 0, 0, time.Time{}, keptCopyWalk{}, nil
+	x.floors.Clear()
+}
+
+func (x *keptLaneIndex) readFloor(ctx context.Context, client *bus.Client, bounds streamfloor.Bounds, stream string) (streamfloor.Floor, error) {
+	if x == nil {
+		return client.ReadFloorNow(ctx, bounds)
+	}
+	floor, err := x.floors.Floor(ctx, client.FloorReader(), bounds, time.Now())
+	if err != nil || floor.Stream == stream {
+		return floor, err
+	}
+	return x.freshFloor(ctx, client, bounds)
+}
+
+func (x *keptLaneIndex) freshFloor(ctx context.Context, client *bus.Client, bounds streamfloor.Bounds) (streamfloor.Floor, error) {
+	if x == nil {
+		return client.ReadFloorNow(ctx, bounds)
+	}
+	return x.floors.Fresh(ctx, client.FloorReader(), bounds, time.Now())
+}
+
+func (x *keptLaneIndex) view(lane keptLane) keptIndexView {
+	if x == nil {
+		return keptIndexView{}
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if !x.published {
+		return keptIndexView{}
+	}
+	view := x.walk.view(lane, x.stream, x.base, x.through, x.throughAt)
+	view.inMemory = true
+	return view
+}
+
+func storedAtStands(ctx context.Context, client *bus.Client, seq uint64, at time.Time) (bool, error) {
+	if seq == 0 {
+		return false, nil
+	}
+	stored, err := client.StoredMessageAt(ctx, seq)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return stored.Time.Equal(at), nil
+}
+
+type keptSweepState struct {
+	held      keptCopyWalk
+	base      uint64
+	through   uint64
+	throughAt time.Time
+	relist    bool
+}
+
+func recordedSweep(ctx context.Context, client *bus.Client, stream string, last uint64) (keptSweepState, bool, error) {
+	start, found, err := client.ReadKeptSweepStart(ctx)
+	if err != nil || !found || stream == "" || start.Stream != stream || start.Through == 0 || start.Through > last {
+		return keptSweepState{}, false, err
+	}
+	stands, err := storedAtStands(ctx, client, start.Through, start.ThroughAt)
+	if err != nil || !stands {
+		return keptSweepState{}, false, err
+	}
+	state := keptSweepState{base: start.Base, through: start.Through, throughAt: start.ThroughAt, relist: start.Relist}
+	for _, held := range start.Held {
+		lane, ok := keptLaneOf(held.Subject)
+		if !ok {
+			continue
+		}
+		for _, kept := range held.Copies {
+			if kept.Seq != 0 && kept.Seq <= start.Through {
+				state.held.add(lane, walkedKeptCopy{seq: kept.Seq, stored: kept.Stored, window: kept.Window})
+			}
+		}
+		if held.Open != 0 && held.Open <= held.OpenThrough && held.OpenThrough <= start.Through {
+			state.held.openLane(lane, keptOpenRange{from: held.Open, through: held.OpenThrough, unseen: held.Unseen})
+		}
+	}
+	return state, true, nil
+}
+
+const (
+	keptReadSiteStretch = "stretch"
+	keptReadSiteDrain   = "drain"
+)
+
+type keptGap struct {
+	stream string
+	start  uint64
+	floor  streamfloor.Floor
+	before uint64
+	to     uint64
+	reason string
+	cover  keptCover
+}
+
+func (e *keptGap) Error() string {
+	switch e.reason {
+	case bus.KeptGivenUpMissing:
+		return fmt.Sprintf("the stream no longer holds the kept copy at %d", e.to)
+	case bus.KeptGivenUpBelowBase:
+		return fmt.Sprintf("a read by subject from %d would start below the stream's first sequence", e.start)
+	}
+	return fmt.Sprintf("a read by subject from %d would start below the read floor %d", e.start, e.floor.Seq)
+}
+
+func (e *keptGap) end(floor uint64) uint64 {
+	if e.to != 0 {
+		return e.to
+	}
+	end := floor
+	if e.before != 0 {
+		end = min(end, e.before)
+	}
+	return max(end, 1) - 1
+}
+
+func readKeptLaneBySubject(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, start uint64, floor streamfloor.Floor, site string) (bus.StoredMessage, time.Duration, error) {
+	began := time.Now()
+	stored, err := cfg.client.NextStoredMessageAbove(ctx, floor, lane.subject(), start)
+	if errors.Is(err, bus.ErrBelowFloor) {
+		return bus.StoredMessage{}, 0, &keptGap{start: start, floor: floor, reason: bus.KeptGivenUpBelowFloor}
+	}
+	took := time.Since(began)
+	if took > roleKeepSlowRead {
+		cfg.keptReads.holdFor(roleKeepReadSpacingMax)
+		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role read a lane by subject slowly, so it holds the listener's next read of a kept lane",
+			slog.String("role", lane.role),
+			slog.Duration("keep_for", lane.keepFor),
+			slog.String("subject", lane.subject()),
+			slog.Uint64("start", start),
+			slog.Uint64("floor", floor.Seq),
+			slog.String("site", site),
+			slog.Duration("took", took))
+	}
+	return stored, took, err
+}
+
+func readKeptFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig) (streamfloor.Floor, error) {
+	floor, err := cfg.keptIndex.freshFloor(ctx, cfg.client, cfg.keptFloorBounds())
+	if err != nil {
+		return streamfloor.Floor{}, fmt.Errorf("read the floor of the reads of the kept lanes: %w", err)
+	}
+	return floor, nil
+}
+
+func keptReadFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string) (streamfloor.Floor, error) {
+	floor, err := cfg.keptIndex.readFloor(ctx, cfg.client, cfg.keptFloorBounds(), stream)
+	if err != nil {
+		return streamfloor.Floor{}, fmt.Errorf("read the floor of the reads of the kept lanes: %w", err)
+	}
+	return floor, nil
+}
+
+func keptPassFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig) (streamfloor.Floor, bool) {
+	floor, err := readKeptFloor(ctx, cfg)
+	if err != nil {
+		if ctx.Err() == nil {
+			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the floor of its stretch reads, so this pass reads no open stretch",
+				slog.String("error", err.Error()))
+		}
+		return streamfloor.Floor{}, false
+	}
+	return floor, true
+}
+
+type keptNext struct {
+	stream string
+	stored bus.StoredMessage
+	cover  keptCover
+}
+
+func keptLaneView(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, stream string, last uint64) (keptIndexView, error) {
+	index := cfg.keptIndex.view(lane)
+	if index.ready && index.stream == stream && last >= index.through {
+		stands, err := storedAtStands(ctx, cfg.client, index.through, index.throughAt)
+		if err != nil || stands {
+			return index, err
+		}
+	}
+	state, found, err := recordedSweep(ctx, cfg.client, stream, last)
+	if err != nil || !found {
+		return keptIndexView{}, err
+	}
+	view := state.held.view(lane, stream, state.base, state.through, state.throughAt)
+	if state.relist && len(view.copies) == 0 && view.open.from == 0 {
+		return keptIndexView{}, nil
+	}
+	return view, nil
+}
+
+func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, after uint64) (keptNext, error) {
+	subject := lane.subject()
+	stream, first, last, err := cfg.client.StreamPosition(ctx)
+	if err != nil {
+		return keptNext{}, err
+	}
+	index, err := keptLaneView(ctx, cfg, lane, stream, last)
+	if err != nil {
+		return keptNext{}, err
+	}
+	var named []uint64
+	for _, seq := range index.copies {
+		if seq > after {
+			named = append(named, seq)
+		}
+	}
+	slices.Sort(named)
+	swept := index.coverBySweep(after)
+	if after+1 < first {
+		gap := &keptGap{stream: stream, start: after + 1, reason: bus.KeptGivenUpBelowBase, cover: swept}
+		if i := slices.IndexFunc(named, func(seq uint64) bool { return seq >= first }); i >= 0 {
+			gap.before = named[i]
+		}
+		return keptNext{}, gap
+	}
+	if !index.ready {
+		if err := cfg.keptReads.wait(ctx); err != nil {
+			return keptNext{}, err
+		}
+		return drainLaneRead(ctx, cfg, stream, lane, swept, after+1, nil)
+	}
+	if index.open.from != 0 && after < index.open.through {
+		if start := max(after+1, index.open.from); len(named) == 0 || start < named[0] {
+			if err := cfg.keptReads.wait(ctx); err != nil {
+				return keptNext{}, err
+			}
+			next, err := drainLaneRead(ctx, cfg, stream, lane, swept, start, named)
+			if err == nil && index.inMemory {
+				cfg.keptIndex.noteFound(lane, start, next.stored)
+			}
+			return next, err
+		}
+	}
+	if len(named) == 0 {
+		return drainLaneRead(ctx, cfg, stream, lane, swept, max(after, index.through)+1, nil)
+	}
+	seq := named[0]
+	stored, err := cfg.client.StoredMessageAt(ctx, seq)
+	switch {
+	case errors.Is(err, nats.ErrMsgNotFound):
+		return keptNext{}, &keptGap{stream: stream, start: seq, to: seq, reason: bus.KeptGivenUpMissing, cover: swept}
+	case err != nil:
+		return keptNext{}, err
+	case stored.Subject != subject:
+		return keptNext{}, fmt.Errorf("read role %s's kept copy at %d: the stream holds %s there", lane.role, seq, stored.Subject)
+	}
+	return keptNext{stream: stream, stored: stored, cover: swept}, nil
+}
+
+func drainLaneRead(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string, lane keptLane, cover keptCover, start uint64, later []uint64) (keptNext, error) {
+	var before uint64
+	if len(later) != 0 {
+		before = later[0]
+	}
+	floor, err := keptReadFloor(ctx, cfg, stream)
+	if err != nil {
+		return keptNext{}, err
+	}
+	stored, _, err := readKeptLaneBySubject(ctx, cfg, lane, start, floor, keptReadSiteDrain)
+	var gap *keptGap
+	if errors.As(err, &gap) {
+		gap.stream, gap.before, gap.cover = stream, before, cover
+		return keptNext{}, gap
+	}
+	drained := errors.Is(err, nats.ErrMsgNotFound)
+	if err != nil && !drained {
+		return keptNext{}, err
+	}
+	now, first, _, posErr := cfg.client.StreamPosition(ctx)
+	switch {
+	case posErr != nil:
+		return keptNext{}, fmt.Errorf("read the stream's first sequence after role %s's kept lane from %d: %w", lane.role, start, posErr)
+	case now != stream:
+		return keptNext{}, fmt.Errorf("read role %s's kept lane from %d: the stream is %q, not %q, which the read began in", lane.role, start, now, stream)
+	case first > start:
+		return keptNext{}, &keptGap{stream: stream, start: start, to: first - 1, reason: bus.KeptGivenUpBelowBase, cover: cover}
+	case before != 0 && (drained || stored.Sequence > before):
+		return keptNext{}, &keptGap{stream: stream, start: before, to: before, reason: bus.KeptGivenUpMissing, cover: cover.reaching(start, before-1)}
+	case drained:
+		return keptNext{}, err
+	}
+	return keptNext{stream: stream, stored: stored, cover: cover.reaching(start, stored.Sequence-1)}, nil
+}

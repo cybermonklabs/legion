@@ -299,10 +299,10 @@ func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
 		if retry.EventID != first.EventID {
 			t.Fatalf("%s names event %s, the first publish's is %s", phase.what, retry.EventID, first.EventID)
 		}
-		t.Logf("%s, with %d kept copies on the lane, made %d reads of the holder's subject, %d reads of the kept lane and %d publishes on it, answered in %s",
+		t.Logf("%s, with %d kept copies on the lane, made %d reads of its stored frame, %d reads of the kept lane and %d publishes on it, answered in %s",
 			phase.what, copies, frameReads, laneReads, lanePublishes, took)
 		if frameReads != 1 || laneReads != phase.laneReads || lanePublishes != 0 {
-			t.Fatalf("%s made %d reads of the holder's subject, %d reads of the kept lane and %d publishes on it, want 1, %d and 0",
+			t.Fatalf("%s made %d reads of its stored frame, %d reads of the kept lane and %d publishes on it, want 1, %d and 0",
 				phase.what, frameReads, laneReads, lanePublishes, phase.laneReads)
 		}
 	}
@@ -318,10 +318,10 @@ func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
 	answer := requireAnswered(t, "the retry of the withdrawn forward", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body), lateA)
 	took := time.Since(started)
 	frameReads, laneReads, lanePublishes := late.counts(t, rig)
-	t.Logf("a duplicate of a frame stored late made %d reads of the holder's subject, %d reads of the kept lane and %d publishes on it, answered in %s",
+	t.Logf("a duplicate of a frame stored late made %d reads of its stored frame, %d reads of the kept lane and %d publishes on it, answered in %s",
 		frameReads, laneReads, lanePublishes, took)
 	if frameReads != 1 || laneReads > 1 || lanePublishes != 1 {
-		t.Fatalf("the duplicate of a frame stored late made %d reads of the holder's subject, %d reads of the kept lane and %d publishes on it, want 1, at most 1 and 1", frameReads, laneReads, lanePublishes)
+		t.Fatalf("the duplicate of a frame stored late made %d reads of its stored frame, %d reads of the kept lane and %d publishes on it, want 1, at most 1 and 1", frameReads, laneReads, lanePublishes)
 	}
 	heardOnce(t, back, lateA, lateMessage, answer.EventID)
 }

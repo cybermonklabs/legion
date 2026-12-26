@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/session"
@@ -140,7 +141,7 @@ func TestADrainThatEndedBetweenItsForwardAndItsConfirmLeavesTheHolderOneStoredCo
 		t.Fatalf("the two drains forwarded %v, want the one copy under %s forwarded once by each: the copy is not lost, and at most one more is sent", handed, key)
 	}
 
-	first, err := harness.client.NextStoredMessage(ctx, subject, 1)
+	first, err := bustest.NextStored(ctx, harness.client, subject, 1)
 	if err != nil {
 		t.Fatalf("read the first copy stored on %s: %v", subject, err)
 	}

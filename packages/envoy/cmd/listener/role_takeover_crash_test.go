@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -783,7 +784,7 @@ func crashRecordAheadOfAKeptCopy(t *testing.T) {
 	rig.release(b, role, instance)
 	t.Logf("the takeover records ahead of the kept lane: %+v", rig.records(role, a))
 	lane := keptLane{role: role}
-	if wakes, err := keptLaneWakesItsRole(rig.ctx, rig.harness.client, lane, 1, rig.cfg().now(), rig.cfg().keptScanBound()); err != nil || wakes {
+	if wakes, err := keptLaneWakesItsRole(rig.ctx, rig.cfg(), lane, 1, rig.cfg().now()); err != nil || wakes {
 		t.Fatalf("the wake scan of role %s's kept lane, which holds no copy: %v, %v; want no wake", role, wakes, err)
 	}
 	kept := rig.publish(role, "kept behind a takeover record")
@@ -791,14 +792,14 @@ func crashRecordAheadOfAKeptCopy(t *testing.T) {
 		t.Fatalf("publish to the unclaimed role %s: status %d %s; want 202 kept", role, kept.status, kept.raw)
 	}
 	waitForKeptRoleMessage(t, rig.harness.client, role, kept.EventID)
-	if wakes, err := keptLaneWakesItsRole(rig.ctx, rig.harness.client, lane, 1, rig.cfg().now(), rig.cfg().keptScanBound()); err != nil || !wakes {
+	if wakes, err := keptLaneWakesItsRole(rig.ctx, rig.cfg(), lane, 1, rig.cfg().now()); err != nil || !wakes {
 		t.Fatalf("the wake scan of role %s's kept lane, which holds the kept copy: %v, %v; want a wake", role, wakes, err)
 	}
 	cursor, err := rig.harness.client.ReadKeptRoleCursor(rig.ctx, role)
 	if err != nil {
 		t.Fatalf("read role %s's drain cursor: %v", role, err)
 	}
-	lead, err := rig.harness.client.NextStoredMessage(rig.ctx, bus.KeptRoleSubject(role), cursor.Cursor.Kept+1)
+	lead, err := bustest.NextStored(rig.ctx, rig.harness.client, bus.KeptRoleSubject(role), cursor.Cursor.Kept+1)
 	if err != nil {
 		t.Fatalf("read role %s's kept lane past its cursor %d: %v", role, cursor.Cursor.Kept, err)
 	}
