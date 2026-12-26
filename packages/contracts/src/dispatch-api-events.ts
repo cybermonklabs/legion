@@ -131,8 +131,20 @@ export const PlanRecordSchema = z.object({
   generation: z.number().int().positive(),
   source: z.enum(["default", "owner"]),
   plan_group: z.enum(["owner", "default", "owner-alone"]).optional(),
+  production_check_role: z.string().optional(),
   artifact_id: z.string().nullable(),
   version: z.number().int().positive().nullable(),
+  text_edit_base_version: z.number().int().optional(),
+  attempts: z
+    .array(
+      z.object({
+        task: z.string(),
+        task_key: z.string(),
+        attempt: z.string(),
+        state: z.enum(["running", "waiting"]),
+      })
+    )
+    .optional(),
   tasks: z.array(
     z.object({
       id: z.string(),
