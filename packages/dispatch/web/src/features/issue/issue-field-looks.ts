@@ -182,6 +182,32 @@ export function cachedLook(
   );
 }
 
+/**
+ * When an issue's answer was written, by the issue's own clock, for each issue an answer names.
+ * Two reads of one issue can land in an order of their own, and the later request can carry the
+ * older answer: a rollback that ranks them by request order would put back what the issue has
+ * moved past.
+ */
+export function answeredMoments(queryKey: QueryKey, data: unknown): Map<string, string> {
+  const moments = new Map<string, string>();
+  const cache = cacheOf(queryKey);
+  const [, detailOf] = queryKey;
+  if (cache === "detail") {
+    const answer = data as { updated_at?: unknown } | null;
+    if (typeof detailOf === "string" && typeof answer?.updated_at === "string") {
+      moments.set(detailOf, answer.updated_at);
+    }
+    return moments;
+  }
+  if (cache === "list") {
+    for (const row of listRows(data)) {
+      const at = (row as { updated_at?: unknown }).updated_at;
+      if (typeof at === "string" && !moments.has(row.key)) moments.set(row.key, at);
+    }
+  }
+  return moments;
+}
+
 export function answeredLooks(queryKey: QueryKey, data: unknown): Map<string, Look> {
   const looks = new Map<string, Look>();
   const cache = cacheOf(queryKey);

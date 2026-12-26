@@ -7,6 +7,8 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 
+import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
+
 import { issuePatchRequest, type WriteRequest } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
 import {
@@ -30,6 +32,7 @@ import {
 } from "../writes/write-store";
 import {
   answeredLooks,
+  answeredMoments,
   cachedLook,
   cacheOf,
   everyField,
@@ -304,11 +307,14 @@ const sentAt = new WeakMap<Query, number>();
 interface Read {
   readonly at: number;
   readonly looks: ReadonlyMap<string, Look>;
+  // Each answer's own moment, by issue: two reads of one issue can land in an order of their own.
+  readonly moments: ReadonlyMap<string, string>;
 }
 
 interface Confirmed {
   readonly at: number;
   readonly look: Look;
+  readonly moment?: string | undefined;
 }
 
 interface Answers {
@@ -335,8 +341,29 @@ function keepAnswer(client: QueryClient, query: Query): void {
   void query.promise?.then((data) => {
     if (client.getQueryCache().get(queryHash) !== query) return;
     reads.delete(queryHash);
-    reads.set(queryHash, { at, looks: answeredLooks(queryKey, data) });
+    reads.set(queryHash, {
+      at,
+      looks: answeredLooks(queryKey, data),
+      moments: answeredMoments(queryKey, data),
+    });
   });
+}
+
+function laterAnswer(
+  at: number,
+  moment: string | undefined,
+  newest: { at: number; moment?: string | undefined }
+): boolean {
+  if (
+    moment !== undefined &&
+    newest.moment !== undefined &&
+    isTimestamp(moment) &&
+    isTimestamp(newest.moment)
+  ) {
+    const told = compareTimestamps(moment, newest.moment);
+    if (told !== 0) return told > 0;
+  }
+  return at >= newest.at;
 }
 
 function confirmedOf(
@@ -348,14 +375,17 @@ function confirmedOf(
   const name = fieldName(of);
   let newest = kept.landings.get(name);
   let inbox: Confirmed | undefined;
-  for (const { at, looks } of kept.reads.values()) {
+  for (const { at, looks, moments } of kept.reads.values()) {
     const answered = looks.get(of.issueKey);
     if (answered === undefined) continue;
     const waits = of.field === "assignee" && answered.waiting !== undefined;
     if (waits && (inbox === undefined || at >= inbox.at)) inbox = { at, look: answered };
-    if (newest !== undefined && at < newest.at) continue;
+    // The issue's own clock ranks two answers of the same issue; the request's order ranks an
+    // answer against a write, and against a read that started before it.
+    const moment = moments.get(of.issueKey);
+    if (newest !== undefined && !laterAnswer(at, moment, newest)) continue;
     const look = fieldLook(answered, of.field);
-    if (look !== undefined) newest = { at, look };
+    if (look !== undefined) newest = { at, look, moment };
   }
   if (newest === undefined) {
     const shown = kept.shown.get(name);
