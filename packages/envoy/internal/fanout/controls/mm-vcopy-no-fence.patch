@@ -6,10 +6,10 @@ It must fail TestTheReconcileWaitsForItsFence (both rows):
 
 --- a/packages/envoy/internal/fanout/scan/marks_restore.go
 +++ b/packages/envoy/internal/fanout/scan/marks_restore.go
-@@ -662,11 +662,6 @@
- 	sessions, heldKeys := map[string]bool{}, map[string]bool{}
- 	var fence uint64
- 	if r.changed != "" {
+@@ -672,11 +672,6 @@
+ 		if !ids.hasGeneration {
+ 			return errNoGeneration
+ 		}
 -		var err error
 -		if fence, err = s.PutFence(ctx); err != nil {
 -			l.holdFull(holdFence, isFull(err))

@@ -1,0 +1,18 @@
+Control mm-vcopy-object-read-unbounded of marks-v-copy (12): a read of the marks-on object runs
+under its caller's context alone, so a read the storage fails, which the client retries until that
+context ends, never ends under the service's or a partition's lifetime.
+It must fail TestAReadEndsWithinReadTimeout, then TestAMarksOnReadThatNeverAnswersIsCut and
+TestAFailedMarksOnReadHoldsOnlyMarkActs, its row "wake-key missing, a 503 the client retries", then TestMarksVCopy12:
+  go -C packages/envoy test -parallel 1 -count=1 -timeout 120s -run '^TestAReadEndsWithinReadTimeout$' ./internal/fanout/marksobject/
+
+--- a/packages/envoy/internal/fanout/marksobject/marksobject.go
++++ b/packages/envoy/internal/fanout/marksobject/marksobject.go
+@@ -162,8 +162,6 @@
+ 		return Present, nil
+ 	}
+ 	r.mu.Unlock()
+-	ctx, cancel := context.WithTimeout(ctx, ReadTimeout)
+-	defer cancel()
+ 	_, err := r.handle.Attrs(ctx)
+ 	r.mu.Lock()
+ 	defer r.mu.Unlock()

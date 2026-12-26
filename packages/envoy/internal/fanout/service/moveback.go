@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const moveBackWait = 10 * time.Second
@@ -34,7 +35,11 @@ func (s *Service) subscribeMoveBack(ctx context.Context) (*nats.Subscription, er
 func (s *Service) moveBack(ctx context.Context, handle func(context.Context, []byte, MoveOps) ([]byte, error), msg *nats.Msg) {
 	var answer []byte
 	if err := listenerwire.CheckMoveBackSender(msg.Header, msg.Size()-len(msg.Subject)-len(msg.Reply)-len(msg.Data)); err != nil {
-		s.log.Info("fan-out refused a move-back request, and answers it with nothing done", "error", err)
+		attrs := []any{"error", err}
+		if req, err := native.DecodeMoveBackRequest(msg.Data); err == nil {
+			attrs = append(attrs, "session", req.Session)
+		}
+		s.log.Info("fan-out refused a move-back request, and answers it with nothing done", attrs...)
 	} else {
 		handling, cancel := context.WithTimeout(ctx, moveBackWait)
 		answer, err = handle(handling, msg.Data, s.arm)

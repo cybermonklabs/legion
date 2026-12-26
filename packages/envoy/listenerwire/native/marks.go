@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -35,7 +34,7 @@ type Visibility struct {
 }
 
 // MarkSource is a mark as its owner publishes it on MarkSubject(Owner, Session): Owner and Session
-// from its subject, the rest its body. Host and Title are nil where absent; an empty one is kept.
+// from its subject, the rest its body. Host and Title are absent where empty.
 type MarkSource struct {
 	Owner             string
 	Session           string
@@ -43,8 +42,8 @@ type MarkSource struct {
 	Actor             string
 	N                 uint64
 	BindingGeneration uint64
-	Host              *string
-	Title             *string
+	Host              string
+	Title             string
 }
 
 // ErrBadPublicationID refuses a mark whose publication_id is not 32 lowercase hexadecimal
@@ -91,8 +90,8 @@ type MarkRecord struct {
 	Lane              string
 	Source            MarkPosition
 	MarkedAt          time.Time
-	Host              *string
-	Title             *string
+	Host              string
+	Title             string
 	StoredVisibility  *Visibility
 	Ended             *MarkEnded
 	PriorEnds         []MarkPriorEnd
@@ -286,24 +285,14 @@ type MarkHeld struct {
 	After        MarkIdentities
 }
 
-// Held is the value of held.<sid>: the empty marker, zero bytes. A session is held while a message
-// stands on its held.<sid> subject, whatever that message's body or KV-Operation header: a key-value
-// delete marker there counts as held until the settle or the minute sweep deletes it by sequence.
-type Held struct{}
-
-// IdentityRecord is the value of marks-identity and each ends-identity.
-type IdentityRecord struct {
-	StreamID string
+// Held is the value of held.<sid>.
+type Held struct {
+	HeldAt time.Time
 }
 
-// FanoutIdentityRecord is the value of fanout-identity: envoy_fanout's identity, and MarksStreamID,
-// the identity of envoy_session_marks under which partition 0 wrote it, empty where it names none.
-// A present MarksStreamID that names the current identity of envoy_session_marks counts that store
-// as unchanged while marks-identity is present, whatever that key says; a missing marks-identity
-// still counts as a change of both stores.
-type FanoutIdentityRecord struct {
-	StreamID      string
-	MarksStreamID string
+// IdentityRecord is the value of marks-identity, fanout-identity and each ends-identity.
+type IdentityRecord struct {
+	StreamID string
 }
 
 // MarksReconciled is the value of marks-reconciled; MarksStreamID is empty where it names none.
@@ -417,15 +406,18 @@ func (r *recordReader) publicationID() string {
 	return r.matching("publication_id", isRandomID, "32 lowercase hexadecimal characters")
 }
 
-func (r *recordReader) display(key string, max int) *string {
+func (r *recordReader) display(key string, max int) string {
 	var value string
 	if !r.decode(key, &value, "a string") {
-		return nil
+		return ""
 	}
-	if len(value) > max {
+	switch {
+	case value == "":
+		r.fail("%s is empty", key)
+	case len(value) > max:
 		r.fail("%s is longer than %d bytes", key, max)
 	}
-	return &value
+	return value
 }
 
 func (r *recordReader) lane(owner string) string {
@@ -634,11 +626,11 @@ func (v Visibility) json() []byte {
 
 func (r MarkRecord) json() []byte {
 	o := newMarkObject().text("owner", r.Owner).text("actor", r.Actor).number("binding_generation", r.BindingGeneration).number("n", r.N).text("publication_id", r.PublicationID).text("lane", r.Lane).raw("source", r.Source.json()).time("marked_at", r.MarkedAt)
-	if r.Host != nil {
-		o.text("host", *r.Host)
+	if r.Host != "" {
+		o.text("host", r.Host)
 	}
-	if r.Title != nil {
-		o.text("title", *r.Title)
+	if r.Title != "" {
+		o.text("title", r.Title)
 	}
 	if r.StoredVisibility != nil {
 		o.raw("visibility", r.StoredVisibility.json())
@@ -669,8 +661,8 @@ func (p MarkPending) json() []byte {
 // MarkSubject is the subject of a mark of owner on session sid, the owner form.
 func MarkSubject(owner, sid string) (string, error) {
 	subject := MarkOwnerPrefix + owner + "." + sid
-	if _, _, err := ParseMarkSubject(subject); err != nil {
-		return "", err
+	if o, s, err := ParseMarkSubject(subject); err != nil || o != owner || s != sid {
+		return "", fmt.Errorf("native: no mark subject names owner %q and session %q", owner, sid)
 	}
 	return subject, nil
 }
@@ -710,13 +702,12 @@ func ParseEndKey(key string) (EndKey, error) {
 	return EndKey{Owner: parts[0], Session: parts[1], Operator: operator}, nil
 }
 
-// LaneMsgID is the Nats-Msg-Id of a message that fan-out stores on an owner lane, under kind, a
-// LaneKind word: envoy-fanout:<kind>:<part>, where part is the lowercase hexadecimal
-// HMAC-SHA256, keyed by key, the bytes of wake-key, of the JSON array of kind and inputs, each
-// number in its decimal text. A wake's inputs are the session, the lane, P and the lowest
-// unhandled record, and for a presence-lapse wake the presence key's last revision, under
-// LaneKindMarkedMail; a re-store's the session, the lane, P and the re-wake interval's index, under
-// LaneKindMarkedMailRewake; a restore wake's the owner lane, the bucket and its new identity; a
+// LaneMsgID is the Nats-Msg-Id of a message of kind, a LaneKind word, that fan-out stores on an
+// owner lane: envoy-fanout:<kind>:<part>, where part is the lowercase hexadecimal HMAC-SHA256,
+// keyed by key, the bytes of wake-key, of the JSON array of kind and inputs, each number in its
+// decimal text. A wake's inputs are the session, the lane, P and the lowest unhandled record, and
+// for a presence-lapse wake the presence key's last revision; a re-store's the session, the lane
+// and the re-wake interval; a restore wake's the owner lane, the bucket and its new identity; a
 // mark's answer's the session, the lane, N and the publication id; and an end's answer's the
 // session, the lane, N and the case, then, where the end has a key, that key's subject and sequence
 // and envoy_session_ends' stream identity, and where it has none (an end (c) or (m)), the ended
@@ -735,7 +726,7 @@ func LaneMsgID(key []byte, kind string, inputs ...string) string {
 func ParseLaneMsgID(id string) (kind, part string, err error) {
 	rest, ok := strings.CutPrefix(id, FanoutMsgIDPrefix)
 	kind, part, cut := strings.Cut(rest, ":")
-	if !ok || !cut || !slices.Contains(laneMsgIDKinds, kind) || !isDigestHex(part) {
+	if !ok || !cut || !slices.Contains(laneMessageKinds, kind) || !isDigestHex(part) {
 		return "", "", fmt.Errorf("native: %q is not a lane message id", id)
 	}
 	return kind, part, nil
@@ -778,11 +769,11 @@ func EncodeMarkSource(m MarkSource) ([]byte, error) {
 		return nil, err
 	}
 	o := newMarkObject().number("v", MarkWireVersion).text("kind", "mark").text("publication_id", m.PublicationID).text("actor", m.Actor).number("n", m.N).number("binding_generation", m.BindingGeneration)
-	if m.Host != nil {
-		o.text("host", *m.Host)
+	if m.Host != "" {
+		o.text("host", m.Host)
 	}
-	if m.Title != nil {
-		o.text("title", *m.Title)
+	if m.Title != "" {
+		o.text("title", m.Title)
 	}
 	return checked(o.bytes(), func(body []byte) (MarkSource, error) { return DecodeMarkSource(subject, body) })
 }
@@ -1196,17 +1187,20 @@ func EncodeMarkHeld(h MarkHeld) ([]byte, error) {
 	return checked(newMarkObject().raw("changed", changed).raw("before", h.Before.json()).raw("after", h.After.json()).bytes(), DecodeMarkHeld)
 }
 
-// DecodeHeld decodes the value of held.<sid>, which is the empty marker alone.
+// DecodeHeld decodes the value of held.<sid>.
 func DecodeHeld(raw []byte) (Held, error) {
-	if len(raw) != 0 {
-		return Held{}, errors.New("native: held key: not the empty marker")
+	r := readMark("held key", raw, HeldMaxBytes)
+	r.keys([]string{"held_at"})
+	h := Held{HeldAt: r.time("held_at")}
+	if err := r.failed(); err != nil {
+		return Held{}, err
 	}
-	return Held{}, nil
+	return h, nil
 }
 
-// EncodeHeld encodes the value of held.<sid>: zero bytes.
-func EncodeHeld(Held) ([]byte, error) {
-	return []byte{}, nil
+// EncodeHeld encodes the value of held.<sid>.
+func EncodeHeld(h Held) ([]byte, error) {
+	return checked(newMarkObject().time("held_at", h.HeldAt).bytes(), DecodeHeld)
 }
 
 // DecodeIdentityRecord decodes the value of an identity record.
@@ -1223,29 +1217,6 @@ func DecodeIdentityRecord(raw []byte) (IdentityRecord, error) {
 // EncodeIdentityRecord encodes the value of an identity record.
 func EncodeIdentityRecord(rec IdentityRecord) ([]byte, error) {
 	return checked(newMarkObject().text("stream_id", rec.StreamID).bytes(), DecodeIdentityRecord)
-}
-
-// DecodeFanoutIdentityRecord decodes the value of fanout-identity.
-func DecodeFanoutIdentityRecord(raw []byte) (FanoutIdentityRecord, error) {
-	r := readMark("fanout identity record", raw, FanoutIdentityRecordMaxBytes)
-	r.keys([]string{"stream_id"}, "marks_stream_id")
-	rec := FanoutIdentityRecord{StreamID: r.streamIdentity("stream_id")}
-	if r.has("marks_stream_id") {
-		rec.MarksStreamID = r.streamIdentity("marks_stream_id")
-	}
-	if err := r.failed(); err != nil {
-		return FanoutIdentityRecord{}, err
-	}
-	return rec, nil
-}
-
-// EncodeFanoutIdentityRecord encodes the value of fanout-identity.
-func EncodeFanoutIdentityRecord(rec FanoutIdentityRecord) ([]byte, error) {
-	o := newMarkObject().text("stream_id", rec.StreamID)
-	if rec.MarksStreamID != "" {
-		o.text("marks_stream_id", rec.MarksStreamID)
-	}
-	return checked(o.bytes(), DecodeFanoutIdentityRecord)
 }
 
 // DecodeMarksReconciled decodes the value of marks-reconciled.
@@ -1399,12 +1370,7 @@ func DecodeMoveBackReply(raw []byte) (MoveBackReply, error) {
 		reply.Retire = r.word("retire", moveBackRetireResults)
 	case "error":
 		r.keys([]string{form})
-		if e := r.display("error", MoveBackErrorMaxBytes); e != nil {
-			if *e == "" {
-				r.fail("error is empty")
-			}
-			reply.Error = *e
-		}
+		reply.Error = r.display("error", MoveBackErrorMaxBytes)
 	}
 	if err := r.failed(); err != nil {
 		return MoveBackReply{}, err

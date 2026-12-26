@@ -5,7 +5,6 @@ import {
   BadPublicationIdError,
   decodeEndAnswered,
   decodeFanoutFence,
-  decodeFanoutIdentityRecord,
   decodeHeld,
   decodeIdentityRecord,
   decodeLaneMessage,
@@ -24,7 +23,6 @@ import {
   END_ANSWERED_MAX_BYTES,
   encodeEndAnswered,
   encodeFanoutFence,
-  encodeFanoutIdentityRecord,
   encodeHeld,
   encodeIdentityRecord,
   encodeLaneMessage,
@@ -41,11 +39,10 @@ import {
   encodeReconcileGen,
   encodeWakeKeyValue,
   endKey,
-  FANOUT_IDENTITY_RECORD_MAX_BYTES,
   HELD_MAX_BYTES,
   IDENTITY_RECORD_MAX_BYTES,
   LANE_MESSAGE_MAX_BYTES,
-  type LaneMsgIdKind,
+  type LaneMessageKind,
   laneMsgId,
   MARK_COPY_MAX_BYTES,
   MARK_END_MAX_BYTES,
@@ -91,7 +88,7 @@ interface Vectors {
   readonly lane_msg_ids: {
     readonly name: string;
     readonly key: string;
-    readonly kind: LaneMsgIdKind;
+    readonly kind: LaneMessageKind;
     readonly inputs: string[];
     readonly id: string;
     readonly distinct_from?: string;
@@ -190,11 +187,6 @@ const CODECS: Record<MarkWireType, Codec> = {
     decode: (row) => decodeIdentityRecord(body(row)),
     encode: (value) => encodeIdentityRecord(value as never),
   },
-  FanoutIdentityRecord: {
-    maxBytes: FANOUT_IDENTITY_RECORD_MAX_BYTES,
-    decode: (row) => decodeFanoutIdentityRecord(body(row)),
-    encode: (value) => encodeFanoutIdentityRecord(value as never),
-  },
   MarksReconciled: {
     maxBytes: MARKS_RECONCILED_MAX_BYTES,
     decode: (row) => decodeMarksReconciled(body(row)),
@@ -266,7 +258,6 @@ function refusedValue(type: MarkWireType, row: Row): unknown {
   } catch {
     return undefined;
   }
-  if (type === "Held" && Object.keys(value).length === 0) return undefined;
   if (row.subject === undefined) return value;
   if (parseMarkSubject(row.subject) === undefined || "owner" in value || "sid" in value) {
     return undefined;

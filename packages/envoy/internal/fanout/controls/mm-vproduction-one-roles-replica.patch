@@ -1,0 +1,20 @@
+Control mm-vproduction-one-roles-replica of marks-v-production (2): a read that checks the role service's envoy_roles_marks_reader_ready on its first replica alone.
+It must fail TestJudgeFailsEachFault, its older-replica row:
+  go -C packages/envoy test -count=1 -parallel 1 -run '^TestJudgeFailsEachFault$' ./internal/fanout/turnon/
+
+--- a/packages/envoy/internal/fanout/turnon/judge.go
++++ b/packages/envoy/internal/fanout/turnon/judge.go
+@@ -502,7 +502,12 @@
+ // is on the legacy path.
+ func (j *judge) roles() {
+ 	job := RolesJob(j.r.Inputs.HubRelease)
+-	problems := j.targetsRead(job, RolesReadySeries, 1)
++	targets, down, _ := j.targetsOf(job)
++	ready := j.answer(RolesReadySeries, job)
++	problems := down
++	if len(targets) > 0 && !slices.ContainsFunc(ready.Samples, func(s Sample) bool { return s.Labels[instanceLabel] == targets[0] && s.Value == 1 }) {
++		problems = append(problems, "the first "+job+" target does not read "+RolesReadySeries+" 1")
++	}
+ 	if targets, _, err := j.targetsOf(job); err == nil && len(targets) == 0 {
+ 		problems = append(problems, "up lists no "+job+" target")
+ 	}
