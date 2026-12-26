@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -101,12 +102,13 @@ func (f *fixture) request(t *testing.T, method, path string, body any, want int)
 
 func request(t *testing.T, method, path string, body any) *http.Request {
 	t.Helper()
-	data, err := json.Marshal(body)
-	must(t, err)
-	if body == nil {
-		data = nil
+	var reader io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		must(t, err)
+		reader = bytes.NewReader(data)
 	}
-	req := httptest.NewRequestWithContext(t.Context(), method, path, bytes.NewReader(data))
+	req := httptest.NewRequestWithContext(t.Context(), method, path, reader)
 	req.Header.Set("Content-Type", "application/json")
 	if m, ok := body.(map[string]any); ok && m["actor"] != nil {
 		req.Header.Set("Authorization", "Bearer agent-token")
