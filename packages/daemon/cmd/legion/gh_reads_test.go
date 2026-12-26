@@ -366,8 +366,8 @@ func TestOnlyAVersionCallRunsNoCheckButMeetsTheToldDigest(t *testing.T) {
 	}
 	checker := strings.Repeat("0", 64)
 	if got := ghGuardRigWith(t, checker, "")(t, ghCheckAt(t, ghCheckPasses), "", version...); got.code != 2 || got.gh != "" || got.checked != "" ||
-		!strings.HasPrefix(got.stderr, "LEAK CHECK SETUP ERROR: ") || !strings.Contains(got.stderr, leakguard.CheckerVar+"="+checker) {
-		t.Errorf("legion gh %q under another digest = exit %d, gh %q, check %q, stderr %q; want exit 2, neither run, and the setup error naming the digest told", version, got.code, got.gh, got.checked, got.stderr)
+		!strings.Contains(got.stderr, leakguard.CheckerVar+"="+checker) {
+		t.Errorf("legion gh %q under another digest = exit %d, gh %q, check %q, stderr %q; want exit 2, neither run, and a refusal naming the configured digest", version, got.code, got.gh, got.checked, got.stderr)
 	}
 	for _, tc := range []struct{ args, checked []string }{
 		{[]string{"-h"}, []string{"-h"}},

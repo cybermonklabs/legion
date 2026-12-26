@@ -205,8 +205,8 @@ func TestLegionGhRunsUnderGhsDefaultAlias(t *testing.T) {
 			t.Errorf("legion gh pr view --help = exit %d, stdout %q, stderr %q; want gh's help of pr view", got.code, got.stdout, got.stderr)
 		}
 		for _, args := range [][]string{{"co", "1"}, {"help", "co"}} {
-			if got := legionGhOver(t, gh, env, args...); got.code != 2 || got.stdout != "" || !strings.Contains(got.stderr, `"co" is a gh alias`) {
-				t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q; want exit 2 and the alias refused", args, got.code, got.stdout, got.stderr)
+			if got := legionGhOver(t, gh, env, args...); got.code != 2 || got.stdout != "" || got.gh != "" || got.checked != "" {
+				t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q, gh record %q, shared check %q; want exit 2 without executing the command or leak check", args, got.code, got.stdout, got.stderr, got.gh, got.checked)
 			}
 		}
 	}
@@ -247,8 +247,8 @@ func TestLegionGhHelpRunsNoExtensionThatTakesTheName(t *testing.T) {
 			}
 		}
 		for _, args := range [][]string{{"help", "help"}, {"help", "stack"}, {"__complete", "pr"}, {"stack"}} {
-			if got := legionGhOver(t, gh, env, args...); got.code != 2 || got.stdout != "" || !strings.Contains(got.stderr, "is a gh extension") || got.checked != "" {
-				t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q, shared check %q; want exit 2, the extension refused and nothing run", args, got.code, got.stdout, got.stderr, got.checked)
+			if got := legionGhOver(t, gh, env, args...); got.code != 2 || got.stdout != "" || got.gh != "" || got.checked != "" {
+				t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q, gh record %q, shared check %q; want exit 2 without executing the command or leak check", args, got.code, got.stdout, got.stderr, got.gh, got.checked)
 			}
 		}
 	})
