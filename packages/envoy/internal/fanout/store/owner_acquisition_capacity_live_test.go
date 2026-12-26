@@ -39,6 +39,7 @@ type acq129Report struct {
 	Fixture                  acq129Fixture
 	Baseline                 acq129Baseline
 	SnapshotReadback         acq129Baseline
+	RestoredBaseline         acq129Reset
 	SnapshotResetDifferences map[string][2]time.Time
 	ServerVersions           []string
 	ServerCommits            []string
@@ -65,7 +66,7 @@ func TestFreshStoreOwnerAcquisitionCapacityMeasurement(t *testing.T) {
 		t.Fatal(err)
 	}
 	report := acq129Report{
-		Version: 1, Source: os.Getenv("OWNER_ACQUISITION129_SOURCE_COMMIT"), Candidate: "declared-store-candidate",
+		Version: 2, Source: os.Getenv("OWNER_ACQUISITION129_SOURCE_COMMIT"), Candidate: "declared-store-candidate",
 		Barrier:     "production store Activate; all three fence readbacks; witnessed recovered checkpoint/state; real new-owner liveness; target commit and source acknowledgement disposition",
 		Unmeasured:  []string{"scan activation", "Partition.Start", "scan changed-key selection", "full eleventh fixture", "historical refusal reproduction"},
 		Limitations: []string{"fresh declared protocol state, not the captured candidate", "context head revisions and state transitions are declared, not sourced heads", "frontier is the real seed source stored time retained as declared checkpoint data, not a measured marks hold", "capacity interval applies only to this complete fixture and store barrier", "all trial resets preserve fresh stream identities; actual stream and durable creation changes are retained"},
@@ -169,10 +170,17 @@ func TestFreshStoreOwnerAcquisitionCapacityMeasurement(t *testing.T) {
 	if err := acq129SameBaseline(report.Baseline, report.SnapshotReadback, report.SnapshotResetDifferences); err != nil {
 		fail(fmt.Errorf("snapshot bracket changed: %w", err))
 	}
+	report.RestoredBaseline, err = acq129InitialRestore(ctx, w, report.Baseline, snapshots)
+	if writeErr := acq129WriteJSON(filepath.Join(output, "restored-baseline.json"), report.RestoredBaseline); writeErr != nil {
+		fail(errors.Join(err, writeErr))
+	}
+	if err != nil {
+		fail(err)
+	}
 	run := func(purpose string, capacity int64) *acq129Trial {
 		trial := &acq129Trial{Purpose: purpose, AbsoluteMaxBytes: capacity, Started: time.Now(), Disposition: "unresolved"}
 		report.Trials = append(report.Trials, trial)
-		acq129RunTrial(t, ctx, w, fixture, report.Baseline, snapshots, ingress, trial)
+		acq129RunTrial(t, ctx, w, fixture, report.Baseline, report.RestoredBaseline.Actual, snapshots, ingress, trial)
 		if err := acq129WriteJSON(filepath.Join(output, fmt.Sprintf("trial-%02d.json", len(report.Trials))), trial); err != nil {
 			fail(err)
 		}
@@ -185,7 +193,7 @@ func TestFreshStoreOwnerAcquisitionCapacityMeasurement(t *testing.T) {
 	if calibration.Disposition != "admitted" {
 		fail(errors.New("uncapped fixture did not complete"))
 	}
-	stateBaseline, err := acq129StreamOf(report.Baseline, stateStream)
+	stateBaseline, err := acq129StreamOf(report.RestoredBaseline.Actual, stateStream)
 	if err != nil {
 		fail(err)
 	}
@@ -232,7 +240,7 @@ func TestFreshStoreOwnerAcquisitionCapacityMeasurement(t *testing.T) {
 		}
 	}
 	report.Negative = &acq129Trial{Purpose: "actually full destination fence", Started: time.Now(), Disposition: "unresolved"}
-	acq129FullFence(t, ctx, w, report.Baseline, snapshots, ingress, report.Negative)
+	acq129FullFence(t, ctx, w, report.Baseline, report.RestoredBaseline.Actual, snapshots, ingress, report.Negative)
 	if err := acq129WriteJSON(filepath.Join(output, "full-fence-negative.json"), report.Negative); err != nil {
 		fail(err)
 	}
@@ -241,6 +249,253 @@ func TestFreshStoreOwnerAcquisitionCapacityMeasurement(t *testing.T) {
 	}
 	report.Resolved = true
 	t.Logf("declared-store-candidate: scan_selection_verified=false common_capacity=%v adjacent_no_common=%v; store owner only; artifacts=%s", report.CommonCapacity, report.AdjacentNoCommon, output)
+}
+
+func TestFreshStoreOwnerAcquisitionFirstRestoredBaseline(t *testing.T) {
+	frozenAt := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	restoredAt := time.Date(2026, 12, 26, 12, 0, 1, 0, time.UTC)
+	baselines := func() (acq129Baseline, acq129Baseline) {
+		frozen := acq129Baseline{Complete: true, Streams: []acq129Stream{
+			{Name: "virgin", Account: "STORE", Created: frozenAt, Config: []byte(`{"name":"virgin","max_bytes":-1}`), State: jetstream.StreamState{FirstSeq: 0}},
+			{
+				Name:      "source",
+				Account:   "STORE",
+				Created:   frozenAt,
+				Config:    []byte(`{"name":"source","max_bytes":-1}`),
+				State:     jetstream.StreamState{Msgs: 1, Bytes: 20, FirstSeq: 7, FirstTime: frozenAt, LastSeq: 7, LastTime: frozenAt, Consumers: 1, NumSubjects: 1},
+				Subjects:  map[string]uint64{"source": 1},
+				Messages:  []acq129Message{{Subject: "source", Sequence: 7, Header: []byte("NATS/1.0\r\n\r\n"), Data: []byte{1}, Time: frozenAt}},
+				Consumers: []acq129Consumer{{Info: jetstream.ConsumerInfo{Stream: "source", Name: "reader", Created: frozenAt, Config: jetstream.ConsumerConfig{Durable: "reader", AckPolicy: jetstream.AckExplicitPolicy}, NumPending: 1}}},
+			},
+		}}
+		restored := acq129Baseline{Complete: true, Streams: []acq129Stream{
+			{Name: "virgin", Account: "STORE", Created: restoredAt, Config: []byte(`{"name":"virgin","max_bytes":-1}`), State: jetstream.StreamState{FirstSeq: 1}},
+			{
+				Name:      "source",
+				Account:   "STORE",
+				Created:   restoredAt,
+				Config:    []byte(`{"name":"source","max_bytes":-1}`),
+				State:     jetstream.StreamState{Msgs: 1, Bytes: 20, FirstSeq: 7, FirstTime: frozenAt, LastSeq: 7, LastTime: frozenAt, Consumers: 1, NumSubjects: 1},
+				Subjects:  map[string]uint64{"source": 1},
+				Messages:  []acq129Message{{Subject: "source", Sequence: 7, Header: []byte("NATS/1.0\r\n\r\n"), Data: []byte{1}, Time: frozenAt}},
+				Consumers: []acq129Consumer{{Info: jetstream.ConsumerInfo{Stream: "source", Name: "reader", Created: restoredAt, Config: jetstream.ConsumerConfig{Durable: "reader", AckPolicy: jetstream.AckExplicitPolicy}, NumPending: 1}}},
+			},
+		}}
+		return frozen, restored
+	}
+	wantCreation := map[string][2]time.Time{
+		"virgin":        {frozenAt, restoredAt},
+		"source":        {frozenAt, restoredAt},
+		"source/reader": {frozenAt, restoredAt},
+	}
+	t.Run("virgin-first-restore-only", func(t *testing.T) {
+		frozen, restored := baselines()
+		creation, admitted := map[string][2]time.Time{}, map[string][2]uint64{}
+		if err := acq129FirstRestoredBaseline(frozen, restored, creation, admitted); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(admitted, map[string][2]uint64{"virgin": {0, 1}}) || !reflect.DeepEqual(creation, wantCreation) {
+			t.Fatalf("admitted=%v creation=%v", admitted, creation)
+		}
+		wantFrozen, wantRestored := baselines()
+		if !reflect.DeepEqual(frozen, wantFrozen) || !reflect.DeepEqual(restored, wantRestored) {
+			t.Fatal("first comparison changed a captured baseline")
+		}
+		creation = map[string][2]time.Time{}
+		if err := acq129SameBaseline(frozen, restored, creation); err == nil {
+			t.Fatal("strict reset admitted the initial 0-to-1 representation difference")
+		}
+		if !reflect.DeepEqual(creation, wantCreation) {
+			t.Fatalf("strict early mismatch omitted creation differences: %v", creation)
+		}
+		later, _ := baselines()
+		later.Streams[0].State.FirstSeq = 1
+		creation = map[string][2]time.Time{}
+		if err := acq129SameBaseline(restored, later, creation); err != nil {
+			t.Fatalf("strict reset rejected an unchanged restored state: %v", err)
+		}
+		if !reflect.DeepEqual(creation, map[string][2]time.Time{
+			"virgin":        {restoredAt, frozenAt},
+			"source":        {restoredAt, frozenAt},
+			"source/reader": {restoredAt, frozenAt},
+		}) {
+			t.Fatalf("strict reset creation differences=%v", creation)
+		}
+		later.Streams[0].State.FirstSeq = 0
+		if err := acq129SameBaseline(restored, later, map[string][2]time.Time{}); err == nil {
+			t.Fatal("strict reset accepted a return to the frozen first sequence")
+		}
+	})
+	for _, pair := range [][2]uint64{{0, 2}, {1, 0}, {1, 2}, {2, 0}, {2, 1}, {2, 3}, {0, ^uint64(0)}, {^uint64(0), 0}, {^uint64(0), 1}} {
+		t.Run(fmt.Sprintf("reject-first-seq-%d-to-%d", pair[0], pair[1]), func(t *testing.T) {
+			frozen, restored := baselines()
+			frozen.Streams[0].State.FirstSeq, restored.Streams[0].State.FirstSeq = pair[0], pair[1]
+			if err := acq129FirstRestoredBaseline(frozen, restored, map[string][2]time.Time{}, map[string][2]uint64{}); err == nil {
+				t.Fatal("admitted another first-sequence difference")
+			}
+		})
+	}
+	for _, first := range []uint64{0, 1, 2, ^uint64(0)} {
+		t.Run(fmt.Sprintf("unchanged-first-seq-%d", first), func(t *testing.T) {
+			frozen, restored := baselines()
+			frozen.Streams[0].State.FirstSeq, restored.Streams[0].State.FirstSeq = first, first
+			admitted := map[string][2]uint64{}
+			if err := acq129FirstRestoredBaseline(frozen, restored, map[string][2]time.Time{}, admitted); err != nil {
+				t.Fatal(err)
+			}
+			if len(admitted) != 0 {
+				t.Fatalf("recorded a representation difference for equal states: %v", admitted)
+			}
+			if err := acq129SameBaseline(frozen, restored, map[string][2]time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	for _, row := range []struct {
+		name   string
+		change func(*acq129Baseline, *acq129Baseline)
+	}{
+		{"messages", func(b, a *acq129Baseline) {
+			b.Streams[0].State.Msgs, a.Streams[0].State.Msgs = 1, 1
+		}},
+		{"bytes", func(b, a *acq129Baseline) {
+			b.Streams[0].State.Bytes, a.Streams[0].State.Bytes = 1, 1
+		}},
+		{"nonzero-last-seq", func(b, a *acq129Baseline) {
+			b.Streams[0].State.LastSeq, a.Streams[0].State.LastSeq = 1, 1
+		}},
+		{"changed-last-seq", func(b, a *acq129Baseline) {
+			a.Streams[0].State.LastSeq = 1
+		}},
+		{"deleted-count", func(b, a *acq129Baseline) {
+			b.Streams[0].State.NumDeleted, a.Streams[0].State.NumDeleted = 1, 1
+		}},
+		{"deleted-list", func(b, a *acq129Baseline) {
+			b.Streams[0].State.Deleted, a.Streams[0].State.Deleted = []uint64{1}, []uint64{1}
+		}},
+		{"deleted-list-representation", func(b, a *acq129Baseline) {
+			a.Streams[0].State.Deleted = []uint64{}
+		}},
+		{"empty-lost-report", func(b, a *acq129Baseline) {
+			b.Streams[0].State.Lost, a.Streams[0].State.Lost = &jetstream.LostStreamData{}, &jetstream.LostStreamData{}
+		}},
+		{"lost-messages", func(b, a *acq129Baseline) {
+			b.Streams[0].State.Lost = &jetstream.LostStreamData{Msgs: []uint64{1}}
+			a.Streams[0].State.Lost = &jetstream.LostStreamData{Msgs: []uint64{1}}
+		}},
+		{"lost-bytes", func(b, a *acq129Baseline) {
+			b.Streams[0].State.Lost, a.Streams[0].State.Lost = &jetstream.LostStreamData{Bytes: 1}, &jetstream.LostStreamData{Bytes: 1}
+		}},
+		{"first-timestamp", func(b, a *acq129Baseline) {
+			b.Streams[0].State.FirstTime, a.Streams[0].State.FirstTime = frozenAt, frozenAt
+		}},
+		{"last-timestamp", func(b, a *acq129Baseline) {
+			b.Streams[0].State.LastTime, a.Streams[0].State.LastTime = frozenAt, frozenAt
+		}},
+		{"subject-count", func(b, a *acq129Baseline) {
+			b.Streams[0].State.NumSubjects, a.Streams[0].State.NumSubjects = 1, 1
+		}},
+		{"state-subjects", func(b, a *acq129Baseline) {
+			b.Streams[0].State.Subjects, a.Streams[0].State.Subjects = map[string]uint64{"s": 1}, map[string]uint64{"s": 1}
+		}},
+		{"state-subject-representation", func(b, a *acq129Baseline) {
+			a.Streams[0].State.Subjects = map[string]uint64{}
+		}},
+		{"subject-inventory", func(b, a *acq129Baseline) {
+			b.Streams[0].Subjects, a.Streams[0].Subjects = map[string]uint64{"s": 1}, map[string]uint64{"s": 1}
+		}},
+		{"message-inventory", func(b, a *acq129Baseline) {
+			b.Streams[0].Messages = []acq129Message{{Subject: "s", Sequence: 1, Data: []byte{1}}}
+			a.Streams[0].Messages = []acq129Message{{Subject: "s", Sequence: 1, Data: []byte{1}}}
+		}},
+		{"stream-name", func(b, a *acq129Baseline) {
+			a.Streams[0].Name = "other"
+		}},
+		{"account", func(b, a *acq129Baseline) {
+			a.Streams[0].Account = "OTHER"
+		}},
+		{"config", func(b, a *acq129Baseline) {
+			a.Streams[0].Config = []byte(`{"name":"virgin","max_bytes":1}`)
+		}},
+		{"state-consumer-count", func(b, a *acq129Baseline) {
+			a.Streams[0].State.Consumers = 1
+		}},
+		{"nonvirgin-first-seq", func(b, a *acq129Baseline) {
+			b.Streams[1].State.FirstSeq, a.Streams[1].State.FirstSeq = 0, 1
+		}},
+		{"other-stream-state", func(b, a *acq129Baseline) {
+			a.Streams[1].State.LastSeq = 8
+		}},
+		{"other-stream-subjects", func(b, a *acq129Baseline) {
+			a.Streams[1].Subjects["source"] = 2
+		}},
+		{"message-subject", func(b, a *acq129Baseline) {
+			a.Streams[1].Messages[0].Subject = "other"
+		}},
+		{"message-sequence", func(b, a *acq129Baseline) {
+			a.Streams[1].Messages[0].Sequence = 8
+		}},
+		{"message-header", func(b, a *acq129Baseline) {
+			a.Streams[1].Messages[0].Header = []byte("NATS/1.0\r\nX: changed\r\n\r\n")
+		}},
+		{"message-data", func(b, a *acq129Baseline) {
+			a.Streams[1].Messages[0].Data = []byte{2}
+		}},
+		{"message-time", func(b, a *acq129Baseline) {
+			a.Streams[1].Messages[0].Time = restoredAt
+		}},
+		{"consumer-count", func(b, a *acq129Baseline) {
+			a.Streams[1].Consumers = nil
+		}},
+		{"consumer-name", func(b, a *acq129Baseline) {
+			a.Streams[1].Consumers[0].Info.Name = "other"
+		}},
+		{"consumer-config", func(b, a *acq129Baseline) {
+			a.Streams[1].Consumers[0].Info.Config.MaxDeliver = 1
+		}},
+		{"consumer-delivered-consumer", func(b, a *acq129Baseline) {
+			a.Streams[1].Consumers[0].Info.Delivered.Consumer = 1
+		}},
+		{"consumer-delivered-stream", func(b, a *acq129Baseline) {
+			a.Streams[1].Consumers[0].Info.Delivered.Stream = 1
+		}},
+		{"consumer-ack-consumer", func(b, a *acq129Baseline) {
+			a.Streams[1].Consumers[0].Info.AckFloor.Consumer = 1
+		}},
+		{"consumer-ack-stream", func(b, a *acq129Baseline) {
+			a.Streams[1].Consumers[0].Info.AckFloor.Stream = 1
+		}},
+		{"consumer-ack-pending", func(b, a *acq129Baseline) {
+			a.Streams[1].Consumers[0].Info.NumAckPending = 1
+		}},
+		{"consumer-pending", func(b, a *acq129Baseline) {
+			a.Streams[1].Consumers[0].Info.NumPending = 0
+		}},
+		{"consumer-redelivered", func(b, a *acq129Baseline) {
+			a.Streams[1].Consumers[0].Info.NumRedelivered = 1
+		}},
+		{"consumer-waiting", func(b, a *acq129Baseline) {
+			a.Streams[1].Consumers[0].Info.NumWaiting = 1
+		}},
+		{"incomplete", func(b, a *acq129Baseline) {
+			a.Complete = false
+		}},
+		{"missing-stream", func(b, a *acq129Baseline) {
+			a.Streams = a.Streams[:1]
+		}},
+	} {
+		t.Run("reject-"+row.name, func(t *testing.T) {
+			frozen, restored := baselines()
+			row.change(&frozen, &restored)
+			creation := map[string][2]time.Time{}
+			if err := acq129FirstRestoredBaseline(frozen, restored, creation, map[string][2]uint64{}); err == nil {
+				t.Fatal("first restore admitted a difference beyond virgin first-sequence representation")
+			}
+			if row.name == "config" && !reflect.DeepEqual(creation, wantCreation) {
+				t.Fatalf("early mismatch omitted later stream or consumer creation differences: %v", creation)
+			}
+		})
+	}
 }
 
 func acq129PhaseCall(ctx context.Context, w *world, trial *acq129Trial, name string, call func() error) error {
@@ -267,7 +522,7 @@ func acq129PhaseCall(ctx context.Context, w *world, trial *acq129Trial, name str
 	return err
 }
 
-func acq129RunTrial(t *testing.T, ctx context.Context, w *world, fixture acq129Fixture, baseline acq129Baseline, snapshots map[string]testnats.StreamSnapshot, ingress []*testnats.ClientIngress, trial *acq129Trial) {
+func acq129RunTrial(t *testing.T, ctx context.Context, w *world, fixture acq129Fixture, frozen, baseline acq129Baseline, snapshots map[string]testnats.StreamSnapshot, ingress []*testnats.ClientIngress, trial *acq129Trial) {
 	t.Helper()
 	defer func() { trial.Ended = time.Now() }()
 	unresolved := func(err error) { trial.Disposition, trial.Error = "unresolved", err.Error() }
@@ -280,7 +535,7 @@ func acq129RunTrial(t *testing.T, ctx context.Context, w *world, fixture acq129F
 		}
 	}()
 	var err error
-	trial.Reset, err = acq129Restore(ctx, w, baseline, snapshots)
+	trial.Reset, err = acq129Restore(ctx, w, frozen, baseline, snapshots)
 	if err != nil {
 		unresolved(err)
 		return
@@ -518,7 +773,7 @@ func acq129RunTrial(t *testing.T, ctx context.Context, w *world, fixture acq129F
 	}
 }
 
-func acq129FullFence(t *testing.T, ctx context.Context, w *world, baseline acq129Baseline, snapshots map[string]testnats.StreamSnapshot, ingress []*testnats.ClientIngress, trial *acq129Trial) {
+func acq129FullFence(t *testing.T, ctx context.Context, w *world, frozen, baseline acq129Baseline, snapshots map[string]testnats.StreamSnapshot, ingress []*testnats.ClientIngress, trial *acq129Trial) {
 	t.Helper()
 	defer func() { trial.Ended = time.Now() }()
 	fail := func(err error) { trial.Disposition, trial.Error = "unresolved", err.Error() }
@@ -528,7 +783,7 @@ func acq129FullFence(t *testing.T, ctx context.Context, w *world, baseline acq12
 			fail(errors.New("negative control assertion failed; partial trace retained"))
 		}
 	}()
-	trial.Reset, err = acq129Restore(ctx, w, baseline, snapshots)
+	trial.Reset, err = acq129Restore(ctx, w, frozen, baseline, snapshots)
 	if err != nil {
 		fail(err)
 		return

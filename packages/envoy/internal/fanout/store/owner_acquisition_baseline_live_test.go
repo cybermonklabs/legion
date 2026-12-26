@@ -58,6 +58,9 @@ type acq129Reset struct {
 	Actual              acq129Baseline
 	Equal               bool
 	CreationDifferences map[string][2]time.Time
+	AdmittedFirstSeq    map[string][2]uint64
+	OperationalError    string
+	ComparisonError     string
 	Error               string
 }
 
@@ -235,17 +238,57 @@ func acq129Last(b acq129Baseline, stream, subject string) (acq129Message, error)
 }
 
 func acq129SameBaseline(before, after acq129Baseline, creation map[string][2]time.Time) error {
+	return acq129CompareBaseline(before, after, creation, nil)
+}
+
+func acq129FirstRestoredBaseline(before, after acq129Baseline, creation map[string][2]time.Time, admitted map[string][2]uint64) error {
+	return acq129CompareBaseline(before, after, creation, admitted)
+}
+
+func acq129VirginFirstSeq(before, after acq129Stream) bool {
+	if before.State.FirstSeq != 0 || after.State.FirstSeq != 1 {
+		return false
+	}
+	for _, stream := range [2]*acq129Stream{&before, &after} {
+		state := &stream.State
+		if state.Msgs != 0 || state.Bytes != 0 || state.LastSeq != 0 || !state.FirstTime.IsZero() || !state.LastTime.IsZero() ||
+			state.NumDeleted != 0 || len(state.Deleted) != 0 || state.Lost != nil || state.NumSubjects != 0 || len(state.Subjects) != 0 ||
+			len(stream.Subjects) != 0 || len(stream.Messages) != 0 {
+			return false
+		}
+	}
+	return before.State.Consumers == after.State.Consumers &&
+		reflect.DeepEqual(before.State.FirstTime, after.State.FirstTime) && reflect.DeepEqual(before.State.LastTime, after.State.LastTime) &&
+		reflect.DeepEqual(before.State.Deleted, after.State.Deleted) && reflect.DeepEqual(before.State.Subjects, after.State.Subjects)
+}
+
+func acq129CompareBaseline(before, after acq129Baseline, creation map[string][2]time.Time, admitted map[string][2]uint64) error {
+	for _, old := range before.Streams {
+		for _, got := range after.Streams {
+			if old.Name != got.Name {
+				continue
+			}
+			if !old.Created.Equal(got.Created) {
+				creation[old.Name] = [2]time.Time{old.Created, got.Created}
+			}
+			for _, c := range old.Consumers {
+				for _, n := range got.Consumers {
+					if c.Info.Name == n.Info.Name && !c.Info.Created.Equal(n.Info.Created) {
+						creation[old.Name+"/"+c.Info.Name] = [2]time.Time{c.Info.Created, n.Info.Created}
+					}
+				}
+			}
+		}
+	}
 	if !before.Complete || !after.Complete || len(before.Streams) != len(after.Streams) {
 		return errors.New("incomplete stream baseline")
 	}
 	for i, old := range before.Streams {
 		got := after.Streams[i]
-		if old.Name != got.Name || old.Account != got.Account || !acq129JSONEqual(old.Config, got.Config) || !reflect.DeepEqual(old.State, got.State) ||
+		firstSeqDifference := admitted != nil && acq129VirginFirstSeq(old, got)
+		if old.Name != got.Name || old.Account != got.Account || !acq129JSONEqual(old.Config, got.Config) || !reflect.DeepEqual(old.State, got.State) && !firstSeqDifference ||
 			!reflect.DeepEqual(old.Messages, got.Messages) || !reflect.DeepEqual(old.Subjects, got.Subjects) && (len(old.Subjects) != 0 || len(got.Subjects) != 0) || len(old.Consumers) != len(got.Consumers) {
 			return fmt.Errorf("reset mismatch in %s config, account, state, subjects, messages or consumer count", old.Name)
-		}
-		if !old.Created.Equal(got.Created) {
-			creation[old.Name] = [2]time.Time{old.Created, got.Created}
 		}
 		for j, c := range old.Consumers {
 			n := got.Consumers[j]
@@ -257,9 +300,9 @@ func acq129SameBaseline(before, after acq129Baseline, creation map[string][2]tim
 				c.Info.NumAckPending != n.Info.NumAckPending || c.Info.NumPending != n.Info.NumPending || c.Info.NumRedelivered != n.Info.NumRedelivered || c.Info.NumWaiting != n.Info.NumWaiting {
 				return fmt.Errorf("reset mismatch in %s consumer %s configuration or positions", old.Name, c.Info.Name)
 			}
-			if !c.Info.Created.Equal(n.Info.Created) {
-				creation[old.Name+"/"+c.Info.Name] = [2]time.Time{c.Info.Created, n.Info.Created}
-			}
+		}
+		if firstSeqDifference {
+			admitted[old.Name] = [2]uint64{old.State.FirstSeq, got.State.FirstSeq}
 		}
 	}
 	return nil
@@ -290,13 +333,38 @@ func acq129Snapshots(ctx context.Context, w *world, baseline acq129Baseline, out
 	return out, nil
 }
 
-func acq129Restore(ctx context.Context, w *world, baseline acq129Baseline, snapshots map[string]testnats.StreamSnapshot) (out acq129Reset, err error) {
+func acq129Restore(ctx context.Context, w *world, frozen, baseline acq129Baseline, snapshots map[string]testnats.StreamSnapshot) (out acq129Reset, err error) {
 	out.CreationDifferences = map[string][2]time.Time{}
-	defer func() {
-		if err != nil {
-			out.Error = err.Error()
-		}
-	}()
+	out.Actual, err = acq129RestoreSnapshots(ctx, w, frozen, snapshots)
+	if err != nil {
+		out.OperationalError, out.Error = err.Error(), err.Error()
+		return out, err
+	}
+	err = acq129SameBaseline(baseline, out.Actual, out.CreationDifferences)
+	if err != nil {
+		out.ComparisonError, out.Error = err.Error(), err.Error()
+	}
+	out.Equal = err == nil
+	return out, err
+}
+
+func acq129InitialRestore(ctx context.Context, w *world, frozen acq129Baseline, snapshots map[string]testnats.StreamSnapshot) (out acq129Reset, err error) {
+	out.CreationDifferences = map[string][2]time.Time{}
+	out.AdmittedFirstSeq = map[string][2]uint64{}
+	out.Actual, err = acq129RestoreSnapshots(ctx, w, frozen, snapshots)
+	if err != nil {
+		out.OperationalError, out.Error = err.Error(), err.Error()
+		return out, err
+	}
+	err = acq129FirstRestoredBaseline(frozen, out.Actual, out.CreationDifferences, out.AdmittedFirstSeq)
+	if err != nil {
+		out.ComparisonError, out.Error = err.Error(), err.Error()
+	}
+	out.Equal = err == nil
+	return out, err
+}
+
+func acq129RestoreSnapshots(ctx context.Context, w *world, baseline acq129Baseline, snapshots map[string]testnats.StreamSnapshot) (out acq129Baseline, err error) {
 	for _, stream := range baseline.Streams {
 		if err = w.ops.JetStream(stream.Name).DeleteStream(ctx, stream.Name); err != nil {
 			return out, err
@@ -317,13 +385,7 @@ func acq129Restore(ctx context.Context, w *world, baseline acq129Baseline, snaps
 			}
 		}
 	}
-	out.Actual, err = acq129Capture(ctx, w)
-	if err != nil {
-		return out, err
-	}
-	err = acq129SameBaseline(baseline, out.Actual, out.CreationDifferences)
-	out.Equal = err == nil
-	return out, err
+	return acq129Capture(ctx, w)
 }
 
 func acq129SetCapacity(ctx context.Context, w *world, limit int64) error {
