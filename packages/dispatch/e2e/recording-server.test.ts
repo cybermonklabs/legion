@@ -33,3 +33,26 @@ test("the local recorder's responses cannot be cached", async () => {
     await recorder.stop();
   }
 });
+
+test("the same version address serves identical bytes with only disposition changed", async () => {
+  const recorder = await startRecordingServer();
+  try {
+    const path = "/api/v1/artifacts/synthetic/versions/1";
+    const body = new TextEncoder().encode("<p>synthetic</p>");
+    recorder.setVersion(path, body, { "content-type": "text/html", "cache-control": "no-store" });
+    const attachment = await fetch(`${recorder.origin}${path}`);
+    expect(attachment.status).toBe(200);
+    expect(attachment.headers.get("content-disposition")).toBe("attachment");
+    expect(new Uint8Array(await attachment.arrayBuffer())).toEqual(body);
+    recorder.setVersionDisposition("inline");
+    const inline = await fetch(`${recorder.origin}${path}`);
+    expect(inline.status).toBe(200);
+    expect(new Uint8Array(await inline.arrayBuffer())).toEqual(body);
+    const firstHeaders = Object.fromEntries(attachment.headers);
+    const secondHeaders = Object.fromEntries(inline.headers);
+    expect(secondHeaders).toEqual({ ...firstHeaders, "content-disposition": "inline" });
+    expect(recorder.requests().map((request) => request.path)).toEqual([path, path]);
+  } finally {
+    await recorder.stop();
+  }
+});
