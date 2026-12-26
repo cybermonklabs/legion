@@ -6,6 +6,7 @@ body: |-
   private. Workspace-init fixtures copy binary-owned bare templates keyed by branch and JJ path.
   Live model stand-ins distinguish composed role prompts from deep-worker prompts, and controller
   sandbox fixtures use the existing short keeper cadence.
+  Database fixtures start spare makers only when a matching-prefix clone requests a spare.
 time: 2026-12-26T12:38:00Z
 custom:
     Issue: pr9239
