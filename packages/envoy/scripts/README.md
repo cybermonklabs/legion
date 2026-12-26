@@ -2189,10 +2189,7 @@ first (`packages/dispatch/scripts/build-legacy-web-dist.sh`). A full build from 
 check, so the script refuses it as a usage error. `--archive <tar>` reads the commit's tree from
 that tar (`git archive`'s output) instead of a repository, for a build with no git at all:
 `--commit` then gives the sha `COMMIT` records, and the history checks are skipped as with `--repo`.
-The [Dispatch release repository](../../../bazel/dispatch_release_sources.bzl) makes the tar
-and checks the pin before installing dependencies: the pin must be a commit of main, and `FLOOR_COMMIT` of
-`dispatch-build-pins.txt`, the commit of `legion-envoy-v30.11.0`, must be its ancestor or the pin
-itself. `--node-modules <tar>`
+`--node-modules <tar>`
 extracts that tar of the commit's install, every `node_modules` directory at its path from the root,
 into the archive in place of `bun install`, so the build reads no package registry
 (`node_modules.tar` from the same repository). `go build` takes `GOTOOLCHAIN` from the caller,
@@ -2259,10 +2256,8 @@ rank-first commits, and the floor release's (`FLOOR_COMMIT`), which every fetche
 from.
 `dispatch-build-prepare.sh` and the `@dispatch_build_pins` repository read the same file.
 
-The Go two-build tests read their builds as Bazel outputs. Each `dispatch_release_sources`
-repository fetches one pinned commit, archives its tree, installs its locked Bun dependencies
-without lifecycle scripts, adds the cyclic bin links, and downloads the Go modules the commit
-pins. `dispatch_release_build` takes the two archives and the files in the Go proxy as declared
+The Go two-build tests read their builds as Bazel outputs. `dispatch_release_build` takes the two
+archives and the files in the Go proxy as declared
 inputs, then runs `build-dispatch-build.sh` with no registry or Git access. The action cache holds
 the compiled results. Within a CI runner, Bazel's `--repo_contents_cache` reuses the fetched
 files in another output base when the pin, floor, tools and fetch rule match. The release targets
