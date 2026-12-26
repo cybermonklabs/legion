@@ -229,3 +229,54 @@ func TestADelegatedResultWaitsForTheChildClose(t *testing.T) {
 	seedExec(t, database, "mark "+blocker+" done", `update issues set status = 'done' where key = $1`, blocker)
 	requireListedEligibility(t, handler, "with the delegated child done", dependent, true, []string{})
 }
+
+// R22: a manual close creates neither delivery nor a pass, and R40 ends a wait on an issue that
+// merges nothing only at verified close. A blocker with no pull request at all closes to done
+// through Dispatch's own close, which runs no Verification check where there is no merged pull
+// request ("An issue with no merged pull request or no Verification document closes as before",
+// api/close_checks.go:29), so nothing of that close is verified and its waiter must stay
+// ineligible.
+func TestABlockerDoneWithNoMergeAndNoVerifiedCloseStillBlocks(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	keys := createListedIssues(t, handler, "CORE", 2)
+	blocker, dependent := keys[0], keys[1]
+	setBlockerLinks(t, handler, dependent, blocker)
+	writeMergeWindowRepository(t, database, "main")
+	requireListedEligibility(t, handler, "with "+blocker+" open and merging nothing", dependent, false, []string{blocker})
+
+	closed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+blocker, map[string]any{"status": "done"}, "alice")
+	if closed.Code != http.StatusOK {
+		t.Fatalf("close %s, which has no pull request: status=%d body=%s", blocker, closed.Code, closed.Body.String())
+	}
+	integrations, qualified, owed := protectedDeliveryCounts(t, database, blocker)
+	t.Logf("with no pull request and a close that checked nothing: %s reads integrations=%d qualified=%d owed=%d",
+		blocker, integrations, qualified, owed)
+	requireListedEligibility(t, handler, "with "+blocker+" done by a close that verified nothing", dependent, false, []string{blocker})
+}
+
+// R40 ends a whole-issue wait only after **all** planned merges reach their protected bases. A
+// plan of two separately merging tasks, one merged into the protected base and the other active
+// with no pull request of its own yet, still owes a planned merge, so its waiter must stay
+// ineligible.
+func TestAPlannedMergeWithNoPullRequestYetKeepsTheWait(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	blocker := rig.issue.Key
+	rig.setPlan(t,
+		map[string]any{"id": "first", "role": "implementer"},
+		map[string]any{"id": "second", "role": "implementer"})
+	team := uuid.NewString()
+	rig.take(t, "first", team)
+	rig.take(t, "second", team)
+	writeMergeWindowRepository(t, rig.database, "main")
+	writeDeliveryHead(t, rig.database, blocker, 73, "main", "merged")
+	seedExec(t, rig.database, "leave "+blocker+" open", `update issues set status = 'in_progress' where key = $1`, blocker)
+
+	dependent := newRule7Issue(t, rig, "Dependent of the half-delivered blocker")
+	writeRule7Issue(t, rig, dependent, map[string]any{"status": "todo", "labels": []string{"legion"}})
+	writeRule7Issue(t, rig, dependent, map[string]any{"blocked_by": []string{blocker}})
+	integrations, qualified, owed := protectedDeliveryCounts(t, rig.database, blocker)
+	t.Logf("with one planned merge landed and the other still to open its pull request: %s reads integrations=%d qualified=%d owed=%d",
+		blocker, integrations, qualified, owed)
+	requireListedEligibility(t, rig.handler, "with the second planned merge still to open its pull request", dependent, false, []string{blocker})
+}
