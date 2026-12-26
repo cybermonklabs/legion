@@ -301,8 +301,9 @@ func TestConstantTrafficWithHoldsLongerThanMaxAgeRecordsNoGap(t *testing.T) {
 	// Not parallel: its holds of a second under a 2-second MaxAge are a bound a busy process can pass, which records a gap the row does not make.
 	counts := &heldCalls{}
 	type holdTiming struct {
-		commitAge, ackAge time.Duration
-		acked             bool
+		published               time.Time
+		commitAge, ackReturnAge time.Duration
+		ackReturnedOK           bool
 	}
 	var holds sync.Map
 	registry := cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_traffic", &recordingCI{},
@@ -312,15 +313,15 @@ func TestConstantTrafficWithHoldsLongerThanMaxAgeRecordsNoGap(t *testing.T) {
 			}
 			msg.AfterCommit(func(h cievents.HeldMessage) {
 				counts.started.Add(1)
-				timing := holdTiming{commitAge: time.Since(h.StreamTime)}
+				timing := holdTiming{published: h.StreamTime, commitAge: time.Since(h.StreamTime)}
 				holds.Store(h.StreamSeq, timing)
 				testwait.Span(t, time.Second, "each hold must outlast the gaps between deliveries so holds overlap; no state of the intake shows held work running")
 				if err := h.Ack(); err != nil {
 					t.Errorf("acknowledge held traffic: %v", err)
 				} else {
-					timing.acked = true
+					timing.ackReturnedOK = true
 				}
-				timing.ackAge = time.Since(h.StreamTime)
+				timing.ackReturnAge = time.Since(h.StreamTime)
 				holds.Store(h.StreamSeq, timing)
 			})
 			return cievents.Held
@@ -363,9 +364,13 @@ func TestConstantTrafficWithHoldsLongerThanMaxAgeRecordsNoGap(t *testing.T) {
 		t.Errorf("continuous traffic produced gaps %+v", gaps)
 		stop()
 		for _, gap := range gaps {
-			timing, held := holds.Load(gap.firstSeq)
-			t.Logf("gap sequences %d–%d: published IDs %q and %q; first sequence held=%t, hold timing=%+v",
-				gap.firstSeq, gap.lastSeq, published[gap.firstSeq], published[gap.lastSeq], held, timing)
+			t.Logf("gap sequences %d–%d: published IDs %q and %q",
+				gap.firstSeq, gap.lastSeq, published[gap.firstSeq], published[gap.lastSeq])
+		}
+		for seq := uint64(1); seq <= last; seq++ {
+			if timing, held := holds.Load(seq); held {
+				t.Logf("held delivery %q at stream sequence %d: %+v", published[seq], seq, timing)
+			}
 		}
 		for i, observation := range observed {
 			if len(observation.gaps) == 0 && (i+1 == len(observed) || len(observed[i+1].gaps) == 0) {
