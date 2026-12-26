@@ -7,7 +7,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A project's boot retires its own obsolete work and records. The boot holds only its own project
+// A project's boot retires its own obsolete work and records. A pod hold carries the project's
+// token, as its writer did (claim.ProjectToken), and the outbox its Dispatch key. The boot holds only its own project
 // lock, so another project of the database keeps what its older daemon still runs.
 func TestTheBootRetiresOnlyItsOwnProjectsLeftPodCloseAndHolds(t *testing.T) {
 	t.Parallel()
@@ -27,8 +28,8 @@ func TestTheBootRetiresOnlyItsOwnProjectsLeftPodCloseAndHolds(t *testing.T) {
 		(53, 'issue_suspend', 'OSSV-5', '{"tree":"OSSV-5","generation":3,"treeGeneration":11,"turnStart":"2000-01-01T02:00:00Z","podUid":"pod-ossv"}', 0, now(), '')`,
 		`select setval(pg_get_serial_sequence('outbox', 'id'), (select max(id) from outbox))`,
 		`insert into pod_holds (project, issue, reason, detail, first_at, at, passes) values
-		('LEGION', 'LEGION-100', 'background_work', 'async-job', now(), now(), 4),
-		('OSSV', 'OSSV-5', 'background_work', 'async-job', now(), now(), 2)`)
+		('legion', 'LEGION-100', 'background_work', 'async-job', now(), now(), 4),
+		('ossv', 'OSSV-5', 'background_work', 'async-job', now(), now(), 2)`)
 
 	decodes := func(id int) error {
 		t.Helper()
@@ -60,7 +61,7 @@ func TestTheBootRetiresOnlyItsOwnProjectsLeftPodCloseAndHolds(t *testing.T) {
 		}
 	}
 	if got, want := rowsAsText(t, st, `select project || ' ' || issue from pod_holds order by project`),
-		[]string{"OSSV OSSV-5"}; !reflect.DeepEqual(got, want) {
+		[]string{"ossv OSSV-5"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("after LEGION's boot the pod holds are %q, want %q: its own hold gone and OSSV's kept", got, want)
 	}
 

@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -32,7 +33,11 @@ func (s *Store) RetireAtBoot(ctx context.Context, project string) error {
 			and (payload ? 'turnStart' or payload ? 'podUid')`, project); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `delete from pod_holds where project = $1`, project)
+		token, err := claim.ProjectToken(project)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `delete from pod_holds where project = $1`, token)
 		return err
 	})
 	if err != nil {

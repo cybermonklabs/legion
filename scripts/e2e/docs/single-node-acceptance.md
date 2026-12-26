@@ -31,8 +31,6 @@ The move case pauses the project first, releases its pods, restarts against the 
 The done-event case checks that the issue's own event queues pod removal without an idle pass.
 The results are in `release-episode.log` under `SINGLE_NODE_EVIDENCE_DIR`; a case that did not run does not pass.
 
-## Model-driven scenarios
-
 **CI does not run this script.**
 It runs on a devbox from the operator's own Oh My Pi session, whose `gh` is the proof human (`require_proof_human`, [`lib/workflow.sh`](lib/workflow.md#libworkflowsh)).
 Run it in the foreground of that session, or as a service the session holds: each App's `token_command` asks the secrets broker as that session, and a run detached from it (`setsid nohup … &`) loses that identity and is refused.
