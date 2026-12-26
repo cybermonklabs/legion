@@ -63,6 +63,7 @@ type AppendOpts struct {
 	IfIdle             bool
 	IfBusy             bool
 	WakeWhenAllOf      []string
+	SourceLease        *Held
 	RequireRunnable    bool
 	ObservedQuarantine *string
 	ValidateInput      func() error
