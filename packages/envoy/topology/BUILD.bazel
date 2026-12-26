@@ -1,12 +1,16 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
 
 # gazelle:exclude testdata
 
 go_library(
     name = "topology",
     srcs = [
+        "fixed_infra-9512.go",
         "intake.go",
         "kept_notices.go",
+        "stored_record_bytes.go",
         "topology.go",
     ],
     importpath = "github.com/sjawhar/envoy/topology",
@@ -14,6 +18,7 @@ go_library(
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/legiontasks",
+        "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -22,6 +27,8 @@ go_test(
     name = "topology_test",
     size = "small",
     srcs = [
+        "fixed_infra-9512_live_test.go",
+        "fixed_infra-9512_test.go",
         "kept_notices_test.go",
         "topology_test.go",
     ],
@@ -30,8 +37,19 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+# keep
+go_tagged_test(
+    name = "topology_natslive_test",
+    size = "small",
+    of = "topology_test",
+    deadline = 60,
+    tag = "natslive",
 )
 
 exports_files(

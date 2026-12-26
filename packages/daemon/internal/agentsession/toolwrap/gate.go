@@ -1,0 +1,112 @@
+package toolwrap
+
+import (
+	"bufio"
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+)
+
+// RunHeld runs the held child's mode named by args (os.Args[1:]), using file for built-in tools.
+// If no held mode matches, ok is false and the caller runs the supervisor.
+func RunHeld(args []string, file func(name string, stdin io.Reader, stdout io.Writer) int) (code int, ok bool) {
+	if len(args) == 0 {
+		return 0, false
+	}
+	mode, rest := args[0], args[1:]
+	unprivileged := len(rest) > 0 && rest[0] == FlagUnprivileged
+	if unprivileged {
+		rest = rest[1:]
+	}
+	switch {
+	case mode == ModeExec:
+		return ExecHeld(unprivileged, rest), true
+	case mode == ModeFile && len(rest) == 1:
+		if err := Gate(); err != nil {
+			return 125, true
+		}
+		if unprivileged {
+			if err := RequireNoCapabilities(); err != nil {
+				fmt.Fprintln(os.Stderr, "toolwrap:", err)
+				return 126, true
+			}
+		}
+		return file(rest[0], os.Stdin, os.Stdout), true
+	}
+	return 0, false
+}
+
+// Gate waits for the supervisor's line on fd 3 and closes it. If the supervisor ends
+// before writing the line, the pipe reaches EOF and the tool must not run.
+func Gate() error {
+	gate := os.NewFile(3, "gate")
+	defer gate.Close()
+	_, err := bufio.NewReaderSize(gate, 16).ReadSlice('\n')
+	return err
+}
+
+// RequireNoCapabilities checks the child's effective and permitted capability sets.
+func RequireNoCapabilities() error {
+	status, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return fmt.Errorf("read CapEff and CapPrm: %w", err)
+	}
+	capSet := func(name []byte) []byte {
+		_, rest, _ := bytes.Cut(status, name)
+		line, _, _ := bytes.Cut(rest, []byte("\n"))
+		return bytes.TrimSpace(line)
+	}
+	eff, prm := capSet([]byte("\nCapEff:")), capSet([]byte("\nCapPrm:"))
+	for _, set := range [][]byte{eff, prm} {
+		if n, err := strconv.ParseUint(string(set), 16, 64); err != nil || n != 0 {
+			return fmt.Errorf("tool user must have no capabilities: CapEff=%q CapPrm=%q", eff, prm)
+		}
+	}
+	return nil
+}
+
+// ExecHeld replaces the held child with the tool, keeping the pid, process group and start
+// time in the record. It returns an exit status only if it cannot run the tool.
+func ExecHeld(unprivileged bool, argv []string) int {
+	if err := Gate(); err != nil {
+		return 125
+	}
+	if unprivileged {
+		if err := RequireNoCapabilities(); err != nil {
+			fmt.Fprintln(os.Stderr, "toolwrap:", err)
+			return 126
+		}
+	}
+	if len(argv) == 0 {
+		return 2
+	}
+	path, err := lookPath(argv[0])
+	if err == nil {
+		err = syscall.Exec(path, argv, os.Environ())
+	}
+	fmt.Fprintf(os.Stderr, "toolwrap: exec %s: %v\n", argv[0], err)
+	return 127
+}
+
+func lookPath(name string) (string, error) {
+	if _, set := os.LookupEnv("PATH"); !set && !strings.ContainsRune(name, '/') {
+		for _, dir := range [...]string{"/usr/local/bin", "/usr/bin", "/bin"} {
+			if path, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
+				return path, nil
+			}
+		}
+		return "", exec.ErrNotFound
+	}
+	path, err := exec.LookPath(name)
+	if errors.Is(err, exec.ErrDot) {
+		return path, nil
+	}
+	return path, err
+}
