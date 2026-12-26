@@ -156,9 +156,10 @@ test("a Dashboard-only visit reads the plain coverage, once, with no trees", asy
     expect(sent.map((one) => one.url.replace(/^https?:\/\/[^/]+/, ""))).toEqual([
       "/api/v1/issues/CORE-1/coverage",
     ]);
-    expect(sent[0]?.headers["dispatch-trees"], "a Dashboard-only visit asked for trees").toBe(
-      undefined
-    );
+    expect(
+      Object.hasOwn(sent[0]?.headers ?? {}, "dispatch-trees"),
+      "a Dashboard-only visit asked for trees"
+    ).toBe(false);
     expect(drawnPlain(), "the Dashboard drew an answer it never asked for").toBe("plain 1");
   } finally {
     view.unmount();

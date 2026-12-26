@@ -11,6 +11,9 @@ import { issueCoverageQuery } from "../../api/queries";
  * a page must not send.
  */
 interface CoverageOwner {
+  // The shape the page's read was last asked for, so the owner can tell a read that went out in
+  // the shape the page has since left from one that never went out at all.
+  readonly asked: { current: boolean | undefined };
   readonly release: () => void;
   readonly reserve: () => void;
   readonly settled: boolean;
@@ -36,18 +39,19 @@ export function IssueCoverageOwner({
   const release = useCallback(() => setNeeders((count) => Math.max(0, count - 1)), []);
   const trees = needers > 0;
   const client = useQueryClient();
-  const asked = useRef(false);
+  const asked = useRef<boolean | undefined>(undefined);
+  const askedAgain = useRef(false);
   // The owner asks again, not the reader: a reader's own effect runs before React has committed its
   // reservation, so the read it asked for could go out in the shape the page has just left. Here the
   // shape is settled, and an answer in flight is replaced by one of the page's shape.
   useEffect(() => {
-    if (!trees || asked.current) return;
-    asked.current = true;
+    if (!trees || askedAgain.current || asked.current !== false) return;
     if (client.getQueryState(["issue", issueKey, "coverage"]) === undefined) return;
+    askedAgain.current = true;
     void client.invalidateQueries({ queryKey: ["issue", issueKey, "coverage"] });
   }, [client, issueKey, trees]);
   const owner = useMemo(
-    () => ({ release, reserve, settled, trees }),
+    () => ({ asked, release, reserve, settled, trees }),
     [release, reserve, settled, trees]
   );
   return <OwnerContext.Provider value={owner}>{children}</OwnerContext.Provider>;
@@ -73,8 +77,10 @@ export function useIssueCoverageRead(
   key: string
 ): ReturnType<typeof issueCoverageQuery> & { enabled: boolean } {
   const owner = useContext(OwnerContext);
-  return {
-    ...issueCoverageQuery(key, owner?.trees ?? false),
-    enabled: owner === undefined || owner.settled,
-  };
+  const trees = owner?.trees ?? false;
+  const enabled = owner === undefined || owner.settled;
+  if (enabled && owner !== undefined && owner.asked.current === undefined) {
+    owner.asked.current = trees;
+  }
+  return { ...issueCoverageQuery(key, trees), enabled };
 }
