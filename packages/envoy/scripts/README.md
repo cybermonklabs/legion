@@ -1961,8 +1961,10 @@ For its own tests, it can also restore a local directory that holds a dump of a 
 It prints the restored database's `DATABASE_URL`.
 It restores each table that `corpus-copy-tables.txt` lists.
 A table marked `optional` there is restored where the night holds its file, and a night without that file is still whole.
-`artifact_version_forms` is optional, so a restore from an export without it writes each document version with no form row, which reads as a whole version that records no schema version.
-This release writes whole versions only, so such a restore reads each version's text as written; a delta row restored without its form row would read as a file and lose its text.
+`artifact_version_forms` is optional in `corpus-copy-tables.txt`.
+`internal/dispatch/versions` reads a restored version without a form row as whole text only if its `markdown` is non-null.
+Such a version records no schema version.
+A delta row restored without its form row reads as a file and loses its text.
 
 Run `search-smoke.sh` inside the same Job with `--no-snippets`.
 For each query in `--queries` (for example, `search-smoke-queries.txt`), it prints totals, a `took_ms` line, and one `pos kind owner id` line per hit.

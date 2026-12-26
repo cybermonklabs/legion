@@ -291,7 +291,7 @@ Where the answer names such a head, or a check whose `ci_repo` Dispatch cannot r
 `asked_head`, or `unreadable_ci_repo` as the check's id and its value, since the group's record
 keeps reason codes alone.
 The gate uses the bot's issue assignment in the judged repository, even when no check names branches: its read at the head and its read of the pull request's stored head both take that repository's open heads from the issue's explicit claims.
-A possible open pull request stays among those heads, whether its earlier claim or the broader attribution proposed it, while Dispatch has not read its head or owes it a link read. After that, its issue is the one an external link to its URL names, else the one its current claim names. It is removed where that is another issue, or where it has no such link and its current claim is a read of its body that found no `Dispatch:` line. It stays where it has neither such a link nor a current claim. The ordinary results routes do not use the bot's issue assignment.
+A possible open pull request stays among those heads, whether its earlier claim or the broader attribution proposed it, while Dispatch has not read its head or owes it a link read. After that, its issue is the one an external link to its URL names, else the issue of the pull request's repository that its current claim names. It is removed where that is another issue, or where it has no such link and its current claim is a read of its body that found no `Dispatch:` line, named an unknown issue or named an issue of another repository. It stays where it has neither such a link nor a current claim. In all these cases, an unlinked fork is kept only for its own gate. The ordinary results routes do not use the bot's issue assignment.
 A fork's claim decides the fork's own issue, rank and readiness, and an unlinked fork is no pull request of another pull request's checks.
 For branch applicability, the results route, the check-state settler and the gate use the claim's record first, then the merge window's record if there is no claim record.
 If neither supplies a fact, the stored branch stays eligible.
@@ -305,11 +305,12 @@ GitHub's `CONFLICTING` answer records the head and base branch and clears the af
 absent answer clears the affirmative pair but retains a known conflict. A push or retarget cannot
 reuse an answer from another head and base-branch pair.
 
-When any configured repository is in print, stage, drain or land mode, boot reads the database clock
-before starting its loops. A failed clock read stops boot. That process accepts an affirmative pair
-only when its dedicated `mergeable_read_at` is at or after the cutoff. The timestamp comes from the query's
-database-clock start and is written under the event fence. An unrelated `updated_at` write or an
-old process's `UNKNOWN` write cannot establish freshness.
+With the merge window enabled, a configured repository in a mode other than `off` makes boot read the database clock before its loops start.
+Print mode without a GitHub App private key starts with the merge window off and takes no cutoff.
+A failed clock read stops boot.
+That process accepts an affirmative pair only when its dedicated `mergeable_read_at` is at or after the cutoff.
+The timestamp comes from the query's database-clock start and is written under the event fence.
+An unrelated `updated_at` write or an old process's `UNKNOWN` write cannot establish freshness.
 
 Each process with an enabled bot publishes its exact cutoff in `server_process_mergeable_barriers`.
 Its `server_processes` heartbeat and live window determine liveness. Every evaluator retains its
@@ -377,8 +378,8 @@ public API routes.
 Legion's `.github/workflows/ci.yaml` runs its one job, `ci`, on pull requests and on the bot's
 pushes to `automation/merge-bot/**`. On a staging push, `ci` builds the targets the group affects
 against the `main` commit the group is built on and runs their small tests.
-`.github/workflows/main-cache.yaml` runs the same steps on pushes to `main`, and only its
-`main-cache` job saves the Bazel repository cache.
+`.github/workflows/main-cache.yaml` runs the build and test steps on pushes to `main`, with different base selection and cache handling.
+Its `main-cache` job saves the Bazel repository cache.
 
 For a repository that publishes GitHub Actions CI on staging pushes, the staging reader binds to a
 `push` run of `ci.yaml` on the intended branch and staged commit, chooses the lowest matching run
@@ -1017,10 +1018,9 @@ It leaves the candidate out in these cases:
 
 ## Operator checks
 
-`merge-bot-check --help` lists its subcommands. Each subcommand's `--help` describes its
-inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid arguments and
-3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
-retains the collected evidence, including an unsuccessful check.
+`merge-bot-check --help` lists its subcommands.
+Each subcommand's `--help` gives its inputs, evidence, refusal rules and exit statuses.
+The verdict-producing checks take `--from-file` to read recorded JSON and `--record` to retain collected evidence, including an unsuccessful check.
 
 - `required-set` checks that ruleset 12331919 requires the pull-request job `ci` from GitHub
   Actions (App 15368). It also accepts `private-names` from that App,
@@ -1057,9 +1057,11 @@ retains the collected evidence, including an unsuccessful check.
   `GITHUB_LEGION_REVIEWER` profile, and App 5341240 puts `merge-bot` on the plain pull request's
   head before its squash merge, then on every layer's head before one squash `merge-async` call on
   the top layer, each post after a read of `main`. It reads the three tokens from `GH_AUTHOR_TOKEN`,
-  `GH_REVIEWER_TOKEN` and `GH_TOKEN`, never from a flag. It also needs GitHub to refuse three negative
-  cases on their own stacks: no merge method, a lower layer without `merge-bot`, and a top head
-  moved after its test, which the pinned `sha` must refuse. `main`'s rules must hold exactly one
+  `GH_REVIEWER_TOKEN` and `GH_TOKEN`, never from a flag. It also runs three negative cases on their
+  own stacks: no merge method, a lower layer without `merge-bot`, and a top head moved after its
+  test. GitHub must refuse the lower layer and the moved head, the latter through the pinned `sha`.
+  For no merge method, GitHub must either refuse the call or merge with single-parent squash
+  commits and leave no merge commit on `main`. `main`'s rules must hold exactly one
   approving review with a code owner's review; other rules refuse the run
   before its first write, and so does a CODEOWNERS GitHub applies that gives any of its files a code
   owner, or cannot be read: an App's approval cannot be a code owner's. It also refuses
@@ -1074,7 +1076,9 @@ retains the collected evidence, including an unsuccessful check.
   UTC day (by the time of the update of `main` that brought it, as main's activity log records it,
   not by its committer date or its pull request's `merged_at`) is the squash commit of a layer of a
   journal row the bot counts as its merge, merged by `legion-implementer[bot]` at the tested head
-  on the commit main held at the row's write, with the bot's `merge-bot` success standing there.
+  with the bot's `merge-bot` success standing there.
+  The row's first layer is on the commit `main` held at the row's write.
+  Each higher layer is on the layer below's squash commit.
   For current open pull-request heads and heads in that day's journal, it also checks that no
   `merge-bot` run GitHub lets through stands at the day's end on a head the bot was not merging.
   It checks the bypass list as `required-set` does. It reads `main` with git at `--main-ref`,

@@ -1257,9 +1257,11 @@ A final refusal is one of these:
 
 An echoed 401 settles nothing either: the keyed layer releases the key on it, and it can come
 after the handler committed, so the write may have landed (`uncommitted-401`).
-A refusal made
-before the key claim echoes no key (a 401, a 403, a 413, `400 REQUEST_BODY_UNREADABLE`), and
+Some refusals made
+before the key claim echo no key (a 401, a 403, a 413, `400 REQUEST_BODY_UNREADABLE`), and
 neither does a build without the keyed layer, so each leaves the write unsettled.
+Other failures before the claim can echo the key; an echo alone does not settle a write.
+The preclaim branches of `keyedWrites` in `packages/envoy/internal/dispatch/api/request_keys.go` define which failures echo it.
 The key decides
 only how a final answer reads; every retry goes regardless.
 Each clause holds only once every replica runs `b1c42d1d7d` (below).
@@ -2995,7 +2997,7 @@ The parent's own architect can also file the child without `p0`.
 Detaching an issue from its parent does not make it P0.
 If the credential lacks `p0` and no exception applies, Dispatch refuses the write with `403 OAUTH_SCOPE_REQUIRED`.
 The command prints `OAUTH_SCOPE_REQUIRED: <Dispatch's words>` and exits 1.
-Each flag's help, from the specs, states the rule.
+The `--priority` and `--parent` help text states the rule from the specs. The `--clear-priority` help says only `Sends priority as null.`.
 `dispatch read --issue <KEY>` prints on its `Priority:` line the priority the issue works at:
 `Priority: P2` for its own, `Priority: P0 (from ACME-1)` where it has none of its own and takes it
 from ACME-1, the nearest issue above it that has one, and no line where it resolves none

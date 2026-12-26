@@ -184,7 +184,7 @@ Unregistering the controller clears both bindings.
 The same binding lets it write one of its own project's four project settings (`default-assignee`, `proven-sessions`, and its architecture and spec sources) without the `settings` scope; it writes no deployment setting and no other project's setting this way.
 With the setting off, its default, the daemon sends `session: null` and the controller can neither make work P0 nor write a setting without those scopes.
 Turning the setting off takes effect at the next daemon boot without revoking the controller's status authority.
-A daemon on `dispatch_token_file` publishes neither binding.
+A daemon without `dispatch_token_broker` publishes neither binding.
 A controller that presents the shared bearer `dispatch_token_file` names, as every pane does under `runtime: tmux`, proves no session: Dispatch holds its settings and P0 writes to the scopes of its token.
 Ticking `settings` and `p0` on that bearer lets every pane write the deployment's settings and make work P0, and where the file holds a shared agent token there is no box to tick.
 So tick the two scopes only on a token that the controller alone holds, the `dispatch_token_file` of an operator-launched controller's own file ([Operator-launched controller](operator-launched-controller.md#operator-launched-controller)), never the panes' bearer.

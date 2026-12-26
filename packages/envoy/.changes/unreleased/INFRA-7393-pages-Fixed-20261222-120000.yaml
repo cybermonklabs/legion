@@ -15,6 +15,10 @@ body: |-
   includes routes that require a person's current sign-in and states that agent tokens cannot
   call them. Dispatch's `ENVOY_NATS_REPLICAS` setting is described as the webhook redelivery
   bucket's replica count alone: the private-projects bucket's writer neither creates nor raises it.
+  The listener guides distinguish conditional session cleanup, broker-only authentication,
+  keep windows, projected relay frames and degraded-health checks. Migration startup prose
+  distinguishes deferred index work from readiness requirements and removes obsolete rollout
+  history and copied release-pass inventories.
 time: 2026-12-22T12:00:00Z
 custom:
     Issue: INFRA-7393

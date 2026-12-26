@@ -139,7 +139,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A new member is additive and ignorable.
   For a body that passes body-wide validation, a route that decodes it with `decodeJSON` (`api/server.go`), and the JSON upload, which decodes its own (`jsonArtifactUpload`), take the top-level members they declare, ignore other top-level members and log undeclared top-level names at debug with the route.
   A nested value decoded separately can still refuse unknown members.
-  Body-wide validation also checks undeclared data: a U+0000 in an extra member's name or string value rejects the request.
+  The standard `readJSONBody` path rejects a U+0000 in an extra member's name or string value.
+  Routes that use `readJSONBodyAllowingNUL` are exceptions: they leave declared fields to route-specific checks and can ignore U+0000 in undeclared members.
   So a member whose loss changes what a request does (a precondition, a guard, a member that makes the request do something else) ships as a new route unless one of the exceptions below applies:
   build N would otherwise ignore it and do the request without it.
   A task attestation naming a pull request uses `PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}` on either API version, so a build without that route refuses it instead of storing it under no pull request.
@@ -242,7 +243,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   a consumer that does not know the member would act on the message without it.
   A member or a kind is removed only after no running build reads it.
   A new envelope `source`, `urgency` or `expects_reply` value is reader-first:
-  the listener's durable delivery path drops an envelope that holds a value it does not know (`cmd/listener/delivery.go`, `listenerDeliveryHandler`; `Envelope.Validate` in `listenerwire/envelope_generated.go`), while the session relay forwards a stored message's bytes as they are, and a role lane's copy keeps each value its envelope's fields can hold and leaves out an `expects_reply` word it does not know (`cmd/listener/role_frame.go`, `roleFrame.envelope`), so the session's own reader judges the value.
+  the listener's durable delivery path drops an envelope that holds a value it does not know (`cmd/listener/delivery.go`, `listenerDeliveryHandler`; `Envelope.Validate` in `listenerwire/envelope_generated.go`), while the session relay forwards a stored message's bytes unchanged unless edge or private-project projection replaces them, and a role lane's copy keeps each value its envelope's fields can hold and leaves out an `expects_reply` word it does not know (`cmd/listener/role_frame.go`, `roleFrame.envelope`), so the session's own reader judges the value.
 
 - **Settings.**
   A loop interval may change: a periodic loop records its passes per lease and period (`duty_passes`, the row `<lease>/<period_ns>`;

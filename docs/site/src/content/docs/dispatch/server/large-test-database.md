@@ -36,7 +36,7 @@ A full run at `--scale 1` takes about an hour and twenty minutes and leaves a da
 The seed writes `artifact_versions`, the block index and the reference rows, and it does not build the ygo document state that a version written through the API carries.
 Two things follow, and a measurement has to work around both:
 `GET /api/v1/issues/{key}/artifacts/{slug}/text` answers an empty markdown and no token for a seeded document, however large its latest version is;
-and the first upload over one (`POST /api/v1/issues/{key}/artifacts` under its name, with no precondition) gives its blocks new ids and so rewrites each of its mention rows, which no version of a production document does.
+and the first upload over one (`POST /api/v1/issues/{key}/artifacts` under its name, with no precondition) gives its blocks new ids and so rewrites each of its mention rows.
 A write-route measurement therefore creates its own document through the API on the seeded database and writes over that;
 the triggers a version insert fires, which is what such a measurement is about, do not depend on who wrote the document's earlier versions.
 

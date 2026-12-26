@@ -343,7 +343,7 @@ Each run writes these tables:
   A store without that view gets no rows, and the run still succeeds.
 
 - `events.git_return_fixes` records, for each changes-requested review by a login that `events.review_app_list` names `legion-reviewer`, the lines added or removed from the review's commit to the commit of that login's next approving or changes-requested review, else to the head.
-  The lines fall in four classes: documents (`*.md`, `*.txt`, `*.rst`), comments (a line opening `//`, `/*`, `*`, `#`, `--`, `(*` or `"""`), tests (`tests/`, `test/`, `testdata/`, `_test.`, a file name starting `test_`, `.test.`, `.e2e.`), and production (the rest).
+  `lineCounts.classify` in `packages/envoy/cmd/event-jobs/gitfacts.go` assigns each added or removed line to documents, comments, tests or production, in that order; its path patterns and `commentOpeners` define the classes.
   The row's `line_count_kind` says how the job counted them:
   - `exact`: the later commit descends from the review's commit, and no merge commit lies between them. The counts are those of `git diff -U0 -w <reviewed> <later>`.
   - `upper_bound`: any other pair, such as after a rebase, a force-push, a squash, a forward merge or a merged topic branch. The job takes every commit that one of the two commits holds and the other does not, leaves out merge commits, and sums each commit's own diff (`git log --no-merges -p -U0 -w <reviewed>...<later>`).

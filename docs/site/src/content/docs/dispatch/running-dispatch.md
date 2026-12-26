@@ -21,7 +21,7 @@ gh attestation verify oci://ghcr.io/cybermonklabs/legion/envoy@sha256:… --repo
   --source-ref refs/heads/main --deny-self-hosted-runners
 ```
 
-`latest` is a separate image index with its own digest and no attestation. To start from it, read
+The `latest` tag resolves to the published image index's digest. To start from it, read
 the commit it names and pin that commit's image instead:
 
 ```bash
@@ -290,13 +290,13 @@ answered `401 NO_IDENTITY`; one that finds IAP's key set unreadable is answered
 page of another origin is refused, as it is for a session cookie, since a browser sends IAP's own
 cookie with it.
 
-A page's live connections, its live socket and each open document's socket, are the one place an
-assertion ages: they re-check the assertion they opened with every second, and IAP gives an
-assertion about ten minutes. When it expires, Dispatch closes the socket with a code on which the
-page reopens it at once (`4001` for the live socket, `4412` for a document's), and the reopened
+A page's live socket and each open document's socket re-check the assertion they opened with every second.
+IAP gives an assertion about ten minutes.
+When it expires, Dispatch closes the live socket with `4001` or a document's socket with `4412`.
+The page reopens the live socket at once and a document's socket after its reconnect delay. The reopened
 socket carries IAP's next assertion, which is checked again. So each of an IAP user's sockets
 reopens about every ten minutes: the live socket shows nothing of it, and a document reconnects
-as it does after any close the server makes, its sync restoring whatever was in flight. Only an
+with its sync restoring whatever was in flight. Only an
 assertion IAP signed counts as expired: one IAP's keys no longer verify, or whose person the domain
 no longer admits, is refused, and the socket closes as it does when its person signs out.
 
@@ -509,13 +509,12 @@ answer from the previous version. While a step-on server starts, `/readyz` answe
 order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
-- `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass document-search-fill`, `pass session-titles-fill`, `pass version-counts-fill` (while
-  this build's receipt is missing), `pass issue-sessions-fill` (while its progress row remains or
-  its table is missing, with or without a dashboard build), `pass decisions-phase-1` (while this
-  build's receipt is missing), `pass parent-status-repair` (with a project in
-  `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
-  `pass project-owners`.
+- `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)).
+  [`readiness.Check`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/readiness/readiness.go) defines the passes and their completion checks.
+  A pass remains missing while its completion check fails or a required table is absent.
+  A receipt-based check requires this build's receipt.
+  The issue-sessions fill is required with or without a dashboard build.
+  The parent status repair is required only when `DISPATCH_PARENT_STATUS_RULE_PROJECTS` names a project.
 - `assets` when this version's dashboard build or its asset links are not stored.
 - `database` when Postgres cannot be read.
 
@@ -1174,9 +1173,9 @@ A PostgreSQL instance permits as many Dispatch processes at this ceiling as `Con
 
 What a reader sees while two servers are serving:
 
-- Nothing they write is lost, whichever server takes it. Every edit of a document is appended
-  under that document's lock, edits made at the same time merge rather than overwrite, and the
-  stored history holds all of them.
+- The servers append admitted document edits under the document's lock, whichever server takes
+  them. Concurrent admitted edits merge rather than overwrite. Refused guarded parts are cut
+  from updates and can also be removed from stored history.
 - Notifications are published by one server at a time, so a second server does not reorder an
   issue's notifications. When the publishing server stops, is killed or loses its connection to
   NATS, the other takes over within ten seconds; the health check's `outbox_publisher` says which
@@ -1210,16 +1209,8 @@ What a reader sees while two servers are serving:
   wait is 1 second, plus up to half again. Each next wait doubles, up to 30 seconds plus up to half
   again, so one wait can last 45 seconds. Until it reconnects, the editors open on that server do
   not receive the other servers' edits and cursors. They catch up when the connection is back. In
-  that time a read through the API still returns the stored text. Nothing anyone writes is lost,
-  except an edit to a document whose issue closed more than 2 seconds before (above).
-- During the rollout that brings this version, a server of the earlier version behaves as before.
-  It still closes a session that falls behind, and its browsers reconnect. It sends no cursors to
-  the other servers and shows none of theirs. It does not act when an issue is closed or reopened
-  through a server of this version, so its open sessions of that issue keep the access they had.
-  A document that the close or reopen writes is the exception. A close writes the issue's open
-  asks into their documents as resolved, and a reopen writes them open again. The earlier server's
-  session of such a document falls behind, so it closes, and its browsers reconnect with the
-  access the issue now allows.
+  that time a read through the API still returns the stored text. New edits still pass the document append guards, including the close-grace rule above,
+  document deletion and current project access; a refused edit is not stored.
 
 - A page of either version keeps loading.
   With `DISPATCH_MIGRATE_STEP=on`, `envoy-dispatch migrate` stores the new version's dashboard files in the database, and the server waits for them before taking traffic.
@@ -1434,11 +1425,7 @@ files and configuration that its servers will use:
 2. Run `envoy-dispatch migrate` before rolling out the new servers. It checks the configuration
    again and applies pending migrations. It refuses a `text_trees` that a rollback left a plain
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
-   display-tree partition of `text_trees`, logging a failure without failing. It then runs the
-   release passes in this order: the `document_search` fill, the `session_titles` fill, the
-   `artifact_version_counts` fill, the `issue_sessions` fill, the decisions step's first phase, the
-   parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
-   project owners pass, and the dashboard assets' publication and pruning. It logs how many asks are
+   display-tree partition of `text_trees`, logging a failure without failing. It then runs the release passes. It logs how many asks are
    outside the anchor artifact index, zero included. After the release passes, it builds the
    search indexes where any is missing and the search table holds at most 64 MiB, and otherwise
    leaves them to the new servers, which build them in the background once they are ready; a
@@ -1462,7 +1449,7 @@ files and configuration that its servers will use:
    exits nonzero listing what is still missing on timeout (30 minutes by default; set `--timeout`
    to change it). It does not wait for server registration.
 
-With the step off or unset, a server runs migrations and release passes before it listens.
+With the step off or unset, a server runs required migrations and release passes before it listens; it runs deferred index migrations after it starts serving.
 Concurrent migration runners take turns so a migration applies once.
 Each transactional migration waits for each lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/), unless it sets its own `lock_timeout`.
 A shorter bound applies to the lock Dispatch takes first, before the migration's statements, on a table that an autovacuum could hold, and a longer one to each wait of a concurrent index build or drop, but for the build of an optional index (below).
@@ -1479,7 +1466,7 @@ Neither blocks a plain read or write of the table, but vacuum, `ANALYZE`, anothe
 A concurrent index build runs with `statement_timeout` and, on a server that has it, `transaction_timeout` at 0; PostgreSQL 16 has no `transaction_timeout`.
 A migration whose lock wait times out is tried again after pauses, within a retry budget (`pgmigrate.LockTimeoutRetryBudget`).
 When something holds the table past that budget, the run fails and names the migration and, where it saw them, the lock and its holders; end the holder, or let it finish, and try again.
-A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
+A release pass that returns an error fails `migrate` or that start. A dashboard prune failure fails `migrate`, but a start with the step off only logs it. During a roll the earlier version keeps serving.
 The holders a migration's lock timeout names come from `pg_stat_activity`, which lists no prepared transaction, so a prepared transaction that holds the lock goes unnamed.
 A lock watch reads what a migration's statement waits for and then cancels that wait, so a lock granted between the final recheck and the cancel can let the cancel stop the statement's work or the runner's next statement instead; a transactional migration then rolls back.
 The watch compares PostgreSQL's `statement_timestamp()`, `backend_start` and `waitstart`, which are wall-clock times, so it assumes the server's clock never steps back: a backward step can make a later wait look older and expose it to cancellation.
@@ -1494,7 +1481,8 @@ A failed build in a step-off server leaves its migration pending and does not pr
 Do not start a release that defers these indexes while an earlier release is still building them during startup.
 Before rolling back to a release that builds them at startup, wait until all their migration versions are recorded.
 
-What the release passes leave, and how each one fails:
+Examples of release-pass completion state and failures (see
+`packages/envoy/cmd/dispatch/release_passes.go` for the pass list):
 
 - The `document_search` fill takes about 35 seconds on a production-shaped database, and a later
   run reads its one progress row and stops. `migrate` also fails when it cannot count the asks

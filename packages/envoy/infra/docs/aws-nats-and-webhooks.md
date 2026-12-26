@@ -343,8 +343,8 @@ counted the same way, though the refusal alone does not fail the delivery),
 has not succeeded for a minute after a NATS reconnect, so the listener's caches serve what they
 last held and `/healthz` answers 200 `degraded`; or, in the fixed consumer naming mode, a read of
 the cutover marker that keeps failing after the rebuild, which `/healthz` names as the `cutover
-marker read` with its bucket and key), `<N>-stream-subject-dropped` (a start that
-dropped another deployment's overlapping stream subject), `<N>-durable-refused` (a start that
+marker read` with its bucket and key), `<N>-stream-subject-dropped` (startup or reconnect reconciliation that
+replaced an overlapping deployed stream subject), `<N>-durable-refused` (a start that
 refused its durable consumer, or whose NATS grant refused the durable's read, create or update),
 `<N>-subscribe-exhausted` (a start that gave up binding its durable subscription),
 `<N>-interest-row-held` (a rebuild of a session consumer's filter that found the session's

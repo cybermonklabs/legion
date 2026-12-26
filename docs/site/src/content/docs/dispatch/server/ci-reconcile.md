@@ -92,7 +92,7 @@ title: Legacy CI reconcile
   The pinned NATS server's selection of those messages depends on the stream configuration, rather than always starting at the stream's first sequence.
   A deleted and recreated bucket or an ended watcher requires a fresh read.
   The watcher also re-reads after a scan idle for 8 seconds, a completion check that cannot confirm the bucket's stream, or stream reads failing continuously for 30 minutes.
-  Completion also requires reading the newest matching key revision and reaching it before the scan idle bound; failure of either starts a reread.
+  Unless leader stream state already proves the watcher caught up, completion also requires reading the newest matching key revision and reaching it before the scan idle bound; failure of either starts a reread.
   A response of "stream not found" for the watched stream causes listing-driven repair.
   The watcher's own rereads wait a backoff of 5 seconds, doubled at each up to 2 minutes and from 5 seconds again once a read completes (`kvwatch.WithRereadBackoff`, which also sets the 8-second scan idle timeout, `kvwatch.BackoffScanIdleTimeout`).
   When it arms a reread, the watcher retires the old read and starts its stop asynchronously.
