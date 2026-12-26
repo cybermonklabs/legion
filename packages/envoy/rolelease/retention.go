@@ -28,8 +28,9 @@ type RetentionDecision struct {
 // ineligible record even where a later copy has an older stored time. A data copy is eligible
 // once its expiry is committed (at or below the floor), no pending decision names it, and its
 // deadline is more than EvidenceWindow old; a marker once the copy it covers lies inside the
-// coverage, and a lost marker, which covers its own sequence, once no pending lost notice waits
-// for it and its own stored time is as old as a data copy's must be. One descriptor covers
+// coverage and no pending decision names that copy, and a lost marker, which covers its own
+// sequence, once no pending lost notice waits for it, no pending decision that a recovery moved to
+// it names it, and its own stored time is as old as a data copy's must be. One descriptor covers
 // (From, Through]: From is the handled position at the first install and stays when the
 // descriptor widens, Through the last eligible sequence, and the range identity is the shared
 // GapRangeDigest of the role mailbox subject, the stream identity, From and Through. Neither the
@@ -88,10 +89,10 @@ func retentionEligible(state ProjectState, c MailboxCopy, covered uint64, now ti
 	old := now.Sub(ExpiryDeadline(c, nil)) > EvidenceWindow
 	switch {
 	case isMarker(c) && headerValue(c.Headers, native.HeaderGapKind) == native.GapKindLost:
-		return old && (state.Pending == nil || state.Pending.Notice == nil || state.Pending.Notice.Reason != NoticeLost)
+		return old && !state.Pending.names(c.Sequence) && (state.Pending == nil || state.Pending.Notice == nil || state.Pending.Notice.Reason != NoticeLost)
 	case isMarker(c):
 		seq, err := strconv.ParseUint(headerValue(c.Headers, native.HeaderGapSeq), 10, 64)
-		return err == nil && seq <= covered
+		return err == nil && seq <= covered && !state.Pending.names(seq)
 	}
 	return c.Sequence <= state.Floor && !state.Pending.names(c.Sequence) && old
 }

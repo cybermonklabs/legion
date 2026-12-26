@@ -80,13 +80,13 @@ func classS2(rec *classRecorder) s2Impl {
 			d.Write = rec.batch(d.Write)
 			return d, err
 		}
-		s.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record *rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
+		s.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
 			d, err := rolelease.DecideExpiry(read, c, record, now)
 			d.Write = rec.batch(d.Write)
 			return d, err
 		}
-		s.marker = func(role, project string, n rolelease.PendingNotice, digest native.PublicationDigest) (rolelease.Publish, error) {
-			p, err := rolelease.GapMarker(role, project, n, digest)
+		s.marker = func(role, project string, n rolelease.PendingNotice) (rolelease.Publish, error) {
+			p, err := rolelease.GapMarker(role, project, n)
 			if err != nil {
 				return p, err
 			}
@@ -110,8 +110,8 @@ func classS2(rec *classRecorder) s2Impl {
 			}
 			return r, rec.value(b), nil
 		}
-		s.inputClaim = func(read rolelease.LeaseRead, req rolelease.InputClaimRequest, stored *rolelease.MailboxCopy) (rolelease.InputClaimDecision, error) {
-			d, err := rolelease.DecideInputClaim(read, req, stored)
+		s.inputClaim = func(read rolelease.LeaseRead, req rolelease.InputClaimRequest, stored *rolelease.MailboxCopy, record *rolelease.SendRecord) (rolelease.InputClaimDecision, error) {
+			d, err := rolelease.DecideInputClaim(read, req, stored, record)
 			d.Write = rec.batch(d.Write)
 			return d, err
 		}
@@ -127,8 +127,8 @@ func classS2(rec *classRecorder) s2Impl {
 			}
 			return rec.publish(p), nil
 		}
-		s.move = func(read rolelease.LeaseRead, project string, r rolelease.PendingRefusal, dl *rolelease.MailboxCopy) (*rolelease.Batch, error) {
-			b, err := rolelease.MoveRefusedPosition(read, project, r, dl)
+		s.move = func(read rolelease.LeaseRead, project string, r rolelease.PendingRefusal, p rolelease.RefusalProgress) (*rolelease.Batch, error) {
+			b, err := rolelease.MoveRefusedPosition(read, project, r, p)
 			return rec.batch(b), err
 		}
 		s.clearRefusal = func(read rolelease.LeaseRead, project string, r rolelease.PendingRefusal, p rolelease.RefusalProgress, decided rolelease.DecidedRecord) (*rolelease.Batch, error) {
@@ -361,7 +361,7 @@ func classExpiry(ctx context.Context, rec *classRecorder) error {
 	if err != nil {
 		return err
 	}
-	lost, err := rolelease.GapMarker(recRole, s2Bravo, rolelease.PendingNotice{PublicationID: record.PublicationID, Reason: rolelease.NoticeLost, ReadState: rolelease.ReadUnknown, Nonce: s3Hex(0x61), EvidenceStreamID: s3MailboxStream}, digest)
+	lost, err := rolelease.GapMarker(recRole, s2Bravo, rolelease.PendingNotice{PublicationID: record.PublicationID, Digest: digest.String(), Reason: rolelease.NoticeLost, ReadState: rolelease.ReadUnknown, Nonce: s3Hex(0x61), EvidenceStreamID: s3MailboxStream})
 	if err != nil {
 		return err
 	}

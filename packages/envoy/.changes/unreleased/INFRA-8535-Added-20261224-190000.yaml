@@ -18,6 +18,18 @@ body: |-
   leaves no decision cleared but not settled.
   Agent-input recipient refusals derive the shared role-mailbox classification without changing
   stored leases or receipt requests, and position moves require the complete dead-letter reason.
+  A recovery recognizes a lost marker that a pending notice or refusal already records by its stored
+  stream identity, sequence, stable id and publication digest, so it finishes after a pre-empted
+  sender notice took a new nonce. The next move keeps that marker's index key, and a later recovery
+  settles the record that names it, under a new stream identity too, and makes no second decision.
+  A SEND record keeps the decision that ended its wait and what its sender's notice prints of the
+  message: event, source event and dedupe ids, source, session and naming line. A recovery that
+  finds the lease or the stored copy gone finishes that decision, or the one that a stored marker,
+  dead letter or sender notice still names, and decides nothing again. Until its writes land, the
+  decision is owed in the record: the copy is not delivered, claimed, received or expired again,
+  and the decision waits behind earlier unread copies for the project's one pending slot. A slot
+  whose record and copy are both gone clears once its marker is stored, on the condition that the
+  record is still absent. Clearing a slot waits for the send's wake whatever the record's state.
   Model holding cases run one focus each, and independent legacy replay traces use isolated
   accounts in parallel without changing their model bounds or test deadlines.
 time: 2026-12-24T19:00:00Z

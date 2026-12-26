@@ -22,6 +22,7 @@ const (
 	s2Holder       = "ses-a"
 	s2Proc         = "proc-a"
 	s2Page         = 2
+	s2ReasonHeader = "Test-Reason"
 	s2NoticeTopic  = "notifications.envoy.kept.session.INFRA.ses_02sender"
 	s2DaemonTopic  = "notifications.envoy.kept.daemon.INFRA.reviewer"
 	s2RefusalKind  = "unsupported_input"
@@ -51,26 +52,26 @@ type s2Impl struct {
 	receipt      func(w *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error)
 	refusal      func(w *s2World, read rolelease.LeaseRead, req rolelease.RefusalRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error)
 	scan         func(w *s2World, ctx context.Context, scan rolelease.PrefixScan) (rolelease.PrefixScan, error)
-	expire       func(w *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record *rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error)
+	expire       func(w *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error)
 	noticeStep   func(slot *rolelease.PendingSlot, p rolelease.NoticeProgress) rolelease.NoticeStep
-	marker       func(role, project string, n rolelease.PendingNotice, digest native.PublicationDigest) (rolelease.Publish, error)
+	marker       func(role, project string, n rolelease.PendingNotice) (rolelease.Publish, error)
 	bindGap      func(p rolelease.Publish, predecessor uint64) (rolelease.Publish, error)
 	notice       func(slot rolelease.PendingSlot, subject string, headers native.Headers, body []byte) (rolelease.Publish, error)
 	noticeBody   func(form, id, original string, readState rolelease.ReadState) []byte
 	clearNotice  func(read rolelease.LeaseRead, project string, n rolelease.PendingNotice, p rolelease.NoticeProgress, decided rolelease.DecidedRecord) (*rolelease.Batch, error)
 	nonce        func(read rolelease.LeaseRead, project, nonce string) (*rolelease.Batch, *rolelease.PendingSlot, error)
 	settle       func(w *s2World, key string, read rolelease.Entry, lease rolelease.Lease) (rolelease.SendRecord, rolelease.Batch, error)
-	inputClaim   func(read rolelease.LeaseRead, req rolelease.InputClaimRequest, stored *rolelease.MailboxCopy) (rolelease.InputClaimDecision, error)
+	inputClaim   func(read rolelease.LeaseRead, req rolelease.InputClaimRequest, stored *rolelease.MailboxCopy, record *rolelease.SendRecord) (rolelease.InputClaimDecision, error)
 	ownerClear   func(read rolelease.LeaseRead, owner rolelease.InputOwner, e rolelease.AttemptEvidence) (rolelease.OwnerClearDecision, error)
 	cancel       func(state rolelease.ProjectState, seq uint64, proof rolelease.CancellationProof) bool
 	refusalStep  func(state rolelease.ProjectState, p rolelease.RefusalProgress) rolelease.RefusalStep
 	deadLetter   func(w *s2World, in rolelease.DeadLetterInput, last uint64) (rolelease.Publish, error)
 	findDead     func(in rolelease.DeadLetterInput, found []rolelease.MailboxCopy) (*rolelease.MailboxCopy, error)
-	move         func(read rolelease.LeaseRead, project string, r rolelease.PendingRefusal, dl *rolelease.MailboxCopy) (*rolelease.Batch, error)
+	move         func(read rolelease.LeaseRead, project string, r rolelease.PendingRefusal, p rolelease.RefusalProgress) (*rolelease.Batch, error)
 	clearRefusal func(read rolelease.LeaseRead, project string, r rolelease.PendingRefusal, p rolelease.RefusalProgress, decided rolelease.DecidedRecord) (*rolelease.Batch, error)
 	retention    func(w *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, now time.Time) (rolelease.RetentionDecision, error)
 	deletes      func(lease rolelease.Lease, project string, copies []rolelease.MailboxCopy) ([]uint64, error)
-	deliver      func(lease rolelease.Lease, c rolelease.MailboxCopy) (rolelease.CopyDelivery, error)
+	deliver      func(lease rolelease.Lease, c rolelease.MailboxCopy, record *rolelease.SendRecord) (rolelease.CopyDelivery, error)
 	claim        func(w *s2World, read rolelease.LeaseRead, req rolelease.ClaimRequest) (rolelease.ClaimDecision, error)
 	landed       func(d rolelease.ReceiptDecision, err error) (rolelease.ReceiptDecision, error)
 	waits        func(class rolelease.Class) bool
@@ -95,7 +96,7 @@ func s2Real() s2Impl {
 		scan: func(w *s2World, ctx context.Context, scan rolelease.PrefixScan) (rolelease.PrefixScan, error) {
 			return rolelease.ScanPrefix(ctx, w.mailbox, scan, s2Page)
 		},
-		expire: func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record *rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
+		expire: func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
 			return rolelease.DecideExpiry(read, c, record, now)
 		},
 		noticeStep:  rolelease.NextNoticeStep,
@@ -140,7 +141,7 @@ func s2Real() s2Impl {
 			return &batch, err
 		},
 		forward: func(w *s2World, ctx context.Context, m s2Msg) error {
-			d, err := w.impl.deliver(w.lease(), m.copy)
+			d, err := w.impl.deliver(w.lease(), m.copy, w.recordOf(m.copy))
 			if err == nil && !d.Data {
 				err = fmt.Errorf("the copy %d is not delivered as data", m.seq)
 			}
@@ -578,12 +579,18 @@ func (w *s2World) settle(ctx context.Context, pub string) error {
 	return w.apply(ctx, &batch)
 }
 
-func (w *s2World) decided(pub string) rolelease.DecidedRecord {
-	key, err := w.admissionKeyOf(pub)
+func (w *s2World) decided(slot rolelease.PendingSlot) rolelease.DecidedRecord {
+	key, err := slot.AdmissionKey(w.lease().Generation)
 	if err != nil {
 		return rolelease.DecidedRecord{}
 	}
-	_, read, _ := w.record(key)
+	read, ok := w.leases.Peek(key)
+	if !ok {
+		read = rolelease.Entry{Key: key, Deleted: true}
+	}
+	if read.Deleted {
+		return rolelease.DecidedRecord{Key: key, Read: read}
+	}
 	return rolelease.DecidedRecord{Key: key, Read: read, Stored: w.settledCopy(key, read)}
 }
 
@@ -626,7 +633,11 @@ func (w *s2World) expireCopy(ctx context.Context, c rolelease.MailboxCopy) (role
 		return rolelease.ExpiryDecision{}, err
 	}
 	for range 5 {
-		d, err := w.impl.expire(w, w.read(), c, w.recordOf(c), time.Now())
+		record := w.recordOf(c)
+		if record == nil {
+			return rolelease.ExpiryDecision{}, fmt.Errorf("the copy at %d has no admission record", c.Sequence)
+		}
+		d, err := w.impl.expire(w, w.read(), c, *record, time.Now())
 		if err != nil || d.Write == nil {
 			return d, err
 		}
@@ -659,9 +670,13 @@ func (w *s2World) step() error {
 	return nil
 }
 
-func (w *s2World) startRead(pub string) rolelease.NoticeStart {
-	record, err := w.admissionOf(pub)
-	return rolelease.NoticeStartOf(record, err)
+func (w *s2World) startRead(slot rolelease.PendingSlot) rolelease.NoticeStart {
+	key, err := slot.AdmissionKey(w.lease().Generation)
+	if err != nil {
+		return rolelease.NoticeStart{}
+	}
+	record, _, err := w.record(key)
+	return rolelease.NoticeStartOf(slot, record, err)
 }
 
 func (w *s2World) admissionKeyOf(pub string) (string, error) {
@@ -689,28 +704,8 @@ func (w *s2World) admissionOf(pub string) (rolelease.SendRecord, error) {
 	return record, err
 }
 
-func (w *s2World) digestOf(ctx context.Context, seq uint64) native.PublicationDigest {
-	c, err := w.mailbox.Get(ctx, seq)
-	if err != nil {
-		return native.PublicationDigest{}
-	}
-	return c.Digest
-}
-
-func (w *s2World) noticeDigest(ctx context.Context, n rolelease.PendingNotice) native.PublicationDigest {
-	record, err := w.admissionOf(n.PublicationID)
-	if err != nil {
-		return w.digestOf(ctx, n.Sequence)
-	}
-	digest, err := rolelease.RecordDigest(record)
-	if err != nil {
-		return native.PublicationDigest{}
-	}
-	return digest
-}
-
 func (w *s2World) findMarker(ctx context.Context, project string, n rolelease.PendingNotice) *rolelease.MailboxCopy {
-	want, err := w.impl.marker(recRole, project, n, w.noticeDigest(ctx, n))
+	want, err := w.impl.marker(recRole, project, n)
 	if err != nil {
 		return nil
 	}
@@ -730,10 +725,10 @@ func (w *s2World) noticeForm(pub string) (string, string, string) {
 }
 
 func (w *s2World) noticePublish(slot rolelease.PendingSlot) (rolelease.Publish, error) {
-	pub, readState := "", rolelease.ReadState("")
+	pub, readState, reason := "", rolelease.ReadState(""), rolelease.NoticeRefused
 	switch {
 	case slot.Notice != nil:
-		pub, readState = slot.Notice.PublicationID, w.impl.readState(w, *slot.Notice)
+		pub, readState, reason = slot.Notice.PublicationID, w.impl.readState(w, *slot.Notice), slot.Notice.Reason
 	case slot.Refusal != nil:
 		pub = slot.Refusal.PublicationID
 	}
@@ -742,7 +737,7 @@ func (w *s2World) noticePublish(slot rolelease.PendingSlot) (rolelease.Publish, 
 	if err != nil {
 		return rolelease.Publish{}, err
 	}
-	return w.impl.notice(slot, subject, nil, w.impl.noticeBody(form, probe.MsgID, original, readState))
+	return w.impl.notice(slot, subject, native.Headers{{Name: s2ReasonHeader, Value: string(reason)}}, w.impl.noticeBody(form, probe.MsgID, original, readState))
 }
 
 func (w *s2World) findNotice(slot rolelease.PendingSlot) *rolelease.MailboxCopy {
@@ -801,7 +796,7 @@ func (w *s2World) drain(ctx context.Context, project string) (bool, error) {
 	if err := w.impl.passStart(w, ctx, project); err != nil {
 		return false, err
 	}
-	return w.drainFrom(ctx, project, w.startRead(slot.Notice.PublicationID))
+	return w.drainFrom(ctx, project, w.startRead(*slot))
 }
 
 func (w *s2World) drainFrom(ctx context.Context, project string, start rolelease.NoticeStart) (bool, error) {
@@ -822,7 +817,7 @@ func (w *s2World) drainFrom(ctx context.Context, project string, start rolelease
 		}
 		switch w.impl.noticeStep(slot, progress) {
 		case rolelease.NoticeStoreMarker:
-			p, err := w.impl.marker(recRole, project, n, w.noticeDigest(ctx, n))
+			p, err := w.impl.marker(recRole, project, n)
 			if err != nil {
 				return progressed, err
 			}
@@ -856,7 +851,7 @@ func (w *s2World) drainFrom(ctx context.Context, project string, start rolelease
 				notice = stored
 			}
 		case rolelease.NoticeClear:
-			batch, err := w.impl.clearNotice(w.read(), project, n, progress, w.decided(n.PublicationID))
+			batch, err := w.impl.clearNotice(w.read(), project, n, progress, w.decided(*slot))
 			if err != nil {
 				return progressed, err
 			}
@@ -890,7 +885,7 @@ func (w *s2World) helpRefusal(ctx context.Context, project string) (bool, error)
 	if slot == nil || slot.Refusal == nil {
 		return false, nil
 	}
-	start := w.startRead(slot.Refusal.PublicationID)
+	start := w.startRead(*slot)
 	progressed := false
 	for range 12 {
 		state := w.state(project)
@@ -919,7 +914,7 @@ func (w *s2World) helpRefusal(ctx context.Context, project string) (bool, error)
 				return progressed, err
 			}
 		case rolelease.RefusalMovePosition:
-			batch, err := w.impl.move(w.read(), project, refusal, dl)
+			batch, err := w.impl.move(w.read(), project, refusal, progress)
 			if err != nil {
 				return progressed, err
 			}
@@ -931,11 +926,13 @@ func (w *s2World) helpRefusal(ctx context.Context, project string) (bool, error)
 			if err != nil {
 				return progressed, err
 			}
-			if _, err := w.publish(ctx, w.notes, p); err != nil {
+			if _, err := w.publish(ctx, w.notes, p); errors.Is(err, rolelease.ErrStoreFull) {
+				return progressed, nil
+			} else if err != nil {
 				return progressed, err
 			}
 		case rolelease.RefusalClear:
-			batch, err := w.impl.clearRefusal(w.read(), project, refusal, progress, w.decided(refusal.PublicationID))
+			batch, err := w.impl.clearRefusal(w.read(), project, refusal, progress, w.decided(*state.Pending))
 			if err != nil {
 				return progressed, err
 			}

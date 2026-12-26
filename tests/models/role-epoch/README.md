@@ -25,11 +25,11 @@ The role `r1` moves to the lease `lease.<generation>.r1`, with two projects, `a`
 | [`lease_claims.qnt`](lease_claims.qnt) | `claimStep`, `fenceStep` | Claims, releases, hand-back marks, reaps and adapter cuts, each one holder/epoch compare-and-set that keeps every project's evidence; the destinations' fence on the lease pair. |
 | [`lease_generation.qnt`](lease_generation.qnt) | `generationStep` | The start, which serves only when the object's and the bucket's stamps agree and otherwise raises the generation above every generation the bucket's keys name; the move (moving stamp, copy from the highest complete generation, complete key, each helper's serving stamp under its own attempt's nonce, put by a compare-and-set on the moving stamp, and the object's serving write by a Replace of the copy the helper read, which an outside write turns into a conflict), a late helper's stamp under the same compare-and-set, and a resumed move, which finds its generation's complete key, copies nothing and serves that generation's lease key; after a recreation, a move with no complete source is a recovery, which rebuilds the vacant lease when the mailbox retains a copy and writes no lease otherwise; an outside writer's rollback of the object; the bucket recreated or restored; an attempt that compares with the stamp that won the object's compare-and-set and writes and answers only after a stamp read as new as its write. |
 | [`lease_receipts.qnt`](lease_receipts.qnt) | `sendStep`, `receiptStep` | Sends that store a copy before its index key, sends whose atomic publication answers a duplicate error, and handled receipts: holder and pair, the token's project, the leader-stored prefix, one compare-and-set. |
-| [`lease_expiry.qnt`](lease_expiry.qnt) | `expiryStep`, `settleStep` | Expiry of the first undecided copy past its deadline (at once, or paused before its compare-and-set), which raises only the floor and freezes the read state in the pending slot; the marker, the notice and the slot's clear, which the pending-notice pass makes while the role serves (a decision made again finds its publication's stored marker under its stable id and writes no second one); a crash; a file-store restart. |
+| [`lease_expiry.qnt`](lease_expiry.qnt) | `expiryStep`, `settleStep` | Expiry of the first undecided copy past its deadline (at once, or paused before its compare-and-set), which raises only the floor and freezes the read state in the pending slot; the marker, the notice and the slot's clear, which the pending-notice pass makes while the role serves (a decision whose marker is already stored under its stable id writes no second one); a crash; a file-store restart. |
 | [`lease_refusal.qnt`](lease_refusal.qnt) | `refusalStep` | The recipient refusal: its install, then its dead-letter record, its position move, its `recipient_refused` notice and the slot's clear, in that order, while the role serves. A handled receipt for the refused copy answers retry while the slot names it, after the move too, and canonical success with no write once the slot clears. |
-| [`lease_retention.qnt`](lease_retention.qnt) | `ageStep`, `retentionStep` | Ages past the deadline and the compaction lag, the sweep of handled copies, the purge of a settled admission record (a record that recovery ended lost stays until its notice is stored), compaction of the oldest contiguous eligible prefix of a project's copies and their markers under one descriptor before any delete (so a descriptor ends at the trailing marker of its last eligible copy), the anchor (the last stored record of each role mailbox subject), and the host's report of a range identity. |
-| [`lease_delivery.qnt`](lease_delivery.qnt) | `deliveryStep` | Delivery to the host in stored order: data, or a gap once its evidence is stored. |
-| [`lease_recovery.qnt`](lease_recovery.qnt) | `recoveryStep` | The stream restored below old messages, the lease bucket recreated empty or restored with the stream (the host's positions clamped to the recovered tail); while admission waits, class by class and within a class in the service's order: a pending expiry or recipient refusal whose copy is gone keeps its reason and nonce and gets one current-history lost marker that its slot and its record name (so a refusal's move passes that marker), each unsettled record whose copy is gone gets its lost marker (or takes the nonce of the one the history already holds) and is ended lost, orphans are rebuilt with unknown read state, missing markers are repaired, and a pending loss gets its marker again; readiness waits for no notice, and after serving each lost record's notice is installed in its project's free slot; a retry answers from its record, lost for a record that recovery ended lost, and is decided fresh when recovery lost both record and copy. |
+| [`lease_retention.qnt`](lease_retention.qnt) | `ageStep`, `retentionStep` | Ages past the deadline and the compaction lag, the sweep of handled copies, the purge of a settled admission record (a record stays while it owes its decision), compaction of the oldest contiguous eligible prefix of a project's copies and their markers under one descriptor before any delete (so a descriptor ends at the trailing marker of its last eligible copy), the anchor (the last stored record of each role mailbox subject), and the host's report of a range identity. |
+| [`lease_delivery.qnt`](lease_delivery.qnt) | `deliveryStep` | Delivery to the host in stored order: data, or a gap once its evidence is stored; a copy whose decision is owed is a gap too. |
+| [`lease_recovery.qnt`](lease_recovery.qnt) | `recoveryStep`, `owedStep` | The stream restored below old messages, the lease bucket recreated empty or restored with the stream (the host's positions clamped to the recovered tail), each a move that advances the generation object. While admission waits, class by class and within a class in the service's order: a pending decision whose copy is gone keeps its reason and nonce and gets one lost marker of the current history that its slot and its record name (so a refusal's move passes that marker), or keeps its own sequence where its project still holds an undecided copy, which no marker may pass; each record keeps the decision that it holds or that a stored marker, dead letter or sender notice no older than its send names, with the same evidence, and owes it while a write of it is missing, and a record whose copy is gone and that nothing names is ended lost; orphans are rebuilt with unknown read state and looked at in the same way. The role serves once no class has work. Then each owed decision goes back into its project's free slot, behind the earlier unread copies, for the pending-notice pass to finish. A retry answers from the record, and is decided fresh where record and copy were both lost. |
 | [`lease_inputs.qnt`](lease_inputs.qnt) | `inputStep`, `exposureStep` | Native input claims with `E`, `K` and `O`, native admission, a join, a local stop, the owner clear, the authorized-cancellation receipt, legacy conservatism ended only after the gate closes and `L` is captured, which raises `E` and `K` to at least `L`, and a rollback to a pre-claim lease. |
 | [`lease_scan.qnt`](lease_scan.qnt) | `scanStep` | A receipt's private prefix continuation, page by page, restarted only by its own project's change or a new stream history. |
 | [`role_epoch_lease.qnt`](role_epoch_lease.qnt) | `step` | The composing module `role_epoch_lease` and one module per focus (`role_epoch_lease_<focus>`). |
@@ -63,22 +63,24 @@ Of the lease:
 - `formerHolderNeverMovesProgress`: only the current holder at the current pair moves a handled position.
 - `progressOnlyForSeenProjects`: a receipt moves only a position of a project that the holder's token sees.
 - `oneDecisionPerMessage`: each publication gets one decision.
-- `everyDecisionReachesSender`: each expiry, loss and refusal has its notice stored or its slot pending, or, for a loss that recovery decided, its admission record holds it while its notice waits to be installed.
+- `everyDecisionReachesSender`: each expiry, loss and refusal has its notice stored, its slot pending, or an admission record that owes it.
+- `toldDecisionNeverMadeAgain`: a send whose sender was told a decision is never decided another way, and its sender gets no second notice, also after a recovery that lost the decision from the lease bucket.
 - `answeredWritesSurvive`: every write answered to its caller is in the generation a replica serves.
 - `staleWritesMissCurrentGeneration`: a write applied to the current generation's lease key comes from an attempt of that generation.
 - `servesOnlyACompleteGeneration`: a replica serves only under the serving stamp of a generation whose complete key the bucket holds, and whose lease key it holds while an older generation still holds one.
 - `noCreditPastUndecidedCopy`: every copy at or below its project's handled position is decided.
+- `noExpiryPastUndecidedCopy`: every copy at or below its project's expiry floor is decided.
 - `handledRisesOnlyByReceipt`: only receipts and a refusal's second compare-and-set raise a handled position.
-- `gapsKeepDurableEvidence`: a settled expiry or loss above handled progress keeps a stored marker or its descriptor.
+- `gapsKeepDurableEvidence`: a settled expiry or loss above handled progress, whose decision owes nothing, keeps a stored marker or its descriptor.
 - `protectedOriginalsKept`: every copy above handled progress and outside its descriptor stays stored.
 - `lossMarkersUseCurrentCoordinates`: a loss marker's GapDigest uses its own current-history sequence.
-- `gapBeforeLaterMail`: an expiry or loss whose copy left the current history has its marker stored before any publication of its project that the history stored after its recovered tail.
+- `gapBeforeLaterMail`: an expiry or loss whose copy left the current history, and that no handled progress passed, has its marker stored before any publication of its project that the history stored after its recovered tail.
 - `decidedCopyNeverData`: a decided copy never reaches the holder as data.
 - `everyRetainedCopyHasRecord`: outside reconciliation, every retained copy has its admission record or its decision.
 - `hostSeesWidenedCoverage`: a host that accepted a descriptor's range identity has received every sequence it covers.
 - `retentionStaysBounded`: no eligible evidence outlives the compaction lag uncompacted.
 - `continuationCompletesWithinItsPages`: a prefix continuation with no own-project or stream-identity change completes within the pages its prefix spans.
-- `sendAnswerIsStored`: a send answered stored has its copy in the current stream history under the current generation, or the publication's current-history lost marker that stands in for that copy.
+- `sendAnswerIsStored`: a send answered stored has its copy in the current stream history under the current generation, or the publication's current-history lost marker that stands in for that copy, or a decision, after which the copy may be removed.
 - `refusalPassesOnlyAfterDeadLetter`: a refused copy's position passes it only after its dead-letter record.
 - `refusalEarnsNoCredit`: a refused copy earns no delivery credit.
 - `noAuthorityAfterExpiry`: no input claim is authorized for a sequence that committed expiry covers.
@@ -90,7 +92,7 @@ Of the lease:
 - `noticeKeepsFrozenReadState`: a stored notice carries exactly the classification its decision froze.
 - `activationGrantsNothingUntilCommit`: an absent or Activating lease grants no holder and no epoch.
 
-A lossy recovery (a recreated or restored lease bucket, or a rollback to a pre-claim lease) erases the decisions its lease state held; the properties read the decisions it did not erase.
+A lossy recovery (a recreated or restored lease bucket, or a rollback to a pre-claim lease) erases the decisions its lease state held; the properties read the decisions it did not erase, and one that a stored marker, dead letter or notice still names is live again once a recovery keeps it.
 
 Witnesses:
 
@@ -103,15 +105,16 @@ Witnesses:
 - `senderNotified`: a sender notice of an expiry decided in the trace is stored.
 - `descriptorWidened`: a descriptor widened past the range the host accepted.
 - `lossMarkerStored`: a current-history loss marker is stored.
+- `knownDecisionKept`: a recovery keeps a decision that the lease bucket lost and another store names.
 - `ownerReplaced`: an input claim replaced a different owner and kept the earlier exposure in `K`.
 
-The `run` definitions in `role_epoch.qnt` reach the witnesses of today's claims with a fixed sequence of actions, and those in [`lease_schedules.qnt`](lease_schedules.qnt) execute the six retention schedules (three runs of Schedule 5), ICV1 to ICV8, the migration from today's claims, a generation restore, the order of a recipient refusal, a descriptor over a trailing marker, the end of legacy conservatism, the serving stamps of the move (a nonce per attempt, the stamp that an attempt compares with, a Replace that an outside rollback turns into a conflict, a late stamp refused after a recreation), the move after a recreation with and without a retained copy, an expiry decided again that finds its marker, the anchor of each mailbox subject, and a pending refusal above the recovered tail.
+The `run` definitions in `role_epoch.qnt` reach the witnesses of today's claims with a fixed sequence of actions, and those in [`lease_schedules.qnt`](lease_schedules.qnt) execute the six retention schedules (nine runs of Schedule 5), ICV1 to ICV8, the migration from today's claims, a generation restore, the order of a recipient refusal, a descriptor over a trailing marker, the end of legacy conservatism, the serving stamps of the move (a nonce per attempt, the stamp that an attempt compares with, a Replace that an outside rollback turns into a conflict, a late stamp refused after a recreation), the move after a recreation with and without a retained copy, an expiry kept after a rollback to a pre-claim lease, a decision that another store names after the lease bucket lost it, an owed decision behind an unread copy, the anchor of each mailbox subject, and a pending refusal above the recovered tail.
 
 ## Planted faults
 
 Each fault is applied alone with `git apply -p1` from the repository root, and breaks the property beside it.
 
-The 36 baseline faults:
+The 42 baseline faults:
 
 - `destination-skips-check`: a destination commits without comparing pairs; `noFormerHolderAfterTheNewHoldersFirstCommit`.
 - `destination-keeps-stale-epoch`: a destination commits without raising its stored pair; `noFormerHolderAfterTheNewHoldersFirstCommit`.
@@ -136,6 +139,12 @@ The 36 baseline faults:
 - `pending-notice-overwritten`: expiry does not wait for an empty slot; `everyDecisionReachesSender`.
 - `recovery-old-coordinate`: a lost record's loss marker names the old sequence; `lossMarkersUseCurrentCoordinates`.
 - `recovery-serves-before-loss-marker`: reconciliation counts no evidence due for a pending expiry whose copy is gone, so it ends before that expiry's lost marker is stored; `gapBeforeLaterMail`.
+- `recovery-floor-past-unread-copy`: reconciliation raises the floor to the marker of a pending expiry past an unread copy the stream kept; `noExpiryPastUndecidedCopy`.
+- `recovery-position-past-unread-copy`: a pending refusal's move passes its marker, and with it an unread copy the stream kept; `noCreditPastUndecidedCopy`.
+- `recovery-decides-again`: reconciliation decides again what a stored marker, dead letter or sender notice shows decided; `toldDecisionNeverMadeAgain`.
+- `owed-decision-forgotten`: reconciliation leaves a decision whose notice is missing out of its record's debts; `everyDecisionReachesSender`.
+- `owed-copy-as-data`: delivery sends a copy whose decision is owed as data; `decidedCopyNeverData`.
+- `owed-expiry-past-unread-copy`: an owed expiry takes its slot, and raises the floor, past an earlier unread copy; `noExpiryPastUndecidedCopy`.
 - `decided-copy-as-data`: delivery sends a decided copy as data; `decidedCopyNeverData`.
 - `restart-drops-protected-copy`: a copy is stored with a TTL that lapses at its deadline; `protectedOriginalsKept`.
 - `orphan-copy-skipped`: reconciliation ends with orphan copies unrecorded; `everyRetainedCopyHasRecord`.
@@ -186,5 +195,5 @@ go test -count=1 -v -run '^(TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksI
 
 The model leaves out the renewal that states no process, the time a claim's renewal lapses (a reap frees the claims of a session that no longer runs and the claims handed back), the marker purge, two listeners' clocks (one clock stands for both, which the clock condition bounds), both listener builds running together, and the write across a new creation of the bucket, which is left open.
 An Envoy route's effect is recorded as committed or refused and does not change the claim; the claim's own renewal, hand-back mark and release are separate actions.
-Of the lease it leaves out the CONTROL serialization and the import, the admission records' states beyond open and decided, the wake mark, the full stores, the sweep watermark, and a lease value per generation: a move carries the latest lease, and a resumed move reads only the last pair granted at its generation.
+Of the lease it leaves out the CONTROL serialization and the import, the admission records' states beyond open, decided and owed, the wake mark, the full stores, the sweep watermark, and a lease value per generation: a move carries the latest lease, and a resumed move reads only the last pair granted at its generation.
 The protocol excludes an outside rollback of the object together with a loss of the lease bucket, so a trace has at most one of them, and a bucket is recreated only while the object serves.

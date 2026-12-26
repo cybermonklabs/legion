@@ -1,5 +1,6 @@
 // Delivery to the holder's host in stored order: an undecided copy reaches it as data, a decided
-// copy or a marker as a gap, and a decided copy only once its gap evidence is stored.
+// copy, one with an owed decision included, or a marker as a gap, and a decided copy only once its
+// gap evidence is stored.
 module lease_delivery {
   import role_epoch.* from "./role_epoch"
   import lease_log.* from "./lease_log"
@@ -12,12 +13,14 @@ module lease_delivery {
     val waiting = mailbox.entries.keys().filter(s => s > position and mailbox.entries.get(s).present and mailbox.entries.get(s).project == p)
     val s = minOf(waiting)
     val e = if (waiting == Set()) copyEntry(p, 0, 0) else mailbox.entries.get(s)
-    val gap = e.kind != "data" or expiryCovers(pr, s)
+    val owed = owedKind(bucket, mailbox, s)
+    val gap = e.kind != "data" or expiryCovers(pr, s) or owed != ""
     val evidence = e.kind != "data" or covers(pr.range, s) or mailbox.entries.keys().exists(t => mailbox.entries.get(t).present and mailbox.entries.get(t).kind != "data" and mailbox.entries.get(t).pub == e.pub)
     all {
       waiting != Set(),
+      lease.state == "active",
       not(replicas.recovering),
-      not(pr.slot.kind == "refused" and pr.slot.seq == s),
+      not(pr.slot.kind == "refused" and pr.slot.seq == s) and owed != "refused",
       not(gap) or evidence,
       commit({
         ...now,

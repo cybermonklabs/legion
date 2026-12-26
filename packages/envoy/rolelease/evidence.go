@@ -1,51 +1,80 @@
 package rolelease
 
 import (
-	"errors"
 	"slices"
 	"strconv"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func checkMarker(c MailboxCopy) error {
-	if !isMarker(c) || headerValue(c.Headers, native.HeaderNatsMsgID) != c.MsgID || !isStreamID(storedStreamID(c)) {
-		return &RecoveryRefusal{Sequence: c.Sequence, Err: errors.New("the record under a gap marker's id is no gap marker of a stream under that id")}
-	}
-	_, err := markerNonce(c)
-	return err
+// scalarGap is a stored gap marker of one publication: the reason that its message id names, the
+// sequence that an expiry marker covers, or 0 for a lost marker, which covers its own, and its
+// nonce.
+type scalarGap struct {
+	copy   MailboxCopy
+	id     NoticeReason
+	covers uint64
+	nonce  string
 }
 
-func evidenceOf(s SendRecord, c MailboxCopy, reasons ...NoticeReason) bool {
-	subject, err := roleMailbox(s.Role, s.Project)
-	if err != nil || s.Copy == nil || c.Subject != subject || checkMarker(c) != nil {
-		return false
+func (g scalarGap) stored() *StoredCopy {
+	return &StoredCopy{StreamID: storedStreamID(g.copy), Sequence: g.copy.Sequence, StoredAt: g.copy.StoredAt}
+}
+
+func gapOf(c MailboxCopy, digest string) (scalarGap, bool) {
+	g := scalarGap{copy: c, id: NoticeExpired}
+	if c.MsgID == markerID(digest, NoticeLost) {
+		g.id = NoticeLost
 	}
+	if !isMarker(c) || c.MsgID != markerID(digest, g.id) || headerValue(c.Headers, native.HeaderNatsMsgID) != c.MsgID ||
+		headerValue(c.Headers, native.HeaderPublicationDigest) != digest || !isStreamID(storedStreamID(c)) {
+		return scalarGap{}, false
+	}
+	nonce, err := markerNonce(c)
+	if err != nil {
+		return scalarGap{}, false
+	}
+	g.nonce = nonce
+	covers := headerValue(c.Headers, native.HeaderGapSeq)
+	switch headerValue(c.Headers, native.HeaderGapKind) {
+	case native.GapKindLost:
+		return g, covers == ""
+	case native.GapKindExpired:
+		g.covers, err = strconv.ParseUint(covers, 10, 64)
+		return g, err == nil && g.covers > 0 && g.id == NoticeExpired
+	}
+	return scalarGap{}, false
+}
+
+// boundTo reports whether c is the lost marker that a recovery moved the record's copy to.
+func boundTo(s SendRecord, c MailboxCopy) bool {
 	digest, err := RecordDigest(s)
-	if err != nil || headerValue(c.Headers, native.HeaderPublicationDigest) != digest.String() {
+	if err != nil || s.Copy == nil {
 		return false
 	}
-	at := slices.IndexFunc(reasons, func(reason NoticeReason) bool { return c.MsgID == MarkerMsgID(digest, reason) })
-	switch {
-	case at < 0:
-		return false
-	case isLostMarker(c):
-		return c.Sequence == s.Copy.Sequence && storedStreamID(c) == s.Copy.StreamID && c.StoredAt.Equal(s.Copy.StoredAt)
-	}
-	return reasons[at] == NoticeExpired && headerValue(c.Headers, native.HeaderGapKind) == native.GapKindExpired &&
-		headerValue(c.Headers, native.HeaderGapSeq) == strconv.FormatUint(s.Copy.Sequence, 10)
+	g, ok := gapOf(c, digest.String())
+	return ok && g.covers == 0 && g.stored().same(*s.Copy)
+}
+
+func undecidedCopy(copies []MailboxCopy, basis RecoveryBasis, role, project string, state ProjectState) bool {
+	return slices.ContainsFunc(copies, func(c MailboxCopy) bool {
+		p, ok := copyProjectOf(role, c)
+		return ok && p == project && c.StreamID == basis.StreamID && c.Sequence <= basis.Tail && !CopyDecided(state, c.Sequence)
+	})
 }
 
 func slotNames(slot *PendingSlot, s SendRecord) bool {
-	c := s.Copy
-	switch {
-	case slot == nil:
+	if slot == nil {
 		return false
-	case slot.Notice != nil:
-		n := slot.Notice
-		return s.PublicationID == n.PublicationID && (n.Sequence == 0 && c == nil || n.Sequence > 0 && c != nil && c.Sequence == n.Sequence)
+	}
+	idHash, c := admissionIDHash(AdmissionRecord{Send: &s}), s.Copy
+	if n := slot.Notice; n != nil {
+		if n.Sequence == 0 {
+			return idHash == n.IDHash && c == nil && s.State != SendRefused
+		}
+		return idHash == n.IDHash && c != nil && c.Sequence == n.Sequence
 	}
 	f := slot.Refusal
-	return s.PublicationID == f.PublicationID && c != nil &&
-		(c.Sequence == f.Sequence && c.StreamID == f.StreamID || f.Evidence.Sequence > 0 && c.Sequence == f.Evidence.Sequence && c.StreamID == f.Evidence.StreamID)
+	return idHash == f.IDHash && c != nil && (c.Sequence == f.Sequence && c.StreamID == f.StreamID ||
+		f.Evidence.Sequence > 0 && c.Sequence == f.Evidence.Sequence && c.StreamID == f.Evidence.StreamID)
 }

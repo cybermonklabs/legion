@@ -149,6 +149,42 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 				return errors.Join(s2Notice(w, m, rolelease.ReadUnread), s2Expect(w.state(recProject).Retention != nil, "no descriptor once the notice was stored"))
 			})
 		}},
+		{"pending-marker-below-a-receipt", func(impl s2Impl) error {
+			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+				m, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				synctest.Sleep(time.Hour)
+				later, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				synctest.Sleep(rolelease.ExpiryWindow - time.Hour)
+				w.notes.SetMaxBytes(w.notes.StoredBytes())
+				if _, err := w.expire(ctx, recProject); err != nil {
+					return err
+				}
+				if d, err := w.receipt(ctx, w.req(later), false); err != nil || w.state(recProject).Handled != later.seq {
+					return fmt.Errorf("the later copy's receipt answers %q and %v", d.Outcome, err)
+				}
+				synctest.Sleep(2*rolelease.EvidenceWindow + time.Second)
+				if err := w.compact(ctx, recProject); err != nil {
+					return err
+				}
+				if state := w.state(recProject); state.Pending == nil || state.Retention != nil {
+					return fmt.Errorf("the compaction took the marker of a pending notice: %+v", state)
+				}
+				w.notes.SetMaxBytes(0)
+				if _, err := w.drain(ctx, recProject); err != nil {
+					return err
+				}
+				if err := w.compact(ctx, recProject); err != nil {
+					return err
+				}
+				return errors.Join(s2ClearedAndSettled(w, m), s2Descriptor(w, recProject, later.seq, later.seq+1), s2Expect(w.markerCount(recProject) == 1, "%d markers are stored, want one", w.markerCount(recProject)))
+			})
+		}},
 		{"vacant-role", func(impl s2Impl) error {
 			return s2Run(impl, false, func(ctx context.Context, w *s2World) error {
 				sent, err := s2Expiring(ctx, w, recProject, 1)
@@ -381,7 +417,7 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 					if err != nil {
 						return fmt.Errorf("the restore did not bring back %d: %w", m.seq, err)
 					}
-					if d, err := impl.deliver(w.lease(), restored); err != nil || d.Data {
+					if d, err := impl.deliver(w.lease(), restored, w.recordOf(restored)); err != nil || d.Data {
 						return fmt.Errorf("the restored covered original %d is delivered as data: %+v %v", m.seq, d, err)
 					}
 				}
@@ -463,11 +499,7 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 			return d, err
 		}
 	})
-	dropPending := s2Real().with(func(i *s2Impl) {
-		i.retention = func(_ *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, now time.Time) (rolelease.RetentionDecision, error) {
-			return rolelease.DecideRetention(withoutPending(read, project), project, copies, now)
-		}
-	})
+	dropPending := s2CompactPending(s2Real())
 	reuseIdentity := s2Real().with(func(i *s2Impl) {
 		i.retention = func(_ *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, now time.Time) (rolelease.RetentionDecision, error) {
 			d, err := rolelease.DecideRetention(read, project, copies, now)
@@ -529,12 +561,21 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 		{"pass an earlier ineligible copy", "contiguous-prefix", passIneligible},
 		{"delete before descriptor compare-and-set", "install-before-delete", deleteFirst},
 		{"drop a pending notice or compact its original", "pending-notice", dropPending},
+		{"compact a pending notice's marker", "pending-marker-below-a-receipt", dropPending},
 		{"reuse an old identity after widening", "widen", reuseIdentity},
 		{"treat descriptor coverage as handled progress", "evidence-window", asProgress},
 		{"remove the descriptor on a covered receipt or lifecycle write", "covered-receipt", removeOnWrite},
 		{"never choose compaction for a vacant eligible prefix", "vacant-role", neverVacant},
 		{"require a fresh mailbox write to resume covered deletes", "install-before-delete", freshWrite},
 		{"drop the refused install", "full-lease-descriptor", dropInstall},
+	})
+}
+
+func s2CompactPending(impl s2Impl) s2Impl {
+	return impl.with(func(i *s2Impl) {
+		i.retention = func(_ *s2World, read rolelease.LeaseRead, project string, copies []rolelease.MailboxCopy, now time.Time) (rolelease.RetentionDecision, error) {
+			return rolelease.DecideRetention(withoutPending(read, project), project, copies, now)
+		}
 	})
 }
 
@@ -582,7 +623,7 @@ func TestRetentionDescriptorKeepsAnchorUntilSuccessor(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				d, err := impl.deliver(w.lease(), successor.copy)
+				d, err := impl.deliver(w.lease(), successor.copy, w.recordOf(successor.copy))
 				if err != nil {
 					return err
 				}
@@ -600,7 +641,7 @@ func TestRetentionDescriptorKeepsAnchorUntilSuccessor(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				d, err := impl.deliver(w.lease(), c)
+				d, err := impl.deliver(w.lease(), c, w.recordOf(c))
 				return errors.Join(err, s2Expect(!d.Data, "the covered anchor %d is delivered as data", anchor))
 			})
 		}},
@@ -615,8 +656,8 @@ func TestRetentionDescriptorKeepsAnchorUntilSuccessor(t *testing.T) {
 		}
 	})
 	anchorAsData := s2Real().with(func(i *s2Impl) {
-		i.deliver = func(lease rolelease.Lease, c rolelease.MailboxCopy) (rolelease.CopyDelivery, error) {
-			d, err := rolelease.DeliverCopy(lease, c)
+		i.deliver = func(lease rolelease.Lease, c rolelease.MailboxCopy, record *rolelease.SendRecord) (rolelease.CopyDelivery, error) {
+			d, err := rolelease.DeliverCopy(lease, c, record)
 			project, _ := rolelease.CopyProject(c)
 			if r := lease.Active.Projects[project].Retention; r != nil && c.Sequence == r.Through {
 				d.Data = true

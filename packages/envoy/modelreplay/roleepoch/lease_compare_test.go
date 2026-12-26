@@ -2,7 +2,6 @@ package roleepoch_test
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -39,20 +38,14 @@ func (w *lrWorld) compare() error {
 	}
 	for pub, modeled := range w.state().Bucket.Records {
 		record, err := w.findRecord(pub)
-		if errors.Is(err, rolelease.ErrNotFound) && w.recovery != nil && !w.recovery.served && w.recovery.copy.Body.From != nil {
-			key, _, found, lookupErr := rolelease.FindAdmission(w.ctx, w.leases, *w.recovery.copy.Body.From, lrIDHash(pub))
-			if lookupErr != nil {
-				return lookupErr
-			}
-			if found {
-				record, _, err = w.admission(key)
-			}
-		}
 		if err != nil {
 			return fmt.Errorf("the model's admission of %s is missing: %w", lrPub(pub), err)
 		}
 		if !record.AnsweredAt.IsZero() != modeled.Answered {
 			return fmt.Errorf("the admission of %s has first-answer evidence %t, the model's %t", lrPub(pub), !record.AnsweredAt.IsZero(), modeled.Answered)
+		}
+		if err := w.compareDecision(pub, modeled, record); err != nil {
+			return err
 		}
 	}
 	if w.state().Focus != "generation" {
@@ -67,6 +60,42 @@ func (w *lrWorld) compare() error {
 	}
 	w.bodies[w.state().World.Object] = read.Body
 	return nil
+}
+
+// compareDecision compares the decision that a record keeps with the model's: none while the record
+// is open, received, or named by its project's slot, and otherwise its kind, its nonce, its place,
+// its own copy and whether it is owed.
+func (w *lrWorld) compareDecision(pub int64, m record, code rolelease.SendRecord) error {
+	var d lrDiff
+	held := m.State == "expired" || m.State == "refused" || m.State == "lost"
+	if slot := w.state().Lease.Projects[m.Project].Slot; slot.Kind != "" && slot.Pub == pub {
+		return nil
+	}
+	c := code.Decision
+	d.want("decision kept", c != nil, held)
+	if c == nil || !held {
+		return d.err("the admission of " + lrPub(pub))
+	}
+	d.want("decision", lrDecisionKind(c.Reason), m.State)
+	d.want("decision owed", c.Owed, m.Owed)
+	for _, live := range liveDecisions(w.state().modelState) {
+		if live.Pub == pub && !w.nonces.match(live.Nonce, c.Nonce) {
+			d.add("decision nonce %s, which another model nonce than %d names", c.Nonce, live.Nonce)
+		}
+	}
+	at := code.Copy
+	if m.State == "lost" {
+		at = c.Evidence
+	}
+	if at == nil {
+		d.add("decision without a place, the model's at %d", m.Seq)
+	} else {
+		d.want("decision's place", fmt.Sprintf("%s:%d", at.StreamID, at.Sequence), fmt.Sprintf("%s:%d", lrStream(m.History), m.Seq))
+	}
+	if own := code.OriginalCopy(); own != nil {
+		d.want("own copy", fmt.Sprintf("%s:%d", own.StreamID, own.Sequence), fmt.Sprintf("%s:%d", lrStream(m.Original.History), m.Original.Seq))
+	}
+	return d.err("the admission of " + lrPub(pub))
 }
 
 func (w *lrWorld) compareLease(m lease) error {
@@ -204,8 +233,8 @@ func lrSlotText(c *rolelease.PendingSlot) string {
 }
 
 type lrStored struct {
-	kind, project string
-	pub           int64
+	kind, project, stream string
+	pub                   int64
 }
 
 func (w *lrWorld) compareMailbox(m mailbox) error {
@@ -221,8 +250,11 @@ func (w *lrWorld) compareMailbox(m mailbox) error {
 		}
 		stored.kind, stored.pub = "marker", w.digests[c.Digest]
 		for _, h := range c.Headers {
+			if h.Name == native.HeaderMailboxStreamID {
+				stored.stream = h.Value
+			}
 			if h.Name == native.HeaderGapKind && h.Value == native.GapKindLost {
-				stored.kind = "loss"
+				stored.kind = map[bool]string{true: "bound", false: "loss"}[strings.HasSuffix(c.MsgID, ":expired")]
 			}
 		}
 		markers = append(markers, fmt.Sprintf("%+v", stored))
@@ -231,7 +263,7 @@ func (w *lrWorld) compareMailbox(m mailbox) error {
 		e := m.Entries[seq]
 		if e.Kind != "data" {
 			if e.Present {
-				wantMarkers = append(wantMarkers, fmt.Sprintf("%+v", lrStored{kind: e.Kind, project: e.Project, pub: e.Pub}))
+				wantMarkers = append(wantMarkers, fmt.Sprintf("%+v", lrStored{kind: e.Kind, project: e.Project, stream: lrStream(e.History), pub: e.Pub}))
 			}
 			continue
 		}
@@ -255,16 +287,16 @@ func (w *lrWorld) compareMailbox(m mailbox) error {
 		d.add("the code stores the markers %v, the model %v", markers, wantMarkers)
 	}
 	w.compareNotices(&d, m.Notices)
-	var deadLetters []int64
+	var deadLetters, wantLetters []string
 	for _, c := range w.notes.Stored() {
 		if strings.HasPrefix(c.Subject, native.RoleDeadLetterPrefix) {
 			pub := w.modelPub(c.PublicationID)
-			deadLetters = append(deadLetters, pub)
 			stored, err := native.DecodeDeadLetter(c.Body)
 			if err != nil {
 				d.add("the dead-letter record of publication %d cannot decode: %v", pub, err)
 				continue
 			}
+			deadLetters = append(deadLetters, fmt.Sprintf("publication %d at %s:%d", pub, stored.MailboxStreamID, stored.Identity.MailboxSeq))
 			reason := native.DeadLetterReason{Kind: lrRefusalReason(pub)}
 			if reason.Kind == native.AgentInputRefused {
 				reason.Case = native.AgentInputRefusalRoleMailbox
@@ -272,10 +304,13 @@ func (w *lrWorld) compareMailbox(m mailbox) error {
 			d.want(fmt.Sprintf("publication %d's dead-letter reason", pub), stored.Reason, reason)
 		}
 	}
+	for _, x := range m.DeadLetters {
+		wantLetters = append(wantLetters, fmt.Sprintf("publication %d at %s:%d", x.Pub, lrStream(x.History), x.Seq))
+	}
 	slices.Sort(deadLetters)
-	want := slices.Sorted(slices.Values(m.DeadLetters))
-	if !slices.Equal(deadLetters, want) {
-		d.add("dead-letter records of publications %v, the model's %v", deadLetters, want)
+	slices.Sort(wantLetters)
+	if !slices.Equal(deadLetters, wantLetters) {
+		d.add("dead-letter records of %v, the model's %v", deadLetters, wantLetters)
 	}
 	return d.err("the mailbox")
 }

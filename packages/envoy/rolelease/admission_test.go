@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -57,7 +58,43 @@ func storedSend() rolelease.SendRecord {
 	r.State, r.Message = rolelease.SendStored, ""
 	r.Copy = &rolelease.StoredCopy{StreamID: recStream, Sequence: 88, StoredAt: recAt(time.Second)}
 	r.WakePending, r.WakeID = true, recWakeID
+	r.Source = &rolelease.NoticeSource{EventID: "e-1", Source: "agent", Naming: contracts.NoticeNaming{Form: contracts.NoticeNamingSummary}}
 	return r
+}
+
+func decidedSends() []sendForm {
+	marker := &rolelease.StoredCopy{StreamID: recOtherStream, Sequence: 95, StoredAt: recAt(73 * time.Hour)}
+	owed := storedSend()
+	owed.WakePending, owed.WakeID, owed.ReadUnknown = false, "", true
+	owed.Original, owed.Copy = owed.Copy, marker
+	owed.Source = &rolelease.NoticeSource{
+		EventID: "e-1", SourceEventID: "se-1", Source: "dispatch", SourceSession: recSender, DedupeKey: "dk-1",
+		Naming: contracts.NoticeNaming{Form: contracts.NoticeNamingDispatchPost, PostKind: "comment", PostID: "c-1", ProjectKey: recProject, ArtifactSlug: "design"},
+	}
+	owed.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeExpired, Nonce: leaseNonce, ReadState: rolelease.ReadUnread, Owed: true}
+	refused := storedSend()
+	refused.State, refused.WakePending, refused.WakeID = rolelease.SendSettled, false, ""
+	refused.Source = &rolelease.NoticeSource{EventID: "e-2", Source: "dispatch", Naming: contracts.NoticeNaming{Form: contracts.NoticeNamingDispatchEvent}}
+	refused.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeRefused, Nonce: leaseNonce, Refusal: &rolelease.RefusalFacts{Reason: "not_mine", Holder: recSession, Pair: rolelease.Pair{Generation: 3}}}
+	holderless := refused
+	holderless.Copy = &rolelease.StoredCopy{StreamID: recStream, Sequence: 93, StoredAt: recAt(time.Second)}
+	holderless.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeRefused, Nonce: leaseNonce, Refusal: &rolelease.RefusalFacts{}, Owed: true}
+	lost := storedSend()
+	lost.State, lost.WakePending, lost.WakeID = rolelease.SendEnded, false, ""
+	lost.Copy, lost.Original = nil, lost.Copy
+	lost.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonLost}
+	lost.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeLost, Nonce: leaseNonce, ReadState: rolelease.ReadUnknown, Evidence: marker, Owed: true}
+	return []sendForm{
+		{"expiry-owed-on-its-marker", owed},
+		{"refusal-settled", refused},
+		{"refusal-owed-with-no-known-holder", holderless},
+		{"loss-owed-after-its-marker", lost},
+	}
+}
+
+type sendForm struct {
+	name   string
+	record rolelease.SendRecord
 }
 
 func legacyForward() rolelease.SendRecord {
@@ -119,10 +156,7 @@ func controlDoneAfterClose() rolelease.ControlRecord {
 	return r
 }
 
-func sendForms() []struct {
-	name   string
-	record rolelease.SendRecord
-} {
+func sendForms() []sendForm {
 	refused := canonicalSend()
 	refused.State, refused.Message = rolelease.SendRefused, ""
 	refused.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonSessionStopped, Holder: &rolelease.HolderSnapshot{Session: recSession, State: rolelease.HolderStopped}}
@@ -167,10 +201,7 @@ func sendForms() []struct {
 	anchoredSettled, anchoredRefused, anchoredEnded, anchoredRetired := settled, refused, ended, retired
 	anchoredSettled.AnsweredAt, anchoredRefused.AnsweredAt = recAt(2*time.Hour), recAt(time.Hour)
 	anchoredEnded.AnsweredAt, anchoredRetired.AnsweredAt = recAt(73*time.Hour), recAt(time.Hour)
-	forms := []struct {
-		name   string
-		record rolelease.SendRecord
-	}{
+	forms := []sendForm{
 		{"canonical-accepting", canonicalSend()},
 		{"canonical-direct", direct},
 		{"stored-wake-pending", storedSend()},
@@ -193,6 +224,7 @@ func sendForms() []struct {
 		{"ended-after-first-reply", anchoredEnded},
 		{"retired-after-first-reply", anchoredRetired},
 	}
+	forms = append(forms, decidedSends()...)
 	originals := map[string]string{
 		"stored-after-first-reply":  "canonical-stored-with-answer",
 		"settled-after-first-reply": "settled",
@@ -557,6 +589,26 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		admissions.malformed("keep-deadline-on-an-import-anchor", formKeys["imported-read-unknown"], string(recSet(t, importedValue, "send.import_anchor.keep_until", rolelease.FormatFixedTime(recAt(72*time.Hour)))))
 		admissions.malformed("keep-deadline-in-seconds", formKeys["legacy-keep-bound-copy"], string(recSet(t, forms["legacy-keep-bound-copy"], "send.copy.keep_until", "2026-12-27T17:33:01Z")))
 		admissions.malformed("imported-record-under-its-ids-control-key", rolelease.AdmissionKey(3, rolelease.ControlKeyHash("pub-imported-read-unknown")), string(importedValue))
+		admissions.malformed("no-notice-source-on-a-stored-record", storedKey, string(recSet(t, storedValue, "send.notice_source", recDelete)))
+		admissions.malformed("notice-source-with-no-event-id", storedKey, string(recSet(t, storedValue, "send.notice_source.event_id", recDelete)))
+		admissions.malformed("notice-source-with-an-empty-session", storedKey, string(recSet(t, storedValue, "send.notice_source.source_session", "")))
+		admissions.malformed("notice-source-with-no-naming", storedKey, string(recSet(t, storedValue, "send.notice_source.naming", recDelete)))
+		admissions.malformed("a-dispatch-message-named-by-its-first-line", storedKey, string(recSet(t, storedValue, "send.notice_source.source", "dispatch")))
+		admissions.malformed("a-first-line-of-two-lines", storedKey, string(recSet(t, storedValue, "send.notice_source.naming.summary", "one\ntwo")))
+		admissions.malformed("a-summary-beside-a-post", formKeys["expiry-owed-on-its-marker"], string(recSet(t, forms["expiry-owed-on-its-marker"], "send.notice_source.naming.summary", "quoted")))
+		admissions.malformed("a-post-on-two-owners", formKeys["expiry-owed-on-its-marker"], string(recSet(t, forms["expiry-owed-on-its-marker"], "send.notice_source.naming.issue_key", "INFRA-1")))
+		admissions.malformed("an-original-that-is-the-copy", formKeys["expiry-owed-on-its-marker"], string(recSet(t, forms["expiry-owed-on-its-marker"], "send.copy", map[string]any{"stream_id": recStream, "sequence": 88, "stored_at": rolelease.FormatFixedTime(recAt(time.Second))})))
+		admissions.malformed("a-stored-record-whose-decision-is-complete", formKeys["expiry-owed-on-its-marker"], string(recSet(t, forms["expiry-owed-on-its-marker"], "send.decision.owed", recDelete)))
+		admissions.malformed("an-expiry-with-no-read-state", formKeys["expiry-owed-on-its-marker"], string(recSet(t, forms["expiry-owed-on-its-marker"], "send.decision.read_state", recDelete)))
+		admissions.malformed("an-expiry-with-a-losss-evidence", formKeys["expiry-owed-on-its-marker"], string(recSet(t, forms["expiry-owed-on-its-marker"], "send.decision.evidence", map[string]any{"stream_id": recStream, "sequence": 41, "stored_at": rolelease.FormatFixedTime(recAt(time.Minute))})))
+		admissions.malformed("a-decision-with-a-short-nonce", formKeys["expiry-owed-on-its-marker"], string(recSet(t, forms["expiry-owed-on-its-marker"], "send.decision.nonce", "0f1e")))
+		admissions.malformed("a-decision-of-an-unknown-reason", formKeys["refusal-settled"], string(recSet(t, forms["refusal-settled"], "send.decision.reason", "late")))
+		admissions.malformed("a-refusal-with-a-read-state", formKeys["refusal-settled"], string(recSet(t, forms["refusal-settled"], "send.decision.read_state", "unknown")))
+		admissions.malformed("a-refusal-with-no-facts", formKeys["refusal-settled"], string(recSet(t, forms["refusal-settled"], "send.decision.refusal", recDelete)))
+		admissions.malformed("a-refusal-with-a-holder-and-no-reason", formKeys["refusal-settled"], string(recSet(t, forms["refusal-settled"], "send.decision.refusal.reason", recDelete)))
+		admissions.malformed("a-refusal-with-a-pair-and-no-holder", formKeys["refusal-settled"], string(recSet(t, forms["refusal-settled"], "send.decision.refusal.holder", recDelete)))
+		admissions.malformed("a-loss-on-a-settled-record", formKeys["refusal-settled"], string(recSet(t, recSet(t, recSet(t, forms["refusal-settled"], "send.decision.reason", "lost"), "send.decision.read_state", "unknown"), "send.decision.refusal", recDelete)))
+		admissions.malformed("an-expiry-on-an-ended-record", formKeys["loss-owed-after-its-marker"], string(recSet(t, recSet(t, forms["loss-owed-after-its-marker"], "send.decision.reason", "expired"), "send.decision.evidence", recDelete)))
 		admissions.malformed("both-kinds", storedKey, strings.Replace(string(storedValue), `}}`, `},"control":`+strings.TrimSuffix(strings.TrimPrefix(string(controlValue), `{"control":`), `}`)+`}`, 1))
 		admissions.malformed("control-without-id", controlKey, string(recSet(t, controlValue, "control.id", recDelete)))
 		admissions.malformed("control-of-another-id", controlKey, string(recSet(t, controlValue, "control.id", "ctl-other")))

@@ -83,17 +83,19 @@ type InputClaimDecision struct {
 }
 
 // DecideInputClaim decides one input claim on a read of the role's lease, with stored, the
-// leader-stored copy at the binding's sequence (nil when the stream holds none). It first checks
+// leader-stored copy at the binding's sequence (nil when the stream holds none), and record, that
+// copy's admission record (nil where stored is). It first checks
 // the authority: the caller is the holder at the lease's pair, the binding names the lease's
 // role, and the current token sees the binding's project; a claim that fails one writes nothing
 // and leaves E, K and O as they were. It then classifies the sequence in order: handled, expired,
 // refused, the sequence that a pending refusal names, its evidence marker's where a recovery
-// recorded one. Otherwise it resolves the binding against the exact stored copy; a binding whose
+// recorded one. A copy whose record holds an owed decision is expired or refused as that decision
+// says. Otherwise it resolves the binding against the exact stored copy; a binding whose
 // attempt id the current owner holds reuses that authorization when it is the complete current
 // binding and is refused otherwise. A new claim commits one compare-and-set that first keeps K at
 // least E when it replaces another owner, then raises E to the sequence and records the binding
 // as the owner. No time enters: a due but uncommitted expiry refuses nothing.
-func DecideInputClaim(read LeaseRead, req InputClaimRequest, stored *MailboxCopy) (InputClaimDecision, error) {
+func DecideInputClaim(read LeaseRead, req InputClaimRequest, stored *MailboxCopy, record *SendRecord) (InputClaimDecision, error) {
 	if err := req.check(); err != nil {
 		return InputClaimDecision{}, err
 	}
@@ -127,6 +129,10 @@ func DecideInputClaim(read LeaseRead, req InputClaimRequest, stored *MailboxCopy
 		return end(InputExpired)
 	case state.Pending != nil && state.Pending.Refusal != nil && state.Pending.Refusal.movesTo() == s:
 		return end(InputRefused)
+	case record.owed(s) && record.Decision.Reason == NoticeRefused:
+		return end(InputRefused)
+	case record.owed(s):
+		return end(InputExpired)
 	}
 	if stored == nil || stored.Sequence != s || stored.StreamID != b.StreamID || stored.PublicationID != b.PublicationID || held && state.StreamID != b.StreamID {
 		return end(InputUnresolved)

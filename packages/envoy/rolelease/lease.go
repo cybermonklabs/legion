@@ -256,12 +256,15 @@ const (
 )
 
 // PendingNotice is a committed expiry or loss decision waiting for its marker and notice: the
-// publication, its sequence, the committed reason, the frozen read state, the notice's 128-bit
-// nonce and the stream identity of the current history that holds its evidence. The lost notice
-// of a SEND record that stored no copy names sequence 0 and unknown read state; no other notice
-// names sequence 0.
+// publication, its publication digest, which gives the marker its id once the send's record and
+// copy are gone, the id-hash of the send's admission key, its sequence, the committed reason, the
+// frozen read state, the notice's 128-bit nonce and the stream identity of the current history
+// that holds its evidence. The lost notice of a SEND record that stored no copy names sequence 0
+// and unknown read state; no other notice names sequence 0.
 type PendingNotice struct {
 	PublicationID    string       `json:"publication_id"`
+	Digest           string       `json:"publication_digest"`
+	IDHash           string       `json:"id_hash"`
 	Sequence         uint64       `json:"sequence"`
 	Reason           NoticeReason `json:"reason"`
 	ReadState        ReadState    `json:"read_state"`
@@ -270,22 +273,27 @@ type PendingNotice struct {
 }
 
 // PendingRefusal is a recipient refusal installed as the project's pending decision: the refused
-// copy's publication id and its committed identity, the stream identity, the mailbox subject and
-// the sequence that DeadLetterIdentity names, the recipient's reason, the 128-bit nonce, and the
-// holder session and pair that refused it, which its dead-letter record names after any later
-// holder change or release. Subject is the role mailbox subject of the lease's role and the
-// project. Evidence, zero when absent, is the current-history lost marker that a recovery stored
-// for a refused copy that vanished beyond the recovered tail; where it is set, the refusal's
-// position move passes the marker's sequence, and the dead-letter record still names the refused
-// copy's committed identity.
+// copy's publication id, digest and id-hash, as a pending notice holds them, and its committed
+// identity, the stream identity, the mailbox subject and the sequence that DeadLetterIdentity
+// names, the recipient's reason, the 128-bit nonce, and the holder session and pair that refused
+// it, which its dead-letter record names after any later holder change or release. Subject is the
+// role mailbox subject of the lease's role and the project. Holder is empty, with a zero pair,
+// where a recovery found the refusal and no surviving write names its holder; Reason can be empty
+// there too. Evidence, zero when absent, is the current-history lost marker that a recovery stored
+// for a refused copy that vanished beyond the recovered tail, named as a record names its copy, by
+// the stream identity stored with the marker; where it is set, the refusal's position move passes
+// the marker's sequence, and the dead-letter record still names the refused copy's committed
+// identity.
 type PendingRefusal struct {
 	PublicationID string         `json:"publication_id"`
+	Digest        string         `json:"publication_digest"`
+	IDHash        string         `json:"id_hash"`
 	StreamID      string         `json:"stream_id"`
 	Subject       string         `json:"subject"`
 	Sequence      uint64         `json:"sequence"`
-	Reason        string         `json:"reason"`
+	Reason        string         `json:"reason,omitzero"`
 	Nonce         string         `json:"nonce"`
-	Holder        string         `json:"holder"`
+	Holder        string         `json:"holder,omitzero"`
 	Pair          Pair           `json:",embed"`
 	Evidence      StreamPosition `json:"evidence,omitzero"`
 }
@@ -628,6 +636,9 @@ func (c leaseCheck) pending(a *Active, project string, p *PendingSlot) error {
 		if !isRecordText(n.PublicationID) {
 			return c.refuse("project %s's pending notice has publication id %q", project, n.PublicationID)
 		}
+		if err := c.slotIdentity(project, n.Digest, n.IDHash); err != nil {
+			return err
+		}
 		switch {
 		case n.Sequence == 0 && n.Reason != NoticeLost:
 			return c.refuse("project %s's pending %s notice names sequence 0; only the lost notice of a record with no copy names none", project, n.Reason)
@@ -655,6 +666,9 @@ func (c leaseCheck) pending(a *Active, project string, p *PendingSlot) error {
 		if !isRecordText(r.PublicationID) {
 			return c.refuse("project %s's pending refusal has publication id %q", project, r.PublicationID)
 		}
+		if err := c.slotIdentity(project, r.Digest, r.IDHash); err != nil {
+			return err
+		}
 		if !isStreamID(r.StreamID) {
 			return c.refuse("project %s's pending refusal names stream identity %q, not 32 lowercase hex characters", project, r.StreamID)
 		}
@@ -667,11 +681,22 @@ func (c leaseCheck) pending(a *Active, project string, p *PendingSlot) error {
 		if err := c.counter("active/projects/"+project+"/pending/refusal/sequence", r.Sequence); err != nil {
 			return err
 		}
-		if !isRecordText(r.Reason) {
-			return c.refuse("project %s's pending refusal has reason %q", project, r.Reason)
-		}
 		if !isNonce(r.Nonce) {
 			return c.refuse("project %s's pending refusal has nonce %q, not 32 lowercase hex characters", project, r.Nonce)
+		}
+		if e := r.Evidence; e != (StreamPosition{}) {
+			if e.Sequence == 0 {
+				return c.refuse("project %s's pending refusal names evidence at sequence 0", project)
+			}
+			if err := c.position("active/projects/"+project+"/pending/refusal/evidence", e); err != nil {
+				return err
+			}
+		}
+		if r.Holder == "" && r.Pair == (Pair{}) && isPlainText(r.Reason) {
+			return nil
+		}
+		if !isRecordText(r.Reason) {
+			return c.refuse("project %s's pending refusal has reason %q", project, r.Reason)
 		}
 		if !native.ValidNativeSessionID(r.Holder) {
 			return c.refuse("project %s's pending refusal names holder %q, not a session id", project, r.Holder)
@@ -685,16 +710,17 @@ func (c leaseCheck) pending(a *Active, project string, p *PendingSlot) error {
 		if a.Pair.Less(r.Pair) {
 			return c.refuse("project %s's pending refusal names pair %+v above the lease's pair %+v", project, r.Pair, a.Pair)
 		}
-		if e := r.Evidence; e != (StreamPosition{}) {
-			if e.Sequence == 0 {
-				return c.refuse("project %s's pending refusal names evidence at sequence 0", project)
-			}
-			return c.position("active/projects/"+project+"/pending/refusal/evidence", e)
-		}
 		return nil
 	default:
 		return c.refuse("project %s's pending slot is empty", project)
 	}
+}
+
+func (c leaseCheck) slotIdentity(project, digest, idHash string) error {
+	if !isLowerHex(digest, 64) || !isLowerHex(idHash, 64) {
+		return c.refuse("project %s's pending decision names publication digest %q and id-hash %q, not 64 lowercase hex characters each", project, digest, idHash)
+	}
+	return nil
 }
 
 func isStreamID(s string) bool { return isLowerHex(s, 32) }

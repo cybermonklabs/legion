@@ -34,7 +34,7 @@ func clProjects() map[string]rolelease.ProjectState {
 		clProject: {
 			Handled: 40, Floor: 35, StreamID: leaseStream, ExposedThrough: 48, UncertainThrough: 44,
 			Pending: &rolelease.PendingSlot{Notice: &rolelease.PendingNotice{
-				PublicationID: "pub-41", Sequence: 41, Reason: rolelease.NoticeExpired, ReadState: rolelease.ReadUnknown,
+				PublicationID: "pub-41", Digest: recDigest, IDHash: recDigest, Sequence: 41, Reason: rolelease.NoticeExpired, ReadState: rolelease.ReadUnknown,
 				Nonce: leaseNonce, EvidenceStreamID: leaseStream,
 			}},
 			Retention: &rolelease.RetentionDescriptor{From: 10, Through: 30, StreamID: leaseStream, RangeID: keyHash64},
@@ -42,7 +42,7 @@ func clProjects() map[string]rolelease.ProjectState {
 		clOther: {
 			Handled: 7, Floor: 9, StreamID: leaseStream, ExposedThrough: 12, UncertainThrough: 3,
 			Pending: &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
-				PublicationID: "pub-10", StreamID: leaseStream, Subject: leaseMailbox(clOther, "reviewer"), Sequence: 10, Reason: "not mine", Nonce: leaseNonce, Holder: "ses-earlier", Pair: clPair(1),
+				PublicationID: "pub-10", Digest: recDigest, IDHash: recDigest, StreamID: leaseStream, Subject: leaseMailbox(clOther, "reviewer"), Sequence: 10, Reason: "not mine", Nonce: leaseNonce, Holder: "ses-earlier", Pair: clPair(1),
 			}},
 		},
 	}
@@ -447,13 +447,17 @@ func commitReceipt(r *claimRig, req clReceipt) error {
 	return errors.New("the receipt reached no answer")
 }
 
+func recordNaming(c rolelease.MailboxCopy, project string) rolelease.SendRecord {
+	return rolelease.SendRecord{State: rolelease.SendStored, PublicationID: c.PublicationID, OriginSubject: s3Origin, Role: clRole, Project: project}
+}
+
 func expireDueCopy(r *claimRig, project string, seq uint64) error {
 	c, err := roleCopy(r, project, seq, time.Now().Add(-rolelease.ExpiryWindow))
 	if err != nil {
 		return err
 	}
 	_, err = attempt(r, func(read rolelease.LeaseRead) (struct{}, *rolelease.Batch, error) {
-		d, err := rolelease.DecideExpiry(read, c, nil, time.Now())
+		d, err := rolelease.DecideExpiry(read, c, recordNaming(c, project), time.Now())
 		if err == nil && d.Outcome != rolelease.ExpiryDecided {
 			err = fmt.Errorf("the expiry of %d answers %q", seq, d.Outcome)
 		}

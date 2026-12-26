@@ -239,7 +239,7 @@ func lifeAdmissionsAndCompaction(impl lifeImpl) error {
 		if err != nil {
 			return errors.Join(purgeErr, keptErr, err)
 		}
-		delivery, err := rolelease.DeliverCopy(kept, next.copy)
+		delivery, err := rolelease.DeliverCopy(kept, next.copy, w.recordOf(next.copy))
 		if err != nil || delivery.Gap == nil || *delivery.Gap != descriptor {
 			return errors.Join(purgeErr, keptErr, fmt.Errorf("the first copy after compaction loses its gap: delivery %+v, %v; want the gap of %+v", delivery, err, descriptor))
 		}

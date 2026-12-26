@@ -1,10 +1,10 @@
 # pending-notice-overwritten: an expiry that decides while its project has a pending slot violates everyDecisionReachesSender.
 --- a/tests/models/role-epoch/lease_expiry.qnt
 +++ b/tests/models/role-epoch/lease_expiry.qnt
-@@ -20,7 +20,6 @@
-     if (l.state != "active" or s == 0) false
+@@ -22,7 +22,6 @@
      else all {
        m.entries.get(s).age >= 1,
+       owedKind(b, m, s) == "",
 -      l.projects.get(p).slot.kind == "",
      }
    }

@@ -25,10 +25,11 @@ func (w *s2World) inputReq(m s2Msg, attempt string) rolelease.InputClaimRequest 
 func (w *s2World) claimInput(ctx context.Context, req rolelease.InputClaimRequest) (rolelease.InputClaimDecision, error) {
 	for range 3 {
 		var stored *rolelease.MailboxCopy
+		var record *rolelease.SendRecord
 		if c, err := w.mailbox.Get(ctx, req.Binding.Sequence); err == nil {
-			stored = &c
+			stored, record = &c, w.recordOf(c)
 		}
-		d, err := w.impl.inputClaim(w.read(), req, stored)
+		d, err := w.impl.inputClaim(w.read(), req, stored, record)
 		if err != nil || d.Write == nil {
 			return d, err
 		}
@@ -214,12 +215,12 @@ func TestRoleClaimAndReceiptCASPreserveOneRecord(t *testing.T) {
 		})},
 		{"split a mixed batch so that a part of it waits", "full-lease-ordinary", s2Real().with(func(i *s2Impl) { i.split = s2SplitMixed })},
 		{"input-replacement-loses-uncertainty", "input-claim-replacement", s2Real().with(func(i *s2Impl) {
-			i.inputClaim = func(read rolelease.LeaseRead, req rolelease.InputClaimRequest, stored *rolelease.MailboxCopy) (rolelease.InputClaimDecision, error) {
+			i.inputClaim = func(read rolelease.LeaseRead, req rolelease.InputClaimRequest, stored *rolelease.MailboxCopy, record *rolelease.SendRecord) (rolelease.InputClaimDecision, error) {
 				before := rolelease.ProjectState{}
 				if lease, err := rolelease.DecodeLease(read.Key, read.Entry.Value); err == nil {
 					before = lease.Active.Projects[req.Binding.Project]
 				}
-				d, err := rolelease.DecideInputClaim(read, req, stored)
+				d, err := rolelease.DecideInputClaim(read, req, stored, record)
 				if d.Write != nil {
 					d.Write = rewriteLease(d.Write, func(l *rolelease.Lease) {
 						state := l.Active.Projects[req.Binding.Project]
@@ -249,13 +250,13 @@ func TestRoleClaimAndReceiptCASPreserveOneRecord(t *testing.T) {
 			}
 		})},
 		{"input-exclusive-slot-blocks-cancellation", "cancellation-and-read-ahead", s2Real().with(func(i *s2Impl) {
-			i.inputClaim = func(read rolelease.LeaseRead, req rolelease.InputClaimRequest, stored *rolelease.MailboxCopy) (rolelease.InputClaimDecision, error) {
+			i.inputClaim = func(read rolelease.LeaseRead, req rolelease.InputClaimRequest, stored *rolelease.MailboxCopy, record *rolelease.SendRecord) (rolelease.InputClaimDecision, error) {
 				if lease, err := rolelease.DecodeLease(read.Key, read.Entry.Value); err == nil {
 					if o := lease.Active.Projects[req.Binding.Project].Owner; o != nil && o.AttemptID != req.Binding.AttemptID {
 						return rolelease.InputClaimDecision{Outcome: rolelease.InputConflict}, nil
 					}
 				}
-				return rolelease.DecideInputClaim(read, req, stored)
+				return rolelease.DecideInputClaim(read, req, stored, record)
 			}
 		})},
 		{"input-clear-without-quiescence-b", "cancellation-and-read-ahead", s2Real().with(func(i *s2Impl) {
@@ -458,11 +459,11 @@ func s2InputDispositions(impl s2Impl) error {
 		w.change(func(a *rolelease.Active) {
 			state := a.Projects[recProject]
 			state.Floor = alpha[1].seq
-			state.Pending = &rolelease.PendingSlot{Notice: &rolelease.PendingNotice{PublicationID: alpha[1].pub, Sequence: alpha[1].seq, Reason: rolelease.NoticeExpired, ReadState: rolelease.ReadUnread, Nonce: leaseNonce, EvidenceStreamID: s3MailboxStream}}
+			state.Pending = &rolelease.PendingSlot{Notice: &rolelease.PendingNotice{PublicationID: alpha[1].pub, Digest: recDigest, IDHash: recDigest, Sequence: alpha[1].seq, Reason: rolelease.NoticeExpired, ReadState: rolelease.ReadUnread, Nonce: leaseNonce, EvidenceStreamID: s3MailboxStream}}
 			a.Projects[recProject] = state
 			b := a.Projects[s2Bravo]
 			b.Pending = &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
-				PublicationID: bravo.pub, StreamID: b.StreamID, Subject: s2Subject(s2Bravo), Sequence: bravo.seq, Reason: s2RefusalKind, Nonce: leaseNonce, Holder: a.Holder.Session, Pair: a.Pair,
+				PublicationID: bravo.pub, Digest: recDigest, IDHash: recDigest, StreamID: b.StreamID, Subject: s2Subject(s2Bravo), Sequence: bravo.seq, Reason: s2RefusalKind, Nonce: leaseNonce, Holder: a.Holder.Session, Pair: a.Pair,
 			}}
 			a.Projects[s2Bravo] = b
 		})

@@ -252,7 +252,7 @@ func (w *lrWorld) replayStep(o outcome) (int, error) {
 func lrFloorFaultFails(t *testing.T, traces [][]decodedState) {
 	var faulted *lrWorld
 	impl := lrReal()
-	impl.expire = func(w *lrWorld, read rolelease.LeaseRead, c rolelease.MailboxCopy, record *rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
+	impl.expire = func(w *lrWorld, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
 		d, err := rolelease.DecideExpiry(read, c, record, now)
 		if err != nil || d.Write == nil {
 			return d, err

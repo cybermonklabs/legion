@@ -131,6 +131,14 @@ func lrCaller() rolelease.SendingCaller {
 
 func lrIDHash(pub int64) string { return rolelease.SendKeyHash(lrCaller(), lrPub(pub)) }
 
+func lrDigest(pub int64) string {
+	digest, err := native.ComputePublicationDigest(lrSender, native.MsgIDPublicationID(lrPub(pub)), lrOrigin)
+	if err != nil {
+		panic(err)
+	}
+	return digest.String()
+}
+
 func lrAdmissionKey(generation uint64, pub int64) string {
 	key, err := rolelease.FormatKey(rolelease.KeyInfo{Kind: rolelease.KindAdmission, Generation: generation, IDHash: lrIDHash(pub)})
 	if err != nil {
@@ -160,12 +168,12 @@ func (b lrBijection[M]) match(m M, code string) bool {
 }
 
 type lrImpl struct {
-	expire func(w *lrWorld, read rolelease.LeaseRead, c rolelease.MailboxCopy, record *rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error)
+	expire func(w *lrWorld, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error)
 	skip   string
 }
 
 func lrReal() lrImpl {
-	return lrImpl{expire: func(_ *lrWorld, read rolelease.LeaseRead, c rolelease.MailboxCopy, record *rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
+	return lrImpl{expire: func(_ *lrWorld, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
 		return rolelease.DecideExpiry(read, c, record, now)
 	}}
 }
@@ -301,11 +309,17 @@ func (w *lrWorld) materialize() error {
 			return fmt.Errorf("fixture message %d: %w", seq, err)
 		}
 	}
+	if err := w.fixtureDeadLetters(); err != nil {
+		return err
+	}
 	for _, n := range s.Mailbox.Notices {
 		slot := rolelease.PendingSlot{Notice: &rolelease.PendingNotice{
-			PublicationID: lrPub(n.Pub), Sequence: uint64(seqOf(s.modelState, n.Pub)), Reason: rolelease.NoticeReason(n.Reason),
+			PublicationID: lrPub(n.Pub), Digest: lrDigest(n.Pub), Sequence: uint64(seqOf(s.modelState, n.Pub)), Reason: rolelease.NoticeReason(n.Reason),
 			ReadState: rolelease.ReadState(n.ReadState), Nonce: w.fixtureNonce(n.Nonce), EvidenceStreamID: w.streamID(),
 		}}
+		if n.Reason == "refused" {
+			slot = rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{PublicationID: lrPub(n.Pub), Digest: lrDigest(n.Pub), Nonce: w.fixtureNonce(n.Nonce)}}
+		}
 		if err := w.publishNotice(slot); err != nil {
 			return err
 		}
@@ -324,7 +338,41 @@ func (w *lrWorld) materialize() error {
 			break
 		}
 	}
-	return w.materializeSnapshot(s.World.Snapshot)
+	if err := w.materializeSnapshot(s.World.Snapshot); err != nil {
+		return err
+	}
+	return w.settleFixture(w.gen, s.Lease, s.Bucket.Records)
+}
+
+func (w *lrWorld) settleFixture(generation uint64, l lease, records map[int64]record) error {
+	for _, pub := range slices.Sorted(maps.Keys(records)) {
+		r := records[pub]
+		if r.State == "open" || l.Projects[r.Project].Slot.Pub == pub {
+			continue
+		}
+		key := lrAdmissionKey(generation, pub)
+		settled, _, err := w.admission(key)
+		if err != nil {
+			return err
+		}
+		settled.State = rolelease.SendSettled
+		for _, d := range w.state().Ledger.Decisions {
+			if d.Pub != pub || d.Kind == "handled" {
+				continue
+			}
+			settled.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeReason(d.Kind), Nonce: w.fixtureNonce(d.Nonce), ReadState: rolelease.ReadState(d.ReadState)}
+			if d.Kind == "refused" {
+				settled.Decision.Reason = rolelease.NoticeRefused
+				settled.Decision.Refusal = &rolelease.RefusalFacts{Reason: lrRefusalReason(pub), Holder: lrSession(l.Holder), Pair: lrPair(l.Pair)}
+			}
+		}
+		value, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Send: &settled})
+		if err != nil {
+			return fmt.Errorf("fixture record of publication %d: %w", pub, err)
+		}
+		w.leases.Put(key, value)
+	}
+	return nil
 }
 
 func (w *lrWorld) materializeSnapshot(back snapshot) error {
@@ -345,8 +393,30 @@ func (w *lrWorld) materializeSnapshot(back snapshot) error {
 			}
 		}
 	}
+	if err := w.settleFixture(w.snapshotGen, back.Lease, back.Bucket.Records); err != nil {
+		return err
+	}
 	w.snapshot = w.leases.Cut()
 	w.leases.Restore(whole)
+	return nil
+}
+
+func (w *lrWorld) fixtureDeadLetters() error {
+	s := w.state()
+	for _, x := range s.Mailbox.DeadLetters {
+		project := lrProject(s.Bucket.Records[x.Pub].Project)
+		refusal := rolelease.PendingRefusal{
+			PublicationID: lrPub(x.Pub), Digest: lrDigest(x.Pub), IDHash: lrIDHash(x.Pub), StreamID: lrStream(x.History), Subject: lrSubject(project), Sequence: uint64(x.Seq),
+			Reason: lrRefusalReason(x.Pub), Holder: lrSession(s.Lease.Holder), Pair: lrPair(s.Lease.Pair),
+		}
+		p, err := rolelease.RefusalDeadLetter(w.deadLetterInput(project, refusal), w.lastOn(w.notes, lrDeadLetterSubject(project)))
+		if err != nil {
+			return err
+		}
+		if _, err := w.publish(w.notes, p); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -395,6 +465,9 @@ func (w *lrWorld) fixtureEntry(seq int64, e entry) error {
 		if s.Bucket.Records[e.Pub].Answered {
 			_, err = w.answerSend(lrAdmissionKey(w.gen, e.Pub), lrProject(e.Project))
 		}
+		if err == nil && !e.Present {
+			err = w.mailbox.Delete(c.Sequence)
+		}
 		return err
 	}
 	reason := rolelease.NoticeExpired
@@ -409,16 +482,12 @@ func (w *lrWorld) fixtureEntry(seq int64, e entry) error {
 	}
 	notice := rolelease.PendingNotice{
 		PublicationID: lrPub(e.Pub), Sequence: uint64(seqOf(s.modelState, e.Pub)), Reason: reason, ReadState: rolelease.ReadUnknown,
-		Nonce: w.fixtureNonce(nonce), EvidenceStreamID: w.streamID(),
+		Nonce: w.fixtureNonce(nonce), EvidenceStreamID: w.streamID(), Digest: lrDigest(e.Pub), IDHash: lrIDHash(e.Pub),
 	}
 	if reason == rolelease.NoticeLost {
 		notice.Sequence = 0
 	}
-	digest, err := w.digestOf(notice)
-	if err != nil {
-		return err
-	}
-	p, err := rolelease.GapMarker(lrRole, lrProject(e.Project), notice, digest)
+	p, err := rolelease.GapMarker(lrRole, lrProject(e.Project), notice)
 	if err != nil {
 		return err
 	}
@@ -494,12 +563,12 @@ func (w *lrWorld) codeLease(generation uint64, l lease) (rolelease.Lease, error)
 		case "expired", "lost":
 			state.Pending = &rolelease.PendingSlot{Notice: &rolelease.PendingNotice{
 				PublicationID: lrPub(sl.Pub), Sequence: uint64(sl.Seq), Reason: rolelease.NoticeReason(sl.Kind), ReadState: rolelease.ReadState(sl.ReadState),
-				Nonce: w.fixtureNonce(sl.Nonce), EvidenceStreamID: w.streamID(),
+				Nonce: w.fixtureNonce(sl.Nonce), EvidenceStreamID: w.streamID(), Digest: lrDigest(sl.Pub), IDHash: lrIDHash(sl.Pub),
 			}}
 		case "refused":
 			state.Pending = &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
 				PublicationID: lrPub(sl.Pub), Sequence: uint64(sl.Seq), Reason: lrRefusalReason(sl.Pub), Nonce: w.fixtureNonce(sl.Nonce),
-				Holder: lrSession(l.Holder), Pair: pair, StreamID: w.streamID(), Subject: lrSubject(lrProject(p)),
+				Holder: lrSession(l.Holder), Pair: pair, StreamID: w.streamID(), Subject: lrSubject(lrProject(p)), Digest: lrDigest(sl.Pub), IDHash: lrIDHash(sl.Pub),
 			}}
 		}
 		if d := pr.Range; d.Through > 0 {
@@ -743,7 +812,11 @@ func (w *lrWorld) findRecord(pub int64) (rolelease.SendRecord, error) {
 			return record, nil
 		}
 	}
-	key, _, found, err := rolelease.FindAdmission(w.ctx, w.leases, w.gen, lrIDHash(pub))
+	generation := w.gen
+	if w.recovery != nil && !w.recovery.served && w.recovery.copy.Body.From != nil {
+		generation = *w.recovery.copy.Body.From
+	}
+	key, _, found, err := rolelease.FindAdmission(w.ctx, w.leases, generation, lrIDHash(pub))
 	switch {
 	case err != nil:
 		return rolelease.SendRecord{}, err
@@ -803,20 +876,6 @@ func (w *lrWorld) modelPub(publication string) int64 {
 	return max(int64(slices.Index(lrPubs, publication)), 0)
 }
 
-func (w *lrWorld) digestOf(n rolelease.PendingNotice) (native.PublicationDigest, error) {
-	if n.Sequence > 0 {
-		c, err := w.mailbox.Get(w.ctx, n.Sequence)
-		if err == nil {
-			return c.Digest, nil
-		}
-	}
-	record := w.recordOf(w.modelPub(n.PublicationID))
-	if record == nil {
-		return native.PublicationDigest{}, fmt.Errorf("no copy and no record of %s", n.PublicationID)
-	}
-	return rolelease.RecordDigest(*record)
-}
-
 func (w *lrWorld) noticeBody(slot rolelease.PendingSlot) []byte {
 	body := map[string]string{"reason": "recipient_refused"}
 	if n := slot.Notice; n != nil {
@@ -856,11 +915,7 @@ func (w *lrWorld) findNotice(slot rolelease.PendingSlot) *rolelease.MailboxCopy 
 }
 
 func (w *lrWorld) findMarker(project string, n rolelease.PendingNotice) *rolelease.MailboxCopy {
-	digest, err := w.digestOf(n)
-	if err != nil {
-		return nil
-	}
-	want, err := rolelease.GapMarker(lrRole, project, n, digest)
+	want, err := rolelease.GapMarker(lrRole, project, n)
 	if err != nil {
 		return nil
 	}
@@ -872,9 +927,16 @@ func (w *lrWorld) findMarker(project string, n rolelease.PendingNotice) *rolelea
 	return nil
 }
 
-func (w *lrWorld) start(publication string) rolelease.NoticeStart {
-	record, err := w.findRecord(w.modelPub(publication))
-	return rolelease.NoticeStartOf(record, err)
+func (w *lrWorld) start(slot rolelease.PendingSlot) rolelease.NoticeStart {
+	record, err := w.findRecord(w.slotPub(slot))
+	return rolelease.NoticeStartOf(slot, record, err)
+}
+
+func (w *lrWorld) slotPub(slot rolelease.PendingSlot) int64 {
+	if slot.Notice != nil {
+		return w.modelPub(slot.Notice.PublicationID)
+	}
+	return w.modelPub(slot.Refusal.PublicationID)
 }
 
 func (w *lrWorld) deadLetterInput(project string, refusal rolelease.PendingRefusal) rolelease.DeadLetterInput {

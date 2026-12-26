@@ -13,6 +13,7 @@ module lease_refusal {
     if (l.state != "active" or l.holder == "") answerOf("refused", "no_lease", l)
     else if (p == "" or not(SEES.get(l.holder).contains(p))) answerOf("refused", "other_holder", l)
     else if (s <= pr.handled or expiryCovers(pr, s)) answerOf("success", "current", l)
+    else if (owedKind(b, m, s) != "") answerOf("retry", "decision_owed", l)
     else if (pr.owner.attempt != "" and pr.owner.seq == s) answerOf("refused", "input_claimed", l)
     else if (pr.slot.kind != "") answerOf("retry", "slot_busy", l)
     else if (prefixBlocked(m, pr, p, s)) answerOf("retry", "prefix", l)

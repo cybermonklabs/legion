@@ -299,7 +299,7 @@ func (b *Bucket) holds(op rolelease.KeyOp) error {
 			return fmt.Errorf("%w: %q holds a value at revision %d", rolelease.ErrConditionFailed, op.Key, current.revision)
 		}
 	case rolelease.OpUpdate, rolelease.OpDelete:
-		if !ok || current.revision != op.Revision {
+		if current.revision != op.Revision || !ok && op.Op == rolelease.OpUpdate {
 			return fmt.Errorf("%w: %q is not at revision %d", rolelease.ErrConditionFailed, op.Key, op.Revision)
 		}
 	case rolelease.OpPut:

@@ -52,10 +52,15 @@ module lease_log {
     activation: Activation,
     rev: int,
   }
-  // A send's admission record: project, mailbox sequence and history, the generation that
-  // admitted it, "open" or the kind of its decision, and whether a lossy recovery left its read
-  // state unknown.
-  type Record = { project: str, seq: int, history: int, generation: int, state: str, uncertain: bool, answered: bool }
+  // A place in the mailbox's stored order: a sequence, or the tail at the time of another store's
+  // write, and the stream history that held it.
+  type Position = { seq: int, history: int }
+  // A send's admission record: project, the mailbox sequence and history that its decision names,
+  // which are its copy's until a recovery moves them to a lost marker, the copy's own position, the
+  // generation that admitted it, "open" or the kind of its decision, whether a lossy recovery left
+  // its read state unknown, whether its sender was answered, and whether its decision still owes a
+  // write, which a pass makes through its project's slot.
+  type Record = { project: str, seq: int, history: int, original: Position, generation: int, state: str, uncertain: bool, answered: bool, owed: bool }
   // A stamp value: kind "none", "moving" (with its generation) or "serving" (with its generation
   // and the nonce of the attempt that put it).
   type Stamp = { kind: str, gen: int, nonce: int }
@@ -66,16 +71,21 @@ module lease_log {
   // (which a restore rolls back), and the counters of nonces and publication ids.
   type Bucket = { records: int -> Record, generations: int -> Keys, stamp: Stamp, seq: int, nonce: int, pubs: int }
   // A stored message on the role's mailbox subject: kind "data" (a copy), "marker" (an expiry
-  // gap marker) or "loss" (a current-history loss marker), with its project and publication, its
+  // gap marker), "bound" (a current-history lost marker under an expiry's own id) or "loss" (one
+  // under the id of a loss or of a refusal whose copy is gone), with its project and publication, its
   // age (0 fresh, 1 past its fixed deadline, 2 more than 72 hours past it, 3 eligible beyond the
-  // compaction lag), its TTL, whether it is still stored, whether its index key exists, and the
-  // sequence a loss marker's GapDigest uses.
-  type Entry = { kind: str, project: str, pub: int, age: int, ttl: str, present: bool, indexed: bool, gapSeq: int }
-  type Notice = { pub: int, nonce: int, reason: str, readState: str }
+  // compaction lag), its TTL, whether it is still stored, whether its index key exists, the
+  // sequence a loss marker's GapDigest uses, and the stream history that stored it, which a restore
+  // keeps.
+  type Entry = { kind: str, project: str, pub: int, age: int, ttl: str, present: bool, indexed: bool, gapSeq: int, history: int }
+  // A sender notice, with where the mailbox stood when it was stored, as the stores' times order it.
+  type Notice = { pub: int, nonce: int, reason: str, readState: str, at: Position }
+  // A refusal's dead-letter record, which names the refused copy itself.
+  type DeadLetter = { pub: int, seq: int, history: int }
   // The role's mailbox subject: its stream history, the tail that history started from (0 for the
   // first, the recovered tail after a restore), its tail, its messages, and the sender notices
   // and dead-letter records.
-  type Mailbox = { history: int, base: int, tail: int, entries: int -> Entry, notices: Set[Notice], deadLetters: Set[int] }
+  type Mailbox = { history: int, base: int, tail: int, entries: int -> Entry, notices: Set[Notice], deadLetters: Set[DeadLetter] }
   // The generation object outside the bucket.
   type GenObject = { generation: int, state: str, from: int, stamp: Stamp }
   // A copy of the lease bucket that a restore brings back, with the decisions it holds.
@@ -197,8 +207,25 @@ module lease_log {
   pure def presentData(m: Mailbox, p: str): Set[int] = dataOf(m, p).filter(s => m.entries.get(s).present)
   // The sequence of a publication's copy in the current history, or 0.
   pure def seqOf(m: Mailbox, pub: int): int = maxOf(m.entries.keys().filter(s => isData(m, s) and m.entries.get(s).pub == pub))
-  // A marker of a publication is stored in the current history.
-  pure def hasMarker(m: Mailbox, pub: int): bool = m.entries.keys().exists(s => m.entries.get(s).present and m.entries.get(s).kind != "data" and m.entries.get(s).pub == pub)
+  // The entry kinds that lie under the marker id of a decision of kind.
+  pure def markerKinds(kind: str): Set[str] = if (kind == "expired") Set("marker", "bound") else Set("loss")
+  // p is at or after q in stored order. A restored history keeps its older messages' positions and
+  // stores new ones above them.
+  pure def notBefore(p: Position, q: Position): bool = p.history > q.history or (p.history == q.history and p.seq >= q.seq)
+  // The stored markers under the id of a decision of kind on pub that are no older than the send
+  // whose copy lay at original: a publication id serves another send once a recovery lost the one
+  // before it.
+  pure def markersOf(m: Mailbox, pub: int, kind: str, original: Position): Set[int] = m.entries.keys().filter(s => {
+    val e = m.entries.get(s)
+    all { e.present, e.pub == pub, markerKinds(kind).contains(e.kind), notBefore({ seq: s, history: e.history }, original) }
+  })
+  // A marker under the id of a decision of kind on pub is stored, of this send or of an earlier one:
+  // the stream answers another one under that id as its duplicate.
+  pure def markedAs(m: Mailbox, pub: int, kind: str): bool = markersOf(m, pub, kind, { seq: 0, history: 0 }) != Set()
+  // The sender notices of pub that are no older than the send whose copy lay at original.
+  pure def noticesOf(m: Mailbox, pub: int, original: Position): Set[Notice] = m.notices.filter(n => n.pub == pub and notBefore(n.at, original))
+  // The place of pub's own copy, or the start of the stream where the bucket holds no record.
+  pure def originalOf(b: Bucket, pub: int): Position = if (b.records.keys().contains(pub)) b.records.get(pub).original else { seq: 0, history: 0 }
   // The last stored record of project p's role mailbox subject: the anchor that compaction keeps.
   pure def anchor(m: Mailbox, p: str): int = maxOf(m.entries.keys().filter(s => m.entries.get(s).project == p and m.entries.get(s).present))
   pure def handledOf(l: Lease, p: str): int = if (PROJECTS.contains(p)) l.projects.get(p).handled else 0
@@ -206,6 +233,14 @@ module lease_log {
   pure def recordUncertain(b: Bucket, pub: int): bool = b.records.keys().contains(pub) and b.records.get(pub).uncertain
   pure def recordDecided(b: Bucket, pub: int, kind: str): Bucket =
     if (b.records.keys().contains(pub)) { ...b, records: b.records.setBy(pub, r => { ...r, state: kind }) } else b
+  // The record of pub once its decision owes nothing.
+  pure def recordSettled(b: Bucket, pub: int): Bucket =
+    if (b.records.keys().contains(pub)) { ...b, records: b.records.setBy(pub, r => { ...r, owed: false }) } else b
+  // The kind of the owed decision that a record holds of the copy at s, or "".
+  pure def owedKind(b: Bucket, m: Mailbox, s: int): str = {
+    val pub = if (isData(m, s)) m.entries.get(s).pub else 0
+    if (b.records.keys().contains(pub) and b.records.get(pub).owed and b.records.get(pub).seq == s) b.records.get(pub).state else ""
+  }
   // A decision; one equal to a decision a lossy recovery erased is live again.
   pure def decide(g: Ledger, pub: int, p: str, kind: str, readState: str, nonce: int): Ledger = {
     val d = { pub: pub, project: p, kind: kind, readState: readState, nonce: nonce }
@@ -213,12 +248,15 @@ module lease_log {
   }
   pure def liveDecisions(g: Ledger): Set[Decision] = g.decisions.exclude(g.erased)
   pure def decidedPub(g: Ledger, pub: int): bool = liveDecisions(g).exists(d => d.pub == pub)
+  // The live decision on pub, or one of no kind.
+  pure def decisionOn(g: Ledger, pub: int): Decision =
+    liveDecisions(g).filter(d => d.pub == pub).fold({ pub: pub, project: "", kind: "", readState: "", nonce: 0 }, (_, d) => d)
   pure def outcomeOf(name: str, result: str, l: Lease): Outcome =
     { ...NO_OUTCOME, name: name, result: result, holder: l.holder, leasePair: l.pair, generation: l.pair.generation }
   pure def copyEntry(p: str, pub: int, age: int): Entry =
-    { kind: "data", project: p, pub: pub, age: age, ttl: "never", present: true, indexed: true, gapSeq: 0 }
-  pure def markerEntry(p: str, pub: int, kind: str, gapSeq: int): Entry =
-    { kind: kind, project: p, pub: pub, age: 0, ttl: "never", present: true, indexed: true, gapSeq: gapSeq }
+    { kind: "data", project: p, pub: pub, age: age, ttl: "never", present: true, indexed: true, gapSeq: 0, history: 1 }
+  pure def markerEntry(p: str, pub: int, kind: str, gapSeq: int, history: int): Entry =
+    { kind: kind, project: p, pub: pub, age: 0, ttl: "never", present: true, indexed: true, gapSeq: gapSeq, history: history }
   pure def openRecord(p: str, s: int, history: int): Record =
-    { project: p, seq: s, history: history, generation: 1, state: "open", uncertain: false, answered: false }
+    { project: p, seq: s, history: history, original: { seq: s, history: history }, generation: 1, state: "open", uncertain: false, answered: false, owed: false }
 }

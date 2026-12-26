@@ -1,12 +1,12 @@
 # recovery-serves-before-loss-marker: a recovery that serves before the lost marker of a pending expiry whose copy is gone is stored, because it counts no evidence due for an expiry, violates gapBeforeLaterMail.
 --- a/tests/models/role-epoch/lease_recovery.qnt
 +++ b/tests/models/role-epoch/lease_recovery.qnt
-@@ -36,7 +36,7 @@
-   // A pending expiry or recipient refusal whose copy the current history lacks, and whose sequence
-   // names no current-history lost marker of its publication.
-   pure def slotNeedsEvidence(m: Mailbox, sl: Slot): bool = all {
--    sl.kind == "expired" or sl.kind == "refused",
-+    sl.kind == "refused",
-     seqOf(m, sl.pub) == 0,
-     not(hasEntry(m, sl.seq) and m.entries.get(sl.seq).kind == "loss" and m.entries.get(sl.seq).pub == sl.pub),
+@@ -72,7 +72,7 @@
+   pure def slotPlace(l: Lease, m: Mailbox, b: Bucket, p: str): Placed = {
+     val pr = l.projects.get(p)
+     val sl = pr.slot
+-    if (sl.kind == "" or (sl.kind != "lost" and (passed(pr, sl.seq) or (isData(m, sl.seq) and m.entries.get(sl.seq).pub == sl.pub)))) IN_PLACE
++    if (sl.kind == "" or sl.kind == "expired" or (sl.kind != "lost" and (passed(pr, sl.seq) or (isData(m, sl.seq) and m.entries.get(sl.seq).pub == sl.pub)))) IN_PLACE
+     else placeOf(l, m, p, sl.pub, sl.kind, sl.seq)
    }
+   // The pending decision d moves to its marker, which the slot or the record does not name yet.

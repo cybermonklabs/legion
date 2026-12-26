@@ -1,16 +1,19 @@
 // Recovery of retained evidence: the stream restored below old messages, the lease bucket
 // recreated empty or restored with the stream, then reconciliation while admission waits, in this
-// order: a pending expiry or recipient refusal whose copy is gone keeps its reason and notice id
-// and gets one current-history lost marker that its slot records; each unsettled record whose
-// copy is gone gets its lost marker and is ended lost; each orphan copy gets its record back with
-// unknown read state; missing markers are repaired; a pending loss gets its marker again. Only
-// then does the role serve, and each lost record's notice waits for its project's free slot. A
+// order. Each pending decision whose copy is gone keeps its reason and notice id and gets one
+// piece of current-history evidence: a lost marker, which becomes the decision's coordinate, or its
+// own sequence where its project keeps an undecided copy. Each record then keeps the decision that
+// it holds or that a marker, a dead-letter record or a sender notice names, owed where a write of
+// it is missing; a record whose copy is gone and that nothing names is lost. Each orphan copy gets
+// its record back with unknown read state, and is looked at as a record is. Only then does the role
+// serve, and each owed decision waits for its project's free slot and for the earlier copies. A
 // retry of a publication whose record and copy were both lost is decided fresh under the new
 // generation.
 module lease_recovery {
   import role_epoch.* from "./role_epoch"
   import lease_log.* from "./lease_log"
   import lease_replica.* from "./lease_replica"
+  import lease_receipts.* from "./lease_receipts"
 
   // The stream as a restore with tail t brings it back: a new stream history holding the messages
   // stored at or below t.
@@ -27,84 +30,143 @@ module lease_recovery {
         ...pr,
         handled: if (pr.handled < t) pr.handled else t,
         floor: if (pr.floor < t) pr.floor else t,
-        slot: if (pr.slot.kind == "expired" or pr.slot.kind == "lost") { ...pr.slot, marker: hasMarker(m, pr.slot.pub) } else pr.slot,
+        slot: if (pr.slot.kind == "expired" or pr.slot.kind == "lost") { ...pr.slot, marker: markedAs(m, pr.slot.pub, pr.slot.kind) } else pr.slot,
       }
     }),
     rev: l.rev + 1,
   }
 
-  // A pending expiry or recipient refusal whose copy the current history lacks, and whose sequence
-  // names no current-history lost marker of its publication.
-  pure def slotNeedsEvidence(m: Mailbox, sl: Slot): bool = all {
-    sl.kind == "expired" or sl.kind == "refused",
-    seqOf(m, sl.pub) == 0,
-    not(hasEntry(m, sl.seq) and m.entries.get(sl.seq).kind == "loss" and m.entries.get(sl.seq).pub == sl.pub),
+  // Handled progress or the descriptor passed s, so no evidence at s is needed.
+  pure def passed(pr: Project, s: int): bool = s <= pr.handled or covers(pr.range, s)
+  // The lease shows the message at s decided.
+  pure def decidedAt(pr: Project, s: int): bool = passed(pr, s) or s <= pr.floor or (pr.slot.kind != "" and pr.slot.seq == s)
+  // The current history keeps a copy of p that the lease does not show decided.
+  pure def undecidedKept(l: Lease, m: Mailbox, p: str): bool = presentData(m, p).exists(s => not(decidedAt(l.projects.get(p), s)))
+  // The current history keeps pub's copy that lay at original.
+  pure def copyKept(m: Mailbox, pub: int, original: Position): bool =
+    isData(m, original.seq) and m.entries.get(original.seq).present and m.entries.get(original.seq).pub == pub and m.entries.get(original.seq).history == original.history
+
+  // The evidence that a decision without its copy needs: the kind of the marker to store next, ""
+  // for none, and the sequence that becomes the decision's coordinate, 0 where it keeps its own.
+  type Placed = { store: str, at: int }
+  pure val IN_PLACE: Placed = { store: "", at: 0 }
+  // A decision commits only once every earlier copy of its project is decided. So where the history
+  // keeps an undecided copy, a decided copy at or below the restored tail was removed after its
+  // decision: its own sequence stands, and no marker above the tail may carry the floor or the
+  // position past the undecided copy. A loss names no sequence and always takes a marker. A marker
+  // that an earlier send of the publication left serves too: the stream answers another one under
+  // its id as a duplicate.
+  pure def placeOf(l: Lease, m: Mailbox, p: str, pub: int, kind: str, s: int): Placed = {
+    val held = markersOf(m, pub, kind, { seq: 0, history: 0 })
+    val own = kind != "lost" and s <= m.base and undecidedKept(l, m, p)
+    if (held != Set()) { store: "", at: if (m.entries.get(maxOf(held)).kind != "marker" and (not(own) or maxOf(held) == s)) maxOf(held) else 0 }
+    else if (own) { store: if (kind == "expired") "marker" else "", at: 0 }
+    else { store: if (kind == "expired") "bound" else "loss", at: m.tail + 1 }
+  }
+  pure def positionOf(m: Mailbox, d: Placed): Position = { seq: d.at, history: if (d.store != "") m.history else m.entries.get(d.at).history }
+  // The mailbox once the evidence d of a decision on pub is stored.
+  pure def withEvidence(m: Mailbox, p: str, pub: int, d: Placed): Mailbox =
+    if (d.store == "") m else { ...m, tail: m.tail + 1, entries: m.entries.put(m.tail + 1, markerEntry(p, pub, d.store, m.tail + 1, m.history)) }
+
+  // The evidence of p's pending decision, whose copy is gone from above the handled position.
+  pure def slotPlace(l: Lease, m: Mailbox, b: Bucket, p: str): Placed = {
+    val pr = l.projects.get(p)
+    val sl = pr.slot
+    if (sl.kind == "" or (sl.kind != "lost" and (passed(pr, sl.seq) or (isData(m, sl.seq) and m.entries.get(sl.seq).pub == sl.pub)))) IN_PLACE
+    else placeOf(l, m, p, sl.pub, sl.kind, sl.seq)
+  }
+  // The pending decision d moves to its marker, which the slot or the record does not name yet.
+  pure def slotMoves(m: Mailbox, b: Bucket, sl: Slot, d: Placed): bool = {
+    val r = if (b.records.keys().contains(sl.pub)) b.records.get(sl.pub) else openRecord("", 0, 0)
+    d.at > 0 and sl.kind != "lost" and (d.at != sl.seq or (r.project != "" and { seq: r.seq, history: r.history } != positionOf(m, d)))
+  }
+  pure def slotDue(l: Lease, m: Mailbox, b: Bucket, p: str): bool = {
+    val d = slotPlace(l, m, b, p)
+    d.store != "" or slotMoves(m, b, l.projects.get(p).slot, d)
   }
 
-  // An unsettled record whose copy is gone, and that no committed decision names yet, needs a
-  // loss decision.
-  pure def needsLoss(r: Record, pub: int, pr: Project): bool = r.state == "open"
-
-  // A publication whose record holds an expiry or a loss lacks its stored marker, though its gap
-  // is above its project's handled position and no pending decision or descriptor holds it.
-  pure def markerMissing(l: Lease, m: Mailbox, b: Bucket, pub: int): bool = {
+  // The decision that another store names for the open record of pub, or "".
+  pure def namedElsewhere(m: Mailbox, b: Bucket, pub: int): str = {
+    val original = b.records.get(pub).original
+    val kept = copyKept(m, pub, original)
+    val told = noticesOf(m, pub, original).map(n => n.reason)
+    if (markersOf(m, pub, "expired", original) != Set()) "expired"
+    else if (m.deadLetters.contains({ pub: pub, seq: original.seq, history: original.history })) "refused"
+    else if (told.contains("lost") and not(kept)) "lost"
+    else if (told.contains("expired")) "expired"
+    else if (told.contains("refused")) "refused"
+    else if (markersOf(m, pub, "lost", original) != Set() and not(kept)) "lost"
+    else ""
+  }
+  // The decision that recovery keeps or makes for the record of pub, or "" where its project's slot
+  // holds it, a receipt settled it, or its copy is kept undecided.
+  pure def decisionOf(l: Lease, m: Mailbox, b: Bucket, pub: int): str = {
+    val r = b.records.get(pub)
+    val sl = l.projects.get(r.project).slot
+    val named = namedElsewhere(m, b, pub)
+    if ((sl.kind != "" and sl.pub == pub) or r.state == "handled" or r.state == "cancelled") ""
+    else if (r.state != "open") r.state
+    else if (named != "") named
+    else if (copyKept(m, pub, r.original)) ""
+    else "lost"
+  }
+  // Its notice nonce: the record's, else a stored notice's, else its marker's, else a new one.
+  pure def nonceOf(m: Mailbox, b: Bucket, g: Ledger, pub: int, kind: str): int = {
+    val r = b.records.get(pub)
+    val told = noticesOf(m, pub, r.original).filter(n => n.reason == kind).map(n => n.nonce)
+    if (r.state != "open") decisionOn(g, pub).nonce
+    else if (told != Set()) maxOf(told)
+    else if (markersOf(m, pub, kind, r.original) != Set()) maxOf(g.decisions.filter(d => d.pub == pub and d.kind == kind).map(d => d.nonce))
+    else b.nonce + 1
+  }
+  pure def recordPlace(l: Lease, m: Mailbox, b: Bucket, pub: int): Placed = {
+    val r = b.records.get(pub)
+    val kind = decisionOf(l, m, b, pub)
+    val pr = l.projects.get(r.project)
+    if (kind == "" or (kind == "lost" and r.state == "lost" and passed(pr, r.seq)) or (kind != "lost" and (copyKept(m, pub, r.original) or passed(pr, r.seq)))) IN_PLACE
+    else placeOf(l, m, r.project, pub, kind, r.seq)
+  }
+  // The record of pub as recovery leaves it. A decision is owed until its place in the lease, its
+  // notice and, for an expiry above the handled position, its marker are there.
+  pure def recovered(l: Lease, m: Mailbox, b: Bucket, g: Ledger, pub: int): Record = {
     val r = b.records.get(pub)
     val pr = l.projects.get(r.project)
-    val s = seqOf(m, pub)
-    all {
-      r.state == "expired" or r.state == "lost",
-      pr.slot.pub != pub,
-      not(hasMarker(m, pub)),
-      s == 0 or (s > pr.handled and not(covers(pr.range, s))),
-    }
+    val kind = decisionOf(l, m, b, pub)
+    val d = recordPlace(l, m, b, pub)
+    val at = if (d.at > 0) positionOf(m, d) else { seq: r.seq, history: r.history }
+    val nonce = nonceOf(m, b, g, pub, kind)
+    val untold = not(noticesOf(m, pub, r.original).exists(n => n.nonce == nonce))
+    val unmarked = kind == "expired" and copyKept(m, pub, r.original) and not(passed(pr, r.seq)) and markersOf(m, pub, kind, r.original) == Set()
+    if (kind == "") r
+    else { ...r, state: kind, seq: at.seq, history: at.history, owed: untold or (kind != "lost" and (r.owed or r.state == "open" or not(decidedAt(pr, at.seq)) or unmarked)) }
   }
 
-  // The work of each class of reconciliation, which recovery takes class by class, and within a
-  // class in the service's order: projects by name, records by publication, copies by sequence.
-  pure def lossDue(l: Lease, m: Mailbox, b: Bucket, pub: int): bool =
-    seqOf(m, pub) == 0 and needsLoss(b.records.get(pub), pub, l.projects.get(b.records.get(pub).project))
-  pure def orphanAt(m: Mailbox, b: Bucket, s: int): bool = isData(m, s) and m.entries.get(s).present and not(b.records.keys().contains(m.entries.get(s).pub))
-  pure def evidenceLeft(l: Lease, m: Mailbox): bool = PROJECTS.exists(p => slotNeedsEvidence(m, l.projects.get(p).slot))
-  pure def lossLeft(l: Lease, m: Mailbox, b: Bucket): bool = b.records.keys().exists(pub => lossDue(l, m, b, pub))
-  pure def orphanLeft(m: Mailbox, b: Bucket): bool = m.entries.keys().exists(s => orphanAt(m, b, s))
-  pure def repairLeft(l: Lease, m: Mailbox, b: Bucket): bool = b.records.keys().exists(pub => markerMissing(l, m, b, pub))
-  pure def lostSlotUnmarked(sl: Slot): bool = sl.kind == "lost" and not(sl.marker)
-  pure def lostSlotLeft(l: Lease): bool = PROJECTS.exists(p => lostSlotUnmarked(l.projects.get(p).slot))
-
-  // The nonce of the live loss decision on pub, which its marker holds, or 0.
-  pure def lostNonce(g: Ledger, pub: int): int = liveDecisions(g).fold(0, (n, d) => if (d.pub == pub and d.kind == "lost") d.nonce else n)
-
-  // A record that recovery ended lost, whose marker stands and whose notice is not stored, while
-  // its project's slot is free.
-  pure def noticeDue(l: Lease, m: Mailbox, b: Bucket, g: Ledger, pub: int): bool = {
-    val r = b.records.get(pub)
-    val nonce = lostNonce(g, pub)
-    all {
-      r.state == "lost",
-      nonce > 0,
-      hasMarker(m, pub),
-      not(m.notices.exists(n => n.pub == pub and n.nonce == nonce)),
-      l.projects.get(r.project).slot.kind == "",
-    }
-  }
+  // The work of each class, which recovery takes class by class and, within a class, in the
+  // service's order: projects by name, records by publication, copies by sequence.
+  pure def recordDue(l: Lease, m: Mailbox, b: Bucket, g: Ledger, pub: int): bool = recordPlace(l, m, b, pub).store != "" or recovered(l, m, b, g, pub) != b.records.get(pub)
+  pure def orphanAt(l: Lease, m: Mailbox, b: Bucket, s: int): bool =
+    isData(m, s) and m.entries.get(s).present and not(passed(l.projects.get(m.entries.get(s).project), s)) and not(b.records.keys().contains(m.entries.get(s).pub))
+  pure def slotLeft(l: Lease, m: Mailbox, b: Bucket): bool = PROJECTS.exists(p => slotDue(l, m, b, p))
+  pure def recordLeft(l: Lease, m: Mailbox, b: Bucket, g: Ledger): bool = b.records.keys().exists(pub => recordDue(l, m, b, g, pub))
+  pure def orphanLeft(l: Lease, m: Mailbox, b: Bucket): bool = m.entries.keys().exists(s => orphanAt(l, m, b, s))
 
   // The host's positions clamped to the recovered tail t, so it delivers the new history's markers.
   pure def clampedHost(h: Host, t: int): Host = { ...h, position: h.position.keys().mapBy(p => if (h.position.get(p) < t) h.position.get(p) else t) }
 
-  // A record whose copy is gone names the lost marker that stands in for it in the current history.
-  pure def repointed(b: Bucket, pub: int, at: int, history: int): Bucket =
-    if (b.records.keys().contains(pub)) { ...b, records: b.records.setBy(pub, r => { ...r, seq: at, history: history }) } else b
+  // Each recovery is a move, which advances the generation object outside the bucket to g.
+  pure def advanced(w: World, g: int): World = { ...w, object: { ...w.object, generation: g } }
 
   // The stream comes back with tail t, as a new stream history, while the lease bucket stays. The
   // service reconciles inside a generation move, so an Active lease's generation rises.
   action restoreStream(t: int): bool = {
     val m = restored(mailbox, t)
     val l = clamped(lease, m, t)
+    val g = world.object.generation + 1
     val n = {
       ...now,
       mailbox: m,
-      lease: if (lease.state == "active") { ...l, pair: { ...l.pair, generation: l.pair.generation + 1 } } else l,
-      world: { ...world, host: clampedHost(world.host, t) },
+      lease: if (lease.state == "active") { ...l, pair: { ...l.pair, generation: g } } else l,
+      world: { ...advanced(world, g), host: clampedHost(world.host, t) },
       replicas: { ...replicas, recovering: true },
       outcome: { ...outcomeOf("restoreStream", "recovering", lease), seq: t },
     }
@@ -116,17 +178,21 @@ module lease_recovery {
     }
   }
 
-  // The lease bucket is made again, empty, while the stream stays. A role with a retained copy
+  // The lease bucket is made again, empty, while the stream stays; a removed copy leaves no trace of
+  // the decision that let the sweep remove it. A role with a retained copy
   // gets a vacant lease of the next generation at count 0, on the listener side, legacy
   // conservative, with zero project states; a role with none gets no lease. Every decision the
   // bucket held is lost with it, so a publication's copy can be decided again.
   action recreateLeaseBucket: bool = {
     val retained = PROJECTS.exists(p => presentData(mailbox, p) != Set())
-    val l = recoveredLease(lease.pair.generation + 1)
+    val g = world.object.generation + 1
+    val l = recoveredLease(g)
     val n = {
       ...now,
       lease: if (retained) l else ABSENT_LEASE,
+      mailbox: { ...mailbox, entries: mailbox.entries.keys().filter(s => mailbox.entries.get(s).present).mapBy(s => mailbox.entries.get(s)) },
       bucket: { ...bucket, records: Map() },
+      world: advanced(world, g),
       ledger: { ...ledger, erased: ledger.erased.union(ledger.decisions) },
       replicas: { ...replicas, recovering: true },
       outcome: outcomeOf("recreateLeaseBucket", "recovering", lease),
@@ -142,16 +208,17 @@ module lease_recovery {
   action restoreBoth(t: int): bool = {
     val back = world.snapshot
     val m = restored(mailbox, t)
+    val g = world.object.generation + 1
     all {
       not(replicas.recovering),
       t >= 1,
       t < mailbox.tail,
       grant({
         ...now,
-        lease: { ...clamped(back.lease, m, t), pair: { generation: lease.pair.generation + 1, count: back.lease.pair.count }, rev: lease.rev + 1 },
+        lease: { ...clamped(back.lease, m, t), pair: { generation: g, count: back.lease.pair.count }, rev: lease.rev + 1 },
         bucket: { ...bucket, records: back.bucket.records },
         mailbox: m,
-        world: { ...world, host: clampedHost(world.host, t) },
+        world: { ...advanced(world, g), host: clampedHost(world.host, t) },
         ledger: { ...ledger, erased: ledger.erased.union(ledger.decisions).exclude(back.decisions) },
         replicas: { ...replicas, recovering: true },
         outcome: { ...outcomeOf("restoreBoth", "recovering", lease), seq: t },
@@ -159,61 +226,55 @@ module lease_recovery {
     }
   }
 
-  // A pending expiry or recipient refusal whose copy is gone keeps its reason and nonce and gets
-  // one current-history lost marker, whose sequence its slot and its record record: an expiry's
-  // floor rises to it, and a refusal's position move passes it, never the copy's old sequence.
+  // A pending decision whose copy is gone keeps its reason and nonce and gets its evidence, stored
+  // once. Where that is a lost marker, the slot and the record take the marker's coordinates: an
+  // expiry's floor rises to it, and a refusal's position move passes it, never the copy's old
+  // sequence.
   action pendingEvidence(p: str): bool = {
     val pr = lease.projects.get(p)
     val sl = pr.slot
-    val at = mailbox.tail + 1
+    val d = slotPlace(lease, mailbox, bucket, p)
+    val moves = slotMoves(mailbox, bucket, sl, d)
     all {
       replicas.recovering,
-      slotNeedsEvidence(mailbox, sl),
-      not(PROJECTS.exists(q => PROJECT_RANK.get(q) < PROJECT_RANK.get(p) and slotNeedsEvidence(mailbox, lease.projects.get(q).slot))),
-      at <= MAX_SEQ,
+      slotDue(lease, mailbox, bucket, p),
+      not(PROJECTS.exists(q => PROJECT_RANK.get(q) < PROJECT_RANK.get(p) and slotDue(lease, mailbox, bucket, q))),
+      d.store == "" or mailbox.tail < MAX_SEQ,
       commit({
         ...now,
-        mailbox: { ...mailbox, tail: at, entries: mailbox.entries.put(at, markerEntry(p, sl.pub, "loss", at)) },
-        bucket: repointed(bucket, sl.pub, at, mailbox.history),
+        mailbox: withEvidence(mailbox, p, sl.pub, d),
+        bucket: if (moves and bucket.records.keys().contains(sl.pub)) { ...bucket, records: bucket.records.setBy(sl.pub, r => { ...r, seq: d.at, history: positionOf(mailbox, d).history }) } else bucket,
         lease: setProject(lease, p, {
           ...pr,
-          floor: if (sl.kind == "expired") max2(pr.floor, at) else pr.floor,
-          slot: { ...sl, seq: at, marker: sl.kind == "expired" or sl.marker },
+          floor: if (moves and sl.kind == "expired") max2(pr.floor, d.at) else pr.floor,
+          slot: { ...sl, seq: if (moves) d.at else sl.seq, marker: sl.kind != "refused" or sl.marker },
         }),
-        outcome: { ...outcomeOf("pendingEvidence", "stored", lease), project: p, seq: at, pub: sl.pub },
+        outcome: { ...outcomeOf("pendingEvidence", "stored", lease), project: p, seq: if (moves) d.at else sl.seq, pub: sl.pub },
       }),
     }
   }
 
-  // The nonce of the publication's lost marker that the current history holds, or 0: the nonce of
-  // the latest loss decision, which put the marker under its stable id.
-  pure def heldLossNonce(m: Mailbox, g: Ledger, pub: int): int =
-    if (m.entries.keys().exists(s => m.entries.get(s).present and m.entries.get(s).kind == "loss" and m.entries.get(s).pub == pub))
-      maxOf(g.decisions.filter(d => d.pub == pub and d.kind == "lost").map(d => d.nonce))
-    else 0
-
-  // An unsettled record whose copy the current history lacks gets its current-history lost marker
-  // and is ended lost, with unknown read state; its notice waits until the role serves. When the
-  // history already holds its lost marker, the decision takes that marker's nonce and stores no
-  // second one. Old coordinates give no floor, position or coverage, and stay only in the outcome
-  // as a diagnostic.
+  // A record keeps the decision that it holds or that another store names, with its evidence, or is
+  // ended lost with one lost marker where its copy is gone and nothing names a decision. A decision
+  // that the ledger lost with the bucket is live again under the nonce that survives, with unknown
+  // read state. Old coordinates give no floor, position or coverage.
   action reconcileRecord(pub: int): bool = {
     val r = bucket.records.get(pub)
-    val held = heldLossNonce(mailbox, ledger, pub)
-    val nonce = if (held > 0) held else bucket.nonce + 1
-    val at = mailbox.tail + 1
+    val d = recordPlace(lease, mailbox, bucket, pub)
+    val kind = decisionOf(lease, mailbox, bucket, pub)
+    val nonce = nonceOf(mailbox, bucket, ledger, pub, kind)
     all {
       replicas.recovering,
-      not(evidenceLeft(lease, mailbox)),
-      lossDue(lease, mailbox, bucket, pub),
-      not(bucket.records.keys().exists(q => q < pub and lossDue(lease, mailbox, bucket, q))),
-      held > 0 or at <= MAX_SEQ,
+      not(slotLeft(lease, mailbox, bucket)),
+      recordDue(lease, mailbox, bucket, ledger, pub),
+      not(bucket.records.keys().exists(q => q < pub and recordDue(lease, mailbox, bucket, ledger, q))),
+      d.store == "" or mailbox.tail < MAX_SEQ,
       commit({
         ...now,
-        mailbox: if (held > 0) mailbox else { ...mailbox, tail: at, entries: mailbox.entries.put(at, markerEntry(r.project, pub, "loss", at)) },
-        bucket: recordDecided({ ...bucket, nonce: max2(bucket.nonce, nonce) }, pub, "lost"),
-        ledger: decide(ledger, pub, r.project, "lost", "unknown", nonce),
-        outcome: { ...outcomeOf("reconcileRecord", "lost", lease), project: r.project, seq: r.seq, pub: pub },
+        mailbox: withEvidence(mailbox, r.project, pub, d),
+        bucket: { ...bucket, nonce: max2(bucket.nonce, nonce), records: bucket.records.set(pub, recovered(lease, mailbox, bucket, ledger, pub)) },
+        ledger: if (r.state == "open") decide(ledger, pub, r.project, kind, if (kind == "refused") "" else "unknown", nonce) else ledger,
+        outcome: { ...outcomeOf("reconcileRecord", kind, lease), project: r.project, seq: r.seq, pub: pub },
       }),
     }
   }
@@ -224,93 +285,59 @@ module lease_recovery {
     val e = mailbox.entries.get(s)
     all {
       replicas.recovering,
-      not(evidenceLeft(lease, mailbox)),
-      not(lossLeft(lease, mailbox, bucket)),
-      orphanAt(mailbox, bucket, s),
-      not(mailbox.entries.keys().exists(t => t < s and orphanAt(mailbox, bucket, t))),
+      not(slotLeft(lease, mailbox, bucket)),
+      not(recordLeft(lease, mailbox, bucket, ledger)),
+      orphanAt(lease, mailbox, bucket, s),
+      not(mailbox.entries.keys().exists(t => t < s and orphanAt(lease, mailbox, bucket, t))),
       commit({
         ...now,
-        bucket: { ...bucket, records: bucket.records.put(e.pub, { ...openRecord(e.project, s, mailbox.history), generation: lease.pair.generation, uncertain: true }) },
+        bucket: { ...bucket, records: bucket.records.put(e.pub, { ...openRecord(e.project, s, e.history), generation: lease.pair.generation, uncertain: true }) },
         outcome: { ...outcomeOf("reconcileOrphan", "rebuilt", lease), project: e.project, seq: s, pub: e.pub },
       }),
     }
   }
 
-  // A missing marker is stored again under its stable identity from the record: an expiry gap
-  // marker beside a retained copy, or a current-history loss marker, which the record then names,
-  // when the copy is gone too.
-  action repairMarker(pub: int): bool = {
-    val r = bucket.records.get(pub)
-    val at = mailbox.tail + 1
-    all {
-      replicas.recovering,
-      not(evidenceLeft(lease, mailbox)),
-      not(lossLeft(lease, mailbox, bucket)),
-      not(orphanLeft(mailbox, bucket)),
-      markerMissing(lease, mailbox, bucket, pub),
-      not(bucket.records.keys().exists(q => markerMissing(lease, mailbox, bucket, q) and (seqOf(mailbox, q) < seqOf(mailbox, pub) or (seqOf(mailbox, q) == seqOf(mailbox, pub) and q < pub)))),
-      at <= MAX_SEQ,
-      commit({
-        ...now,
-        mailbox: { ...mailbox, tail: at, entries: mailbox.entries.put(at, markerEntry(r.project, pub, if (seqOf(mailbox, pub) == 0) "loss" else "marker", at)) },
-        bucket: if (seqOf(mailbox, pub) == 0) repointed(bucket, pub, at, mailbox.history) else bucket,
-        outcome: { ...outcomeOf("repairMarker", "stored", lease), project: r.project, seq: at, pub: pub },
-      }),
-    }
-  }
-
-  // A pending loss whose marker the current history lacks gets its lost marker again under its
-  // nonce.
-  action lossSlotMarker(p: str): bool = {
-    val pr = lease.projects.get(p)
-    val at = mailbox.tail + 1
-    all {
-      replicas.recovering,
-      not(evidenceLeft(lease, mailbox)),
-      not(lossLeft(lease, mailbox, bucket)),
-      not(orphanLeft(mailbox, bucket)),
-      not(repairLeft(lease, mailbox, bucket)),
-      lostSlotUnmarked(pr.slot),
-      not(PROJECTS.exists(q => PROJECT_RANK.get(q) < PROJECT_RANK.get(p) and lostSlotUnmarked(lease.projects.get(q).slot))),
-      at <= MAX_SEQ,
-      commit({
-        ...now,
-        mailbox: { ...mailbox, tail: at, entries: mailbox.entries.put(at, markerEntry(p, pr.slot.pub, "loss", at)) },
-        lease: setProject(lease, p, { ...pr, slot: { ...pr.slot, marker: true } }),
-        outcome: { ...outcomeOf("lossSlotMarker", "stored", lease), project: p, seq: at, pub: pr.slot.pub },
-      }),
-    }
-  }
-
   // Reconciliation ends, and the role serves, once no class has work left: readiness waits for
-  // the current-history lost markers, and for no notice.
+  // the evidence and the owed decisions in their records, and for no notice.
   action recoveryDone: bool = all {
     replicas.recovering,
-    not(evidenceLeft(lease, mailbox)),
-    not(lossLeft(lease, mailbox, bucket)),
-    not(orphanLeft(mailbox, bucket)),
-    not(repairLeft(lease, mailbox, bucket)),
-    not(lostSlotLeft(lease)),
+    not(slotLeft(lease, mailbox, bucket)),
+    not(recordLeft(lease, mailbox, bucket, ledger)),
+    not(orphanLeft(lease, mailbox, bucket)),
     commit({ ...now, replicas: { ...replicas, recovering: false }, outcome: outcomeOf("recoveryDone", "serving", lease) }),
   }
 
-  // After the role serves, a record that recovery ended lost, whose marker stands and whose notice
-  // is not stored, gets its lost notice installed in its project's free slot under its marker's
-  // nonce, the lowest publication first; the ordinary pending-notice pass stores the notice and
-  // clears the slot.
-  action lossNotice(pub: int): bool = {
+  // A record's owed decision goes back into its project's free slot as it was committed, once no
+  // earlier copy of the project is undecided, and an expiry that the lease does not show raises the
+  // floor to its sequence; the ordinary pending-notice pass stores what is missing and clears the
+  // slot. A loss names no sequence and waits for no copy.
+  action installOwed(pub: int): bool = {
     val r = bucket.records.get(pub)
     val pr = lease.projects.get(r.project)
-    val nonce = lostNonce(ledger, pub)
+    val d = decisionOn(ledger, pub)
+    val undecided = r.state != "lost" and not(decidedAt(pr, r.seq))
     all {
       not(replicas.recovering),
       lease.state == "active",
-      noticeDue(lease, mailbox, bucket, ledger, pub),
-      not(bucket.records.keys().exists(q => q < pub and noticeDue(lease, mailbox, bucket, ledger, q))),
+      r.owed,
+      pr.slot.kind == "",
+      not(undecided and prefixBlocked(mailbox, pr, r.project, r.seq)),
       commit({
         ...now,
-        lease: setProject(lease, r.project, { ...pr, slot: { kind: "lost", seq: 0, pub: pub, readState: "unknown", nonce: nonce, marker: true, notice: false } }),
-        outcome: { ...outcomeOf("lossNotice", "installed", lease), project: r.project, pub: pub },
+        lease: setProject(lease, r.project, {
+          ...pr,
+          floor: if (undecided and r.state == "expired") r.seq else pr.floor,
+          slot: {
+            kind: r.state,
+            seq: if (r.state == "lost") 0 else r.seq,
+            pub: pub,
+            readState: d.readState,
+            nonce: d.nonce,
+            marker: if (r.state == "refused") mailbox.deadLetters.contains({ pub: pub, seq: r.original.seq, history: r.original.history }) else markedAs(mailbox, pub, r.state),
+            notice: noticesOf(mailbox, pub, r.original).exists(n => n.nonce == d.nonce),
+          },
+        }),
+        outcome: { ...outcomeOf("installOwed", "installed", lease), project: r.project, pub: pub },
       }),
     }
   }
@@ -342,10 +369,11 @@ module lease_recovery {
         outcome: { ...outcomeOf("retrySend", "stored", lease), project: p, seq: previous.seq, pub: pub, generation: lease.pair.generation },
       })
       else all {
+        lease.state == "active",
         s <= MAX_SEQ,
         commit({
           ...now,
-          mailbox: { ...mailbox, tail: s, entries: mailbox.entries.put(s, { kind: "data", project: p, pub: pub, age: 0, ttl: "never", present: true, indexed: false, gapSeq: 0 }) },
+          mailbox: { ...mailbox, tail: s, entries: mailbox.entries.put(s, { kind: "data", project: p, pub: pub, age: 0, ttl: "never", present: true, indexed: false, gapSeq: 0, history: mailbox.history }) },
           bucket: { ...bucket, records: bucket.records.put(pub, { ...openRecord(p, s, mailbox.history), generation: lease.pair.generation, answered: true }) },
           ledger: { ...ledger, answers: ledger.answers.put(pub, { seq: s, history: mailbox.history, generation: lease.pair.generation, project: p }) },
           outcome: { ...outcomeOf("retrySend", "stored", lease), project: p, seq: s, pub: pub },
@@ -354,15 +382,20 @@ module lease_recovery {
     }
   }
 
+  action owedStep = {
+    nondet pub = bucket.records.keys().oneOf()
+    installOwed(pub)
+  }
+
   action recoveryStep = any {
     nondet seq = mailbox.entries.keys().oneOf()
     any { restoreStream(seq), restoreBoth(seq), reconcileOrphan(seq) },
     nondet pub = bucket.records.keys().oneOf()
-    any { reconcileRecord(pub), repairMarker(pub), lossNotice(pub) },
+    any { reconcileRecord(pub), installOwed(pub) },
     nondet answer = ledger.answers.keys().oneOf()
     retrySend(answer),
     nondet project = PROJECTS.oneOf()
-    any { pendingEvidence(project), lossSlotMarker(project) },
+    pendingEvidence(project),
     any { recreateLeaseBucket, recoveryDone },
   }
 }

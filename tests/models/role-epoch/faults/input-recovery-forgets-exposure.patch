@@ -2,11 +2,11 @@
 --- a/tests/models/role-epoch/lease_inputs.qnt
 +++ b/tests/models/role-epoch/lease_inputs.qnt
 @@ -224,7 +224,7 @@
-         bucket: { ...bucket, records: bucket.records.keys().mapBy(pub => {
-           val r = bucket.records.get(pub)
-           val pr = back.projects.get(r.project)
--          if (r.seq <= pr.handled or expiryCovers(pr, r.seq)) r else { ...r, state: "open", uncertain: true }
-+          if (r.seq <= pr.handled or expiryCovers(pr, r.seq)) r else { ...r, state: "open" }
-         }) },
-         ledger: { ...ledger, erased: ledger.erased.union(ledger.decisions).exclude(world.snapshot.decisions) },
-         outcome: outcomeOf("restorePreClaim", "restored", lease),
+     val b = { ...bucket, records: bucket.records.keys().mapBy(pub => {
+       val r = bucket.records.get(pub)
+       val pr = back.projects.get(r.project)
+-      if (r.seq <= pr.handled or expiryCovers(pr, r.seq)) r else { ...r, state: "open", uncertain: true, owed: false }
++      if (r.seq <= pr.handled or expiryCovers(pr, r.seq)) r else { ...r, state: "open", owed: false }
+     }) }
+     val g = { ...ledger, erased: ledger.erased.union(ledger.decisions).exclude(world.snapshot.decisions) }
+     val named = b.records.keys().filter(pub => b.records.get(pub).state == "open" and decisionOf(l, mailbox, b, pub) != "")

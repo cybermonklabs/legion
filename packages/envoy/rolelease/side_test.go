@@ -703,7 +703,7 @@ func frozenReadState(r *claimRig, seq uint64) (rolelease.ReadState, error) {
 		return "", err
 	}
 	read := rolelease.LeaseRead{Key: r.key, Found: true, Entry: rolelease.Entry{Key: r.key, Value: value, Revision: r.revision()}}
-	d, err := rolelease.DecideExpiry(read, c, nil, rolelease.ExpiryDeadline(c, nil))
+	d, err := rolelease.DecideExpiry(read, c, recordNaming(c, clProject), rolelease.ExpiryDeadline(c, nil))
 	if err != nil || d.Notice == nil {
 		return "", fmt.Errorf("the expiry of the copy %d decided %q: %v", seq, d.Outcome, err)
 	}

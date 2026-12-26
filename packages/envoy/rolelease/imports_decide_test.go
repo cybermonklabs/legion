@@ -209,8 +209,12 @@ func TestImportedDeadlineUsesOriginalStoredTime(t *testing.T) {
 			if !ok {
 				return fmt.Errorf("the import stored no record at %s", key)
 			}
+			want, err := d.ImportedRecord(importBase())
+			if err != nil {
+				return err
+			}
 			record, err := rolelease.DecodeAdmissionRecord(key, stored.Value)
-			if err != nil || record.Send == nil || !reflect.DeepEqual(*record.Send, d.ImportedRecord(importBase())) {
+			if err != nil || record.Send == nil || !reflect.DeepEqual(*record.Send, want) {
 				return fmt.Errorf("the stored record reads %+v, %v; want the imported target's record", record.Send, err)
 			}
 			index, ok := b.Peek(rolelease.IndexKey(3, recRole, recProject, importTarget(t0).Sequence))
@@ -278,7 +282,7 @@ func newRetirementWorld(t *testing.T, activating bool) *retirementWorld {
 	w.b.Put(w.pKey, encodeSend(t, w.pKey, keep))
 
 	x := importBase()
-	x.State, x.Message, x.Caller, x.ReadUnknown = rolelease.SendStored, "", nil, true
+	x.State, x.Message, x.Caller, x.ReadUnknown, x.Source = rolelease.SendStored, "", nil, true, storedSend().Source
 	target := w.group.Target
 	x.Copy = &target
 	x.Anchor = &rolelease.ImportAnchor{StreamID: original.StreamID, Sequence: original.Sequence, StoredAt: original.StoredAt}
@@ -293,7 +297,7 @@ func newRetirementWorld(t *testing.T, activating bool) *retirementWorld {
 		active.PendingImport = &rolelease.ImportDescriptor{ActivationID: recActivation, Boundary: rolelease.StreamPosition{StreamID: recStream, Sequence: 120}, LegacyBase: rolelease.LegacyBase{Revision: 812}, ScanID: recWakeID}
 		active.Projects = map[string]rolelease.ProjectState{recProject: {
 			Handled: 5, Floor: 4, StreamID: recOtherStream,
-			Pending: &rolelease.PendingSlot{Notice: &rolelease.PendingNotice{PublicationID: "pub-0", Sequence: 4, Reason: rolelease.NoticeExpired, ReadState: rolelease.ReadUnknown, Nonce: leaseNonce, EvidenceStreamID: recOtherStream}},
+			Pending: &rolelease.PendingSlot{Notice: &rolelease.PendingNotice{PublicationID: "pub-0", Digest: recDigest, IDHash: recDigest, Sequence: 4, Reason: rolelease.NoticeExpired, ReadState: rolelease.ReadUnknown, Nonce: leaseNonce, EvidenceStreamID: recOtherStream}},
 		}}
 		lease.Active = active
 	}
@@ -444,14 +448,14 @@ func TestLegacyRetirementPreservesTerminalAnswerAndUnreadTarget(t *testing.T) {
 
 type unreadDecisions struct {
 	decide importDecide
-	record func(d rolelease.ImportDecision, base rolelease.SendRecord) rolelease.SendRecord
+	record func(d rolelease.ImportDecision, base rolelease.SendRecord) (rolelease.SendRecord, error)
 	retire retireDecide
-	expire func(read rolelease.LeaseRead, c rolelease.MailboxCopy, record *rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error)
+	expire func(read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error)
 }
 
 func (u unreadDecisions) world() *s2World {
 	w := newS2World(s2Real().with(func(s *s2Impl) {
-		s.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record *rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
+		s.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
 			return u.expire(read, c, record, now)
 		}
 	}))
@@ -515,15 +519,15 @@ func TestReadUnknownStartsUnreadAndPreservesIdentity(t *testing.T) {
 		expire: rolelease.DecideExpiry,
 	}
 	markedRead := real
-	markedRead.record = func(d rolelease.ImportDecision, base rolelease.SendRecord) rolelease.SendRecord {
-		r := d.ImportedRecord(base)
+	markedRead.record = func(d rolelease.ImportDecision, base rolelease.SendRecord) (rolelease.SendRecord, error) {
+		r, err := d.ImportedRecord(base)
 		r.ReadUnknown = false
-		return r
+		return r, err
 	}
 	settled := real
 	settled.retire = settlesTarget
 	dropped := real
-	dropped.expire = func(read rolelease.LeaseRead, c rolelease.MailboxCopy, record *rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
+	dropped.expire = func(read rolelease.LeaseRead, c rolelease.MailboxCopy, record rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
 		d, err := rolelease.DecideExpiry(read, c, record, now)
 		if err != nil || d.Notice == nil {
 			return d, err
@@ -548,7 +552,10 @@ func TestReadUnknownStartsUnreadAndPreservesIdentity(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			x := u.record(d, importBase())
+			x, err := u.record(d, importBase())
+			if err != nil {
+				return err
+			}
 			key := importKey(3)
 			value, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Send: &x})
 			if err != nil {
@@ -601,7 +608,10 @@ func TestReadUnknownStartsUnreadAndPreservesIdentity(t *testing.T) {
 			}
 			base := importBase()
 			base.OriginSubject = recDirectOrigin
-			x := u.record(d, base)
+			x, err := u.record(d, base)
+			if err != nil {
+				return err
+			}
 			if x.PublicationID != base.PublicationID || x.Role != base.Role || x.Project != base.Project || d.Group.EventID != evidence.EventID || d.Group.SourceEventID != "42" {
 				return fmt.Errorf("the imported target keeps publication id %q and event %q/%q; want the origin's", x.PublicationID, d.Group.EventID, d.Group.SourceEventID)
 			}
@@ -613,7 +623,7 @@ func TestReadUnknownStartsUnreadAndPreservesIdentity(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if x := u.record(carried, base); x.OriginSubject != evidence.OriginSubject {
+			if x, err := u.record(carried, base); err != nil || x.OriginSubject != evidence.OriginSubject {
 				return fmt.Errorf("the imported target keeps origin %q, want the original's origin subject %q", x.OriginSubject, evidence.OriginSubject)
 			}
 			return nil
@@ -670,7 +680,10 @@ func TestReadUnknownStartsUnreadAndPreservesIdentity(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			x := u.record(d, importBase())
+			x, err := u.record(d, importBase())
+			if err != nil {
+				return err
+			}
 			key := importKey(3)
 			value, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Send: &x})
 			if err != nil {

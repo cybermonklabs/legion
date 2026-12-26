@@ -41,6 +41,14 @@ The three share one module, which pins their dependency versions, and one image;
   Every decision runs on the package's fakes, which serve stale reads, lose answers and refuse writes at a full store, and the one-holder model's traces (`tests/models/role-epoch/`) drive the same decisions in its Go replay.
   A SEND admission's replay-retention horizon starts when its first conditional decision to return the stored outcome to an authorized caller commits, not at completion, settlement or physical reply.
   Retries preserve that horizon, and purge waits for both the horizon and settlement; missing answer-time evidence prevents purge, including for never-answered background-completed records.
+  A send's expiry, loss or recipient refusal is decided once, and its SEND record keeps that decision with what the sender's notice prints of the message, so a recovery finishes the decision after the lease or the stored copy is lost.
+  A stored marker, dead letter or sender notice that is no older than the send names its decision; a handled position or a floor alone names none, since either can cover the other kind.
+  A decision that still owes a write stays owed in its record: every read of its copy takes the copy as decided, and it takes the project's one pending slot only behind the earlier undecided copies.
+  Each marker-collection pass obtains its age sample from an acknowledged conditional checkpoint write against fresh leader-observed stream history and bounds.
+  The core selects the starting frontier; the runtime owns age samples, cancellation and purging.
+  Role-gap constructors return templates; the runtime supplies a fresh leader-observed subject predecessor immediately before storage.
+  The core binds the store condition and both predecessor headers together without changing the template or stable identity.
+  A duplicate acknowledgement still requires authoritative readback of the stored marker, whose original predecessor remains unchanged.
 
 ### The Dispatch server
 

@@ -74,18 +74,18 @@ module role_epoch_lease_steps {
       tail: 8,
       entries: Map(
         1 -> copyEntry("a", 1, 2),
-        2 -> markerEntry("a", 1, "marker", 2),
+        2 -> markerEntry("a", 1, "marker", 2, 1),
         3 -> copyEntry("a", 2, 2),
-        4 -> markerEntry("a", 2, "marker", 4),
+        4 -> markerEntry("a", 2, "marker", 4, 1),
         5 -> copyEntry("b", 3, 2),
         6 -> copyEntry("a", 4, 1),
-        7 -> markerEntry("a", 4, "marker", 7),
+        7 -> markerEntry("a", 4, "marker", 7, 1),
         8 -> copyEntry("b", 5, 0),
       ),
       notices: Set(
-        { pub: 1, nonce: 1, reason: "expired", readState: "unread" },
-        { pub: 2, nonce: 2, reason: "expired", readState: "unread" },
-        { pub: 4, nonce: 4, reason: "expired", readState: "unread" },
+        { pub: 1, nonce: 1, reason: "expired", readState: "unread", at: { seq: 2, history: 1 } },
+        { pub: 2, nonce: 2, reason: "expired", readState: "unread", at: { seq: 4, history: 1 } },
+        { pub: 4, nonce: 4, reason: "expired", readState: "unread", at: { seq: 7, history: 1 } },
       ),
     }
     val l = {
@@ -137,6 +137,89 @@ module role_epoch_lease_steps {
     }
   }
 
+  // The bucket's copy holds project a's expiry and project b's refusal of their first copies, both
+  // pending. Since then both were settled and later receipts passed them, the sweep removed every
+  // passed copy, no expiry marker is left, and each project keeps one unread copy.
+  pure val SWEPT_NOW: Now = {
+    val stored = copies([("a", 0), ("b", 0), ("a", 0), ("b", 0), ("a", 0), ("b", 0), ("a", 0)])
+    val m = {
+      ...EMPTY_MAILBOX,
+      tail: 7,
+      entries: stored.keys().mapBy(s => { ...stored.get(s), present: s > 4 }),
+      deadLetters: Set({ pub: 2, seq: 2, history: 1 }),
+      notices: Set(
+        { pub: 1, nonce: 1, reason: "expired", readState: "unread", at: { seq: 7, history: 1 } },
+        { pub: 2, nonce: 2, reason: "refused", readState: "", at: { seq: 7, history: 1 } },
+      ),
+    }
+    val settled = {
+      ...HOLDER_LEASE,
+      projects: Map("a" -> { ...FRESH_PROJECT, handled: 3, floor: 1 }, "b" -> { ...FRESH_PROJECT, handled: 4 }),
+    }
+    val pending = {
+      ...HOLDER_LEASE,
+      projects: Map(
+        "a" -> { ...FRESH_PROJECT, floor: 1, slot: { kind: "expired", seq: 1, pub: 1, readState: "unread", nonce: 1, marker: false, notice: false } },
+        "b" -> { ...FRESH_PROJECT, slot: { kind: "refused", seq: 2, pub: 2, readState: "", nonce: 2, marker: false, notice: false } },
+      ),
+    }
+    val records = openRecords(m).keys().mapBy(pub => { ...openRecords(m).get(pub), state: if (pub == 1) "expired" else if (pub == 2) "refused" else if (pub < 5) "handled" else "open" })
+    val decisions = Set({ pub: 1, project: "a", kind: "expired", readState: "unread", nonce: 1 }, { pub: 2, project: "b", kind: "refused", readState: "", nonce: 2 })
+    val n = servingNow(settled, m, records, 7)
+    {
+      ...n,
+      bucket: { ...n.bucket, nonce: 2 },
+      world: {
+        ...n.world,
+        snapshot: { lease: pending, bucket: { ...n.bucket, nonce: 2, records: Set(1, 2).mapBy(pub => records.get(pub)) }, decisions: decisions },
+        host: { ...n.world.host, position: Map("a" -> 3, "b" -> 4) },
+      },
+      ledger: {
+        ...n.ledger,
+        decisions: decisions.union(Set({ pub: 3, project: "a", kind: "handled", readState: "", nonce: 0 }, { pub: 4, project: "b", kind: "handled", readState: "", nonce: 0 })),
+        answers: records.keys().mapBy(pub => { seq: pub, history: 1, generation: 1, project: records.get(pub).project }),
+      },
+    }
+  }
+
+  // The bucket's copy holds three undecided records and predates the fourth. Since then project a's
+  // first copy was received and its second expired, and project b's first was refused; each decision
+  // stored its evidence and its notice, and project b keeps one unread copy.
+  pure val DECIDED_NOW: Now = {
+    val m = {
+      ...EMPTY_MAILBOX,
+      tail: 5,
+      entries: copies([("a", 1), ("a", 1), ("b", 0), ("a", 0), ("b", 0)]).setBy(4, _ => markerEntry("a", 2, "marker", 4, 1)),
+      deadLetters: Set({ pub: 3, seq: 3, history: 1 }),
+      notices: Set(
+        { pub: 2, nonce: 1, reason: "expired", readState: "unread", at: { seq: 4, history: 1 } },
+        { pub: 3, nonce: 2, reason: "refused", readState: "", at: { seq: 4, history: 1 } },
+      ),
+    }
+    val l = { ...HOLDER_LEASE, projects: Map("a" -> { ...FRESH_PROJECT, handled: 1, floor: 2 }, "b" -> { ...FRESH_PROJECT, handled: 3 }) }
+    val open = openRecords(m)
+    val records = open.keys().mapBy(pub => { ...open.get(pub), state: if (pub == 1) "handled" else if (pub == 2) "expired" else if (pub == 3) "refused" else "open" })
+    val n = servingNow(l, m, records, 5)
+    {
+      ...n,
+      bucket: { ...n.bucket, nonce: 2 },
+      world: {
+        ...n.world,
+        snapshot: { lease: HOLDER_LEASE, bucket: { ...n.bucket, nonce: 2, records: Set(1, 2, 3).mapBy(pub => open.get(pub)) }, decisions: Set() },
+        host: { ...n.world.host, position: Map("a" -> 1, "b" -> 3) },
+      },
+      ledger: {
+        ...n.ledger,
+        decisions: Set(
+          { pub: 1, project: "a", kind: "handled", readState: "", nonce: 0 },
+          { pub: 2, project: "a", kind: "expired", readState: "unread", nonce: 1 },
+          { pub: 3, project: "b", kind: "refused", readState: "", nonce: 2 },
+        ),
+        answers: records.keys().mapBy(pub => { seq: pub, history: 1, generation: 1, project: records.get(pub).project }),
+      },
+    }
+  }
+
   // Project a has three fresh copies and no input claim yet.
   pure val INPUTS_NOW: Now = {
     val m = { ...EMPTY_MAILBOX, tail: 3, entries: copies([("a", 0), ("a", 0), ("a", 0)]) }
@@ -180,7 +263,7 @@ module role_epoch_lease_steps {
     "expiry" -> Set(RECEIPTS_NOW),
     "refusal" -> Set(RECEIPTS_NOW),
     "retain" -> Set(RETAIN_NOW),
-    "recover" -> Set(RECOVER_NOW),
+    "recover" -> Set(RECOVER_NOW, SWEPT_NOW, DECIDED_NOW),
     "inputs" -> Set(INPUTS_NOW, INPUTS_CLAIMED_NOW, INPUTS_REPLACED_NOW),
     "owner" -> Set(INPUTS_CLAIMED_NOW, INPUTS_REPLACED_NOW),
     "exposure" -> Set(EXPOSURE_NOW),
@@ -226,7 +309,7 @@ module role_epoch_lease_steps {
     all { focus == "refusal", any { sendStep, ageStep, refusalStep, settleStep, expireOnly, receiptOnly } },
     all { focus == "retain", any { retentionStep, ageStep, settleStep, deliveryStep, claimStep, receiptOnly } },
     all { focus == "recover", any { recoveryStep, settleStep, sendStep, deliveryStep, refusalStep } },
-    all { focus == "inputs", any { inputStep, ageStep, expireOnly, settleStep, receiptOnly, claimOnly, restorePreClaim } },
+    all { focus == "inputs", any { inputStep, ageStep, expireOnly, settleStep, receiptOnly, claimOnly, restorePreClaim, owedStep } },
     all { focus == "owner", inputStep },
     all { focus == "exposure", any { exposureStep, ageStep, expireOnly } },
     all { focus == "scan", any { scanStep, receiptOnly } },
@@ -236,9 +319,11 @@ module role_epoch_lease_steps {
 
   pure val RECEIPT_ACTIONS = Set("receipt", "staleReceipt", "completeAttempt", "cancelReceipt", "scanPage")
   pure val GAP_KINDS = Set("expired", "lost")
+  pure val LOST_MARKERS = Set("bound", "loss")
   pure val NOTICE_KINDS = Set("expired", "lost", "refused")
 
   def stateOf(p: str): Project = lease.projects.get(p)
+  def owedOn(pub: int): bool = bucket.records.keys().contains(pub) and bucket.records.get(pub).owed
   def attemptsOn(pub: int): Set[Attempt] = world.attempts.keys().map(x => world.attempts.get(x)).filter(a => a.pub == pub)
 
   // The properties and witnesses of today's claims and the destinations' fences.
@@ -278,14 +363,20 @@ module role_epoch_lease_steps {
   // refusal.
   val oneDecisionPerMessage = liveDecisions(ledger).forall(d => liveDecisions(ledger).forall(e => e.pub != d.pub or e == d))
 
-  // Each expiry, loss and refusal reaches its sender: its notice is stored or its slot still
-  // holds it, or, for a loss that recovery decided, its admission record holds it while its notice
-  // waits to be installed.
+  // Each expiry, loss and refusal reaches its sender: its notice is stored, its slot still holds
+  // it, or its admission record owes it.
   val everyDecisionReachesSender = liveDecisions(ledger).forall(d => NOTICE_KINDS.contains(d.kind) implies (
     mailbox.notices.exists(n => n.pub == d.pub and n.nonce == d.nonce)
       or PROJECTS.exists(p => stateOf(p).slot.pub == d.pub and stateOf(p).slot.nonce == d.nonce)
-      or (d.kind == "lost" and bucket.records.keys().contains(d.pub) and bucket.records.get(d.pub).state == "lost")
+      or owedOn(d.pub)
   ))
+
+  // A send whose decision reached its sender is never decided again another way, and gets no second
+  // notice, also after a recovery that lost the decision from the lease bucket.
+  val toldDecisionNeverMadeAgain = bucket.records.keys().forall(pub => {
+    val told = noticesOf(mailbox, pub, bucket.records.get(pub).original)
+    told.size() <= 1 and liveDecisions(ledger).forall(d => d.pub != pub or told.forall(n => n.reason == d.kind))
+  })
 
   // Every write answered to its caller is in the generation whose serving stamp a replica serves
   // under.
@@ -311,16 +402,21 @@ module role_epoch_lease_steps {
     s <= stateOf(p).handled implies decidedPub(ledger, mailbox.entries.get(s).pub)
   ))
 
+  // Every copy at or below its project's expiry floor is decided.
+  val noExpiryPastUndecidedCopy = PROJECTS.forall(p => dataOf(mailbox, p).forall(s =>
+    s <= stateOf(p).floor implies decidedPub(ledger, mailbox.entries.get(s).pub)
+  ))
+
   // Only receipts and a refusal's second compare-and-set raise a handled position.
   val handledRisesOnlyByReceipt =
     outcome.after > outcome.before implies RECEIPT_ACTIONS.union(Set("refusalMove")).contains(outcome.name)
 
-  // A settled expiry or loss above its project's handled position keeps durable recipient
-  // evidence: a stored marker or the descriptor that covers it.
+  // A settled expiry or loss above its project's handled position, whose decision owes nothing,
+  // keeps durable recipient evidence: a stored marker or the descriptor that covers it.
   val gapsKeepDurableEvidence = replicas.recovering or liveDecisions(ledger).forall(d => not(GAP_KINDS.contains(d.kind)) or {
     val held = mailbox.entries.keys().filter(s => mailbox.entries.get(s).pub == d.pub and mailbox.entries.get(s).project == d.project)
     val pr = stateOf(d.project)
-    val needed = pr.slot.pub != d.pub and held.exists(s => s > pr.handled)
+    val needed = pr.slot.pub != d.pub and not(owedOn(d.pub)) and held.exists(s => s > pr.handled)
     needed implies held.exists(s => (mailbox.entries.get(s).present and mailbox.entries.get(s).kind != "data") or covers(pr.range, s))
   })
 
@@ -330,11 +426,12 @@ module role_epoch_lease_steps {
   ))
 
   // A loss marker's GapDigest uses its own sequence in the current history.
-  val lossMarkersUseCurrentCoordinates = mailbox.entries.keys().forall(s => mailbox.entries.get(s).kind == "loss" implies mailbox.entries.get(s).gapSeq == s)
+  val lossMarkersUseCurrentCoordinates = mailbox.entries.keys().forall(s => LOST_MARKERS.contains(mailbox.entries.get(s).kind) implies mailbox.entries.get(s).gapSeq == s)
 
-  // An expiry or loss whose copy left the current history has its marker stored before any mail
-  // the history stored after its recovered tail.
+  // An expiry or loss whose copy left the current history, and that no handled progress passed,
+  // has its marker stored before any mail the history stored after its recovered tail.
   val gapBeforeLaterMail = liveDecisions(ledger).forall(d => not(GAP_KINDS.contains(d.kind)) or seqOf(mailbox, d.pub) > 0 or
+    (bucket.records.keys().contains(d.pub) and bucket.records.get(d.pub).seq <= stateOf(d.project).handled) or
     mailbox.entries.keys().forall(s => not(isData(mailbox, s)) or mailbox.entries.get(s).project != d.project or s <= mailbox.base or
       mailbox.entries.keys().exists(t => t < s and mailbox.entries.get(t).kind != "data" and mailbox.entries.get(t).pub == d.pub)))
 
@@ -365,17 +462,16 @@ module role_epoch_lease_steps {
   val continuationCompletesWithinItsPages = ledger.pages <= ledger.span
 
   // A send answered stored has its copy in the current stream history under the current
-  // generation, or the publication's current-history lost marker that stands in for that copy.
+  // generation, or the publication's current-history lost marker that stands in for that copy, or a
+  // decision, after which its copy may be removed.
   val sendAnswerIsStored = (Set("publish", "retrySend").contains(outcome.name) and outcome.result == "stored") implies all {
-    hasEntry(mailbox, outcome.seq),
-    mailbox.entries.get(outcome.seq).kind == "data" or mailbox.entries.get(outcome.seq).kind == "loss",
-    mailbox.entries.get(outcome.seq).pub == outcome.pub,
+    decidedPub(ledger, outcome.pub) or (hasEntry(mailbox, outcome.seq) and mailbox.entries.get(outcome.seq).kind != "marker" and mailbox.entries.get(outcome.seq).pub == outcome.pub),
     outcome.generation == lease.pair.generation,
   }
 
   // A refused copy's position passes it only after its dead-letter record is stored.
   val refusalPassesOnlyAfterDeadLetter = liveDecisions(ledger).forall(d => d.kind != "refused" or seqOf(mailbox, d.pub) == 0
-    or seqOf(mailbox, d.pub) > stateOf(d.project).handled or mailbox.deadLetters.contains(d.pub))
+    or seqOf(mailbox, d.pub) > stateOf(d.project).handled or mailbox.deadLetters.exists(x => x.pub == d.pub))
 
   // A refused copy earns no delivery credit.
   val refusalEarnsNoCredit = liveDecisions(ledger).forall(d => d.kind != "refused" or not(liveDecisions(ledger).exists(e => e.pub == d.pub and e.kind == "handled")))
@@ -426,7 +522,10 @@ module role_epoch_lease_steps {
   observation descriptorWidened = PROJECTS.exists(p => world.host.ranges.exists(r => r.from == stateOf(p).range.from and r.through < stateOf(p).range.through))
 
   // A current-history loss marker is stored.
-  observation lossMarkerStored = mailbox.entries.keys().exists(s => mailbox.entries.get(s).kind == "loss")
+  observation lossMarkerStored = mailbox.entries.keys().exists(s => LOST_MARKERS.contains(mailbox.entries.get(s).kind))
+
+  // A recovery keeps a decision that the lease bucket lost and another store names.
+  observation knownDecisionKept = outcome.name == "reconcileRecord" and outcome.result != "lost" and ledger.erased.exists(d => d.pub == outcome.pub and d.kind == outcome.result)
 
   // An input claim replaced a different owner and kept the earlier exposure in K.
   observation ownerReplaced = PROJECTS.exists(p => stateOf(p).owner.attempt != "" and stateOf(p).uncertain > 0)
@@ -451,10 +550,12 @@ module role_epoch_lease {
   val progressOnlyForSeenProjects = S::progressOnlyForSeenProjects
   val oneDecisionPerMessage = S::oneDecisionPerMessage
   val everyDecisionReachesSender = S::everyDecisionReachesSender
+  val toldDecisionNeverMadeAgain = S::toldDecisionNeverMadeAgain
   val answeredWritesSurvive = S::answeredWritesSurvive
   val staleWritesMissCurrentGeneration = S::staleWritesMissCurrentGeneration
   val servesOnlyACompleteGeneration = S::servesOnlyACompleteGeneration
   val noCreditPastUndecidedCopy = S::noCreditPastUndecidedCopy
+  val noExpiryPastUndecidedCopy = S::noExpiryPastUndecidedCopy
   val handledRisesOnlyByReceipt = S::handledRisesOnlyByReceipt
   val gapsKeepDurableEvidence = S::gapsKeepDurableEvidence
   val protectedOriginalsKept = S::protectedOriginalsKept
@@ -486,6 +587,7 @@ module role_epoch_lease {
   observation senderNotified = S::senderNotified
   observation descriptorWidened = S::descriptorWidened
   observation lossMarkerStored = S::lossMarkerStored
+  observation knownDecisionKept = S::knownDecisionKept
   observation ownerReplaced = S::ownerReplaced
 }
 
