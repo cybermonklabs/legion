@@ -248,86 +248,23 @@ describe("zodSchemaApi", () => {
 });
 
 describe("dispatchToolSpecs", () => {
+  test("each tool states its own positive whole order, and the catalogue runs by order, then name", () => {
+    const names = dispatchToolSpecs.map((spec) => spec.name);
+    expect(new Set(names).size).toBe(names.length);
+    const orders = dispatchToolSpecs.map((spec) => spec.order);
+    expect(new Set(orders).size).toBe(orders.length);
+    for (const spec of dispatchToolSpecs) {
+      expect(Number.isInteger(spec.order) && spec.order > 0, spec.name).toBe(true);
+    }
+    const byOrderThenName = [...dispatchToolSpecs].sort(
+      (left, right) =>
+        left.order - right.order || (left.name < right.name ? -1 : left.name > right.name ? 1 : 0)
+    );
+    expect(names).toEqual(byOrderThenName.map((spec) => spec.name));
+  });
+
   // If this test fails because it is brittle, delete it.
   test("builds every dispatch tool on real Zod and accepts its valid invocation", () => {
-    expect(dispatchToolSpecs.map((spec) => spec.name)).toEqual([
-      "dispatch_issue",
-      "dispatch_issue_update",
-      "dispatch_issue_blocker_add",
-      "dispatch_issue_blocker_remove",
-      "dispatch_claim",
-      "dispatch_ask",
-      "dispatch_edit_ask",
-      "dispatch_resolve_ask",
-      "dispatch_answer",
-      "dispatch_resolve_comment",
-      "dispatch_reopen_comment",
-      "dispatch_follow",
-      "dispatch_unfollow",
-      "dispatch_followers",
-      "dispatch_comment",
-      "dispatch_suggest",
-      "dispatch_accept_suggestion",
-      "dispatch_reject_suggestion",
-      "dispatch_edit_comment",
-      "dispatch_delete_comment",
-      "dispatch_message",
-      "dispatch_edit_message",
-      "dispatch_delete_message",
-      "dispatch_send_to_agent",
-      "dispatch_doc_edit",
-      "dispatch_doc_read",
-      "dispatch_spec_form",
-      "dispatch_request_approval",
-      "dispatch_plan_approve",
-      "dispatch_parent_approve",
-      "dispatch_review",
-      "dispatch_result",
-      "dispatch_deploy",
-      "dispatch_deploys",
-      "dispatch_merge_bot_shadow",
-      "dispatch_merge_bot_staging",
-      "dispatch_results",
-      "dispatch_artifact",
-      "dispatch_artifact_delete",
-      "dispatch_artifact_restore",
-      "dispatch_artifact_rename",
-      "dispatch_read",
-      "dispatch_search",
-      "dispatch_related",
-      "dispatch_config",
-      "dispatch_next_issue",
-      "dispatch_delivery_rank",
-      "dispatch_issues",
-      "dispatch_project",
-      "dispatch_projects",
-      "dispatch_priorities",
-      "dispatch_architecture_sync",
-      "dispatch_architecture_source",
-      "dispatch_spec_source",
-      "dispatch_open_asks",
-      "dispatch_answers",
-      "dispatch_whoami",
-      "dispatch_limits",
-      "dispatch_api",
-      "dispatch_handoff_write",
-      "dispatch_handoff_read",
-      "dispatch_steps",
-      "dispatch_plans",
-      "dispatch_inbox",
-      "dispatch_lens",
-      "dispatch_finding",
-      "dispatch_risk",
-      "dispatch_constraint",
-      "dispatch_constraints",
-      "dispatch_pointer",
-      "dispatch_lenses",
-      "dispatch_state",
-      "dispatch_settle",
-      "dispatch_proposed",
-      "dispatch_premortem_convert",
-    ]);
-
     for (const [name, args] of Object.entries(validCalls) as Array<
       [keyof typeof validCalls, (typeof validCalls)[keyof typeof validCalls]]
     >) {

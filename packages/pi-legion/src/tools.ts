@@ -6,6 +6,10 @@ import {
   zodSchemaApi,
 } from "@legion/contracts";
 import {
+  COMMIT_ID_PATTERN,
+  COMMIT_ID_RULE_WORDS,
+} from "@legion/contracts/dispatch-tools-constants";
+import {
   LEGION_PHASES,
   type LegionClaimRequest,
   LegionGateRegisterRequest,
@@ -536,7 +540,9 @@ function toolSchema(pi: PiApi): unknown {
     pull_request: z
       .unknown()
       .describe(
-        'For submit_review, name a pull request with {"repo":"owner/name","number":42}. For assign_review, give only its number. The number must be a positive integer.'
+        'For submit_review, name a pull request with {"repo":"owner/name","number":42}. ' +
+          "For assign_review, give only its number. The number must be a positive integer. " +
+          `Use \`head\` for the full commit ID (${COMMIT_ID_RULE_WORDS}).`
       )
       .optional(),
     round: phaseOp.round,
@@ -957,7 +963,7 @@ export function createLegionTool(deps: {
         "- If a release or rerun reports that a write may have landed, read the child's status and decide again. It may already be `todo`.\n" +
         "\n#### Review assignment\n\n" +
         "- `assign_review (issue, repo, pull_request, head)`: Assign a pull request to the reviewer of an issue in your tree. " +
-        "Give the current full 40-character lowercase head from GitHub. Assign it before asking for the review. " +
+        `Give the current full head commit ID from GitHub (${COMMIT_ID_RULE_WORDS}). Assign it before asking for the review. ` +
         "The assigned target takes precedence even when the reviewer's task has an open pull request. " +
         "You can assign a pull request an issue already records or links. Recording or linking it later does not clear the assignment. " +
         "Use the named issue's repository. `REVIEW_REPOSITORY_MISMATCH` means a different repository. `ISSUE_OUTSIDE_TREE` means the issue is outside your tree. " +
@@ -1416,9 +1422,9 @@ export function createLegionTool(deps: {
               );
             }
             const head = requiredString(parameters, operation, "head");
-            if (!/^[0-9a-f]{40}$/.test(head)) {
+            if (!COMMIT_ID_PATTERN.test(head)) {
               throw new Error(
-                `${operation}'s head is the pull request's full 40-character lower-case head commit`
+                `${operation}'s head is the pull request's whole head commit: ${COMMIT_ID_RULE_WORDS}`
               );
             }
             await client.reviewAssign({

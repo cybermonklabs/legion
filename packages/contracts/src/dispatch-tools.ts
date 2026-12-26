@@ -40,6 +40,7 @@ import type { SchemaApi, SchemaNode, ToolArgumentsShape } from "./tool-schema";
 
 export interface DispatchToolSpec {
   readonly name: string;
+  readonly order: number;
   readonly description: string;
   readonly arguments: <E extends SchemaNode<E>>(z: SchemaApi<E>) => ToolArgumentsShape;
   readonly validation?: {
@@ -629,6 +630,9 @@ const READ_OWNER_RULE =
 const READ_MESSAGE_RULE =
   "Use message without issue, project, artifact or ref to read a conversation.";
 const READ_HISTORY_RULE = "For history, use ref to name one comment or issue message.";
+const READ_VIEWS = ["plan"] as const;
+const READ_VIEW_RULE =
+  "Use view plan with issue alone. Omit project, artifact, ref, message, history, events, all_events and as_of.";
 
 const DISPATCH_OWNER_RULES: readonly string[] = [
   DOCUMENT_OWNER_RULE,
@@ -646,12 +650,28 @@ function readProblem(value: unknown): string | undefined {
     readonly artifact?: unknown;
     readonly ref?: unknown;
     readonly history?: unknown;
+    readonly view?: unknown;
+    readonly events?: unknown;
+    readonly all_events?: unknown;
+    readonly as_of?: unknown;
   };
   const historyKept = input.history !== true || typeof input.ref === "string";
+  const viewKept =
+    input.view === undefined ||
+    (typeof input.issue === "string" &&
+      input.project === undefined &&
+      input.artifact === undefined &&
+      input.ref === undefined &&
+      input.message === undefined &&
+      input.history === undefined &&
+      input.events === undefined &&
+      input.all_events === undefined &&
+      input.as_of === undefined);
   if (typeof input.message !== "string") {
     return brokenParts([
       [readOwner.check(value), READ_OWNER_RULE],
       [historyKept, READ_HISTORY_RULE],
+      [viewKept, READ_VIEW_RULE],
     ]);
   }
   const alone =
@@ -662,14 +682,16 @@ function readProblem(value: unknown): string | undefined {
   return brokenParts([
     [alone, READ_MESSAGE_RULE],
     [historyKept, READ_HISTORY_RULE],
+    [viewKept, READ_VIEW_RULE],
   ]);
 }
 
 const readValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => readProblem(value) === undefined,
-  message: `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE}`,
+  message: `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE}`,
   refusal: (value) =>
-    readProblem(value) ?? `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE}`,
+    readProblem(value) ??
+    `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE}`,
 };
 
 const COMPONENTS_RULE = "components mode explicit names ids, and mode none names a reason.";
@@ -718,7 +740,8 @@ const SPEC_WRITING_POINTER = "Follow skill://dispatch-writing-specs when writing
 
 const CI_CHECK_RULE =
   "To derive a check result from CI, set ci_check to the job that runs the check. Set when to before_merge, supply negative_control, and omit run. " +
-  "To make a check CI-derived when it already has a result, write a new check with a new ID. " +
+  "To add or change ci_check when a result already exists, write a new check with a new ID. " +
+  "You can reuse the existing block if Dispatch recorded the result for a job it treated as absent. " +
   "Use a specific job name, not merge-bot, merge-window, ci-ok or ci-ok (<why>). An unchanged ci-ok check can stay. " +
   "These CI rules apply only to checks with ci_check. Dispatch checks them when a write adds one or changes ci_check, ci_repo, run, when or negative_control. " +
   'Set ci_repo="<owner>/<repo>" when a check applies to only one of the issue\'s pull request repositories. ' +
@@ -744,8 +767,10 @@ const PLAN_TASK_WRITE_RULES =
   PLAN_ROLE_WRITE_RULE;
 
 const CHECK_PROVED_BY_CI =
-  "A check whose ci_check names a CI check run other than merge-bot or merge-window, and that holds " +
-  "no recorded result, is proved by CI";
+  "Dispatch records your result for a check with `ci_check` only if it verifies that the named job had " +
+  "no runs or only skipped runs at the repository and commit you tested. Dispatch treats the whole-suite " +
+  "job named `ci` as absent for an individual check. For any other job, " +
+  "a counted run takes precedence there, even if Dispatch finds it after you record your result";
 
 function imagesArgument<E extends SchemaNode<E>>(z: SchemaApi<E>, owner: string): E {
   return z
@@ -1314,7 +1339,16 @@ function configProblem(value: unknown): string | undefined {
   return undefined;
 }
 
-export const dispatchToolSpecs = [
+function byOrderThenName<const T extends readonly DispatchToolSpec[]>(
+  specs: T
+): readonly T[number][] {
+  return [...specs].sort(
+    (left, right) =>
+      left.order - right.order || (left.name < right.name ? -1 : left.name > right.name ? 1 : 0)
+  );
+}
+
+export const dispatchToolSpecs = byOrderThenName([
   ...issueFieldWrites({
     ISSUE_REFERENCE,
     BOARD_NEIGHBOUR_REFUSAL,
@@ -1330,6 +1364,7 @@ export const dispatchToolSpecs = [
   }),
   {
     name: "dispatch_ask",
+    order: 600,
     example: {
       issue: "DSP-1",
       question: "Release 4.2 is due Friday. The migration still needs review. When should it ship?",
@@ -1405,6 +1440,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_edit_ask",
+    order: 700,
     example: {
       ask: "01234567-0000-4000-8000-000000000001",
       question: "The release 4.2 migration review is scheduled for Monday. When should it ship?",
@@ -1463,6 +1499,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_resolve_ask",
+    order: 800,
     example: {
       ask: "01234567-0000-4000-8000-000000000001",
       kind: "retracted",
@@ -1495,6 +1532,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_answer",
+    order: 900,
     example: {
       ask: "01234567-0000-4000-8000-000000000001",
       options: ["Ship"],
@@ -1538,6 +1576,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_resolve_comment",
+    order: 1000,
     example: { comment: "01234567-0000-4000-8000-000000000001" },
     description:
       "Pass the first comment to resolve its thread. A reply ID resolves only that reply, which reopen-comment cannot undo. " +
@@ -1550,6 +1589,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_reopen_comment",
+    order: 1100,
     example: { comment: "01234567-0000-4000-8000-000000000001" },
     description:
       "Reopen a resolved comment thread on an open issue or a project document. You need not be its author. " +
@@ -1562,6 +1602,7 @@ export const dispatchToolSpecs = [
   ...askFollowerWrites({ FOLLOW_TARGET_RULE, followTargetArguments, followTargetValidation }),
   {
     name: "dispatch_followers",
+    order: 1400,
     example: { comment: "01234567-0000-4000-8000-000000000001" },
     description:
       "List comment thread followers with --comment or issue subscribers with --issue. Choose one. " +
@@ -1583,6 +1624,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_comment",
+    order: 1500,
     example: { issue: "DSP-1", body: "Step 3 never stops retrying when the list is empty." },
     description:
       "Comment on an issue or document, or reply in a comment thread or under an ask. " +
@@ -1663,6 +1705,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_suggest",
+    order: 1600,
     example: {
       issue: "DSP-1",
       artifact: "spec",
@@ -1701,6 +1744,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_accept_suggestion",
+    order: 1700,
     example: { comment: "01234567-0000-4000-8000-000000000001" },
     description:
       "Apply the suggested replacement and resolve its thread. Dispatch saves a new document version named after the suggestion. " +
@@ -1712,6 +1756,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_reject_suggestion",
+    order: 1800,
     example: { comment: "01234567-0000-4000-8000-000000000001" },
     description:
       "Reject the suggested replacement and resolve its thread. The document keeps the original text. " +
@@ -1723,6 +1768,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_edit_comment",
+    order: 1900,
     example: {
       comment: "01234567-0000-4000-8000-000000000001",
       body: "Corrected: the retry window is 72 hours, not 24.",
@@ -1739,6 +1785,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_delete_comment",
+    order: 2000,
     example: { comment: "01234567-0000-4000-8000-000000000001" },
     description:
       "Delete a comment or suggestion you wrote, even on a closed issue. " +
@@ -1755,6 +1802,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_message",
+    order: 2100,
     example: { issue: "DSP-1", body: "Implementation started." },
     description:
       "Send a reply or completed result a person needs now, not a progress report. Use dispatch ask for an action only a person can take. " +
@@ -1798,6 +1846,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_edit_message",
+    order: 2200,
     example: {
       message: "01234567-0000-4000-8000-000000000001",
       body: "Corrected: the export runs at 02:00 UTC, not 02:00 local.",
@@ -1814,6 +1863,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_delete_message",
+    order: 2300,
     example: { message: "01234567-0000-4000-8000-000000000001" },
     description:
       "Delete an issue message you wrote, even on a closed issue. To correct the wording instead, use dispatch edit-message. " +
@@ -1827,6 +1877,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_send_to_agent",
+    order: 2400,
     example: {
       session: "01234567-0000-4000-8000-000000000001",
       body: "DSP-1: the rota is nowhere written down. Please write it up.",
@@ -1865,6 +1916,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_doc_edit",
+    order: 2500,
     example: {
       issue: "DSP-1",
       artifact: "spec",
@@ -2008,6 +2060,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_doc_read",
+    order: 2600,
     example: { issue: "DSP-1" },
     description:
       "Read a live document, an uploaded file, or a version of either. Use dispatch read for issue status, events or an individual ask. " +
@@ -2051,6 +2104,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_spec_form",
+    order: 2700,
     example: { issue: "DSP-1" },
     description:
       "Check whether the spec text meets the form required for approval. This check writes nothing. " +
@@ -2090,6 +2144,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_request_approval",
+    order: 2800,
     example: { issue: "DSP-1", summary: "A live sync replaces the nightly export." },
     description:
       "Ask a person to approve the current document version. Call once per complete revision. " +
@@ -2140,6 +2195,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_plan_approve",
+    order: 2900,
     example: { issue: "DSP-1", version: 2 },
     description:
       "Record the plan review's approval of an issue's plan at the version it reviewed. " +
@@ -2159,6 +2215,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_parent_approve",
+    order: 3000,
     example: {
       issue: "DSP-1",
       spec_version: 2,
@@ -2243,6 +2300,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_review",
+    order: 3100,
     example: { issue: "DSP-1", version: 2, verdict: "approved" },
     description:
       "Record a person's approval or request for changes. If an approval ask is open, read every document version on it before submitting a verdict. " +
@@ -2279,6 +2337,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_result",
+    order: 3200,
     dryRunHelp:
       "Print the validated arguments as JSON. For an issue result record, also ask Dispatch for the result line. Retractions and project results send nothing. No dry run records anything.",
     example: {
@@ -2300,7 +2359,9 @@ export const dispatchToolSpecs = [
       "Use the check's canonical reference if CHECK_AMBIGUOUS lists more than one document. " +
       "A versioned reference (…#b-<id>@v<N>) returns 400 UNKNOWN_CHECK if that version does not contain the check's current words. " +
       "If the words match but the block index still cannot confirm them after one retry, Dispatch returns 409 BLOCK_INDEX_OWED and records nothing. " +
-      "For CHECK_PROVED_BY_CI, read the run with `dispatch results --issue <check-owner-key>` instead. " +
+      `${CHECK_PROVED_BY_CI}. ` +
+      "For a check with ci_check, Dispatch returns 409 CHECK_PROVED_BY_CI unless it can record a result for an absent job. " +
+      "Read the run with `dispatch results --issue <check-owner-key>`. " +
       "For CHECK_CONTENDED, retry the same command. Dispatch recorded nothing. " +
       "\n\nPush the tested commit before recording the result. " +
       "Dispatch first checks known pull request heads, then the check issue's repository and other repositories with known heads for that issue. " +
@@ -2423,6 +2484,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_deploy",
+    order: 3300,
     example: {
       repo: "acme/widgets",
       program: "worker",
@@ -2457,6 +2519,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_deploys",
+    order: 3400,
     example: { repo: "acme/widgets" },
     description:
       "Read the current deployment of each program in a repository, sorted by program. " +
@@ -2478,6 +2541,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_merge_bot_shadow",
+    order: 3500,
     example: { repo: "cybermonklabs/legion", day: "2026-12-07" },
     description:
       "Compare a UTC day of proposed merge bot groups with GitHub's merge-group runs. " +
@@ -2510,6 +2574,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_merge_bot_staging",
+    order: 3600,
     example: { repo: "acme/widgets", day: "2026-12-07" },
     description:
       "Read the merge bot's stagings that started on a UTC day, oldest first. " +
@@ -2531,6 +2596,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_results",
+    order: 3700,
     example: { issue: "DSP-1" },
     description:
       "Read an issue's Verification checks or a project's spec-file results. " +
@@ -2559,6 +2625,7 @@ export const dispatchToolSpecs = [
       "The report names the deployment and explains why an excluded result does not count. " +
       "\n\nCI can prove a before_merge check only when it has a negative control and no run command. " +
       `${CHECK_PROVED_BY_CI}. Dispatch reads the named check run at each required head. ` +
+      "A result you record for an absent job counts only at the repository and commit Dispatch verified. " +
       "In event mode, Dispatch uses its CI record of GitHub events, repairs and backfills. It does not query GitHub for CI. " +
       "The same selection rule serves the results, check state and merge gate. In legacy mode, Dispatch reads CI from GitHub. " +
       "\n\nIn event mode, Dispatch's own runs and GitHub commit statuses prove no check. " +
@@ -2606,7 +2673,9 @@ export const dispatchToolSpecs = [
           `Compare against this commit alone: ${COMMIT_ID_RULE_WORDS}. This ignores branch filters and current deployments. ` +
             "For CI checks, Dispatch reads open heads or the latest merged head. It also reads the named commit if it is an open or merged head for the issue. " +
             "A check with ci_repo reads only that repository. Only runs at the named commit count. " +
-            "In event mode, runs come from Dispatch's CI record. Dispatch can still ask GitHub for missing merge times. " +
+            "In event mode, runs come from Dispatch's CI record. In legacy mode, Dispatch can list runs from GitHub. " +
+            "When no eligible pull request is open, Dispatch can ask GitHub for missing merge times to order merged heads. " +
+            "A result you record for an absent job counts only at the repository and commit Dispatch verified. " +
             "At the named commit, no_head means no eligible pull request head exists. not_derived_at means no eligible head matches the commit."
         )
         .optional(),
@@ -2638,6 +2707,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_artifact",
+    order: 3800,
     example: { issue: "DSP-1", name: "design.md", content: "# Design\n" },
     dryRunHelp:
       "Validate the arguments and print them as JSON without uploading. The local Markdown byte checks also run without Dispatch. " +
@@ -2704,6 +2774,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_artifact_delete",
+    order: 3900,
     example: { issue: "DSP-1", artifact: "design.md" },
     description:
       "Permanently remove a title-only document on an open issue before anyone writes in it. Use a person's credential. " +
@@ -2730,6 +2801,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_artifact_restore",
+    order: 4000,
     example: { issue: "DSP-1", artifact: "design.md" },
     description:
       "Dispatch does not restore documents. This command returns RESTORE_NOT_AVAILABLE for a document and writes nothing. " +
@@ -2745,6 +2817,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_artifact_rename",
+    order: 4100,
     example: { issue: "DSP-1", artifact: "plan.md", name: "Rollout plan.md" },
     description:
       "Rename an issue or project document. Its slug, references, text and role stay the same. " +
@@ -2766,6 +2839,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_read",
+    order: 4200,
     example: { issue: "DSP-1" },
     description:
       "Read an issue, a document summary, an ask, a comment thread, a message conversation or a block. Use dispatch doc-read for document text and versions. " +
@@ -2789,7 +2863,9 @@ export const dispatchToolSpecs = [
       "On DOC_SCHEMA, the document needs repair. On DOCUMENT_UNLOADABLE, ask a person whether to rebuild it. " +
       "Pictures lists embedded images newest first. Up to 8 PNG, JPEG, GIF or WebP images are shown. " +
       "Each can be at most 3,750,000 bytes, and the read shows at most 10 MiB total. " +
-      "Open pictures listed by reference with dispatch doc-read. For a picture over 3,750,000 bytes, use the printed download path with dispatch api --path.",
+      "Open pictures listed by reference with dispatch doc-read. For a picture over 3,750,000 bytes, use the printed download path with dispatch api --path. " +
+      "Use --view plan with issue alone to read every page of its Plan in place of the issue summary. " +
+      "Each task line gives the task's issue, block and text. Tasks follow the tasks they need. Each issue has a line for its start and done positions.",
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z.string().describe("Project key owning the document.").optional(),
@@ -2834,6 +2910,14 @@ export const dispatchToolSpecs = [
             "Each gives the replaced body, actor and time. A deleted post's entries omit the bodies. For older entries, use the continuation path with dispatch api --path when printed."
         )
         .optional(),
+      view: z
+        .enum(READ_VIEWS)
+        .describe(
+          "Use plan with issue alone to read its Plan and the Plans of its descendants. " +
+            "Each task appears once with its issue, after the tasks it needs. Each issue shows its start and done positions. " +
+            "The read groups and labels tasks in a cycle. Unscheduled tasks have no position."
+        )
+        .optional(),
       as_of: asOfArgument(
         z,
         "Read the item or block at that time. A historical read omits References, Coverage, the reference graph and session liveness."
@@ -2843,6 +2927,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_search",
+    order: 4300,
     example: { query: "astrolabe" },
     description:
       "Search issues, documents, comments, asks and messages before filing work or to find where something was written. Results link to each match. " +
@@ -2900,6 +2985,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_related",
+    order: 4400,
     example: { project: "CORE", title: "Retry failed webhook deliveries" },
     description:
       "Check a draft before filing it. Give its title, text or both. This check writes nothing. " +
@@ -2936,6 +3022,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_config",
+    order: 4500,
     example: { action: "get", setting: "legion-daemon", project: "CORE" },
     description:
       "Read or change Dispatch settings. Use dispatch config list, get, set or unset. " +
@@ -2971,6 +3058,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_next_issue",
+    order: 4600,
     example: { project: "CORE" },
     description:
       "List the project's ready todo issues in delivery-rank order. Take the first. " +
@@ -2985,6 +3073,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_delivery_rank",
+    order: 4700,
     example: { body: { issues: ["CORE-1", "OPS-2"] } },
     description:
       "Read delivery rank from one snapshot as JSON. " +
@@ -3061,6 +3150,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_issues",
+    order: 4800,
     example: { project: "PROJ", limit: 250, offset: 250 },
     description:
       "Without a project, list all projects' issues by board rank. With project, list that project's issues by status, then rank. Both break ties by creation time and key. " +
@@ -3123,6 +3213,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_project",
+    order: 4900,
     example: { key: "CORE", name: "Core" },
     description:
       "Create a project only when a person requests one. On PROJECT_SCOPE_DEPLOYMENT, use a credential that can write deployment settings. " +
@@ -3148,6 +3239,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_projects",
+    order: 5000,
     example: {},
     description:
       "List every Dispatch project, one per line: its key, then its name, then `proven sessions on` " +
@@ -3159,6 +3251,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_priorities",
+    order: 5100,
     example: {},
     description:
       "List all live priorities across the deployment in rank order. For each, count open issues by status, claims and open asks. " +
@@ -3178,6 +3271,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_architecture_sync",
+    order: 5200,
     example: { project: "CORE", repo: "acme/infra" },
     description:
       "Import components from a project's saved architecture sources now, rather than waiting for the five-minute schedule. " +
@@ -3205,6 +3299,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_architecture_source",
+    order: 5300,
     example: { action: "list", project: "CORE" },
     description:
       "List repositories whose .dispatch/architecture/ files define project components. Each repository has one source. " +
@@ -3218,6 +3313,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_spec_source",
+    order: 5400,
     example: { action: "list", project: "CORE" },
     description:
       "List the repositories that supply a project's approved spec files. " +
@@ -3230,6 +3326,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_open_asks",
+    order: 5500,
     example: {},
     description:
       "List open asks by whose turn it is. Each group lists higher priority first, then older asks first. " +
@@ -3251,6 +3348,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_answers",
+    order: 5600,
     example: {},
     description:
       "Read what people wrote to this session in the last 72 hours, newest first. " +
@@ -3266,6 +3364,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_whoami",
+    order: 5700,
     example: {},
     description:
       "Check which identity and permissions Dispatch sees. " +
@@ -3291,6 +3390,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_limits",
+    order: 5800,
     example: {},
     description:
       "Read the server's limits for write bodies, ask questions and options, event bodies, requests, documents and handoffs. " +
@@ -3301,6 +3401,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_api",
+    order: 5900,
     example: { path: "/api/v1/issues/DSP-1/events?limit=200" },
     description:
       "Call a Dispatch HTTP API route under /api/v1 with this session's credential. " +
@@ -3352,6 +3453,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_handoff_write",
+    order: 6000,
     example: {
       issue: "DSP-1",
       phase: "implement",
@@ -3380,6 +3482,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_handoff_read",
+    order: 6100,
     example: { issue: "DSP-1", phase: "implement" },
     description:
       "Read a handoff for one phase of an issue, even if the issue is closed. " +
@@ -3400,6 +3503,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_steps",
+    order: 6200,
     example: { issue: "DSP-1" },
     description:
       "Read an issue's planned tasks and recorded Legion runs, including on closed issues. " +
@@ -3426,6 +3530,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_plans",
+    order: 6300,
     example: { project: "INFRA" },
     description:
       "Read finished issues in a project, most recently closed first. An issue is finished when Dispatch closes it as done. " +
@@ -3459,6 +3564,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_inbox",
+    order: 6400,
     example: {},
     description:
       "Read the Dispatch Inbox for the person you act for. Use a credential with the person scope. " +
@@ -3479,6 +3585,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_lens",
+    order: 6500,
     example: {
       issue: "DSP-1",
       on: "dispatch://DSP-1/spec",
@@ -3514,6 +3621,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_finding",
+    order: 6600,
     example: {
       issue: "DSP-1",
       lens: "dispatch://lens/01234567-0000-4000-8000-000000000001",
@@ -3538,6 +3646,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_risk",
+    order: 6700,
     example: {
       issue: "DSP-1",
       lens: "dispatch://lens/01234567-0000-4000-8000-000000000001",
@@ -3572,6 +3681,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_constraint",
+    order: 6800,
     example: {
       issue: "DSP-1",
       standard: "RFC 9110",
@@ -3605,6 +3715,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_constraints",
+    order: 6900,
     example: { issue: "DSP-1" },
     description:
       "List the constraints you can see on an issue, oldest first. " +
@@ -3617,6 +3728,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_pointer",
+    order: 7000,
     example: {
       issue: "DSP-1",
       node: "dispatch://lens/01234567-0000-4000-8000-000000000001",
@@ -3664,6 +3776,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_lenses",
+    order: 7100,
     example: { on: "dispatch://DSP-1/spec" },
     description:
       "Read a node's visible lenses and their trigger chains, in the order the lenses were recorded. " +
@@ -3685,6 +3798,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_state",
+    order: 7200,
     example: {
       issue: "DSP-1",
       node: "dispatch://DSP-1/spec#b-r-cache",
@@ -3718,6 +3832,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_settle",
+    order: 7300,
     example: { issue: "DSP-1", node: "dispatch://DSP-1/spec#b-r-cache" },
     description:
       "Move one proposed node to settled under your identity. Use dispatch proposed to find candidates. " +
@@ -3738,6 +3853,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_proposed",
+    order: 7400,
     example: { issue: "DSP-1" },
     description:
       "List the issue's visible nodes in state proposed, with their addresses, kinds and text. " +
@@ -3750,6 +3866,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_premortem_convert",
+    order: 7500,
     example: {
       issue: "DSP-1",
       artifact: "premortem-md",
@@ -3808,4 +3925,4 @@ export const dispatchToolSpecs = [
     }),
     strict: true,
   },
-] as const satisfies readonly DispatchToolSpec[];
+] as const satisfies readonly DispatchToolSpec[]);

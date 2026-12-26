@@ -45,6 +45,7 @@ export const issueFieldWrites = ({
   [
     {
       name: "dispatch_issue",
+      order: 100,
       example: { project: "DSP", title: "Native workspace" },
       description:
         "Create an issue for work not yet tracked. Search with dispatch search first. Read or update an existing issue that covers the work. " +
@@ -141,6 +142,7 @@ export const issueFieldWrites = ({
     },
     {
       name: "dispatch_issue_update",
+      order: 200,
       example: {
         issue: "DSP-1",
         priority: 1,
@@ -337,6 +339,7 @@ export const issueFieldWrites = ({
     },
     {
       name: "dispatch_issue_blocker_add",
+      order: 300,
       example: { issue: "DSP-1", blocked_by: ["DSP-2"] },
       description:
         "Make an issue wait for the named issues. Concurrent writes to other links are preserved. " +
@@ -358,6 +361,7 @@ export const issueFieldWrites = ({
     },
     {
       name: "dispatch_issue_blocker_remove",
+      order: 400,
       example: { issue: "DSP-1", blocked_by: ["DSP-2"] },
       description:
         "Remove only the named blockers. Dispatch does not check whether a removed key names an issue. Concurrent writes to other links are preserved. " +
@@ -377,6 +381,7 @@ export const issueFieldWrites = ({
     },
     {
       name: "dispatch_claim",
+      order: 500,
       example: { issue: "DSP-1" },
       description:
         "Claim an issue before implementing it. Release it when you stop. " +
@@ -411,6 +416,7 @@ export const askFollowerWrites = ({
   [
     {
       name: "dispatch_follow",
+      order: 1200,
       example: { ask: "01234567-0000-4000-8000-000000000001" },
       description:
         `Follow an ask or comment thread from this session. ${FOLLOW_TARGET_RULE} ` +
@@ -428,6 +434,7 @@ export const askFollowerWrites = ({
     },
     {
       name: "dispatch_unfollow",
+      order: 1300,
       example: { comment: "01234567-0000-4000-8000-000000000001" },
       description:
         `Unfollow an ask or comment thread from this session. ${FOLLOW_TARGET_RULE} ` +

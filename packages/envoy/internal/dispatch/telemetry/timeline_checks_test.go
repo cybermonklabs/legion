@@ -533,7 +533,7 @@ func checkResultsKeepTheRowIssueFactsKeeps(t *testing.T, store *telemetrytest.St
 		return `{"result_id":"r-5-1","issue":"R-5","check_issue":"` + checkIssue + `","check_artifact_id":"a","check_block_id":"unit",` +
 			`"check_version":1,"when":"before_merge","verdict":"pass","role":"tester","commit_sha":"aaaaaaaa"}`
 	}
-	historyPair(t, store, true, 9300001, "result.recorded", "2026-12-15 10:00:00",
+	historyPair(t, store, 9300001, "result.recorded", "2026-12-15 10:00:00",
 		historyCopy{"PA", "PA-1", payload("PA-1")}, historyCopy{"PB", "PB-1", payload("PB-1")})
 	for _, statement := range referenceSQL(t, "-- (a)") {
 		if strings.HasPrefix(statement, "-- (b)\nINSERT INTO events.issue_facts ") {

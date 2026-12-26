@@ -122,8 +122,7 @@ const planReason = legionPlanReasonRules(z.string({ error: PLAN_REASON_REQUIRED 
   long: `handoff_complete's plan_reason holds at most ${PLAN_REASON_MOST} characters`,
 });
 
-const REPORT_REFUSAL =
-  'handoff_complete\'s report is the text of one JSON object, as {"head":"<the 40-character commit your work was done against>","note":"<what the next role needs>"} is';
+const REPORT_REFUSAL = `handoff_complete's report is the text of one JSON object, as {"head":"<the commit your work was done against, ${COMMIT_ID_RULE_WORDS}>","note":"<what the next role needs>"} is`;
 
 const handoffReport = legionHandoffReportRules(z.string({ error: REPORT_REFUSAL }), {
   object: REPORT_REFUSAL,
@@ -289,10 +288,7 @@ export const PhaseOpArguments = z.discriminatedUnion(
         error: "submit_review's event is approve, request_changes or comment",
       }),
       body: z.string({ error: "submit_review's body is text" }).optional(),
-      head: z
-        .string()
-        .regex(/^[0-9a-f]{40}$/)
-        .optional(),
+      head: z.string().regex(COMMIT_ID_PATTERN).optional(),
       comments: z.array(reviewComment, { error: REVIEW_COMMENT_REFUSAL }).optional(),
       pull_request: reviewedPullRequest.optional(),
     }).refine((args) => !legionReviewBodyMissing(args.event, args.body), {
@@ -405,7 +401,8 @@ export const PHASE_OP_SENTENCES = {
     "For inline `comments`, give `path`, `line` starting at 1, and `body`. Set `side` to `LEFT` or `RIGHT` if needed. " +
     "Omit `pull_request` to review your task's own pull request at `LEGION_REVIEW_HEAD`, the head set when your review pane started. " +
     "To name a pull request, give `repo` (owner/name) and `number`. You can name your task's pull request, an open linked pull request your task works on, or an assigned pull request. " +
-    "If you supply `head`, give the full 40-character lowercase commit you read. If you omit it, Legion uses the recorded head. For the reviewer, a matching assignment's head takes precedence. " +
+    `If you supply \`head\`, give the full commit ID you read (${COMMIT_ID_RULE_WORDS}). ` +
+    "If you omit it, Legion uses the recorded head. For the reviewer, a matching assignment's head takes precedence. " +
     "For the reviewer, a confirmed review at the exact assigned target and head clears the assignment, including when an identical named request returns the already recorded review. " +
     "The result gives `reviewId` and `head`. A `comment` alone does not decide a review. " +
     "When deciding a review step, submit one review per named pull request. After Legion confirms them all, call `handoff_complete` once. " +
@@ -451,7 +448,7 @@ export function legionToolDescription(host: {
     "Do not set `steps`, `owner` or `merges` on your subordinate blocks.\n\n" +
     "When you complete `planning`, `implementing`, `testing` or `reviewing`, send `report` as a string containing one JSON object. " +
     `The limit is ${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes. ` +
-    "Put the 40-character lowercase commit you worked against in `head` and add the fields your role asks for. " +
+    `Put the full commit ID you worked against in \`head\` (${COMMIT_ID_RULE_WORDS}). Add the fields your role asks for. ` +
     "In a tester's report, use the head where you tested and recorded results, or the cleanup head where you recorded reused results. Do not use a newer head you did not assess. " +
     "In that report's `implementerProof`, give `verdict` (`verified` or `rejected`) and `how`. A missing implementer pass rejects its proof, not your test result. " +
     "Use `how` to explain missing or inadequate proof. " +
@@ -749,9 +746,9 @@ export async function executePhaseOp(
       // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
       const head =
         pullRequest === undefined ? (runtime.env ?? process.env)["LEGION_REVIEW_HEAD"] : args.head;
-      if (pullRequest === undefined && (head === undefined || !/^[0-9a-f]{40}$/.test(head))) {
+      if (pullRequest === undefined && (head === undefined || !COMMIT_ID_PATTERN.test(head))) {
         throw new Error(
-          "submit_review requires LEGION_REVIEW_HEAD, the full 40-character lower-case commit your review pane read. Use the review pane that supplies legion review-read."
+          `submit_review requires LEGION_REVIEW_HEAD, the whole commit your review pane read (${COMMIT_ID_RULE_WORDS}). Use the review pane that supplies legion review-read.`
         );
       }
       return retryWhileDaemonRestarts(
