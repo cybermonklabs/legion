@@ -17,6 +17,8 @@ body: |-
   loading the root contract barrel. `dispatch-api-constants` exports
   `AGENT_INTERRUPT_NO_ANSWER_CAUSES` and `readAgentInterruptNoAnswerCause`, a synchronous reader
   that returns a known Stop cause only from an `AGENT_NO_ANSWER` response with text in `error`.
+  Its shared-fixture expectations carry the same three causes as their literal type, so each
+  expected value matches the reader's and the schema's own projection in the comparison.
 time: 2026-12-18T22:09:02Z
 custom:
   Issue: INFRA-9239
