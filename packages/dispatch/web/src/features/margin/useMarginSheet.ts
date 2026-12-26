@@ -18,6 +18,7 @@ import { writePin } from "../issue/pin-write";
 import { eventItemId } from "../issue/pins";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { useMarginDrawer } from "../issue-page/margin-slot";
+import type { IssuePageChoice } from "../issue-page/stored-choice";
 import { parseIssuePath, parseProjectPath } from "../refs/page-routes";
 import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import type { MarginComposer } from "./CommentsTab";
@@ -74,6 +75,9 @@ function focusedItemFor(
   return item === undefined ? undefined : { itemId: marginItemId(item), seq: request.seq };
 }
 
+let hostOfLastSheet: IssuePageChoice | undefined;
+let hostSwapped = false;
+
 export function useMarginSheet(
   addressActs: RefObject<AbortController | undefined>
 ): MarginSheetModel {
@@ -112,7 +116,10 @@ export function useMarginSheet(
     previousLocation.current = { address, key: locationKey };
     readerNavigation.current = false;
   });
-  const newPage = useIssuePageChoice()[0] === "outline";
+  const host = useIssuePageChoice()[0];
+  const newPage = host === "outline";
+  if (hostOfLastSheet !== undefined && hostOfLastSheet !== host) hostSwapped = true;
+  hostOfLastSheet = host;
   const issueRoute = parseIssuePath(pathname, search);
   const projectRoute = parseProjectPath(pathname, search);
   const documentRoute = projectRoute?.kind === "document" ? projectRoute : undefined;
@@ -453,7 +460,7 @@ export function useMarginSheet(
     if (pendingCompose === undefined && kept !== undefined && store.get(sendKey) === undefined) {
       store.setAside(keptKey, sendKey);
     }
-    const answersArrival = addressActs.current?.signal.aborted !== true;
+    const answersArrival = addressActs.current?.signal.aborted !== true && !hostSwapped;
     if (answersArrival && (store.get(sendKey) !== undefined || pendingCompose !== undefined)) {
       revealCompose(visibleArtifactId);
     }
@@ -471,6 +478,9 @@ export function useMarginSheet(
     threadsByKey,
     visibleArtifactId,
   ]);
+  useEffect(() => {
+    hostSwapped = false;
+  });
   const arriving = visibleArtifactId !== undefined && arrivedOn !== visibleArtifactId;
   const heldCompose = useHeldSend(
     visibleArtifactId === undefined ? undefined : marginComposeSendKey(visibleArtifactId)
