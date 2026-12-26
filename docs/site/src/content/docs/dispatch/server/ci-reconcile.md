@@ -50,10 +50,11 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Beside a listener that marks records, the heads a pass takes up therefore cost GitHub at most a whole read of each head it finds not carried and of each carried head it reads whole all the same (one a process's first pass marks from its CI rollup, one whose whole-read request stands, and one past its record's deadline: `takeUpHead`), with the installation lookup and token mint before it where the App client's cache lacks them (a read of one head, below), and a named-pull read of each stopped head (A stopped head that is current again, below), and nothing for the rest; a process's first pass also makes the startup queries and reads described below.
 
 - **A failed workflow-run listing.**
-  If that listing fails, the pass retains its check-run, suite and status writes but leaves the whole-read request pending and writes no listed-workflow mark.
+  If that listing fails during an explicitly requested whole read, the pass retains its check-run, suite and status writes but leaves the whole-read request pending and writes no listed-workflow mark.
   Both listener modes retry after 10 minutes, doubling the wait after each failed listing up to 6 hours.
   A workflow-listing failure alone, including a permission refusal or the page bound, never gives up the readable head.
   A stopped head still receives its guarded reactivation attempt before that wait; a refused clear instead keeps its existing next-pass retry.
+  An unrequested read keeps the ordinary completion and stamping conditions; its read stamp proves no missing suite fact.
 
 - **What a read of a head writes.**
   A read whose writes all succeed and create the head's CI record or change its settlement snapshot logs one INFO line, `ci reconcile repaired a head's CI record`, with `repository`, `pr` and `sha` (`noteRepair`).

@@ -677,7 +677,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 			return nil
 		}
 	}
-	if answer.workflowsUnread {
+	if head.wholeAsked && answer.workflowsUnread {
 		c.failed++
 		if head.stamped {
 			r.leaveUnread(ctx, head)
