@@ -389,7 +389,7 @@ func requireReferencedByScopeDocuments(t *testing.T, authorVisibility bool) {
 						assertReferencedByScopeJSON(t, test.name+" node", node, want)
 					}
 				}
-				if !authorVisibility {
+				if !authorVisibility || reader.who == privateAuthor {
 					want := referencedByR3(t, database.Pool, reader, query, 16, items...)
 					if !reflect.DeepEqual(joined, want.list.edges) {
 						t.Errorf("the pages differ from the whole read without hidden scope sources:%s", firstDifferingRow(joined, want.list.edges))
