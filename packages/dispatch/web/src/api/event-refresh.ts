@@ -1394,6 +1394,21 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     { queryKey: ["events", key] },
     { queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project] },
   ];
+  // A document that moves between owners leaves one list and joins another. This event names
+  // the issue it now belongs to, so without this the project's own document list keeps showing
+  // a row that has left it. The move names no version, so it is never deduplicated: it reads.
+  if (project !== undefined && event.artifact_id !== null && event.artifact_id !== undefined) {
+    const moved = event.artifact_id;
+    targets.push({
+      queryKey: projectDocumentsKey(project),
+      when: (_data, _query, client) => {
+        if (client !== undefined) {
+          void refreshProjectDocuments(client, project, documentWriteOf(event, moved));
+        }
+        return false;
+      },
+    });
+  }
   const approvalGateMoved = movesApprovalGate(event);
   if (movesInboxThreads(event, viewer)) {
     targets.push({ queryKey: myRepliesKey });

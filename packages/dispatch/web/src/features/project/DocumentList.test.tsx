@@ -940,3 +940,76 @@ test("the review's case: an inactive list records no write, because no read ran"
     "the write was recorded as carried though no read ever ran for it"
   ).toBeGreaterThanOrEqual(1);
 });
+
+test("the review's case: a removal and a late earlier response both reach the reader", async () => {
+  const live = olderDocuments();
+  const { pageOneReads, queryClient } = mountList(live);
+  await screen.findAllByRole("link", { name: /Older / });
+  const before = pageOneReads();
+  // A removal names no version, so it is never deduplicated and always reads.
+  const removal = {
+    actor: { id: "alice", kind: "user" },
+    artifact_id: "older-0",
+    created_at: "2026-02-02T00:00:00Z",
+    id: 9,
+    issue_key: null,
+    notify: false,
+    payload: { artifact: { id: "older-0", slug: "older-0" } },
+    project: "CORE",
+    seq: 9,
+    type: "artifact.removed",
+  };
+  live.splice(0, 1);
+  await act(async () => {
+    refreshQueries(queryClient, eventRefreshTargets(removal as never, "alice"));
+    await afterFrameAndTasks();
+  });
+  // An earlier write's telling arrives AFTER the removal. It must still read: nothing recorded
+  // it, and the reader's page must not be left showing the removed row.
+  await act(async () => {
+    await refreshOwnerArtifacts(
+      queryClient,
+      { project: "CORE" },
+      { artifact: "older-3", version: 1 }
+    );
+    await afterFrameAndTasks();
+  });
+  expect(
+    pageOneReads() - before,
+    "the removal and the later telling did not each reach the server"
+  ).toBeGreaterThanOrEqual(2);
+  const page = heldFirstPage(queryClient);
+  expect(page?.total, "the reader's page still counts the removed document").toBe(
+    OLDER_THAN_A_PAGE - 1
+  );
+});
+
+test("the review's case: a document moved between owners is never skipped", async () => {
+  const live = olderDocuments();
+  const { pageOneReads, queryClient } = mountList(live);
+  await screen.findAllByRole("link", { name: /Older / });
+  const before = pageOneReads();
+  // A move between owners carries no version of its own, so each telling must read.
+  const moved = {
+    actor: { id: "alice", kind: "user" },
+    artifact_id: "older-1",
+    created_at: "2026-02-03T00:00:00Z",
+    id: 11,
+    issue_key: "CORE-7",
+    notify: false,
+    payload: { artifact: { id: "older-1", issue_key: "CORE-7", slug: "older-1" } },
+    project: "CORE",
+    seq: 11,
+    type: "artifact.renamed",
+  };
+  for (let told = 0; told < 2; told += 1) {
+    await act(async () => {
+      refreshQueries(queryClient, eventRefreshTargets(moved as never, "alice"));
+      await afterFrameAndTasks();
+    });
+  }
+  expect(
+    pageOneReads() - before,
+    "a cross-owner move was skipped: it names no version, so each telling must read"
+  ).toBe(2);
+});
