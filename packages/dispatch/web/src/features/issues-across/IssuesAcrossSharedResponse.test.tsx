@@ -61,9 +61,11 @@ test("a count larger than the rows a reader may see stops the list instead of re
 /** A reader who loses access part way through keeps their own rows and is told, not shown more. */
 test("a refusal of the next page keeps the rows already read and offers the reader a retry", async () => {
   window.localStorage.setItem(ALICE_PREVIEW, "on");
+  const offsets: string[] = [];
   answerRequests(
     http.get("/api/v2/issues", ({ request }) => {
       const offset = new URL(request.url).searchParams.get("offset") ?? "";
+      offsets.push(offset);
       if (offset !== "0") {
         return Response.json({ code: "FORBIDDEN", error: "No longer a member" }, { status: 403 });
       }
@@ -78,9 +80,45 @@ test("a refusal of the next page keeps the rows already read and offers the read
     await act(async () => {
       press.click();
     });
-    expect(await screen.findByRole("button", { name: "Retry" })).toBeVisible();
-    // The reader's own rows stay, and the refusal is said once.
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(retry).toBeVisible();
+    // The rows the reader already read are still in the table, under the same summary.
     expect(screen.getByText("Showing 100 of 150 open issues in board order.")).toBeVisible();
+    expect(screen.getByRole("table").getAttribute("aria-rowcount")).toBe("101");
+    // Retry asks for the page that was refused, not for one the reader already has.
+    const asked = offsets.length;
+    await act(async () => {
+      retry.click();
+    });
+    await waitFor(() => expect(offsets.length).toBe(asked + 1));
+    expect(offsets.at(-1)).toBe("100");
+  } finally {
+    app.teardown();
+  }
+});
+
+/** A shorter last page still names every row the table holds, never the server's smaller count. */
+test("a last page that arrives with a smaller count still names every row the reader has", async () => {
+  window.localStorage.setItem(ALICE_PREVIEW, "on");
+  answerRequests(
+    http.get("/api/v2/issues", ({ request }) => {
+      const offset = new URL(request.url).searchParams.get("offset") ?? "";
+      // The second answer carries two rows and a count SMALLER than the rows already read.
+      const items = offset === "0" ? rows(1, 100) : rows(101, 2);
+      const total = offset === "0" ? 150 : 90;
+      return Response.json({ items, limit: 100, offset: Number(offset), total });
+    })
+  );
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const app = renderApp({ at: "/issues", queryClient, whoAmI: async () => named });
+  try {
+    expect(await screen.findByText("Showing 100 of 150 open issues in board order.")).toBeVisible();
+    const press = await screen.findByRole("button", { name: "Show more" });
+    await act(async () => {
+      press.click();
+    });
+    expect(await screen.findByText("102 open issues in board order.")).toBeVisible();
+    expect(screen.queryByText(/of 90/)).toBeNull();
   } finally {
     app.teardown();
   }

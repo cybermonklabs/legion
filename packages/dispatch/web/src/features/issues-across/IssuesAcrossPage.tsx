@@ -240,9 +240,11 @@ function IssuesAcross({ viewer }: { viewer: string }): ReactNode {
           onLoadMore={loadMore}
           // The server's count can include issues this reader may not see: a shared list takes
           // the rows out after counting them. While more pages are on offer the count is what the
-          // reader is walking towards; once the server has stopped answering, say only what is
-          // here, rather than a number of issues nobody can reach or name.
-          total={issues.hasNextPage ? total : Math.min(total, rows.length)}
+          // reader is walking towards. Once the server has stopped answering, the line names the
+          // rows that are here, which is never fewer than the table holds and never a number of
+          // issues nobody can reach. The answer itself still carries the server's count; only the
+          // server can keep that private.
+          total={issues.hasNextPage ? total : rows.length}
         />
       )}
     </section>
