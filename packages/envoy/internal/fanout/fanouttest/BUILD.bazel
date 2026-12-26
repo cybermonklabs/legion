@@ -181,6 +181,7 @@ go_test(
     name = "fanouttest_test",
     srcs = [
         "acquisition_evidence_test.go",
+        "acquisition_retry_evidence_test.go",
         "authority_live_test.go",
         "checkpoint_census_test.go",
         "checkpoint_frontier_evidence_test.go",
