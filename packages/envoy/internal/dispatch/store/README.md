@@ -105,7 +105,6 @@ rollback;
 Correcting the connection does not move or remove objects left by an earlier partial migration.
 `envoy-dispatch versions` (`store.CheckVersions`) judges recorded identities, not this public-schema requirement.
 It refuses a null `current_schema()` but can pass on an existing non-public schema, so check the effective schema separately.
-The census, dry run and version check strictly validate their immutable embedded migration files once per process, but read the database's recorded versions on each call.
 
 After migrations succeed, `cmd/dispatch/extension_log.go`'s `logExtensionVersions` logs `dispatch: pg_textsearch` with the default version (`offered`) and the installed version (`installed`), or `none` for an absent version.
 Migration `20261208053027_pg_textsearch` creates the extension if absent and leaves an existing installation at its current version.

@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
@@ -41,8 +43,22 @@ func checkVersions(ctx context.Context, databaseURL string, requiredOnly bool) (
 	}
 	defer conn.Close(ctx)
 	check, err := pgmigrate.CheckVersions(ctx, conn, migrations, versionTable)
-	if err != nil || !requiredOnly {
+	if err != nil {
 		return check, err
+	}
+	for _, refusalErr := range check.Refusals {
+		var refusal *pgmigrate.Refusal
+		if errors.As(refusalErr, &refusal) {
+			refusal.File.Replaces = slices.Clone(refusal.File.Replaces)
+			if refusal.File.Baseline != nil {
+				baseline := *refusal.File.Baseline
+				baseline.Covers = slices.Clone(baseline.Covers)
+				refusal.File.Baseline = &baseline
+			}
+		}
+	}
+	if !requiredOnly {
+		return check, nil
 	}
 	pending := make(map[string]bool, len(check.Pending))
 	for _, name := range check.Pending {
