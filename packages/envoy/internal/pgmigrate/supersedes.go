@@ -92,7 +92,7 @@ func supersedesLine(m Migration) int {
 
 func supersededMigration(set []Migration, identity Identity) (Migration, bool) {
 	for _, m := range set {
-		if m.Identity() == identity || slices.Contains(m.Replaces, identity) {
+		if m.Name == identity.Name || slices.ContainsFunc(m.Replaces, func(replaced Identity) bool { return replaced.Name == identity.Name }) {
 			return m, true
 		}
 	}
