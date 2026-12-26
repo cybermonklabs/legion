@@ -406,6 +406,16 @@ func Remove(ctx context.Context, run Runner, workspace Workspace, store sync.Loc
 	if _, err := guardWorkspace(workspace.Dir, workspace.Clone, false); err != nil {
 		return err
 	}
+	if workspace.TaskCopy || strings.Contains(filepath.Base(workspace.Dir), ".") {
+		if err := os.MkdirAll(filepath.Dir(workspace.Dir), 0o700); err != nil {
+			return err
+		}
+		unlock, err := lockTaskCopy(ctx, workspace.Dir, func(string) {})
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
 	aside := removingPath(workspace.Dir)
 	if err := rolefile.RemoveTree(aside); err != nil {
 		return fmt.Errorf("clear a stale removal-in-progress directory: %w", err)

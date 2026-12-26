@@ -27,10 +27,21 @@ type Copy struct {
 }
 
 func ProvisionCheckout(ctx context.Context, run Runner, req Request, target Checkout) (Copy, error) {
-	if target.CopyKey == "" || !target.hasRevision() {
-		issue, err := Provision(ctx, run, req)
+	if target.CopyKey == "" {
+		issue, err := Location(req.StateDir, req.Repo, req.Issue)
 		if err != nil {
 			return Copy{}, err
+		}
+		issue.DefaultBranch = req.DefaultBranch
+		exists, err := pathExists(issue.Dir)
+		if err != nil {
+			return Copy{}, err
+		}
+		if !exists {
+			issue, err = Provision(ctx, run, req)
+			if err != nil {
+				return Copy{}, err
+			}
 		}
 		return PrepareCheckout(ctx, run, issue, checkoutOrigin(req, issue), req.StoreLock, target, req.Log)
 	}
@@ -59,35 +70,40 @@ func checkoutOrigin(req Request, issue Workspace) ReviewOrigin {
 }
 
 func PrepareCheckout(ctx context.Context, run Runner, issue Workspace, origin ReviewOrigin, lock sync.Locker, target Checkout, log func(string)) (Copy, error) {
+	if target.CopyKey != "" {
+		return prepareSeparateCheckout(ctx, run, issue, origin, target, taskCopySeed{lock: lock}, log)
+	}
+	if _, err := guardWorkspace(issue.Dir, issue.Clone, true); err != nil {
+		return Copy{}, err
+	}
 	copy := Copy{Workspace: issue}
 	if !target.hasRevision() {
 		return copy, nil
 	}
-	if target.CopyKey == "" {
-		if lock == nil {
-			lock = CloneLock(issue.Clone)
-		}
-		held := &storeLock{locker: lock}
-		held.lock()
-		defer held.unlock()
-		if err := pinCheckout(ctx, run, issue, origin, target, &copy); err != nil {
-			return Copy{}, err
-		}
-		return copy, nil
+	if lock == nil {
+		lock = CloneLock(issue.Clone)
 	}
-	return prepareSeparateCheckout(ctx, run, issue, origin, target, taskCopySeed{lock: lock}, log)
+	held := &storeLock{locker: lock}
+	held.lock()
+	defer held.unlock()
+	if err := pinCheckout(ctx, run, issue, origin, target, &copy); err != nil {
+		return Copy{}, err
+	}
+	return copy, nil
 }
 
 func prepareSeparateCheckout(ctx context.Context, run Runner, issue Workspace, origin ReviewOrigin, target Checkout, seed taskCopySeed, log func(string)) (Copy, error) {
 	copy := Copy{Workspace: issue}
-	seed.pin = func() (string, error) {
-		if err := pinCheckout(ctx, run, issue, origin, target, &copy); err != nil {
-			return "", err
+	if target.hasRevision() {
+		seed.pin = func() (string, error) {
+			if err := pinCheckout(ctx, run, issue, origin, target, &copy); err != nil {
+				return "", err
+			}
+			if _, err := runCheckedOnClone(ctx, run, issue.Clone, "git", "import"); err != nil {
+				return "", err
+			}
+			return copy.Head, nil
 		}
-		if _, err := runCheckedOnClone(ctx, run, issue.Clone, "git", "import"); err != nil {
-			return "", err
-		}
-		return copy.Head, nil
 	}
 	placed, err := provisionTaskCopy(ctx, ctx, run, issue.Dir, keyedCopyBranch(issue, target.CopyKey), log, &seed)
 	if err != nil {

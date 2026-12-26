@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -46,24 +47,50 @@ const createdFile = "legion-created"
 
 const createdRecordLimit = 128
 
+var errInvalidCreationRecord = errors.New("invalid workspace creation record")
+
 func RecordCreated(dir string, at time.Time) error {
 	jj, err := openJJ(dir, nil)
 	if err != nil {
 		return fmt.Errorf("record the creation of workspace %s: %w", dir, err)
 	}
 	defer jj.Close()
-	file, err := rolefile.OpenRegular(int(jj.Fd()), createdFile, filepath.Join(jj.Name(), createdFile), unix.O_WRONLY|unix.O_CREAT|unix.O_TRUNC, 0o644)
-	if err != nil {
+	content := at.UTC().Format(time.RFC3339Nano) + "\n"
+	if err := writeWorkspaceRecord(jj, createdFile, content); err != nil {
 		return fmt.Errorf("record the creation of workspace %s: %w", dir, err)
 	}
-	_, err = file.WriteString(at.UTC().Format(time.RFC3339Nano) + "\n")
+	return nil
+}
+
+func writeWorkspaceRecord(jj *os.File, name, content string) error {
+	dir := int(jj.Fd())
+	mode, err := rolefile.ModeAt(dir, name)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err == nil && !mode.IsRegular() {
+		return fmt.Errorf("%s is not a regular file", filepath.Join(jj.Name(), name))
+	}
+	tmp := "." + name + "-" + rand.Text()
+	file, err := rolefile.OpenRegular(dir, tmp, filepath.Join(jj.Name(), tmp), unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rolefile.Unlinkat(dir, tmp, 0) }()
+	_, err = file.WriteString(content)
+	if err == nil {
+		err = file.Sync()
+	}
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
-		return fmt.Errorf("record the creation of workspace %s: %w", dir, err)
+		return err
 	}
-	return nil
+	if err := unix.Renameat(dir, tmp, dir, name); err != nil {
+		return err
+	}
+	return jj.Sync()
 }
 
 func Created(dir string) (at time.Time, ok bool, err error) { return created(dir, nil) }
@@ -96,7 +123,7 @@ func created(dir string, held func()) (at time.Time, ok bool, err error) {
 	}
 	at, err = time.Parse(time.RFC3339Nano, strings.TrimSpace(string(body)))
 	if err != nil {
-		return time.Time{}, false, fmt.Errorf("the creation record %s holds %q, not an RFC 3339 instant", record, body)
+		return time.Time{}, false, fmt.Errorf("the creation record %s holds %q, not an RFC 3339 instant: %w: %w", record, body, errInvalidCreationRecord, err)
 	}
 	return at, true, nil
 }

@@ -484,6 +484,9 @@ func provisionTaskCopy(ctx, checkout context.Context, run Runner, issueWorkspace
 	if err != nil {
 		return Workspace{}, err
 	}
+	if !exists && seed != nil && seed.pin == nil {
+		return Workspace{}, fmt.Errorf("the task copy %s does not exist and no revision was requested", task.Dir)
+	}
 	if canPrepare {
 		if !exists {
 			if err := seed.prepareIssue(); err != nil {
@@ -526,6 +529,9 @@ func provisionTaskCopy(ctx, checkout context.Context, run Runner, issueWorkspace
 	defer store.unlock()
 	var unfinished, marked bool
 	if exists && seed != nil {
+		if err := restoreGitWorktree(ctx, run, task, log); err != nil {
+			return Workspace{}, err
+		}
 		unfinished, err = resumeExactCheckout(ctx, run, task)
 	} else {
 		unfinished, marked, err = prepareCheckoutMarker(ctx, run, task, exists, nil)
@@ -537,8 +543,10 @@ func provisionTaskCopy(ctx, checkout context.Context, run Runner, issueWorkspace
 		exists = false
 	}
 	if exists {
-		if err := restoreGitWorktree(ctx, run, task, log); err != nil {
-			return Workspace{}, err
+		if seed == nil {
+			if err := restoreGitWorktree(ctx, run, task, log); err != nil {
+				return Workspace{}, err
+			}
 		}
 	} else if seed != nil {
 		revision, err := seed.pin()
@@ -566,7 +574,11 @@ func provisionTaskCopy(ctx, checkout context.Context, run Runner, issueWorkspace
 		}
 	}
 	if unfinished {
-		if err := finishCheckout(checkout, run, task, CheckoutTimeout, nil); err != nil {
+		finish := finishCheckout
+		if seed != nil {
+			finish = finishExactCheckout
+		}
+		if err := finish(checkout, run, task, CheckoutTimeout, nil); err != nil {
 			return Workspace{}, err
 		}
 	}
