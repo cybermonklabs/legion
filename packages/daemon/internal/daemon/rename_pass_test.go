@@ -762,7 +762,8 @@ func TestAPairWhoseReadsDoNotAnswerIsLeft(t *testing.T) {
 			github: func(t *testing.T) string {
 				return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }})
 			},
-			reason: "the name and default branch of " + renameTo + " could not be read: "},
+			reason: "GitHub's exact old name " + renameFrom + " could not be read with the implement App on " +
+				renameTo + ": GitHub answered GET /repos/" + renameFrom + " with 502:"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
