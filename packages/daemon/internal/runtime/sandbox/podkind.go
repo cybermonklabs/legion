@@ -153,7 +153,7 @@ func (r *Runtime) takeClaimSlots(ctx context.Context, l *launch) error {
 	byRole := map[claim.Role]map[claim.Agent]claim.Role{}
 	for _, c := range claims {
 		slot, ok := c.Token.Slot()
-		if _, planned := l.agentRoles[slot]; !ok || planned || c.Role == "" || c.State == supervise.StateRetired {
+		if _, planned := l.agentRoles[slot]; !ok || planned || c.Role == "" || supervise.ClaimOver(&c) {
 			continue
 		}
 		if byRole[c.Role] == nil {
@@ -456,7 +456,7 @@ func (k issuePod) launcherContainer(r *Runtime, l launch, resolved []corev1.EnvV
 }
 
 func (r *Runtime) rolesDirLauncher(k podKind, l launch, resolved []corev1.EnvVar, providersMounts, shared []corev1.VolumeMount, flags []string, extra []corev1.VolumeMount) corev1.Container {
-	roles, own := r.rolesDirLayout(l.roles, l.pool)
+	roles, own := r.rolesDirLayout(l)
 	return corev1.Container{
 		Name:  k.container(),
 		Image: r.image,
@@ -470,14 +470,30 @@ func (r *Runtime) rolesDirLauncher(k podKind, l launch, resolved []corev1.EnvVar
 	}
 }
 
-func (r *Runtime) rolesDirLayout(roles []claim.Role, written bool) (command []string, mounts []corev1.VolumeMount) {
-	command = []string{"--roles-dir", RolesDir}
-	for _, role := range roles {
+func (r *Runtime) rolesDirLayout(l launch) (command []string, mounts []corev1.VolumeMount) {
+	command = make([]string, 0, 2+2*len(l.roles))
+	command = append(command, "--roles-dir", RolesDir)
+	for _, role := range l.roles {
 		command = append(command, roleFlag, string(role))
+	}
+	if _, issue := l.kind.(issuePod); issue {
+		mounts = []corev1.VolumeMount{
+			{Name: roleRuntimeVolume, MountPath: RolesDir},
+			{Name: roleHomesVolume, MountPath: RoleHomesDir},
+		}
+		if r.agentSecrets != nil {
+			mounts = append(mounts, corev1.VolumeMount{Name: roleBrokerKeysVolume, MountPath: RolesDir + "/" + launcher.RoleBrokerKeysDir})
+		}
+		if !l.pool {
+			mounts = append(mounts, corev1.VolumeMount{Name: roleSecretsVolume, MountPath: RolesDir + "/" + launcher.RoleCredentialsDir, ReadOnly: true})
+		}
+		return command, mounts
+	}
+	for _, role := range l.roles {
 		dir := roleDir(role)
 		mounts = append(mounts,
-			corev1.VolumeMount{Name: roleVolume(claim.SlotVolumeLauncher, role), MountPath: dir + "/" + launcher.RoleLauncherDir, ReadOnly: !written},
-			corev1.VolumeMount{Name: roleVolume(claim.SlotVolumeGH, role), MountPath: dir + "/" + launcher.RoleGHDir, ReadOnly: !written},
+			corev1.VolumeMount{Name: roleVolume(claim.SlotVolumeLauncher, role), MountPath: dir + "/" + launcher.RoleLauncherDir, ReadOnly: true},
+			corev1.VolumeMount{Name: roleVolume(claim.SlotVolumeGH, role), MountPath: dir + "/" + launcher.RoleGHDir, ReadOnly: true},
 			corev1.VolumeMount{Name: roleVolume(claim.SlotVolumePrivate, role), MountPath: dir + "/" + launcher.RolePrivateDir},
 			corev1.VolumeMount{Name: roleVolume(claim.SlotVolumeState, role), MountPath: dir + "/" + launcher.RoleStateDir},
 		)
@@ -563,7 +579,9 @@ func metadataEndpointForPod(r *Runtime, kind podKind, vm *MicroVM) *MetadataEndp
 }
 
 func (issuePod) mainVolumes(r *Runtime, l launch) []corev1.Volume {
-	volumes := roleHomesVolumes()
+	volumes := append(roleHomesVolumes(), corev1.Volume{Name: roleRuntimeVolume, VolumeSource: corev1.VolumeSource{
+		EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory},
+	}})
 	if l.virtual != nil {
 		volumes = append(volumes, corev1.Volume{Name: vwsVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
 			Medium: corev1.StorageMediumMemory, SizeLimit: new(resource.MustParse("16Mi")),
@@ -574,6 +592,8 @@ func (issuePod) mainVolumes(r *Runtime, l launch) []corev1.Volume {
 			SecretName: poolSecretName(l.name), Items: []corev1.KeyToPath{{Key: LauncherTokenFile, Path: LauncherTokenFile}},
 			DefaultMode: new(int32(0o440)),
 		}}})
+	} else {
+		volumes = append(volumes, issueRoleSecrets(l))
 	}
 	if !r.testPostgres {
 		return volumes
@@ -629,6 +649,11 @@ func ghAgentEnv(l launch) []corev1.EnvVar {
 }
 
 func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox) error {
+	branches, err := r.store.RunningTaskBranches(ctx, r.project, l.spec.Issue)
+	if err != nil {
+		return err
+	}
+	l.taskBranches = branches
 	minting, cancel := call(ctx)
 	token, err := r.tokens.Token(minting, l.spec.Repository)
 	cancel()

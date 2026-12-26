@@ -127,6 +127,7 @@ The table the reader inserts into: a Null table that keeps no row, whose view wr
 
 Dispatch's event log rows: every event of an issue, a document or a project, from its outbox, one row for each Dispatch event id.
 `legion_reader` reads them through `events.dispatch_events_public`.
+The table has no version column. Until a merge folds them, it can hold two rows of one event, and the merge keeps the later insert: INFRA-979 row 63's repair of 2026-12-26 wrote a later row for 271 hand-offs (see `events.issue_facts`' `waits_for`). So a statement that copies a row's columns out of this table reads it with `FINAL`; without `FINAL` it can copy the earlier row last.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -1634,6 +1635,9 @@ A live read of one issue's segments (`issue_intervals`) takes about a second of 
 The window views (`issues_finished`, `stage_stats`, `issue_type_summaries`) are parameterized views: `issues` is a `LIKE` pattern over issue keys whose project is its prefix before the first `-` (`'ACME-%'`; a pattern with no `-` is refused), and `since` and `until` bound the window, `since` included.
 They read the stored rows of each issue's visits and segments (`events.issue_timeline_rows`, both in one row, so a figure reads them as of one moment), never the live views, because a live read recomputes every issue of the project: 797 MiB and 3.9 s for INFRA's 30 days, past `legion_dispatch_reader`'s limits of 200 MB and 5 s.
 
+**`stage_stats` and `issue_type_summaries` read, of each stored visit and segment, only the fields they count** (migration `20261225071000_stage_stats_window`): each joins those fields' subcolumns (`ARRAY JOIN visits.stage AS stage, visits.ended_at AS ended_at`), which ClickHouse reads alone, where `ARRAY JOIN visits AS v` reads every field of every element whatever fields the view names. With the whole arrays, Dispatch's board read of `stage_stats` over INFRA's 7 days grew to 192 MiB after the history loads of 2026-12-25 and failed at `legion_dispatch_reader`'s 200 MB, and `issue_type_summaries`, read next, reads the visits twice more.
+A read still grows with every visit and segment of the project's issues, at the width of the fields it names: on a local store of one project's 3,000 issues with 107,000 visits and 221,000 segments, most before the window, `stage_stats` reads 20 MB (175 MB with the whole arrays) and `issue_type_summaries` 27 MB (past 200 MB). A time bound stored in each row would not narrow it: the table is sorted by project and issue key, ClickHouse reads whole granules of 256 rows, and almost every granule holds an issue not done, whose open segment every window that ends now holds. A view that reads a few fields of a project's every visit or segment joins their subcolumns too.
+
 Every 30 seconds the refresh (`events.issue_timeline_rows_refresh`) computes again the issues whose stored row is stale, at most 2,000 a refresh, and replaces their rows.
 It reads `events.timeline_changes`, a log of each insert of a new event of an issue in the order of time, only from its mark on: the mark is a place in the log's order, `through` in the stored rows, and every row before it is done.
 An issue is stale when a row of the log from the mark on is later than 10 seconds before its stored row was computed (the margin covers an insert that landed while the refresh read), or it has no stored row; only those issues' stored rows are read, by key.
@@ -1687,15 +1691,15 @@ After Dispatch applies the migration to a store that already holds events, an ag
 ```sql
 INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)
 SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at
-FROM events.dispatch_events WHERE issue_key != '';
+FROM events.dispatch_events FINAL WHERE issue_key != '';
 
 INSERT INTO events.pull_request_credit_events (project, event_id, issued_at, payload, written_at)
 SELECT project, event_id, issued_at, payload, written_at
-FROM events.dispatch_events WHERE type = 'issue.pull_request_attribution_changed';
+FROM events.dispatch_events FINAL WHERE type = 'issue.pull_request_attribution_changed';
 
 INSERT INTO events.project_default_assignees (project, event_id, issued_at, payload, written_at)
 SELECT project, event_id, issued_at, payload, written_at
-FROM events.dispatch_events WHERE issue_key = '' AND type = 'settings.project_default_assignee.updated';
+FROM events.dispatch_events FINAL WHERE issue_key = '' AND type = 'settings.project_default_assignee.updated';
 
 INSERT INTO events.pull_request_facts (fact_key, repository, number, kind, action, received_at, payload)
 SELECT fact_key, repository, number, kind, action, received_at, payload
@@ -1779,7 +1783,7 @@ WHERE type IN ('project.created', 'project.access_changed') AND project_key != '
 -- (d)
 INSERT INTO events.project_visibility (project_key, visibility, event_id, written_at, source_rank)
 SELECT project_key, JSONExtractString(payload, 'visibility') AS visibility, event_id, now64(3, 'UTC'), 1
-FROM events.dispatch_events
+FROM events.dispatch_events FINAL
 WHERE type IN ('project.created', 'project.access_changed') AND project_key != '' AND visibility IN ('public', 'private')
     AND event_id IN (SELECT event_id FROM events.dispatch_events_history);
 ```
@@ -2483,7 +2487,7 @@ The facts of each Dispatch event of an issue that the timeline's views read, one
 | `ask_kind` | `LowCardinality(String)` | An ask's kind. |
 | `ask_state` | `LowCardinality(String)` | An ask's state; empty where the event carries none. |
 | `asked_of` | `String` | An ask's named recipient; empty for none. |
-| `waits_for` | `Array(String)` | What a hand-off waits for: its event's `waits_for` (the hand-off body's, which Dispatch carries where it is a non-empty list of texts), sorted; empty for a hand-off that names no wait and for every other event. An event stored before this column reads empty. |
+| `waits_for` | `Array(String)` | What a hand-off waits for: its event's `waits_for` (the hand-off body's, which Dispatch carries where it is a non-empty list of texts), sorted; empty for a hand-off that names no wait and for every other event. An event stored before this column reads empty. Dispatch's events carried no `waits_for` before 2026-12-24 09:10Z, so the live table's hand-offs from 2026-12-17 23:41:15Z until then had none; for the 271 of them whose hand-off names a wait, INFRA-979 row 63 wrote a later live row on 2026-12-26 that carries it, with `"waits_for_repaired_by": "INFRA-979 row 63"` in its payload and the repair's time as its `written_at`. |
 | `artifact_id` | `String` | The document an `issue.created` (its spec, `primary_artifact_id`), `artifact.created` or `artifact.version` names; empty otherwise. Added by migration `20261222063651_versions_prompts_blockers`. |
 | `artifact_name` | `String` | The document's name at an `artifact.created` or `artifact.version` (`spec.md`, `plan.md`). |
 | `artifact_role` | `LowCardinality(String)` | The part the document plays: `spec` for `issue.created` and a primary document's `artifact.created`, else the role an `artifact.created` carries or its slug names (`plan`, `verification`); empty for `artifact.version`, which carries none. |
@@ -3265,7 +3269,7 @@ The document versions read five columns this migration adds to `events.issue_fac
 ```sql
 INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)
 SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at
-FROM events.dispatch_events WHERE issue_key != '' AND type IN ('issue.created', 'artifact.created', 'artifact.version');
+FROM events.dispatch_events FINAL WHERE issue_key != '' AND type IN ('issue.created', 'artifact.created', 'artifact.version');
 
 INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, source_rank)
 SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, 0
@@ -3578,7 +3582,7 @@ They read sixteen columns this migration adds to `events.issue_facts` (`result_*
 ```sql
 INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)
 SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at
-FROM events.dispatch_events WHERE issue_key != '' AND type IN ('result.recorded', 'result.retracted', 'deploy.recorded', 'issue.deployed');
+FROM events.dispatch_events FINAL WHERE issue_key != '' AND type IN ('result.recorded', 'result.retracted', 'deploy.recorded', 'issue.deployed');
 
 INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, source_rank)
 SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, 0
