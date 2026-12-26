@@ -74,7 +74,6 @@
 ["TestAMountPointsPlaceRereadsAnEntryThatChangedUnderTheWalk"]	300
 ["TestAMultiRoleLauncherConnectsOncePerRoleWithThatRolesToken"]	300
 ["TestANewLauncherMeetingAnOlderDaemonEndsNoAgentAndKeepsItsOtherKills"]	300
-["TestANewLauncherProcessInstallsOverTheInstallItFinds"]	300
 ["TestAPanicInTheIntervalThatChangedThePeriodLeavesTheClockAtTheNewOne"]	300
 ["TestAPanicInTheListingOrAWalkMeasurementLeavesNoHandleOpen"]	300
 ["TestAPanicIsRecoveredAndThreeInARowSwitchTheTrimmerOff"]	300
@@ -108,7 +107,6 @@
 ["TestARefusalWhoseLinePanicsIsWrittenAgainAndTriesTheHeldReport"]	300
 ["TestARefusedAnswerStopsTheSweepInFlight"]	300
 ["TestARefusedAnswerSwitchesARunningTrimmerOff"]	300
-["TestARefusedLeakCheckLeavesTheDirectoryAsItWas"]	300
 ["TestARefusedProcReadOfASweepThatSendsNoReportIsCarriedIntoTheNext"]	300
 ["TestARefusedProcReadReachesTheNextReportThoughItsSweepPanicsAfterIt"]	300
 ["TestARefusedProcReadStopsTheSweepAndNamesTheProcess"]	300
@@ -303,7 +301,6 @@
 ["TestLauncherPIDOneHelper"]	300
 ["TestLauncherTermDialer"]	300
 ["TestLauncherUIDMapAdmitsTheOneUIDMapOfTheLaunchersCloneAlone"]	300
-["TestLeakCheckInstallPIDOneHelper"]	300
 ["TestMemoryGuardAndTheGitLockSweepRunOnlyInTheContainersFirstProcess"]	300
 ["TestMemoryGuardDropsTheNextOldestWhileTheOldestIsBeingWritten"]	300
 ["TestMemoryGuardEndsOnlyTheAgentOfARoleWhoseOwnAcknowledgementCarriesAgentKills"]	300
@@ -457,12 +454,10 @@
 ["TestTheGuardWalkDescendsNoDeeperThanTheWalkDepthAndTheEntryIsPassedOver"]	300
 ["TestTheGuardWalkHoldsABatchOfALevelsNamesAndNotAllOfThem"]	300
 ["TestTheGuardWalkReadsNothingThroughAChildSwappedForARelativeLinkCrossingAnAbsoluteOne"]	300
-["TestTheGuardsPrivateCopyIsMadeInTheRolesOwnPrivateDirectory"]	300
 ["TestTheGuardsReapLeavesItsChildrenToTheirWaits"]	300
 ["TestTheGuardsReapTakesAnOrphanOfAHeldChildsGroup"]	300
 ["TestTheGuardsVisibilityKeepIsInTheRolesOwnStateDirectory"]	300
 ["TestTheGuestWatchKeepsANonDumpableAgentsScore"]	300
-["TestTheHelloNamesTheLaunchersLeakCheckPin"]	300
 ["TestTheKindGuardReadsEveryEntryWithLstat"]	300
 ["TestTheLauncherHelloSaysItResumesBySession"]	300
 ["TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp"]	300
@@ -475,10 +470,6 @@
 ["TestTheLaunchersMetadataExchangeRecordsATLSHandshakeTimeout"]	300
 ["TestTheLaunchersOwnSessionConnectionsPassTheWriterCheck"]	300
 ["TestTheLaunchersWorkspaceReadReachesNoLauncherToken"]	300
-["TestTheLeakCheckInstallRecordsItsBytecodePairForTheRolesItStarts"]	300
-["TestTheLeakCheckInstallRunsTheCheckWhereNoOtherRoleReaches"]	300
-["TestTheLeakCheckInstallSurvivesPID1sReaper"]	300
-["TestTheLeakCheckInstallsVerificationIsHeldFromThePodsReaperWhileItRuns"]	300
 ["TestTheLineOfASweepTheRolesOutwroteSaysTheVolumeGrew"]	300
 ["TestTheMemoryGuardSparesTheSweepsRunningDeleter"]	300
 ["TestTheMetadataEndpointExchangesItsOwnTokenAndNeverTheWriterToken"]	300
@@ -497,7 +488,6 @@
 ["TestTheRisesAboveAHighMarkOf84AreThreeTheRoomRoundedDown"]	300
 ["TestTheRisesBeforeARecoveryAreBoundedByTheRoomAboveTheHighMark"]	300
 ["TestTheRoleNamespaceCheckRunsARoleGeneration"]	300
-["TestTheRolesOfOneContainerInstallTheCheckOnce"]	300
 ["TestTheSessionConnectionFileIsTheAgentsSpellingAndCarriesNoPassword"]	300
 ["TestTheSessionPeerCheckAdmitsTheAgentBehindAnInstalledOMPWrapper"]	300
 ["TestTheSessionPeerCheckAdmitsTheLauncherAndTheAgentAlone"]	300
@@ -506,7 +496,6 @@
 ["TestTheSessionPeerCheckRefusesAProcessThatTookTheAgentsPid"]	300
 ["TestTheSessionPeerCheckRefusesWithoutItsGenerationItsTableItsShimOrItsAgent"]	300
 ["TestTheShippedDeletersRemovalFollowsNoLinkIntoTheVolume"]	300
-["TestTheSingleRoleLauncherInstallsThePushedCheckOnce"]	300
 ["TestTheSizeWalkHoldsABatchOfALevelsNamesAndNotAllOfThem"]	300
 ["TestTheStatusPipeReadsTheWidthItCarries"]	300
 ["TestTheSweepAfterOneThatTookEveryEligibleEntryPausesTenIntervals"]	300
@@ -565,7 +554,6 @@
 ["TestTheWriterTokenIsInNoEnvironmentAndNoFileOfItsGeneration"]	300
 ["TestThreeFaultsInARowEndThePodsTrimmerForTheLifeOfTheProcess"]	300
 ["TestThreeReadingPanicsInARowSwitchTheTrimmerOffApartFromTheSweepRow"]	300
-["TestTwoCallersOfOneCheckInstallInstallItOnce"]	300
 ["TestTwoReadingPanicsAfterAReportsPanicAreCountedInTheReadingRow"]	300
 ["TestVolumeGuardNamespaceHelper"]	300
 ["TestVolumeGuardProcessHelper"]	300

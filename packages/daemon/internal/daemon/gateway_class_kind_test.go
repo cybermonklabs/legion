@@ -47,10 +47,6 @@ func writeGatewayClassKindConfig(t *testing.T, dir string, f gatewayClassKindFil
 			t.Fatal(err)
 		}
 	}
-	leakCheck, err := liveLeakCheckSetting()
-	if err != nil {
-		t.Fatal(err)
-	}
 	reservation := map[string]any{
 		"cpu": "1", "cpu_request": "100m", "memory": "1Gi", "memory_request": "256Mi",
 		"ephemeral_storage": "4Gi", "ephemeral_storage_request": "256Mi",
@@ -65,7 +61,6 @@ func writeGatewayClassKindConfig(t *testing.T, dir string, f gatewayClassKindFil
 		"nats_urls": []string{f.natsURL}, "admission_cap": 12, "admission_p0_bound": 1,
 		"worker_wakes_per_minute": 0, "worker_boot_timeout_seconds": 900, "worker_boot_registration_deadline_intervals": 4,
 		"gates":      map[string]any{"design": []string{}},
-		"leak_check": map[string]any{"repository": leakCheck.Repository.String(), "manifest_sha256": leakCheck.ManifestSHA256},
 		"projects":   map[string]any{f.project: map[string]any{}},
 		"github_apps": map[string]any{
 			"implement": map[string]string{"app_id": "1", "private_key_command": "echo placeholder-private-key"},

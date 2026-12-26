@@ -132,7 +132,7 @@ func TestTheControllerOrphanSweepLive(t *testing.T) {
 		for range listener.Events() {
 		}
 	}()
-	if r.rt, err = controllerSweepKindRuntime(ctx, cfg, listener, st, serveLiveLeakCheck(t), log, nil); err != nil {
+	if r.rt, err = controllerSweepKindRuntime(ctx, cfg, listener, st, log); err != nil {
 		t.Fatalf("the Sandbox runtime: %v", err)
 	}
 	boot, err := st.RecordBoot(ctx, cfg.Project, time.Now().UTC())

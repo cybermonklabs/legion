@@ -19,7 +19,7 @@ func stepSeen(who, file, steps string) string {
 		"\"${" + ghStepFileVar + "+, given " + ghStepFileVar + "}\" >>" + shellWord(steps) + "\n"
 }
 
-var ghStepLine = regexp.MustCompile(`^([a-z-]+): (config|help|check|visibility|rules|gh) (0|[1-9][0-9]*)$`)
+var ghStepLine = regexp.MustCompile(`^([a-z-]+): (config|help|visibility|rules|gh) (0|[1-9][0-9]*)$`)
 
 var lastStep = regexp.MustCompile(`^gh (0|[1-9][0-9]*)\n$`)
 
@@ -87,7 +87,6 @@ func TestLegionGhWritesTheStepItStarts(t *testing.T) {
 				"GH_CONFIG_DIR":        defaultDir,
 				"LEGION_GH_OWNERS_DIR": root,
 				"LEGION_GH_PATH":       stub,
-				"PUBLIC_LEAK_CHECK":    leakguardtest.Write(t, t.TempDir(), stepSeen("check", path, steps)+leakguardtest.Passes),
 				leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
 				ghStepFileVar:          value,
 			}
@@ -124,7 +123,7 @@ func TestLegionGhWritesTheStepItStarts(t *testing.T) {
 					got = append(got, seen)
 				}
 			}
-			if want := []string{"help-read: help", "check: check", "visibility-read: visibility", "call: gh"}; !slices.Equal(got, want) {
+			if want := []string{"help-read: help", "visibility-read: visibility", "call: gh"}; !slices.Equal(got, want) {
 				t.Errorf("the runs read the steps %q, want %q", got, want)
 			}
 			if content, err := os.ReadFile(path); err != nil || !lastStep.Match(content) {

@@ -247,7 +247,7 @@ func TestTheRelayStreamsUntilDisconnectOrClose(t *testing.T) {
 		kind ghCallKind
 	}{
 		{"gh", ghKindRun},
-		{"guard and shared check", ghKindGuardRead},
+		{"guard", ghKindGuardRead},
 	} {
 		for _, relayClose := range []bool{false, true} {
 			t.Run(route.name+"/relay-close="+strconv.FormatBool(relayClose), func(t *testing.T) {

@@ -22,6 +22,16 @@ func keptPodRefused(h *harness) error {
 	})
 }
 
+func launchingWrites(h *harness) []Claim {
+	var tries []Claim
+	for _, c := range h.store.history() {
+		if c.State == StateLaunching && c.Locator == nil {
+			tries = append(tries, c)
+		}
+	}
+	return tries
+}
+
 func TestALaunchRefusedForAnUnrecordedKeptPodIsChargedAndNamesThePodAndItsVolume(t *testing.T) {
 	t.Parallel()
 	limit := testLimits().LaunchFailures
@@ -68,9 +78,8 @@ func TestALaunchRefusedForAnUnrecordedKeptPodIsChargedAndNamesThePodAndItsVolume
 			t.Errorf("the claim carries cause %q and start failure %q, want %q and %q",
 				got.FailureCause, got.LastStartFailure, CauseLaunchRefused, refused.Error())
 		}
-		if got.LeakCheckCause != "" || got.Locator != nil {
-			t.Errorf("the claim carries the leak-check cause %q and the process %v, want neither: the runtime started nothing, and no leak check refused it",
-				got.LeakCheckCause, got.Locator)
+		if got.Locator != nil {
+			t.Errorf("the claim carries the process %v, want none: the runtime started nothing", got.Locator)
 		}
 	}
 }

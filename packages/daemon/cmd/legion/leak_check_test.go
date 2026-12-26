@@ -11,14 +11,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -28,14 +26,8 @@ import (
 
 const noSHA = "0000000000000000000000000000000000000000"
 
-func noSharedCheck(t *testing.T, checker string) {
+func isolatedPushPath(t *testing.T) {
 	t.Helper()
-	fixtureenv.Unset(t, "PUBLIC_LEAK_CHECK")
-	if checker == "" {
-		fixtureenv.Unset(t, leakguard.CheckerVar)
-	} else {
-		t.Setenv(leakguard.CheckerVar, checker)
-	}
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
@@ -48,8 +40,6 @@ func noSharedCheck(t *testing.T, checker string) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 }
-
-var theChecker = strings.Repeat("5e", 32)
 
 func aPushFixture(t *testing.T, message string) (dir, url, line string) {
 	t.Helper()
@@ -108,59 +98,27 @@ func says(t *testing.T, printed string, wants []string) {
 
 func TestLeakCheckPrePushRunsTheGuardOverGitsUpdateLines(t *testing.T) {
 	for _, tc := range []struct {
-		name             string
-		message          string
-		standIn, checker string
-		code             int
-		says             []string
+		name    string
+		message string
+		code    int
+		says    []string
 	}{
-		{
-			name:    "the shared check refuses the push",
-			message: "a commit of nothing in particular",
-			standIn: leakguardtest.Refuses,
-			code:    3,
-			says:    []string{"LEAK CHECK: refusing the push to origin: the shared public leak check refused it", "one of ours"},
-		},
 		{
 			name:    "the deployment's rules refuse the push",
 			message: "a commit that names " + leakguardtest.RulesHost,
-			standIn: leakguardtest.Passes,
 			code:    3,
 			says:    []string{"LEAK CHECK: refusing the push to origin: the deployment's private-name rules match it", leakguardtest.RulesHostClass},
 		},
 		{
 			name:    "a clean push",
 			message: "a commit of nothing in particular",
-			standIn: leakguardtest.Passes,
 			code:    0,
-		},
-		{
-			name:    "no shared check resolves under a deployment that names one",
-			message: "a commit of nothing in particular",
-			checker: theChecker,
-			code:    2,
-			says:    []string{"LEAK CHECK SETUP ERROR: the push to origin: the shared public leak check could not be found"},
-		},
-		{
-			name:    "no shared check under a deployment that names none",
-			message: "a commit of nothing in particular",
-			code:    0,
-		},
-		{
-			name:    "the deployment's rules refuse the push under a deployment that names no check",
-			message: "a commit that names " + leakguardtest.RulesHost,
-			code:    3,
-			says:    []string{"LEAK CHECK: refusing the push to origin: the deployment's private-name rules match it", leakguardtest.RulesHostClass},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, url, line := aGuardedPushFixture(t, tc.message)
 			t.Chdir(dir)
-			if tc.standIn == "" {
-				noSharedCheck(t, tc.checker)
-			} else {
-				t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), tc.standIn))
-			}
+			isolatedPushPath(t)
 			t.Setenv(leakguard.RulesFileVar, leakguardtest.WriteRules(t, t.TempDir()))
 			code, printed := leakCheck(t, line, "pre-push", "origin", url)
 			if code != tc.code {
@@ -209,7 +167,6 @@ func TestLeakCheckPrePushUnderTheRealGhsVariableReadsTheVisibility(t *testing.T)
 	code, printed := legionLeakCheckPrePush(t, dir, map[string]string{
 		"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
 		"PATH":              strings.Join([]string{bin, ghWrapperDir(t), os.Getenv("PATH")}, string(os.PathListSeparator)),
-		"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
 		"GH_STANDIN_RECORD": record, leakguard.RunByRealGhVar: stub,
 		leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
 		testCurlEnv:            curl.program,
@@ -256,7 +213,6 @@ func TestLeakCheckPrePushPrintsOneLineForAParentItCouldNotRead(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GH_TOKEN", token)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes))
 	t.Setenv(leakguard.RulesFileVar, leakguardtest.WriteRules(t, t.TempDir()))
 
 	code, printed := leakCheck(t, line, "pre-push", "origin", "https://github.com/acme/widgets.git")
@@ -292,7 +248,6 @@ func TestLeakCheckPrePushWithAnotherGhFirstOnPathReadsTheVisibilityWithThatGh(t 
 	curl := newFakeGitHub(t, token, printsAnswer(answer, 0))
 	code, printed := legionLeakCheckPrePush(t, dir, map[string]string{
 		"PATH": bin + ":" + os.Getenv("PATH"), "LEGION_GH_PATH": real, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
-		"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
 		"GH_STANDIN_RECORD": record, leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
 		testCurlEnv: curl.program,
 	}, line, "https://github.com/acme/widgets.git")
@@ -307,100 +262,26 @@ func TestLeakCheckPrePushWithAnotherGhFirstOnPathReadsTheVisibilityWithThatGh(t 
 	}
 }
 
-func TestASignalToLeakChecksGroupStopsTheSharedCheck(t *testing.T) {
-	t.Parallel()
-	if _, err := os.ReadFile("/proc/self/cmdline"); err != nil {
-		t.Fatalf("/proc does not answer (%v): this row reads from it whether the stand-in is still running", err)
-	}
-	dir, url, line := aGuardedPushFixture(t, "a commit of nothing in particular")
-	for _, shape := range []struct {
-		name    string
-		stdin   string
-		args    []string
-		seconds map[syscall.Signal]string
-	}{
-		{
-			name: "leak-check pre-push", stdin: line, args: []string{"leak-check", "pre-push", "origin", url},
-			seconds: map[syscall.Signal]string{syscall.SIGINT: "86393", syscall.SIGHUP: "86394"},
-		},
-		{
-			name: "leak-check text", stdin: "a title\na body of nothing in particular\n", args: []string{"leak-check", "text", "the pull request body"},
-			seconds: map[syscall.Signal]string{syscall.SIGINT: "86391", syscall.SIGHUP: "86392"},
-		},
-	} {
-		for _, tc := range []struct {
-			name   string
-			signal syscall.Signal
-		}{
-			{"SIGINT", syscall.SIGINT},
-			{"SIGHUP", syscall.SIGHUP},
-		} {
-			t.Run(shape.name+" "+tc.name, func(t *testing.T) {
-				seconds := shape.seconds[tc.signal]
-				pidFile := filepath.Join(t.TempDir(), "stand-in")
-				command := legionCommand(t, dir, map[string]string{
-					"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghroutetest.HoldsStandIn(pidFile, seconds)),
-				}, shape.args...)
-				command.Stdin = strings.NewReader(shape.stdin)
-				signalWhileHeld(t, command, "legion "+shape.name, pidFile, seconds, "the shared check", tc.signal)
-			})
-		}
-	}
-}
-
 func TestLeakCheckTextRunsTheGuardOverWhatItIsPiped(t *testing.T) {
 	const kind = "the pull request body"
 	for _, tc := range []struct {
-		name, text       string
-		standIn, checker string
-		code             int
-		says             []string
+		name, text string
+		code       int
+		says       []string
 	}{
 		{
-			name:    "the shared check refuses the text",
-			text:    "a title\na body of nothing in particular\n",
-			standIn: leakguardtest.Refuses,
-			code:    3,
-			says:    []string{"LEAK CHECK: refusing " + kind + ": the shared public leak check refused it", "one of ours"},
-		},
-		{
-			name:    "the deployment's rules refuse the text",
-			text:    "a title\na body that names " + leakguardtest.RulesHost + "\n",
-			standIn: leakguardtest.Passes,
-			code:    3,
-			says:    []string{"LEAK CHECK: refusing " + kind + ": the deployment's private-name rules match it", leakguardtest.RulesHostClass},
-		},
-		{
-			name:    "a clean text",
-			text:    "a title\na body of nothing in particular\n",
-			standIn: leakguardtest.Passes,
-			code:    0,
-		},
-		{
-			name:    "no shared check resolves under a deployment that names one",
-			text:    "a title\na body of nothing in particular\n",
-			checker: theChecker,
-			code:    2,
-			says:    []string{"LEAK CHECK SETUP ERROR: " + kind + ": the shared public leak check could not be found"},
-		},
-		{
-			name: "no shared check under a deployment that names none",
-			text: "a title\na body of nothing in particular\n",
-			code: 0,
-		},
-		{
-			name: "the deployment's rules refuse the text under a deployment that names no check",
+			name: "the deployment's rules refuse the text",
 			text: "a title\na body that names " + leakguardtest.RulesHost + "\n",
 			code: 3,
 			says: []string{"LEAK CHECK: refusing " + kind + ": the deployment's private-name rules match it", leakguardtest.RulesHostClass},
 		},
+		{
+			name: "a clean text",
+			text: "a title\na body of nothing in particular\n",
+			code: 0,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.standIn == "" {
-				noSharedCheck(t, tc.checker)
-			} else {
-				t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), tc.standIn))
-			}
 			t.Setenv(leakguard.RulesFileVar, leakguardtest.WriteRules(t, t.TempDir()))
 			code, printed := leakCheck(t, tc.text, "text", kind)
 			if code != tc.code {
@@ -415,7 +296,6 @@ func TestLeakCheckPrePushRefusalShowsMatch(t *testing.T) {
 	const line = "moved the run to " + leakguardtest.RulesHost + " this morning"
 	dir, url, update := aGuardedPushFixture(t, "a subject of no interest\n\n"+line)
 	t.Chdir(dir)
-	t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes))
 	t.Setenv(leakguard.RulesFileVar, leakguardtest.WriteRules(t, t.TempDir()))
 	code, printed := leakCheck(t, update, "pre-push", "origin", url)
 	commit := strings.Fields(update)[1][:7]
@@ -431,7 +311,6 @@ func TestLeakCheckTextRefusalShowsMatch(t *testing.T) {
 		kind = "the pull request body"
 		line = "the runner answers at " + leakguardtest.RulesHost + " today"
 	)
-	t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes))
 	t.Setenv(leakguard.RulesFileVar, leakguardtest.WriteRules(t, t.TempDir()))
 	code, printed := leakCheck(t, "a title of no interest\na first line of no interest\n"+line+"\n", "text", kind)
 	want := "LEAK CHECK: refusing " + kind + ": the deployment's private-name rules match it\n" +
@@ -445,7 +324,6 @@ func TestLeakCheckCredentialsRunsGitleaksDefaultRulesAlone(t *testing.T) {
 	sum := sha256.Sum256([]byte("a token the credentials form's test plants"))
 	token := "ghp_" + hex.EncodeToString(sum[:18])
 	const kind = "rebuilt case"
-	t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), leakguardtest.Refuses))
 	t.Setenv(leakguard.RulesFileVar, leakguardtest.WriteRules(t, t.TempDir()))
 	code, printed := leakCheck(t, "a first line of no interest\nthe token is "+token+" for now\n", "credentials", kind)
 	if want := "LEAK CHECK: refusing " + kind + ": the credential rules match it\n  line 2: github-pat\n  rules: github-pat\n"; code != 3 || printed != want {
@@ -471,14 +349,12 @@ func TestLeakCheckWithNoRuleFileRunsNoRuleSilently(t *testing.T) {
 	t.Run("pre-push", func(t *testing.T) {
 		dir, url, update := aGuardedPushFixture(t, "moved the run to "+leakguardtest.RulesHost+" this morning")
 		t.Chdir(dir)
-		t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes))
 		fixtureenv.Unset(t, leakguard.RulesFileVar)
 		if code, printed := leakCheck(t, update, "pre-push", "origin", url); code != 0 || printed != "" {
 			t.Errorf("legion leak-check pre-push with no rule file = exit %d, stderr %q; want exit 0 and nothing printed", code, printed)
 		}
 	})
 	t.Run("text", func(t *testing.T) {
-		t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes))
 		fixtureenv.Unset(t, leakguard.RulesFileVar)
 		if code, printed := leakCheck(t, "a title\nthe runner answers at "+leakguardtest.RulesHost+" today\n", "text", "the pull request body"); code != 0 || printed != "" {
 			t.Errorf("legion leak-check text with no rule file = exit %d, stderr %q; want exit 0 and nothing printed", code, printed)
@@ -521,10 +397,9 @@ func TestLeakCheckPrePushPrintsNoCredentialItsRemoteCarries(t *testing.T) {
 	remote := "https://" + token + "@github.com/" + noSuchRepo + ".git"
 	shown := redact.URLCredentials(leakguard.PushName(remote))
 	root, defaultDir := gitCredentialBundle(t)
-	refusedPush := func(t *testing.T, check, message string) (int, string) {
+	refusedPush := func(t *testing.T, message string) (int, string) {
 		dir, url, line := aGuardedPushFixture(t, message)
 		t.Chdir(dir)
-		t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), check))
 		t.Setenv(leakguard.RulesFileVar, leakguardtest.WriteRules(t, t.TempDir()))
 		return leakCheck(t, line, "pre-push", remote, url)
 	}
@@ -553,17 +428,10 @@ func TestLeakCheckPrePushPrintsNoCredentialItsRemoteCarries(t *testing.T) {
 			run:  func(t *testing.T) (int, string) { return leakCheck(t, "a b c\n", "pre-push", remote, remote) },
 		},
 		{
-			name: "the shared check refuses", code: leakguard.StatusRefused,
-			says: "LEAK CHECK: refusing " + shown + ": the shared public leak check refused it",
-			run: func(t *testing.T) (int, string) {
-				return refusedPush(t, leakguardtest.Refuses, "a commit of nothing in particular")
-			},
-		},
-		{
 			name: "the deployment's rules refuse", code: leakguard.StatusRefused,
 			says: "LEAK CHECK: refusing " + shown + ": the deployment's private-name rules match it",
 			run: func(t *testing.T) (int, string) {
-				return refusedPush(t, leakguardtest.Passes, "a commit that names "+leakguardtest.RulesHost)
+				return refusedPush(t, "a commit that names "+leakguardtest.RulesHost)
 			},
 		},
 		{
@@ -641,7 +509,6 @@ func TestLeakCheckPrePushReadsAnUnservedOwnersVisibilityWithNoCredential(t *test
 				testMainEnv: "1", "PATH": ghWrapperDir(t) + ":" + bin + ":" + os.Getenv("PATH"),
 				"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
 				"GH_TOKEN": "", "GITHUB_TOKEN": "", "GH_STANDIN_RECORD": record, "XDG_STATE_HOME": t.TempDir(),
-				"PUBLIC_LEAK_CHECK":    leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
 				leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
 			} {
 				t.Setenv(name, value)
@@ -750,35 +617,10 @@ func TestLeakCheckPrePushClearsAPushThatCanOnlyWriteToALocalPath(t *testing.T) {
 	)
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, check := range []struct {
-				name string
-				set  func(t *testing.T) string
-			}{
-				{"with no shared check under a deployment that names one", func(t *testing.T) string {
-					noSharedCheck(t, theChecker)
-					return ""
-				}},
-				{"with a stand-in check that records each run", func(t *testing.T) string {
-					record := filepath.Join(t.TempDir(), "runs")
-					t.Setenv("LEAK_CHECK_RECORD", record)
-					t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), leakguardtest.Recording(leakguardtest.Passes)))
-					return record
-				}},
-			} {
-				t.Run(check.name, func(t *testing.T) {
-					line, url := tc.push(t, t.TempDir())
-					record := check.set(t)
-					t.Setenv(leakguard.RulesFileVar, leakguardtest.WriteRules(t, t.TempDir()))
-					if code, printed := leakCheck(t, line, "pre-push", "origin", url); code != 0 || printed != "" {
-						t.Errorf("legion leak-check pre-push origin %s = exit %d, stderr %q; want exit 0 and nothing printed", url, code, printed)
-					}
-					if record == "" {
-						return
-					}
-					if ran := readRecord(t, record); ran != "" {
-						t.Errorf("the stand-in check ran: %q", ran)
-					}
-				})
+			line, url := tc.push(t, t.TempDir())
+			t.Setenv(leakguard.RulesFileVar, leakguardtest.WriteRules(t, t.TempDir()))
+			if code, printed := leakCheck(t, line, "pre-push", "origin", url); code != 0 || printed != "" {
+				t.Errorf("legion leak-check pre-push origin %s = exit %d, stderr %q; want exit 0 and nothing printed", url, code, printed)
 			}
 		})
 	}
@@ -950,19 +792,7 @@ func TestLeakCheckPrePushGuardsEveryOtherPushAsItsBaseDid(t *testing.T) {
 				set  func(t *testing.T, url string) (int, string)
 				skip bool
 			}{
-				{name: "with no shared check under a deployment that names one", set: func(t *testing.T, _ string) (int, string) {
-					noSharedCheck(t, theChecker)
-					pointer := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "public-leak-check", "path")
-					return 2, "LEAK CHECK SETUP ERROR: the push to " + remote + ": the shared public leak check could not be found: " +
-						"PUBLIC_LEAK_CHECK names none, public-leak-check.sh is on no PATH entry, and the pointer file " + pointer +
-						" could not be read: no such file or directory\n"
-				}},
-				{name: "with a stand-in check that refuses", set: func(t *testing.T, _ string) (int, string) {
-					t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), leakguardtest.Refuses))
-					return 3, "LEAK CHECK: refusing the push to " + remote + ": the shared public leak check refused it\n  LEAK CHECK: refusing: one of ours\n"
-				}},
-				{name: "with a stand-in check that passes", skip: tc.github, set: func(t *testing.T, url string) (int, string) {
-					t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes))
+				{name: "with private-name rules", skip: tc.github, set: func(t *testing.T, url string) (int, string) {
 					if tc.holdsThePush {
 						return 0, ""
 					}

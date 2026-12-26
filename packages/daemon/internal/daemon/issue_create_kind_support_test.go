@@ -204,8 +204,6 @@ func runIssueCreate(t *testing.T, in issueCreateInputs, arm issueCreateArm, use 
 	t.Cleanup(func() {
 		_ = client.CoreV1().Secrets(secret.Namespace).Delete(context.Background(), secret.Name, metav1.DeleteOptions{})
 	})
-	leakAPI := serveLiveLeakCheck(t)
-
 	var architect, implementer claim.Token
 	switch {
 	case arm.selectionOnly:
@@ -239,7 +237,7 @@ func runIssueCreate(t *testing.T, in issueCreateInputs, arm issueCreateArm, use 
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 		held func() bool) (runtime.Runtime, error) {
 		external := "tcp://" + podTCPForward(t, in.host, strings.TrimPrefix(address, "tcp://"))
-		rt, _, err := burstableLiveRuntime(ctx, r.cfg, rc, listener, leakAPI, slog.New(r.daemon), burstableLiveRepository,
+		rt, _, err := burstableLiveRuntime(ctx, r.cfg, rc, listener, slog.New(r.daemon), burstableLiveRepository,
 			func(opts *sandbox.Options) {
 				opts.Agent = nil
 				opts.Store = st

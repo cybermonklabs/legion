@@ -10,7 +10,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -53,8 +52,6 @@ const (
 	TypeWorkspaceWorkResult          = "workspace-work-result"
 	TypeLauncherMemoryKill           = "launcher_memory_kill"
 	TypeLauncherVolumeReport         = "launcher_volume_report"
-	TypeLauncherLeakCheck            = "launcher_leak_check"
-	TypeLauncherLeakCheckResult      = "launcher_leak_check_result"
 	TypeLauncherAdopt                = "launcher_adopt"
 	TypeLauncherAdoptResult          = "launcher_adopt_result"
 	TypeLauncherRefreshGitHub        = "launcher_refresh_github"
@@ -122,8 +119,6 @@ type LauncherHello struct {
 	Role               string `json:"role"`
 	PodUID             string `json:"podUid"`
 	LauncherID         string `json:"launcherId"`
-	LeakCheckTag       string `json:"leakCheckTag,omitempty"`
-	LeakCheckInstalled bool   `json:"leakCheckInstalled,omitempty"`
 	ResumesBySession   bool   `json:"resumesBySession,omitempty"`
 	ReadsWorkspace     bool   `json:"readsWorkspace,omitempty"`
 	CredentialWait     bool   `json:"credentialWait,omitempty"`
@@ -520,23 +515,6 @@ type ReadUnpushedResult struct {
 	Error              string `json:"error,omitempty"`
 }
 
-type LauncherLeakCheck struct {
-	ID      string `json:"id"`
-	Index   int    `json:"index"`
-	Count   int    `json:"count"`
-	Tag     string `json:"tag"`
-	SHA256  string `json:"sha256"`
-	Payload []byte `json:"payload"`
-}
-
-type LauncherLeakCheckResult struct {
-	ID        string `json:"id"`
-	Index     int    `json:"index"`
-	OK        bool   `json:"ok"`
-	Installed bool   `json:"installed,omitempty"`
-	Error     string `json:"error,omitempty"`
-}
-
 type RPCChunk struct {
 	ChunkID    string `json:"chunkId"`
 	Index      int    `json:"index"`
@@ -584,8 +562,6 @@ func (ReadUnpushed) FrameType() string                 { return TypeReadUnpushed
 func (ReadUnpushedResult) FrameType() string           { return TypeReadUnpushedResult }
 func (LauncherMemoryKill) FrameType() string           { return TypeLauncherMemoryKill }
 func (LauncherVolumeReport) FrameType() string         { return TypeLauncherVolumeReport }
-func (LauncherLeakCheck) FrameType() string            { return TypeLauncherLeakCheck }
-func (LauncherLeakCheckResult) FrameType() string      { return TypeLauncherLeakCheckResult }
 func (LauncherAdopt) FrameType() string                { return TypeLauncherAdopt }
 func (LauncherAdoptResult) FrameType() string          { return TypeLauncherAdoptResult }
 func (LauncherRefreshGitHub) FrameType() string        { return TypeLauncherRefreshGitHub }
@@ -757,16 +733,6 @@ func (f LauncherVolumeReport) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeLauncherVolumeReport, out)
 }
 
-func (f LauncherLeakCheck) MarshalJSON() ([]byte, error) {
-	type plain LauncherLeakCheck
-	return marshalFrame(TypeLauncherLeakCheck, plain(f))
-}
-
-func (f LauncherLeakCheckResult) MarshalJSON() ([]byte, error) {
-	type plain LauncherLeakCheckResult
-	return marshalFrame(TypeLauncherLeakCheckResult, plain(f))
-}
-
 func (f LauncherAdopt) MarshalJSON() ([]byte, error) {
 	type plain LauncherAdopt
 	return marshalFrame(TypeLauncherAdopt, plain(f))
@@ -899,86 +865,6 @@ func cutForError(value string) string {
 	return value[:64] + "…"
 }
 
-var digestShape = regexp.MustCompile(`^[0-9a-f]{64}$`)
-
-const LauncherSlicePayloadBytes = 256 << 10
-
-const MaxLauncherSequenceBytes = 64 << 20
-
-const LeakCheckTagPattern = `^leak-check-v[1-9][0-9]*$`
-
-var leakCheckTagShape = regexp.MustCompile(LeakCheckTagPattern)
-
-func ValidLeakCheckTag(tag string) bool { return leakCheckTagShape.MatchString(tag) }
-
-const maxLauncherSlices = MaxLauncherSequenceBytes / LauncherSlicePayloadBytes
-
-func (f LauncherLeakCheck) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: launcher_leak_check carries no id", ErrMalformedFrame)
-	case f.Count <= 0:
-		return fmt.Errorf("%w: launcher_leak_check count is %d", ErrMalformedFrame, f.Count)
-	case f.Count > maxLauncherSlices:
-		return fmt.Errorf("%w: launcher_leak_check count is %d, which could pass the %d bytes a sequence carries",
-			ErrMalformedFrame, f.Count, MaxLauncherSequenceBytes)
-	case f.Index < 0 || f.Index >= f.Count:
-		return fmt.Errorf("%w: launcher_leak_check index %d of %d", ErrMalformedFrame, f.Index, f.Count)
-	case !ValidLeakCheckTag(f.Tag):
-		return fmt.Errorf("%w: launcher_leak_check tag %q is not of the shape %s", ErrMalformedFrame, f.Tag, LeakCheckTagPattern)
-	case len(f.Payload) == 0:
-		return fmt.Errorf("%w: launcher_leak_check %d carries no payload", ErrMalformedFrame, f.Index)
-	case len(f.Payload) > LauncherSlicePayloadBytes:
-		return fmt.Errorf("%w: launcher_leak_check payload is %d bytes, limit %d", ErrMalformedFrame, len(f.Payload), LauncherSlicePayloadBytes)
-	case !digestShape.MatchString(f.SHA256):
-		return fmt.Errorf("%w: launcher_leak_check sha256 %q is not a hex SHA-256", ErrMalformedFrame, f.SHA256)
-	}
-	return nil
-}
-
-func (f LauncherLeakCheckResult) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: launcher_leak_check_result carries no id", ErrMalformedFrame)
-	case f.Index < 0:
-		return fmt.Errorf("%w: launcher_leak_check_result index is %d", ErrMalformedFrame, f.Index)
-	case !f.OK && f.Error == "":
-		return fmt.Errorf("%w: launcher_leak_check_result refuses without a cause", ErrMalformedFrame)
-	case !f.OK && f.Installed:
-		return fmt.Errorf("%w: launcher_leak_check_result refuses an install it says it made", ErrMalformedFrame)
-	}
-	return nil
-}
-
-func SplitLeakCheck(tag string, body []byte) ([]LauncherLeakCheck, error) {
-	switch {
-	case !ValidLeakCheckTag(tag):
-		return nil, fmt.Errorf("%w: a launcher_leak_check sequence of the tag %q, which is not of the shape %s",
-			ErrMalformedFrame, tag, LeakCheckTagPattern)
-	case len(body) == 0:
-		return nil, fmt.Errorf("%w: a launcher_leak_check sequence of %s carries no body", ErrMalformedFrame, tag)
-	case len(body) > MaxLauncherSequenceBytes:
-		return nil, fmt.Errorf("%w: a leak check body of %d bytes is over the %d a launcher_leak_check sequence carries",
-			ErrMalformedFrame, len(body), MaxLauncherSequenceBytes)
-	}
-	digest := SequenceDigest(body)
-	id := "leak-check-" + tag + "-" + digest[:12]
-	count := (len(body) + LauncherSlicePayloadBytes - 1) / LauncherSlicePayloadBytes
-	frames := make([]LauncherLeakCheck, 0, count)
-	for payload := range slices.Chunk(body, LauncherSlicePayloadBytes) {
-		frames = append(frames, LauncherLeakCheck{
-			ID: id, Index: len(frames), Count: count, Tag: tag,
-			SHA256: digest, Payload: payload,
-		})
-	}
-	return frames, nil
-}
-
-func SequenceDigest(body []byte) string {
-	sum := sha256.Sum256(body)
-	return hex.EncodeToString(sum[:])
-}
-
 func GitHubTokenDigest(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
@@ -1020,8 +906,6 @@ func (f LauncherHello) Validate() error {
 		return fmt.Errorf("%w: launcher_hello carries no podUid", ErrMalformedFrame)
 	case f.LauncherID == "":
 		return fmt.Errorf("%w: launcher_hello carries no launcherId", ErrMalformedFrame)
-	case f.LeakCheckInstalled && f.LeakCheckTag == "":
-		return fmt.Errorf("%w: launcher_hello says a leak check is installed and names no leakCheckTag", ErrMalformedFrame)
 	}
 	return nil
 }
@@ -1292,10 +1176,6 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherMemoryKill](trimmed)
 	case TypeLauncherVolumeReport:
 		return decodeInto[LauncherVolumeReport](trimmed)
-	case TypeLauncherLeakCheck:
-		return decodeInto[LauncherLeakCheck](trimmed)
-	case TypeLauncherLeakCheckResult:
-		return decodeInto[LauncherLeakCheckResult](trimmed)
 	case TypeLauncherAdopt:
 		return decodeInto[LauncherAdopt](trimmed)
 	case TypeLauncherAdoptResult:

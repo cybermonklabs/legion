@@ -30,16 +30,16 @@ import (
 )
 
 type prepushRig struct {
-	kit          *prepushKit
-	root, home   string
-	setup        fixturegit.Runner
-	daemon       *fixturegit.GitDaemon
-	q, qURL      string
-	main         []string
-	rules, check string
-	standIn      map[string]string
-	pairs        [][2]string
-	pushes       int
+	kit        *prepushKit
+	root, home string
+	setup      fixturegit.Runner
+	daemon     *fixturegit.GitDaemon
+	q, qURL    string
+	main       []string
+	rules      string
+	standIn    map[string]string
+	pairs      [][2]string
+	pushes     int
 }
 
 func newPrepushRig(t *testing.T, kit *prepushKit) *prepushRig {
@@ -66,7 +66,6 @@ func newPrepushRig(t *testing.T, kit *prepushKit) *prepushRig {
 	r.git(t, r.q, "update-ref", "refs/heads/main", parent)
 	kit.trust(t, r.qURL)
 	r.rules = leakguardtest.WriteRules(t, root)
-	r.check = leakguardtest.Write(t, root, prepushCheck)
 	return r
 }
 
@@ -243,7 +242,6 @@ type prepushResult struct {
 	env            map[string]string
 	runs           []standInRun
 	sentinel       bool
-	lines          string
 	programs       []prepushExec
 	took           time.Duration
 	started, ended time.Time
@@ -304,7 +302,6 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 	mark := res.dir
 	t.Cleanup(func() { killMarked(t, mark) })
 	standIn := filepath.Join(res.dir, "stand-in")
-	lines := filepath.Join(res.dir, "update-lines")
 	env := r.environment(t, kit, res.dir, p)
 	res.env = map[string]string{}
 	for _, entry := range env {
@@ -433,11 +430,6 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 	res.runs = standInRuns(t, standIn)
 	if _, err := os.Stat(filepath.Join(standIn, "sentinel")); err == nil {
 		res.sentinel = true
-	} else if !errors.Is(err, os.ErrNotExist) {
-		t.Fatal(err)
-	}
-	if read, err := os.ReadFile(lines); err == nil {
-		res.lines = string(read)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
@@ -604,7 +596,6 @@ func (r *prepushRig) environment(t *testing.T, kit *prepushKit, dir string, p pr
 	env = append(env,
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_ALLOW_PROTOCOL="+protocols,
-		leakguard.CheckVar+"="+r.check, prepushCheckLog+"="+filepath.Join(dir, "update-lines"),
 		leakguard.RulesFileVar+"="+r.rules,
 		prepushStandInLog+"="+filepath.Join(dir, "stand-in"),
 		prepushPushMark+"="+dir,
@@ -780,18 +771,6 @@ func (c prepushClient) deleteBookmark(t *testing.T, r *prepushRig, repo, name st
 	t.Helper()
 	if c == jjClient {
 		r.jj(t, repo, "bookmark", "delete", name)
-	}
-}
-
-func (c prepushClient) line(name, local, remote string) string {
-	ref := "refs/heads/" + name
-	switch {
-	case local == prepushZero:
-		return "(delete) " + prepushZero + " " + ref + " " + remote + "\n"
-	case c == gitClient:
-		return ref + " " + local + " " + ref + " " + remote + "\n"
-	default:
-		return local + " " + local + " " + ref + " " + remote + "\n"
 	}
 }
 

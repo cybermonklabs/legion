@@ -249,7 +249,6 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		ProbeInterval:           cfg.ProbeInterval,
 		ProviderEnvDir:          providerEnvDir,
 		RoleConfigFiles:         cfg.RoleConfigFiles,
-		LeakCheckManifestSHA256: cfg.LeakCheck.ManifestSHA256,
 		PaneUser:                reads.pane,
 		TmuxPath:                reads.tmuxPath,
 		Environ:                 reads.environ,

@@ -59,7 +59,6 @@ func TestTheVisibilityOfAnOwnerLegionGhDoesNotServeIsReadWithNoCredential(t *tes
 			writeProgram(t, bin, "git", recordsItsCall(record)+tc.git)
 			var sources []VisibilitySource
 			guard := New(Options{
-				Check:        leakguardtest.Write(t, t.TempDir(), passes),
 				RoleState:    t.TempDir(),
 				OnVisibility: func(source VisibilitySource) { sources = append(sources, source) },
 				Env:          withRules(t, append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir(), "LEGION_GH_OWNERS_DIR="+owners)),
@@ -187,7 +186,6 @@ func TestTheVisibilityOfAnOwnerLegionGhServesIsReadAsBefore(t *testing.T) {
 			writeProgram(t, bin, "git", recordsItsCall(record)+answersTheRefs)
 			var sources []VisibilitySource
 			guard := New(Options{
-				Check:        leakguardtest.Write(t, t.TempDir(), passes),
 				RoleState:    t.TempDir(),
 				OnVisibility: func(source VisibilitySource) { sources = append(sources, source) },
 				Env:          withRules(t, append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir(), "LEGION_GH_OWNERS_DIR="+t.TempDir())),

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,12 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/ghroute"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -94,13 +88,10 @@ runtime:
 
 type burstableLiveRuntimeOption func(*sandbox.Options)
 
-func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Config, listener *stream.Listener, leakCheckAPI string, log *slog.Logger, cache ghrepo.Repository, options ...burstableLiveRuntimeOption) (*sandbox.Runtime, sandbox.Options, error) {
+func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Config, listener *stream.Listener, log *slog.Logger, cache ghrepo.Repository, options ...burstableLiveRuntimeOption) (*sandbox.Runtime, sandbox.Options, error) {
 	k := *cfg.Runtime.Kubernetes
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
-		return nil, sandbox.Options{}, err
-	}
-	if cfg.LeakCheck, err = liveLeakCheckSetting(); err != nil {
 		return nil, sandbox.Options{}, err
 	}
 	opts, err := rigSandboxOptions(cfg, k, project, lookup(nil), log)
@@ -129,7 +120,6 @@ func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Confi
 	opts.GitHubDirs = func(ghrepo.Repository, []appauth.AppRole) []string { return nil }
 	opts.CacheRepositories = func() []ghrepo.Repository { return []ghrepo.Repository{cache} }
 	opts.Agent = burstableLiveStub
-	opts.LeakCheck = leakCheckSource(outboxTokens{}, leakCheckAPI, opts.LeakCheckSetting)
 	for _, option := range options {
 		option(&opts)
 	}
@@ -139,52 +129,6 @@ func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Confi
 	}
 	listener.SetLauncherResolver(rt.LauncherResolver())
 	return rt, opts, nil
-}
-
-func serveLiveLeakCheck(t *testing.T) string {
-	t.Helper()
-	setting, err := liveLeakCheckSetting()
-	if err != nil {
-		t.Fatal(err)
-	}
-	lease, err := outboxTokens{}.ReadToken(context.Background(), appauth.Implement, setting.Repository.Owner())
-	if err != nil {
-		t.Fatal(err)
-	}
-	tarball := leakguardtest.GitHubTarball(t, liveLeakCheckMembers())
-	route := "/repos/" + setting.Repository.String() + "/tarball/"
-	return githubtest.Server(t, githubtest.Spec{Token: lease.Token, Handle: func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, route) {
-			githubtest.Unexpected(t, w, r)
-			return
-		}
-		_, _ = w.Write(tarball)
-	}})
-}
-
-func liveLeakCheckMembers() map[string]leakguardtest.Member {
-	return map[string]leakguardtest.Member{
-		leakguardtest.CheckName:    {Body: "#!/bin/sh\n" + leakguardtest.AnswersHelp(os.DevNull), Mode: 0o755},
-		leakguardtest.ProgramName:  {Body: leakguardtest.Program, Mode: 0o644},
-		leakguardtest.ReadmeName:   {Body: leakguardtest.Readme, Mode: 0o644},
-		leakguardtest.MustPassName: {Body: leakguardtest.MustPass, Mode: 0o644},
-		"gitleaks.toml":            {Body: "# stand-in scanner config\n", Mode: 0o644},
-	}
-}
-
-func liveLeakCheckSetting() (leakguard.Setting, error) {
-	members := liveLeakCheckMembers()
-	digest, err := leakguard.Manifest(ghroute.ReadsProvenCheckTag, func(name string) ([]byte, error) {
-		member, ok := members[name]
-		if !ok {
-			return nil, os.ErrNotExist
-		}
-		return []byte(member.Body), nil
-	})
-	if err != nil {
-		return leakguard.Setting{}, fmt.Errorf("the stand-in check's manifest digest: %w", err)
-	}
-	return leakguard.Setting{Repository: leakCheckSetting.Repository, ManifestSHA256: digest}, nil
 }
 
 const liveSessionDSN = "postgres://legion:not-a-secret@sessions.internal.example:5432/sessions"
@@ -270,26 +214,4 @@ type publicCloneTokens struct{}
 
 func (publicCloneTokens) Token(context.Context, ghrepo.Repository) (string, error) {
 	return "public-repository-needs-no-token", nil
-}
-
-func TestBurstableKindLeakCheckInstalls(t *testing.T) {
-	t.Parallel()
-	setting, err := liveLeakCheckSetting()
-	if err != nil {
-		t.Fatal(err)
-	}
-	reader := leakCheckSource(outboxTokens{}, serveLiveLeakCheck(t), setting)
-	ctx := context.Background()
-	served, err := reader.Get(ctx, ghroute.ReadsProvenCheckTag)
-	if err != nil {
-		t.Fatalf("the runtime's read of the stand-in check: %v", err)
-	}
-	dir := filepath.Join(t.TempDir(), "leak-check")
-	if _, err := leakguard.InstallServed(ctx, leakguard.ServedInstall{Dir: dir, BuildDir: t.TempDir(), Tag: served.Tag, Body: served.Body, Start: procgroup.NoReaper}); err != nil {
-		t.Fatalf("the launcher's install of the stand-in check: %v", err)
-	}
-	env := []string{leakguard.TagVariable + "=" + ghroute.ReadsProvenCheckTag, leakguard.CheckerVar + "=" + setting.ManifestSHA256}
-	if installed, err := leakguard.Installed(env, dir); err != nil || installed == "" {
-		t.Fatalf("the install at %s reads back as %q, %v; want the check at %s under the manifest digest %s", dir, installed, err, ghroute.ReadsProvenCheckTag, setting.ManifestSHA256)
-	}
 }

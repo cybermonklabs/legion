@@ -1,8 +1,6 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"crypto/x509"
 	"encoding/pem"
 	"net/http"
@@ -19,9 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
-	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -148,8 +144,7 @@ func TestUnderTheAirlockTheGuardsVisibilityReadTakesTheRoutedDirectoryInPlaceOfA
 		app         = "legion-tester"
 	)
 	stub := filepath.Join(t.TempDir(), "gh")
-	record := filepath.Join(t.TempDir(), "env")
-	if err := execfile.Write(stub, []byte("#!/bin/sh\nenv > "+shellprefix.Literal(record)+"\n"), 0o700); err != nil {
+	if err := execfile.Write(stub, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	base := []string{
@@ -174,47 +169,33 @@ func TestUnderTheAirlockTheGuardsVisibilityReadTakesTheRoutedDirectoryInPlaceOfA
 		}
 	}
 	for _, tc := range []struct {
-		name           string
-		extra          []string
-		lookup, direct bool
-		want           map[string]string
+		name   string
+		extra  []string
+		direct bool
+		want   map[string]string
 	}{
 		{name: "a placeholder in GH_TOKEN", extra: []string{"GH_TOKEN=" + placeholder}, want: pods, direct: true},
 		{name: "a placeholder in GITHUB_TOKEN alone", extra: []string{"GITHUB_TOKEN=" + placeholder}, want: pods, direct: true},
 		{name: "a placeholder in GH_TOKEN and a token in GITHUB_TOKEN", extra: []string{"GH_TOKEN=" + placeholder, "GITHUB_TOKEN=" + callers}, want: pods, direct: true},
 		{name: "a token in GH_TOKEN that is no placeholder", extra: []string{"GH_TOKEN=" + callers}, want: caller(callers, "unset")},
 		{name: "a token in GH_TOKEN and a placeholder in GITHUB_TOKEN", extra: []string{"GH_TOKEN=" + callers, "GITHUB_TOKEN=" + placeholder}, want: caller(callers, placeholder)},
-		{name: "the shared check's fork-parent lookup under a placeholder in GH_TOKEN", extra: []string{"GH_TOKEN=" + placeholder}, lookup: true, want: caller(placeholder, "unset")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			environ := slices.Concat(base, tc.extra)
 			call := ghCallForTest(t, clicmd.EnvironmentOf(environ))
-			var handed map[string]string
-			if tc.lookup {
-				var stdout, stderr bytes.Buffer
-				if code := answerParentLookup(context.Background(), time.Now(), environ, "/invented/wrapper/gh", leakguard.ParentLookupArgs(repo.String()), repo, &stdout, &stderr, call); code != 0 {
-					t.Fatalf("answerParentLookup = exit %d, stderr %q; want exit 0", code, stderr.String())
-				}
-				printed, err := os.ReadFile(record)
-				if err != nil {
-					t.Fatal(err)
-				}
-				handed = clicmd.EnvironmentOf(strings.Split(strings.TrimSuffix(string(printed), "\n"), "\n"))
-			} else {
-				read, err := ghVisibilityReadChild(environ, "/invented/wrapper/gh", repo, call.relays)
-				if err != nil {
-					t.Fatalf("ghVisibilityReadChild refused the read: %v", err)
-				}
-				call.guardReads(repo, read.Env)
-				handed = clicmd.EnvironmentOf(read.Env)
-				wantRepository, wantOwner, wantApp := "", "", ""
-				if tc.direct {
-					wantRepository, wantOwner, wantApp = repo.String(), "sjawhar", app
-				}
-				if call.repository != wantRepository || call.owner != wantOwner || call.appSlug != wantApp {
-					t.Errorf("the read's record names %q of %q and the app %q, want %q of %q and the app %q",
-						call.repository, call.owner, call.appSlug, wantRepository, wantOwner, wantApp)
-				}
+			read, err := ghVisibilityReadChild(environ, "/invented/wrapper/gh", repo, call.relays)
+			if err != nil {
+				t.Fatalf("ghVisibilityReadChild refused the read: %v", err)
+			}
+			call.guardReads(repo, read.Env)
+			handed := clicmd.EnvironmentOf(read.Env)
+			wantRepository, wantOwner, wantApp := "", "", ""
+			if tc.direct {
+				wantRepository, wantOwner, wantApp = repo.String(), "sjawhar", app
+			}
+			if call.repository != wantRepository || call.owner != wantOwner || call.appSlug != wantApp {
+				t.Errorf("the read's record names %q of %q and the app %q, want %q of %q and the app %q",
+					call.repository, call.owner, call.appSlug, wantRepository, wantOwner, wantApp)
 			}
 			for _, want := range []map[string]string{always, tc.want} {
 				for name, want := range want {

@@ -147,18 +147,12 @@ func TestPushStepSkipsADeletion(t *testing.T) {
 			if len(res.runs) > 0 {
 				t.Errorf("the stand-in ran %d times for a deletion alone, want none", len(res.runs))
 			}
-			if want := client.line("f-gone", prepushZero, landed); res.lines != want {
-				t.Errorf("the leak check read the update lines %q, want git's %q", res.lines, want)
-			}
 		})
 		t.Run("a deletion beside a clean ref", func(t *testing.T) {
 			client.deleteBookmark(t, r, repo, "g-gone")
 			res := r.push(t, repo, prepushPush{args: client.push(":g-gone", "g-new")})
 			r.landed(t, res, r.q, "g-gone", "", "g-new", clean)
 			r.checkRuns(t, repo, res, clean)
-			if want := client.line("g-gone", prepushZero, landed) + client.line("g-new", clean, prepushZero); res.lines != want {
-				t.Errorf("the leak check read the update lines %q, want git's %q", res.lines, want)
-			}
 		})
 	})
 }
@@ -186,9 +180,6 @@ func TestPushStepRunsNothingWhenTheLeakCheckRefuses(t *testing.T) {
 			noStep(t, res)
 			if after := r.refs(t, r.q); after != before {
 				t.Errorf("Q's refs moved from\n%s\nto\n%s\nfor a refused push", before, after)
-			}
-			if want := client.line("h1", first, prepushZero) + client.line("h2", second, prepushZero); res.lines != want {
-				t.Errorf("the leak check read the update lines %q, want git's %q", res.lines, want)
 			}
 		}
 		res := r.push(t, repo, prepushPush{args: client.push("h1", "h2"), record: true})
@@ -722,9 +713,6 @@ func TestPushStepChecksAnExplicitGitHubPushURLUnderARoute(t *testing.T) {
 		saysLine(t, res, "prepush "+clean+": pass")
 		r.checkWorktrees(t, repo, res, []string{clean})
 		r.sawNoRoute(t, res)
-		if want := client.line("pushurl", clean, prepushZero); res.lines != want {
-			t.Errorf("the leak check read the update lines %q, want git's %q", res.lines, want)
-		}
 		if after := r.refs(t, route.cached); after != cached {
 			t.Errorf("the cache's refs moved from\n%s\nto\n%s\nfor a push to G's push URL", cached, after)
 		}

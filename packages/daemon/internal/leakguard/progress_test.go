@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -83,7 +82,7 @@ func TestAPushReadInABloblessCloneFetchesWhatItLacksFromItsPromisor(t *testing.T
 	t.Parallel()
 	fixture, req, parentFile := bloblessPush(t, "one\n")
 	log := recordingPromisor(t, fixture, req.Dir)
-	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+	guard := guardWith(t, Public)
 	wantReport(t, guard.Push(bound(t), req), heldReport)
 	if countLines(t, log) == 0 {
 		t.Error("the read of the push never ran the promisor's upload-pack, so it fetched nothing")
@@ -103,7 +102,7 @@ func TestACommitsIdentityReadInABloblessCloneFetchesNoFile(t *testing.T) {
 	edited := strings.Replace(text.String(), "line 7\n", "line seven\n", 1)
 	head := commitOver(t, fixture, repo, base, "moved.md", edited, "notes moved")
 	log := recordingPromisor(t, fixture, repo)
-	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+	guard := guardWith(t, Public)
 	fields, err := guard.commitFields(bound(t), repo, head)
 	if err != nil {
 		t.Fatal(err)
@@ -142,7 +141,7 @@ exec 3>&1
 done
 date +%%s%%N >> %[1]s
 `, shQuote(times), shQuote(uploadPack(fixture, req.Dir))))
-	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+	guard := guardWith(t, Public)
 	guard.pushReadStallBound = stall
 	wantReport(t, guard.Push(testwait.Context(t), req), heldReport)
 	text, err := os.ReadFile(times)
@@ -170,10 +169,9 @@ func TestAPushReadWhosePromisorNeverAnswersIsRefusedAtTheStallBound(t *testing.T
 		name       string
 		failsFirst bool
 		read       func(req PushRequest) string
-		check      bool
 	}{
 		{name: "the batch fetch", read: func(PushRequest) string { return "from origin: git fetch ran " }},
-		{name: "the read of the records", failsFirst: true, check: true, read: func(req PushRequest) string {
+		{name: "the read of the records", failsFirst: true, read: func(req PushRequest) string {
 			return "the parent of commit " + short(req.Updates[0].LocalSHA) + "'s file notes.md could not be read: git cat-file ran "
 		}},
 	} {
@@ -181,13 +179,13 @@ func TestAPushReadWhosePromisorNeverAnswersIsRefusedAtTheStallBound(t *testing.T
 			t.Parallel()
 			fixture, req, _ := bloblessPush(t, "one\n")
 			dir := t.TempDir()
-			pids, called, checked := filepath.Join(dir, "sleep"), filepath.Join(dir, "called"), filepath.Join(dir, "checked")
+			pids, called := filepath.Join(dir, "sleep"), filepath.Join(dir, "called")
 			hangs := "sleep 86400 &\necho $! >" + shQuote(pids) + "\nwait\n"
 			if row.failsFirst {
 				hangs = "if [ ! -e " + shQuote(called) + " ]; then : >" + shQuote(called) + "; exit 1; fi\n" + hangs
 			}
 			promisorThrough(t, fixture, req.Dir, hangs)
-			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), ": >"+shQuote(checked)+"\n"+passes), Public)
+			guard := guardWith(t, Public)
 			guard.pushReadStallBound = stall
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			t.Cleanup(cancel)
@@ -207,9 +205,6 @@ func TestAPushReadWhosePromisorNeverAnswersIsRefusedAtTheStallBound(t *testing.T
 			stop := " and was stopped after " + spoken(stall) + " with no answer"
 			if !strings.HasPrefix(said, stalled+row.read(req)) || !strings.HasSuffix(said, stop) {
 				t.Errorf("the setup failure says %q, want %q, then the git that waited, %q, its time, and %q", failed.Error(), stalled, row.read(req), stop)
-			}
-			if _, statErr := os.Stat(checked); (statErr == nil) != row.check {
-				t.Errorf("the shared check ran: %v, want %v", statErr == nil, row.check)
 			}
 			if took := returned.Sub(began); took < stall {
 				t.Errorf("the push returned %s after it started, sooner than the stall bound of %s", took.Round(time.Millisecond), stall)
@@ -258,7 +253,7 @@ func TestAStallNamesThePromisorRemotesGitFetchesFrom(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+	guard := guardWith(t, Public)
 	const stall = 2 * time.Minute
 	for _, row := range []struct {
 		repo, want string

@@ -793,36 +793,6 @@ func TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns(t *testing.T) {
 	})
 }
 
-func TestRunLogsTheLeakCheckLineAtBoot(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name                      string
-		setting                   leakguard.Setting
-		notConfigured, configured int
-	}{
-		{name: "no shared leak check", notConfigured: 1},
-		{name: "the deployment's check", setting: leakCheckSetting, configured: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := testConfig(t)
-			cfg.LeakCheck = tc.setting
-			o := fakeRuntime(fake.NewRuntime(), &built{})
-			o.listen = nil
-			var logged strings.Builder
-			if err := run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logged, nil)), bootEnviron(cfg, o)); err == nil {
-				t.Fatal("run returned no error although another listener held its port")
-			}
-			named := `"repository":"` + tc.setting.Repository.String() + `","manifest_sha256":"` + tc.setting.ManifestSHA256 + `"`
-			if got := strings.Count(logged.String(), leakCheckNotConfigured); got != tc.notConfigured {
-				t.Fatalf("the boot logged the not-configured line %d times, want %d; log:\n%s", got, tc.notConfigured, logged.String())
-			}
-			if got := strings.Count(logged.String(), leakCheckConfigured+`",`+named); got != tc.configured {
-				t.Fatalf("the boot logged the configured line naming %s %d times, want %d; log:\n%s", named, got, tc.configured, logged.String())
-			}
-		})
-	}
-}
-
 func TestRunLogsItsConsumerNamingModeBeforeAnyNATSConnect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

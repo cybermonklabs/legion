@@ -40,7 +40,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -1978,21 +1977,6 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 	if err := testexec.WriteFile(realGH, []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if found, err := exec.LookPath(leakguardtest.CheckName); err == nil {
-		t.Fatalf("this machine carries %s at %s, on the PATH the daemon is given: the daemon would resolve that one before the pointer file", leakguardtest.CheckName, found)
-	}
-	data := filepath.Join(t.TempDir(), ".local", "share", "public-leak-check")
-	if err := os.MkdirAll(data, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	check := leakguardtest.Write(t, data, leakguardtest.Passes)
-	config := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(config, "public-leak-check"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(config, "public-leak-check", "path"), []byte(check+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	decoy := t.TempDir()
 	for _, name := range []string{"legion", "gh"} {
 		if err := testexec.WriteFile(filepath.Join(decoy, name), []byte("#!/bin/sh\necho decoy-"+name+"\n"), 0o755); err != nil {
@@ -2001,7 +1985,6 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 	}
 	r := newRig(t, func(o *Options) {
 		o.GH = realGH
-		o.Environ = append(slices.Clone(o.Environ), leakguard.CheckVar+"=", "XDG_CONFIG_HOME="+config)
 		o.PaneEnv = map[string]string{"PATH": rigPaneEnvPath(o.StateDir, decoy)}
 	})
 	if err := workerbin.Install(r.stateDir, r.legion, os.Getenv("PATH"), paneuser.Modes{}); err != nil {
@@ -2021,11 +2004,8 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 	if env["PATH"] != wantPath {
 		t.Fatalf("OMP's PATH = %q, want %q", env["PATH"], wantPath)
 	}
-	if env[leakguard.CheckVar] != check {
-		t.Fatalf("the pane's %s = %q, want the check the daemon resolved through its pointer file, %q", leakguard.CheckVar, env[leakguard.CheckVar], check)
-	}
-	shellEnv := make([]string, 0, 6)
-	for _, name := range []string{"PATH", "HOME", "GH_CONFIG_DIR", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH", "PUBLIC_LEAK_CHECK"} {
+	shellEnv := make([]string, 0, 5)
+	for _, name := range []string{"PATH", "HOME", "GH_CONFIG_DIR", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH"} {
 		shellEnv = append(shellEnv, name+"="+env[name])
 	}
 	out := paneShell(t, "legion and gh in the pane environment", t.TempDir(),

@@ -15,17 +15,8 @@ import (
 func ghFieldCall(t *testing.T, req GhRequest) error {
 	t.Helper()
 	req.Repo = "invented-org/invented-repo"
-	_, err := guardWith(t, fieldCheck(t, req), Public).GhCall(bound(t), req)
+	_, err := guardWith(t, Public).GhCall(bound(t), req)
 	return err
-}
-
-func fieldCheck(t *testing.T, req GhRequest) string {
-	t.Helper()
-	check := passes
-	if req.Stdin != nil {
-		check = leakguardtest.Reading(0, "")
-	}
-	return leakguardtest.Write(t, t.TempDir(), check)
 }
 
 func stdinParse(option, field string, use StdinUse) *GhSent {
@@ -355,12 +346,12 @@ func TestEveryTextGitHubStoresIsReadAsItIsStored(t *testing.T) {
 			reports(t, refusal(t, ghFieldCall(t, req)).Lines, record+": "+leakguardtest.WordClass)
 			req, _ = tc.call(t)
 			req.Repo = "invented-org/invented-repo"
-			if _, err := guardWith(t, fieldCheck(t, req), Private).GhCall(bound(t), req); err != nil {
+			if _, err := guardWith(t, Private).GhCall(bound(t), req); err != nil {
 				t.Errorf("the call to a private repository = %v, want it cleared", err)
 			}
 			req, _ = tc.call(t)
 			req.Repo = "invented-org/invented-repo"
-			noRules := New(Options{Check: fieldCheck(t, req), Visibility: answers(Public, nil), Env: fixtureenv.Isolated(t.TempDir())})
+			noRules := New(Options{Visibility: answers(Public, nil), Env: fixtureenv.Isolated(t.TempDir())})
 			if answer, err := noRules.GhCall(bound(t), req); err != nil || answer.Read != GhReadNoRules {
 				t.Errorf("the call with no rule file named = %+v, %v; want it cleared with no rule run", answer, err)
 			}
@@ -401,64 +392,56 @@ func TestGhWorkflowRunJSONReadsItsInputsOneFieldAtATime(t *testing.T) {
 		{[]string{"--json", "-F", "notes=@-"}, parsed(true, "notes"), true},
 		{[]string{"-F", "notes=@-", "--json"}, parsed(true, "notes"), true},
 	}
-	for _, check := range []struct {
-		name, script string
-		asks         bool
-	}{
-		{"a check that asks for standard input", leakguardtest.Reading(0, ""), true},
-		{"a check that clears without asking", passes, false},
-	} {
-		for _, parse := range []bool{true, false} {
-			caller := "a bare argv"
-			if parse {
-				caller = "the caller's parse"
-			}
-			t.Run(check.name+", "+caller, func(t *testing.T) {
-				call := func(t *testing.T, sent *GhSent, stdin string, options ...string) (GhAnswer, error) {
-					t.Helper()
-					req := GhRequest{
-						Args:  append([]string{"workflow", "run", "triage.yml", "-R", "acme/widgets"}, options...),
-						Stdin: strings.NewReader(stdin),
-						Repo:  "invented-org/invented-repo",
-					}
-					if parse {
-						req.Sent = sent
-					}
-					return guardWith(t, leakguardtest.Write(t, t.TempDir(), check.script), Public).GhCall(bound(t), req)
+	for _, parse := range []bool{true, false} {
+		caller := "a bare argv"
+		if parse {
+			caller = "the caller's parse"
+		}
+		t.Run(caller, func(t *testing.T) {
+			call := func(t *testing.T, sent *GhSent, stdin string, options ...string) (GhAnswer, error) {
+				t.Helper()
+				req := GhRequest{
+					Args:  append([]string{"workflow", "run", "triage.yml", "-R", "acme/widgets"}, options...),
+					Stdin: strings.NewReader(stdin),
+					Repo:  "invented-org/invented-repo",
 				}
-				for _, tc := range bodies {
-					spelled := strings.Join(tc.options, " ")
-					t.Run("two inputs of "+spelled+" pass", func(t *testing.T) {
+				if parse {
+					req.Sent = sent
+				}
+				return guardWith(t, Public).GhCall(bound(t), req)
+			}
+			for _, tc := range bodies {
+				spelled := strings.Join(tc.options, " ")
+				t.Run("two inputs of "+spelled+" pass", func(t *testing.T) {
+					answer, err := call(t, tc.sent, apart, tc.options...)
+					cleared(t, err)
+					if string(answer.Stdin) != apart {
+						t.Errorf("gh is handed %q, want the input the guard read, %q", answer.Stdin, apart)
+					}
+				})
+				t.Run("one input of "+spelled+" holding both is refused", func(t *testing.T) {
+					_, err := call(t, tc.sent, together, tc.options...)
+					reports(t, refusal(t, err).Lines, "the gh call's standard input, JSON .name: "+leakguardtest.PairClass)
+				})
+			}
+			for _, tc := range raw {
+				spelled := strings.Join(tc.options, " ")
+				if !tc.sends {
+					t.Run("the input of "+spelled+", which it does not send, is not read", func(t *testing.T) {
 						answer, err := call(t, tc.sent, apart, tc.options...)
 						cleared(t, err)
-						if string(answer.Stdin) != apart {
-							t.Errorf("gh is handed %q, want the input the guard read, %q", answer.Stdin, apart)
+						if answer.Stdin != nil {
+							t.Errorf("the guard read %q, an input the call does not send", answer.Stdin)
 						}
 					})
-					t.Run("one input of "+spelled+" holding both is refused", func(t *testing.T) {
-						_, err := call(t, tc.sent, together, tc.options...)
-						reports(t, refusal(t, err).Lines, "the gh call's standard input, JSON .name: "+leakguardtest.PairClass)
-					})
+					continue
 				}
-				for _, tc := range raw {
-					spelled := strings.Join(tc.options, " ")
-					if !tc.sends && !check.asks {
-						t.Run("the input of "+spelled+", which it does not send, is not read", func(t *testing.T) {
-							answer, err := call(t, tc.sent, apart, tc.options...)
-							cleared(t, err)
-							if answer.Stdin != nil {
-								t.Errorf("the guard read %q, an input the call does not send and the check did not ask for", answer.Stdin)
-							}
-						})
-						continue
-					}
-					t.Run("the input of "+spelled+" is read raw", func(t *testing.T) {
-						_, err := call(t, tc.sent, apart, tc.options...)
-						reports(t, refusal(t, err).Lines, "the gh call's standard input: "+leakguardtest.PairClass)
-					})
-				}
-			})
-		}
+				t.Run("the input of "+spelled+" is read raw", func(t *testing.T) {
+					_, err := call(t, tc.sent, apart, tc.options...)
+					reports(t, refusal(t, err).Lines, "the gh call's standard input: "+leakguardtest.PairClass)
+				})
+			}
+		})
 	}
 }
 

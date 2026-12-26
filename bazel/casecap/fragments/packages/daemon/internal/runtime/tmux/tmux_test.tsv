@@ -16,8 +16,6 @@
 ["TestAMessageAboutATimedOutClientNamesTheTimeoutAndNoExit"]	300
 ["TestAMissingMemoryInstructionsRefusesTheLaunch"]	300
 ["TestAPaneGetsNoURLWhosePasswordIsInItsQuery"]	300
-["TestAPaneIsToldTheCheckTheDaemonResolvedOnItsOwnMachine"]	300
-["TestAPaneIsToldTheDeploymentsCheckerOnlyWhereItNamesOne"]	300
 ["TestAPaneNamingItsRolesModelRunsThatModel"]	300
 ["TestAPaneOfADaemonWithTheAirlockProxyReachesItsModelEndpointDirectly"]	300
 ["TestAPaneOfARoleOfAPlanHoldsTheAppOfItsType"]	300
@@ -63,7 +61,6 @@
 ["TestAWorkspaceThatCannotBeReadIsNotReportedAsNeverProvisioned"]	300
 ["TestAgentMarkersNameEveryConfiguredHarness"]	300
 ["TestAnAdoptedPanesRepositoryIsTheDaemonsRecordNotItsGhDirectory"]	300
-["TestAnOperatorsCheckAndASpecsOutrankTheResolvedOne"]	300
 ["TestAnOrphanSweepKeepsThePanesLaunchRoleForRefresh"]	300
 ["TestArgvMatchesTheShippedStrings"]	300
 ["TestCheckPaneEnvAcceptsTheOperatorsSpendAttributes"]	300
@@ -98,7 +95,6 @@
 ["TestNewSessionIDIsAVersion4UUID"]	300
 ["TestNoMemoryBeforeOrAfterTheBlockBuildsTheSamePane"]	300
 ["TestNoPaneIsToldAnXDGDirectory"]	300
-["TestNoPaneIsToldTheBytecodeCheckerNorMaySetIt"]	300
 ["TestOmpLauncherLaunchIsInnerCommand"]	300
 ["TestOnlyTheNamedRolesPanesAreToldTheirOwnOverlays"]	300
 ["TestPaneEnvMaySetXDGConfigHome"]	300

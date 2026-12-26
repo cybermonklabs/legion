@@ -8,7 +8,6 @@ go_library(
         "gitpack.go",
         "launcher.go",
         "layout.go",
-        "leakcheck.go",
         "memoryguard.go",
         "metadata.go",
         "packrefs.go",
@@ -41,7 +40,6 @@ go_library(
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghconfig",
-        "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/lookpath",
         "//packages/daemon/internal/memoryguard",
         "//packages/daemon/internal/ompsessions",
@@ -93,7 +91,7 @@ go_test(
         "gitpack_test.go",
         "issue_disk_test.go",
         "launcher_test.go",
-        "leak_check_test.go",
+        "layout_test.go",
         "main_test.go",
         "memoryguard_agent_test.go",
         "memoryguard_census_test.go",
@@ -158,7 +156,6 @@ go_test(
         ":postgres_locale",
         "//packages/daemon:docker/legion-testpg",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
-        "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
     embed = [":launcher"],
     env = {"LEGION_TEST_LAUNCHER_SHORT_SCRATCH": "1"},  # keep
@@ -183,7 +180,6 @@ go_test(
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/leakguard",
-        "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/memoryguard",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/procgroup",

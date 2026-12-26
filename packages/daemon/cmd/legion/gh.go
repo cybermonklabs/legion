@@ -59,9 +59,6 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			status = signal
 		}
 	}()
-	if read, ok := sharedCheckVisibilityRead(args, env); ok {
-		return answerVisibilityRead(beforeGh, environ, read, stdout, stderr, call)
-	}
 	if real := env[leakguard.RunByRealGhVar]; real != "" {
 		ghroute.PrintRefusal(stderr, ghroute.ReentryRefusal(real))
 		return 2
@@ -70,9 +67,6 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	if err != nil {
 		ghroute.PrintRefusal(stderr, err)
 		return 2
-	}
-	if lookup, ok := sharedCheckParentLookup(args, env); ok {
-		return answerParentLookup(beforeGh, started, environ, wrapper, args, lookup, os.Stdout, os.Stderr, call)
 	}
 	helpEnv := ghChildEnviron(environ, map[string]string{"GH_CONFIG_DIR": env["GH_CONFIG_DIR"]})
 	rateLimitRead := ghRateLimitRead(args)
@@ -144,13 +138,12 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	call.owner = ghCallOwner(env, ghCallDir(env, target), target.Owner)
 	relays := call.relays
 	var buffered []byte
-	read := leakguard.GhReadWhole
-	mode := ghCallModeOf(rateLimitRead, isVisibilityRead, target.WritesNothing)
+	mode := ghCallModeOf(rateLimitRead, isVisibilityRead)
 	var checkedFiles []*os.File
 	switch mode {
 	case ghRateLimitCall:
 	case ghVisibilityCall:
-	case ghReadCall, ghGuardedCall:
+	case ghGuardedCall:
 		guardEnv := call.openGuardFile(environ)
 		if guardEnv == nil {
 			guardEnv = environ
@@ -179,11 +172,9 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			Stdin:               os.Stdin,
 			Repo:                call.repository,
 			Sent:                target.Sent,
-			WritesNothing:       mode == ghReadCall,
 			PrivateNames:        target.PrivateNames,
 			PrivateNamesGraphQL: target.PrivateNamesGraphQL,
 			QueryPrivateNodes:   privateNodes,
-			ProvenCheck:         ghProvenCheckSHA256,
 		})
 		call.readGuardFile()
 		call.guardRan(answer.Read, err)
@@ -194,7 +185,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			ghroute.PrintRefusal(stderr, err)
 			return 2
 		}
-		buffered, read = answer.Stdin, answer.Read
+		buffered = answer.Stdin
 		if len(target.FileArguments) != 0 {
 			args, checkedFiles, err = keepGhFiles(args, target.FileArguments, answer.Files)
 			if err != nil {
@@ -223,7 +214,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			return 2
 		}
 		set := map[string]string{"GH_CONFIG_DIR": dir, "GH_PATH": wrapper, leakguard.RunByRealGhVar: gh}
-		if mode == ghRateLimitCall || read == leakguard.GhReadCheckedOnly {
+		if mode == ghRateLimitCall {
 			set["GH_PAGER"] = "cat"
 		}
 		if childEnv, err = withGitHubUseHTTPPath(ghChildEnviron(environ, set)); err != nil {
@@ -253,19 +244,16 @@ type ghCallMode int
 
 const (
 	ghGuardedCall ghCallMode = iota
-	ghReadCall
 	ghRateLimitCall
 	ghVisibilityCall
 )
 
-func ghCallModeOf(rateLimitRead, visibilityRead, writesNothing bool) ghCallMode {
+func ghCallModeOf(rateLimitRead, visibilityRead bool) ghCallMode {
 	switch {
 	case rateLimitRead:
 		return ghRateLimitCall
 	case visibilityRead:
 		return ghVisibilityCall
-	case writesNothing:
-		return ghReadCall
 	}
 	return ghGuardedCall
 }

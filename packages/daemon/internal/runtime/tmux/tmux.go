@@ -56,7 +56,6 @@ type Options struct {
 	PaneEnv                 map[string]string
 	PiConfigFiles           []string
 	RoleConfigFiles         map[claim.Role][]string
-	LeakCheckManifestSHA256 string
 	ExperimentVariants      []runtime.Variant
 	TakeOver                string
 	CommandTimeout          time.Duration
@@ -110,7 +109,6 @@ type Runtime struct {
 	piConfigFiles           []string
 	roleConfigFiles         map[claim.Role][]string
 	takeOver                string
-	leakCheckManifestSHA256 string
 	paneBroker              *paneBroker
 	paneMu                  sync.Mutex
 	paneSessions            map[claim.Token]*paneSession
@@ -262,7 +260,6 @@ func New(opts Options) (*Runtime, error) {
 		piConfigFiles:           opts.PiConfigFiles,
 		roleConfigFiles:         opts.RoleConfigFiles,
 		takeOver:                takeOver,
-		leakCheckManifestSHA256: opts.LeakCheckManifestSHA256,
 		readProc:                os.ReadFile,
 		writeBundle:             ghconfig.WriteBundle,
 		tracked:                 map[string]*trackedProcess{},

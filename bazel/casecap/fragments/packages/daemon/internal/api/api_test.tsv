@@ -153,7 +153,6 @@
 ["TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed"]	300
 ["TestALaunchedControllersBootTokenNeverRegistersAsTheOperatorsCapability"]	300
 ["TestALaunchedControllersRegistrationNamesTheSessionItsClaimAbandoned"]	300
-["TestALeakCheckCauseWithNULAndAQueryTokenIsHeldInMemoryAsItIsStored"]	300
 ["TestALiveClaimWithNoMachineKeepsItsRefusals"]	300
 ["TestALookOfADoneIssueIsReportedByNamingItsCheck"]	300
 ["TestALookOfAnIssueThatIsNotDoneIsReportedByNamingItsCheck"]	300
@@ -408,7 +407,6 @@
 ["TestBasisGateOpenings"]	300
 ["TestBasisGateRefusals"]	300
 ["TestBootOutcomeOfAnInMemoryRetiredClaimNamesTheRetirement"]	300
-["TestBothClaimShapesCarryTheLeakCheckCause"]	300
 ["TestCapabilityReportViewPartitionsTheRowsAndNeverMarshalsNull"]	300
 ["TestClaimActivityAfterIssueCloseNamesTheRetiredClaim"]	300
 ["TestClaimActivityIsWrittenOntoTheClaimAndReadBack"]	300

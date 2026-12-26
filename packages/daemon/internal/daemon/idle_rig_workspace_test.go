@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -25,7 +24,6 @@ type idleRigWorkspaces struct {
 	remote    string
 	repo      ghrepo.Repository
 	home      string
-	leakCheck string
 
 	mu   sync.Mutex
 	live map[string]idleRigWorkspace
@@ -48,7 +46,7 @@ func newIdleRigWorkspaces(t *testing.T, keys []string) *idleRigWorkspaces {
 	}
 	root := t.TempDir()
 	w := &idleRigWorkspaces{root: root, remote: filepath.Join(root, "remote.git"), repo: repo,
-		home: filepath.Join(root, "home"), leakCheck: leakguardtest.Write(t, root, leakguardtest.Passes),
+		home: filepath.Join(root, "home"),
 		live: map[string]idleRigWorkspace{}}
 	for _, dir := range []string{w.home, filepath.Join(root, "disks")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -91,7 +89,7 @@ func newIdleRigWorkspaces(t *testing.T, keys []string) *idleRigWorkspaces {
 func idleRigBranchFile(key string) string { return strings.ToLower(key) + ".txt" }
 
 func (w *idleRigWorkspaces) env() []string {
-	return append(fixtureenv.Isolated(w.home), "PATH="+os.Getenv("PATH"), "PUBLIC_LEAK_CHECK="+w.leakCheck)
+	return append(fixtureenv.Isolated(w.home), "PATH="+os.Getenv("PATH"))
 }
 
 func (w *idleRigWorkspaces) provision(ctx context.Context, cluster, disk, pod, key string) error {

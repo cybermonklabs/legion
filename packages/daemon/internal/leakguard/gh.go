@@ -2,14 +2,10 @@ package leakguard
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"slices"
-	"strings"
 )
 
 type GhRequest struct {
@@ -20,8 +16,6 @@ type GhRequest struct {
 	PrivateNamesGraphQL bool
 	QueryPrivateNodes   func(context.Context, []byte) ([]byte, error)
 	Sent                *GhSent
-	WritesNothing       bool
-	ProvenCheck         string
 }
 
 type StdinUse int
@@ -43,34 +37,12 @@ type GhRead int
 
 const (
 	GhReadWhole GhRead = iota
-	GhReadCheckedOnly
 	GhReadNoRules
 )
-
-const checkProgram = "public_leak_check.py"
-
-func provenCheck(check sharedRun, proven string) bool {
-	if proven == "" {
-		return false
-	}
-	program := check.program
-	if program == nil {
-		dir, err := runningCheckDir(check.path)
-		if err != nil {
-			return false
-		}
-		if program, err = readManifestFile(dir, checkProgram); err != nil {
-			return false
-		}
-	}
-	sum := sha256.Sum256(program)
-	return strings.EqualFold(hex.EncodeToString(sum[:]), proven)
-}
 
 type Step string
 
 const (
-	StepCheck      Step = "check"
 	StepVisibility Step = "visibility"
 	StepRules      Step = "rules"
 )
@@ -85,23 +57,8 @@ const WhatGhCall = "the gh call"
 
 func (g *Guard) GhCall(ctx context.Context, req GhRequest) (GhAnswer, error) {
 	var answer GhAnswer
-	g.step(StepCheck)
-	check, err := g.sharedCheck(WhatGhCall)
-	if err != nil {
-		return answer, err
-	}
-	defer check.remove()
-	if check.path != "" {
-		checkedOnly := req.WritesNothing && !req.PrivateNamesGraphQL && provenCheck(check, req.ProvenCheck)
-		if answer.Stdin, err = g.ghGuard(ctx, check, req); err != nil {
-			return answer, err
-		}
-		if checkedOnly {
-			answer.Read = GhReadCheckedOnly
-			return answer, nil
-		}
-	}
 	var privateNames *RuleSet
+	var err error
 	if req.PrivateNames && !req.PrivateNamesGraphQL {
 		privateNames, err = privateNamesRules(g.base())
 		if err != nil {
@@ -221,21 +178,6 @@ func (g *Guard) GhCall(ctx context.Context, req GhRequest) (GhAnswer, error) {
 	return answer, nil
 }
 
-func (g *Guard) ghGuard(ctx context.Context, check sharedRun, req GhRequest) ([]byte, error) {
-	argv := modeArgv(check.path, "gh-guard", req.Args...)
-	status, printed, err := g.run(ctx, child{argv: argv})
-	if err != nil {
-		return nil, sharedNotRun(WhatGhCall, err, printed)
-	}
-	var buffered []byte
-	if status == checkWantsStdin {
-		if buffered, status, printed, err = g.askAgain(ctx, argv, check.dir, req); err != nil {
-			return buffered, err
-		}
-	}
-	return buffered, readStatus(WhatGhCall, status, printed)
-}
-
 func stdinRecords(record Record, use StdinUse, fields []string, endpoint ghEndpointKind) []Record {
 	graphQL := endpoint == ghEndpointGraphQL
 	if use == StdinUnknown && graphQL && len(fields) > 0 {
@@ -298,45 +240,4 @@ func readStdin(req GhRequest) ([]byte, error) {
 		}
 	}
 	return read, nil
-}
-
-func (g *Guard) askAgain(ctx context.Context, argv []string, dir string, req GhRequest) ([]byte, int, string, error) {
-	buffered, err := readStdin(req)
-	if err != nil {
-		return nil, 0, "", err
-	}
-	file, err := os.CreateTemp(dir, "leakguard-stdin-")
-	if err != nil {
-		return buffered, 0, "", &SetupFailure{What: WhatGhCall, Why: "the call's standard input could not be buffered", Err: err}
-	}
-	defer func() {
-		file.Close()
-		os.Remove(file.Name())
-	}()
-	if _, err := file.Write(buffered); err != nil {
-		return buffered, 0, "", &SetupFailure{What: WhatGhCall, Why: "the call's standard input could not be buffered", Err: err}
-	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return buffered, 0, "", &SetupFailure{What: WhatGhCall, Why: "the call's standard input could not be buffered", Err: err}
-	}
-	const buffer = 3
-	status, printed, err := g.run(ctx, child{
-		argv:  argv,
-		files: []*os.File{file},
-		env: []string{
-			fmt.Sprintf("PUBLIC_LEAK_CHECK_STDIN=/dev/fd/%d", buffer),
-			"PUBLIC_LEAK_CHECK_STDIN_BUFFERS=1",
-		},
-	})
-	if err != nil {
-		return buffered, 0, "", sharedNotRun(WhatGhCall, err, printed)
-	}
-	if status == checkWantsStdin {
-		return buffered, 0, printed, &SetupFailure{
-			What: WhatGhCall,
-			Why:  "the shared public leak check asked for standard input again after it was given",
-			Err:  printedError(printed),
-		}
-	}
-	return buffered, status, printed, nil
 }

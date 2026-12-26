@@ -138,7 +138,6 @@ type Config struct {
 	StallLimits                 StallLimits
 	RepositoryRenames           ghrepo.Renames
 	PrepushRepositories         []string
-	LeakCheck                   leakguard.Setting
 	ConsumerNames               consumernames.Mode
 	Hooks                       []Hook
 	Warnings                    []string
@@ -187,6 +186,7 @@ var warnedKeys = map[string]string{
 	"controller_only_exchange":   "under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
 	"role_prompt_files":          "Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md. https://github.com/cybermonklabs/legion/blob/main/docs/deployment.md#roles-beyond-legions-own",
 	"roles":                      "Legion ignores the setting and defines no role from it. Remove roles from legion.yaml. A role comes from the issue's plan, each a plan_role block of it, and from the issue repository's role files, .legion/roles/<role>.md, each of which adds to or replaces one of Legion's roles in that repository's work or, for a name none of Legion's, defines a role of its own (INFRA-3570)",
+	"leak_check":                 "Legion runs no shared public leak check, so it reads, installs and requires none; a push still runs the deployment's private-name rules and the push step, and a gh write the private-name rules; remove leak_check from legion.yaml",
 }
 
 var migrationKeys = map[string]string{
@@ -265,7 +265,6 @@ type fileConfig struct {
 	Models                      []string
 	WorkerStallBackstops        map[claim.Role]time.Duration
 	RepositoryRenames           []ghrepo.Rename
-	LeakCheck                   *fileLeakCheck
 	GitHubGraphQLShare          *float64
 	Hooks                       *[]Hook
 	PrepushRepositories         []string
@@ -1120,9 +1119,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, err
 	}
 	cfg.PrepushRepositories = file.PrepushRepositories
-	if err := resolveLeakCheck(file, env, &cfg); err != nil {
-		return Config{}, err
-	}
+	
 	if err := resolveConsumerNames(file, &cfg); err != nil {
 		return Config{}, err
 	}

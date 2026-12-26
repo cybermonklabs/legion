@@ -52,7 +52,6 @@ func TestANamedRuleFileRefusesAFixtureName(t *testing.T) {
 		t.Run(write.name, func(t *testing.T) {
 			var asked []string
 			guard := New(Options{
-				Check:      leakguardtest.Write(t, t.TempDir(), passes),
 				Visibility: answers(Public, &asked),
 				Env:        withRules(t, fixtureenv.Isolated(t.TempDir())),
 			})
@@ -81,13 +80,12 @@ func TestNoRuleFileRunsNoPrivateNameRule(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bin, records := t.TempDir(), t.TempDir()
-			checked, gitRan := filepath.Join(records, "checked"), filepath.Join(records, "git")
+			gitRan := filepath.Join(records, "git")
 			writeProgram(t, bin, "git", recordsItsCall(gitRan)+"exit 1\n")
 			var asked []string
 			guard := New(Options{
-				Check:      leakguardtest.Write(t, t.TempDir(), leakguardtest.Recording(leakguardtest.Passes)),
 				Visibility: answers(Public, &asked),
-				Env:        append(append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "LEAK_CHECK_RECORD="+checked), tc.pointer...),
+				Env:        append(append(fixtureenv.Isolated(t.TempDir()), pathWith(bin)), tc.pointer...),
 			})
 			writes := writesNamingTheHost(t, strings.Repeat("1", 40))
 			for _, write := range writes {
@@ -98,9 +96,6 @@ func TestNoRuleFileRunsNoPrivateNameRule(t *testing.T) {
 			answer, err := guard.GhCall(bound(t), GhRequest{Args: []string{"pr", "comment", "1", "--body", leakguardtest.RulesHost}, Repo: "invented-org/invented-repo"})
 			if err != nil || answer.Read != GhReadNoRules {
 				t.Errorf("GhCall = %+v, %v; want it passed, saying no rule is named", answer, err)
-			}
-			if got, want := countLines(t, checked), len(writes)+1; got != want {
-				t.Errorf("the shared check ran %d times, want %d: once for each write that runs it", got, want)
 			}
 			if len(asked) != 0 {
 				t.Errorf("the visibility of %q was read, want no read with no rule to run", asked)
@@ -161,7 +156,6 @@ func TestARuleFileTheGuardCannotReadRefusesTheWrite(t *testing.T) {
 			}
 			var asked []string
 			guard := New(Options{
-				Check:      leakguardtest.Write(t, t.TempDir(), passes),
 				Visibility: answers(Public, &asked),
 				Env:        append(fixtureenv.Isolated(t.TempDir()), RulesFileVar+"="+path),
 			})

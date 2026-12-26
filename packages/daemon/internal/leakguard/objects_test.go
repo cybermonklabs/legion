@@ -79,7 +79,7 @@ func TestAnAnnotatedTagsTaggerAndMessageAreRead(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pushed, want := tc.build(t)
-			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+			guard := guardWith(t, Public)
 			wantReport(t, guard.Push(bound(t), tagPush(repo, pushed, destination)), want...)
 		})
 	}
@@ -205,7 +205,7 @@ func TestABlobOrATreeARefOrATagIsAtIsRead(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pushed, want := tc.build(t)
-			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+			guard := guardWith(t, Public)
 			guard.blobBound = 64
 			err := guard.Push(bound(t), tagPush(repo, pushed, destination))
 			switch {
@@ -290,7 +290,7 @@ func TestAMergeOfASignedTagHasItsMergetagRead(t *testing.T) {
 			if tc.record != "" {
 				want = []string{"commit " + short(merge) + " " + tc.record + ": " + leakguardtest.RulesHostClass}
 			}
-			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+			guard := guardWith(t, Public)
 			wantReport(t, guard.Push(bound(t), mainPush(repo, base, merge, "origin", destination)), want...)
 		})
 	}

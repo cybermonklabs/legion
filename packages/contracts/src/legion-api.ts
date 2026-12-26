@@ -214,7 +214,6 @@ const legionClaimView = z.object({
   wake: z.object(legionPacedWake).optional(),
   failure: legionClaimFailureView.optional(),
   pendingCause: legionFailureCause.optional(),
-  leakCheckCause: nonEmptyString.optional(),
   launchProfile: nonEmptyString.optional(),
   registrationDeadline: timestamp.optional(),
   launchFailures: z.number().int().nonnegative().optional(),
@@ -1657,7 +1656,6 @@ export const LegionOperatorClaimResponse = z.object({
   lastReady: timestamp.optional(),
   step: legionStepView.optional(),
   failure: legionClaimFailureView.optional(),
-  leakCheckCause: nonEmptyString.optional(),
   launchProfile: nonEmptyString.optional(),
 });
 

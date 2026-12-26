@@ -56,11 +56,11 @@ func TestACommitARehearsalHoldsIsReadAtThePushToTheDestination(t *testing.T) {
 				t.Fatalf("the rehearsal wrote %s at %s, want %s", tc.tracked, at, head)
 			}
 			t.Run("the push to origin", func(t *testing.T) {
-				guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+				guard := guardWith(t, Public)
 				wantReport(t, guard.Push(bound(t), req), heldReport)
 			})
 			t.Run("the push to the rehearsal", func(t *testing.T) {
-				guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+				guard := guardWith(t, Public)
 				err := guard.Push(bound(t), mainPush(repo, noSHA, head, tc.remote, rehearsal))
 				wantReport(t, err)
 			})
@@ -140,7 +140,7 @@ func TestOnlyWhatTheDestinationAdvertisesHoldsACommit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture, req := pushOverHeldBase(t)
 			tc.hold(t, fixture, req)
-			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+			guard := guardWith(t, Public)
 			if tc.tracked != "" {
 				if at, head := fixture.Run(req.Dir, "git", "rev-parse", tc.tracked), req.Updates[0].LocalSHA; at != head {
 					t.Fatalf("%s is at %s, want %s", tc.tracked, at, head)
@@ -171,7 +171,7 @@ func TestTheReadOfWhatTheDestinationHoldsIsMadeOutsideTheClone(t *testing.T) {
 			req := aPushOf(t, map[string]string{"notes.md": heldLine}).req
 			if tc.empty {
 				req.URL = ""
-				guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+				guard := guardWith(t, Public)
 				wantSetupFailure(t, guard.Push(bound(t), req), req.Remote, "the hook was handed no URL, so there is no destination to read")
 				return
 			}
@@ -206,7 +206,7 @@ func TestTheReadOfWhatTheDestinationHoldsIsMadeOutsideTheClone(t *testing.T) {
 			if listed := fixture.With(extra...).Run(repo, "git", "ls-remote", "--heads", req.URL); !strings.HasPrefix(listed, head+"\t") {
 				t.Fatalf("git ls-remote in the clone lists %q, want a ref at %s", listed, head)
 			}
-			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, extra...)
+			guard := guardWith(t, Public, extra...)
 			err := guard.Push(bound(t), req)
 			switch {
 			case tc.relative:
@@ -266,7 +266,7 @@ func TestTheReadOfWhatTheDestinationHoldsReadsNoConfigurationButItsCommandLine(t
 			if listed, head := control.Run("/", "git", "ls-remote", "--heads", req.URL), req.Updates[0].LocalSHA; !strings.HasPrefix(listed, head+"\t") {
 				t.Fatalf("git ls-remote under the case's environment lists %q, want the decoy's main at %s", listed, head)
 			}
-			guard := New(Options{Check: leakguardtest.Write(t, t.TempDir(), passes), Visibility: answers(Public, nil), Env: withRules(t, env)})
+			guard := New(Options{Visibility: answers(Public, nil), Env: withRules(t, env)})
 			wantReport(t, guard.Push(bound(t), req), heldReport)
 		})
 	}
@@ -281,7 +281,7 @@ func TestTheReadOfWhatTheDestinationHoldsCarriesThePodsCredentialOnItsCommandLin
 	if err := os.WriteFile(global, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, pathWith(bin),
+	guard := guardWith(t, Public, pathWith(bin),
 		"GIT_DIR="+filepath.Join(req.Dir, ".git"),
 		"GIT_CONFIG_NOSYSTEM=0", "GIT_CONFIG_SYSTEM=/dev/null", "GIT_CONFIG_GLOBAL="+global,
 		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=credential.https://github.com.helper", "GIT_CONFIG_VALUE_0=!invented git-credential",
@@ -678,7 +678,7 @@ func TestTheReadOfWhatTheDestinationHoldsFetchesNothing(t *testing.T) {
 			if tc.atLater {
 				req.Updates[0].RemoteRef, req.Updates[0].RemoteSHA = laterRef, later
 			}
-			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+			guard := guardWith(t, Public)
 			err := guard.Push(bound(t), req)
 			missingAfter := lacks(fixture, repo, later)
 			if !missingAfter {
@@ -716,7 +716,7 @@ func TestAnUpdatesRemoteSideHoldsWhatTheCloneHas(t *testing.T) {
 		{name: "a remote side the clone does not have", remoteSHA: other.req.Updates[0].LocalSHA, want: []string{"held.md: " + leakguardtest.RulesHostClass}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+			guard := guardWith(t, Public)
 			wantReport(t, guard.Push(bound(t), mainPush(repo, tc.remoteSHA, head, "origin", destination)), tc.want...)
 		})
 	}

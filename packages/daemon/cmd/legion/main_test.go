@@ -109,9 +109,6 @@ func TestMain(m *testing.M) {
 	legiontest.Hermetic()
 	leakguardCurl, leakguardLsRemoteOrigin = leakguardtest.NoCurl, leakguardtest.NoGitHub
 	if os.Getenv(testMainEnv) == "1" {
-		if proven := os.Getenv(testProvenCheckEnv); proven != "" {
-			ghProvenCheckSHA256 = proven
-		}
 		if curl := os.Getenv(testCurlEnv); curl != "" {
 			leakguardCurl, clicmd.TLSTimeoutCurl = curl, curl
 		}

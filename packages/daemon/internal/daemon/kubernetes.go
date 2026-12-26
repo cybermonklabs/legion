@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -157,7 +156,7 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 		o.editSandboxOptions(&opts)
 	}
 	p.newRuntime = sandboxRuntime(reads.client, opts, p.repositories.servesRepository, p.repositories.serving, cfg.RepositoryRenames,
-		p.installed, p.left, o.githubAPI, p.memoryGuardKills, p.volumeReports, nil)
+		p.installed, p.left, p.memoryGuardKills, p.volumeReports)
 	p.clusterCheck = boot.clusterCheck
 	p.claimsCheck = func(ctx context.Context, st *store.Store) error {
 		legacy, err := st.HasLegacySandboxClaims(ctx, p.project)
@@ -327,7 +326,6 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		MemoryGuard:             launcherMemoryGuard(k.MemoryGuard.IssuePods),
 		IssuePodsActPercentSet:  k.MemoryGuard.IssuePodsActPercentSet,
 		ControllerMemoryGuard:   launcherMemoryGuard(k.MemoryGuard.ControllerPod),
-		LeakCheckSetting:        cfg.LeakCheck,
 		PrepushRepositories:     cfg.PrepushRepositories,
 		Contracts:               sandboxContracts(),
 		BootTimeout:             cfg.WorkerBootTimeout,
@@ -496,8 +494,8 @@ func requirements(key string, reservation config.Reservation) (corev1.ResourceRe
 
 func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Repository) bool,
 	serving func(ghrepo.Repository) ghrepo.Repository, renames ghrepo.Renames,
-	installed *appauth.Installed, left *appauth.LeftOut, githubAPI string, kills *memoryGuardKills,
-	reports *volumeTrimReports, leakCheckBuilt func(sandbox.LeakCheckReader)) runtimeFactory {
+	installed *appauth.Installed, left *appauth.LeftOut, kills *memoryGuardKills,
+	reports *volumeTrimReports) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
 		held func() bool) (runtime.Runtime, error) {
@@ -506,10 +504,6 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 		opts.RoleApps = roleApps
 		opts.KeptPodStart = keptPodStart(st, opts.Project)
 		opts.VolumeReported = reports.report
-		opts.LeakCheck = leakCheckSource(apps, githubAPI, opts.LeakCheckSetting)
-		if leakCheckBuilt != nil {
-			leakCheckBuilt(opts.LeakCheck)
-		}
 		opts.MemoryGuardKilled = kills.killed
 		opts.ControllerMemoryGuardKilled = kills.controllerKilled
 		if apps != nil {
@@ -655,32 +649,6 @@ func implementLeases(opts *sandbox.Options, apps appauth.Tokens, serving func(gh
 	}
 	opts.Tokens, opts.OriginTips = tokens, originTips
 	return nil
-}
-
-func leakCheckSource(apps appauth.Tokens, githubAPI string, setting leakguard.Setting) sandbox.LeakCheckReader {
-	if apps == nil || !setting.Configured() {
-		return nil
-	}
-	repository := setting.Repository
-	source := &leakguard.Source{Repository: repository, Token: leakCheckToken(apps, repository), API: githubAPI}
-	if forgetter, ok := apps.(appauth.Forgetter); ok {
-		source.Forget = func() { forgetter.Forget(appauth.Implement, repository.Owner()) }
-	}
-	return source
-}
-
-func leakCheckToken(apps appauth.Tokens, repository ghrepo.Repository) func(context.Context) (string, error) {
-	return func(ctx context.Context) (string, error) {
-		lease, err := apps.ReadToken(ctx, appauth.Implement, repository.Owner())
-		switch {
-		case err == nil:
-			return lease.Token, nil
-		case appauth.NarrowingRefused(err):
-			return "", fmt.Errorf("GitHub refused the daemon's implement App the reading permissions on %s, and the daemon reads %s with no wider token: %w", repository.Owner(), repository, err)
-		default:
-			return "", fmt.Errorf("the daemon could not mint its read-only token for %s: %w", repository, err)
-		}
-	}
 }
 
 type launchMarks struct {

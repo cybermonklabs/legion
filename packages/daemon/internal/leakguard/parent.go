@@ -232,6 +232,8 @@ func (g *Guard) removeParentScratch(ctx context.Context, req PushRequest, scratc
 	}
 }
 
+var oneLine = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ")
+
 func (g *Guard) noteLine(ctx context.Context, req PushRequest, message string, why error) {
 	if ctx.Err() != nil {
 		return
