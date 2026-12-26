@@ -319,7 +319,7 @@ def _score(args):
     query_set = select_half(query_set, args.half)
     selected_set = query_set if args.half == "tuning" else None
     runs = {label: _read_run(path, "saved run" if args.blind_gate else f"--run {label}",
-                            query_set=selected_set, blind_gate=args.blind_gate) for label, path in paths.items()}
+                            query_set=query_set, blind_gate=args.blind_gate) for label, path in paths.items()}
     baseline = read_baseline_answers(args.baseline, query_set=selected_set) if args.baseline else {}
     for mode, run in baseline.items():
         label = baseline_label(mode)
@@ -494,7 +494,8 @@ def _report_outcome(args, query_set, later, baseline, version_one, grading_set, 
 def _outcome(args):
     client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
     query_set, artifacts = _scoring_set(args, client)
-    later = {mode: _read_run(path, "saved run" if args.blind_gate else label, mode=mode, blind_gate=args.blind_gate)
+    later = {mode: _read_run(path, "saved run" if args.blind_gate else label, mode=mode,
+                            query_set=query_set, blind_gate=args.blind_gate)
              for mode, path, label in (("full", args.later_full, "--later-full"),
                                        ("keywords_only", args.later_keywords, "--later-keywords"))}
     baseline = read_baseline_answers(args.baseline) if args.baseline else None
@@ -559,6 +560,7 @@ def _production(args):
             path = scratch / name
             later[mode] = run_set(set_path, url, bearer_file, mode, args.pace, label, path, set_issue=args.set_issue)
             if args.blind_gate:
+                validate_run_queries(query_set, {mode: later[mode]}, blind_gate=True)
                 write_comparison_run(path, later[mode], message("production-{}", choice(mode, MODES)))
             options = {"quiet": True} if args.blind_gate else {}
             write_artifact(args.set_issue, name, path, **options)
@@ -681,7 +683,7 @@ def _gate(args):
         for side, path in pair.items():
             key = (mode, path)
             if key not in runs:
-                run = _read_run(path, f"{label} {side}", mode=mode, blind_gate=blind_gate)
+                run = _read_run(path, f"{label} {side}", mode=mode, query_set=query_set, blind_gate=blind_gate)
                 if run.header["set_version"] != query_set.version:
                     raise RunRefused(f"{label} {side}: set version {run.header['set_version']} "
                                      f"does not match frozen version {query_set.version}")

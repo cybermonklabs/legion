@@ -501,9 +501,9 @@ The command leaves these placeholders for the Job:
 | `source` | `{"kind":"export","night":null}` for the newest whole night, or use a `YYYY-MM-DD` night. Use `{"kind":"seeded","scale":0.01}` for a seeded database or `{"kind":"probe"}` for a probe without builds. |
 | `record_issue` | Issue key for the run record. |
 | `rates_issue` | Issue holding the newest `embedder-rates.json` and `copy-run-times.json`. Required for export runs. A seeded run without it uses the default restore time and has no measured rates. |
-| `set` | `{"issue":"ACME-1","version":null}` picks the newest frozen set. An integer selects that set version. Omit the field or use `null` for runs without a set. |
+| `set` | `{"issue":"ACME-1","version":null}` picks the newest frozen set. An integer selects that set version. Omit this field or use `null` for a run without a set. Set `"half":"tuning"` for candidate measurement. |
 | `models_under_test` | List of model names under test. Required when `set` is not `null`, and not allowed otherwise. Use `["none"]` if the run tests no model. |
-| `judge_model`, `second_judge` | Required for a gate or dry run on set version 3 or later. Use `openai/gpt-6.2-sol` when `models_under_test` includes Claude and `claude-opus-5-5` otherwise. Use `kimi-k3.1-pro` as the second judge for both. |
+| `judge_model`, `second_judge` | Required for tuning-only candidate measurement and for a gate or dry run on set version 3 or later. Use `openai/gpt-6.2-sol` when `models_under_test` includes Claude and `claude-opus-5-5` otherwise. Use `kimi-k3.1-pro` as the second judge for both. |
 | `builds` | List of objects with `name`, `commit`, `rows`, `mark`, `production_model`, and `scripts`. Defaults to `[]`. |
 | `cache` | `null` or `{"mode":"cache","upstreams":[URL, ...]}`. Use `passthrough` to count calls without caching. |
 | `gateway_token` | `null` or `{"period_seconds":1200}`. A build row with `{gateway_token_file}` also requests the token writer. The period defaults to 1,200 seconds. |
@@ -634,12 +634,14 @@ A scorer that exits successfully without the matching terminal verdict fails the
 After the Job, the command rebuilds both saved runs for each build under `TMPDIR`.
 It refuses a run that is missing a query or a mode.
 On a seeded run it passes the framed item text to `score_set.py` in a temporary file.
+For candidate measurement, `set.half: tuning` selects queries before the Job receives them and gives the scorer `--half tuning` with both judges and every model under test. Gate and dry-run specs use `set.half: all` or omit the half.
 Without either comparison, it prints the scores, including nDCG@10, for both modes of each build.
 A gate or dry run on set version 3 or later prints a `Tuning judgment: ` JSON line for each refused or unjudged tuning pair with valid identifiers.
 Each line carries `result`, `judge`, `query_id`, and `item_key`.
 Saved answers go to the set's issue and carry checked item identifiers and ranks.
 In protected comparisons, `block_sha256` preserves block identity for matching without retaining the user-supplied block ID.
 The judge uses that digest to find the matched block in the document's existing block read.
+Protected comparison uploads keep supported query IDs verbatim. A malformed ID from an existing saved answer becomes a `query-sha256:` reference. The scorer resolves it against the selected set when reading the upload.
 
 The command prints the name of the JSON run record on `record_issue`.
 The record includes the Job manifest, estimate, builds and their `healthz` frames, coverage, step times, script results, restore report, and resources.

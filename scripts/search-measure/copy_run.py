@@ -41,8 +41,8 @@ from quality_gate import aimed_classes, check_step_name, gate_scoring_set, resol
 from quality_output import (TUNING_JUDGMENT_PREFIX, PublicOutput, choice, commit, fields, fingerprint, join, message,
                             model, phrase, position, token, tuning_judgment_line)
 from quality_score import TOP, ScoreRefused
-from quality_set import (CLASSES, REFERENCE_SET_ISSUE, Diagnostic, PrivateArgumentParser, SetRefused,
-                         decode_worker_failure, format_diagnostic, item_key, with_diagnostics)
+from quality_set import (CLASSES, HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, PrivateArgumentParser, SetRefused,
+                         decode_worker_failure, format_diagnostic, item_key, select_half, with_diagnostics)
 
 HERE = Path(__file__).resolve().parent
 TREE = HERE.parents[1]
@@ -409,7 +409,14 @@ def _parse_spec(raw, profile, *, env=None):
     if len(set(names)) != len(names):
         raise Refused("builds: build names must be unique")
     if spec["set"] is not None:
-        _object(spec["set"], "set", required=("issue",), optional=("version",))
+        _object(spec["set"], "set", required=("issue",), optional=("version", "half"))
+        if spec["set"].get("half", "all") not in HALF_CHOICES:
+            raise PublicRefused(phrase("set.half: expected all or tuning"))
+        if spec["set"].get("half") == "tuning":
+            if spec["gate"] is not None or spec["dry_run"] is not None:
+                raise PublicRefused(phrase("gate and dry_run require the whole set"))
+            if any(field not in spec for field in GATE_JUDGES):
+                raise PublicRefused(phrase("set.half tuning requires explicit judge_model and second_judge"))
         _string(spec["set"]["issue"], "set.issue")
         if spec["set"].get("version") is not None:
             _int(spec["set"]["version"], "set.version")
@@ -429,8 +436,8 @@ def _parse_spec(raw, profile, *, env=None):
         spec["dry_run"] = _comparison(spec["dry_run"], "dry_run", gate_issue)
     for field in GATE_JUDGES:
         if field in spec:
-            if spec["gate"] is None and spec["dry_run"] is None:
-                raise Refused(f"{field} requires a gate or dry_run")
+            if spec["gate"] is None and spec["dry_run"] is None and (spec["set"] or {}).get("half") != "tuning":
+                raise Refused(f"{field} requires a gate or dry_run, or set.half tuning")
             _string(spec[field], field)
     if spec["gateway_token"] is not None:
         _object(spec["gateway_token"], "gateway_token", optional=("period_seconds",))
@@ -596,6 +603,8 @@ def strip_set(query_set, *, seeded, blind_gate=False):
     """Keep only the runner's inputs and, on seeded runs, the pooled item keys."""
     lines = [json.dumps({"meta": {"version": query_set.version}})]
     for number, query in enumerate(query_set.queries, 2):
+        if query_set.version >= 3:
+            token(query.id, "saved query id", "query_id")
         if query.filters.keys() - {"project"}:
             identifier = "<held-out>" if blind_gate and query.held_out else query.id
             problem = "the runner only accepts a project filter"
@@ -924,6 +933,7 @@ def select_set(spec, builds, main_commit, read_dispatch):
         reason = f"gate or dry run requires the newest frozen set (version {query_set.version})"
         raise with_diagnostics(Refused(reason), Diagnostic("set", reason))
     blind_gate = bool(comparisons) and query_set.version >= 3
+    query_set = select_half(query_set, selection.get("half", "all"))
     try:
         models_under_test = quality_judge.parse_models_under_test(spec["models_under_test"])
         judges = {field: spec[field] for field in GATE_JUDGES if field in spec}
@@ -1006,7 +1016,8 @@ def _evaluation_answer(answer):
             kept["degraded"] = degraded if type(degraded) is bool else choice(degraded, QUALITY_SETTINGS,
                                                                               "saved degradation reason")
         kept_requests.append(kept)
-    return {"id": answer["id"], "requests": kept_requests, "results": [_evaluation_result(row) for row in results]}
+    return {"id": token(answer["id"], "saved query id", "query_id"), "requests": kept_requests,
+            "results": [_evaluation_result(row) for row in results]}
 
 
 def rebuild_saved_runs(records, builds, query_set, scratch, *, blind_gate=False):
@@ -1047,6 +1058,10 @@ def rebuild_saved_runs(records, builds, query_set, scratch, *, blind_gate=False)
         if blind_gate:
             meta = _public_saved_header(meta, build, key[1], query_set)
             answers = [_evaluation_answer(answer) for answer in answers]
+        elif query_set.version >= 3:
+            for answer in answers:
+                token(answer["id"], "saved query id", "query_id")
+                answer["results"] = [_evaluation_result(row) for row in answer["results"]]
         quality_run.write_saved_run(path, meta, answers)
         if blind_gate:
             quality_run.read_saved_run(path, blind_gate=True)
@@ -1157,6 +1172,8 @@ def _score_runs(spec, builds, query_set, paths, items, runner, out, *, public=No
             name = build["name"]
             out(f"Scores for {name}:")
             argv = ["score", *shared, "--no-save", "--set-version", str(query_set.version)]
+            if query_set.half == "tuning":
+                argv += ["--half", "tuning"]
             for mode in quality_run.MODES:
                 argv += ["--run", f"build-{index}-{mode}={paths[name, mode]}"]
             _score(argv, runner, out)

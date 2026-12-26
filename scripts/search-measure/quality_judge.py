@@ -21,7 +21,7 @@ from quality_dispatch import write_artifact
 from quality_run import read_search_token, standing_request, valid_server_url
 from quality_score import TOP, ScoreRefused, merge_candidate, weighted_kappa
 from quality_output import (OutputRefused, PublicOutput, choice, fields, message, model as public_model, phrase,
-                            prompt_hash, tuning_judgment_line)
+                            prompt_hash, token as output_token, tuning_judgment_line)
 from quality_set import (REFERENCE_SET_ISSUE, Diagnostic, diagnostic_id, diagnostic_item_key, item_key,
                          jsonl_object_lines, with_diagnostics)
 
@@ -363,6 +363,10 @@ class IssueJudgments:
         return judge.filename
 
     def write(self, judge, judgments, token, graded):
+        if self.blind_gate:
+            for row in judgments.values():
+                output_token(row["query"], "judgment query id", "query_id")
+                output_token(row["item"], "judgment item", "item")
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / judge.filename
             _write_judgments(path, judgments)
@@ -628,6 +632,10 @@ def _grade(judge, store, items, queries, candidates, stored, gateway, workers, *
     rows = _selected_pairs(query_set, _merge_judgments(local, judgments))
 
     missing = [pair for pair in candidates if pair not in stored and (pair not in rows or not _answered(rows[pair]))]
+    if query_set is not None and query_set.version >= 3:
+        for qid, key in missing:
+            output_token(qid, "judgment query id", "query_id")
+            output_token(key, "judgment item", "item")
 
     def grade(pair):
         qid, key = pair

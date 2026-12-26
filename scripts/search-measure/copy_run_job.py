@@ -380,7 +380,7 @@ def private_saved_run(path, set_path, *, build_commit, mode, label, planned_vers
                     continue
                 attempt["error"] = "transport error" if status is None else "HTTP request failed"
         for rank, result in enumerate(row["results"], 1):
-            if (result.keys() != {"kind", "id", "owner", "rank", "score", "block_id"}
+            if (result.keys() - {"block_sha256"} != {"kind", "id", "owner", "rank", "score", "block_id"}
                     or type(result["rank"]) is not int or result["rank"] != rank):
                 raise OutputRefused("invalid saved ranked item")
             score = result["score"]
@@ -1359,6 +1359,11 @@ class CopyJob:
             self.writer.write(public | {"lines": [{"saved_run": saved.header}, *saved.lines]})
         else:
             saved = quality_run.read_saved_run(path)
+            if saved.header["set_version"] >= 3:
+                for row in saved.lines:
+                    token(row["id"], "saved query id", "query_id")
+                    for result in row["results"]:
+                        result.update(quality_run.ranking_reference(result))
             self.emit("saved_run", build=build["name"], mode=mode, lines=[{"saved_run": saved.header}, *saved.lines])
         return saved
 

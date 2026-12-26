@@ -18,7 +18,7 @@ from quality_gate import GATE_RECORD, case_wordings, compare, fold_query, leave_
 from quality_gate_test import CHANGE, DRY_ISSUE, DispatchFixture
 from quality_judge import Judge, JudgePrompt, JudgingResult, kappa_text
 from quality_judge_test import OTHER_MODEL, PROMPT
-from quality_run import MODES, SavedRun, write_saved_run
+from quality_run import MODES, SavedRun, read_saved_run, write_saved_run
 from quality_score import ScoreRefused
 from quality_score_test import answer, request
 from quality_set import CLASSES, REFERENCE_SET_ISSUE, ClassRule, classify, read_set
@@ -688,6 +688,12 @@ class LeaveOutGateTest(unittest.TestCase):
         hidden = next(value for index in itertools.count()
                       if not held_out(value := f"synthetic private query ID {index}"))
         self.tuning[-1] = self.ids[-1] = hidden
+        synthetic_uuid = next(value for index in range(16)
+                              if held_out(value := f"01234567-89ab-4def-89ab-0123456789a{index:x}"))
+        self.held[2] = self.ids[2] = synthetic_uuid
+        hidden_held = next(value for index in itertools.count()
+                           if held_out(value := f"synthetic private held-out query ID {index}"))
+        self.held[3] = self.ids[3] = hidden_held
         self.version_three()
         self.write_run(self.paths["change", "full"], "full", 3, "change", [
             answer(qid, requests=[request(status=503)]) if qid == hidden else answer(qid, ITEM)
@@ -705,6 +711,26 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertEqual(numbers["lost_first_relevant_hit"]["tuning"], ["<invalid query ID>"])
         self.assertNotIn(hidden.encode(), content)
         self.assertNotIn(hidden, out + err)
+        self.assertNotIn(hidden_held.encode(), content)
+        self.assertNotIn(hidden_held, out + err)
+        saved = [payload for (issue, name), payloads in self.records.items()
+                 if issue == ISSUE and name.endswith(".jsonl.gz") for payload in payloads]
+        self.assertEqual(len(saved), 4)
+        replacements = {qid: "query-sha256:" + hashlib.sha256(qid.encode()).hexdigest()
+                        for qid in (hidden, hidden_held)}
+        expected_ids = [replacements.get(qid, qid) for qid in self.ids]
+        route = f"/api/v1/issues/{ISSUE}/artifacts/set-v3-jsonl-gz/versions/1"
+        trusted = read_set(self.client.routes[route], ISSUE)
+        saved_path = self.root / "saved-comparison.jsonl.gz"
+        for payload in saved:
+            decoded = gzip.decompress(payload)
+            self.assertNotIn(hidden.encode(), decoded)
+            self.assertNotIn(hidden_held.encode(), decoded)
+            self.assertIn(synthetic_uuid.encode(), decoded)
+            self.assertEqual([json.loads(row)["id"] for row in decoded.splitlines()[1:]], expected_ids)
+            saved_path.write_bytes(payload)
+            replay = read_saved_run(saved_path, query_set=trusted, blind_gate=True)
+            self.assertEqual([row["id"] for row in replay.lines], self.ids)
 
     def test_v3_gate_keeps_successful_caller_labels_out_of_reports_and_artifacts(self):
         self.version_three()

@@ -65,6 +65,17 @@ def write_saved_run(path, header, lines):
             stream.write(json.dumps(line) + "\n")
 
 
+def saved_query_reference(qid):
+    """Keep a valid set ID verbatim and represent a malformed one without its wording."""
+    try:
+        return public_token(qid, "saved query id", "query_id")
+    except OutputRefused:
+        if not isinstance(qid, str) or not qid:
+            raise
+        digest = hashlib.sha256(qid.encode("utf-8")).hexdigest()
+        return message("query-sha256:{}", public_token(digest, "saved query id digest", "sha256"))
+
+
 def block_reference(row, *, framed=False):
     """Preserve equality with a deleted block without retaining its author-controlled ID."""
     raw, digest = row.get("block_id"), row.get("block_sha256")
@@ -117,7 +128,7 @@ def write_comparison_run(path, run, label):
     def result(row, rank):
         return ranking_reference(row) | {"rank": rank, "score": number(row.get("score"))}
 
-    lines = [{"id": line["id"], "requests": [request(row) for row in line["requests"]],
+    lines = [{"id": saved_query_reference(line["id"]), "requests": [request(row) for row in line["requests"]],
               "results": [result(row, rank) for rank, row in enumerate(line["results"], 1)]} for line in run.lines]
     write_saved_run(path, PublicOutput().record(header), lines)
 
@@ -128,12 +139,21 @@ def read_saved_run(path, *, query_set=None, blind_gate=False, source="saved run"
     if not isinstance(header, dict) or header.get("mode") not in MODES or type(header.get("set_version")) is not int:
         raise with_diagnostics(RunRefused("saved run header: expected a saved_run object with a mode and set_version"),
                                Diagnostic(source, "expected a saved run header with mode and set_version", row=1))
+    aliases = {}
+    if header["set_version"] >= 3 and query_set is not None:
+        known_ids = {query.id for query in query_set.queries} | query_set.excluded_query_ids
+        aliases = {saved_query_reference(qid): qid for qid in known_ids}
+        if len(aliases) != len(known_ids):
+            raise OutputRefused("saved query references are ambiguous")
     lines = []
     seen = set()
     invalid_statuses = []
     diagnostics = []
     for number, line in rows:
         qid = line.get("id")
+        if isinstance(qid, str):
+            qid = aliases.get(qid, qid)
+            line["id"] = qid
         if not isinstance(qid, str) or not qid or qid in seen:
             raise with_diagnostics(RunRefused(f"saved run line {number}: expected a unique query id"),
                                    Diagnostic(source, "expected a unique query id", row=number))
@@ -404,6 +424,9 @@ def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, comm
     token = read_search_token(bearer_file, "--bearer-file")
     _check_output(out_path)
     version, queries = _run_input(set_path, half=half, set_issue=set_issue)
+    if version >= 3:
+        for qid, _, _ in queries:
+            public_token(qid, "query id", "query_id")
     dispatch = _SearchDispatch(base_url, token)
     header = {"label": label, "set_version": version, "mode": mode,
               "program_version": SEARCH_QUALITY_VERSION, "started_at": _now(),
@@ -449,6 +472,13 @@ def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, comm
             raise with_diagnostics(RunRefused(f"query {qid}: last try {failure}"),
                                    Diagnostic("search", "request failed", row=row,
                                               query_id=worker_query_marker(qid), http_status=status))
+        if version >= 3:
+            for hit in results:
+                reference = ranking_reference(hit)
+                score = hit["score"]
+                if score is not None and (type(score) not in (int, float) or not math.isfinite(score)):
+                    raise OutputRefused("invalid saved item score")
+                hit.update(reference)
         lines.append({"id": qid, "requests": requests, "results": results})
         if len(lines) % 25 == 0 or len(lines) == len(queries):
 

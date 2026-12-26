@@ -1,6 +1,7 @@
 """Exercise the search runner against a local HTTP server."""
 
 import gzip
+import hashlib
 import json
 import tempfile
 import threading
@@ -139,6 +140,21 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(after, before)
 
         self.assertEqual(after.per_query["Q1"]["nDCG@10"], 1.0)
+
+    def test_v3_run_saves_supported_query_ids_and_only_a_checked_block_reference(self):
+        ids = ["A001", "P003", "0123456789abcdef0123456789abcdef",
+               "01234567-89ab-4def-89ab-0123456789ab", "record_2026.12-26"]
+        wording = "synthetic query wording mistaken for a block ID"
+        write_rows(self.set_path, {"meta": {"version": 3}}, *(self.a | {"id": qid} for qid in ids))
+        results = [{"kind": "document", "id": DOC, "owner": {"project": "ACME"}, "block_id": wording}]
+        self.server.answers = [(200, {"results": results}) for _ in ids]
+        run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
+        raw = gzip.decompress(self.out.read_bytes())
+        answers = [json.loads(row) for row in raw.splitlines()[1:]]
+        self.assertEqual([row["id"] for row in answers], ids)
+        self.assertNotIn(wording.encode(), raw)
+        self.assertEqual([row["results"][0]["block_sha256"] for row in answers],
+                         [hashlib.sha256(wording.encode()).hexdigest()] * len(ids))
 
     def test_a_redirect_is_recorded_and_not_followed(self):
         write_rows(self.set_path, self.meta, self.a)

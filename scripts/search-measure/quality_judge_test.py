@@ -533,6 +533,20 @@ class JudgeTest(unittest.TestCase):
                               ("cohere-rerank", "cohere"), ("voyage-v3", "voyage"), ("qwen3", "alibaba")):
             self.assertEqual(model_family(model), family)
 
+    def test_moonshot_family_allows_all_candidates_and_refuses_moonshot_under_test(self):
+        second = "kimi-k3.1-pro"
+        for candidate, primary in (
+            ("cohere/rerank-v4.0-pro", SET_MODEL),
+            ("cohere/rerank-v4.0-fast", SET_MODEL),
+            (SET_MODEL, OTHER_MODEL),
+        ):
+            with self.subTest(candidate=candidate):
+                self.assertEqual(quality_judge._checked_second_judge(primary, (candidate,), second), second)
+        with self.assertRaisesRegex(quality_judge.ScoreRefused, "moonshot family with a model under test"):
+            quality_judge._checked_second_judge(SET_MODEL, ("moonshot/kimi-k2",), second)
+        with self.assertRaisesRegex(quality_judge.ScoreRefused, "moonshot family with judge"):
+            quality_judge._checked_second_judge("moonshot/kimi-k2", ("cohere/rerank-v4.0-pro",), second)
+
     def test_routed_model_family_checks_refuse_matches_and_unknown_routes(self):
         for model, family in (
             ("bedrock/anthropic.claude-sonnet", "anthropic"),

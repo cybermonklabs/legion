@@ -1497,6 +1497,47 @@ class OrderTest(CommandTest):
         self.assertEqual({row["identity"] for row in plan["builds"]}, {"dev:hashed-words-v1"})
 
 
+class ScorePropagationTest(CommandTest):
+    def test_select_set_and_score_runs_propagate_explicit_judges_and_half(self):
+        client = reference_set_v3(quality_set_test.person("P003"))
+        models = ["claude-opus-5-5", "cohere/rerank-v4.0-fast"]
+        judges = {"judge_model": "openai/gpt-6.2-sol", "second_judge": "kimi-k3.1-pro"}
+        request = spec(set={"issue": REFERENCE_SET_ISSUE, "half": "tuning"},
+                       models_under_test=models, **judges)
+        with patch("quality_judge.check_judging", wraps=copy_run.quality_judge.check_judging) as preflight:
+            self.assertEqual(self.invoke(request, client=client), 0, self.error)
+        self.assertEqual(preflight.call_count, 1)
+        selected = preflight.call_args.args[0]
+        self.assertEqual(selected.half, "tuning")
+        self.assertTrue(selected.queries)
+        self.assertTrue(all(not query.held_out for query in selected.queries))
+        self.assertTrue(selected.excluded_query_ids)
+        self.assertEqual({field: preflight.call_args.kwargs[field] for field in judges}, judges)
+        self.assertEqual(preflight.call_args.kwargs["models_under_test"], tuple(models))
+
+        rows = gzip.decompress(manifest_set(self.runner.manifests[-1])).splitlines()
+        worker_ids = [json.loads(line)["id"] for line in rows[1:]]
+        self.assertEqual(worker_ids, [query.id for query in selected.queries])
+        self.assertNotIn("P003", worker_ids)
+        [argv] = self.runner.scores
+        self.assertEqual(argv[0], "score")
+        self.assertIn("--no-save", argv)
+        for flag, expected in (("--half", "tuning"), ("--judge-model", judges["judge_model"]),
+                               ("--second-judge", judges["second_judge"])):
+            self.assertEqual([argv[i + 1] for i, option in enumerate(argv) if option == flag], [expected])
+        self.assertEqual([argv[i + 1] for i, flag in enumerate(argv) if flag == "--model-under-test"], models)
+        self.assertFalse(any(name == "search-gate-record.json" for _, name, _ in self.uploads))
+
+    def test_a_tuning_selection_cannot_be_used_for_a_placement_gate(self):
+        request = spec(builds=[build("main", "main"), build("change")],
+                       gate={"issue": "ACME-9", "aim": ["short"]},
+                       set={"issue": REFERENCE_SET_ISSUE, "half": "tuning"}, **PLACEMENT_JUDGES)
+        client = reference_set_v3(quality_set_test.person("P003"))
+        self.refused(request, "gate and dry_run require the whole set", client=client)
+        self.assertFalse(self.runner.manifests)
+        self.assertFalse(self.runner.scores)
+
+
 class ScoringJoinTest(CommandTest):
     def query_set(self):
         query = quality_set_test.agent(context=quality_set_test.context())
@@ -1821,6 +1862,7 @@ class ScoringJoinTest(CommandTest):
             row["results"] = [hit("issue", "ACME-8")]
         for row in answers[16:31]:
             row["results"] = [hit("document", block_item) | {"block_id": block_id}]
+        answers[-1]["results"].append(hit("issue", "ACME-77", rank=len(answers[-1]["results"]) + 1))
         meta = {"mode": "keywords_only", "set_version": 3, "started_at": "2026-01-02T00:00:00Z"}
         write_saved_run(production, meta, answers)
         args = ["keyword-agreement", "--record", str(record_path), "--production-run", str(production)]
@@ -1829,8 +1871,11 @@ class ScoringJoinTest(CommandTest):
             out, err = [], io.StringIO()
             with redirect_stderr(err):
                 try:
-                    status = copy_run.main([*args, *options], client=Mock(get=Mock(
-                        return_value={"created_at": "2025-12-30T00:00:00Z"})), out=out.append)
+                    times = Mock(get=Mock(side_effect=lambda path: {
+                        "created_at": ("2026-01-01T12:00:00Z" if path.endswith("/ACME-77")
+                                       else "2025-12-30T00:00:00Z"),
+                    }))
+                    status = copy_run.main([*args, *options], client=times, out=out.append)
                 except SystemExit as exc:
                     status = exc.code
             return status, out, err.getvalue()
@@ -1839,7 +1884,7 @@ class ScoringJoinTest(CommandTest):
         status, out, err = compare("--copy-log", str(raw_log))
         self.assertEqual(status, 0, err)
         self.assertIn("Keyword agreement: 301/301 (100.0%)", out)
-        self.assertIn("Left out: 31 deleted and 0 created or changed hits (cutoff 2026-01-01T02:00:00+00:00)", out)
+        self.assertIn("Left out: 31 deleted and 1 created or changed hits (cutoff 2026-01-01T02:00:00+00:00)", out)
         self.assertNotIn("ACME-8", "\n".join(out))
         raw_log.chmod(0o644)
         status, out, err = compare("--copy-log", str(raw_log))
@@ -1876,6 +1921,7 @@ class ScoringJoinTest(CommandTest):
         status, out, err = compare("--copy-log", str(raw_log))
         self.assertEqual(status, 1, err)
         self.assertIn("Keyword agreement: 270/301 (89.7%)", out)
+        self.assertIn("Left out: 0 deleted and 1 created or changed hits (cutoff 2026-01-01T02:00:00+00:00)", out)
 
 
     def test_a_copy_run_writes_a_new_restore_time_version_and_a_seeded_run_none(self):
