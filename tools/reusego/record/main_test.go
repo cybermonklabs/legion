@@ -42,6 +42,7 @@ func flagsFor(store, raw string, extra ...string) []string {
 		"-run", "run-1",
 		"-commit", commit,
 		"-writer", writer,
+		"-shard", "2",
 		"-exit", "0",
 	}
 	return append(append(args, extra...), raw)
@@ -104,7 +105,7 @@ func TestTheCommandWritesTheRecordsOfADirectoryOfRawFiles(t *testing.T) {
 	if held[0].Complete {
 		t.Error("the record of a run given no answers file is complete, and its answers close over nothing")
 	}
-	if held[0].Run != "run-1" || held[0].Commit != commit || held[0].Writer != writer {
+	if held[0].Run != "run-1/shard-2" || held[0].Commit != commit || held[0].Writer != writer {
 		t.Fatalf("the record names run %q, commit %q, writer %q", held[0].Run, held[0].Commit, held[0].Writer)
 	}
 }

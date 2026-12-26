@@ -35,6 +35,16 @@ type rawLine struct {
 // test a nesting of that name would be.
 type testName struct{ pkg, key string }
 
+// results are the results of the words a test line ends with. The core has no kind for a test that
+// skipped itself, which is no pass, because its body did not run to its end, and no failure.
+var results = map[string]reuse.Result{
+	"pass": {Kind: reuse.ResultPass},
+	"fail": {Kind: reuse.ResultFailure},
+	"skip": skipped,
+}
+
+var skipped = reuse.Result{Kind: reuse.ResultValue, Hash: "skip"}
+
 type testLine struct {
 	test   testName
 	parts  []string
@@ -93,14 +103,14 @@ func readFile(path string) (*rawFile, error) {
 func (f *rawFile) take(line []byte, number int) {
 	var raw rawLine
 	if err := json.Unmarshal(line, &raw); err != nil {
-		f.lose("line %d does not parse (%v)", number, err)
+		f.lose("line %d does not parse", number)
 		return
 	}
 	ids, err := decodeIDs(raw.IDs)
 	switch raw.Kind {
 	case "pkg":
 		if len(raw.Decls) != len(raw.Hashes) {
-			f.fault("line %d gives %s %d declarations and %d hashes", number, raw.Path, len(raw.Decls), len(raw.Hashes))
+			f.fault("line %d gives a package %d declarations and %d hashes", number, len(raw.Decls), len(raw.Hashes))
 			return
 		}
 		if raw.Skipped > 0 {
@@ -110,12 +120,19 @@ func (f *rawFile) take(line []byte, number int) {
 			f.packages = append(f.packages, raw)
 		}
 	case "test":
-		result, known := map[string]reuse.ResultKind{"pass": reuse.ResultPass, "fail": reuse.ResultFailure}[raw.Result]
-		if len(raw.Parts) == 0 || slices.Contains(raw.Parts, "") || !known {
-			f.lose("line %d gives the test %q the result %q", number, raw.Parts, raw.Result)
+		result, known := results[raw.Result]
+		switch {
+		case len(raw.Parts) == 0:
+			f.lose("line %d gives a test no name", number)
+			return
+		case slices.Contains(raw.Parts, ""):
+			f.lose("line %d gives a test a name with an empty part", number)
+			return
+		case !known:
+			f.lose("line %d gives a test an unknown result", number)
 			return
 		}
-		test := testLine{test: testName{pkg: raw.Package, key: strings.Join(raw.Parts, "\x00")}, parts: raw.Parts, result: reuse.Result{Kind: result}, ids: ids}
+		test := testLine{test: testName{pkg: raw.Package, key: strings.Join(raw.Parts, "\x00")}, parts: raw.Parts, result: result, ids: ids}
 		if err != nil {
 			test.fault = fmt.Sprintf("holds marks that do not decode (%v)", err)
 		}
@@ -126,7 +143,7 @@ func (f *rawFile) take(line []byte, number int) {
 		}
 		f.shared = append(f.shared, ids...)
 	default:
-		f.lose("line %d is of the unknown kind %q", number, raw.Kind)
+		f.lose("line %d is of an unknown kind", number)
 	}
 }
 
@@ -186,6 +203,9 @@ func (f *rawFile) reads(line testLine, ans *answers.File) ([]reuse.Read, []strin
 	var causes []string
 	if line.fault != "" {
 		causes = append(causes, line.fault)
+	}
+	if line.result == skipped {
+		causes = append(causes, "skipped itself")
 	}
 	if line.test.pkg == "" {
 		causes = append(causes, "names no package")

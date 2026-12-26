@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"slices"
@@ -211,6 +212,25 @@ func TestRunReportsWhatTheSubtestDid(t *testing.T) {
 	})
 }
 
+func TestASkippedTestIsRecordedAsSkipped(t *testing.T) {
+	ended := map[string]string{}
+	for _, held := range child(t, "^TestRecordedSkipping$", false) {
+		if held.Kind == "test" {
+			ended[strings.Join(held.Parts, "/")] = held.Result
+		}
+	}
+	want := map[string]string{
+		"TestRecordedSkipping":                    "fail",
+		"TestRecordedSkipping/skips":              "skip",
+		"TestRecordedSkipping/fails,_then_skips":  "fail",
+		"TestRecordedSkipping/holds_a_skip":       "pass",
+		"TestRecordedSkipping/holds_a_skip/skips": "skip",
+	}
+	if !maps.Equal(ended, want) {
+		t.Fatalf("the tests ended %v, and want %v", ended, want)
+	}
+}
+
 func TestAFuzzTargetHoldsTheSeedsItRuns(t *testing.T) {
 	held := records(t, child(t, "^FuzzRecorded$", true))
 	compare(t, held, map[string][]int{"FuzzRecorded": {8, 9}})
@@ -357,6 +377,20 @@ func TestRecordedFailing(t *testing.T) {
 	}) {
 		marks.F(0)
 	}
+}
+
+func TestRecordedSkipping(t *testing.T) {
+	childOnly(t)
+	rectest.Start(marks, t)
+	skips := func(t *testing.T) { t.Skip("a subtest that skips itself") }
+	rectest.Run(t, "skips", skips)
+	rectest.Run(t, "fails, then skips", func(t *testing.T) {
+		t.Error("a subtest that fails")
+		skips(t)
+	})
+	rectest.Run(t, "holds a skip", func(t *testing.T) {
+		rectest.Run(t, "skips", skips)
+	})
 }
 
 func FuzzRecorded(f *testing.F) {
