@@ -51,8 +51,9 @@ func openReplaySeedOfItsSession(t *testing.T) *store.Store {
 
 // The control uses the same migration runner without fixture preparation, so a pass proves the
 // preparation supplies the creator the refusing migration needs rather than suppressing its error.
+// It runs before the package's parallel tests, so its case time is its own two migrations and not a
+// wait behind the other tests of its target for a parallel slot.
 func TestTheReplaySeedReachesTheMigrateStepWithNothingToRefuse(t *testing.T) {
-	t.Parallel()
 	t.Run("the old seed is refused", func(t *testing.T) {
 		t.Parallel()
 		database := openReplaySeedOfItsSession(t)
