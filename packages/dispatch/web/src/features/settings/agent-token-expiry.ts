@@ -2,7 +2,7 @@ import type { RelativeTimeForm } from "../../components/list/relative-time";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-const WARNING_MS = 7 * DAY_MS;
+const WARNING_MS = 0 * DAY_MS;
 
 const LONGEST_DAYS = 366;
 
