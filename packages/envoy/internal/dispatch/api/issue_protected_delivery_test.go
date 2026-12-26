@@ -343,3 +343,93 @@ func TestAPlannedMergeWithNoPullRequestYetKeepsTheWait(t *testing.T) {
 		blocker, integrations, qualified, owed)
 	requireListedEligibility(t, rig.handler, "with the second planned merge still to open its pull request", dependent, false, []string{blocker})
 }
+
+// requireSlotMerges reads the merge obligation the selected plan stamped on each live slot of the
+// issue, so a case fails here, not at its verdict, when its plan is not the one it claims.
+func requireSlotMerges(t *testing.T, database *store.Store, issue string, want map[string]bool) {
+	t.Helper()
+	got := map[string]bool{}
+	rows, err := database.Pool.Query(t.Context(), `
+		select task_id, merges from workflow_task_slots where issue_key = $1 and not cancelled`, issue)
+	if err != nil {
+		t.Fatalf("read the slots of %s: %v", issue, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var task string
+		var merges bool
+		if err := rows.Scan(&task, &merges); err != nil {
+			t.Fatalf("read a slot of %s: %v", issue, err)
+		}
+		got[task] = merges
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the slots of %s: %v", issue, err)
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("the selected plan of %s stamped its slots %v, want %v", issue, got, want)
+	}
+}
+
+// R40: the wait ends once all of the planned merges are on the protected base. A merge that no
+// merging task of the selected plan owns is no planned merge, so it cannot stand in for one: a
+// plan of two merging tasks, the first merged into main, the second with no pull request yet,
+// still owes the second, whatever else of the issue merged into main beside it.
+func TestAMergeNoPlannedTaskOwnsDoesNotStandInForAPlannedOne(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	blocker := rig.issue.Key
+	rig.setPlan(t,
+		map[string]any{"id": "first", "role": "implementer"},
+		map[string]any{"id": "second", "role": "implementer"})
+	team := uuid.NewString()
+	rig.take(t, "first", team)
+	rig.take(t, "second", team)
+	requireSlotMerges(t, rig.database, blocker, map[string]bool{"first": true, "second": true})
+	writeMergeWindowRepository(t, rig.database, "main")
+	writeDeliveryHead(t, rig.database, blocker, 1, "main", "merged")
+	writeDeliveryHead(t, rig.database, blocker, 3, "main", "merged")
+	seedExec(t, rig.database, "leave "+blocker+" open", `update issues set status = 'in_progress' where key = $1`, blocker)
+
+	dependent := newRule7Issue(t, rig, "Dependent of the blocker whose second planned merge is not open")
+	writeRule7Issue(t, rig, dependent, map[string]any{"status": "todo", "labels": []string{"legion"}})
+	writeRule7Issue(t, rig, dependent, map[string]any{"blocked_by": []string{blocker}})
+	integrations, qualified, owed := protectedDeliveryCounts(t, rig.database, blocker)
+	t.Logf("with the first planned merge and a merge no planned task owns on main, and the second planned merge not open: %s reads integrations=%d qualified=%d owed=%d",
+		blocker, integrations, qualified, owed)
+	requireListedEligibility(t, rig.handler, "with the second planned merge not yet open", dependent, false, []string{blocker})
+}
+
+// R40, AdmissionFlow's case: once the plan's generation 2 is selected, only its first task merges
+// separately. That task's pull request merged into main, the second task's is open against main,
+// and an intermediate merge stands beside them. The plan's one planned merge has landed, so the
+// waiter is eligible while the blocker's issue is open.
+func TestAPlanThatStopsMergingATaskReleasesItsWaiterOnTheMergeItKeeps(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	blocker := rig.issue.Key
+	rig.setPlan(t,
+		map[string]any{"id": "first", "role": "implementer"},
+		map[string]any{"id": "second", "role": "implementer"})
+	team := uuid.NewString()
+	rig.take(t, "first", team)
+	rig.take(t, "second", team)
+	wantStatus(t, "select the plan's generation 2", rig.call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.daemon, map[string]any{
+		"source": "default", "generation": 2, "tasks": []map[string]any{
+			{"id": "first", "role": "implementer"},
+			{"id": "second", "role": "implementer", "merges": false},
+		},
+	}), http.StatusOK)
+	requireSlotMerges(t, rig.database, blocker, map[string]bool{"first": true, "second": false})
+	writeMergeWindowRepository(t, rig.database, "main")
+	writeDeliveryHead(t, rig.database, blocker, 1, "main", "merged")
+	writeDeliveryHead(t, rig.database, blocker, 2, "main", "open")
+	writeDeliveryHead(t, rig.database, blocker, 3, "integration", "merged")
+	seedExec(t, rig.database, "leave "+blocker+" open", `update issues set status = 'in_progress' where key = $1`, blocker)
+
+	dependent := newRule7Issue(t, rig, "Dependent of the blocker whose plan merges one task")
+	writeRule7Issue(t, rig, dependent, map[string]any{"status": "todo", "labels": []string{"legion"}})
+	writeRule7Issue(t, rig, dependent, map[string]any{"blocked_by": []string{blocker}})
+	integrations, qualified, owed := protectedDeliveryCounts(t, rig.database, blocker)
+	t.Logf("with generation 2 merging only its first task, that merge on main, the second task's pull request open and an intermediate merge: %s reads integrations=%d qualified=%d owed=%d",
+		blocker, integrations, qualified, owed)
+	requireListedEligibility(t, rig.handler, "with the plan's one planned merge on main", dependent, true, []string{})
+}
