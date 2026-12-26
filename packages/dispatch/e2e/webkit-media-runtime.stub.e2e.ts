@@ -1,8 +1,31 @@
 /** @stack stub: the browser decodes a generated tone without a Dispatch server. */
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
+
 import { expect, test } from "@playwright/test";
 
 // SLOW(>=2s): waits for browser audio metadata and playback.
-test("the browser decodes and plays a synthetic waveform @webkit", async ({ page }) => {
+test("the browser decodes and plays a synthetic waveform @webkit", async ({
+  browserName,
+  page,
+}) => {
+  if (browserName === "webkit") {
+    const root = process.env.PLAYWRIGHT_BROWSERS_PATH;
+    if (root === undefined || root === "") throw new Error("the WebKit runfiles root is missing");
+    const plugins = await readdir(join(root, "runtime/usr/lib/x86_64-linux-gnu/gstreamer-1.0"));
+    expect(plugins.filter((name) => name.endsWith(".so")).sort()).toEqual([
+      "libgstapp.so",
+      "libgstaudioconvert.so",
+      "libgstaudioparsers.so",
+      "libgstaudioresample.so",
+      "libgstautodetect.so",
+      "libgstcoreelements.so",
+      "libgstplayback.so",
+      "libgsttypefindfunctions.so",
+      "libgstvolume.so",
+      "libgstwavparse.so",
+    ]);
+  }
   await page.setContent("<audio controls></audio>");
   await page.locator("audio").evaluate((element: HTMLAudioElement) => {
     const rate = 8_000;
