@@ -502,6 +502,9 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
+	if launch.Retired && launch.Session != "" && launch.EndResult == report.CheckoutMismatch {
+		return nil, errorf(apicode.RunReportConflict, "this imported launch's checkout does not cover its retained task; report from a compatible replacement launch")
+	}
 	if refused := blockBoundError(itemblocks.Check("summary", input.Summary)); refused != nil {
 		return nil, refused
 	}

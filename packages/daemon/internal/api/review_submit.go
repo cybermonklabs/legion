@@ -187,7 +187,11 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadGateway, "GITHUB_WRITE_FAILED", "could not list the pull request's reviews; nothing was posted by this call")
 		return
 	}
-	review, err := s.postReview(ctx, &submitted, req, github, author, listed)
+	var processGeneration uint64
+	if c.Session == submitted.Session && s.grants.StillMatches(grant, c) {
+		processGeneration = c.Generation
+	}
+	review, err := s.postReview(ctx, &submitted, req, github, author, listed, processGeneration)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: post a review as the review App", "issue", grant.Issue, "repo", submitted.Repo, "pullRequest", submitted.Number)
 		if errors.Is(err, errAmbiguousReview) {
@@ -378,7 +382,7 @@ var errAmbiguousReview = errors.New("ambiguous review submission")
 const reviewRetryWait = 2 * time.Minute
 
 func (s *server) postReview(ctx context.Context, submitted *record.SubmittedReview, req ReviewSubmitRequest,
-	github githubrest.Client, author string, listed []githubReview,
+	github githubrest.Client, author string, listed []githubReview, processGeneration uint64,
 ) (githubReview, error) {
 	if submitted.AttemptedAt != nil && submitted.Before == nil {
 		return githubReview{}, fmt.Errorf("%w: the submission has no pre-create review list", errAmbiguousReview)
@@ -423,10 +427,14 @@ func (s *server) postReview(ctx context.Context, submitted *record.SubmittedRevi
 	if submitted.AttemptedAt != nil && now.Sub(*submitted.AttemptedAt) < reviewRetryWait {
 		return githubReview{}, fmt.Errorf("%w: the prior create has no visible matching review yet and its two-minute retry wait has not ended", errAmbiguousReview)
 	}
+	if submitted.Before != nil && submitted.ProcessGeneration != processGeneration {
+		processGeneration = 0
+	}
 	submitted.Before = make([]int64, len(listed))
 	for at, review := range listed {
 		submitted.Before[at] = review.ID
 	}
+	submitted.ProcessGeneration = processGeneration
 	submitted.AttemptedAt = &now
 	if err := store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return s.records.SetSubmittedReviewAttempt(ctx, tx, *submitted)

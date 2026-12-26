@@ -21,9 +21,11 @@ import (
 var ErrRetainedTaskInput = errors.New("the retained task input cannot be identified")
 var ErrLegacyTaskReportChanged = errors.New("the original launch already has different report facts")
 var ErrLegacyTaskReportNotCurrent = errors.New("the claim no longer serves the imported launch")
+var ErrTaskWorkflowImportSourceChanged = errors.New("the retained task workflow changed before the import was sealed")
 
 type InvalidLegacyTaskReport struct {
-	Refusal *report.Refusal
+	Refusal  *report.Refusal
+	Conflict bool
 }
 
 func (e *InvalidLegacyTaskReport) Error() string { return e.Refusal.Message }
@@ -86,17 +88,20 @@ func (r LegacyTaskRun) ID(issue string) string {
 }
 
 type LegacyTaskClaim struct {
-	Token             string           `json:"token"`
-	Session           string           `json:"session"`
-	Generation        uint64           `json:"generation"`
-	Role              string           `json:"role"`
-	State             string           `json:"state"`
-	Locator           *json.RawMessage `json:"locator"`
-	EndedAt           *time.Time       `json:"ended_at"`
-	EndedGeneration   uint64           `json:"ended_generation"`
-	ServingGeneration int64            `json:"serving_generation"`
-	ServedEntry       int64            `json:"served_entry"`
-	RoleEntries       map[string]struct {
+	Token                  string            `json:"token"`
+	Session                string            `json:"session"`
+	Generation             uint64            `json:"generation"`
+	Role                   string            `json:"role"`
+	State                  string            `json:"state"`
+	Locator                *json.RawMessage  `json:"locator"`
+	EndedAt                *time.Time        `json:"ended_at"`
+	EndedGeneration        uint64            `json:"ended_generation"`
+	ServingGeneration      int64             `json:"serving_generation"`
+	ServedEntry            int64             `json:"served_entry"`
+	ReviewLaunchHead       string            `json:"review_launch_head"`
+	ReviewLaunchGeneration uint64            `json:"review_launch_generation"`
+	ReviewReportPlacement  *report.Placement `json:"review_report_placement,omitempty"`
+	RoleEntries            map[string]struct {
 		Served int64 `json:"served"`
 	} `json:"role_entries"`
 }
@@ -129,22 +134,25 @@ func (d LegacyTaskDelivery) namesRun(run LegacyTaskRun, role string) bool {
 }
 
 type LegacyTaskState struct {
-	Task          string `json:"task"`
-	BlockID       string `json:"block_id"`
-	Generation    int64  `json:"generation"`
-	State         string `json:"state"`
-	PassedHead    string `json:"passed_head"`
-	EndedUnmerged bool   `json:"ended_unmerged"`
-	JoinReported  []int  `json:"join_reported"`
-	JoinReturnTo  int    `json:"join_return_to"`
+	Task          string            `json:"task"`
+	BlockID       string            `json:"block_id"`
+	Generation    int64             `json:"generation"`
+	State         string            `json:"state"`
+	PassedHead    string            `json:"passed_head"`
+	EndedUnmerged bool              `json:"ended_unmerged"`
+	JoinedHead    string            `json:"joined_head"`
+	JoinedInputs  map[string]string `json:"joined_inputs"`
+	JoinReported  []int             `json:"join_reported"`
+	JoinReturnTo  int               `json:"join_return_to"`
 }
 
 type LegacyTaskSource struct {
-	Runs       []LegacyTaskRun      `json:"runs"`
-	Claims     []LegacyTaskClaim    `json:"claims"`
-	Tasks      []LegacyTaskState    `json:"tasks"`
-	Deliveries []LegacyTaskDelivery `json:"deliveries"`
-	Outbox     json.RawMessage      `json:"outbox"`
+	Runs         []LegacyTaskRun         `json:"runs"`
+	Claims       []LegacyTaskClaim       `json:"claims"`
+	Tasks        []LegacyTaskState       `json:"tasks"`
+	Deliveries   []LegacyTaskDelivery    `json:"deliveries"`
+	Attestations []LegacyTaskAttestation `json:"attestations"`
+	Outbox       json.RawMessage         `json:"outbox"`
 
 	endedReportsNormalized bool
 }
@@ -477,11 +485,16 @@ func ReserveImportedTaskTeam(ctx context.Context, pool TxPool, issue string) (st
 	return team, err
 }
 
-func KeepTaskWorkflowImport(ctx context.Context, pool TxPool, issue, id string, payload json.RawMessage) (json.RawMessage, error) {
+func KeepTaskWorkflowImport(ctx context.Context, pool TxPool, issue string, stage TaskWorkflowImportStage, payload json.RawMessage) (json.RawMessage, error) {
 	var kept json.RawMessage
 	err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `update task_workflow_imports set payload = coalesce(payload, $3::jsonb)
-			where issue = $1 and import_id = $2::uuid returning payload`, issue, id, payload).Scan(&kept)
+		err := tx.QueryRow(ctx, `update task_workflow_imports set payload = coalesce(payload, $3::jsonb)
+			where issue = $1 and import_id = $2::uuid and (payload is not null or legacy = $4::jsonb)
+			returning payload`, issue, stage.ID, payload, stage.Legacy).Scan(&kept)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrTaskWorkflowImportSourceChanged
+		}
+		return err
 	})
 	return kept, err
 }
@@ -493,6 +506,8 @@ type ImportedTaskProcess struct {
 	Session    string
 	Generation uint64
 	DeliveryID string
+	Fenced     bool
+	Locator    *json.RawMessage
 }
 
 func CompleteTaskWorkflowImport(ctx context.Context, pool TxPool, issue, id string, receipt json.RawMessage, processes []ImportedTaskProcess) error {
@@ -500,13 +515,14 @@ func CompleteTaskWorkflowImport(ctx context.Context, pool TxPool, issue, id stri
 		for _, p := range processes {
 			if _, err := tx.Exec(ctx, `insert into task_agent_launches
 				(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, team_run, process_locator)
-				values ($1, $2, $3::uuid, $4, $5::uuid, $6, $7, $8, $9::uuid,
-					(select locator from claims where token = $6 and issue = $1 and session = $7 and generation = $8))
+				values ($1, $2, $3::uuid, $4, $5::uuid, $6, case when $10 then '' else $7 end, $8, $9::uuid,
+					coalesce((select locator from claims where token = $6 and issue = $1 and session = $7 and generation = $8),
+						case when $10 then $11::jsonb end))
 				on conflict (issue, attempt, launch) do nothing`, issue, p.Task, p.Attempt, p.Launch, p.BindingID,
-				p.Claim, p.Session, int64(p.Generation), p.TeamRun); err != nil {
+				p.Claim, p.Session, int64(p.Generation), p.TeamRun, p.Fenced, p.Locator); err != nil {
 				return err
 			}
-			if p.DeliveryID != "" {
+			if !p.Fenced && p.DeliveryID != "" {
 				launch := storedTaskLaunch{DeliveryID: p.DeliveryID, TaskLaunch: p.TaskLaunch, TaskLaunchProof: p.TaskLaunchProof}
 				if _, err := tx.Exec(ctx, `update pending_task_deliveries set task_launch = $3::jsonb
 					where claim_token = $1 and delivery_id = $2 and confirmed_at is null and task_launch is null`,
@@ -532,6 +548,18 @@ type legacyImportStep struct {
 	Stopped    bool   `json:"stopped"`
 }
 
+func (s LegacyTaskSource) retainedTaskBlock(run LegacyTaskRun) string {
+	if run.BlockID != "" {
+		return run.BlockID
+	}
+	for _, task := range s.Tasks {
+		if task.Generation == run.Generation && task.Task == run.Task {
+			return task.BlockID
+		}
+	}
+	return ""
+}
+
 func (s LegacyTaskSource) SelectedTaskForRun(issue string, tasks json.RawMessage, issueGeneration int64, run LegacyTaskRun) (id string, stopped bool, err error) {
 	var steps []legacyImportStep
 	if err := json.Unmarshal(tasks, &steps); err != nil {
@@ -541,15 +569,7 @@ func (s LegacyTaskSource) SelectedTaskForRun(issue string, tasks json.RawMessage
 	for _, step := range steps {
 		generation = max(generation, step.Generation)
 	}
-	block := run.BlockID
-	if block == "" {
-		for _, task := range s.Tasks {
-			if task.Generation == run.Generation && task.Task == run.Task {
-				block = task.BlockID
-				break
-			}
-		}
-	}
+	block := s.retainedTaskBlock(run)
 	blocks := make(map[string]string)
 	for _, step := range steps {
 		if step.Generation == generation && step.BlockID != "" {
@@ -603,23 +623,24 @@ func StageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 		if err := json.Unmarshal(legacy, &source); err != nil {
 			return err
 		}
-		var hasClaim bool
-		for _, c := range source.Claims {
+		claimIndex := -1
+		for i, c := range source.Claims {
 			if c.live() && c.Token == string(token) && c.Session == session && c.Generation == generation {
-				hasClaim = true
+				claimIndex = i
 				break
 			}
 		}
-		if !hasClaim {
+		if claimIndex < 0 {
 			return nil
 		}
 		var attempt string
+		var live map[string]LegacyTaskBinding
 		if len(payload) == 0 {
 			bindings, err := readLegacyTaskBindings(ctx, tx, issue)
 			if err != nil {
 				return err
 			}
-			live, err := source.LiveTaskLaunches(issue, issueGeneration, bindings)
+			live, err = source.LiveTaskLaunches(issue, issueGeneration, bindings)
 			if err != nil {
 				return err
 			}
@@ -649,8 +670,10 @@ func StageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 		if selected == nil {
 			return nil
 		}
+		var taskID string
 		if len(payload) == 0 && selected.Kind == "step" {
-			_, stopped, err := source.SelectedTaskForRun(issue, tasks, issueGeneration, *selected)
+			var stopped bool
+			taskID, stopped, err = source.SelectedTaskForRun(issue, tasks, issueGeneration, *selected)
 			if err != nil || stopped {
 				return err
 			}
@@ -658,7 +681,7 @@ func StageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 		scoped = true
 		facts.Summary = lineending.ToLF(facts.Summary)
 		facts.Body = lineending.ToLF(facts.Body)
-		if refusal := report.Validate(selected.Role, claim.IsPlanRoleName(claim.Role(selected.Role)), facts); refusal != nil {
+		if refusal := validateLegacyTaskReport(selected, facts); refusal != nil {
 			return &InvalidLegacyTaskReport{Refusal: refusal}
 		}
 		var replaced bool
@@ -669,6 +692,20 @@ func StageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 		}
 		if replaced {
 			return ErrLegacyTaskReportNotCurrent
+		}
+		if selected.Role == string(claim.RoleReviewer) {
+			if err := retainReviewPlacement(ctx, tx, issue, attempt, selected, source.Claims[claimIndex], claimIndex, payload, facts); err != nil {
+				return err
+			}
+			var coverageErr error
+			if len(payload) == 0 {
+				coverageErr = source.requireUnsealedReviewCoverage(tasks, issue, taskID, issueGeneration, *selected, facts.Commit, live)
+			} else {
+				coverageErr = source.RequireFrozenReviewCoverage(tasks, payload, issue, attempt, *selected, facts.Commit)
+			}
+			if coverageErr != nil {
+				return legacyReviewConflict("HANDOFF_REVIEW_INPUT_UNCOVERED", coverageErr.Error()+"; no task report was staged and no GitHub review changed")
+			}
 		}
 		body, err := json.Marshal(facts)
 		if err != nil {
@@ -685,6 +722,56 @@ func StageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 		return err
 	})
 	return scoped, err
+}
+
+func (s LegacyTaskSource) requireUnsealedReviewCoverage(tasks json.RawMessage, issue, taskID string, issueGeneration int64,
+	check LegacyTaskRun, head string, live map[string]LegacyTaskBinding,
+) error {
+	normalized, err := s.WithEndedReports(issue)
+	if err != nil {
+		return err
+	}
+	s = normalized
+	inputs, err := s.retainedReviewInputs(tasks, taskID, check, head)
+	if err != nil || len(inputs) == 0 || check.Generation == issueGeneration {
+		return err
+	}
+	queued, err := s.QueuedTaskRuns(issue)
+	if err != nil {
+		return err
+	}
+	for _, input := range inputs {
+		id := input.ID(issue)
+		_, serves := live[id]
+		_, waits := queued[id]
+		if !serves && !waits {
+			return fmt.Errorf("review head %s has no imported attempt for retained input %s", head, id)
+		}
+		if _, stopped, err := s.SelectedTaskForRun(issue, tasks, issueGeneration, input); err != nil {
+			return err
+		} else if stopped {
+			return fmt.Errorf("review head %s has no imported attempt for stopped input %s", head, id)
+		}
+	}
+	return nil
+}
+
+func validateLegacyTaskReport(run *LegacyTaskRun, facts report.Facts) *report.Refusal {
+	role := claim.Role(run.Role)
+	if role != claim.RoleReviewer {
+		return report.Validate(run.Role, claim.IsPlanRoleName(role), facts)
+	}
+	switch {
+	case facts.Verdict != "pass" && facts.Verdict != "fail":
+		return &report.Refusal{Code: "REVIEW_VERDICT_REQUIRED", Message: "the retained reviewer report requires a verdict of pass or fail; nothing was recorded"}
+	case facts.ReturnTo != nil && *facts.ReturnTo > 0:
+		return &report.Refusal{Code: "RETURN_TO_ROLE_FORBIDDEN", Message: "a retained reviewer report cannot choose a positional return; send it again without returnTo; nothing was recorded"}
+	case facts.Commit != "" && !commitid.Valid(facts.Commit):
+		return &report.Refusal{Code: "HANDOFF_COMMIT_INVALID", Message: "the reviewer report must name a full commit; nothing was recorded"}
+	}
+	withoutVerdict := facts
+	withoutVerdict.Verdict = ""
+	return report.Validate(run.Role, false, withoutVerdict)
 }
 
 func retainedReportAttempt(payload json.RawMessage, issue, session string, generation uint64, token string) (string, error) {

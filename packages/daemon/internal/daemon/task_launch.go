@@ -214,6 +214,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	if found {
 		worker = launch.Claim
+		if !outsideTask && launch.EndedAt == nil {
+			for _, original := range attempt.Launches {
+				if original.Number == launch.Launch && incompatibleImportedCheckout(original) {
+					return w.endFencedImportedTask(ctx, launch, original.Session)
+				}
+			}
+		}
 	} else if queued.ID != "" {
 		worker = claim.Token(queued.Claim)
 	}
@@ -345,6 +352,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 	}
+	var checkoutRetired uint64
 	if found && launch.EndedAt != nil {
 		retirement, err := w.retireSelectedTaskLaunch(ctx, launch)
 		if err != nil && (launch.ProcessGeneration == 0 || !dispatch.Missing(err)) {
@@ -355,6 +363,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				go w.wakeTaskObservation(w.life, snapshot.Issue)
 			}
 			return nil
+		}
+		if err == nil && retirement.Result == report.CheckoutMismatch && launch.ProcessGeneration == 0 && launch.Session == "" {
+			checkoutRetired = launch.Launch
 		}
 	}
 	if !found || launch.EndedAt != nil {
@@ -426,6 +437,27 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if binding.PullRequest != 0 && binding.Revision == "" {
 		return nil
 	}
+	fencedReplacement := false
+	if !outsideTask && slices.ContainsFunc(attempt.Launches, incompatibleImportedCheckout) {
+		if covers, err := w.importedReplacementCoversInput(ctx, snapshot.Issue, attempt.ID, binding.Revision); err != nil || !covers {
+			return err
+		}
+		if previous := fencedImportedPredecessor(launch.Launch, checkoutRetired, attempt.Launches); previous != 0 {
+			key := launch.TaskLaunch
+			key.Launch = previous
+			ended, err := w.bootStore.ReadTaskLaunch(ctx, key, launch.TeamRun)
+			if errors.Is(err, store.ErrTaskCustodyChanged) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if ended.Claim != launch.Claim || ended.EndedAt == nil || !isFencedImportedTaskProcess(ended) || recoverNotice != nil {
+				return nil
+			}
+			fencedReplacement = true
+		}
+	}
 	var replaceSession string
 	var reuseRoleType string
 	var modelChecked bool
@@ -446,8 +478,24 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if readyProcess && outside && !outsideTaskSessionOwnsLaunch(c, launch, attempt.TeamRun) {
 		return nil
 	}
-	if readyProcess && !taskSessionPlacementMatches(snapshot, c, held, launch, attempt, binding.Repository) {
-		if outside {
+	if fencedReplacement {
+		switch {
+		case launch.ProcessGeneration != 0:
+			if !readyProcess || c.Session == "" || !outsideTaskSessionOwnsLaunch(c, launch, attempt.TeamRun) ||
+				slices.ContainsFunc(attempt.Launches, func(prior dispatch.WorkflowLaunch) bool {
+					return incompatibleImportedCheckout(prior) && prior.Session == c.Session
+				}) {
+				return nil
+			}
+		case c.Session != "":
+			if !readyProcess && !endedProcess {
+				return nil
+			}
+			replaceSession = "the imported reviewer did not check the retained implementation input"
+		}
+	}
+	if readyProcess && replaceSession == "" && !taskSessionPlacementMatches(snapshot, c, held, launch, attempt, binding.Repository) {
+		if outside || fencedReplacement {
 			return nil
 		}
 		replaceSession = "the live session is not in this task's bound workspace"
@@ -489,7 +537,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if confirmed.Placement == nil {
 		return errors.New("Dispatch returned no task launch placement")
 	}
-	if binding.PullRequest > 0 && (confirmed.Placement.PullRequest != binding.PullRequest ||
+	if (binding.PullRequest > 0 || fencedReplacement) && (confirmed.Placement.PullRequest != binding.PullRequest ||
 		!strings.EqualFold(confirmed.Placement.Repository, binding.Repository) || confirmed.Placement.Revision != binding.Revision) {
 		return store.ErrTaskCustodyChanged
 	}
@@ -593,16 +641,20 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		launch.RecoveryNotice = c.Pending.ID
 	}
+	bindAfterConfirmation := func(ctx context.Context, generation uint64, _ string) error {
+		if err := launchAllowed(ctx); err != nil {
+			return err
+		}
+		return w.bootStore.BindTaskProcess(ctx, launch, generation)
+	}
 	starting := withTaskLaunch(ctx, launchSpec)
-	if recoverNotice == nil {
+	switch {
+	case fencedReplacement:
+		err = m.StartFencedTaskProcess(starting, c.Generation, confirm, bindAfterConfirmation)
+	case recoverNotice == nil:
 		err = m.StartTaskProcess(starting, prepare)
-	} else {
-		err = m.StartTaskProcessWithRecoveryNotice(starting, recoverNotice, confirm, func(ctx context.Context, generation uint64, _ string) error {
-			if err := launchAllowed(ctx); err != nil {
-				return err
-			}
-			return w.bootStore.BindTaskProcess(ctx, launch, generation)
-		})
+	default:
+		err = m.StartTaskProcessWithRecoveryNotice(starting, recoverNotice, confirm, bindAfterConfirmation)
 	}
 	if errors.Is(err, runtime.ErrTaskPodHeld) {
 		return nil

@@ -124,21 +124,36 @@ func TestRetiredTaskFailureStaysHistorical(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if attempt := taskAttemptIn(t, f.workflow(t), join); !attempt.Delivered {
-		t.Fatalf("protected source result did not establish the test precondition: %+v", attempt)
+	before := f.workflow(t)
+	producer := taskAttemptIn(t, before, join)
+	oldReview := taskAttemptIn(t, before, late)
+	if !producer.Delivered || producer.Report == nil || len(before.Defects) != 0 ||
+		!slices.Equal(oldReview.Inputs, []workflowstore.AttemptInput{{Attempt: join, Attests: true}}) {
+		t.Fatalf("the fixture needs a delivered source, its exact attestation and no defects: producer=%+v review=%+v defects=%+v", producer, oldReview, before.Defects)
 	}
 	facts := report.Facts{Summary: "Found a defect after merge", Commit: taskWorkflowHead, Verdict: "fail", Body: "{}"}
 	retired := decodeBody[report.Receipt](t, wantStatus(t, "retain the retired review as history",
 		f.submit(t, late, lateBinding, lateWorker, facts), http.StatusOK))
-	if retired.ID == "" || retired.Status != report.Historical {
+	if retired.ID == "" || !retired.ForLaunch(f.issue.Key, late, 1, lateWorker.Token) || retired.Status != report.Historical {
 		t.Fatalf("retired receipt = %+v", retired)
 	}
-	if got := f.workflow(t).Defects; len(got) != 0 {
-		t.Errorf("historical receipt %s changed current defects: %+v", retired.ID, got)
+	replayed := decodeBody[report.Receipt](t, wantStatus(t, "replay the same retired review",
+		f.submit(t, late, lateBinding, lateWorker, facts), http.StatusOK))
+	if replayed.ID != retired.ID || replayed.Status != report.Historical || !replayed.Facts.SameAs(facts) {
+		t.Fatalf("retired replay lost its original receipt: %+v", replayed)
+	}
+	after := f.workflow(t)
+	if len(after.Defects) != 0 {
+		t.Errorf("the retired review inferred a defect without a named target: %+v", after.Defects)
+	}
+	if kept := taskAttemptIn(t, after, join); !kept.Delivered || kept.Report == nil || kept.Report.ID != producer.Report.ID ||
+		taskAttemptIn(t, after, late).Report != nil || len(after.FailureRounds) != len(before.FailureRounds) {
+		t.Fatalf("the historical review replaced standing work or opened a current failure round: %+v", after)
 	}
 	accepted := f.reportFor(t, current, currentBinding, currentWorker, facts)
-	if got := f.workflow(t).Defects; len(got) != 1 || got[0].Attempt != join || got[0].Receipt != accepted.ID {
-		t.Fatalf("current review must record its defect against the delivered attempt %s: %+v", join, got)
+	currentDefect := workflowstore.TaskDefect{Attempt: join, Receipt: accepted.ID}
+	if got := f.workflow(t).Defects; !slices.Equal(got, []workflowstore.TaskDefect{currentDefect}) {
+		t.Fatalf("only the current review must open a defect on the delivered attempt %s: %+v", join, got)
 	}
 }
 

@@ -5,10 +5,12 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -293,13 +295,17 @@ func publishTesterHeads(t *testing.T, f taskSettlementFixture, heads ...headStat
 
 func markTesterInputMerged(t *testing.T, f taskSettlementFixture) {
 	t.Helper()
-	writeHead(t, f.database, settlementRepo, settlementPull, taskWorkflowHead, "merged", f.issue.Key)
 	if _, err := f.database.Pool.Exec(t.Context(), `insert into merge_window_repositories
 		(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`, settlementRepo, lifecycleNextHead); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true, merge_commit_sha = $4
-		where repo = $1 and number = $2 and issue_key = $3`, settlementRepo, settlementPull, f.issue.Key, lifecycleNextHead); err != nil {
+	now := time.Now().UTC()
+	if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, delivery.PullRequestHead{
+		Repo: settlementRepo, Number: settlementPull, HeadSHA: taskWorkflowHead, HeadRef: "legion/review-source",
+		VerifiedHeadRepository: settlementRepo, BaseRef: "main", State: "merged", MergeCommitSHA: lifecycleNextHead,
+		IssueKey: &f.issue.Key, AttributionComplete: true, AttributionSource: "title",
+		EventAt: &now, CheckedAt: &now, MergedAt: &now,
+	}); err != nil {
 		t.Fatal(err)
 	}
 }

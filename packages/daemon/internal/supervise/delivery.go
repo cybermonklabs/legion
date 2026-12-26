@@ -924,6 +924,68 @@ func (m *Machine) DropTaskDelivery(ctx context.Context, launch claim.TaskLaunch)
 	return m.retirePending(ctx)
 }
 
+// StopFencedImportedTask stops the exact incompatible process and drops only its retained delivery.
+func (m *Machine) StopFencedImportedTask(ctx context.Context, generation uint64, session string, locator runtime.Locator,
+	launch claim.TaskLaunch, proof claim.TaskLaunchProof, deliveryID string,
+) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if err := m.withheld(); err != nil {
+		return err
+	}
+	c := m.claim
+	if c.Generation != generation || c.Session != session || c.Session == "" || c.Locator == nil ||
+		c.Locator.Claim != c.Token || locator.Claim != c.Token || locator.Incarnation == "" ||
+		c.Locator.Incarnation != locator.Incarnation {
+		return errors.New("the imported review process changed before the fenced launch could end")
+	}
+	if p := c.Pending; p != nil {
+		if p.TaskLaunch != nil && (*p.TaskLaunch != launch || p.TaskLaunchProof != proof) ||
+			p.TaskLaunch == nil && (deliveryID == "" || p.ID != deliveryID) {
+			return errors.New("the imported review process holds another delivery")
+		}
+	}
+	if c.ProcessEndedAt().IsZero() || !RunsNothingState(c.State) {
+		if c.ProcessEndedAt().IsZero() {
+			observed, err := m.stopAndProbeTaskProcess(ctx, *c.Locator)
+			if err != nil {
+				return err
+			}
+			m.markObservedProcessEnd(observed)
+		}
+		m.finishTaskProcessEnd()
+		if !RunsNothingState(c.State) {
+			m.markTaskProcessQueued()
+		}
+		if err := m.durableWrite(ctx, m.claim.State, m.persist); err != nil {
+			return err
+		}
+	} else if m.owedWrite != nil {
+		if err := m.persist(ctx); err != nil {
+			return err
+		}
+	}
+	if m.claim.Pending == nil {
+		return nil
+	}
+	m.forgetSend()
+	m.forgetOutstanding()
+	m.asked = askedTask{}
+	return m.retirePending(ctx)
+}
+
+// StartFencedTaskProcess starts the replacement only while the claim still holds the session-free generation.
+func (m *Machine) StartFencedTaskProcess(ctx context.Context, generation uint64,
+	confirm func(context.Context, string) error, prepare func(context.Context, uint64, string) error,
+) error {
+	return m.startTaskProcess(ctx, func(c Claim) bool {
+		return c.Generation == generation && c.State == StateQueued && c.Session == "" && c.Pending == nil
+	}, confirm, prepare)
+}
+
 func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generation uint64, entry int64) (bool, error) {
 	m.mu.Lock()
 	defer m.unlock()

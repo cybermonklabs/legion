@@ -71,6 +71,47 @@ func TestTaskCutoverKeepsAJoinedGroupsOrderAndSource(t *testing.T) {
 	}
 }
 
+func TestTaskCutoverRetainsTheReviewerProcessHeadAndGeneration(t *testing.T) {
+	t.Parallel()
+	const version = taskPreparationRemovedVersion - 1
+	st := emptyStore(t)
+	migrateThrough(t, st, version-1)
+	ctx := t.Context()
+	const head = "b4ba76b44b4d357cb77483639d9f411355408968"
+	if _, err := st.Pool().Exec(ctx, `
+		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-209', 'LEGION-209', 'LEGION', 'Review the moved head', 'reviewing', 1, 'in_progress', 'A', 1)
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `
+		insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak, review_launch_head, review_launch_generation)
+		values ('legion-legion-legion-209-reviewer', 'LEGION', 'LEGION-209', 'LEGION-209', 'reviewer', 3,
+			'session-0123456789abcdef', '', 'working', 0, 0, 0, 0, $1, 3)
+	`, head); err != nil {
+		t.Fatal(err)
+	}
+	migrateThrough(t, st, version)
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var gotHead, gotSession string
+	var gotGeneration, gotProcess int64
+	if err := st.Pool().QueryRow(ctx, `select
+			coalesce(c->>'review_launch_head', ''), coalesce((c->>'review_launch_generation')::bigint, 0),
+			c->>'session', (c->>'generation')::bigint
+		from task_workflow_imports i, lateral jsonb_array_elements(i.legacy->'claims') c
+		where i.issue = 'LEGION-209' and c->>'token' = 'legion-legion-legion-209-reviewer'`).
+		Scan(&gotHead, &gotGeneration, &gotSession, &gotProcess); err != nil {
+		t.Fatalf("read the original reviewer claim from the cutover stage: %v", err)
+	}
+	if gotHead != head || gotGeneration != 3 || gotProcess != 3 || gotSession != "session-0123456789abcdef" {
+		t.Fatalf("staged reviewer checkout = %q at generation %d for %s/%d, want %s at generation 3 on the original session",
+			gotHead, gotGeneration, gotSession, gotProcess, head)
+	}
+}
+
 func TestTaskCutoverRecoveryAfterTheLocalStageRollsBack(t *testing.T) {
 	t.Parallel()
 	const version = taskPreparationRemovedVersion - 1
