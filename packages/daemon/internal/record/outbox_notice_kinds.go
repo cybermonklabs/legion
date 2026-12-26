@@ -1,6 +1,7 @@
 package record
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -102,6 +103,38 @@ const AgentDecisionNotice NoticeKind = "agent-decision"
 
 func NoticePerClaim(kind NoticeKind) bool {
 	return kind == ProviderErrorsNotice || kind == TreeStalledNotice
+}
+
+// A kind this release retired: nothing here queues one, and a row of one that an earlier release
+// left is retired by the sender on this stored kind, before any decode, so a row whose fields or
+// class this release no longer has is retired instead of refused. A release that retires another
+// kind adds it here.
+func RetiredControllerNoticeKind(kind NoticeKind) bool {
+	return kind == ArchitectEscalationNotice || kind == StallStoppedNotice
+}
+
+// A retired kind whose words reach no other reader: the row the released route wrote was their
+// only copy, so the sender keeps them in its log before it deletes the row. A retired kind whose
+// words still reach a reader elsewhere stays out of here, and its row goes without a line. A
+// release that adds a kind here says in its pull request why that kind's words reach nobody else.
+func RetiredNoticeHasNoOtherReader(kind NoticeKind) bool {
+	return kind == ArchitectEscalationNotice || kind == StallStoppedNotice
+}
+
+type StoredNotice struct {
+	Kind   NoticeKind `json:"kind"`
+	Role   string     `json:"role"`
+	Reason string     `json:"reason"`
+}
+
+// What a notice row says of itself, read without the strict decode of DecodeOutboxPayload, which
+// a row of a retired kind can no longer pass.
+func StoredNoticeOf(row OutboxRow) StoredNotice {
+	var stored StoredNotice
+	if err := json.Unmarshal(row.Payload, &stored); err != nil {
+		return StoredNotice{}
+	}
+	return stored
 }
 
 const WorkspaceNoReaderNotice NoticeKind = "workspace-no-reader"

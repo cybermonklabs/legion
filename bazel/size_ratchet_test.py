@@ -205,6 +205,48 @@ class SizeRatchetTest(unittest.TestCase):
         self.check([rule(size="small")], row(), errors=("stale exception",))
         self.check([], errors=("the rule graph contains no runnable tests",))
 
+    def test_deleted_target_with_retained_row_warns(self):
+        self.check([BASE_RULES[1]], row(), base=BASE_RULES)
+        warnings = (self.work / "test-size-warnings").read_text().splitlines()
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn(LABEL, warnings[0])
+
+    def test_dispatch_new_slow_targets_still_fail(self):
+        hold = "//packages/envoy/cmd/dispatch:dispatch_hold_bounds_test"
+        cipher = "//packages/envoy/internal/cipher/ciphertest:ciphertest_test"
+        self.check(
+            [BASE_RULES[0], rule(hold, timeout="long", deadline=720), rule(cipher)],
+            row(),
+            errors=(
+                f"{hold}: unlisted test budget (medium, long, 720)",
+                f"{cipher}: unlisted test budget (medium, moderate, -)",
+            ),
+        )
+
+    def test_telemetry_four_way_split_still_rejects_three_extra_moves(self):
+        prefix = "//packages/envoy/internal/dispatch/telemetry:telemetry_containers_linear_"
+        source = prefix + "views_test"
+        parts = [
+            (prefix + name + "_test", deadline)
+            for name, deadline in (
+                ("claim_intervals", 300),
+                ("claim_views_memory", 180),
+                ("claim_visits", 300),
+                ("views_quadratic", 300),
+            )
+        ]
+        self.base_list.write_text(row(source, deadline=300))
+        self.addCleanup(self.base_list.write_text, row() + row(SHORT, deadline=30))
+        self.check(
+            [rule(part, deadline=deadline) for part, deadline in parts],
+            "".join(row(part, deadline=deadline, moved_from=source) for part, deadline in parts),
+            base=[rule(source, deadline=300)],
+            errors=tuple(
+                f"{part}: from {source}: source already moved to {parts[0][0]}"
+                for part, _ in parts[1:]
+            ),
+        )
+
     def test_new_targets_must_be_small_short_and_unsharded(self):
         for field, graph, diagnostic in (
             (

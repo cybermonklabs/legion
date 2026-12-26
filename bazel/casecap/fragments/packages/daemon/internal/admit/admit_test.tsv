@@ -94,12 +94,12 @@
 ["TestAHandedOverRootCarryingAFinishedPhaseTakesNoRow"]	300
 ["TestAHandedOverRootCarryingAWorkerPhaseWaitsForAFreeRow"]	300
 ["TestAHandedOverRootsCatchUpSaysHandedOverAndWhetherItCarriedAGate"]	300
-["TestAHeldCandidateStopsTheLineForAChildOfAnotherTree"]	300
+["TestAHeldCandidateKeepsItsPlaceWhileAChildOfAnotherTreeTakesAFreeSlot"]	300
 ["TestAHeldChildThatRanBeforeHandedOverFromAFinishedTreeIsStillChecked"]	300
 ["TestAHeldIssueOwesNoStartSoTheLineOffersItNoRow"]	300
 ["TestAHeldQueuedRootIsAdoptedOnlyOnceTheHoldReleases"]	300
 ["TestAHeldRootIsNotDecidedBeforeTheConsumerCatchesUp"]	300
-["TestAHeldRootKeepsItsPlaceAndNothingBehindItTakesTheSlot"]	300
+["TestAHeldRootKeepsItsPlaceWhileTheRootsBehindItTakeTheFreeSlots"]	300
 ["TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished"]	300
 ["TestAHeldStartOfAKeyedAgentWhosePhaseLeftNamesThatClaim"]	300
 ["TestAHeldStartThatNamesNoClaimStartsItsRolesOwnClaimBesideAKeyedWorker"]	300
