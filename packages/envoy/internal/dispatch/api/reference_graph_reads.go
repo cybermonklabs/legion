@@ -45,7 +45,7 @@ func registerGraphText(reader *displayTreeReader, node model.GraphNode, blockID 
 }
 
 func graphTextPiece(node model.GraphNode, blockID string) bool {
-	_, ofDocument := graphDocumentBlock(node, blockID)
+	_, ofDocument := refs.GraphDocumentBlock(node, blockID)
 	return ofDocument || node.Kind == "block" && node.Parent != nil && itemBodyBlock(refs.ItemKind(node.Parent.Kind))
 }
 

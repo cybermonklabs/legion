@@ -50,6 +50,7 @@ func sightFixtureOn(t *testing.T, rig *brokerTokenRig, seed func(*sightFixture))
 		map[string]any{"project": sightHidden, "title": "A HIDDEN child", "parent": fixture.seen.issue, "force": true})).Key
 	fixture.seenWaiting = createdIssue(t, "file SEEN's issue blocked by HIDDEN's", rig.asPerson(t, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": sightSeen, "title": "Waiting on another", "blocked_by": []string{fixture.hidden.issue}, "force": true})).Key
+	seedExec(t, rig.database, "label HIDDEN's issue", `update issues set labels = array['HIDDEN''s label'] where key = $1`, fixture.hidden.issue)
 	if err := rig.database.Pool.QueryRow(context.Background(), `
 		insert into artifacts (session_id, slug, name, kind, created_by)
 		values ($1, 'hidden-png', 'HIDDEN.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))

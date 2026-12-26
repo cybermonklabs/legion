@@ -23,7 +23,7 @@ func allowsResultNodes(ctx context.Context) bool {
 	return allowed
 }
 
-var _ = declareNodeKind(ResultNodeKind, resolvedKind(loadResultNodes).withAccess(resultSourceReadable))
+var _ = declareNodeKind(ResultNodeKind, resolvedKind(loadResultNodes).asSource(referencedByResultTest, resultSourceReadable))
 
 func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	if !allowsResultNodes(ctx) {

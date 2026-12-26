@@ -7,11 +7,62 @@ export interface ServerLine {
   readonly fields: Readonly<Record<string, string>>;
 }
 
+const SIMPLE_ESCAPES: Record<string, number> = {
+  '"': 0x22,
+  "'": 0x27,
+  "\\": 0x5c,
+  a: 0x07,
+  b: 0x08,
+  f: 0x0c,
+  n: 0x0a,
+  r: 0x0d,
+  t: 0x09,
+  v: 0x0b,
+};
+
+const HEX_ESCAPES: Record<string, number> = { U: 8, u: 4, x: 2 };
+
+function unquote(inner: string): string | undefined {
+  if (!inner.includes("\\")) return inner;
+  const encoder = new TextEncoder();
+  const bytes: number[] = [];
+  let at = 0;
+  while (at < inner.length) {
+    const slash = inner.indexOf("\\", at);
+    const plain = slash < 0 ? inner.slice(at) : inner.slice(at, slash);
+    bytes.push(...encoder.encode(plain));
+    if (slash < 0) break;
+    const escaped = inner[slash + 1] ?? "";
+    const simple = SIMPLE_ESCAPES[escaped];
+    const hex = HEX_ESCAPES[escaped];
+    if (simple !== undefined) {
+      bytes.push(simple);
+      at = slash + 2;
+    } else if (hex !== undefined) {
+      const digits = inner.slice(slash + 2, slash + 2 + hex);
+      if (!/^[0-9a-fA-F]+$/.test(digits) || digits.length !== hex) return undefined;
+      const value = Number.parseInt(digits, 16);
+      if (escaped === "x") bytes.push(value);
+      else if (value > 0x10ffff) return undefined;
+      else bytes.push(...encoder.encode(String.fromCodePoint(value)));
+      at = slash + 2 + hex;
+    } else if (/^[0-7]{3}$/.test(inner.slice(slash + 1, slash + 4))) {
+      bytes.push(Number.parseInt(inner.slice(slash + 1, slash + 4), 8));
+      at = slash + 4;
+    } else {
+      return undefined;
+    }
+  }
+  return new TextDecoder().decode(Uint8Array.from(bytes));
+}
+
 export function parseServerLine(line: string): ServerLine | undefined {
   const fields: Record<string, string> = {};
-  const field = /([A-Za-z_][\w.]*)=("(?:[^"\\]|\\.)*"|\S*)/g;
-  for (const [, key, raw] of line.matchAll(field)) {
-    fields[key] = raw.startsWith('"') ? (JSON.parse(raw) as string) : raw;
+  const field = /([A-Za-z_][\w.]*)=(?:"((?:[^"\\]|\\.)*)"|(\S*))/g;
+  for (const [, key, quoted, bare] of line.matchAll(field)) {
+    const value = quoted !== undefined ? unquote(quoted) : bare.startsWith('"') ? undefined : bare;
+    if (value === undefined) return undefined;
+    fields[key] = value;
   }
   if (fields.time === undefined || fields.msg === undefined) return undefined;
   return { fields, line, msg: fields.msg };

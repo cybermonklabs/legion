@@ -2270,6 +2270,13 @@ export class DispatchApiClient {
     );
   }
 
+  getReferencedByPage(query: Query<"/api/v1/reference-rows", "get">) {
+    return this.read("/api/v1/reference-rows", {}, query);
+  }
+
+  getReferencedByCount(query: Query<"/api/v1/reference-row-count", "get">) {
+    return this.read("/api/v1/reference-row-count", {}, query);
+  }
   getGitHubSnippet(
     owner: string,
     repo: string,

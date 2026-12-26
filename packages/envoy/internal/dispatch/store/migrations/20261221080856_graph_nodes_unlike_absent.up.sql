@@ -1,0 +1,33 @@
+-- pgmigrate:non-transactional
+-- 20261221080856_graph_nodes_unlike_absent.up.sql — the index the node loaders read the store's
+-- rows of a list of nodes through.
+--
+-- A loader of the references read names each node it answers with the node's stored state and
+-- visibility, and holds it to the reader's visibility (refs' visibleStoredRows). The store
+-- holds a row for nearly every node, and nearly every row is live and project-visible, which
+-- answers exactly what a node the store holds no row of answers: live, project-visible, and
+-- visible to every reader (refs.StoredStateAndVisibility, refs.VisibleKind). So a loader needs
+-- only the rows that are not live or not project-visible, and reads those for its whole list at
+-- once. Before, each loader probed graph_nodes' primary key for every node it answered: on a
+-- seeded database ten times production's size (cmd/dispatch-seed --scale 1), 4 buffers a node,
+-- 42,324 of the 10,581 comments' read. Through this index the read of the same list reads the
+-- handful of rows that differ.
+--
+-- It is partial on `(state <> 'live' or visibility <> 'project') and kind <> 'block'`, which the
+-- loaders' query states word for word (refs.unlikeAbsentRow), so the planner takes it for that
+-- read. Blocks are left out: on production's database on 2026-12-18, 3,539,297 of graph_nodes'
+-- 11,355,619 block rows were gone, and every other row the first half holds was one of 803 gone
+-- documents; no row's visibility was other than project. With the blocks the index would hold
+-- 30% of the table and take a write on every block that goes gone; without them it holds about
+-- 800 rows, and the block loader keeps its probe of each block's own row. The predicate names
+-- 'live' and 'project', the values a node the store holds no row of answers, and not the values
+-- that differ from them, so a state or a visibility a later release writes falls inside it rather
+-- than outside it in silence. A write of a live, project-visible node adds no entry to it; a write
+-- that changes a node's state or visibility can no longer update its row in place (a HOT update),
+-- since the predicate reads those columns, as graph_nodes_hidden's does already.
+--
+-- It is a performance index: no constraint and no later migration depends on it. A failed
+-- concurrent build leaves an INVALID index of this name, which the runner drops with DROP INDEX
+-- CONCURRENTLY and builds again on the next attempt.
+create index concurrently if not exists graph_nodes_unlike_absent
+    on graph_nodes (kind, id) where (state <> 'live' or visibility <> 'project') and kind <> 'block';

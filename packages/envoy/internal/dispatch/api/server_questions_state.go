@@ -11,5 +11,6 @@ type serverQuestionsState struct {
 	questionBlocksCache *refs.QuestionBlocksCache
 	owedVersionTexts    refs.VersionTexts
 	questionMapHooks    *questionMapReadHooks
+	referenceReadHooks  *referenceReadHooks
 	graphExcerptLogs    *slog.Logger
 }

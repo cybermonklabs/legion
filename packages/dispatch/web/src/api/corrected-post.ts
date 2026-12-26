@@ -3,6 +3,7 @@ import type {
   AskThreadRow,
   CommentThreadPage,
   MessageThreadPage,
+  ReferencedByRowsV2,
 } from "@legion/contracts";
 import {
   type InfiniteData,
@@ -140,6 +141,10 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
     post.names === undefined
       ? undefined
       : markedNamesRead(answer as ReferenceTargetsAnswer | undefined, post.names, post.mark),
+  "referenced-by": (answer, post) =>
+    isPages<ReferencedByRowsV2>(answer)
+      ? markedPages(answer, (page) => markedReferencedByPage(page, post))
+      : undefined,
   "references to": (answer, post) => markedGraphRead(answer as GraphReferences, post),
   search: (answer, post) => markedSearch(answer as SearchResponse, post),
 };
@@ -241,6 +246,8 @@ const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "project-default-assignees": "each project's default assignee",
   "project-flow": "a project's Delivery and Pipeline numbers, read from telemetry views",
   projects: "the projects",
+  "referenced-by-count":
+    "how many rows an issue's Referenced by list holds (`referencedByCountQuery`): a number",
   "references questions": "which asks a source cites, by id (census C.15)",
   related: "issues related by their words, printed by owner label alone (census C.15)",
   signins: "the reader's sign-ins",
@@ -965,6 +972,14 @@ function markedGraphRead(read: GraphReferences, post: CorrectedPost): GraphRefer
   return node === undefined && edges === undefined
     ? undefined
     : { ...read, edges: edges ?? read.edges, node: node ?? read.node };
+}
+
+function markedReferencedByPage(
+  page: ReferencedByRowsV2,
+  post: CorrectedPost
+): ReferencedByRowsV2 | undefined {
+  const items = markEach(page.items, (edge) => markedEdge(edge, post));
+  return items === undefined ? undefined : { ...page, items };
 }
 
 function markedEdge(edge: GraphEdge, post: CorrectedPost): GraphEdge | undefined {

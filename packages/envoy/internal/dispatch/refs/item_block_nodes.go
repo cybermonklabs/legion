@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareNodeKind("comment_block", resolvedKind(loadCommentBlockNodes).withAccess(itemBlockSourceReadable(ItemComment)))
+var _ = declareNodeKind("comment_block", resolvedKind(loadCommentBlockNodes).asSource(referencedByItemBlockTest(ItemComment), itemBlockSourceReadable(ItemComment)))
 
 func loadCommentBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	return loadItemBlockNodes(ctx, q, who, ItemComment, kind, scopes, ids, nodes)
@@ -128,7 +128,7 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 	return blocks, rows.Err()
 }
 
-var _ = declareNodeKind("message_block", resolvedKind(loadMessageBlockNodes).withAccess(itemBlockSourceReadable(ItemMessage)))
+var _ = declareNodeKind("message_block", resolvedKind(loadMessageBlockNodes).asSource(referencedByItemBlockTest(ItemMessage), itemBlockSourceReadable(ItemMessage)))
 
 func loadMessageBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns, seen := visibleStoredKind("message_block", "b.node_id", "$2")

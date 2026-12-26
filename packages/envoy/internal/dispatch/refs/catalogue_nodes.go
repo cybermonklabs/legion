@@ -11,7 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareNodeKind(graphstore.KindLensKind, resolvedKind(loadLensKindNodes).withAccess(everyReader))
+var _ = declareNodeKind(graphstore.KindLensKind, resolvedKind(loadLensKindNodes).
+	asSource(referencedByStoreNodeTest(graphstore.KindLensKind), everyReader))
 
 func loadLensKindNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	args := []any{graphstore.KindLensKind, ids, graphstore.StateGone, VisibilityArg(who)}
@@ -44,7 +45,8 @@ func loadLensKindNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 	return rows.Err()
 }
 
-var _ = declareNodeKind(graphstore.KindConstraint, authoredKind(loadConstraintNodes).withAccess(storeSourceReadable(graphstore.KindConstraint)))
+var _ = declareNodeKind(graphstore.KindConstraint, authoredKind(loadConstraintNodes).
+	asSource(referencedByStoreNodeTest(graphstore.KindConstraint), storeSourceReadable(graphstore.KindConstraint)))
 
 func loadConstraintNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	args := []any{graphstore.KindConstraint, ids, graphstore.StateGone, VisibilityArg(who)}
