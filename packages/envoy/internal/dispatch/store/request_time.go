@@ -66,7 +66,8 @@ func (requestTimer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQ
 func (requestTimer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	statements := 0
 	if data.Batch != nil {
-		statements = data.Batch.Len()
+		queued, _ := CallersStatements(data.Batch)
+		statements = len(queued)
 	}
 	return startTimed(ctx, statements)
 }

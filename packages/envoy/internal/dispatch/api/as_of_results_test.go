@@ -98,7 +98,7 @@ const pastResultsChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" ne
 func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	t.Parallel()
 	handler, github, served := newPastResultsRig(t)
-	database := served.deps.Store
+	database := served.deps.System
 	issue := issueInRepository(t, handler, "RPST", "acme/widgets", "Results read at a cut")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", pastResultsChecks+"\n"+ciCheckBlock("c1", ciCheckKept))
 	for _, result := range []struct{ check, commit string }{{"k1", newHeadCommit}, {"k2", mergeCommit}} {

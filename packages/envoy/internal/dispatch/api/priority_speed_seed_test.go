@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -237,13 +238,14 @@ var (
 
 func requirePriorityMembersRead(t testing.TB, s *server, members, fields bool, over string) {
 	t.Helper()
-	if got := s.priorityMembersFilled(context.Background()); got != members {
+	ctx := withRequestViewer(s.requestContext(t.Context()), model.BrowserActor("alice"))
+	if got := s.priorityMembersFilled(ctx); got != members {
 		t.Fatalf("the server over %s reads the fill of priority_members done = %t, want %t", over, got, members)
 	}
 	if !members {
 		return
 	}
-	if got := s.priorityMembersFieldsFilled(context.Background()); got != fields {
+	if got := s.priorityMembersFieldsFilled(ctx); got != fields {
 		t.Fatalf("the server over %s reads the fill of the fields of priority_members done = %t, want %t", over, got, fields)
 	}
 }

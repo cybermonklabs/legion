@@ -114,7 +114,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	who, viewer, ok := s.actingViewer(w, r)
+	who, _, ok := s.actingViewer(w, r)
 	if !ok {
 		return
 	}
@@ -147,6 +147,17 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	r = r.WithContext(ctx)
+	asked, err = parseIssueTreeQuery(query, who, treeProjectScope(r))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	source := issuetree.NewStoreSource(tx, key, who, viewer)
 	if asked.view == "plan" {
 		s.writeIssuePlan(w, r, key, source, asked)

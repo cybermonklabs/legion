@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -330,7 +331,7 @@ func (s *server) delegationTargets(r *http.Request, route apiRoute, data []byte)
 	return nil
 }
 
-func (s *server) delegationTarget(r *http.Request, lookup func(context.Context, queryer, string) (string, bool, error), id string) error {
+func (s *server) delegationTarget(r *http.Request, lookup func(context.Context, store.Queryer, string) (string, bool, error), id string) error {
 	project, _, err := lookup(r.Context(), s.deps.Store.Pool, id)
 	if err != nil {
 		return err

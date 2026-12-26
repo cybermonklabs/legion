@@ -39,7 +39,7 @@ func newTwelveHeadGateRig(t *testing.T) gateRig {
 	r := newGateRig(t, ciEachHeadVerification)
 	for _, number := range gateTwelveHeads {
 		if number != 70 {
-			writeHead(t, r.served.deps.Store, r.repo, number, gateHeadOf(number), "open", r.issue)
+			writeHead(t, r.served.deps.System, r.repo, number, gateHeadOf(number), "open", r.issue)
 		}
 	}
 	return r
@@ -63,7 +63,7 @@ func (c *countedEvidence) Read(ctx context.Context, repo, sha string) (cievents.
 }
 
 func (r gateRig) counted(err error) (gateRig, *countedEvidence, *logtest.Buffer) {
-	evidence := &countedEvidence{inner: cievents.StoreReader{Queryer: r.served.deps.Store.Pool}, err: err, reads: map[string]int{}}
+	evidence := &countedEvidence{inner: cievents.StoreReader{Queryer: r.served.deps.System.Pool}, err: err, reads: map[string]int{}}
 	logs := &logtest.Buffer{}
 	deps := r.served.deps
 	deps.CIEvidence, deps.Logger = evidence, slog.New(slog.NewJSONHandler(logs, nil))
@@ -162,7 +162,7 @@ func TestTheGateReadsTheRecordByTheOneSelection(t *testing.T) {
 		{name: "a pull request in another repository at the asked commit, whose record holds a failure", read: true, failing: []string{"c1"}, infraHit: true,
 			arrange: func(t *testing.T, r gateRig) {
 				deliverCIRuns(t, r.github.record, r.repo, headCommit, []map[string]any{completedRun(81, "go-checks", "success")})
-				writeHead(t, r.served.deps.Store, "acme/infra", 9, headCommit, "merged", r.issue)
+				writeHead(t, r.served.deps.System, "acme/infra", 9, headCommit, "merged", r.issue)
 				deliverCIRuns(t, r.github.record, "acme/infra", headCommit, []map[string]any{completedRun(82, "go-checks", "failure")})
 			}},
 		{name: "a record that lacks the run's suite's facts", read: true, failing: []string{"c1"}, ciCase: ciCaseRecordUndecided, reason: passStandsReasonRecordUndecided,
@@ -240,7 +240,7 @@ func TestTheGateReadsAnOldNameThroughTheMap(t *testing.T) {
 	if got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70); err != nil || !got.Read || !slices.Equal(got.Failing, []string{"c1"}) {
 		t.Fatalf("with no map the gate answers %+v (%v); want c1 failing, as no run of the old name is recorded", got, err)
 	}
-	storeCIJobMap(t, r.served.deps.Store, ciMapUnit)
+	storeCIJobMap(t, r.served.deps.System, ciMapUnit)
 	if got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70); err != nil || !got.Read || len(got.Failing) != 0 {
 		t.Fatalf("with the map the gate answers %+v (%v); want c1 passing through the renamed job's run", got, err)
 	}
@@ -256,7 +256,7 @@ func TestTheGateReadsAnOldNameThroughTheMap(t *testing.T) {
 func TestTheGateReadsTheOneRecordOfAHeadTwoPullRequestsShare(t *testing.T) {
 	t.Parallel()
 	r := newGateRig(t, ciEachHeadVerification)
-	writeHead(t, r.served.deps.Store, r.repo, 71, headCommit, "open", r.issue)
+	writeHead(t, r.served.deps.System, r.repo, 71, headCommit, "open", r.issue)
 	r.github.deliver(t, r.repo, headCommit, completedRun(81, "go-checks", "success"))
 	r, evidence, _ := r.counted(nil)
 	for read := 1; read <= 2; read++ {
@@ -392,7 +392,7 @@ func TestTheGateAnswersBranchlessCIForTheExplicitBodyClaim(t *testing.T) {
 	t.Parallel()
 	r := newGateRig(t, ciEachHeadVerification)
 	other := issueInRepository(t, r.handler, "OTHER", r.repo, "The issue named by the branch")
-	ctx, pool := t.Context(), r.served.deps.Store.Pool
+	ctx, pool := t.Context(), r.served.deps.System.Pool
 	const url = "https://github.com/acme/widgets/pull/70"
 	if _, err := pool.Exec(ctx, `delete from issue_external_links where issue_key = $1 and url = $2`, r.issue, url); err != nil {
 		t.Fatal(err)

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -61,7 +62,6 @@ func answeredStatusChangeEntry(issue model.Issue, previousLastSeq int) statusCha
 	return statusChangeEntry{Key: issue.Key, Status: issue.Status, Parent: issue.Parent, PreviousLastSeq: previousLastSeq, Issue: &issue}
 }
 
-// and its request key's (refuseStatusChangeKey): its code and its message, and the entries of the
 type statusChangeRefusal struct {
 	Code    string              `json:"code"`
 	Error   string              `json:"error"`
@@ -203,7 +203,16 @@ type statusChangeRead struct {
 
 func readStatusChange(ctx context.Context, q queryer, key string, change statusChange) (statusChangeRead, error) {
 	read := statusChangeRead{named: ruleIssue{key: key}}
-	if err := q.QueryRow(ctx, `select status, parent_key from issues where key = $1`, key).Scan(&read.named.status, &read.named.parent); err != nil {
+	err := q.QueryRow(ctx, `select status, parent_key from issues where key = $1`, key).Scan(&read.named.status, &read.named.parent)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if listed := admittedIssueWriteProject(ctx); listed != "" {
+			err = store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+				return q.QueryRow(ctx, `select status, parent_key from issues where key = $1 and project_key = $2`, key, listed).
+					Scan(&read.named.status, &read.named.parent)
+			})
+		}
+	}
+	if err != nil {
 		return statusChangeRead{}, err
 	}
 	if change.includeChildren || change.unlinkChildren {
@@ -327,6 +336,10 @@ func (s *server) planStatusChangeUnderLocks(
 		}
 	}
 	named, err := s.loadIssue(ctx, tx, key)
+	if err != nil {
+		return statusChangePlan{}, nil, err
+	}
+	named, err = s.ownerIssueRead(ctx, tx, named)
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}

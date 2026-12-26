@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // p0GrantClause is the clause every p0 refusal ends with, after the browser way to proceed that
@@ -183,6 +184,23 @@ func (move priorityMove) makesP0() bool {
 // stand until the write commits, and a write that moves nothing under key locks no issue there;
 // refuseP0BeforeSettlement reads it on the pool, before a close settles the issue's documents.
 func readPriorityMove(ctx context.Context, q queryer, key string, write p0Write) (priorityMove, error) {
+	if viewerHidesRows(ctx) {
+		project, private, err := issueProject(ctx, q, key)
+		if err == nil && project == "" {
+			if listed := admittedIssueWriteProject(ctx); listed != "" {
+				project, private, err = listedIssueProject(ctx, q, key, listed)
+			}
+		}
+		if err != nil || project == "" || !seesAnswerProject(ctx, "", project, private) {
+			return priorityMove{}, err
+		}
+		if write.namesParent && write.parent != nil {
+			project, private, err = issueProject(ctx, q, *write.parent)
+			if err != nil || project == "" || !seesAnswerProject(ctx, "", project, private) {
+				return priorityMove{}, err
+			}
+		}
+	}
 	standing, found, err := readIssuePriorityStanding(ctx, q, key)
 	if err != nil || !found {
 		return priorityMove{}, err
@@ -250,10 +268,12 @@ var issuePriorityStandingQuery = `
 // spares work that the check under the locks would refuse.
 func readIssuePriorityStanding(ctx context.Context, q queryer, key string) (issuePriorityStanding, bool, error) {
 	var standing issuePriorityStanding
-	err := q.QueryRow(ctx, issuePriorityStandingQuery, key).Scan(
-		&standing.own, &standing.parent, &standing.resolved, &standing.from,
-		&standing.project, &standing.private,
-	)
+	err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		return q.QueryRow(ctx, issuePriorityStandingQuery, key).Scan(
+			&standing.own, &standing.parent, &standing.resolved, &standing.from,
+			&standing.project, &standing.private,
+		)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issuePriorityStanding{}, false, nil
 	}
@@ -301,7 +321,7 @@ func decidePatchP0(ctx context.Context, q queryer, writer issueWriter, project, 
 		return patchP0NoController, err
 	}
 	if role == "" {
-		return patchP0NoController, patchP0Refusal(key, write, move, decision)
+		return patchP0NoController, patchP0Refusal(ctx, key, write, move, decision)
 	}
 	return decision, nil
 }
@@ -317,22 +337,23 @@ func recheckPatchP0(ctx context.Context, tx pgx.Tx, decision patchP0Decision, pr
 		return "", err
 	}
 	if !matched {
-		return "", patchP0Refusal(key, write, move, decision)
+		return "", patchP0Refusal(ctx, key, write, move, decision)
 	}
 	return controllerRoleName, nil
 }
 
-// patchP0Refusal is shared by the read phase and a write phase that finds the binding moved.
-func patchP0Refusal(key string, write p0Write, move priorityMove, decision patchP0Decision) error {
+func patchP0Refusal(ctx context.Context, key string, write p0Write, move priorityMove, decision patchP0Decision) error {
 	if decision == patchP0OwnNeedsController {
 		return missingScopeError(model.ScopeP0, p0ScopeRefusal)
 	}
 	if write.namesParent && write.parent != nil {
 		return missingScopeError(model.ScopeP0, p0MoveRefusal(key, *write.parent))
 	}
-	// A clear leaves key no priority of its own, so the P0 after it comes from key's parent, or
-	// from the issue that parent takes it from: the refusal names that issue.
-	return missingScopeError(model.ScopeP0, p0ClearRefusal(key, *move.after.from))
+	from := *move.after.from
+	if !projectSeen(ctx)(legionProjectOf(from)) {
+		from = "an ancestor"
+	}
+	return missingScopeError(model.ScopeP0, p0ClearRefusal(key, from))
 }
 
 // refuseP0BeforeSettlement is the p0 checks of a PATCH that closes the issue key, asked before the
@@ -391,6 +412,12 @@ const specWriterArchitectRole = "architect"
 func refuseNewChildP0WithoutScope(ctx context.Context, q queryer, writer issueWriter, project, parent string) (string, error) {
 	if writer.credential.Holds(model.ScopeP0) {
 		return "", nil
+	}
+	if viewerHidesRows(ctx) {
+		parentProject, private, err := issueProject(ctx, q, parent)
+		if err != nil || parentProject == "" || !seesAnswerProject(ctx, "", parentProject, private) {
+			return "", err
+		}
 	}
 	standing, found, err := readIssuePriorityStanding(ctx, q, parent)
 	if err != nil || !found {

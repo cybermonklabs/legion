@@ -2,11 +2,14 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/messages", Auth: authAny, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences},
+		Method:     http.MethodPost, Pattern: "/issues/{key}/messages", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Post a message on an issue, a bearer naming its session in actor. " +
 			projectNamesDescription + limitedLinkMentionDescription +

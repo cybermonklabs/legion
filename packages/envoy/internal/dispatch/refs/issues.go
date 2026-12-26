@@ -22,7 +22,9 @@ func IssueAncestors(ctx context.Context, q store.Queryer, key string) ([]string,
 	if key == "" {
 		return ancestors, nil
 	}
-	if err := q.QueryRow(ctx, issueAncestorsStatement, key).Scan(&ancestors); err != nil {
+	if err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		return q.QueryRow(ctx, issueAncestorsStatement, key).Scan(&ancestors)
+	}); err != nil {
 		return nil, fmt.Errorf("read the ancestors of %s: %w", key, err)
 	}
 	return ancestors, nil
@@ -71,11 +73,11 @@ type IssueDescendant struct {
 }
 
 func IssueDescendantRows(ctx context.Context, q store.Queryer, key string) ([]IssueDescendant, error) {
-	return readIssueDescendantRows(ctx, q, key, issueDescendantRowsStatement, "")
+	return readIssueDescendantRows(ctx, q, key, false)
 }
 
 func IssueInheritingDescendantRows(ctx context.Context, q store.Queryer, key string) ([]IssueDescendant, error) {
-	return readIssueDescendantRows(ctx, q, key, issueInheritingDescendantRowsStatement, " that take its priority")
+	return readIssueDescendantRows(ctx, q, key, true)
 }
 
 func IssueInheritingDescent(term, extraColumns string, seeds ...string) string {
@@ -121,16 +123,30 @@ var (
 		issueDescendantRowsAnswer
 )
 
-func readIssueDescendantRows(ctx context.Context, q store.Queryer, key, statement, what string) ([]IssueDescendant, error) {
+func readIssueDescendantRows(ctx context.Context, q store.Queryer, key string, inheriting bool) ([]IssueDescendant, error) {
 	if key == "" {
 		return []IssueDescendant{}, nil
 	}
-	rows, err := q.Query(ctx, statement, key)
+	var descendants []IssueDescendant
+	err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		var rows pgx.Rows
+		var err error
+		if inheriting {
+			rows, err = q.Query(ctx, issueInheritingDescendantRowsStatement, key)
+		} else {
+			rows, err = q.Query(ctx, issueDescendantRowsStatement, key)
+		}
+		if err != nil {
+			return err
+		}
+		descendants, err = pgx.CollectRows(rows, pgx.RowToStructByPos[IssueDescendant])
+		return err
+	})
 	if err != nil {
-		return nil, fmt.Errorf("read the descendants of %s%s: %w", key, what, err)
-	}
-	descendants, err := pgx.CollectRows(rows, pgx.RowToStructByPos[IssueDescendant])
-	if err != nil {
+		what := ""
+		if inheriting {
+			what = " that take its priority"
+		}
 		return nil, fmt.Errorf("read the descendants of %s%s: %w", key, what, err)
 	}
 	return descendants, nil

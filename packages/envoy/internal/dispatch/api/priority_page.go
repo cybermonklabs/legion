@@ -107,8 +107,9 @@ var (
 )
 
 const (
-	priorityPageMembers = `m.priority_id = $1 and (not $2::boolean or m.closed_at is null)`
-	priorityPageLive    = `exists (select from priority_nodes live where live.kind = '` + prioritystore.KindPriority + `'
+	priorityPageMembers = `m.priority_id = $1 and (not $2::boolean or m.closed_at is null)
+		and exists (select 1 from issues visible_issue where visible_issue.key=m.issue_key)`
+	priorityPageLive = `exists (select from priority_nodes live where live.kind = '` + prioritystore.KindPriority + `'
 			and live.id = $1 and live.state = '` + prioritystore.StateLive + `')`
 )
 
@@ -397,6 +398,11 @@ func (p *priorityPageScanRows) Swap(i, j int) {
 }
 
 func (s *server) scanPriorityPage(ctx context.Context, text string, arguments []any, page *issuePage) ([]displaymodel.IssueSummary, int, bool, error) {
+	var err error
+	text, err = bindIssueInheritance(ctx, text)
+	if err != nil {
+		return nil, 0, false, err
+	}
 	rows, err := s.deps.Store.Pool.Query(ctx, text, arguments...)
 	if err != nil {
 		return nil, 0, false, err

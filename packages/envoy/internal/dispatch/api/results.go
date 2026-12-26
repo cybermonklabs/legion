@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -49,7 +50,7 @@ type checkBlockRef struct {
 type indexedCheck struct {
 	Version                 int
 	SHA256                  string
-	approvalCandidate       int // Tracks approval changes even when the block came from the live index.
+	approvalCandidate       int
 	approvedDocumentVersion int
 }
 
@@ -317,7 +318,6 @@ func (s *server) resolveResultRequestCommit(ctx context.Context, request *result
 	return resolved, err
 }
 
-// refuseUncoveredCheck asks, for a result on a check of the issue checkIssue, whether the
 func refuseUncoveredCheck(ctx context.Context, q queryer, caller, checkIssue, check string) error {
 	if caller == "" {
 		return nil
@@ -340,19 +340,30 @@ func freshResultViewer(ctx context.Context, q queryer) (context.Context, error) 
 	return readCtx, err
 }
 
+func seesResultProject(ctx, readCtx context.Context, caller, project string, private bool) bool {
+	return seesAnswerProject(readCtx, caller, project, private) ||
+		caller != "" && project == caller && project == admittedIssueWriteProject(ctx)
+}
+
 func refuseHiddenResultProject(ctx context.Context, q queryer, caller, project string, private bool, value string) error {
 	readCtx, err := freshResultViewer(ctx, q)
 	if err != nil {
 		return err
 	}
-	if !seesAnswerProject(readCtx, caller, project, private) {
+	if !seesResultProject(ctx, readCtx, caller, project, private) {
 		return unknownCheck(value)
 	}
 	return nil
 }
 
 func refuseHiddenResultCheck(ctx context.Context, q queryer, caller, checkIssue, value string) error {
-	project, private, err := issueProject(ctx, q, checkIssue)
+	var project string
+	var private bool
+	err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
+		var err error
+		project, private, err = issueProject(ctx, q, checkIssue)
+		return err
+	})
 	if err != nil {
 		return err
 	}
@@ -440,7 +451,8 @@ func (s *server) refreshResultPin(ctx context.Context, request *resultRequest, p
 		var latest int
 		var project string
 		var private bool
-		err := pool.QueryRow(ctx, `
+		err := store.AsOwnerIn(ctx, pool, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+			return q.QueryRow(ctx, `
 			select `+resultCheckIndexSQL+`, coalesce(approved.version, 0), `+resultLatestStoredSQL+`,
 			       i.project_key, p.visibility = 'private'
 			from artifacts a
@@ -450,7 +462,8 @@ func (s *server) refreshResultPin(ctx context.Context, request *resultRequest, p
 			left join lateral (`+approvedCheckCandidateSQL+`) approved on true
 			where a.id = $1::uuid
 		`, request.check.ArtifactID, request.check.BlockID).
-			Scan(&indexed.Version, &indexed.SHA256, &indexed.approvalCandidate, &latest, &project, &private)
+				Scan(&indexed.Version, &indexed.SHA256, &indexed.approvalCandidate, &latest, &project, &private)
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return checkResolution{}, unknownCheck(request.input.Check)
 		}
@@ -917,8 +930,25 @@ var verificationDocumentOfReadQuery = `
 	limit 1`
 
 func (s *server) verificationDocumentOfRead(ctx context.Context, issueKey string) (model.Artifact, bool, repositoryAnswer, error) {
+	var artifact model.Artifact
 	var repo repoScan
-	artifact, err := docs.ScanArtifact(s.deps.Store.Pool.QueryRow(ctx, verificationDocumentOfReadQuery, issueKey), repo.targets()...)
+	var err error
+	read := func(q store.Queryer) error {
+		artifact, err = docs.ScanArtifact(q.QueryRow(ctx, verificationDocumentOfReadQuery, issueKey), repo.targets()...)
+		return err
+	}
+	listed := admittedIssueWriteProject(ctx)
+	if listed == "" || hidesIssue(ctx, issueKey) {
+		err = read(s.deps.Store.Pool)
+	} else {
+		var project string
+		project, _, err = listedIssueProject(ctx, s.deps.Store.Pool, issueKey, listed)
+		if err == nil && project == listed {
+			err = store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerWalksIssueTree, read)
+		} else if err == nil {
+			err = read(s.deps.Store.Pool)
+		}
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Artifact{}, false, repositoryAnswer{}, nil
 	}
@@ -935,7 +965,8 @@ func unknownCheck(value string) error {
 
 func indexedCheckBlock(ctx context.Context, q queryer, check checkBlockRef) (indexedCheck, error) {
 	var live indexedCheck
-	err := q.QueryRow(ctx, `
+	err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
 		select coalesce(approved.version, 0), `+resultCheckIndexSQL+`
 		from artifacts a
 		join issues i on i.key = a.issue_key
@@ -943,7 +974,8 @@ func indexedCheckBlock(ctx context.Context, q queryer, check checkBlockRef) (ind
 		left join lateral (`+approvedCheckCandidateSQL+`) approved on true
 		left join `+resultCheckIndexJoinSQL+`
 		where a.id = $1
-	`, check.ArtifactID, check.BlockID).Scan(&live.approvalCandidate, &live.Version, &live.SHA256)
+		`, check.ArtifactID, check.BlockID).Scan(&live.approvalCandidate, &live.Version, &live.SHA256)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return indexedCheck{}, nil
 	}
@@ -1228,7 +1260,6 @@ func nonNilStrings(values []string) []string {
 	return values
 }
 
-// refuseResultScreenshots holds a result's screenshots to image documents of the recording
 func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKey, checkIssueKey string, screenshots []string) error {
 	for _, screenshot := range screenshots {
 		ref, ok := text.ParseRef(screenshot, text.Origins{})
@@ -1252,7 +1283,6 @@ func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKe
 	return nil
 }
 
-// commit is taken to be of: the linked repository refuseUnknownCommit answered before the write
 func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha string, repo *string) {
 	if repo == nil || s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return

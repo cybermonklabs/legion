@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -23,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/prtext"
 )
 
 // PullRequestHead is one pull request's current head, as pull_request_heads stores it, and the
@@ -50,6 +50,7 @@ type PullRequestHead struct {
 	Before                   string
 	Reopened                 bool
 	attributionCheck         *headAttributionCheck
+	attributionRead          *headAttributionRead
 	windowClaimKey           string
 	windowClaimRead          bool
 	windowClaimInRepo        bool
@@ -63,6 +64,17 @@ type headAttributionCheck struct {
 	attributor *Attributor
 	facts      attributionFacts
 	headRepo   string
+}
+
+type headAttributionRead struct {
+	attributor  *Attributor
+	client      *githubapp.Client
+	messages    *CommitMessageReads
+	payload     pullRequestPayload
+	token       string
+	heldTo      string
+	commitsRepo string
+	at          time.Time
 }
 
 // keptRead is an event's own part of the kept check (keptHeadRead): the digest of its inputs
@@ -233,7 +245,7 @@ func markHeadNotStored(err error) error {
 // carries the body, from those inputs (attributionFacts.body).
 //
 // A write that read the commit messages stores the keys they name with the head and base it read
-// them at (storeCommitKeys) and prtext.Version, where it applies and the row stands at that head
+// them at (storeCommitKeys) and attributiontext.Version, where it applies and the row stands at that head
 // and base. The messages are that head's: a merged pull request's own list, a list of one page
 // whose last commit is the head, or else GitHub's comparison of the base and the head
 // (commitHead.proves, CommitMessageReads.readAt). A later envelope of that head and base is
@@ -423,8 +435,16 @@ func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 		}
 		return "", nil
 	}
-	written, err := upsertPullRequestHeadInTx(ctx, tx, broker, head)
+	var written headWritten
+	err = store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) error {
+		var err error
+		written, err = upsertPullRequestHeadInTx(ctx, tx, broker, head)
+		return err
+	})
 	if err != nil {
+		if !errors.Is(err, ErrHeadNotStored) {
+			err = markHeadNotStored(err)
+		}
 		return "", err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -528,7 +548,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			}
 		}
 		if keys := head.commitKeys; keys != nil {
-			if _, err := tx.Exec(ctx, storeCommitKeys, head.Repo, head.Number, keys.head, keys.base, keys.keys, keys.trailerKeys, prtext.Version); err != nil {
+			if _, err := tx.Exec(ctx, storeCommitKeys, head.Repo, head.Number, keys.head, keys.base, keys.keys, keys.trailerKeys, attributiontext.Version); err != nil {
 				return headWritten{}, markHeadNotStored(err)
 			}
 		}
@@ -2023,16 +2043,22 @@ func (a *Attributor) oweWindowReads(ctx context.Context, tx pgx.Tx, repo string,
 }
 
 func (a *Attributor) leaveUnreadIfOvertaken(ctx context.Context, pool *store.Pool, read *headRead) error {
-	again, err := a.headAttribution(ctx, silentLog, pool, read.facts, read.headRepo)
-	if read.commitReadRefused && again.commitMessagesCanDecide() {
-		again.refuseCommitRead()
-	}
-	held := err == nil && sameText(again.issueKey, read.head.IssueKey) && again.source == read.head.AttributionSource
-	if held && read.readVia != "" {
-		var readVia string
-		readVia, _, err = pullRequestReadVia(ctx, pool, read.head.Repo, read.head.Number)
-		held = err == nil && readVia == read.readVia
-	}
+	var again headAttributionResult
+	var held bool
+	err := store.AsOwnerIn(ctx, pool, store.OwnerStoresPullRequestHeads, func(q store.Queryer) error {
+		var err error
+		again, err = a.headAttribution(ctx, silentLog, q, read.facts, read.headRepo)
+		if read.commitReadRefused && again.commitMessagesCanDecide() {
+			again.refuseCommitRead()
+		}
+		held = err == nil && sameText(again.issueKey, read.head.IssueKey) && again.source == read.head.AttributionSource
+		if held && read.readVia != "" {
+			var readVia string
+			readVia, _, err = pullRequestReadVia(ctx, q, read.head.Repo, read.head.Number)
+			held = err == nil && readVia == read.readVia
+		}
+		return err
+	})
 	if held {
 		return nil
 	}
@@ -2196,8 +2222,8 @@ type headCommitRead struct {
 	bound  func(context.Context) (context.Context, context.CancelFunc)
 }
 
-func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, token func(context.Context) (string, error), messages *CommitMessageReads, read headCommitRead, facts attributionFacts, headRepo, pullRepo string, number int) (headAttributionResult, error) {
-	attributed, err := a.headAttribution(ctx, logger, pool, facts, headRepo)
+func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger *slog.Logger, q store.Queryer, client *githubapp.Client, token func(context.Context) (string, error), messages *CommitMessageReads, read headCommitRead, facts attributionFacts, headRepo, pullRepo string, number int) (headAttributionResult, error) {
+	attributed, err := a.headAttribution(ctx, logger, q, facts, headRepo)
 	if err != nil || !attributed.commitMessagesCanDecide() {
 		return attributed, err
 	}
@@ -2208,7 +2234,7 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 		}
 		if keys != nil {
 			facts.commits = keys
-			attributed, err = a.headAttribution(ctx, logger, pool, facts, headRepo)
+			attributed, err = a.headAttribution(ctx, logger, q, facts, headRepo)
 			attributed.commits = keys
 			return attributed, err
 		}
@@ -2247,7 +2273,7 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 		return attributed, nil
 	}
 	facts.CommitMessages = messagesRead
-	attributed, err = a.headAttribution(ctx, logger, pool, facts, headRepo)
+	attributed, err = a.headAttribution(ctx, logger, q, facts, headRepo)
 	attributed.messages = messagesRead
 	return attributed, err
 }
@@ -2305,7 +2331,7 @@ func readCommitKeys(at commitHead, messages []string) *headCommitKeys {
 	if messages == nil || at.sha == "" || !at.baseRead {
 		return nil
 	}
-	return &headCommitKeys{head: at.sha, base: at.base, commitKeys: commitKeys{keys: prtext.Keys(messages...), trailerKeys: commitTrailerKeys(messages)}}
+	return &headCommitKeys{head: at.sha, base: at.base, commitKeys: commitKeys{keys: attributiontext.Keys(messages...), trailerKeys: commitTrailerKeys(messages)}}
 }
 
 const storeCommitKeys = `
@@ -2320,7 +2346,7 @@ func storedCommitKeys(ctx context.Context, db store.Queryer, repoFull string, nu
 	err := db.QueryRow(ctx, `
 		select commit_keys, commit_trailer_keys from pull_request_heads
 		where lower(repo) = lower($1) and number = $2 and commit_keys_head = $3 and commit_keys_base = $4 and commit_keys_version = $5
-		order by repo limit 1`, repoFull, number, head, base, prtext.Version).Scan(&keys.keys, &keys.trailerKeys)
+		order by repo limit 1`, repoFull, number, head, base, attributiontext.Version).Scan(&keys.keys, &keys.trailerKeys)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil, nil
@@ -2405,9 +2431,9 @@ func mergeCommitOf(payload pullRequestPayload) string {
 	return *payload.MergeCommitSHA
 }
 
-func (a *Attributor) attributePayload(ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, token, heldTo, pullRepo, commitsRepo string, payload pullRequestPayload) (headAttributionResult, error) {
+func (a *Attributor) attributePayload(ctx context.Context, waits pageClock, q store.Queryer, client *githubapp.Client, messages *CommitMessageReads, token, heldTo, pullRepo, commitsRepo string, payload pullRequestPayload) (headAttributionResult, error) {
 	headRepo := heldHeadRepository(payload, heldTo, pullRepo)
-	attributed, err := a.attributeHead(ctx, waits, slog.Default(), pool, client, func(context.Context) (string, error) { return token, nil },
+	attributed, err := a.attributeHead(ctx, waits, slog.Default(), q, client, func(context.Context) (string, error) { return token, nil },
 		messages, headCommitRead{at: payloadCommitHead(payload)}, heldFacts(heldTo, pullRepo, payload), headRepo, commitsRepo, payload.Number)
 	if err == nil && headRepo == "" {
 		attributed.complete = true
@@ -2544,7 +2570,13 @@ func (a *Attributor) freshPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	messages *CommitMessageReads, repoFull string, number int, now time.Time, mode headReadMode,
 ) (headRefresh, error) {
-	read, stamp, err := a.readPullRequestHead(ctx, waits, pool, client, messages, repoFull, number, now, mode.forClose, mode.forClose || mode.ownPullRequest)
+	var read headRead
+	var stamp bool
+	err := store.AsOwnerIn(ctx, pool, store.OwnerStoresPullRequestHeads, func(q store.Queryer) error {
+		var err error
+		read, stamp, err = a.readPullRequestHead(ctx, waits, q, client, messages, repoFull, number, now, mode.forClose, mode.forClose || mode.ownPullRequest)
+		return err
+	})
 	if stamp {
 		if !mode.owedRead && a.servesWindow(repoFull) {
 			return headRefresh{refusal: read.refusal}, errors.Join(err, stampRefusedWindowHead(ctx, pool, repoFull, number, now))
@@ -2591,14 +2623,14 @@ type headRead struct {
 }
 
 func (a *Attributor) readPullRequestHead(
-	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client,
+	ctx context.Context, waits pageClock, q store.Queryer, client *githubapp.Client,
 	messages *CommitMessageReads, repoFull string, number int, now time.Time, forClose, ownPullRequest bool,
 ) (headRead, bool, error) {
 	owner, repo, err := refs.SplitGitHubRepo(repoFull)
 	if err != nil {
 		return headRead{}, true, err
 	}
-	readVia, ownRepo, err := pullRequestReadVia(ctx, pool, repoFull, number)
+	readVia, ownRepo, err := pullRequestReadVia(ctx, q, repoFull, number)
 	if err != nil {
 		return headRead{}, false, err
 	}
@@ -2635,7 +2667,7 @@ func (a *Attributor) readPullRequestHead(
 			return headRead{}, false, err
 		}
 	}
-	attributed, err := a.attributePayload(ctx, waits, pool, client, messages, commitsToken, heldTo, repoFull, commitsRepo, payload)
+	attributed, err := a.attributePayload(ctx, waits, q, client, messages, commitsToken, heldTo, repoFull, commitsRepo, payload)
 	if err != nil {
 		return headRead{}, false, err
 	}
@@ -2772,7 +2804,11 @@ func (a *Attributor) ReadThroughCommitPulls(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull, sha string, now time.Time,
 ) (written int, atHead bool, err error) {
-	pulls, readErr := a.ReadCommitPulls(ctx, pool, client, nil, repoFull, sha, now)
+	var messages *CommitMessageReads
+	if pool.IsRequest() {
+		messages = &CommitMessageReads{}
+	}
+	pulls, readErr := a.ReadCommitPulls(ctx, pool, client, messages, repoFull, sha, now)
 	written, err = StoreCommitPulls(ctx, pool, broker, pulls)
 	if err == nil {
 		err = readErr
@@ -2832,9 +2868,8 @@ type CommitPulls struct {
 // (readThroughRowKey). Its reads wait between their tries on the Attributor's page clock
 // (readGitHubPage, Attributor.WithPageWaits): the results routes, its callers, pass none.
 //
-// messages is the results read's memo of the commit-message reads its attributions make, which a
-// read's commit-pulls reads share, side by side and in turn, so one read pages one pull request's
-// commits once (CommitMessageReads); the record-time read-through passes nil.
+// ReadCommitPulls shares messages across the request's commit and persistence reads, so each pull
+// request's commits are fetched once even when its stored attribution needs the owner's view.
 func (a *Attributor) ReadCommitPulls(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, repoFull, sha string, now time.Time,
 ) (CommitPulls, error) {
@@ -2895,6 +2930,12 @@ func (a *Attributor) ReadCommitPulls(
 			head.readInputs = readInputsOf(attributed, &now, true)
 			head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: heldHeadRepository(payload, repoFull, key)}
 		}
+		if pool.IsRequest() {
+			head.attributionRead = &headAttributionRead{
+				attributor: a, client: client, messages: messages, payload: payload,
+				token: commitsToken, heldTo: repoFull, commitsRepo: commitsRepo, at: now,
+			}
+		}
 		pulls.Heads = append(pulls.Heads, head)
 	}
 	return pulls, parentLookupErr
@@ -2907,10 +2948,43 @@ func (a *Attributor) ReadCommitPulls(
 // (rekeyAndDropHead). Each write records its attribution move through broker and a merge's
 // branch answer with it (UpsertPullRequestHead). It answers how many rows it wrote, and stops at
 // the first write that fails.
+// Its persistent attribution is resolved again as the owner, without changing pulls or the
+// response-only attribution its caller already holds.
+// It keeps commit keys read by either identity and stores read inputs only for a complete owner read.
 func StoreCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls) (int, error) {
 	ctx = store.WithoutBeforeCommit(ctx)
 	written := 0
 	for _, head := range pulls.Heads {
+		if read := head.attributionRead; read != nil && pool.IsRequest() {
+			var attributed headAttributionResult
+			err := store.AsOwnerIn(ctx, pool, store.OwnerStoresPullRequestHeads, func(q store.Queryer) error {
+				var err error
+				attributed, err = read.attributor.attributePayload(ctx, read.attributor.waits, q, read.client,
+					read.messages, read.token, read.heldTo, head.Repo, read.commitsRepo, read.payload)
+				return err
+			})
+			if err != nil {
+				return written, markHeadNotStored(err)
+			}
+			checkedAt := read.at
+			if head.CheckedAt != nil {
+				checkedAt = *head.CheckedAt
+			}
+			head.IssueKey, head.AttributionSource, head.AttributionReason = attributed.issueKey, attributed.source, attributed.reason
+			head.AttributionComplete, head.CheckedAt, head.attributionCheck = attributed.complete, nil, nil
+			if attributed.complete {
+				facts := heldFacts(read.heldTo, head.Repo, read.payload)
+				facts.CommitMessages = attributed.messages
+				head.CheckedAt = &checkedAt
+				head.attributionCheck = &headAttributionCheck{
+					attributor: read.attributor, facts: facts, headRepo: heldHeadRepository(read.payload, read.heldTo, head.Repo),
+				}
+			}
+			if head.commitKeys == nil {
+				head.commitKeys = readCommitKeys(payloadCommitHead(read.payload), attributed.messages)
+			}
+			head.readInputs = readInputsOf(attributed, head.CheckedAt, true)
+		}
 		if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
 			return written, err
 		}
@@ -2946,7 +3020,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 	headRepo := payload["head_repo"]
 	deleted := headRepo == "" && payload["head_repo_deleted"] == "true"
 	read := payload["body_truncated"] != "true"
-	if inputs, carried := prtext.ParseBodyInputs(payload["body_inputs"]); !read && carried {
+	if inputs, carried := attributiontext.ParseBodyInputs(payload["body_inputs"]); !read && carried {
 		facts.body, read = &inputs, true
 	}
 	state, stated := envelopeHeadState(payload)

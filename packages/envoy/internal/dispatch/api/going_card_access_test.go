@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
@@ -25,7 +26,7 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 	ctx := t.Context()
 	put := func(key, marker string) string {
 		t.Helper()
-		asked, err := f.served.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "bob"}, "", "Where is it?")
+		asked, err := f.served.recordGoingRequest(store.WithSystemWork(ctx), model.Actor{Kind: "user", ID: "bob"}, "", "Where is it?")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -95,12 +96,12 @@ func TestShortCardWithdrawsMidAnswerAnItemItsModelWasGivenAndItsReaderLost(t *te
 	start := func(item string) card {
 		t.Helper()
 		kind, id, _ := strings.Cut(item, " ")
-		asked, err := f.served.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "bob"}, "", "What does Dispatch hold?")
+		asked, err := f.served.recordGoingRequest(store.WithSystemWork(ctx), model.Actor{Kind: "user", ID: "bob"}, "", "What does Dispatch hold?")
 		if err != nil {
 			t.Fatal(err)
 		}
 		c := card{item: item, title: "title-of-" + kind + "-" + id, run: asked.ID}
-		if _, err := f.served.goingBodies(c.run)(ctx, []going.Hit{{Kind: kind, ID: id, Title: c.title}}); err != nil {
+		if _, err := f.served.goingBodies(c.run)(store.WithSystemWork(ctx), []going.Hit{{Kind: kind, ID: id, Title: c.title}}); err != nil {
 			t.Fatalf("give %s to the model of run %s: %v", item, c.run, err)
 		}
 		if _, err := appendGoingEvent(ctx, f.database.Pool, c.run, going.Text(opening)); err != nil {

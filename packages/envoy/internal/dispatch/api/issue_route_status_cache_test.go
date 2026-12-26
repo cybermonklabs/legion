@@ -131,7 +131,7 @@ func awaitRosterWaits(t *testing.T, served *server, calls *atomic.Int32, want in
 
 func storedRosterTimes(t *testing.T, served *server) (sent, expires time.Time) {
 	t.Helper()
-	if err := served.deps.Store.Pool.QueryRow(context.Background(), `select sent_at, expires_at from route_roster`).Scan(&sent, &expires); err != nil {
+	if err := served.deps.System.Pool.QueryRow(context.Background(), `select sent_at, expires_at from route_roster`).Scan(&sent, &expires); err != nil {
 		t.Fatalf("read the stored listener answer: %v", err)
 	}
 	return sent, expires
@@ -139,7 +139,7 @@ func storedRosterTimes(t *testing.T, served *server) (sent, expires time.Time) {
 
 func expireStoredRoster(t *testing.T, served *server) {
 	t.Helper()
-	if _, err := served.deps.Store.Pool.Exec(context.Background(), `update route_roster set expires_at = now() - interval '1 second'`); err != nil {
+	if _, err := served.deps.System.Pool.Exec(context.Background(), `update route_roster set expires_at = now() - interval '1 second'`); err != nil {
 		t.Fatalf("expire the stored listener answer: %v", err)
 	}
 }
@@ -275,7 +275,7 @@ func TestAnAnswersTTLCountsFromWhenItsCallWasSent(t *testing.T) {
 	served, calls, release := heldRosterServer(t)
 	answer := startRosterRead(served)
 	awaitCalls(t, calls, 1)
-	held := databaseNow(t, served.deps.Store.Pool)
+	held := databaseNow(t, served.deps.System.Pool)
 	release()
 	if !receiveRoster(t, "the first read's answer once the listener was released", answer).answered {
 		t.Fatal("the first read did not answer")
@@ -304,7 +304,7 @@ func TestAFailuresWindowCountsFromWhenTheFailureIsKnown(t *testing.T) {
 	answer := startRosterRead(served)
 	fake.AwaitArmedAt(t, "the fetch's bound", bound)
 	awaitCalls(t, calls, 1)
-	held := databaseNow(t, served.deps.Store.Pool)
+	held := databaseNow(t, served.deps.System.Pool)
 	fake.Set(bound)
 	if receiveRoster(t, "the first read's answer once its fetch's bound ran out", answer).answered {
 		t.Fatal("a listener that hangs answered")

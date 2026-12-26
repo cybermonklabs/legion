@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func NewIssueRank(ctx context.Context, q Queryer, project, parent string) (string, error) {
@@ -16,7 +17,8 @@ func NewIssueRank(ctx context.Context, q Queryer, project, parent string) (strin
 		return rank.Between(last, ""), nil
 	}
 	var after, next string
-	if err := q.QueryRow(ctx, `
+	if err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
 		with recursive under (key, project_key, status, rank) as (
 			select key, project_key, status, rank from issues where parent_key = $1
 			union
@@ -35,7 +37,8 @@ func NewIssueRank(ctx context.Context, q Queryer, project, parent string) (strin
 			limit 1
 		), '')
 		from anchor a
-	`, parent, project).Scan(&after, &next); err != nil {
+	`, parent, project).Scan(&after, &next)
+	}); err != nil {
 		return "", fmt.Errorf("read the rank under parent %s and of the issue after it: %w", parent, err)
 	}
 	return rank.Between(after, next), nil

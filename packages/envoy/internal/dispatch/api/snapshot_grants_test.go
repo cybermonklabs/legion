@@ -22,13 +22,18 @@ const snapshotReader = "bob@example.com"
 type viewerReadKey struct{}
 
 type afterTheViewerRead struct {
-	armed atomic.Bool
-	ran   atomic.Bool
-	act   func()
-	reads atomic.Int64
+	armed     atomic.Bool
+	ran       atomic.Bool
+	act       func()
+	reads     atomic.Int64
+	snapshots atomic.Int64
 }
 
 func (h *afterTheViewerRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried &&
+		(strings.HasPrefix(data.SQL, "begin isolation level repeatable read") || strings.HasPrefix(data.SQL, "begin isolation level serializable")) {
+		h.snapshots.Add(1)
+	}
 	if isViewerResolve(data.SQL) {
 		h.reads.Add(1)
 		return context.WithValue(ctx, viewerReadKey{}, true)
@@ -43,14 +48,29 @@ func (h *afterTheViewerRead) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ p
 	}
 }
 
+func (h *afterTheViewerRead) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		ctx = h.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: query.SQL})
+	}
+	return ctx
+}
+
+func (*afterTheViewerRead) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (h *afterTheViewerRead) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceBatchEndData) {
+	h.TraceQueryEnd(ctx, conn, pgx.TraceQueryEndData{})
+}
+
 func requireTwoViewerReads(t *testing.T, served *server, hook *afterTheViewerRead, what string, send func() int) {
 	t.Helper()
 	awaitBackgroundWrites(t, served)
 	before := hook.reads.Load()
+	beforeSnapshots := hook.snapshots.Load()
 	code := send()
 	awaitBackgroundWrites(t, served)
-	if reads := hook.reads.Load() - before; reads != 2 {
-		t.Errorf("%s (status %d) read what its caller sees %d times, want 2: the gate's and its snapshot's", what, code, reads)
+	snapshots := hook.snapshots.Load() - beforeSnapshots
+	if reads := hook.reads.Load() - before; snapshots == 0 || reads != 1+snapshots {
+		t.Errorf("%s (status %d) resolved %d times for %d independent snapshots, want one ordinary resolution plus one per snapshot", what, code, reads, snapshots)
 	}
 }
 
@@ -188,20 +208,13 @@ func TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T)
 	}
 }
 
-// TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld: snapshotViewerOf reads what the request's
-// caller sees again, on the snapshot it is given, and answers that person's own read, which no
-// project the caller lost since the gate's read is in. A project-scoped credential's write keeps
-// the project its token lists on the context (holdListedProject, R-35), so the holds behind it
-// (viewerFrom) read that project as the gate's read held it; a request with no hold holds none. A
-// viewer held for no credential is answered as it stands, with no read; a context that carries no
-// read, and a carried read that failed, fail closed.
 func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	seedSnapshotReader(t, rig.database)
 	takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
 	reader := model.BrowserActor(snapshotReader)
-	read := func(hold bool) (model.Viewer, model.Viewer) {
+	read := func(hold, transaction bool) (model.Viewer, model.Viewer) {
 		t.Helper()
 		ctx := withRequestViewer(context.Background(), reader)
 		gate, err := rig.served.requestViewer(ctx)
@@ -211,7 +224,16 @@ func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 		if hold {
 			holdListedProject(ctx, gate, privateTestProject)
 		}
-		ctx, own, err := snapshotViewerOf(ctx, rig.database.Pool)
+		var q store.Queryer = rig.database.Pool
+		if transaction {
+			tx, err := rig.database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.WithoutCancel(ctx))
+			q = tx
+		}
+		ctx, own, err := snapshotViewerOf(ctx, q)
 		if err != nil {
 			t.Fatalf("the snapshot's read of %s: %v", snapshotReader, err)
 		}
@@ -221,15 +243,17 @@ func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 		}
 		return own, held
 	}
-	own, held := read(true)
-	if slices.Contains(own.Sees, privateTestProject) || !slices.Contains(own.Sees, brokerTestProject) {
-		t.Errorf("the snapshot's read answers %v, want %s's own read: %s and not %s", own.Sees, snapshotReader, brokerTestProject, privateTestProject)
-	}
-	if !slices.Contains(held.Sees, privateTestProject) {
-		t.Errorf("the holds behind a token's write read %v after the snapshot's read, want the listed %s kept (R-35)", held.Sees, privateTestProject)
-	}
-	if _, unheld := read(false); slices.Contains(unheld.Sees, privateTestProject) {
-		t.Errorf("control: a request that holds no project reads %v after the snapshot's read, want no %s", unheld.Sees, privateTestProject)
+	for _, transaction := range []bool{true, false} {
+		own, held := read(true, transaction)
+		if slices.Contains(own.Sees, privateTestProject) || !slices.Contains(own.Sees, brokerTestProject) {
+			t.Errorf("transaction %t: the snapshot's read answers %v, want %s's own read: %s and not %s", transaction, own.Sees, snapshotReader, brokerTestProject, privateTestProject)
+		}
+		if slices.Contains(held.Sees, privateTestProject) || !slices.Equal(held.Sees, own.Sees) {
+			t.Errorf("transaction %t: the snapshot context kept a write-only listed hold: %v, want raw %v", transaction, held.Sees, own.Sees)
+		}
+		if _, unheld := read(false, transaction); slices.Contains(unheld.Sees, privateTestProject) {
+			t.Errorf("control, transaction %t: a request that holds no project reads %v after the snapshot's read, want no %s", transaction, unheld.Sees, privateTestProject)
+		}
 	}
 	stands := model.Viewer{Sees: []string{brokerTestProject}, AnyPrivate: true}
 	if _, viewer, err := snapshotViewerOf(withHeldViewer(context.Background(), stands), nil); err != nil || !slices.Equal(viewer.Sees, stands.Sees) {

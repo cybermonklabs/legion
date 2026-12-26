@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
@@ -226,6 +227,7 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 		answer.Known = false
 		return answer
 	}
+	ctx = store.WithSystemWork(ctx)
 	selected, err := s.deps.ResolveWriteDestinations(ctx, ids)
 	viewer, limited := restrictedPersonViewer(ctx)
 	answer.Known = err == nil && !limited

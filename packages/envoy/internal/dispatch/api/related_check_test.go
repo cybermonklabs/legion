@@ -796,7 +796,7 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 
 func expireRelatedRecord(t *testing.T, srv *server, clk *clocktest.Fake, lockTx pgx.Tx, input relatedInput) *displaymodel.Suggestions {
 	t.Helper()
-	database := srv.deps.Store
+	database := srv.deps.System
 	answered := checkOnTheSide(srv, t.Context(), input)
 	waitForDatabaseLocks(t, lockTx, 1)
 	checkEnd := moveToRelatedAllowance(t, clk, srv.suggestionTimeout)

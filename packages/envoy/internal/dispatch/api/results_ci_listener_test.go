@@ -72,7 +72,7 @@ func readBridgeGateChecks(t *testing.T, served *server, repo string, pr mergewin
 		Modes: mergebot.Modes{repo: mergebot.ModePrint},
 		Results: func(ctx context.Context, issue, head, _, _ string, _ int) (mergebot.IssueResults, error) {
 			called = true
-			body, _, readErr = served.readIssueChecks(ctx, issue, head, &ciGate{}, nil, nil)
+			body, _, readErr = NewGateReader(served.deps, nil).s.readIssueChecks(ctx, issue, head, &ciGate{}, nil, nil)
 			return mergebot.IssueResults{Read: true}, readErr
 		},
 	}}
@@ -292,12 +292,13 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 	if response := post(); response.Code != http.StatusCreated {
 		t.Errorf("verified former head refused the tester's result: %d", response.Code)
 	}
-	named, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, nil, nil, nil)
+	readCtx := withRequestViewer(served.requestContext(t.Context()), model.BrowserActor("alice"))
+	named, _, err := served.readIssueChecks(readCtx, issue.Key, headCommit, nil, nil, nil)
 	if err != nil || len(named.Checks) != 2 || named.Checks[0].PassStands.Answer != model.PassStandsYes {
 		t.Errorf("current listener proof at the named former head: %+v, err=%v", named, err)
 	}
 	f.set(cistore.State{}, false, nil)
-	named, _, err = served.readIssueChecks(t.Context(), issue.Key, headCommit, nil, nil, nil)
+	named, _, err = served.readIssueChecks(withRequestViewer(served.requestContext(t.Context()), model.BrowserActor("alice")), issue.Key, headCommit, nil, nil, nil)
 	if err != nil || len(named.Checks) != 2 || named.Checks[0].PassStands.Answer != model.PassStandsYes {
 		t.Errorf("expiry alone must not erase proof at a previously verified former head: %+v, err=%v", named, err)
 	}
@@ -421,7 +422,8 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 			}
 			namedAt := func() string {
 				t.Helper()
-				body, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, nil, nil, nil)
+				ctx := withRequestViewer(served.requestContext(t.Context()), model.BrowserActor("alice"))
+				body, _, err := served.readIssueChecks(ctx, issue.Key, headCommit, nil, nil, nil)
 				if err != nil || len(body.Checks) != 1 {
 					t.Fatalf("named read of the tested head: %+v, err=%v", body, err)
 				}

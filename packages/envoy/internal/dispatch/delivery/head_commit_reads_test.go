@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -163,6 +164,125 @@ func TestCommitKeysAreFiledOnlyUnderTheHeadTheyWereReadAt(t *testing.T) {
 			}
 			if got := compares.Load(); got != row.compares {
 				t.Errorf("GitHub was asked %d times to compare main with x, want %d", got, row.compares)
+			}
+		})
+	}
+}
+
+func TestARequestStoresTheOwnersCommitReadInputsWithoutChangingItsAnswer(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name           string
+		title          string
+		sees           []string
+		refused        bool
+		viewerIssue    string
+		viewerComplete bool
+		storedIssue    string
+		storedSource   attributionSource
+		storedComplete bool
+		commitKeys     bool
+	}{
+		{name: "the owner completes a title the viewer could not resolve", title: "HEAD-10: the work", refused: true,
+			storedIssue: "HEAD-10", storedSource: sourceTitleBody, storedComplete: true},
+		{name: "only the owner needs the commits", title: "GDGT-1 and HEAD-10: the work", sees: []string{"GDGT"},
+			viewerIssue: "GDGT-1", viewerComplete: true,
+			storedIssue: "HEAD-10", storedSource: sourceCommitMessage, storedComplete: true, commitKeys: true},
+		{name: "the owner cannot complete the viewers title decision", title: "GDGT-1 and HEAD-10: the work", sees: []string{"GDGT"}, refused: true,
+			viewerIssue: "GDGT-1", viewerComplete: true, storedSource: sourceNone},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			pool, ctx := database.Pool, t.Context()
+			requests := storetest.Request(t, database).Pool
+			requestCtx := store.WithOwnerRules(store.WithViewer(ctx, store.Viewer{Session: "head-inputs-reader", Sees: row.sees}),
+				t.Name(), []store.OwnerRule{store.OwnerStoresPullRequestHeads})
+			seedGadgetsIssue(t, ctx, pool, 1)
+			seedHeadIssue(t, ctx, pool, 10)
+			seedProjectRepository(t, ctx, pool, deliveryProject, "Delivery", gadgetsRepo)
+			const number = 68
+			pull := headReadPullJSON(number, false)
+			pull["title"] = row.title
+			fake := newFakeGitHub(t)
+			fake.handle("GET /repos/acme/gadgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{pull})
+			})
+			var commitReads atomic.Int32
+			fake.handle(fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d/commits", number), func(w http.ResponseWriter, _ *http.Request) {
+				commitReads.Add(1)
+				if row.refused {
+					w.WriteHeader(http.StatusForbidden)
+					mustEncode(t, w, map[string]any{"message": "Resource not accessible by integration"})
+					return
+				}
+				mustEncode(t, w, []any{headReadCommit(headReadX, "feat: the work\n\nDispatch: HEAD-10")})
+			})
+			client := fake.newTestClient()
+			pulls, err := NewAttributor().ReadCommitPulls(requestCtx, requests, client, &CommitMessageReads{}, gadgetsRepo, headReadX, time.Now())
+			if err != nil || !pulls.AtHead || len(pulls.Heads) != 1 {
+				t.Fatalf("read the heads as the viewer: %+v, %v; want one head and no error", pulls, err)
+			}
+			requireViewerAnswer := func() {
+				t.Helper()
+				head := pulls.Heads[0]
+				if creditedTo(head.IssueKey) != row.viewerIssue || head.AttributionComplete != row.viewerComplete {
+					t.Fatalf("the viewer's head = %+v; want issue %q, complete %v", head, row.viewerIssue, row.viewerComplete)
+				}
+			}
+			requireViewerAnswer()
+			if written, err := StoreCommitPulls(requestCtx, requests, events.NewBroker(), pulls); err != nil || written != 1 {
+				t.Fatalf("store the owner's head: %d rows, %v; want one and no error", written, err)
+			}
+			requireViewerAnswer()
+			head := readHead(t, ctx, pool, gadgetsRepo, number)
+			var digest *string
+			if err := pool.QueryRow(ctx, `select attribution_complete, read_inputs_digest from pull_request_heads where repo = $1 and number = $2`,
+				gadgetsRepo, number).Scan(&head.AttributionComplete, &digest); err != nil {
+				t.Fatalf("read the stored completeness and inputs: %v", err)
+			}
+			if creditedTo(head.IssueKey) != row.storedIssue || head.AttributionSource != string(row.storedSource) ||
+				head.AttributionComplete != row.storedComplete || (head.CheckedAt != nil) != row.storedComplete {
+				t.Fatalf("the stored head = %+v; want issue %q by %s, complete and read %v",
+					head, row.storedIssue, row.storedSource, row.storedComplete)
+			}
+			if row.storedComplete && (digest == nil || *digest == "") || !row.storedComplete && digest != nil {
+				t.Fatalf("the stored read inputs = %v; want a digest only for a complete owner read (%v)", digest, row.storedComplete)
+			}
+			keys := storedCommitKeysAt(t, ctx, pool, number, headReadX)
+			if row.commitKeys && !slices.Equal(keys, []string{"HEAD-10"}) || !row.commitKeys && keys != nil {
+				t.Fatalf("the stored commit keys = %v; want HEAD-10 only when the owner read the commits (%v)", keys, row.commitKeys)
+			}
+			if reads := commitReads.Load(); reads != 1 {
+				t.Fatalf("the viewer and owner read the commit list %d times; want once", reads)
+			}
+			if row.storedComplete {
+				stale, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
+				if err != nil || len(stale) != 0 {
+					t.Fatalf("the reconcile offers %+v, %v; want no head after a complete owner read", stale, err)
+				}
+			}
+			if row.commitKeys {
+				edited := headReadPullJSON(number, false)
+				edited["updated_at"] = "2026-12-01T01:00:00Z"
+				intake := newIntake(tuningFor(t), nil, pool, nil, client, events.NewBroker(), nil, NewAttributor())
+				payload := envelopePayload(t, map[string]any{
+					"action": "edited", "repository": map[string]any{"full_name": gadgetsRepo}, "pull_request": edited,
+				})
+				if _, err := intake.recordPullRequestHead(ctx, payload, number); err != nil {
+					t.Fatalf("record the next event from its stored commit keys: %v", err)
+				}
+				got := readHead(t, ctx, pool, gadgetsRepo, number)
+				if err := pool.QueryRow(ctx, `select attribution_complete from pull_request_heads where repo = $1 and number = $2`,
+					gadgetsRepo, number).Scan(&got.AttributionComplete); err != nil {
+					t.Fatalf("read the next event's completeness: %v", err)
+				}
+				if creditedTo(got.IssueKey) != "HEAD-10" || got.AttributionSource != string(sourceCommitMessage) || !got.AttributionComplete {
+					t.Fatalf("the next event's head = %+v; want HEAD-10 by its commit, complete", got)
+				}
+				if reads := commitReads.Load(); reads != 1 {
+					t.Fatalf("the next event read the commit list again (%d reads); want the stored owner keys reused", reads)
+				}
 			}
 		})
 	}

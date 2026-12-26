@@ -127,13 +127,17 @@ func seenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]strin
 	if !held || viewerSeesEveryRow(viewer) || len(keys) == 0 {
 		return keys, nil
 	}
-	rows, err := q.Query(ctx, `select k.key from unnest($1::text[]) with ordinality k(key, ordinality)
+	var seen []string
+	err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `select k.key from unnest($1::text[]) with ordinality k(key, ordinality)
 		where not `+issueKeyHiddenSQL("k.key", "$2")+`
 		order by k.ordinality`, keys, access.VisibilityArgument(viewer))
-	if err != nil {
-		return nil, fmt.Errorf("read which issues the caller sees: %w", err)
-	}
-	seen, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		seen, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("read which issues the caller sees: %w", err)
 	}
@@ -345,7 +349,7 @@ func (s *server) requestViewerOf(r *http.Request) (*http.Request, model.Viewer, 
 		}
 		return r, lazy.viewer, true, nil
 	}
-	if s.deps.Store == nil || s.deps.Store.Pool == nil {
+	if s.deps.System == nil || s.deps.System.Pool == nil {
 		return r, model.Viewer{}, false, nil
 	}
 	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
@@ -370,7 +374,6 @@ func viewerReadRefusal(err error) error {
 	return err
 }
 
-// check's (withinProjectScope, F0's R-35), and the credential's list decides it, with what its
 func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	held := s.holdToSightClass(route, next)
 	if holdsEveryCaller(route) {
@@ -504,7 +507,7 @@ func holdForFullMembers(message string, viewerOf func(*http.Request) (*http.Requ
 
 func (s *server) documentSocketViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
 	reader, judged := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader)
-	if !judged || s.deps.Store == nil {
+	if !judged || s.deps.System == nil {
 		return r, model.Viewer{}, false, nil
 	}
 	epoch := s.socketAccess.Epoch()

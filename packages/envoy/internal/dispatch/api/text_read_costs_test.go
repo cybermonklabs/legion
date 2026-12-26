@@ -132,6 +132,20 @@ func newScopedCostRig(t *testing.T, database *store.Store) *scopedCostRig {
 	recorded := storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1), func(config *pgxpool.Config) {
 		config.MinConns, config.MinIdleConns = 0, 0
 		config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
+		prepare, beforeAcquire := config.PrepareConn, config.BeforeAcquire
+		config.PrepareConn = func(ctx context.Context, conn *pgx.Conn) (bool, error) {
+			if retire, _ := ctx.Value(scopedCostColdConnection{}).(*bool); retire != nil && *retire {
+				*retire = false
+				return false, nil
+			}
+			if prepare != nil {
+				return prepare(ctx, conn)
+			}
+			if beforeAcquire != nil {
+				return beforeAcquire(ctx, conn), nil
+			}
+			return true, nil
+		}
 		tracers := []pgx.QueryTracer{guard}
 		if config.ConnConfig.Tracer != nil {
 			tracers = []pgx.QueryTracer{config.ConnConfig.Tracer, guard}
@@ -265,7 +279,15 @@ func (r *scopedCostRig) coldConnections(t *testing.T) {
 		t.Fatalf("dial the counted connection: %v", err)
 	}
 	conn.Release()
+	requests := r.served.deps.Store.Pool
+	retire := requests.Stat().TotalConns() != 0
+	dial := context.WithValue(store.WithViewer(ctx, store.Viewer{}), scopedCostColdConnection{}, &retire)
+	if err := requests.SendBatch(dial, &pgx.Batch{}).Close(); err != nil {
+		t.Fatalf("dial the cold counted request connection: %v", err)
+	}
 }
+
+type scopedCostColdConnection struct{}
 
 type scopedCostRequest struct{}
 

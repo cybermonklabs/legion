@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -43,7 +44,7 @@ func Allocate(ctx context.Context, tx pgx.Tx, visibility []byte, plan Plan) (Pla
 		lower, err = readRank(tx.QueryRow(ctx, lastStatement, plan.self.Project, self), "")
 	case plan.namedAfter != nil && plan.namedBefore != nil:
 		lower = now.After.Rank
-		upper, err = readRank(tx.QueryRow(ctx, gapStatement, self, lower, now.Before.Rank), now.Before.Rank)
+		upper, err = readGlobalRank(ctx, tx, now.Before.Rank, self, lower, now.Before.Rank)
 	default:
 		if positionKey(now.After) != positionKey(plan.After) || positionKey(now.Before) != positionKey(plan.Before) {
 			return Placed{}, ErrPlanChanged
@@ -63,7 +64,7 @@ func Allocate(ctx context.Context, tx pgx.Tx, visibility []byte, plan Plan) (Pla
 
 func placeRun(ctx context.Context, tx pgx.Tx, self string, plan Plan) (Placed, error) {
 	value := plan.Before.Rank
-	limit, err := readRank(tx.QueryRow(ctx, gapStatement, self, value, ""), "")
+	limit, err := readGlobalRank(ctx, tx, "", self, value, "")
 	if err != nil {
 		return Placed{}, fmt.Errorf("read the rank above %q: %w", value, err)
 	}
@@ -85,7 +86,12 @@ func WriteRun(ctx context.Context, tx pgx.Tx, rewritten []Position) error {
 	for i, issue := range rewritten {
 		keys[i], ranks[i] = issue.Key, issue.Rank
 	}
-	if _, err := tx.Exec(ctx, runWrite, keys, ranks); err != nil {
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		store.QueueAsOwner(b, store.OwnerPlacesIssueRanks, func(b *store.WriteBatch) {
+			b.Queue("", runWrite, keys, ranks)
+		})
+		return nil
+	}); err != nil {
 		return fmt.Errorf("write the ranks of the run %v: %w", keys, err)
 	}
 	return nil
@@ -108,5 +114,15 @@ func readRank(row pgx.Row, none string) (string, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return none, nil
 	}
+	return value, err
+}
+
+func readGlobalRank(ctx context.Context, q store.Queryer, none, self, lower, upper string) (string, error) {
+	var value string
+	err := store.AsOwnerIn(ctx, q, store.OwnerPlacesIssueRanks, func(q store.Queryer) error {
+		var err error
+		value, err = readRank(q.QueryRow(ctx, gapStatement, self, lower, upper), none)
+		return err
+	})
 	return value, err
 }

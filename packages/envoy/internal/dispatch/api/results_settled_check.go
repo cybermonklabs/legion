@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -50,7 +51,15 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 	if pin != 0 {
 		latest = resultLatestStoredSQL
 	}
-	rows, err := q.Query(ctx, `
+	type matchedCheck struct {
+		check         resolvedCheck
+		slug, project string
+		private       bool
+		latest        int
+	}
+	var found []matchedCheck
+	err = store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `
 		select a.issue_key, a.slug, a.id::text, `+resultCheckIndexSQL+`,
 		       coalesce(approved.version, 0), i.project_key, p.visibility = 'private', `+latest+`
 		from artifacts a
@@ -63,20 +72,16 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 		  and ($3 = '' or a.id = nullif($3, '')::uuid)
 		order by a.issue_key
 	`, scope, blockID, artifactFilter, pin != 0)
-	if err != nil {
-		return resolvedCheck{}, fmt.Errorf("resolve check %q of %s: %w", value, issueKey, err)
-	}
-	type matchedCheck struct {
-		check         resolvedCheck
-		slug, project string
-		private       bool
-		latest        int
-	}
-	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (matchedCheck, error) {
-		match := matchedCheck{check: resolvedCheck{checkBlockRef: checkBlockRef{BlockID: blockID}}}
-		err := row.Scan(&match.check.IssueKey, &match.slug, &match.check.ArtifactID, &match.check.Version, &match.check.SHA256,
-			&match.check.approvalCandidate, &match.project, &match.private, &match.latest)
-		return match, err
+		if err != nil {
+			return err
+		}
+		found, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (matchedCheck, error) {
+			match := matchedCheck{check: resolvedCheck{checkBlockRef: checkBlockRef{BlockID: blockID}}}
+			err := row.Scan(&match.check.IssueKey, &match.slug, &match.check.ArtifactID, &match.check.Version, &match.check.SHA256,
+				&match.check.approvalCandidate, &match.project, &match.private, &match.latest)
+			return match, err
+		})
+		return err
 	})
 	if err != nil {
 		return resolvedCheck{}, fmt.Errorf("resolve check %q of %s: %w", value, issueKey, err)
@@ -87,7 +92,7 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 			return resolvedCheck{}, err
 		}
 		found = slices.DeleteFunc(found, func(match matchedCheck) bool {
-			return !seesAnswerProject(readCtx, caller, match.project, match.private)
+			return !seesResultProject(ctx, readCtx, caller, match.project, match.private)
 		})
 	}
 	if pin != 0 {
@@ -258,7 +263,6 @@ func approvedCheckResolution(ctx context.Context, q queryer, ref checkBlockRef, 
 	}, true, nil
 }
 
-// Every nonempty stored list gates a step, including the legacy list [decisions].
 const projectRequiresDesignApproval = `cardinality(p.gated_steps) > 0`
 
 const verificationApprovalApplies = "(not " + inboxsql.IssueGateRoot + " or " + projectRequiresDesignApproval + ")"
