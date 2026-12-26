@@ -497,18 +497,16 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 }
 
 const (
-	podUpdatePushedUnread = "Work that each role pushed before the pod went " +
-		"is on the issue branch of the repository `" + podUpdateRepo + "`. " +
-		"The daemon could not read the repository that this issue's record holds now. " +
+	podUpdatePushedUnread = "The daemon could not read the repository that this issue's record holds now. " +
 		"It does not know which repository is origin in the new pod. " +
-		"To see that work, each role must read the issue branch of the repository `" + podUpdateRepo + "`."
+		"To find pushed work, fetch each task's assigned branch from the repository `" + podUpdateRepo + "`. " + podUpdateRecoveryFetch
 	podUpdateKeptVolumeUnread = "The pod's disk is a kept volume, and the volume is still there. " +
 		"Work that these roles did not push is on that volume, " +
 		"in the workspace of `" + podUpdateRepo + "` at `" + podUpdateOldWorkspace + "`. " +
 		"The next pod of this issue mounts the volume. " +
 		"If that pod makes a workspace of a different repository, " +
 		"read that work at `" + podUpdateOldWorkspace + "` in that pod. " +
-		"Put that work on the issue branch in the new workspace. Then push the issue branch."
+		"Ask each role to save only its own work. If the assigned branch cannot take it, ask the role to use a new recovery branch. Record the repository, full branch ref and exact commit on the Dispatch task."
 )
 
 func TestAPodGoneWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing.T) {

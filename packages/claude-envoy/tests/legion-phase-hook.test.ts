@@ -1815,7 +1815,8 @@ test("a worker whose workspace was recreated is told once, as a turn of its own"
   try {
     boot()
     await turn()
-    expect(inbox[0]).toContain("from what was pushed to legion/LEGION-208")
+    expect(inbox[0]).toContain("The issue branch is `legion/LEGION-208`.")
+    expect(inbox[0]).toContain("Fetch any recovery branch separately.")
     expect(await record()).toEqual({
       state: "active",
       count: 0,

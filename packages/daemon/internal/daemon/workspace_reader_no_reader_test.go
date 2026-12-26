@@ -495,6 +495,14 @@ func TestKeptWorkComesBeforeAShimRefusal(t *testing.T) {
 				t.Errorf("the case of a read with ShimRefused %t over a decline that keeps %+v = %d, want %d",
 					noReader.ShimRefused, tc.kept, shows, tc.shows)
 			}
+			architect, controller := noReaderNotice(issue, store.PodReleaseLeftPodClose, noReader, tc.kept)
+			for recipient, notice := range map[string]string{"architect": architect, "controller": controller} {
+				hasRecovery := strings.Contains(notice, "Have each role in this pod save the work it wrote.") &&
+					strings.Contains(notice, "Otherwise save your own work on a new recovery branch.")
+				if hasRecovery != tc.kept.Holds() {
+					t.Errorf("the %s's notice reads %q; want recovery instructions when known work is kept: %t", recipient, notice, tc.kept.Holds())
+				}
+			}
 		})
 	}
 }

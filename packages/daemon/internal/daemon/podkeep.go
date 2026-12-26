@@ -246,7 +246,7 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 		return false, err
 	}
 	if live && read.err == nil {
-		message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(worker.Token), Body: podKeptMessage(issue, pod, reasons, read.work)}, at)
+		message, err := record.NewOutboxRow(issue, record.RoleMessage{Role: string(worker.Token), Body: podKeptMessage(pod, reasons, read.work)}, at)
 		if err != nil {
 			return false, fmt.Errorf("encode the message of %s's kept pod: %w", issue, err)
 		}
@@ -334,14 +334,14 @@ func turnsSince(group []supervise.Claim, at time.Time) []string {
 	return turned
 }
 
-func podKeptMessage(issue, pod, reasons string, work runtime.WorkspaceWork) string {
+func podKeptMessage(pod, reasons string, work runtime.WorkspaceWork) string {
 	opening := fmt.Sprintf("The daemon did not replace this issue's pod (pod %s) for an update round. "+
 		"The read of the workspace before the replacement found work that no branch or tag on origin holds.", pod)
 	found := append([]string{opening}, workFound(work)...)
 	found = append(found, keptEnded("The pod and its disk stay, and you keep working in this pod on its old image and settings.", reasons),
-		fmt.Sprintf("The daemon does not push for you. Push the work that you keep to legion/%s, and abandon the work that you do not keep. "+
+		"The daemon does not push for you. "+saveOwnWorkspaceWork+" "+
 			"If a role starts or runs a turn, the daemon reads the workspace again before it releases a pod that no claim can use. "+
-			"You are told this once.", issue))
+			"You are told this once.")
 	return strings.Join(found, " ")
 }
 
@@ -358,8 +358,8 @@ func roundKeptMessage(issue, pod, reasons string, claims store.ClaimStates, work
 			"The project's controller can also ask for a round. "+
 			"Each round, the daemon's or the controller's, keeps the pod again while its read finds work that origin does not hold, or while the read fails. "+
 			"If a role of the issue starts or runs a turn, the daemon reads the workspace again before it releases a pod that no claim can use.",
-		fmt.Sprintf("To keep the work, have a role of %s push it to legion/%s. If no role of %s runs in this pod, ask the project's controller with the `legion` tool's `escalate` to start one in this pod. "+
-			"You are told this once for this pod.", issue, issue, issue))
+		fmt.Sprintf("Have a role of %s in this pod save the work. If no role of %s runs in this pod, ask the project's controller with the `legion` tool's `escalate` to start one in this pod. Tell that role: %s "+
+			"You are told this once for this pod.", issue, issue, saveOwnWorkspaceWork))
 }
 
 func keptEnded(stays, reasons string) string {
@@ -433,7 +433,7 @@ func launchTakenMessage(taken runtime.TakenPod) string {
 		took,
 		readFound(taken.Work, taken.Err, origin),
 		"Work that is not on a branch " + origin + " is lost.",
-		"To find pushed work, read the issue branch " + origin + ".",
+		"To find pushed work, fetch each task's assigned branch " + origin + ". " + recoveryRefSource,
 		"You are told this once for this replacement.",
 	}, " ")
 }
