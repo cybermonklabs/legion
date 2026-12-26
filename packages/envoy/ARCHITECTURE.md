@@ -29,6 +29,8 @@ The three share one module, which pins their dependency versions, and one image;
   Every decision runs on the package's fakes, which serve stale reads, lose answers and refuse writes at a full store, and the one-holder model's traces (`tests/models/role-epoch/`) drive the same decisions in its Go replay.
   A SEND admission's replay-retention horizon starts when its first conditional decision to return the stored outcome to an authorized caller commits, not at completion, settlement or physical reply.
   Retries preserve that horizon, and purge waits for both the horizon and settlement; missing answer-time evidence prevents purge, including for never-answered background-completed records.
+  Each marker-collection pass obtains its age sample from an acknowledged conditional checkpoint write against fresh leader-observed stream history and bounds.
+  The core selects the starting frontier; the runtime owns age samples, cancellation and purging.
 
 ### The Dispatch server
 
