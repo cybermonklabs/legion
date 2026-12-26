@@ -4,6 +4,7 @@ package catchup_test
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -156,6 +157,43 @@ func TestAQuietFramesAnswersGapUsesTheCapturedStreamTail(t *testing.T) {
 
 func TestAReplayReportsNoExpiredPredecessorsGap(t *testing.T) {
 	lr := newLinkRig(t, replicaConfig{})
+	sender := catchup.SendingClientForTest(lr.a.service)
+	replayFrames := func(t *testing.T, c *client, id string, count int) []delivery {
+		t.Helper()
+		waitFor(t, "the replay's frames on the context's live subject", c.log, func(log []delivery) (int, bool) {
+			n := 0
+			for _, d := range log {
+				if d.isFrame() && d.msg.Header.Get(native.HeaderFrameRequest) == id {
+					n++
+				}
+			}
+			return n, n >= count
+		})
+		if sender == nil || catchup.SendingClientForTest(lr.a.service) != sender {
+			t.Fatal("the replay's sending connection changed before its frame fence")
+		}
+		frame := c.framesOf(id, -1)[0]
+		fence := newRequestID()
+		headers := maps.Clone(frame.msg.Header)
+		headers[native.HeaderFrameRequest] = []string{fence}
+		// The same sender and live subject put the fence after every replay frame at the recorder,
+		// unlike the operator's answer or a flush that reaches only the sender's server.
+		if err := catchup.SendOnForTest(testnats.Context(t), lr.a.service, sender, bus.SubjectWrite{Subject: c.live, Header: headers, Data: frame.msg.Data}); err != nil {
+			t.Fatalf("send the replay's frame fence: %v", err)
+		}
+		if err := sender.Flush(testnats.Context(t)); err != nil {
+			t.Fatalf("flush the replay's frame fence: %v", err)
+		}
+		waitFor(t, "the fence after every replay frame", c.log, func(log []delivery) (bool, bool) {
+			for _, d := range log {
+				if d.isFrame() && d.msg.Header.Get(native.HeaderFrameRequest) == fence {
+					return true, true
+				}
+			}
+			return false, false
+		})
+		return c.framesOf(id, -1)
+	}
 	t.Run("first predecessor", func(t *testing.T) {
 		lr := lr.on(t)
 		lc := lr.scopedContext(rigSession)
@@ -168,7 +206,7 @@ func TestAReplayReportsNoExpiredPredecessorsGap(t *testing.T) {
 		if answer.err != nil || answer.answer.Result == nil || answer.answer.Result.Gap != nil {
 			t.Fatalf("replay answered %+v (%v)", answer.answer, answer.err)
 		}
-		frames := lc.c.framesOf(id, -1)
+		frames := replayFrames(t, lc.c, id, 1)
 		if len(frames) != 1 || frames[0].frame.Sequence != last || frames[0].frame.GapBefore != nil {
 			t.Errorf("replay frames %+v, want copy %d without a gap", frames, last)
 		}
@@ -204,7 +242,7 @@ func TestAReplayReportsNoExpiredPredecessorsGap(t *testing.T) {
 			}
 			result := answer.answer.Result
 			var got []uint64
-			for _, d := range lc.c.framesOf(id, -1) {
+			for _, d := range replayFrames(t, lc.c, id, 3) {
 				got = append(got, d.frame.Sequence)
 				if d.frame.GapBefore != nil || d.msg.Header.Get(listenerwire.CatchupReplayHeader) != replayOperator {
 					t.Errorf("replay frame %d carried a gap or lacked its replay marker: %+v", d.frame.Sequence, d.frame)

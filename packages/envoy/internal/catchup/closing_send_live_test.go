@@ -27,7 +27,7 @@ func TestTheClosingBetweenTwoPagesStopsTheNextPage(t *testing.T) {
 		t.Run(path.name, func(t *testing.T) {
 			held, release := make(chan struct{}, 1), make(chan struct{})
 			var armed atomic.Bool
-			c := newClosingSendCase(t, path, func(ctx context.Context, msg bus.SubjectWrite) {
+			c := newClosingSendCaseWithTail(t, path, catchup.Hooks{SendHeld: func(ctx context.Context, msg bus.SubjectWrite) {
 				if armed.CompareAndSwap(true, false) {
 					held <- struct{}{}
 					select {
@@ -35,13 +35,23 @@ func TestTheClosingBetweenTwoPagesStopsTheNextPage(t *testing.T) {
 					case <-ctx.Done():
 					}
 				}
-			})
+			}}, path.name == "own_mailbox")
 			if path.name != "stored_read" {
 				first := path.start(c, c.n)
-				if got := c.content(first); len(got) == 0 {
-					t.Fatalf("public first page sent no copies")
+				got := c.content(first)
+				if len(got) == 0 {
+					t.Fatalf("public first page sent no copies: %s", first)
 				}
-				if got := c.content(first); len(got) >= len(c.copies) {
+				if path.name == "own_mailbox" {
+					copy := c.copies[0]
+					if first.answer.Result == nil || len(got) != 1 || got[0] != copy || first.answer.Result.LastFrameSeq != copy || first.answer.Result.TailSeq != copy || first.answer.Result.BoundEnded {
+						t.Fatalf("public own first page sent %v with answer %s, want only copy %d at its captured tail without bound_ended", got, first, copy)
+					}
+					for range 2 {
+						seq := c.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: c.n.ctx, OriginSubject: contracts.AgentSubject(closingP, rigSession), Data: []byte("P's later copy")})
+						c.copies = append(c.copies, seq)
+					}
+				} else if len(got) >= len(c.copies) {
 					t.Fatalf("fixture sent all %d copies in its first page", len(got))
 				}
 				if path.name == "inherited_read" {
@@ -59,7 +69,10 @@ func TestTheClosingBetweenTwoPagesStopsTheNextPage(t *testing.T) {
 						return closingResult{inherited: &answer, frames: frames}
 					}
 				} else {
-					if !first.answer.Result.BoundEnded {
+					if first.answer.Result == nil {
+						t.Fatalf("public first page refused: %s", first)
+					}
+					if path.name == "merged_view" && !first.answer.Result.BoundEnded {
 						t.Fatal("fixture did not span frame pages")
 					}
 					cursor := first.answer.Result.LastFrameSeq
@@ -79,10 +92,21 @@ func TestTheClosingBetweenTwoPagesStopsTheNextPage(t *testing.T) {
 			armed.Store(true)
 			result := make(chan closingResult, 1)
 			go func() { result <- path.start(c, c.n) }()
-			testwait.Receive(t, "the content send before hand-over", held)
+			testwait.UntilBeforeAnswer(t, "the content send before hand-over", "the read", result, func() (bool, bool) {
+				select {
+				case <-held:
+					return true, true
+				default:
+					return false, false
+				}
+			})
 			c.pass(native.ProjectVisibilityPrivate, 11)
 			close(release)
-			c.requireClosed(testwait.Receive(t, "read after closing while its send waited", result))
+			closed := testwait.Receive(t, "read after closing while its send waited", result)
+			c.requireClosed(closed)
+			if path.name == "own_mailbox" {
+				requireWithheld(t, closed.frames, c.copies[1:]...)
+			}
 		})
 	}
 }
