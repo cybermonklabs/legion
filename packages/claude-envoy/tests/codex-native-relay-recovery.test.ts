@@ -265,4 +265,4 @@ test.skipIf(nativeBinary === undefined)(
   60_000,
 )
 
-registerManagedTests("recovery")
+export const registeredGroup = registerManagedTests("recovery")
