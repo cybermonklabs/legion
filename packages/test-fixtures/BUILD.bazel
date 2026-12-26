@@ -22,6 +22,7 @@ filegroup(
         "src/deadline.ts",
         "src/environment.ts",
         "src/mise-environment.ts",
+        "src/remove-trees.ts",
         "src/row-clock.ts",
         "src/row-deadline.ts",
         "src/temporary-directories.ts",
