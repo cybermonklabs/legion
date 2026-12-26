@@ -187,6 +187,9 @@ case $1 in
         "$RESERVE_REAL_GIT" "$@"
         echo 'fixture: remote ref transport failed' >&2
         exit 7 ;;
+      peeled-only:1|readback-peeled-only:2)
+        printf '%s\trefs/tags/%s^{}\n' "$GITHUB_SHA" "$RESERVE_TAG"
+        exit 0 ;;
     esac
     ;;
   push)
@@ -220,23 +223,31 @@ reserve_run() {
   reads=$(<"$reservation/reads")
   transport_seen=$(<"$reservation/transport-seen")
 }
+reserve_decoys() {
+  local tag=$1 source=$2
+  git -C "$reservation/origin.git" update-ref "refs/heads/refs/tags/$tag" "$source"
+  git -C "$reservation/origin.git" tag -a -f "decoy/refs/tags/$tag" "$source" -m "suffix decoy"
+}
 for tag in pi-envoy-v1.2.3 pi-legion-v1.2.3 claude-envoy-v1.2.3 legion-v1.2.3 \
   legion-envoy-v1.2.3 envoy-infra-v1.2.3 envoy-infra-aws-v1.2.3-infra8591.1; do
+  reserve_decoys "$tag" "$reserved_source"
   reserve_run "$tag"
-  check "$tag absent: creates a lightweight remote tag at GITHUB_SHA and reads it back" \
-    "$(is "$rc|$(git -C "$reservation/origin.git" rev-parse "refs/tags/$tag")|$reads" "0|$reserved_source|2")"
+  check "$tag absent beside same-source suffix refs: creates the exact lightweight tag and reads it back" \
+    "$(is "$rc|$(git -C "$reservation/origin.git" show-ref --verify --hash "refs/tags/$tag")|$reads" "0|$reserved_source|2")"
   check "$tag absent: key and known_hosts are owner-only during transport, and both are removed" \
-    "$(is "$(contains "$seen" '^600 key$')|$(contains "$transport_seen" '^600 known_hosts$')|$left" 'true|true|0')"
+    "$(is "$(contains "$seen" '^600 key$')|$(contains "$transport_seen" '^600 known_hosts$')|$left|$(git -C "$reservation/a" for-each-ref --format='%(refname)' refs/release-reservation/)" 'true|true|0|')"
 done
 check "reservation leaves the checkout, index and working tree unchanged" \
   "$(is "$(git -C "$reservation/a" rev-parse HEAD)|$(git -C "$reservation/a" status --porcelain)" "$checkout_source|")"
+reserve_decoys legion-v1.2.3 "$other_source"
 reserve_run legion-v1.2.3
-check "the same lightweight tag: succeeds without a push, leaving no temporary key" \
+check "the same lightweight tag beside wrong-source suffix refs: succeeds without a push, leaving no temporary key" \
   "$(is "$rc|$reads|$seen|$left|$(contains "$transport_seen" '^600 key$')|$(git -C "$reservation/origin.git" rev-parse refs/tags/legion-v1.2.3)" "0|1||0|true|$reserved_source")"
 git -C "$reservation/origin.git" tag -a legion-v1.2.4 "$reserved_source" -m "annotated release"
 annotated=$(git -C "$reservation/origin.git" rev-parse refs/tags/legion-v1.2.4)
+reserve_decoys legion-v1.2.4 "$other_source"
 reserve_run legion-v1.2.4
-check "an annotated tag peeled to the run's source: succeeds without replacing the tag object" \
+check "an annotated tag beside wrong-source suffix refs: succeeds without replacing the tag object" \
   "$(is "$rc|$reads|$seen|$left|$(git -C "$reservation/origin.git" rev-parse refs/tags/legion-v1.2.4)" "0|1||0|$annotated")"
 for kind in lightweight annotated; do
   tag=legion-v1.2.5
@@ -246,10 +257,18 @@ for kind in lightweight annotated; do
     git -C "$reservation/origin.git" tag -a -f "$tag" "$other_source" -m "another source"
   fi
   held=$(git -C "$reservation/origin.git" rev-parse "refs/tags/$tag")
+  reserve_decoys "$tag" "$reserved_source"
   reserve_run "$tag"
-  check "a $kind tag on another source: refuses without pushing, replacing it or retaining the key" \
+  check "a $kind tag on another source beside same-source suffix refs: refuses without pushing, replacing it or retaining the key" \
     "$(is "$rc|$reads|$seen|$left|$(git -C "$reservation/origin.git" rev-parse "refs/tags/$tag")" "1|1||0|$held")"
 done
+decoy_before=$(git -C "$reservation/origin.git" for-each-ref --format='%(objectname) %(refname)' refs/heads/refs/tags/ refs/tags/decoy/)
+reserve_decoys legion-v1.2.17 "$reserved_source"
+reserve_run legion-v1.2.17 GITHUB_SHA="$checkout_source" RELEASE_SHA="$checkout_source"
+check "a suffix branch at an ancestor: creates the exact tag without advancing the branch" \
+  "$(is "$rc|$(git -C "$reservation/origin.git" show-ref --verify --hash refs/tags/legion-v1.2.17)|$(git -C "$reservation/origin.git" show-ref --verify --hash refs/heads/refs/tags/legion-v1.2.17)" "0|$checkout_source|$reserved_source")"
+check "reservations preserve unrelated suffix refs" \
+  "$(is "$(git -C "$reservation/origin.git" for-each-ref --format='%(objectname) %(refname)' refs/heads/refs/tags/ refs/tags/decoy/ | grep -v 'legion-v1.2.17')" "$decoy_before")"
 git -C "$reservation/a" tag legion-v1.2.6 "$checkout_source"
 reserve_run legion-v1.2.6
 check "a conflicting local tag: reserves the run's SHA, leaving the local tag unchanged" \
@@ -277,6 +296,12 @@ check "a successful push whose readback finds another source: refuses without mo
 reserve_run legion-v1.2.13 RESERVE_MODE=readback-missing
 check "a successful push whose readback finds no tag: refuses without recreating it" \
   "$(is "$rc|$reads|$left|$(git -C "$reservation/origin.git" rev-parse -q --verify refs/tags/legion-v1.2.13 || echo none)" '1|2|0|none')"
+reserve_run legion-v1.2.15 RESERVE_MODE=peeled-only
+check "a peeled record without its direct tag: refuses without pushing or retaining the key" \
+  "$(is "$rc|$reads|$seen|$left|$(git -C "$reservation/origin.git" rev-parse -q --verify refs/tags/legion-v1.2.15 || echo none)" '1|1||0|none')"
+reserve_run legion-v1.2.16 RESERVE_MODE=readback-peeled-only
+check "readback with only a peeled record: refuses without replacing or deleting the pushed tag" \
+  "$(is "$rc|$reads|$left|$(contains "$seen" '^600 key$')|$(git -C "$reservation/origin.git" rev-parse refs/tags/legion-v1.2.16)" "1|2|0|true|$reserved_source")"
 for tag in other-v1.2.3 legion-v01.2.3 legion-v1.2.3-rc.1 envoy-infra-aws-v1.2.3-infra8591.0; do
   reserve_run "$tag"
   check "an unsupported or malformed release tag ($tag): refuses before transport or key creation" \
@@ -288,6 +313,8 @@ reserve_run legion-v1.2.14 RELEASE_SHA="$other_source"
 check "a source override unlike GITHUB_SHA: refuses before transport or key creation" "$(is "$rc|$reads|$seen|$left" '1|0||0')"
 reserve_run legion-v1.2.14 DEPLOY_KEY=
 check "no deploy key: refuses before transport and leaves no temporary files" "$(is "$rc|$reads|$seen|$left" '1|0||0')"
+check "reservation success and refusal leave no temporary local refs" \
+  "$(is "$(git -C "$reservation/a" for-each-ref --format='%(refname)' refs/release-reservation/)" '')"
 
 echo "Case 11: release creates a missing release, publishes a draft, and reuses a published one"
 # The stub gh, first on PATH. It logs each call to $GH_TEST_DIR/calls as one

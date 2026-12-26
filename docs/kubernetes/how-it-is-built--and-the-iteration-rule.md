@@ -9,8 +9,9 @@ Claude Envoy or Codex Envoy publication failures do not stop the worker.
 It assigns `sha-<first 12 hex of commit>` before adding the Legion version tag and publishing the Legion archives.
 Each versioned release first reserves its Git tag at the run's exact `GITHUB_SHA`.
 Only isolated `release-push.sh reserve-tag` and `push-pin` steps hold the release Environment's `DEPLOY_KEY`; npm, image and GitHub release publication retain their own credentials.
-Reservation reads the remote tag back and refuses another source without moving the tag.
-The GitHub release helper requires that remote tag to exist and still name the same commit.
+Reservation reads the exact remote tag back and refuses another source without moving the tag.
+The GitHub release helper requires that tag's direct ref to exist and its own peeled commit to match the run.
+The NATS image artifact is downloaded under `runner.temp`, so its outer artifact cannot replace the checkout helper that receives `DEPLOY_KEY`.
 
 For a test image, [run the release workflow on your ref](../deployment.md).
 The publisher records the `test-<full commit SHA>` tag and its digest without a production attestation.

@@ -467,6 +467,9 @@ remote_tag_commit() {
       "refs/tags/$tag^{}") peeled=$object ;;
     esac
   done <<< "$refs"
+  if [ -z "$direct" ] && [ -n "$peeled" ]; then
+    fail_error "reading the remote tag $(quote_all "$tag") returned refs/tags/$tag^{} without refs/tags/$tag"
+  fi
   tagged_commit=${peeled:-$direct}
 }
 
@@ -816,8 +819,13 @@ case "$command" in
       echo "tag $tag already reserves $GITHUB_SHA"
       exit 0
     fi
+    reservation_namespace="refs/release-reservation/${ssh_dir##*/}"
+    reservation_ref="$reservation_namespace/$tag"
+    git update-ref "$reservation_ref" "$GITHUB_SHA" '' ||
+      fail_error "creating a temporary local reservation ref failed"
+    trap 'status=$?; git update-ref -d "$reservation_ref" || status=$?; rm -rf "${exit_removes[@]}"; exit "$status"' EXIT
     pushed=0
-    git push "$remote" "$GITHUB_SHA:refs/tags/$tag" || pushed=$?
+    git push "$remote" "$reservation_namespace/*:refs/tags/*" || pushed=$?
     remote_tag_commit "$tag"
     [ "$tagged_commit" = "$GITHUB_SHA" ] ||
       fail_error "reserving $tag failed (push exited $pushed): the remote tag names ${tagged_commit:-no commit}, not the run's commit $GITHUB_SHA"

@@ -71,6 +71,8 @@ jobs:
             echo "version=$version"
             echo "matrix=$matrix"
           } >> "$GITHUB_OUTPUT"
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
 
   prepare:
     needs: targets
@@ -104,6 +106,8 @@ jobs:
           path: ${{ runner.temp }}/source/
           if-no-files-found: error
           retention-days: 7
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
 
   build:
     name: build ${{ matrix.target }}
@@ -150,6 +154,8 @@ jobs:
           path: ${{ runner.temp }}/out/
           if-no-files-found: error
           retention-days: 7
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
 
   verify:
     name: verify ${{ matrix.target }}
@@ -165,7 +171,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: packages/envoy/infra/aws-provider
+          sparse-checkout: |
+            .github
+            packages/envoy/infra/aws-provider
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: aws-provider-source
@@ -182,6 +190,8 @@ jobs:
           packages/envoy/infra/aws-provider/build.sh verify --work-dir "$RUNNER_TEMP/work" \
             --source-archive "$RUNNER_TEMP/source/pulumi-resource-aws-v$VERSION-source.tar.gz" \
             --archive "$RUNNER_TEMP/target/pulumi-resource-aws-v$VERSION-$NAME.tar.gz"
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
 
   assemble:
     needs: [targets, verify]
@@ -217,6 +227,8 @@ jobs:
           path: ${{ runner.temp }}/assets/
           if-no-files-found: error
           retention-days: 7
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
 
   publish:
     needs: [targets, assemble]

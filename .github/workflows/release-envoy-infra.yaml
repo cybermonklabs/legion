@@ -80,11 +80,12 @@ jobs:
         if: inputs.nats_digest != '' && steps.nats.outputs.held != 'true'
         with:
           name: nats-hub-oci
+          path: ${{ runner.temp }}/nats-hub-oci
       - name: Push the NATS image
         if: inputs.nats_digest != '' && steps.nats.outputs.held != 'true'
         run: |
           ref="$NATS_IMAGE:nats-hub-sha-$GITHUB_SHA"
-          skopeo copy --all --preserve-digests oci-archive:nats-hub.oci.tar "docker://$ref"
+          skopeo copy --all --preserve-digests "oci-archive:$RUNNER_TEMP/nats-hub-oci/nats-hub.oci.tar" "docker://$ref"
           stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref")
           if [ "$stored" != "$NATS_DIGEST" ]; then
             printf '%s holds digest %s; expected %s.\n' "$ref" "$stored" "$NATS_DIGEST" >&2

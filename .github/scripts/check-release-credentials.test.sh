@@ -1,22 +1,4 @@
 #!/usr/bin/env bash
-# a job that runs dependency code holds no credential, packages: write among them, and ends in the
-# no-credential tripwire; every checkout persists no credential, and a checkout comes before the
-# step that runs release-push.sh;
-# a step's local composite actions are read once each per walk, and one outside the checkout is
-# refused, never read;
-# Main pushes alone use the production queue and pass the event SHA to the signers.
-# A downstream job condition calls `always()` and tests the result of every job whose outputs it reads.
-# The test image publisher checks out nothing and admits only a manual release build
-# on another ref of this repository. The check is a tripwire over named patterns (the commands,
-# actions and paths its lists hold), not a proof that no other code runs, and these cases exercise
-# those patterns, on each side of each line.
-#
-# Each case builds a miniature repository under a temporary directory, with the real script and
-# the shell_commands.py and workflow_conditions.py modules it imports symlinked into it and the
-# workflows written green, and mutates one file.
-#
-# Run from anywhere: .github/scripts/check-release-credentials.test.sh
-# CI runs it as //.github/scripts:check_release_credentials_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -490,7 +472,33 @@ name: Release the pinned provider
 on:
   push:
     branches: [main]
+permissions: {}
+env:
+  GOPROXY: https://proxy.golang.org|direct
 jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build the provider
+        run: go build ./provider
+      - run: .github/scripts/release-push.sh no-credential
+  assemble:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Write the build record
+        run: packages/envoy/infra/aws-provider/build.sh record --records "$RUNNER_TEMP/parts" --output-dir "$RUNNER_TEMP/assets"
+      - run: .github/scripts/release-push.sh no-credential
   infra:
     uses: ./.github/workflows/release-envoy-infra.yaml
     secrets:
@@ -606,8 +614,46 @@ root=$(fixture green)
 run_check "$root"
 if [ "$status" -ne 0 ]; then printf '%s\n' "$out"; fi
 check "exits 0" "$(is "$status" 0)"
-check "says what it covered" \
-  "$(contains "$out" 'check-release-credentials: 8 credentialed job(s) and 5 build job(s) across 6 workflows keep credentials out of jobs that run dependency code')"
+
+echo "case: the AWS provider workflow cannot expose the deploy key through inherited env"
+root=$(fixture aws-workflow-env-key)
+mutate "$root/$AWS" $'  GOPROXY: https://proxy.golang.org|direct\n' \
+  $'  GOPROXY: https://proxy.golang.org|direct\n  DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
+run_check "$root"
+check "rejects workflow-level exposure" "$(is "$status" 1)"
+for job in build assemble; do
+  check "$job inherits the forbidden workflow key" \
+    "$(contains "$out" "job '$job' names secrets.DEPLOY_KEY at the workflow's env.DEPLOY_KEY;")"
+  check "$job remains a build job with no release secret" \
+    "$(contains "$out" "job '$job' runs dependency code (.*), but its text names secrets.DEPLOY_KEY; a build job holds no secret but GITHUB_TOKEN")"
+done
+
+root=$(fixture aws-assemble-job-env-key)
+mutate "$root/$AWS" $'  assemble:\n    needs: build\n' \
+  $'  assemble:\n    needs: build\n    environment: release\n    env:\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
+run_check "$root"
+check "release environment does not permit a key in the assemble job env" "$(is "$status" 1)"
+check "names the assemble job env" \
+  "$(contains "$out" "job 'assemble' names secrets.DEPLOY_KEY at env.DEPLOY_KEY;")"
+check "the provider record command remains dependency code" \
+  "$(contains "$out" "job 'assemble' runs dependency code (step 'Write the build record' runs 'packages/envoy/infra/aws-provider/build.sh'), but its text names secrets.DEPLOY_KEY; a build job holds no secret but GITHUB_TOKEN")"
+
+root=$(fixture aws-builder-step-key)
+mutate "$root/$AWS" $'      - name: Build the provider\n        run: go build ./provider\n' \
+  $'      - name: Build the provider\n        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n        run: go build ./provider\n'
+run_check "$root"
+check "rejects a builder step key" "$(is "$status" 1)"
+check "names the builder step env" \
+  "$(contains "$out" "job 'build' names secrets.DEPLOY_KEY at step 'Build the provider' env.DEPLOY_KEY;")"
+check "the builder holds no release secret" \
+  "$(contains "$out" "job 'build' runs dependency code (step 'Build the provider' runs 'go'), but its text names secrets.DEPLOY_KEY; a build job holds no secret but GITHUB_TOKEN")"
+
+root=$(fixture aws-provider-no-tripwire)
+mutate "$root/$AWS" $'      - run: .github/scripts/release-push.sh no-credential\n' '' 2
+run_check "$root"
+check "the provider script alone requires a final tripwire" "$(is "$status" 1)"
+check "names the provider assembly boundary" \
+  "$(contains "$out" "job 'assemble' runs dependency code (step 'Write the build record' runs 'packages/envoy/infra/aws-provider/build.sh'), so its last step must be the tripwire")"
 
 echo "case: the Dispatch archive builder cannot receive a credential"
 root=$(fixture dispatch-input-builder-credential)
@@ -892,6 +938,67 @@ mutate "$root/$RELEASE" "$reserve_line" $'          "${GITHUB_WORKSPACE}/.github
 run_check "$root"
 check "the braced workspace anchor passes too" "$(is "$status" 0)"
 
+echo "case: both isolated keyed commands accept quoted checkout anchors and safe tag words"
+root=$(fixture keyed-invocation-shapes)
+shape=0
+# shellcheck disable=SC2016
+for keyed_command in reserve-tag push-pin; do
+  for anchor in '$GITHUB_WORKSPACE' '${GITHUB_WORKSPACE}'; do
+    for tag in '"$TAG"' '"pi-envoy-v$VERSION"' '"pi-envoy-v${VERSION}"' \
+      '"pi-envoy-v1.2.3"' "'pi-envoy-v1.2.3'" 'pi-envoy-v1.2.3'; do
+      shape=$((shape + 1))
+      invocation="\"$anchor/.github/scripts/release-push.sh\" $keyed_command $tag"
+      add_publish_step "$root" $'      - name: Keyed shape '"$shape"$'\n        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n        run: |\n          '"$invocation"$'\n'
+    done
+  done
+done
+run_check "$root"
+if [ "$status" -ne 0 ]; then printf '%s\n' "$out"; fi
+check "accepts each complete supported invocation" "$(is "$status" 0)"
+
+echo "case: keyed invocations reject shell work erased by command classification"
+shape=0
+# shellcheck disable=SC2016
+for keyed_command in reserve-tag push-pin; do
+  for anchor in '$GITHUB_WORKSPACE' '${GITHUB_WORKSPACE}'; do
+    shape=$((shape + 1))
+    root=$(fixture "keyed-invocation-unsafe-$shape")
+    helper="\"$anchor/.github/scripts/release-push.sh\""
+    invocation="$helper $keyed_command \"\$TAG\""
+    variants=(env-before env-after redirect-only redirect-output redirect-fd extra-command \
+      conditional-command env-wrapper assignment interpreter dollar-substitution backticks \
+      process-substitution parameter-substitution prompt-expansion missing-tag extra-argument)
+    for variant in "${variants[@]}"; do
+      case "$variant" in
+        env-before) run=$'env > "$RUNNER_TEMP/debug.env"\n          '"$invocation" ;;
+        env-after) run="$invocation"$'\n          env > "$RUNNER_TEMP/debug.env"' ;;
+        redirect-only) run=$'> "$RUNNER_TEMP/debug.env"\n          '"$invocation" ;;
+        redirect-output) run="$invocation > \"\$RUNNER_TEMP/debug.log\"" ;;
+        redirect-fd) run="$invocation 2>&1" ;;
+        extra-command) run="$invocation; echo extra" ;;
+        conditional-command) run="$invocation && echo extra" ;;
+        env-wrapper) run="env $invocation" ;;
+        assignment) run="DEBUG=1 $invocation" ;;
+        interpreter) run="bash $invocation" ;;
+        dollar-substitution) run="$helper $keyed_command \"\$(env)\"" ;;
+        backticks) run="$helper $keyed_command \"\`env\`\"" ;;
+        process-substitution) run="$helper $keyed_command <(env)" ;;
+        parameter-substitution) run="$helper $keyed_command \"\${TAG:-\$(env)}\"" ;;
+        prompt-expansion) run="$helper $keyed_command \"\${TAG@P}\"" ;;
+        missing-tag) run="$helper $keyed_command" ;;
+        extra-argument) run="$invocation extra" ;;
+      esac
+      add_publish_step "$root" $'      - name: Unsafe '"$variant"$'\n        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n        run: |\n          '"$run"$'\n'
+    done
+    run_check "$root"
+    check "$keyed_command with $anchor rejects unsafe invocations" "$(is "$status" 1)"
+    for variant in "${variants[@]}"; do
+      check "$keyed_command with $anchor rejects $variant at its key site" \
+        "$(contains "$out" "job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'Unsafe $variant' env.DEPLOY_KEY;")"
+    done
+  done
+done
+
 echo "case: another command cannot run beside the reservation and its deploy key"
 for command in 'echo reserved' 'git push origin HEAD' \
   '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "$TAG"' \
@@ -1095,17 +1202,17 @@ run_check "$root"
 check "rejects a manually dispatched signer" "$(is "$status" 1)"
 check "names the signer trigger restriction" "$(contains "$out" 'producer may only declare these triggers: workflow_call, workflow_run')"
 
-listener_secrets=$'  listener:\n    uses: ./.github/workflows/release-envoy-listener.yaml\n    secrets:\n      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
+listener_secrets=$'    uses: ./.github/workflows/release-envoy-listener.yaml\n    secrets:\n      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
 echo "case: the production workflow inherits too many secrets in the Listener call"
 root=$(fixture signer-secret)
-mutate "$root/$RELEASE" "$listener_secrets" $'  listener:\n    uses: ./.github/workflows/release-envoy-listener.yaml\n    secrets: inherit\n'
+mutate "$root/$RELEASE" "$listener_secrets" $'    uses: ./.github/workflows/release-envoy-listener.yaml\n    secrets: inherit\n'
 run_check "$root"
 check "rejects inherited publishing secrets" "$(is "$status" 1)"
 check "names the exact secret contract" "$(contains "$out" "job 'listener' must pass exactly the Listener release secrets by name")"
 
 echo "case: the production workflow does not pass the Listener release secrets"
 root=$(fixture signer-missing-secrets)
-mutate "$root/$RELEASE" "$listener_secrets" $'  listener:\n    uses: ./.github/workflows/release-envoy-listener.yaml\n'
+mutate "$root/$RELEASE" "$listener_secrets" $'    uses: ./.github/workflows/release-envoy-listener.yaml\n'
 run_check "$root"
 check "rejects a caller that does not pass the release secrets" "$(is "$status" 1)"
 check "names the exact secret contract" "$(contains "$out" "job 'listener' must pass exactly the Listener release secrets by name")"

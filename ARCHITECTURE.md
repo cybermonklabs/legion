@@ -114,8 +114,9 @@ Each package below belongs to one part or is shared by several; its line names t
   `.github/workflows/release-envoy-infra.yaml` releases the Pulumi plugin of `packages/envoy/infra`.
   Builds hold no publication credentials.
   Before npm, version-image or GitHub release publication, an isolated SSH step reserves the release tag at the run's exact source commit with the release Environment's deploy key.
-  An existing tag is reused only when its peeled commit matches; reservation never moves or deletes a tag.
-  The key reaches no build, npm, image or GitHub release command, and the GitHub release helper verifies the remote tag again before publication.
+  Reservation and publication require the exact release tag; an annotated tag is reused only when its own peeled commit matches, and neither operation moves or deletes a tag.
+  Build artifacts are downloaded outside the checkout's executable paths before any step receives the deploy key.
+  The key reaches no build, npm, image or GitHub release command, and the GitHub release helper verifies the exact remote tag again before publication.
 
 - Each project runs one daemon: on a shared box, with its tmux server (`docs/deployment.md`), or on Kubernetes, with one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
   A host runs one Envoy listener for its sessions (`packages/envoy/docs/architecture.md`); a pod reaches the listener at the deployment's `envoy_url`.

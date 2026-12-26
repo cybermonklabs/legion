@@ -11,11 +11,22 @@ sha=${GITHUB_SHA:?source commit}
 [[ $tag =~ ^[a-zA-Z0-9._-]+$ && $sha =~ ^[0-9a-f]{40}$ ]]
 
 refs=$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}")
-if [ -z "$refs" ]; then
-  printf 'Tag %s is not reserved on origin; no release was read or changed.\n' "$tag" >&2
+direct='' peeled=''
+while IFS=$'\t' read -r object ref; do
+  case $ref in
+    "refs/tags/$tag") direct=$object ;;
+    "refs/tags/$tag^{}") peeled=$object ;;
+  esac
+done <<< "$refs"
+if [ -z "$direct" ]; then
+  if [ -n "$peeled" ]; then
+    printf 'Tag %s returned a peeled record without refs/tags/%s on origin; no release was read or changed.\n' "$tag" "$tag" >&2
+  else
+    printf 'Tag %s is not reserved on origin; no release was read or changed.\n' "$tag" >&2
+  fi
   exit 1
 fi
-commit=$(awk '$2 ~ /\^\{\}$/ { peeled=$1 } NR == 1 { first=$1 } END { print (peeled ? peeled : first) }' <<< "$refs")
+commit=${peeled:-$direct}
 if [ "$commit" != "$sha" ]; then
   printf 'Tag %s already refers to %s, not %s.\n' "$tag" "$commit" "$sha" >&2
   exit 1
