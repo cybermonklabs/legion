@@ -42,6 +42,7 @@ create table public.scope_cache_pending (
   origin smallint not null default 0,
   after_kind text,
   after_key text,
+  after_publication bigint,
   stage integer not null default 0,
   generation bigint not null default -1,
   work_owner_kind text not null default '',
@@ -89,7 +90,7 @@ create table public.scope_cache_reach (
   after_key text,
   primary key (source_kind, source_key, publication, dependency_kind, dependency_key)
 );
-create index scope_cache_reach_dependency on public.scope_cache_reach (dependency_kind, dependency_key, source_kind, source_key);
+create index scope_cache_reach_dependency on public.scope_cache_reach (dependency_kind, dependency_key, source_kind, source_key, publication);
 create index scope_cache_reach_owner on public.scope_cache_reach (dependency_kind, dependency_key, owner_kind, owner_key);
 create index scope_cache_reach_generation on public.scope_cache_reach (generation);
 create index scope_cache_reach_work on public.scope_cache_reach (publication, dependency_kind, dependency_key) where not expanded;
@@ -393,6 +394,7 @@ declare
   fact public.scope_cache_pending;
   frontier public.scope_cache_reach;
   child record;
+  published public.scope_cache_sources;
   dependent record;
   list_issue text;
   list_artifact uuid;
@@ -400,6 +402,7 @@ declare
   added integer := 0;
   last_kind text;
   last_key text;
+  last_publication bigint;
 begin
   visited := 0;
   marked := null;
@@ -478,26 +481,30 @@ begin
   end if;
   last_kind:=fact.after_kind;
   last_key:=fact.after_key;
+  last_publication:=fact.after_publication;
   for dependent in
-    select distinct r.source_kind,r.source_key,s.owner_kind,s.owner_key from public.scope_cache_reach r
-    join public.scope_cache_sources s on (s.source_kind,s.source_key,s.publication)=(r.source_kind,r.source_key,r.publication)
-    where r.dependency_kind=fact.kind and r.dependency_key=fact.key and r.generation=p_generation
-      and (r.source_kind,r.source_key)<>(fact.kind,fact.key)
-      and (fact.after_kind is null or (r.source_kind,r.source_key)>(fact.after_kind,fact.after_key))
-    order by r.source_kind,r.source_key limit p_budget
+    select r.source_kind,r.source_key,r.publication from public.scope_cache_reach r
+    where r.dependency_kind=fact.kind and r.dependency_key=fact.key
+      and (fact.after_kind is null or (r.source_kind,r.source_key,r.publication)>(fact.after_kind,fact.after_key,fact.after_publication))
+    order by r.source_kind,r.source_key,r.publication limit p_budget
   loop
-    if not exists(select from public.scope_cache_pending q where q.kind=dependent.source_kind and q.key=dependent.source_key and q.origin=1 and q.stage=0) then
+    select s.* into published from public.scope_cache_sources s
+      where s.source_kind=dependent.source_kind and s.source_key=dependent.source_key
+        and s.publication=dependent.publication and s.generation=p_generation;
+    if found and (dependent.source_kind,dependent.source_key)<>(fact.kind,fact.key)
+        and not exists(select from public.scope_cache_pending q where q.kind=dependent.source_kind and q.key=dependent.source_key and q.origin=1 and q.stage=0) then
       insert into public.scope_cache_pending(kind,key,owner_kind,owner_key,origin)
-      values(dependent.source_kind,dependent.source_key,dependent.owner_kind,dependent.owner_key,1);
+      values(dependent.source_kind,dependent.source_key,published.owner_kind,published.owner_key,1);
     end if;
     visited:=visited+1;
     last_kind:=dependent.source_kind;
     last_key:=dependent.source_key;
+    last_publication:=dependent.publication;
   end loop;
   if visited<p_budget then
     delete from public.scope_cache_pending where id=p_id;
   else
-    update public.scope_cache_pending set after_kind=last_kind,after_key=last_key where id=p_id;
+    update public.scope_cache_pending set after_kind=last_kind,after_key=last_key,after_publication=last_publication where id=p_id;
   end if;
 end $$;
 
