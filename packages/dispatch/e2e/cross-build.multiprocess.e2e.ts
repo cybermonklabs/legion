@@ -3657,6 +3657,7 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
       textReads: textReads.filter(({ at }) => at >= deletedAt),
     };
     const restoredAt = await meet(() => restoreDocument({ process: "a" }, document.id), "restore");
+    if (staleReconnect) await setSafeDeleteSwitches("a", { capability_check_off: true });
     if (staleReconnect) await setHandshake("passthrough");
     await transport?.release();
     const staleSockets = async () =>
@@ -3771,6 +3772,7 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
     ).toBeVisible();
     await expect(panel.getByTestId("kept-edit").first()).toBeVisible();
   } finally {
+    if (staleReconnect) await setSafeDeleteSwitches("a", {});
     await typist?.stop().catch(() => undefined);
     await context.close();
   }
