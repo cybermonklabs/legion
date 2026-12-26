@@ -21,9 +21,13 @@ var shadowedTables = []string{
 	"artifact_version_counts", "artifact_versions", "artifact_reviews", "check_results", "check_result_retractions",
 	"issue_links", "issue_external_links", "issue_components", "priority_tuples", "projects",
 	"ask_followers", "comment_deliveries", "message_deliveries", "graph_tuples",
+	"pull_request_heads", "merge_window_repositories", "workflow_task_slots",
 }
 
-var emptyAtEveryCut = map[string]bool{"graph_tuples": true, "artifact_version_counts": true}
+var emptyAtEveryCut = map[string]bool{
+	"graph_tuples": true, "artifact_version_counts": true,
+	"pull_request_heads": true, "merge_window_repositories": true, "workflow_task_slots": true,
+}
 
 type column struct{ name, kind, collation string }
 

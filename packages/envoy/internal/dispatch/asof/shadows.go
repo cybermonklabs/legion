@@ -48,6 +48,14 @@ var shadows = [...]shadow{
 	{Table: "artifact_reviews", Definition: createdByTheCut("artifact_reviews")},
 	{Table: "check_results", Definition: createdByTheCut("check_results")},
 	{Table: "check_result_retractions", Definition: createdByTheCut("check_result_retractions")},
+	// An issue's protected delivery, which issue_unmet_blockers judges a blocker by
+	// (store.IssueBlockerFact): no record gives the state of a pull request, the default branch of
+	// a repository or the slots of a plan as they stood at the cut, so none of the three holds a
+	// row at any cut, and a blocker at a cut is met by the status its issues shadow gives, as it
+	// was before R40's protected delivery.
+	{Table: "pull_request_heads", Definition: noRowAtAnyCut("pull_request_heads")},
+	{Table: "merge_window_repositories", Definition: noRowAtAnyCut("merge_window_repositories")},
+	{Table: "workflow_task_slots", Definition: noRowAtAnyCut("workflow_task_slots")},
 	// A read at a cut takes no fact off a tuple. It takes each ask's answer state off the asks
 	// shadow, which names no ask node (asksShadow's node_kind, which says why the tuples cannot
 	// give that state), so a statement that reads an ask's node behind its row's node_kind reads no

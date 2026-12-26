@@ -551,8 +551,8 @@ const issueProgressGroupedJoin = `left join (
 // pageBlockersOf is a derived table of the blockers of the listed issues whose links match
 // issueKeyIn (a predicate on issue_links l): per issue with blockers, issue_key, keys (its
 // blocked_by targets, sorted) and unmet (issue_unmet_blockers of them). The page's links are read
-// once and their targets' statuses once, by key: a join of the links to issues lets the planner
-// pass over every issue to read a few statuses.
+// once and the facts of their targets once, by key: a join of the links to issues lets the planner
+// pass over every issue to read a few facts.
 func pageBlockersOf(issueKeyIn string) string {
 	return `(
 		with page_links as materialized (
@@ -560,12 +560,14 @@ func pageBlockersOf(issueKeyIn string) string {
 			from issue_links l
 			where l.kind = 'blocked_by' and ` + issueKeyIn + `
 		), page_targets as materialized (
-			select t.key, t.status
-			from issues t
+			select t.key, t.status, t.parent_key,
+			       t_delivery.integrations, t_delivery.qualified, t_delivery.owed
+			from issues t` + store.IssueBlockerDeliveryJoin("t") + `
 			where t.key = any(array(select target_key from page_links))
 		)
 		select pl.issue_key, array_agg(pl.target_key order by pl.target_key) as keys,
-		       issue_unmet_blockers(jsonb_object_agg(pl.target_key, pt.status)) as unmet
+		       issue_unmet_blockers(jsonb_object_agg(pl.target_key, ` +
+		store.IssueBlockerFact("pt", "pt", "pl.issue_key") + `)) as unmet
 		from page_links pl
 		left join page_targets pt on pt.key = pl.target_key
 		group by pl.issue_key
