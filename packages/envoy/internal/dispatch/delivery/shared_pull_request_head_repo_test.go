@@ -139,37 +139,42 @@ func TestSharedPullRequestHeadRepoReturnsQueryErrors(t *testing.T) {
 
 func TestSharedPullRequestHeadRepoDoesNotJoinHeadsAcrossSnapshots(t *testing.T) {
 	t.Parallel()
+	const repo, number = "Acme/Widgets", 5
 	a, b, c := sha("1"), sha("2"), sha("3")
-	stored := timed(credited(foldHead("Acme/Widgets", 5, a), foldIssue), at(1), read(10))
-	pushed := timed(credited(foldHead(stored.Repo, stored.Number, c), foldIssue), at(2), read(20))
-	pushed.FromEvent, pushed.Before = true, b
-	pool, ctx, _ := foldSetup(t, []foldStep{delivered(stored)})
-	requireHeads := func(current string, former ...string) {
+	rig := newFormerHeadsRig(t, 701)
+	rig.deliver(repo, number, opened(a, formerHeadsAt(0)))
+	requireHeads := func(state, current string, former ...string) {
 		t.Helper()
-		var gotCurrent string
+		var gotState, gotCurrent string
 		var gotFormer []string
-		err := pool.QueryRow(ctx, `
-			select h.head_sha, array(
+		err := rig.pool.QueryRow(rig.ctx, `
+			select h.state, h.head_sha, array(
 				select f.head_sha from pull_request_former_heads f
 				where f.repo = h.repo and f.number = h.number order by f.head_sha
 			)
 			from pull_request_heads h where h.repo = $1 and h.number = $2
-		`, stored.Repo, stored.Number).Scan(&gotCurrent, &gotFormer)
-		if err != nil || gotCurrent != current || !slices.Equal(gotFormer, former) {
-			t.Fatalf("current and former heads = %q, %v, %v; want %q, %v, nil",
-				gotCurrent, gotFormer, err, current, former)
+		`, repo, number).Scan(&gotState, &gotCurrent, &gotFormer)
+		if err != nil || gotState != state || gotCurrent != current || !slices.Equal(gotFormer, former) {
+			t.Fatalf("state, current and former heads = %q, %q, %v, %v; want %q, %q, %v, nil",
+				gotState, gotCurrent, gotFormer, err, state, current, former)
 		}
 	}
-	requireHeads(a)
+	requireHeads("open", a)
 	commits := storetest.NewCommitBetweenReads("from pull_request_heads h")
-	traced := storetest.Traced(t, pool, commits, nil)
-	commits.Arm(func() { foldWrite(t, ctx, pool, delivered(pushed)) })
-	repo, err := NewAttributor().SharedPullRequestHeadRepo(ctx, traced, foldIssue, a, b)
+	traced := storetest.Traced(t, rig.pool, commits, nil)
+	commits.Arm(func() {
+		rig.deliver(repo, number, closedUnmerged(b, formerHeadsAt(5)))
+		requireHeads("closed", b)
+		rig.deliver(repo, number, reopened(b, formerHeadsAt(10)))
+		requireHeads("open", b)
+		rig.deliver(repo, number, pushed(b, c, formerHeadsAt(11)))
+	})
+	gotRepo, err := NewAttributor().SharedPullRequestHeadRepo(rig.ctx, traced, rig.issue, a, b)
 	if !commits.Fired() {
-		t.Fatal("the push from B to C did not commit after the first read")
+		t.Fatal("the close, reopen and push did not commit after the first read")
 	}
-	requireHeads(c, b)
-	if err != nil || repo != "" {
-		t.Fatalf("shared head repository for A and B = %q, %v; want empty, nil: A was current before B entered history", repo, err)
+	requireHeads("open", c, b)
+	if err != nil || gotRepo != "" {
+		t.Fatalf("shared head repository for A and B = %q, %v; want empty, nil: A was current before B entered history", gotRepo, err)
 	}
 }
