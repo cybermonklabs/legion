@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A footnote reference that a `dispatch doc-edit` insert or replace writes is stored as a footnote
+  reference when the document already defines that label or the same batch adds its definition, in
+  either order, so `doc-read` prints `[^1]`, not `\[^1]`. This holds for a block insert, an insert
+  into a block, a table row an insert adds and a replace's `with`. A reference to a label that
+  nothing defines keeps the text it had. So does a reference whose reading would lose, add or move
+  text, or change the blocks the writer sent: `[^1]` written into a code span stays code, a
+  reference in an image's alt text stays text, and markdown that ends in an open code fence, or
+  holds a later `[^x]:` line, loses nothing. A batch that writes a reference to a label that only a
+  later operation defines, and then removes that definition, is refused, naming the write.
+time: 2026-12-18T20:01:19Z
+custom:
+    Issue: pr10486

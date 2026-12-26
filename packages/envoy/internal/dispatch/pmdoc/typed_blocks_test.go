@@ -1243,7 +1243,7 @@ func TestTableRowFragmentRefusalNamesTheCallersLine(t *testing.T) {
 		rows:        "line 2,",
 		"\n" + rows: "line 3,",
 	} {
-		_, _, err := parseTableRows(markdown, 1, NewWriteBudget())
+		_, _, err := parseTableRows(markdown, 1, nil, NewWriteBudget())
 		if err == nil || !strings.Contains(err.Error(), want+` ":::callout{`) {
 			t.Errorf("parseTableRows(%q) = %v, want a refusal naming %s", markdown, err, want)
 		}
