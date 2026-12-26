@@ -348,7 +348,7 @@ describe("handoffs on the issue tab", () => {
         if (found === undefined) throw new Error(`no handoff ${id}`);
         return found;
       }),
-    ];
+    ] as const;
   }
 
   test("the Handoffs list names each version, and a version pressed opens its fields in the main column at the list's address until Escape", async () => {
@@ -412,6 +412,29 @@ describe("handoffs on the issue tab", () => {
       );
       expect(drawn.search()).toBe(`?handoff=${NOBODY}`);
       expect(spies[0]).not.toHaveBeenCalled();
+    } finally {
+      drawn.done();
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+
+  test("Retry reads the first Handoffs page again after a failed read", async () => {
+    const spies = answerHandoffs();
+    const [history] = spies;
+    history.mockRejectedValueOnce(new Error("Handoffs history unavailable"));
+    const drawn = drawAt(threadsAt(), { issueTab: true });
+    const user = userEvent.setup();
+    try {
+      await user.click(screen.getByText(THREADS_WORDS.handoffs, { exact: true }));
+      const retry = await screen.findByRole("button", { name: THREADS_WORDS.handoffs_retry });
+      await user.click(retry);
+      expect(
+        await screen.findByRole("link", { name: `implement ${THREADS_WORDS.handoff_version} 2` })
+      ).toBeVisible();
+      expect(history.mock.calls.map(([key, before, limit]) => [key, before, limit])).toEqual([
+        [KEY, null, 20],
+        [KEY, null, 20],
+      ]);
     } finally {
       drawn.done();
       for (const spy of spies) spy.mockRestore();

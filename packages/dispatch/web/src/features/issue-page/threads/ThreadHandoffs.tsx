@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -75,9 +76,9 @@ function HandoffsUnread({
   readonly read: { readonly isError: boolean; readonly refetch: () => unknown };
 }): ReactNode {
   return read.isError ? (
-    <button onClick={() => void read.refetch()} type="button">
+    <Button onClick={() => void read.refetch()} variant="secondary-compact">
       {THREADS_WORDS.handoffs_retry}
-    </button>
+    </Button>
   ) : (
     <p role="status">{THREADS_WORDS.handoffs_loading}</p>
   );
