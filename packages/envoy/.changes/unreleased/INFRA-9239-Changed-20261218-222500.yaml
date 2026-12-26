@@ -7,6 +7,8 @@ body: |-
   once the clone holds objects, with an error that names both formats. `merge-bot-check`'s
   required-set read hashes `ci.yaml` in the repository's own object format, SHA-1 or SHA-256, taken
   from the id it is compared with, and refuses an id of neither.
+  The count-filters checks declare Dispatch's contrast-type inputs through the existing design
+  filegroup. The Sign-ins wording-only test is removed; sign-in and revoke behavior tests remain.
 time: 2026-12-18T22:25:00Z
 custom:
   Issue: INFRA-9239

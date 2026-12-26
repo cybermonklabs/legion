@@ -1579,7 +1579,9 @@ filegroup(
             "**/*.test.ts",
             "**/*.test.tsx",
         ],
-    ),
+    ) + [
+        "//packages/design:contrast_inputs",
+    ],
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
