@@ -4103,6 +4103,7 @@ on the copy, below). It takes no production credential: every token and password
 made for the run.
 
 Set `LOADTEST_BILLING_LABEL_KEY` in the deployment that starts `cluster.sh up` or `cluster.sh all` to label the copy's pods for spend attribution.
+When your installation provides a load-test launcher, invoke `up`, `all` and later commands through it to use that installation's billing settings.
 For example, `LOADTEST_BILLING_LABEL_KEY=accounting.example/session` uses that key on each Deployment, StatefulSet and Job pod template and the bare runner pod.
 The drive Job also carries the label on the Job itself.
 The first nonempty value among `OMP_SESSION_ID`, `DISPATCH_SESSION_ID` and `PI_SESSION_ID` supplies the label value.
@@ -4113,6 +4114,7 @@ The run records `billing_label_key` and `session` in `state.json`, so `db-size`,
 An unset or empty key leaves the copy unlabeled for billing.
 Pass `--attribute-spend` to `up` or `all` when the deployment requires attribution and should refuse to start without a key.
 If an existing run's `state.json` has a session and lacks the billing key field, supply the deployment's existing key in `LOADTEST_BILLING_LABEL_KEY` to each command that renders a manifest for that run.
+This includes `db-size`, `redeploy`, `open-docs`, and `step` or `replay` with `--open-docs`.
 
 #2402's server change serves `/metrics` at `DISPATCH_METRICS_ADDR` (`:6062`, the Service
 `dispatch-metrics`). The copy passes that address as `-metrics` to its `loadgen` commands. On a

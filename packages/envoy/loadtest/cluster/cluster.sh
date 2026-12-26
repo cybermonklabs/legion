@@ -2670,6 +2670,7 @@ open_docs_parse() {
   OPEN_DOCS=${OPT[open-docs]:-} OPEN_DOCS_GCP=""
   [ -n "$OPEN_DOCS" ] || return 0
   valid multiple "$OPEN_DOCS" || die "$CMD: --open-docs '$OPEN_DOCS' is not a whole number from 1 to 100"
+  run_billing_label_key >/dev/null || return 1
   OPEN_DOCS_GCP=$(gcp_project) || die_no_gcp_project "$CMD: --open-docs"
 }
 
@@ -2717,6 +2718,7 @@ open_docs_run() {
   local name=$1 multiple=$2 warmup=$3 duration=$4 rate=$5 dir=$RUN_DIR/steps/$1 gcp seconds wait_s verdict=0
   [ ! -e "$dir" ] || die "$dir exists: name another step, or remove it"
   [ -f "$RUN_DIR/seed.json" ] || die "no $RUN_DIR/seed.json: cluster.sh seed first (the drive seeds its issues into the seed's project $DRIVE_PROJECT)"
+  run_billing_label_key >/dev/null || return 1
   gcp=$(gcp_project) || die_no_gcp_project open-docs
   seconds=$(($(duration_seconds "$warmup") + $(duration_seconds "$duration") + DRIVE_DEADLINE_SLACK_SECONDS))
   ensure_daemons
@@ -3821,7 +3823,7 @@ cmd_step() {
   positional 2 "NAME FACTOR"
   use_run
   typing_parse
-  open_docs_parse
+  open_docs_parse || return 1
   local reads=false
   [ -z "${OPT[reads-only]:-}" ] || reads=true
   [ -z "${OPT[schedule]:-}" ] || [ -z "${OPT[duration]:-}" ] ||
@@ -3920,7 +3922,7 @@ cmd_replay() {
   positional 1 "NAME"
   use_run
   typing_parse
-  open_docs_parse
+  open_docs_parse || return 1
   run_replay "${POS[0]}" "${OPT[from]:-0}" "${OPT[to]:-39m}" replay
 }
 
