@@ -81,6 +81,16 @@ const comment = {
   updated_at: "2026-09-10T00:00:01Z",
 } as unknown as Comment;
 
+const second = {
+  author: { id: "alice", kind: "user" },
+  body: "The words after them.",
+  created_at: "2026-09-10T00:00:02Z",
+  id: "comment-2",
+  issue_key: issue.key,
+  replies: [],
+  updated_at: "2026-09-10T00:00:02Z",
+} as unknown as Comment;
+
 /** The router's own navigation, for the link the reader follows and for their Back. */
 const steer: { navigate?: NavigateFunction } = {};
 function Steer(): null {
@@ -101,7 +111,10 @@ function focusedRow(): string | null {
   return document.activeElement?.closest("[data-node-row]")?.getAttribute("data-node-id") ?? null;
 }
 
-test("the issue page drawn again after the shell's fallback opens on a row again", async () => {
+/** The page's reads stubbed, with the code of the route at `holds` kept back so the shell hides
+ *  the page under its fallback. Each row holds a route of its own: the loader keeps what it has
+ *  loaded for the whole process. */
+function drawnAgainStubs(holds: "agents" | "inbox"): PromiseWithResolvers<void> {
   window.matchMedia = ((query: string) =>
     ({
       addEventListener: () => {},
@@ -122,17 +135,17 @@ test("the issue page drawn again after the shell's fallback opens on a row again
   api.listAgents = async () => [];
   api.listProjects = async () => [];
   api.listIssues = async () => [];
-  const inboxCode = Promise.withResolvers<void>();
+  const code = Promise.withResolvers<void>();
   stubs = [
     ...stubReads(),
     // The Inbox's code, which the shell loads on demand (`route-data.ts`), held back for as long
     // as the row needs the page it is leaving to stand hidden under the shell's fallback.
-    spyOn(ROUTE_LOADERS, "inbox").mockImplementation(async () => {
-      await inboxCode.promise;
+    spyOn(ROUTE_LOADERS, holds).mockImplementation(async () => {
+      await code.promise;
       return () => null;
     }),
     spyOn(api, "getIssue").mockResolvedValue(issue),
-    spyOn(api, "listComments").mockResolvedValue([comment]),
+    spyOn(api, "listComments").mockResolvedValue([comment, second]),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
@@ -145,6 +158,11 @@ test("the issue page drawn again after the shell's fallback opens on a row again
       people: [],
     }),
   ];
+  return code;
+}
+
+test("the issue page drawn again after the shell's fallback opens on a row again", async () => {
+  const inboxCode = drawnAgainStubs("inbox");
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -158,7 +176,7 @@ test("the issue page drawn again after the shell's fallback opens on a row again
       </QueryClientProvider>
     );
 
-    await screen.findByTestId("issue-column");
+    const column = await screen.findByTestId("issue-column");
     await act(nextFrame);
     await waitFor(() => expect(focusedRow(), "the page opened on no row").toBe(comment.id), {
       timeout: 5_000,
@@ -172,13 +190,69 @@ test("the issue page drawn again after the shell's fallback opens on a row again
       document.querySelector("[data-issue-page]"),
       "the shell took the page away instead of hiding it under its fallback"
     ).not.toBeNull();
+    expect(
+      document.querySelector('main [aria-busy="true"]'),
+      "the shell drew no fallback for the route whose code is held"
+    ).not.toBeNull();
+    expect(focusedRow(), "the hidden page kept the focus of its row").toBeNull();
 
     await act(async () => steer.navigate?.(-1));
-    await screen.findByTestId("issue-column");
+    expect(
+      await screen.findByTestId("issue-column"),
+      "the shell drew another tree rather than the one it had kept"
+    ).toBe(column);
     await act(nextFrame);
     await act(nextFrame);
     await waitFor(
       () => expect(focusedRow(), "the page drawn again opened on no row").toBe(comment.id),
+      { timeout: 5_000 }
+    );
+  } finally {
+    await act(async () => inboxCode.resolve());
+  }
+});
+
+test("the page drawn again at an address lands that row again, not the first", async () => {
+  const inboxCode = drawnAgainStubs("agents");
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  try {
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter
+          initialEntries={[`/issues/${issue.key}/conversation?issue_page=new&comment=${second.id}`]}
+        >
+          <AuthGate />
+          <Steer />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    const column = await screen.findByTestId("issue-column");
+    await act(nextFrame);
+    // The address names the SECOND row, so a placing that opens on the first one fails here.
+    await waitFor(() => expect(focusedRow(), "the address took no row").toBe(second.id), {
+      timeout: 5_000,
+    });
+
+    await userEvent.setup({ document }).keyboard("{Shift>}S{/Shift}");
+    await act(async () => steer.navigate?.("/agents"));
+    expect(
+      document.querySelector('main [aria-busy="true"]'),
+      "the shell drew no fallback for the route whose code is held"
+    ).not.toBeNull();
+    expect(focusedRow(), "the hidden page kept the focus of its row").toBeNull();
+
+    await act(async () => steer.navigate?.(-1));
+    expect(
+      await screen.findByTestId("issue-column"),
+      "the shell drew another tree rather than the one it had kept"
+    ).toBe(column);
+    await act(nextFrame);
+    await act(nextFrame);
+    await waitFor(
+      () => expect(focusedRow(), "the page drawn again left the address's row").toBe(second.id),
       { timeout: 5_000 }
     );
   } finally {

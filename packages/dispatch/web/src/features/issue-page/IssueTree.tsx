@@ -603,9 +603,14 @@ export function IssueTree({
       held.row = retry;
       held.landing = {
         from: document.activeElement,
-        signal: landOnRow(retry, onScreenHold, () => {
-          held.done = true;
-        }).signal,
+        signal: landOnRow(
+          retry,
+          onScreenHold,
+          () => {
+            held.done = true;
+          },
+          addressActs?.current?.signal
+        ).signal,
       };
       return;
     }
@@ -646,7 +651,11 @@ export function IssueTree({
       if (questionRow.contains(active)) return;
       if (landingWaits && questionRow === held.row) return;
       held.row = questionRow;
-      held.landing = { from: active, signal: landOnRow(questionRow, onScreenHold).signal };
+      held.landing = {
+        from: active,
+        signal: landOnRow(questionRow, onScreenHold, undefined, addressActs?.current?.signal)
+          .signal,
+      };
       return;
     }
     const first = rows.find(
@@ -666,9 +675,16 @@ export function IssueTree({
     if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
     held.next = undefined;
     if (row === held.row) return;
+    const following = addressActs?.current?.signal;
     const frame = requestAnimationFrame(() => {
       held.next = undefined;
       if (held.done || !row.isConnected) return;
+      // A control that took the focus and let it go leaves the page's focus on nobody, which
+      // reads as free; the following's own watch is what says the reader has been somewhere.
+      if (following?.aborted === true) {
+        held.done = true;
+        return;
+      }
       if (!openingMayFocus(body.current, held.row)) {
         held.done = true;
         return;
