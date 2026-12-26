@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'Controller scoring includes recorded result-carry reasons and Going request words while classifying routing metadata separately. Ambiguous or inspection-limited request bodies remain incomplete evidence, including in old captures, and a browser judgment cannot certify text removed from its evidence. Existing strict readers accept the optional completeness and browser-evidence fields after upgrading.'
+time: 2026-12-26T18:51:00Z
+custom:
+    Issue: pr12596
