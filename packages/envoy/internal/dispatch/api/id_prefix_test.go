@@ -1112,7 +1112,7 @@ func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 					if !stepped {
 						t.Fatalf("no step of the route tour calls %s, so its {%s} is sent missing nowhere", name, probe.param)
 					}
-					request := step.Setup(t, tour)
+					tour, request := step.setup(t, tour)
 					request.Path = maps.Clone(request.Path)
 					request.Path[probe.param] = unknown
 					answer := tour.send(t, route, request, "")

@@ -111,6 +111,7 @@ type bootConfig struct {
 	RateReadingBeforeReset        time.Duration
 	GitHubRatePublishPeriod       time.Duration
 	OIDCDiscoveryRetry            time.Duration
+	OIDCGiveUp                    clock.Deadline
 	ListenerRosterUncached        bool
 	EmbedderOff                   bool
 	CreateStaged                  bool

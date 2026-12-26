@@ -762,6 +762,9 @@ Legion uses GitHub's own review mechanisms rather than labels:
   it runs, while GitHub has not computed whether it merges, and while GitHub holds a review request
   open; once it is mergeable, nothing of it runs, its own checks have concluded and no review is
   asked for, the approval ends the round and the merger's merge answers the blocked state.
+  A CI settlement of the head supplies the check evidence. If no settlement reached the daemon,
+  the read that supplies the merge state can also supply it. That read must find no check run
+  or commit status still running on the same head.
   A project whose `review_on_github` is `comment` ([legion.yaml](/legion/legion/running-legion/#legionyaml))
   takes no review of the review App as deciding, the reviewer's own included: its reviewer submits
   a `COMMENT`, and a person's review decides as above.
@@ -1265,6 +1268,22 @@ For a closed issue, only that confirmation runs the tree again whole, as a new g
 architect.
 An issue parked before it closed is no closed issue: where its record shows no merge, its `todo`
 runs its tree again as a new generation, from its architect.
+
+## The goal
+
+A root architect's goal is to deliver the approved spec as fast as possible without compromising its goals.
+The goal opens when the root's [design gate](#the-design-gate) first opens on a person's approval of the spec, the moment its architect is told it now owns the work.
+With `gates.design: off` no person approves the spec, so the root has no goal and no goal check.
+Approving a new version changes the goal's spec; writing a draft does not close the goal.
+
+The daemon sends the root architect a `goal-check` notice every `goal_check_interval_minutes` (60 by default), even while the root is verifying without an admission slot.
+The notice links to the spec, the plan Legion runs and `goal-check.md`, where the architect records the outcome.
+`legion state --json` shows the open goal's start and next check under `goal`.
+
+Closing the root ends the timer.
+Parking the root in triage, icebox or backlog, removing its `legion` label, or pausing the project suspends it and discards any waiting goal check.
+When the root is eligible again, the next check is one full interval away; a root that returns to `todo` from backlog waits until its design gate opens again.
+A next change that starts before the root closes leaves its existing check time in place.
 
 ## The production check
 

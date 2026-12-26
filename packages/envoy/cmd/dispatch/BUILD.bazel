@@ -25,10 +25,10 @@ workspace_sources(name = "tree")
 # gazelle:exclude proof_failover_test.go
 
 # keep
-EVENT_STORE = [
-    "TestDispatchAppliesTheEventStoreAtBoot",
-    "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository",
-    "TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot",
+_EVENT_STORE_PARTS = [
+    ("event_store_boot_test", "TestDispatchAppliesTheEventStoreAtBoot", "clickhouse_before_starting_state"),
+    ("event_store_late_repository_test", "TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot", "clickhouse_migrated"),
+    ("event_store_reader_filter_test", "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository", "clickhouse_migrated"),
 ]
 
 # keep
@@ -466,7 +466,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(EVENT_STORE + [case for part in _DISPATCH_TEST_PARTS for case in part["cases"]]),
+        anchored([case for _, case, _ in _EVENT_STORE_PARTS] + [case for part in _DISPATCH_TEST_PARTS for case in part["cases"]]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test.tsv",
     data = _DISPATCH_TEST_DATA,  # keep
@@ -630,6 +630,7 @@ go_test(
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsurl",
+        "//packages/envoy/oplimit",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
@@ -776,11 +777,16 @@ with_tools_test(
 )
 
 # keep
-_FULL_MARGIN_MEMORY = [
-    "TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
-    "TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
-    "TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
-]
+_FULL_MARGIN_MEMORY = ["TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"]
+
+# keep
+_FULL_MARGIN_MEMORY_SMALL = {
+    "dispatch_full_margin_memory_other_test": "TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
+    "dispatch_full_margin_memory_other_test_shard_2": "TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
+    "dispatch_full_margin_memory_delimiters_test": "TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound",
+    "dispatch_full_margin_memory_tables_links_test": "TestFourColumnTablesAndAutolinksWithAFullMarginStayWithinTheMemoryBound",
+    "dispatch_full_margin_memory_breaks_footnotes_test": "TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMemoryBound",
+}
 
 # keep
 _MEMORY_HISTORY = ["TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves"]
@@ -803,7 +809,7 @@ go_tagged_test(
     of = "dispatch_test",
     args = [
         "-test.skip",
-        anchored(_FULL_MARGIN_MEMORY + _MEMORY_HISTORY + _MEMORY_DECODE_CAP + _MEMORY_WRITE_LIMITS),
+        anchored(_FULL_MARGIN_MEMORY + _FULL_MARGIN_MEMORY_SMALL.values() + _MEMORY_HISTORY + _MEMORY_DECODE_CAP + _MEMORY_WRITE_LIMITS),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_memory_test.tsv",
     deadline = 300,
@@ -830,7 +836,7 @@ go_tagged_test(
     for name, cases in [
         (
             "dispatch_full_margin_memory_test",
-            _FULL_MARGIN_MEMORY[:1],
+            _FULL_MARGIN_MEMORY,
         ),
         ("dispatch_memory_history_test", _MEMORY_HISTORY),
         ("dispatch_memory_decode_cap_test", _MEMORY_DECODE_CAP),
@@ -846,25 +852,29 @@ go_test_part(
     of = "dispatch_memory_test",
     args = [
         "-test.run",
-        anchored(_FULL_MARGIN_MEMORY[1:2]),
+        anchored([_FULL_MARGIN_MEMORY_SMALL["dispatch_full_margin_memory_other_test"]]),
     ],
     deadline = 60,
     shared_inner = True,
 )
 
 # keep
-go_test_part(
-    name = "dispatch_full_margin_memory_other_test_shard_2",
-    size = "small",
-    timeout = "short",
-    of = "dispatch_full_margin_memory_other_test",
-    args = [
-        "-test.run",
-        anchored(_FULL_MARGIN_MEMORY[2:]),
-    ],
-    deadline = 60,
-    shared = True,
-)
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "dispatch_full_margin_memory_other_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        deadline = 60,
+        shared = True,
+    )
+    for name, case in _FULL_MARGIN_MEMORY_SMALL.items()
+    if name != "dispatch_full_margin_memory_other_test"
+]
 
 # keep
 go_tagged_test(
@@ -886,25 +896,34 @@ go_tagged_test(
 dispatch_test_parts(_DISPATCH_TEST_PARTS)
 
 # keep
-go_test_part(
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "dispatch_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        data = _DISPATCH_TEST_DATA,
+        deadline = 60,
+        env = {
+            "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+            "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
+        },
+        services = [
+            clickhouse,
+            "nats_event_store",
+            "postgres",
+        ],
+    )
+    for name, case, clickhouse in _EVENT_STORE_PARTS
+]
+
+test_suite(
     name = "event_store_containers_test",
-    size = "medium",
-    timeout = "moderate",
-    of = "dispatch_test",
-    args = [
-        "-test.run",
-        anchored(EVENT_STORE),
-    ],
-    data = _DISPATCH_TEST_DATA,
-    deadline = 180,
-    env = {
-        "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
-    },
-    services = [
-        "clickhouse_before_starting_state",
-        "nats_event_store",
-        "postgres",
-    ],
+    tests = [":" + name for name, _, _ in _EVENT_STORE_PARTS],
 )
 
 # keep
