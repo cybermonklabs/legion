@@ -29,6 +29,11 @@ export function CardReferenceMenu({ route }: { route: DispatchReferenceRoute }):
         }
         setOpen(false);
       }}
+      onKeyDown={(event) => {
+        if (open && !event.altKey && !event.ctrlKey && !event.metaKey && /^.$/u.test(event.key)) {
+          event.stopPropagation();
+        }
+      }}
     >
       <IconButton
         aria-controls={id}
@@ -48,11 +53,6 @@ export function CardReferenceMenu({ route }: { route: DispatchReferenceRoute }):
         data-design-focus=""
         hidden={!open}
         id={id}
-        onKeyDown={(event) => {
-          if (!event.altKey && !event.ctrlKey && !event.metaKey && /^.$/u.test(event.key)) {
-            event.stopPropagation();
-          }
-        }}
         ref={panelRef}
       >
         <CopyRefButton route={route} showLabel statusIn={feedback} />
