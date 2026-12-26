@@ -321,6 +321,14 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
+# The source the question-map census of //packages/envoy/internal/dispatch/store reads by relative path.
+# keep
+filegroup(
+    name = "reads_store",
+    srcs = ["scope_cache.go"],
+    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(

@@ -78,7 +78,7 @@ func (f dynamicScopeFixture) targets() []scopeDependencyRoute {
 	}
 }
 
-func (f dynamicScopeFixture) warm(t *testing.T, want string) map[string]string {
+func (f dynamicScopeFixture) warmLists(t *testing.T, want string) map[string]string {
 	t.Helper()
 	tags := map[string]string{}
 	for _, route := range f.targets() {
@@ -94,6 +94,12 @@ func (f dynamicScopeFixture) warm(t *testing.T, want string) map[string]string {
 			t.Fatalf("unchanged %s: status=%d body=%s, want 304", target, again.Code, again.Body.String())
 		}
 	}
+	return tags
+}
+
+func (f dynamicScopeFixture) warm(t *testing.T, want string) map[string]string {
+	t.Helper()
+	tags := f.warmLists(t, want)
 	if want != "" {
 		tag, answer := requireFreshTag(t, f.server, "bob", "comment", f.root, "the session source map")
 		if answer.Document != want {
@@ -237,6 +243,8 @@ func TestAMissingSelectedSessionDocumentNeverUsesTheReadableSpec(t *testing.T) {
 	t.Parallel()
 	f := newDynamicScopeFixture(t)
 	tags := f.warm(t, f.document)
+	seedExec(t, f.server.database, "removal of the selected document's blocks", `delete from document_blocks where artifact_id = $1::uuid`, f.document)
+	seedExec(t, f.server.database, "removal of the selected document's versions", `delete from artifact_versions where artifact_id = $1::uuid`, f.document)
 	seedExec(t, f.server.database, "removal of the selected document", `delete from artifacts where id = $1::uuid`, f.document)
 	f.requireChanged(t, tags, "")
 	response, _ := f.server.poll(t, "bob", "comment", f.root)
@@ -390,4 +398,81 @@ func TestEqualProjectSightDoesNotShareAnAuthorsReservedScope(t *testing.T) {
 		t.Fatalf("different author with the first tag: %d %s", second.Code, second.Body.String())
 	}
 	requireScopeDependencyText(t, scopeDependencyRoute{texts: scopedArrayOfComments}, second.Body.Bytes(), scopeDependency{}, "comment", f.root, "", target)
+}
+
+func TestAQuestionMapRechecksEveryPendingAccessTable(t *testing.T) {
+	t.Parallel()
+	for _, table := range []string{"access_group_members", "issues", "people", "session_projects_filled"} {
+		t.Run(table, func(t *testing.T) {
+			f := newDynamicScopeFixture(t)
+			if table == "people" {
+				scopeGrant(t, f)
+				seedExec(t, f.server.database, "the tied group member starts restricted", `update people set member_kind='restricted' where email=$1`, dynamicScopeOwner)
+				drainScopeCache(t, f.server.database)
+			}
+			tag, answer := requireFreshTag(t, f.server, "bob", "comment", f.root, "before the pending "+table+" write")
+			if answer.Document != f.document {
+				t.Fatalf("initial map document=%q, want %q", answer.Document, f.document)
+			}
+			require304(t, f.server, "bob", "comment", f.root, tag, "the warmed map")
+			switch table {
+			case "access_group_members":
+				scopeGrant(t, f)
+			case "issues":
+				seedExec(t, f.server.database, "the source issue moves out of sight", `update issues set project_key='DYNHIDDEN' where key=$1`, f.issue)
+			case "people":
+				seedExec(t, f.server.database, "the tied group member becomes full", `update people set member_kind='full' where email=$1`, dynamicScopeOwner)
+			case "session_projects_filled":
+				seedExec(t, f.server.database, "the session fill marker is removed", `delete from session_projects_filled`)
+			}
+			denied, _ := f.server.poll(t, "bob", "comment", f.root, tag)
+			if denied.Code != http.StatusNotFound {
+				t.Fatalf("%s write: status=%d body=%s, want404, never a stale304", table, denied.Code, denied.Body.String())
+			}
+			switch table {
+			case "access_group_members":
+				seedExec(t, f.server.database, "the tied person's group grant is removed", `delete from access_group_members where group_name='scope-evidence-group' and person=$1`, dynamicScopeOwner)
+			case "issues":
+				seedExec(t, f.server.database, "the source issue returns to its readable project", `update issues set project_key='DYN' where key=$1`, f.issue)
+			case "people":
+				seedExec(t, f.server.database, "the tied group member returns to restricted", `update people set member_kind='restricted' where email=$1`, dynamicScopeOwner)
+			case "session_projects_filled":
+				seedExec(t, f.server.database, "the session fill marker is restored", `insert into session_projects_filled default values`)
+			}
+			restored, _ := f.server.poll(t, "bob", "comment", f.root)
+			if restored.Code != http.StatusOK || decodeBody[questionMapAnswer](t, restored).Document != f.document || restored.Header().Get("ETag") == "" {
+				t.Fatalf("%s restoration: status=%d tag=%q body=%s, want the selected document and a tag", table, restored.Code, restored.Header().Get("ETag"), restored.Body.String())
+			}
+			require304(t, f.server, "bob", "comment", f.root, restored.Header().Get("ETag"), "the restored "+table+" map")
+		})
+	}
+}
+
+func TestAQuestionMapRestorationRechecksItsPendingScope(t *testing.T) {
+	t.Parallel()
+	f := newDynamicScopeFixture(t)
+	scopeGrant(t, f)
+	denied, _ := f.server.poll(t, "bob", "comment", f.root)
+	if denied.Code != http.StatusNotFound {
+		t.Fatalf("the pending group grant did not deny the map: %d %s", denied.Code, denied.Body.String())
+	}
+	seedExec(t, f.server.database, "the live listener temporarily restores the selected session", `
+		insert into route_roster(answered,sessions,sent_at,expires_at)
+		values(true,jsonb_build_array(jsonb_build_object('session_id',$1::text,'projects',jsonb_build_array('DYN'))),now(),now()+interval '1 hour')`, dynamicScopeSession)
+	tag, answer := requireFreshTag(t, f.server, "bob", "comment", f.root, "the provisionally restored map")
+	if answer.Document != f.document {
+		t.Fatalf("provisional map document=%q, want %q", answer.Document, f.document)
+	}
+	require304(t, f.server, "bob", "comment", f.root, tag, "the unchanged provisional map")
+	seedExec(t, f.server.database, "the listener restoration expires without draining the group fact", `update route_roster set expires_at=now()-interval '1 second'`)
+	denied, _ = f.server.poll(t, "bob", "comment", f.root, tag)
+	if denied.Code != http.StatusNotFound {
+		t.Fatalf("expired restoration: status=%d body=%s, want404, never the provisional map's stale304", denied.Code, denied.Body.String())
+	}
+	seedExec(t, f.server.database, "the listener renews the same semantic session mapping", `update route_roster set expires_at=now()+interval '1 hour'`)
+	restored, _ := f.server.poll(t, "bob", "comment", f.root)
+	if restored.Code != http.StatusOK || decodeBody[questionMapAnswer](t, restored).Document != f.document || restored.Header().Get("ETag") == "" {
+		t.Fatalf("renewed restoration: status=%d tag=%q body=%s", restored.Code, restored.Header().Get("ETag"), restored.Body.String())
+	}
+	require304(t, f.server, "bob", "comment", f.root, restored.Header().Get("ETag"), "the renewed restoration")
 }

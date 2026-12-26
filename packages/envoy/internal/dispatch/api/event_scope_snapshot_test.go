@@ -50,7 +50,9 @@ func TestAnEventPageBindsItsInitialAndMissViewerAtomically(t *testing.T) {
 			rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
 			seedSnapshotReader(t, rig.database)
 			parent := rig.issue(t, brokerTestProject, "A public parent", nil)
-			child := rig.issue(t, privateTestProject, "A child whose grant changes", map[string]any{"parent": parent})
+			child := rig.issue(t, privateTestProject, "A child whose grant changes", nil)
+			requireTaken(t, "link the child whose event visibility changes",
+				rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"parent": parent}), http.StatusOK)
 			awaitBackgroundWrites(t, rig.served)
 			target := "/api/"+version+"/issues/"+parent+"/events"
 			read := func(tag string) *httptest.ResponseRecorder {

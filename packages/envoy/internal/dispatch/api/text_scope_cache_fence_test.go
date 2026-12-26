@@ -163,7 +163,12 @@ func TestAnUnfinishedIntermediaryMoveGuardsOldAndNewOwnerPaths(t *testing.T) {
 	tags := f.warm(t, f.document)
 	second := scopeSessionDocument(t, f, "second-session", "second-document")
 	seedExec(t, f.server.database, "the intermediary's owner and selected target move", `update asks set issue_key=$2,block_artifact_id=$3::uuid where id=$1::uuid`, ask, other.Key, second)
-	beforeAccess := f.warm(t, second)
+	beforeAccess := f.warmLists(t, second)
+	beforeAccess["map"] = tags["map"]
+	moved, _ := f.server.poll(t, "bob", "comment", f.root, tags["map"])
+	if moved.Code != http.StatusOK || moved.Header().Get("ETag") != "" || decodeBody[questionMapAnswer](t, moved).Document != second {
+		t.Fatalf("cross-owner map: status=%d tag=%q body=%s, want the new document without a tag", moved.Code, moved.Header().Get("ETag"), moved.Body.String())
+	}
 	seedExec(t, f.server.database, "access on the newly selected session", `insert into session_reached_projects(session_id,project_key) values('second-session','DYNHIDDEN')`)
 	f.requireChanged(t, beforeAccess, "")
 	var reaches bool

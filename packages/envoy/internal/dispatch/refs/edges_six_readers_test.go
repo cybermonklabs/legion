@@ -14,15 +14,16 @@ import (
 
 const blockRefProbeKindTest = "projected.kind = edge.stated and "
 
+// The closure baseline applies author reservations, but no project or party filter.
 var edgeReaders = []model.Actor{
-	{Kind: "user", ID: "alice"},
-	{Kind: "user", ID: "bob"},
-	{Kind: "user", ID: "carol"},
-	{Kind: "user", ID: "frank"},
-	{Kind: "session", ID: "session-edges", Proven: true},
+	{Kind: "user", ID: "alice", Viewer: model.ServerViewer},
+	{Kind: "user", ID: "bob", Viewer: model.ServerViewer},
+	{Kind: "user", ID: "carol", Viewer: model.ServerViewer},
+	{Kind: "user", ID: "frank", Viewer: model.ServerViewer},
+	{Kind: "session", ID: "session-edges", Proven: true, Viewer: model.ServerViewer},
 }
 
-var edgePlantAuthor = model.Actor{Kind: "user", ID: "other-author"}
+var edgePlantAuthor = model.Actor{Kind: "user", ID: "other-author", Viewer: model.ServerViewer}
 
 var edgeHideReaders = []string{"the server", "user alice", "user carol"}
 

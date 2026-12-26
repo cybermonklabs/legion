@@ -773,6 +773,17 @@ filegroup(
     visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
 )
 
+# The sources the question-map census of //packages/envoy/internal/dispatch/store reads by relative path.
+# keep
+filegroup(
+    name = "reads_store",
+    srcs = [
+        "question_map_etag.go",
+        "scope_cache_snapshot.go",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+)
+
 # keep
 exports_files(
     ["status_change.go"],
