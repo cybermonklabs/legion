@@ -202,6 +202,9 @@ func turnStarted(s State, e TurnStarted) (State, []Effect) {
 }
 
 func callModel(s State) (State, []Effect) {
+	if blocked(s) {
+		return s, nil
+	}
 	s.Step++
 	s.Calling = true
 	s.Joined = concatInts(s.Joined, s.Waiting)
@@ -263,6 +266,9 @@ func reply(s State, e Reply, reuseCalls bool) (State, []Effect) {
 	}
 	if e.Fault != FaultNone {
 		return endTurn(s, e.Fault.Code())
+	}
+	if blocked(s) || s.Cancel != CancelNone {
+		return afterClose(s)
 	}
 	calls, plans := s.Calls, []Effect(nil)
 	for _, tc := range e.Calls {
@@ -791,18 +797,20 @@ func resume(s State) (State, []Effect) {
 }
 
 func processesEnded(s State, e ProcessesEnded) (State, []Effect) {
-	for _, w := range s.AwaitingEvidence {
+	for i, w := range s.AwaitingEvidence {
 		if w.Incarnation != e.Incarnation || e.Cutoff < w.LastStarted {
 			continue
 		}
+		waits := slices.Clone(s.AwaitingEvidence)
 		if w.Lost && e.Scope != ScopeSessionCgroup {
-			s.AwaitingEvidence = withWait(s.AwaitingEvidence, e.Incarnation, func(w EvidenceWait) EvidenceWait {
-				w.Covered = e.Cutoff
-				return w
-			})
-			break
+			waits[i].Covered = e.Cutoff
+		} else {
+			waits = slices.Delete(waits, i, i+1)
+			if len(waits) == 0 {
+				waits = nil
+			}
 		}
-		s.AwaitingEvidence = withoutWait(s.AwaitingEvidence, e.Incarnation)
+		s.AwaitingEvidence = waits
 		break
 	}
 	return tryComplete(s)
