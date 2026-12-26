@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -15,6 +16,7 @@ type docsTestOptions struct {
 	documentSocket        bool
 	documentLogger        *slog.Logger
 	browserPeers          bool
+	noCompactionQueue     bool
 }
 
 func docsTestPersistence(options docsTestOptions, database *store.Store) docs.VersionedStore {
@@ -29,4 +31,12 @@ func docsTestSocketIdentity(options docsTestOptions, database *store.Store) iden
 		return nil
 	}
 	return headerIdentity(database)
+}
+
+func docsTestServiceDeps(options docsTestOptions, deps docs.Deps) docs.Deps {
+	deps.Logger = cmp.Or(options.documentLogger, deps.Logger)
+	deps.DeferBlockIndexBlocks = options.deferBlockIndexBlocks
+	deps.NoCompactionQueue = options.noCompactionQueue
+	deps.TestHooks = options.documentTestHooks
+	return deps
 }

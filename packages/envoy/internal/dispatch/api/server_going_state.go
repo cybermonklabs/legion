@@ -1,13 +1,19 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+	"sync"
+)
 
 type serverGoingState struct {
-	going          GoingCatalogue
-	goingV2        GoingCatalogue
-	goingRunEvents *GoingRunEventSignal
-	agentReads     http.Handler
-	goingReaders   goingRunReaders
+	going              GoingCatalogue
+	goingV2            GoingCatalogue
+	goingRunEvents     *GoingRunEventSignal
+	agentReads         http.Handler
+	goingWrites        *http.ServeMux
+	goingReaders       goingRunReaders
+	shortCardSlotsOnce sync.Once
+	shortCardSlots     chan struct{}
 }
 
 func registerGoingRunEvents(s *server, deps Deps) {
@@ -43,5 +49,19 @@ func registerGoingAgentReads(s *server) *http.ServeMux {
 func registerGoingAgentRead(agentReads *http.ServeMux, route apiRoute, handler http.HandlerFunc) {
 	if route.Method == http.MethodGet && goingAgentReadRoute(route.Pattern) {
 		agentReads.HandleFunc(route.Method+" "+route.Pattern, handler)
+	}
+}
+
+func registerGoingWrites(s *server) *http.ServeMux {
+	// Only command-write routes are mounted here, never the document socket or
+	// any other HTTP handler that would resolve the caller again.
+	goingWrites := http.NewServeMux()
+	s.goingWrites = goingWrites
+	return goingWrites
+}
+
+func registerGoingWrite(goingWrites *http.ServeMux, route apiRoute, handler http.HandlerFunc) {
+	if goingWriteRoute(route.Method, route.Pattern) {
+		goingWrites.HandleFunc(route.Method+" "+route.Pattern, handler)
 	}
 }

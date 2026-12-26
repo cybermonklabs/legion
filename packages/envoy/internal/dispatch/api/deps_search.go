@@ -18,7 +18,8 @@ type searchDeps struct {
 	// Zero, which every deployment that has not set it runs, is no hedge: a meaning statement that
 	// runs out is followed by one keyword read of searchTimeoutFallbackBudget, the fallback after
 	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
-	SearchHedgeAfter time.Duration
+	SearchHedgeAfter  time.Duration
+	SearchAddedIssues bool
 	// SearchItemsWorkerRuns says this server's process runs the search items worker (cmd/dispatch,
 	// RunSearchItemsWorker, woken by each commit that queued a row), so a write reaches
 	// search_items within about a second of its commit. Where it is false, as for every server a
@@ -31,7 +32,8 @@ type SearchDepsInput struct {
 	// Embedder embeds a search request's query for meaning search; nil turns it off.
 	Embedder embed.Embedder
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
-	SearchHedgeAfter time.Duration
+	SearchHedgeAfter  time.Duration
+	SearchAddedIssues bool
 	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
 }

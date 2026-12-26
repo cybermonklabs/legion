@@ -269,6 +269,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	fillIdentityDepsInput(boot, &built.IdentityDepsInput)
 	built.IssueCreateScope = boot.IssueCreateScope
 	built.OutageIssueProjects = boot.OutageIssueProjects
+	fillDeploysDepsInput(boot, &built.DeploysDepsInput)
 	fillProjectsDepsInput(boot, &built.ProjectsDepsInput)
 	fillSearchDepsInput(boot, &built.SearchDepsInput)
 	built.TestHooksEnabled = boot.TestHooksEnabled

@@ -15,6 +15,8 @@ var _ = declareSettingGroup(settingGroup{
 				"rows. In one past production measurement, the keyword statement for `merge window` took 3.7 s. " +
 				"The request log sets `search_fallback` to `keyword` when the keyword read decides the " +
 				"response. It sets `keyword-cancelled` when Dispatch discards that read."},
+		{Name: "DISPATCH_SEARCH_ADDED_ISSUES", Default: "`off`", Required: "no",
+			Description: "`on` makes a search of the present add, directly above its highest-ranked matching document, an issue that is not itself a hit, as a row of kind `issue` that shows that document's passage, where the search includes issues, the issue meets the status, author and date filters, the query writes no phrase, exclusion or `OR`, and the search did not broaden the query; `off` adds no such row. Either way an issue that is itself a hit ranks directly above its highest-ranked matching document unless it already ranks higher. Read once at boot; any value but `on` or `off` stops the boot."},
 	},
 })
 

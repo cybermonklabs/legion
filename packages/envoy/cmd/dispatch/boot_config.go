@@ -64,6 +64,7 @@ type bootConfig struct {
 	identityBootConfig
 	projectsBootConfig
 	issuesBootConfig
+	deploysBootConfig
 	documentsBootConfig
 	githubBootConfig
 	checksBootConfig

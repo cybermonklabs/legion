@@ -210,6 +210,7 @@ type testServerOptions struct {
 	notices                *pglisten.Hub
 	outboxPublisher        outbox.Publisher
 	issuesTestOptions
+	deploysTestOptions
 	documentsTestOptions
 	searchTestOptions
 	checksTestOptions
@@ -348,11 +349,10 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if options.testHooks {
 		safeDeleteHooks = &safedeletehooks.Switches{}
 	}
-	documentService := docs.New(docs.Deps{
+	documentService := docs.New(docsTestServiceDeps(options.docsTestOptions, docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
-		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
-		SafeDeleteHooks: safeDeleteHooks, TestHooks: options.documentTestHooks,
-	})
+		Origins: origins, Logger: logs, SafeDeleteHooks: safeDeleteHooks,
+	}))
 	atEnd(func() {
 		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -410,6 +410,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		DashboardAssets:        options.dashboardAssets,
 		Metrics:                options.metrics,
 		Shares:                 options.shares,
+		DeploysDepsInput:       deploysTestInput(options.deploysTestOptions),
 		ProjectsDepsInput:      projectsTestInput(options.projectsTestOptions),
 		ListenerRosterUncached: options.listenerRosterUncached,
 		Clock:                  options.clock,

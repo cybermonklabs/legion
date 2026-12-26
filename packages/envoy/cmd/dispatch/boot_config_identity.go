@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
@@ -23,6 +24,7 @@ type identityBootConfig struct {
 	SignInGroup           string
 	SignInDomain          string
 	OIDCDiscoveryRetry    time.Duration
+	OIDCGiveUp            clock.Deadline
 	OIDCIssuers           []oidc.NamedIssuer
 	OIDCAudience          string
 	AgentSecretsURL       string
@@ -63,6 +65,11 @@ func collectBootIdentitySigningKey(env settingValues, boot bootConfig, problems 
 
 func collectBootIdentityOIDCDiscoveryRetry(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_TEST_OIDC_DISCOVERY_RETRY", testHookDuration(env, "DISPATCH_TEST_OIDC_DISCOVERY_RETRY", boot.TestHooksEnabled, &boot.OIDCDiscoveryRetry))
+	return boot
+}
+
+func collectBootIdentityOIDCGiveUp(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	problems.invalid("DISPATCH_TEST_OIDC_GIVE_UP", testHookDeadline(env, "DISPATCH_TEST_OIDC_GIVE_UP", boot.TestHooksEnabled, &boot.OIDCGiveUp))
 	return boot
 }
 

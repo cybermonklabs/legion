@@ -12,6 +12,7 @@ type searchBootConfig struct {
 	SearchIndexBackground    bool
 	SearchIndexRetry         time.Duration
 	SearchHedgeAfter         time.Duration
+	SearchAddedIssues        bool
 	MeaningVectorsFillPacing api.MeaningVectorsPacing
 }
 
@@ -19,6 +20,8 @@ func collectBootSearchCore(env settingValues, boot bootConfig, problems *setting
 	var err error
 	boot.SearchHedgeAfter, err = searchHedgeAfter(env)
 	problems.invalid("DISPATCH_SEARCH_HEDGE_AFTER", err)
+	boot.SearchAddedIssues, err = settingOn(env, "DISPATCH_SEARCH_ADDED_ISSUES")
+	problems.invalid("DISPATCH_SEARCH_ADDED_ISSUES", err)
 	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
 	return boot
 }
@@ -39,5 +42,6 @@ func collectBootSearchTestSettings(env settingValues, boot bootConfig, problems 
 
 func fillSearchDepsInput(boot bootConfig, input *api.SearchDepsInput) {
 	input.SearchHedgeAfter = boot.SearchHedgeAfter
+	input.SearchAddedIssues = boot.SearchAddedIssues
 	input.SearchItemsWorkerRuns = true
 }

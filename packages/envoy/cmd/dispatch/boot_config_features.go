@@ -109,6 +109,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot = collectBootIdentityAgentSecrets(env, boot, problems)
 	collectResultsGitHub(env, &boot, problems)
 	boot = collectBootIssuesCreateScope(env, boot, problems)
+	boot = collectBootDeploysFeatures(env, boot, problems)
 	boot = collectBootIdentityProofOrigins(env, boot, problems)
 	var err error
 	// Their hosts beside the canonical origin's are checked once it is read (checkServedOrigins).

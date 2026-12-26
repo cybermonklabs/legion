@@ -61,6 +61,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	boot = collectBootDeliveryIntakeHolds(env, boot, problems)
 	boot = collectBootDocsTestSettings(env, boot, problems)
 	problems.invalid("DISPATCH_TEST_ENVOY_CALL_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_ENVOY_CALL_DEADLINE", boot.TestHooksEnabled, &boot.EnvoyCallDeadline))
+	boot = collectBootIdentityOIDCGiveUp(env, boot, problems)
 	boot = collectBootEmbedqueueTestSettings(env, boot, problems)
 	problems.invalid("DISPATCH_TEST_DELIVERY_COMMIT", testHookDeliveryCommit(env, boot.TestHooksEnabled, &boot.DeliveryCommit))
 	boot = collectBootTextversionsTestSettings(env, boot, problems)
