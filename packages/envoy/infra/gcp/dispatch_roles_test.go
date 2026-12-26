@@ -1,14 +1,17 @@
 package gcp_test
 
 import (
+	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
@@ -480,6 +483,50 @@ func TestTheMigrateJobRunsTheAPIEntrysPodBeforeEveryEntry(t *testing.T) {
 	require.ErrorContains(t, err, fmt.Sprintf("role entry %q: %d pods × %d connections + migrate Job 1 × %d = %d against roles.server %d",
 		roleDispatchName, api.PodsAtOneTime, apiDemand, apiDemand, apiBudget, apiBudget-1))
 	require.ErrorContains(t, err, fmt.Sprintf("raise roles.server to at least %d", apiBudget))
+}
+
+func TestWithRolesEveryDeploymentWaitsForTheMigrateJob(t *testing.T) {
+	t.Parallel()
+	render := func(entries []gcp.DispatchRoleArgs, step bool) *pulumitest.Mocks {
+		t.Helper()
+		args := dispatchRoleArgs()
+		args.Roles, args.MigrateStep, args.MergeWindowImage = entries, step, dispatchMergeWindowImage
+		return renderDispatchRoles(t, args)
+	}
+	jobURN := "urn:pulumi:s::p::" + dispatchType + "$" + dispatchMigrateJobType + "::migrate-" + roleDispatchName
+	outside := []string{"dispatch-listener", "dispatch-tailnet", "dispatch-merge-window"}
+
+	entries := dispatchRoleArgs().Roles
+	stepped := render(entries, true)
+	deployments := registrationsOf(stepped, deploymentType)
+	require.ElementsMatch(t, append([]string{roleDispatchName, roleDispatchWorker}, outside...), registrationNames(deployments))
+	for _, deployment := range deployments {
+		assert.Contains(t, deployment.RPC.GetDependencies(), jobURN, "the Deployment of %s waits for the migrate Job", deployment.Name)
+	}
+
+	single, unstepped := render(nil, false), render(entries, false)
+	for _, name := range outside {
+		today := single.Named(t, deploymentType, name).RPC.GetDependencies()
+		assert.ElementsMatch(t, today, unstepped.Named(t, deploymentType, name).RPC.GetDependencies(), "%s with roles and no migrateStep", name)
+		assert.ElementsMatch(t, append(slices.Clone(today), jobURN), stepped.Named(t, deploymentType, name).RPC.GetDependencies(), "%s with roles and migrateStep", name)
+	}
+}
+
+func TestWithRolesAFailedMigrateJobRegistersNoDeployment(t *testing.T) {
+	t.Parallel()
+	m := newMocks()
+	m.RegistrationError = func(args pulumi.MockResourceArgs) error {
+		if args.TypeToken == dispatchMigrateJobType {
+			return errors.New("migrate job failed")
+		}
+		return nil
+	}
+	args := dispatchRoleArgs()
+	args.MigrateStep, args.MergeWindowImage = true, dispatchMergeWindowImage
+	err := runDispatchOnMocks(t, m, roleDispatchName, args, newGCPProvider, newRandomProvider, newTailscaleProvider)
+	require.ErrorContains(t, err, "migrate job failed")
+	m.One(t, dispatchMigrateJobType)
+	require.Empty(t, registrationNames(registrationsOf(m, deploymentType)))
 }
 
 func TestDispatchRendersAnEntrysPoolSizes(t *testing.T) {
