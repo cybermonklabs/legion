@@ -24,7 +24,13 @@ INCOMPLETE_KINDS = {
     "reference-is-observed", "reference-repeated", "reference-disagrees", "reference-uncovered",
 }
 TERMINAL = {"pass", "fail"}
-BY_NAME = ("-test.run", "-test.skip", "--test_filter")
+# The spellings that leave tests out by name. A Go test binary takes `-test.run` and
+# `-test.skip`, and rules_go passes the two-dash forms through as well; Bazel's `--test_filter`
+# sets `TESTBRIDGE_TEST_ONLY`, which `bazel/go/wrapper.sh` reads and which a `--test_env` can
+# set on its own; the Bun runner of this repository takes `-t` and `--test-name-pattern`
+# (`bazel/casecap/bun_timeouts.py`, `VALUE_FLAGS`).
+BY_NAME = ("-test.run", "--test.run", "-test.skip", "--test.skip", "--test_filter",
+           "-t", "--test-name-pattern", "TESTBRIDGE_TEST_ONLY")
 EXIT = {"pass": 0, "fail": 1, "incomplete": 2}
 
 
@@ -89,6 +95,27 @@ def _ended(document):
             for target in document.get("targets", ())}
 
 
+def _identities(document):
+    """What names a run: the id its caller gave it and the invocation its own events carry. A
+    copy of one run under another name keeps the invocation, so the two are one run."""
+    return {value for value in (document.get("run"), document.get("invocation")) if value}
+
+
+def _run_name(run):
+    """A run as a finding names it. A document a reader wrote by hand can carry no id."""
+    return run or "an unnamed run"
+
+
+def _filters(configuration, options):
+    """The by-name filters a run says it ran with. Each word is split at every `=`, so a filter
+    passed through `--test_arg` or `--test_env` is a word of its own and `-t` matches the flag
+    alone rather than the inside of `--test_arg`."""
+    words = set()
+    for word in [*(configuration or "").split(), *(options or ())]:
+        words.update(word.split("="))
+    return [spelling for spelling in BY_NAME if spelling in words]
+
+
 def _document_problems(findings, document, kind, commit, *, role=None):
     """What a run's observations do not say about themselves: its commit, the configuration it
     ran in, its role, and each item it could not read. An observation that names no commit or
@@ -96,6 +123,9 @@ def _document_problems(findings, document, kind, commit, *, role=None):
     run = document.get("run")
     for line in document.get("unknown", []):
         _finding(findings, f"{kind}-unknown", line, run=run)
+    if not run:
+        _finding(findings, f"{kind}-unknown",
+                 "the run carries no id, so no reader can tell its findings from another run's")
     found = document.get("commit")
     if not found:
         _finding(findings, f"{kind}-commit", "the run names no commit", run=run)
@@ -117,7 +147,7 @@ def _document_problems(findings, document, kind, commit, *, role=None):
                  f"the run names the role {found_role!r} and is used as the {role}", run=run)
 
 
-def _reference_problems(findings, reference, commit, observed_runs):
+def _reference_problems(findings, reference, commit, observed):
     """Whether a reference run can hold the inventory to anything at all."""
     run = reference.get("run")
     _document_problems(findings, reference, "reference", commit, role="reference")
@@ -132,16 +162,18 @@ def _reference_problems(findings, reference, commit, observed_runs):
                      run=run, label=target["label"])
     # The configuration is what the run was told to be; the options are what its own events
     # recorded, None where they recorded none. A filter in either leaves tests out by name.
-    said = " ".join([reference.get("configuration") or "", *(reference.get("options") or ())])
-    named = [word for word in BY_NAME if word in said]
+    named = _filters(reference.get("configuration"), reference.get("options"))
     if named:
         _finding(findings, "reference-filtered",
                  f"the reference ran with {', '.join(named)}, so tests were left out of it by name",
                  run=run)
-    if run in observed_runs:
+    # A run read under another name is still that run, and the invocation its events carry says
+    # so where its id does not.
+    shared = sorted(_identities(reference) & observed)
+    if shared:
         _finding(findings, "reference-is-observed",
-                 "the reference is the run under test, so it holds that run to its own names",
-                 run=run)
+                 f"the reference is the run under test ({', '.join(shared)}), so it holds that "
+                 "run to its own names", run=run)
 
 
 def _against_reference(findings, expected, named, reference):
@@ -170,29 +202,29 @@ def _reference_agreement(findings, references):
     none of its tests disagrees with the reference that ended them, which is the widest
     disagreement there is."""
     runs = [reference.get("run") for reference in references]
+    names = [_run_name(run) for run in runs]
     # A run's id is what its caller named it, so two copies of one run under two names would
     # otherwise read as two references. The invocation its events carry is the run itself.
     invocations = [reference.get("invocation") or reference.get("run") for reference in references]
     for first, invocation in enumerate(invocations):
-        if invocation in invocations[:first]:
+        if invocation is not None and invocation in invocations[:first]:
             _finding(findings, "reference-repeated",
                      f"two references carry the invocation {invocation}, so one of them is a "
                      "second reading of the other", run=runs[first])
     ended = [_ended(reference) for reference in references]
     labels = sorted({label for document in ended for label in document})
     for label in labels:
-        covering = [(run, document[label]) for run, document in zip(runs, ended)
-                    if label in document]
+        covering = [index for index, document in enumerate(ended) if label in document]
         if len(covering) < 2:
             continue
-        for name in sorted({name for _, names in covering for name in names}):
-            held = [run for run, names in covering if name in names]
+        for name in sorted({row for index in covering for row in ended[index][label]}):
+            held = [index for index in covering if name in ended[index][label]]
             if len(held) == len(covering):
                 continue
-            without = [run for run, _ in covering if run not in held]
+            without = [index for index in covering if index not in held]
             _finding(findings, "reference-disagrees",
-                     f"{name}: the reference runs {', '.join(sorted(held))} ended it and "
-                     f"{', '.join(sorted(without))} did not",
+                     f"{name}: the reference runs {', '.join(sorted(names[i] for i in held))} "
+                     f"ended it and {', '.join(sorted(names[i] for i in without))} did not",
                      label=label)
 
 
@@ -237,7 +269,9 @@ def compare(inventory, observations, *, require_uncached=False, references=()):
                      "compared and what it could not read stays named", label=label)
         compared.append((target, whole))
 
-    observed_runs = {observation.get("run") for observation in observations}
+    observed_runs = set()
+    for observation in observations:
+        observed_runs |= _identities(observation)
     if not references:
         _finding(findings, "reference-missing",
                  "no reference run was given, so a name taken out of the inventory by hand "

@@ -304,9 +304,35 @@ class ReferenceQualityTests(unittest.TestCase):
         finding, = named(document, "reference-filtered")
         self.assertIn("-test.skip", finding["detail"])
 
-    def test_a_reference_whose_events_name_no_filter_passes(self):
+    def test_a_reference_filtered_through_its_test_environment_is_incomplete(self):
+        """`--test_filter` works by setting `TESTBRIDGE_TEST_ONLY`, which `bazel/go/wrapper.sh`
+        reads; a `--test_env` sets it without naming `--test_filter`."""
         held = reference()
-        held["options"] = ["--cache_test_results=0"]
+        held["options"] = ["--cache_test_results=0", "--test_env=TESTBRIDGE_TEST_ONLY"]
+        document = compare.compare(inventory(), [full()], references=[held])
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = named(document, "reference-filtered")
+        self.assertIn("TESTBRIDGE_TEST_ONLY", finding["detail"])
+
+    def test_a_reference_filtered_by_a_bun_name_pattern_is_incomplete(self):
+        """The Bun runner of this repository takes `-t` and `--test-name-pattern`."""
+        for words in (["--test_arg=-t", "--test_arg=^adds$"],
+                      ["--test_arg=--test-name-pattern=^adds$"]):
+            with self.subTest(words=words):
+                held = reference()
+                held["options"] = ["--cache_test_results=0", *words]
+                document = compare.compare(inventory(), [full()], references=[held])
+                self.assertEqual(document["verdict"], "incomplete")
+                self.assertEqual(len(named(document, "reference-filtered")), 1)
+
+    def test_a_reference_whose_events_name_no_filter_passes(self):
+        """The options a run of this repository's CI configuration really records, with a test
+        argument that is no filter. `--test_arg` holds `-t` inside its own name, so a reader
+        that looked for a flag anywhere in the line would refuse every run there is."""
+        held = reference()
+        held["options"] = ["--test_env=PATH", "--test_env=HOME", "--test_env=CI",
+                           "--run_under=//bazel/sh:test_path_ci", "--cache_test_results=0",
+                           "--test_arg=-test.v", "--runs_per_test=2"]
         self.assertEqual(compare.compare(inventory(), [full()], references=[held])["verdict"],
                          "pass")
 
@@ -353,6 +379,27 @@ class ReferenceQualityTests(unittest.TestCase):
         self.assertEqual(document["verdict"], "incomplete")
         finding, = named(document, "reference-is-observed")
         self.assertEqual(finding["run"], "one-run")
+
+    def test_the_run_under_test_read_under_another_name_is_no_reference_of_itself(self):
+        """A copy of the run under test, renamed, is that run: the invocation its events carry
+        says so where the id its caller gave it does not. The two control scripts of this change
+        make their planted references by exactly this copy and rename."""
+        observed = full(run="one-run")
+        observed["invocation"] = "one-invocation"
+        held = reference(run="another-name")
+        held["invocation"] = "one-invocation"
+        document = compare.compare(inventory(), [observed], references=[held])
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = named(document, "reference-is-observed")
+        self.assertIn("one-invocation", finding["detail"])
+
+    def test_a_reference_that_carries_no_id_is_named(self):
+        """A reference a reader wrote by hand can carry no id at all, and a finding of it can
+        then be tied to no run."""
+        document = compare.compare(inventory(), [full()], references=[reference(run=None)])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertTrue(any("carries no id" in finding["detail"]
+                            for finding in named(document, "reference-unknown")))
 
 
 class TwoReferencesTests(unittest.TestCase):
@@ -438,6 +485,22 @@ class TwoReferencesTests(unittest.TestCase):
         finding, = named(document, "reference-disagrees")
         self.assertEqual(finding["label"], "//b:bun_test")
         self.assertIn("ref-a ended it and ref-b did not", finding["detail"])
+
+    def test_a_disagreement_names_a_reference_that_carries_no_id(self):
+        """The line that names the runs of a disagreement must hold a reference with no id: a
+        document written by hand carries none, and the comparison reports it rather than
+        failing while it writes the finding."""
+        first = self.with_child(None, "TestC/case_1")
+        second = self.with_child("ref-b", "TestC/case_2")
+        observed = full()
+        for child in ("TestC/case_1", "TestC/case_2"):
+            observed["targets"][0]["tests"].append(
+                {"name": child, "result": "pass", "attempt": attempt()})
+        document = compare.compare(self.expecting("TestC/case_1", "TestC/case_2"), [observed],
+                                   references=[first, second])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertTrue(any("an unnamed run" in finding["detail"]
+                            for finding in named(document, "reference-disagrees")))
 
 
 class DoubleResultTests(unittest.TestCase):
@@ -619,6 +682,20 @@ class UnknownTargetTests(unittest.TestCase):
         self.assertEqual(compare.code(document["verdict"]), 2)
         self.assertTrue(any(f["label"] == "//b:bun_test"
                             for f in named(document, "inventory-unknown")))
+
+    def test_an_unknown_target_the_reference_ran_is_no_target_the_inventory_lacks(self):
+        """The inventory names an UNKNOWN target, so a reference that ran it is no sign that a
+        hand took it out of the list: what it could not read is already named. A target the
+        inventory does not name at all is the trimmed one."""
+        document = compare.compare(self.partly(), [full()], references=[reference()])
+        self.assertEqual([finding["label"] for finding in named(document, "inventory-trimmed")],
+                         [])
+        lacking = self.partly()
+        lacking["targets"] = [entry for entry in lacking["targets"]
+                              if entry["label"] != "//b:bun_test"]
+        verdict = compare.compare(lacking, [full()], references=[reference()])
+        finding, = named(verdict, "inventory-trimmed")
+        self.assertEqual(finding["label"], "//b:bun_test")
 
     def test_a_failing_case_of_an_unknown_target_still_fails(self):
         observed = full()

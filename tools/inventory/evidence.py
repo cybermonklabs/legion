@@ -13,10 +13,10 @@ MANGLE = re.compile(r"[^A-Za-z0-9._-]")
 ENV_TOKEN = re.compile(r"[A-Z][A-Z0-9_]+")
 CASE_FAIL = ("failure", "error")
 ROLES = ("reference", "under-test", "decision", "control")
-# The options of a run that decide which tests it ran. A whole command line can carry a
-# credential, so the reader keeps these and drops the rest.
-TEST_OPTIONS = ("--test_arg", "--test_filter", "--cache_test_results", "--runs_per_test",
-                "--flaky_test_attempts")
+# The options of a run that decide which tests it ran, how many times, and what wraps them. A
+# whole command line can carry a credential, so the reader keeps these and drops the rest.
+TEST_OPTIONS = ("--test_arg", "--test_filter", "--test_env", "--run_under",
+                "--cache_test_results", "--runs_per_test", "--flaky_test_attempts")
 
 
 class Incomplete(Exception):
@@ -137,6 +137,15 @@ def _normalise_label(label):
     return label
 
 
+def _kept_option(word):
+    """The option as the observations record it. The value of a `--test_env` is dropped: the
+    variable's name decides which tests run, and its value is where a credential would sit."""
+    flag, _, value = word.partition("=")
+    if flag == "--test_env" and "=" in value:
+        return f"{flag}={value.split('=', 1)[0]}"
+    return word
+
+
 def read_bep(path):
     """The build event file: its invocation id, commit, the test options its own events record,
     each test result (label, run, shard, attempt, status, whether it was a cache hit and its
@@ -160,7 +169,8 @@ def read_bep(path):
             if "started" in ids:
                 invocation = event.get("started", {}).get("uuid") or invocation
             if "optionsParsed" in ids:
-                options = [word for word in event.get("optionsParsed", {}).get("cmdLine", ())
+                options = [_kept_option(word)
+                           for word in event.get("optionsParsed", {}).get("cmdLine", ())
                            if word.split("=", 1)[0] in TEST_OPTIONS]
             if "buildMetadata" in ids:
                 found = event.get("buildMetadata", {}).get("metadata", {}).get("COMMIT_SHA")
@@ -249,15 +259,23 @@ def _resolve_xml(uri):
     return uri[len("file://"):] if uri.startswith("file://") else uri
 
 
+def _attempt_number(path):
+    try:
+        return int(path.stem.removeprefix("attempt_"))
+    except ValueError:
+        return 0
+
+
 def _attempt_reports(directory):
     """The reports of the earlier attempts of one test action, which Bazel writes beside the
-    last one as `test_attempts/attempt_<n>.xml`."""
+    last one as `test_attempts/attempt_<n>.xml`, in the order the attempts ran: `attempt_10`
+    follows `attempt_2`, which the names alone do not say."""
     attempts = directory / "test_attempts"
     if not attempts.is_dir():
         return []
-    return sorted(path for path in attempts.iterdir()
-                  if path.is_file() and path.name.startswith("attempt_")
-                  and path.suffix == ".xml")
+    found = [path for path in attempts.iterdir()
+             if path.is_file() and path.name.startswith("attempt_") and path.suffix == ".xml"]
+    return sorted(found, key=lambda path: (_attempt_number(path), path.name))
 
 
 def report_paths(root, label):
@@ -275,8 +293,10 @@ def report_paths(root, label):
             found.append(direct)
         found.extend(_attempt_reports(base))
         for child in sorted(base.iterdir()):
-            if not child.is_dir() or child.name == "test_attempts":
+            if not child.is_dir():
                 continue
+            # A test.xml under `test_attempts` is no layout Bazel writes. It is read here so
+            # that a reader refuses it by name, rather than passing over it without a word.
             shard = child / "test.xml"
             if shard.is_file():
                 found.append(shard)
@@ -349,6 +369,9 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
                        f"{', '.join(ROLES)}")
     if not configuration:
         unknown.append(f"{bep_path}: the run names no configuration it ran in")
+    if bep["options"] is None:
+        unknown.append(f"{bep_path}: the events record no parsed options, so nothing says "
+                       "whether the run left tests out by name")
     if commit and bep["commit"] and commit != bep["commit"]:
         unknown.append(f"{bep_path}: the run was given the commit {commit} and its events name "
                        f"{bep['commit']}")

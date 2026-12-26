@@ -50,6 +50,8 @@ Each run also names what no later reader can derive from its files: the commit i
 A run whose events name another commit than `--commit`, or that names none of these, is UNKNOWN.
 Each result names the attempt that produced it, read from the test action whose `test.xml` the report is, so a retry of one test action is told from two reports of one attempt.
 A report is matched to its action by the path the run wrote it to, which ties bytes to a path and not to a producer, so `collect.sh` leaves the run's own invocation in `testlogs/INVOCATION`: a tree that names another run, or none, is UNKNOWN rather than read as this run's.
+The observations also hold the invocation the run's events carry and the options Bazel parsed that decide which tests ran, how many times and what wraps them; the value of a `--test_env` is dropped, since the name is what selects and a value is where a credential would sit.
+Where the events record no option at all, the run says nothing about whether it left tests out by name, and that is UNKNOWN.
 
 ### `compare`
 
@@ -67,7 +69,9 @@ An observation of another commit than the inventory, or one that names no commit
 
 `--reference` names the unchanged uncached runs the inventory was derived from, and takes more than one.
 Every name a reference ended in a pass or a failure must be in the inventory, so a name taken out of it by hand is caught by the run that executed the test.
-A reference is judged before it is believed: one that enumerated nothing, that came from a cache, that names an unread item, that is of another commit, that ran with `-test.run`, `-test.skip` or `--test_filter`, that does not call itself a reference, or that is the very run under test holds the inventory to nothing, and the comparison says which.
+A reference is judged before it is believed: one that enumerated nothing, that came from a cache, that names an unread item, that is of another commit, that left tests out by name, that does not call itself a reference, or that is the very run under test holds the inventory to nothing, and the comparison says which.
+What left tests out by name is read from the options the run's own events record as well as from the configuration it was given, and covers every spelling this repository can produce: `-test.run` and `-test.skip` in either dash form, `--test_filter`, a `--test_env` that sets `TESTBRIDGE_TEST_ONLY`, and Bun's `-t` and `--test-name-pattern`.
+A run read a second time under another name is the same run, which the invocation its events carry says where its id does not.
 A target no reference ended a test of is held to nothing either, and is named: a reference of one target says nothing about the names of another.
 Where two references ran the same target, a name one ended and the other did not is a disagreement: the comparison names it and is incomplete, rather than falling back to a count.
 
@@ -91,7 +95,7 @@ tools/inventory/collect.sh --out <directory> [--test-arg <arg>]... [--run-id <na
 
 It writes the rule graph, the plan, the build event file and the whole output of the run, the reports, the lists each test binary declares (by its own `-test.list`, and again as the shard the wrapper runs), the lists the run itself left in its undeclared outputs, the static census of the sources, the Bun rows, the inventory and the observations, with `unknown.txt` naming every item it could not read and `labels.tsv` mapping each mangled file name back to its label.
 
-A `-test.run` or `-test.skip` test argument does not narrow the target's own filter: Go's flag parsing takes the last value of a flag, so the run executes another set of tests than the public target does, and `unknown.txt` says so. Such a run is no reference.
+A `-test.run` or `-test.skip` test argument does not narrow the target's own filter: Go's flag parsing takes the last value of a flag, so the run executes another set of tests than the public target does, and `unknown.txt` says so. A `-t` or `--test-name-pattern` leaves Bun tests out by name in the same way. Such a run is no reference.
 
 It keeps both routes to a target's declared tests, the binary's own listing and the lists the run left, because the two disagreeing is a finding the inventory must see.
 

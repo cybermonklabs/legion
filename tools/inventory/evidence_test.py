@@ -78,6 +78,18 @@ class ReportPathTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             self.assertEqual(evidence.report_paths(Path(temp), "//p:n"), [])
 
+    def test_reads_the_attempts_in_the_order_they_ran(self):
+        """`attempt_10` follows `attempt_2`: the names sort the other way round, and a reader of
+        the observations takes the order of the rows for the order the attempts ran."""
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "p/n/test_attempts").mkdir(parents=True)
+            (root / "p/n/test.xml").write_text(GO_REPORT)
+            for number in range(1, 11):
+                (root / f"p/n/test_attempts/attempt_{number}.xml").write_text(GO_REPORT)
+            self.assertEqual([path.name for path in evidence.report_paths(root, "//p:n")],
+                             ["test.xml", *(f"attempt_{number}.xml" for number in range(1, 11))])
+
 
 class GoReportTests(unittest.TestCase):
     def test_reads_pass_fail_skip_and_subtests(self):
@@ -196,6 +208,15 @@ def one_target_inventory(label, name):
                  "tests": [{"name": name, "kind": "top", "evidence": ["run"]}]}]}
 
 
+def options(*words):
+    """The optionsParsed event, which Bazel writes for every run."""
+    return {"id": {"optionsParsed": {}}, "optionsParsed": {"cmdLine": list(words)}}
+
+
+# The shape of what a run of this repository's CI configuration parses.
+RAN_WITH = ("--cache_test_results=0", "--run_under=//bazel/sh:test_path_ci")
+
+
 CONFIGURATION = "bazel test --config=ci --nocache_test_results"
 
 
@@ -217,18 +238,31 @@ class OptionTests(unittest.TestCase):
     """A run's own events record the options Bazel parsed, so what left tests out by name is
     read from the run rather than taken from what its caller says about it."""
 
-    def options(self, *words):
-        return {"id": {"optionsParsed": {}}, "optionsParsed": {"cmdLine": list(words)}}
-
     def test_reads_the_options_of_the_run(self):
         with TemporaryDirectory() as temp:
             path = events(Path(temp) / "bep.json", started(),
-                          self.options("--test_arg=-test.skip=^TestA$", "--cache_test_results=0",
-                                       "--remote_header=secret", "--test_filter=TestB"),
+                          options("--test_arg=-test.skip=^TestA$", "--cache_test_results=0",
+                                  "--remote_header=secret", "--test_filter=TestB",
+                                  "--runs_per_test=2", "--flaky_test_attempts=3",
+                                  "--run_under=//bazel/sh:test_path_ci"),
                           result("//p:one"), summary("//p:one"))
             read = evidence.read_bep(path)
         self.assertEqual(read["options"], ["--test_arg=-test.skip=^TestA$",
-                                           "--cache_test_results=0", "--test_filter=TestB"])
+                                           "--cache_test_results=0", "--test_filter=TestB",
+                                           "--runs_per_test=2", "--flaky_test_attempts=3",
+                                           "--run_under=//bazel/sh:test_path_ci"])
+
+    def test_keeps_the_name_of_a_test_environment_variable_and_drops_its_value(self):
+        """A `--test_env=TESTBRIDGE_TEST_ONLY=…` leaves tests out by name, and the value of a
+        `--test_env` is where a credential would sit."""
+        with TemporaryDirectory() as temp:
+            path = events(Path(temp) / "bep.json", started(),
+                          options("--test_env=TESTBRIDGE_TEST_ONLY=^TestA$",
+                                  "--test_env=DISPATCH_TOKEN=s3cret", "--test_env=CI"),
+                          result("//p:one"), summary("//p:one"))
+            read = evidence.read_bep(path)
+        self.assertEqual(read["options"], ["--test_env=TESTBRIDGE_TEST_ONLY",
+                                           "--test_env=DISPATCH_TOKEN", "--test_env=CI"])
 
     def test_a_run_whose_events_record_no_option_has_none(self):
         with TemporaryDirectory() as temp:
@@ -238,14 +272,20 @@ class OptionTests(unittest.TestCase):
 
 
 class ObserveTests(unittest.TestCase):
-    def scene(self, temp, *given, invocation="inv-1"):
+    def scene(self, temp, *given, invocation="inv-1", parsed=RAN_WITH):
         """The tree as the gatherer leaves it: the reports, and the run that wrote them."""
         root = Path(temp)
         testlogs = root / "testlogs"
         testlogs.mkdir()
         if invocation is not None:
             (testlogs / evidence.INVOCATION).write_text(invocation + "\n")
-        return events(root / "bep.json", started(), *given), testlogs
+        return self.rewrite(root / "bep.json", *given, parsed=parsed), testlogs
+
+    def rewrite(self, path, *given, parsed=RAN_WITH):
+        """The events of the run, written again once the reports are staged. Bazel records the
+        options it parsed for every run, so a scene that holds none is a run that never ran."""
+        parsed = () if parsed is None else (options(*parsed),)
+        return events(path, started(), *parsed, *given)
 
     def observe(self, path, testlogs, **named):
         """The run as the collector observes it: its commit, its configuration and its role."""
@@ -255,9 +295,12 @@ class ObserveTests(unittest.TestCase):
         return evidence.observe(path, testlogs, **named)
 
     def separate_reference(self, document):
-        """The same observations read as a second, separate reference run."""
+        """A second, separate reference run of the same tests. A copy of one run under another
+        name is that run, which the comparison refuses, so the copy carries its own
+        invocation."""
         held = json.loads(json.dumps(document))
         held["run"] = f"{document['run']}-reference"
+        held["invocation"] = f"{document['invocation']}-reference"
         held["role"] = "reference"
         return held
 
@@ -265,8 +308,8 @@ class ObserveTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             path, testlogs = self.scene(temp, result("//p:t", locally=True), summary("//p:t"))
             uri = staged(testlogs, "//p:t", ONE_CASE)
-            path = events(path, started(), result("//p:t", locally=True, uri=uri),
-                          summary("//p:t"))
+            path = self.rewrite(path, result("//p:t", locally=True, uri=uri),
+                                summary("//p:t"))
             document = self.observe(path, testlogs)
         target, = document["targets"]
         self.assertTrue(target["cached"])
@@ -286,7 +329,7 @@ class ObserveTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             path, testlogs = self.scene(temp)
             uri = staged(testlogs, "//p:t", ONE_CASE)
-            path = events(path, started(), result("//p:t", uri=uri), summary("//p:t"))
+            path = self.rewrite(path, result("//p:t", uri=uri), summary("//p:t"))
             document = self.observe(path, testlogs)
         self.assertFalse(document["targets"][0]["cached"])
         verdict = compare.compare(one_target_inventory("//p:t", "TestA"), [document],
@@ -298,8 +341,8 @@ class ObserveTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             path, testlogs = self.scene(temp)
             uri = staged(testlogs, "//p:t", ONE_CASE, where="shard_2_of_4/test.xml")
-            path = events(path, started(), result("//p:t", shard=2, attempt=3, uri=uri),
-                          summary("//p:t"))
+            path = self.rewrite(path, result("//p:t", shard=2, attempt=3, uri=uri),
+                                summary("//p:t"))
             document = self.observe(path, testlogs)
         self.assertEqual(document["unknown"], [])
         row, = document["targets"][0]["tests"]
@@ -309,9 +352,8 @@ class ObserveTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             path, testlogs = self.scene(temp)
             staged(testlogs, "//p:t", ONE_CASE)
-            path = events(path, started(),
-                          result("//p:t", uri="file:///elsewhere/other/test.xml"),
-                          summary("//p:t"))
+            path = self.rewrite(path, result("//p:t", uri="file:///elsewhere/other/test.xml"),
+                                summary("//p:t"))
             document = self.observe(path, testlogs)
         self.assertEqual(document["targets"][0]["tests"], [])
         self.assertTrue(any("no result of this run" in line for line in document["unknown"]))
@@ -323,8 +365,8 @@ class ObserveTests(unittest.TestCase):
             path, testlogs = self.scene(temp)
             last = staged(testlogs, "//p:t", ONE_CASE)
             first = staged(testlogs, "//p:t", ONE_CASE, where="test_attempts/attempt_1.xml")
-            path = events(path, started(), result("//p:t", attempt=1, uri=first),
-                          result("//p:t", attempt=2, uri=last), summary("//p:t"))
+            path = self.rewrite(path, result("//p:t", attempt=1, uri=first),
+                                result("//p:t", attempt=2, uri=last), summary("//p:t"))
             document = self.observe(path, testlogs)
         self.assertEqual(document["unknown"], [])
         self.assertEqual([row["attempt"]["attempt"] for row in document["targets"][0]["tests"]],
@@ -336,10 +378,10 @@ class ObserveTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             path, testlogs = self.scene(temp)
             last = staged(testlogs, "//p:t", ONE_CASE)
-            path = events(path, started(),
-                          result("//p:t", attempt=1,
-                                 uri="file:///x/testlogs/p/t/test_attempts/attempt_1.xml"),
-                          result("//p:t", attempt=2, uri=last), summary("//p:t"))
+            path = self.rewrite(path,
+                                result("//p:t", attempt=1,
+                                       uri="file:///x/testlogs/p/t/test_attempts/attempt_1.xml"),
+                                result("//p:t", attempt=2, uri=last), summary("//p:t"))
             document = self.observe(path, testlogs)
         self.assertEqual([row["attempt"]["attempt"] for row in document["targets"][0]["tests"]], [2])
         line, = document["unknown"]
@@ -352,7 +394,7 @@ class ObserveTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             path, testlogs = self.scene(temp, invocation="another-run")
             uri = staged(testlogs, "//p:t", ONE_CASE)
-            path = events(path, started(), result("//p:t", uri=uri), summary("//p:t"))
+            path = self.rewrite(path, result("//p:t", uri=uri), summary("//p:t"))
             document = self.observe(path, testlogs)
         line, = [line for line in document["unknown"] if "test-logs tree" in line]
         self.assertIn("another-run", line)
@@ -362,7 +404,7 @@ class ObserveTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             path, testlogs = self.scene(temp, invocation=None)
             uri = staged(testlogs, "//p:t", ONE_CASE)
-            path = events(path, started(), result("//p:t", uri=uri), summary("//p:t"))
+            path = self.rewrite(path, result("//p:t", uri=uri), summary("//p:t"))
             document = self.observe(path, testlogs)
         self.assertTrue(any("names no run" in line for line in document["unknown"]))
 
@@ -370,7 +412,7 @@ class ObserveTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             path, testlogs = self.scene(temp)
             uri = staged(testlogs, "//p:t", ONE_CASE)
-            path = events(path, started(), result("//p:t", uri=uri), summary("//p:t"))
+            path = self.rewrite(path, result("//p:t", uri=uri), summary("//p:t"))
             document = self.observe(path, testlogs, commit="abc123", role="reference")
         self.assertEqual(document["commit"], "abc123")
         self.assertEqual(document["configuration"], CONFIGURATION)
@@ -381,7 +423,7 @@ class ObserveTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             path, testlogs = self.scene(temp)
             uri = staged(testlogs, "//p:t", ONE_CASE)
-            path = events(path, started(), result("//p:t", uri=uri), summary("//p:t"))
+            path = self.rewrite(path, result("//p:t", uri=uri), summary("//p:t"))
             document = evidence.observe(path, testlogs, commit="abc123")
         self.assertTrue(any("role" in line for line in document["unknown"]))
         self.assertTrue(any("configuration" in line for line in document["unknown"]))
@@ -390,8 +432,8 @@ class ObserveTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             path, testlogs = self.scene(temp)
             uri = staged(testlogs, "//p:t", ONE_CASE)
-            path = events(path, started(), metadata("eventcommit"), result("//p:t", uri=uri),
-                          summary("//p:t"))
+            path = self.rewrite(path, metadata("eventcommit"), result("//p:t", uri=uri),
+                                summary("//p:t"))
             document = self.observe(path, testlogs, commit="askedcommit")
         self.assertTrue(any("eventcommit" in line and "askedcommit" in line
                             for line in document["unknown"]))
@@ -400,7 +442,7 @@ class ObserveTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             path, testlogs = self.scene(temp)
             uri = staged(testlogs, "//p:t", ONE_CASE)
-            path = events(path, started(), result("//p:t", uri=uri), summary("//p:t"))
+            path = self.rewrite(path, result("//p:t", uri=uri), summary("//p:t"))
             document = self.observe(path, testlogs, commit=None)
         self.assertIsNone(document["commit"])
         self.assertTrue(any("name a commit" in line for line in document["unknown"]))
@@ -424,8 +466,8 @@ class ObserveTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             path, testlogs = self.scene(temp)
             uri = staged(testlogs, "//c:bun_test", BUN_TARGET_REPORT)
-            path = events(path, started(), result("//c:bun_test", uri=uri),
-                          summary("//c:bun_test"))
+            path = self.rewrite(path, result("//c:bun_test", uri=uri),
+                                summary("//c:bun_test"))
             document = self.observe(path, testlogs,
                                     bun_directories={"//c:bun_test": "packages/contracts"})
         self.assertEqual(document["unknown"], [])
@@ -436,12 +478,85 @@ class ObserveTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             path, testlogs = self.scene(temp)
             uri = staged(testlogs, "//c:bun_test", BUN_TARGET_REPORT)
-            path = events(path, started(), result("//c:bun_test", uri=uri),
-                          summary("//c:bun_test"))
+            path = self.rewrite(path, result("//c:bun_test", uri=uri),
+                                summary("//c:bun_test"))
             document = self.observe(path, testlogs, bun_directories={})
         self.assertEqual(document["targets"][0]["tests"], [])
         self.assertTrue(any("//c:bun_test" in line and "directory" in line
                             for line in document["unknown"]))
+
+    def test_a_run_whose_events_record_no_parsed_options_is_unknown(self):
+        """Where the events record no option, nothing says whether the run left tests out by
+        name, and a reader cannot tell that from a run that ran with no filter."""
+        with TemporaryDirectory() as temp:
+            path, testlogs = self.scene(temp, parsed=None)
+            uri = staged(testlogs, "//p:t", ONE_CASE)
+            path = self.rewrite(path, result("//p:t", uri=uri), summary("//p:t"), parsed=None)
+            document = self.observe(path, testlogs)
+        self.assertIsNone(document["options"])
+        self.assertTrue(any("no parsed options" in line for line in document["unknown"]))
+
+    def test_a_retry_under_a_shard_reads_the_report_of_each_attempt(self):
+        """Bazel writes the earlier attempt of a sharded target under the shard's own directory,
+        which is the layout every retried sharded Go target of this repository produces."""
+        with TemporaryDirectory() as temp:
+            path, testlogs = self.scene(temp)
+            last = staged(testlogs, "//p:t", ONE_CASE, where="shard_1_of_2/test.xml")
+            first = staged(testlogs, "//p:t", ONE_CASE,
+                           where="shard_1_of_2/test_attempts/attempt_1.xml")
+            path = self.rewrite(path, result("//p:t", attempt=1, uri=first),
+                                result("//p:t", attempt=2, uri=last), summary("//p:t"))
+            document = self.observe(path, testlogs)
+        self.assertEqual(document["unknown"], [])
+        self.assertEqual([row["attempt"]["attempt"] for row in document["targets"][0]["tests"]],
+                         [2, 1])
+
+    def test_a_report_under_the_attempts_directory_that_no_action_claims_is_named(self):
+        """Bazel writes no `test_attempts/test.xml`, so one in a gathered tree came from
+        somewhere else. Passing over it without a word would leave it unread and unnamed."""
+        with TemporaryDirectory() as temp:
+            path, testlogs = self.scene(temp)
+            uri = staged(testlogs, "//p:t", ONE_CASE)
+            staged(testlogs, "//p:t", ONE_CASE, where="test_attempts/test.xml")
+            path = self.rewrite(path, result("//p:t", uri=uri), summary("//p:t"))
+            document = self.observe(path, testlogs)
+        line, = [line for line in document["unknown"] if "no result of this run" in line]
+        self.assertIn("test_attempts/test.xml", line)
+
+    def test_one_run_read_under_other_names_is_still_that_run(self):
+        """A run read again under another name is the same run: its events carry the invocation
+        and `observe` records it, which is the only thing that carries it to the verdict."""
+        with TemporaryDirectory() as temp:
+            path, testlogs = self.scene(temp)
+            uri = staged(testlogs, "//p:t", ONE_CASE)
+            path = self.rewrite(path, result("//p:t", uri=uri), summary("//p:t"))
+            document = self.observe(path, testlogs, run_id="under")
+            first = self.observe(path, testlogs, run_id="ref-a", role="reference")
+            second = self.observe(path, testlogs, run_id="ref-b", role="reference")
+        verdict = compare.compare(one_target_inventory("//p:t", "TestA"), [document],
+                                  references=[first, second])
+        self.assertEqual(verdict["verdict"], "incomplete")
+        repeated, = [row for row in verdict["findings"] if row["kind"] == "reference-repeated"]
+        self.assertIn("inv-1", repeated["detail"])
+        held = [row for row in verdict["findings"] if row["kind"] == "reference-is-observed"]
+        self.assertEqual({row["run"] for row in held}, {"ref-a", "ref-b"})
+
+    def test_a_run_whose_events_name_a_filter_is_no_reference(self):
+        """The filter reaches the verdict because `observe` records the options the run's own
+        events hold: the configuration string this run was given names none."""
+        filtered = (*RAN_WITH, "--test_arg=-test.skip=^TestA$")
+        with TemporaryDirectory() as temp:
+            path, testlogs = self.scene(temp, parsed=filtered)
+            uri = staged(testlogs, "//p:t", ONE_CASE)
+            path = self.rewrite(path, result("//p:t", uri=uri), summary("//p:t"),
+                                parsed=filtered)
+            document = self.observe(path, testlogs, run_id="under")
+            reference = self.observe(path, testlogs, run_id="ref-a", role="reference")
+        verdict = compare.compare(one_target_inventory("//p:t", "TestA"), [document],
+                                  references=[reference])
+        self.assertEqual(verdict["verdict"], "incomplete")
+        finding, = [row for row in verdict["findings"] if row["kind"] == "reference-filtered"]
+        self.assertIn("-test.skip", finding["detail"])
 
 
 if __name__ == "__main__":

@@ -41,9 +41,14 @@ def rule(name, kind, *, srcs=(), tags=()):
 
 
 def bep_events(label, *, cached=False, uri=None):
+    """The events of a run: Bazel records the options it parsed for every one of them, so a
+    scene that holds none is a run that never ran."""
     package, name = label[2:].split(":")
     return [
         {"id": {"started": {}}, "started": {"uuid": "inv-1"}},
+        {"id": {"optionsParsed": {}},
+         "optionsParsed": {"cmdLine": ["--cache_test_results=0",
+                                       "--run_under=//bazel/sh:test_path_ci"]}},
         {"id": {"testResult": {"label": label, "run": 1, "shard": 1, "attempt": 1}},
          "testResult": {"status": "PASSED", "cachedLocally": cached,
                         "testActionOutput": [
