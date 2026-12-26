@@ -333,13 +333,16 @@ clean = all('\x00' not in field(problem) for problem in read)
 # A file that is not what it says: a count too small (which lands on a line feed, so a reader
 # that trusts the count reads a shorter problem and runs on), a count too large, a count that
 # is no number, and a file with no header. Each must refuse, not merge or drop.
-write_findings(path, ['one', 'two\nlines', 'three', 'x' * 50])
+held = ['one', 'two\nlines', 'three', 'x' * 50]
+write_findings(path, held)
 whole = path.read_bytes()
-damaged = {'a count too small': whole.replace(b'9\ntwo\nlines\n', b'3\ntwo\nlines\n', 1),
-           'a count too large': whole.replace(b'\n3\none\n', b'\n300\none\n', 1),
-           'a count that is no number': whole.replace(b'\n3\none\n', b'\nxx\none\n', 1),
-           'no header': whole[whole.index(b'\n') + 1:],
-           'a record too many': whole + b'3\nfour\n'}
+first = whole.index(b'\n') + 1
+second = whole.index(b'\n', whole.index(b'\n', first) + 1) + 1
+damaged = {'a count too small': whole[:second] + whole[second:].replace(b'9 ', b'3 ', 1),
+           'a count too large': whole[:first] + b'300' + whole[first + 1:],
+           'a count that is no number': whole[:first] + b'x' + whole[first + 1:],
+           'no header': whole[first:],
+           'a record too many': whole + whole[second:]}
 refused = 0
 merged = 0
 for kind, bytes_on_disk in damaged.items():
@@ -347,40 +350,80 @@ for kind, bytes_on_disk in damaged.items():
     read_back = read_findings(path)
     refused += any('cannot read' in problem or 'header names' in problem
                    or 'more records than' in problem for problem in read_back)
-    merged += read_back == ['one', 'two\nlines', 'three', 'x' * 50]
+    merged += read_back == held
 print(len(written), len(read), same, clean, refused, merged, sep='|')
 INNER
 ) || status=$?
 check "every written problem reads back as itself, and each damaged file refuses instead of reading as whole" \
   "$(is "$status:$out" '0:418|418|418|True|5|0')"
 
-echo "case: a problem this output cannot print costs a warning, not the findings file"
+echo "case: a changed byte anywhere in a findings file gives back what was written, or a refusal"
+status=0
+out=$(cd "$root" && PYTHONPATH=bazel/go python3 - "$work/mutated-records" <<'INNER'
+import sys
+from pathlib import Path
+
+from go_name_lists import read_findings, write_findings
+
+path = Path(sys.argv[1])
+written = ['packages/a/test_groups.bzl:2: its group names TestOne, which no _test.go file declares',
+           'two\nlines', 'a NUL:\x00', 'x' * 40,
+           'bytes that are no UTF-8 text:' + b'\xff\xfe'.decode(errors='surrogateescape')]
+write_findings(path, written)
+whole = path.read_bytes()
+exact = refused = other = 0
+# Every byte of the file, each turned into each of these, is a mutation: a digit, a letter, a
+# line feed, a space and a NUL cover a changed length, a changed check and changed text.
+for at in range(len(whole)):
+    for byte in (b'0', b'9', b'a', b'\n', b' ', b'\x00'):
+        if whole[at:at + 1] == byte:
+            continue
+        path.write_bytes(whole[:at] + byte + whole[at + 1:])
+        read = read_findings(path)
+        if read == written:
+            exact += 1
+        elif any('go_name_lists.py' in problem and ('cannot read' in problem or 'not what that run wrote' in problem
+                                                   or 'more records than' in problem) for problem in read):
+            refused += 1
+        else:
+            other += 1
+print(exact + refused + other > 900, other, sep='|')
+INNER
+) || status=$?
+check "no single changed byte gives a different finding: every mutation is the written list or a refusal" \
+  "$(is "$status:$out" '0:True|0')"
+
+echo "case: a run whose output cannot print keeps its findings, and the inventory reads them, not UNKNOWN"
 status=0
 out=$(cd "$root" && PYTHONPATH=bazel/go python3 - "$work/unprintable-records" <<'INNER'
 import io
 import sys
 
-from go_name_lists import emit, read_findings
+from go_name_lists import emit, verdict
 
 path = sys.argv[1]
 found = ['packages/a/test_groups.bzl:2: its group names TestOne, which no _test.go file declares',
-         'packages/b/test_groups.bzl:3: names ' + b'\xff'.decode(errors='surrogateescape'),
-         'packages/c/test_groups.bzl:4: its group names TestThree, which no _test.go file declares']
-printed, warned = io.StringIO(), io.StringIO()
-# This output cannot carry a surrogate, as a terminal of another encoding cannot.
-kept, sys.stdout, sys.stderr = (sys.stdout, sys.stderr), printed, warned
-printed.write = lambda text, write=printed.write: write(text.encode('utf-8').decode('utf-8'))
+         'packages/b/test_groups.bzl:3: its group names TestTwo, which no _test.go file declares']
+
+class Full(io.StringIO):
+    def write(self, text):
+        raise OSError(28, 'No space left on device')
+
+warned = io.StringIO()
+kept, sys.stdout, sys.stderr = (sys.stdout, sys.stderr), Full(), warned
 try:
     emit(found, path)
 finally:
     sys.stdout, sys.stderr = kept
-read = read_findings(path)
-print(len(read), read == found, printed.getvalue().count(chr(10)), 'cannot print one problem' in warned.getvalue(),
-      sep='|')
+# The inventory's verdict of that run: a status of its own, a complete file.
+problems, warning = verdict(path, 120)
+missing, unknown = verdict(path + '.gone', 120)
+print(problems == found, warning is not None, 'UNKNOWN' in missing[0], unknown is None,
+      warned.getvalue().count('cannot print one problem'), sep='|')
 INNER
 ) || status=$?
-check "the framed file holds every problem, and the one this output cannot print is a warning" \
-  "$(is "$status:$out" '0:3|True|2|True')"
+check "the findings stand as the result, the exit is a warning, and only a missing file is UNKNOWN" \
+  "$(is "$status:$out" '0:True|True|True|True|2')"
 
 echo "case: two group files read end to end, framed as the inventory reads them, with a NUL in one file's bytes"
 printf 'GROUPS = [\n    "TestGoneCarried",\n]\nX = "a\000b" + unread\n' > "$root/$dir/test_groups.bzl"

@@ -87,6 +87,7 @@ import re
 import stat
 import sys
 import tokenize
+import zlib
 from pathlib import Path
 from typing import NamedTuple
 
@@ -129,35 +130,40 @@ NOT_NEWLINE = re.compile(r"[^\n]")
 problems: list[str] = []
 
 
-RECORD = re.compile(rb"([0-9]{1,9})\n")
+RECORD = re.compile(rb"([0-9]{1,9}) ([0-9a-f]{8})\n")
 HEADER = re.compile(rb"findings ([0-9]{1,9})\n")
 
 
 def write_findings(path, found) -> None:
     """Write each problem of `found` to the file at `path`: a header naming how many problems
-    follow, then each problem framed by its length, the count of its bytes, a line feed, those
-    bytes, a line feed. No byte of a problem's own text can be read as the end of its record, so a
-    problem holding a line feed, a carriage return, a NUL, a Unicode line separator or a count of
-    its own stays one problem. A surrogate, which a file of bytes that are no UTF-8 text leaves in
-    the text read from it, is written as its own bytes (surrogatepass) and read back as itself.
-    The header lets a reader see a count that lies, which would otherwise read as a shorter
-    problem wherever the bytes it skipped happen to end in a line feed."""
+    follow, then each problem framed by its length and a check of its bytes, the count of its
+    bytes, a space, the CRC-32 of them in hexadecimal, a line feed, those bytes, a line feed.
+
+    No byte of a problem's own text can be read as the end of its record, so a problem holding a
+    line feed, a carriage return, a NUL, a Unicode line separator or a count of its own stays one
+    problem. A surrogate, which a file of bytes that are no UTF-8 text leaves in the text read
+    from it, is written as its own bytes (surrogatepass) and read back as itself. The header lets
+    a reader see a count that lies, and the CRC-32 of each record lets it see a changed byte that
+    the counts still agree with: one digit of a length moved from one record to the next would
+    otherwise leave the header's count, the record total and the file's length all right while
+    two problems read as something else."""
     with open(path, "wb") as records:
         records.write(b"findings %d\n" % len(found))
         for problem in found:
             raw = problem.encode(errors="surrogatepass")
-            records.write(b"%d\n%s\n" % (len(raw), raw))
+            records.write(b"%d %08x\n%s\n" % (len(raw), zlib.crc32(raw), raw))
 
 
 def read_findings(path) -> list:
     """Each problem the framed file at `path` holds (write_findings), read back as it was written.
 
-    The file says how many problems it holds and each record says how many bytes it holds, and
-    both are checked: a count that does not end at a line feed, a count the file cannot hold, a
-    length this reader cannot read, or a run of records that is not the number the header named,
-    each ends the reading with a refusal of its own naming the file. The problems before the
-    refusal stand, since one damaged record costs no other file its findings, and no count is ever
-    read as a shorter problem."""
+    The file says how many problems it holds, and each record says how many bytes it holds and
+    what their CRC-32 is. All of it is checked: a header that is missing, a length this reader
+    cannot read, a length whose bytes no line feed ends, a length the file cannot hold, bytes
+    whose check does not match, and a run of records that is not the header's number. Each ends
+    the reading with a refusal of its own naming the file, and the problems before it stand, so a
+    changed byte anywhere gives back either what was written or a refusal, never another
+    problem."""
     raw = Path(path).read_bytes()
     header = HEADER.match(raw)
     if header is None:
@@ -170,21 +176,30 @@ def read_findings(path) -> list:
         if record is None:
             shown = raw[at:at + 40].decode(errors="replace").replace("\x00", "?")
             read.append(f"{path}: this check cannot read a record of bazel/go/go_name_lists.py: it opens with "
-                        f"{shown!r}, which is no length, so the problems after it are unread")
+                        f"{shown!r}, which is no length and check, so the problems after it are unread")
             break
-        start = record.end()
-        length = int(record.group(1))
+        start, length = record.end(), int(record.group(1))
         if start + length + 1 > len(raw) or raw[start + length:start + length + 1] != b"\n":
             read.append(f"{path}: this check cannot read a record of bazel/go/go_name_lists.py: it says {length} "
                         "bytes, which no line feed ends, so the problems after it are unread")
             break
-        read.append(raw[start:start + length].decode(errors="surrogatepass"))
+        held = raw[start:start + length]
+        if b"%08x" % zlib.crc32(held) != record.group(2):
+            read.append(f"{path}: this check cannot read a record of bazel/go/go_name_lists.py: its {length} bytes "
+                        f"do not match the check {record.group(2).decode()} written with them, so they are not what "
+                        "the run wrote and the problems after them are unread")
+            break
+        try:
+            read.append(held.decode(errors="surrogatepass"))
+        except UnicodeDecodeError:
+            read.append(f"{path}: this check cannot read a record of bazel/go/go_name_lists.py: its bytes match "
+                        "their check but are no text this program writes, so the problems after them are unread")
+            break
         at = start + length + 1
     else:
         if len(read) != wanted:
             read.append(f"{path}: the findings of bazel/go/go_name_lists.py read as {len(read)} problems, where "
-                        f"their header names {wanted}, so one record's length is wrong and a problem may be "
-                        "shorter than it was written")
+                        f"their header names {wanted}, so the file is not what that run wrote")
         return read
     if len(read) - 1 > wanted:
         read.append(f"{path}: the findings of bazel/go/go_name_lists.py read as more records than the {wanted} of "
@@ -192,19 +207,37 @@ def read_findings(path) -> list:
     return read
 
 
+def verdict(path, status: int) -> tuple:
+    """(the problems of a run of this program, a warning about how it ended or None), from the
+    framed file it wrote and the status it exited with.
+
+    The file is the result. A run that ends badly after writing a complete file, a run whose
+    output it could not print among them, is a warning beside its problems, never a verdict of its
+    own: only a file this check cannot read at all leaves whether the lists hold unknown."""
+    if not Path(path).is_file():
+        return ([f"bazel/go/go_name_lists.py exited {status} and wrote no findings file, so whether the Go test "
+                 "name lists hold is UNKNOWN: its standard error is above"], None)
+    found = read_findings(path)
+    warning = None
+    if status not in (0, 1):
+        warning = (f"bazel/go/go_name_lists.py exited {status}, where its findings file holds {len(found)} "
+                   "problems: the exit is a warning, and the file is the result")
+    return (found, warning)
+
+
 def emit(found, findings_file=None) -> None:
     """Write the framed file, then print each problem for a person to read. The file is written
-    first and on its own, so a problem this terminal cannot print, a surrogate of a file whose
-    bytes are no UTF-8 text among them, costs a warning on standard error and no finding: the file
-    holds every problem of the run whatever printing does."""
+    first and on its own, so a problem this output cannot print or cannot write, a surrogate of a
+    file whose bytes are no UTF-8 text among them, costs a warning on standard error and no
+    finding: the file holds every problem of the run whatever printing does."""
     if findings_file is not None:
         write_findings(findings_file, found)
     for problem in found:
         try:
             print(problem)
-        except UnicodeEncodeError as error:
-            print(f"go_name_lists.py: this output cannot print one problem ({error.reason}); it stands in the "
-                  "findings file", file=sys.stderr)
+        except (UnicodeEncodeError, OSError) as error:
+            print(f"go_name_lists.py: this output cannot print one problem ({error}); it stands in the findings "
+                  "file", file=sys.stderr)
 
 
 def field(problem: str) -> str:
