@@ -479,18 +479,24 @@ def _gate_groups(args):
     if not whole:
         raise RunRefused("dry run requires both builds' saved runs in at least one mode")
     steps = {}
-    for option in args.step:
+    for row, option in enumerate(args.step, 1):
         name, sep, value = option.partition("=")
         files = value.split(",")
         if not sep or len(files) != len(MODES):
             raise RunRefused("--step requires NAME=FULL,KEYWORDS")
-        check_step_name(name)
+        try:
+            check_step_name(name)
+        except RunRefused as error:
+            raise with_diagnostics(error, Diagnostic("gate step", "invalid or reserved step name", row=row)) from None
         if name in steps:
-            raise RunRefused(f"duplicate step: {name}")
+            raise with_diagnostics(RunRefused(f"duplicate step: {name}"),
+                                   Diagnostic("gate step", "duplicate step", row=row))
         step = {mode: {"main": paths[mode]["main"], "change": Path(file)}
                 for mode, file in zip(MODES, files) if mode in whole and file}
         if not step or (not args.dry_run and step.keys() != whole.keys()):
-            raise RunRefused(f"step {name}: supply a saved run for each required mode")
+            problem = "supply a saved run for each required mode"
+            raise with_diagnostics(RunRefused(f"step {name}: {problem}"),
+                                   Diagnostic("gate step", problem, row=row))
         steps[name] = step
     return whole, steps
 
@@ -518,10 +524,12 @@ _DEFAULT_LEAVE_OUT_CASES = "INFRA-8556/ruling-search-cases.json@1"
 def _cases_references(values):
     """Parse each --leave-out-cases value before anything is read."""
     references = []
-    for value in values:
+    for row, value in enumerate(values, 1):
         match = _CASES_REFERENCE.fullmatch(value)
         if not match:
-            raise ScoreRefused(f"--leave-out-cases: expected ISSUE/FILE@VERSION, got {value!r}")
+            problem = "expected ISSUE/FILE@VERSION"
+            raise with_diagnostics(ScoreRefused(f"--leave-out-cases: {problem}, got {value!r}"),
+                                   Diagnostic("--leave-out-cases", problem, row=row))
         references.append((value, match[1], match[2], int(match[3])))
     return references
 
@@ -564,6 +572,22 @@ def _leave_out(versions, artifacts, client, references, *, defaults, blind_gate)
         sources.append((label, case_wordings(data, source)))
     return sources
 
+def _gate_options(args):
+    """Preserve validation order and look up the split policy for unsafe option errors."""
+    try:
+        return _cases_references(args.leave_out_cases), _gate_groups(args)
+    except (RunRefused, ScoreRefused) as error:
+        if getattr(error, "safe_diagnostics", ()):
+            args.blind_gate = True
+            try:
+                client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
+                version = SetArtifacts(args.set_issue, client=client).frozen_version()
+            except (DispatchRefused, OSError, RuntimeError, KeyError, ValueError):
+                pass
+            else:
+                args.blind_gate = version is None or version >= 3
+        raise
+
 
 def _gate(args):
     named = aimed_classes(args.aim, required=not args.dry_run)
@@ -571,8 +595,7 @@ def _gate(args):
         raise ScoreRefused("a dry run requires --record-issue")
     if not args.dry_run and args.record_issue:
         raise ScoreRefused("--record-issue is only for a dry run")
-    references = _cases_references(args.leave_out_cases)
-    whole_paths, step_paths = _gate_groups(args)
+    references, (whole_paths, step_paths) = _gate_options(args)
     client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
     query_set, artifacts = _scoring_set(args, client, blind_gate=True)
     blind_gate = query_set.version >= 3

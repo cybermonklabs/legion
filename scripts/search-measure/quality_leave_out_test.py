@@ -342,6 +342,27 @@ class LeaveOutGateTest(unittest.TestCase):
                 self.assertNotIn(held_id, err)
                 self.assertEqual(self.records, {})
 
+    def test_v3_gate_reports_invalid_options_without_echoing_caller_values(self):
+        self.version_three()
+        qid = self.held[0]
+        step = f"{qid}=absent-full,absent-keywords"
+        for flags, expected, hidden in (
+            (("--step", step, "--step", step), "gate step row 2: duplicate step", qid),
+            (("--step", f"{qid}=absent-full,"), "gate step row 1: supply a saved run for each required mode", qid),
+            (("--leave-out-cases", "blue parcel"), "--leave-out-cases row 1: expected ISSUE/FILE@VERSION",
+             "blue parcel"),
+        ):
+            with self.subTest(expected=expected):
+                _, err = self.gate(*flags, status=1)
+                self.assertIn(expected, err)
+                self.assertNotIn(hidden, err)
+                self.assertEqual(self.records, {})
+
+    def test_invalid_gate_options_fail_closed_when_the_set_version_is_unavailable(self):
+        with patch("score_set.ReadOnlyDispatch", side_effect=RuntimeError("unavailable")):
+            _, err = self.gate("--leave-out-cases", "blue parcel", status=1)
+        self.assertEqual(err, "--leave-out-cases row 1: expected ISSUE/FILE@VERSION\n")
+
     def test_v3_gate_refuses_an_invalid_saved_run_without_a_held_out_id(self):
         self.version_three()
         qid = self.held[-1]

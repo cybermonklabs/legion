@@ -73,7 +73,7 @@ class SetArtifacts:
             return b"", None
         return self._download(slug), self.file_token(name)
 
-    def _newest_frozen(self, min_version, *, blind_gate=False):
+    def _newest_frozen_input(self, min_version, *, blind_gate=False):
         candidates = []
         for slug in self.versions:
             match = re.fullmatch(r"set-v([1-9][0-9]*)-jsonl-gz", slug)
@@ -82,16 +82,32 @@ class SetArtifacts:
         for version, slug in sorted(candidates, reverse=True):
             try:
                 data = self._download(slug)
-                frozen = "frozen_at" in read_set_header(data)
+                meta = read_set_header(data)
             except (SetRefused, DispatchRefused, DispatchUnanswered, OSError) as error:
                 if not blind_gate or version < 3:
                     raise
                 source = f"set-v{version}.jsonl.gz"
                 detail = Diagnostic(source, "could not read frozen set", http_status=getattr(error, "status", None))
                 raise with_diagnostics(SetRefused(detail.render()), detail, blind=True) from None
-            if frozen:
-                return data, self._read(data, version, blind_gate=blind_gate)
+            if "frozen_at" in meta:
+                return data, version, meta
         return None
+
+    def _newest_frozen(self, min_version, *, blind_gate=False):
+        chosen = self._newest_frozen_input(min_version, blind_gate=blind_gate)
+        if chosen is None:
+            return None
+        data, version, _ = chosen
+        return data, self._read(data, version, blind_gate=blind_gate)
+
+    def frozen_version(self):
+        """Check the selected artifact's header when formatting a rejected invocation."""
+        chosen = self._newest_frozen_input(1)
+        if chosen is None:
+            return None
+        _, version, meta = chosen
+        declared = meta.get("version")
+        return max(version, declared) if type(declared) is int else None
 
     def _read(self, data, version, *, blind_gate=False):
         if blind_gate and version < 3:
