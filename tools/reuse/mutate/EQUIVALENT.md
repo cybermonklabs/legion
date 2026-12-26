@@ -5,7 +5,9 @@ the enumeration is not surviving every check this repository holds, so each surv
 ran the package's own tests over the mutated tree:
 `go test -count=1 -overlay=<the mutant> ./reuse/` for a mutant of the decision, and
 `go test -count=1 -overlay=<the mutant> ./reuse/proof/enum/` for a mutant of the harness, whose
-`./reuse/proof/` test is the enumeration itself and adds nothing.
+`./reuse/proof/` test is the enumeration itself and adds nothing. A harness mutant that passes
+`./reuse/proof/enum/` is not thereby equivalent: those tests hold the counts to their floors and
+the rendering to its cases, not every request to its line.
 
 Eight mutants of the decision survive the enumeration, and the package's own tests kill none of
 them, so each one carries the argument that no request of the bound can tell it from the original,
@@ -72,35 +74,64 @@ by a part that is not valid UTF-8 would kill both.
 # The harness mutants the bound cannot tell from the original
 
 `go run ./reuse/mutate -mutate-harness` mutates the harness that renders what the proved rule
-sees. Fourteen of its mutants survive, each in a branch the bound never makes the harness take.
+sees. Seventeen of its mutants survive, and a survivor is not always a branch the bound leaves
+untaken: eight are taken on every request and read there exactly as the original, and three
+render every line of the bound by a longer road. Each section below names what would kill its
+mutants, or says that nothing can.
 
 ## Records that are only ever compared with themselves
 
-`gate:81:22:logic-swap`, `gate:81:50:logic-swap`, `gate:81:74:logic-swap`, `gate:81:92:logic-swap`,
-`gate:82:24:logic-swap`, `gate:82:48:logic-swap` and `gate:82:76:logic-swap` change an `&&` of
-`sameRecord` to an `||`, and `gate:44:16:logic-swap` changes the `&&` of `readable` the same way.
+`gate:89:22:logic-swap`, `gate:89:50:logic-swap`, `gate:89:74:logic-swap`, `gate:89:92:logic-swap`,
+`gate:90:24:logic-swap`, `gate:90:48:logic-swap` and `gate:90:76:logic-swap` change an `&&` of
+`sameRecord` to an `||`, and `gate:52:16:logic-swap` changes the `&&` of `readable` the same way.
 Every call `sameRecord` gets from the bound compares a record with itself, or with the record the
 refused list holds under its identity, which is that same record; and `readable` reaches
 `sameRecord` only for a record the refused list names. A conjunction of terms that all hold reads
-the same as a disjunction of them.
+the same as a disjunction of them, so these eight are taken on every request and decide nothing.
 
-A refused record registered under the identity of its content before one field of it was changed,
-presented to a request as the changed record, would kill all eight: `readable` would then have to
-tell two records of one identity apart.
+A record whose identity the refused list holds for other content kills all eight: giving a
+request the undamaged record whose identity the refused list carries for its damaged twin fails
+each of them, and no other survivor, because `readable` must then tell two records of one
+identity apart.
 
 ## Branches for a request shape the bound does not build
 
-`gate:92:6:cond-false` and `gate:93:4:return-delete` drop the nil case of `trustedBy`'s
-`*reuse.TrustedWriters`, and `gate:104:51:logic-swap`, `gate:104:59:cmp-swap-eq` and
-`gate:106:3:return-delete` do the same to `restoreTrust`. No request of the bound carries a trust
-that is a nil `*reuse.TrustedWriters`, so no walk takes either branch; `restoreTrust` writes
-through the slice header `trustedBy` returns instead, which holds the same array. A request whose
-trust is a nil `*reuse.TrustedWriters` would kill all five.
+`gate:107:6:cond-false` and `gate:108:4:return-delete` drop the nil case of `trustedBy`'s
+`*reuse.TrustedWriters`, and `gate:121:51:logic-swap` drops the same case of `restoreTrust`. No
+request of the bound carries a trust that is a nil `*reuse.TrustedWriters`, so no walk takes that
+branch; a request that did kills all three, each reading through the nil pointer. A request with
+no record carries one harmlessly, and one with a record cannot be added to the bound while the
+shipped decision answers it no better: `TrustedWriters.Trusted` is a value method, so `Decide`
+panics as it asks whether the first record's writer is trusted.
+
+`gate:121:59:cmp-swap-eq` needs no nil pointer. It makes `restoreTrust` put the writers back
+through the slice header `trustedBy` returns rather than through the pointer the request carries,
+which is the same array until a caller replaces the list. The bound's trust is one writer, so a
+caller that replaces it leaves a list of the same length and the copy lands; a trust of two
+writers that a caller replaces with one kills the mutant on its own.
+
+`gate:123:3:return-delete` is killed by neither, and by nothing the bound could carry: after
+`*held = reuse.TrustedWriters(writers)` the deleted `return` only runs
+`copy(trustedBy(trust), writers)`, which copies the restored list onto itself.
 
 ## A freshness the bound does not name
 
-`gate:73:9:bool-flip` makes `insideLimit` answer true for a freshness the bound does not name,
+`gate:81:9:bool-flip` makes `insideLimit` answer true for a freshness the bound does not name,
 after it has already recorded the fault that fails the walk. Every freshness of the bound is
 named, so the line is never reached; a walk that did reach it would fail on the recorded fault
 whatever the answer is.
+
+## One line rendered by a longer road
+
+`gate:183:5:cond-false` makes `escape` take its escaping loop for every field, and
+`gate:184:3:return-delete` deletes the return that hands back a field holding no separator. The
+loop writes such a field out character by character unchanged, so both render every line of the
+bound as the original does. Nothing can tell either from the original: the branch they drop is
+there to save work, not to decide anything.
+
+`gate:195:2:loop-once` stops that loop after one character, so a field that holds a separator is
+cut to its first. No two values of the bound differ only past the first character of their
+escaped form, so every request still renders a line of its own and the whole bound agrees.
+`TestEveryLineNamesOneRequest` kills it, and no other survivor, by rendering the hashes `a,b` and
+`a;b`, which the mutant writes as one line.
 
