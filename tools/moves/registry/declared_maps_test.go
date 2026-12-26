@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
+	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
 var foldTestdata = filepath.Join("..", "internal", "registryinputs", "testdata", "fold")
@@ -303,4 +304,119 @@ func fixtureGo(t *testing.T, modules string) {
 		return
 	}
 	declaredGo(t, modules)
+}
+
+func TestDeclaredRegistrySourceOrigin(t *testing.T) {
+	projector := fixtureProjector(t)
+	fixtureGo(t, "")
+	ctx := testrepo.Context(t.Context())
+	replacement := "replace example.com/old => example.com/fork v1.0.0\n"
+	dir := testrepo.Init(t, map[string]string{
+		"a/go.mod":    "module example.com/a\n\ngo 1.27\n\n" + replacement,
+		"a/a.go":      "package a\n\nconst Value = 1\n",
+		"copy/go.mod": "module example.com/copy\n\ngo 1.27\n\n" + replacement,
+	})
+	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	r, err := gitx.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := manifest.Manifest{ID: foldID, Kind: manifest.ModuleMerge, Sources: []string{"a", "copy"}, Module: "example.com/root", Writes: []string{"**"},
+		ReplacementSources: []manifest.ReplacementSources{{Old: manifest.ModuleVersion{Path: "example.com/old"}, Owner: "a/go.mod", Replicas: []string{"copy/go.mod"}}}}
+	head := mapAndMove(t, r, dir, m, nil)
+	out, err := projectInputs(t, projector, dir, "head", base, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := compareProjected(t, out, "head")
+	if err != nil || len(report.Problems) != 0 {
+		t.Fatalf("offline source fold = %+v, %v", report, err)
+	}
+	data := readDeclared(t, filepath.Join(out, "comparison.json"))
+	offline := loadTrees(t, filepath.Join(out, "trees.pack"), data.ObjectFormat)
+	if present, err := offline.Exists(ctx, base+"^{commit}"); err != nil || !present {
+		t.Fatalf("exact origin commit omitted from pack: %v, %v", present, err)
+	}
+	loaded, err := manifest.Read(ctx, offline, data.Entries[0].HeadTree, foldID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, onlineEvidence, err := transform.ApplyWithOrigins(ctx, r, base, loaded.Manifest, transform.ImporterEligibility(""), transform.SourceInput{Origin: base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, offlineEvidence, err := transform.ApplyWithOrigins(gitx.WithoutLazyFetch(ctx), offline, data.Entries[0].BaseTree, loaded.Manifest, transform.ImporterEligibility(""), transform.SourceInput{Origin: base})
+	if err != nil || onlineEvidence.Source == nil || offlineEvidence.Source == nil {
+		t.Fatalf("origin evidence = %+v, %+v, %v", onlineEvidence, offlineEvidence, err)
+	}
+	onlineJSON, err := json.Marshal(onlineEvidence.Source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offlineJSON, err := json.Marshal(offlineEvidence.Source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(onlineJSON) != string(offlineJSON) {
+		t.Fatalf("offline origin identity differs:\n%s\n%s", onlineJSON, offlineJSON)
+	}
+	writePack(t, dir, filepath.Join(out, "trees.pack"), data.Entries[0].BaseTree, data.Entries[0].HeadTree)
+	withoutOrigin := loadTrees(t, filepath.Join(out, "trees.pack"), data.ObjectFormat)
+	if tree, err := transform.Apply(gitx.WithoutLazyFetch(ctx), withoutOrigin, data.Entries[0].BaseTree, loaded.Manifest, transform.SourceInput{Origin: base}); err == nil || tree != "" {
+		t.Fatalf("missing exact origin commit accepted: %s, %v", tree, err)
+	}
+}
+
+func TestDeclaredRegistryAdditionalSourceOrigin(t *testing.T) {
+	projector := fixtureProjector(t)
+	fixtureGo(t, "")
+	ctx := testrepo.Context(t.Context())
+	replacement := "replace example.com/old => example.com/fork v1.0.0\n"
+	dir := testrepo.Init(t, map[string]string{
+		"a/go.mod":    "module example.com/a\n\ngo 1.27\n\n" + replacement,
+		"a/a.go":      "package a\n\nconst Value = 1\n",
+		"copy/go.mod": "module example.com/copy\n\ngo 1.27\n\n" + replacement,
+	})
+	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	extra := testrepo.Commit(t, dir, map[string]string{"origin.txt": "additional immutable origin\n"}, nil, "additional origin")
+	testrepo.Git(t, dir, "checkout", "-q", "--detach", base)
+	r, err := gitx.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := manifest.Manifest{ID: foldID, Kind: manifest.ModuleMerge, Sources: []string{"a", "copy"}, Module: "example.com/root", Writes: []string{"**"},
+		ReplacementSources: []manifest.ReplacementSources{{Old: manifest.ModuleVersion{Path: "example.com/old"}, Owner: "a/go.mod", Replicas: []string{"copy/go.mod"}}}}
+	head := mapAndMove(t, r, dir, m, nil)
+	t.Setenv("LEGION_REGISTRY_SOURCE_ORIGIN", extra)
+	out, err := projectInputs(t, projector, dir, "head", base, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := readDeclared(t, filepath.Join(out, "comparison.json"))
+	offline := loadTrees(t, filepath.Join(out, "trees.pack"), data.ObjectFormat)
+	if present, err := offline.Exists(ctx, extra+"^{commit}"); err != nil || !present {
+		t.Fatalf("explicit additional origin omitted: %v, %v", present, err)
+	}
+	loaded, err := manifest.Read(ctx, offline, data.Entries[0].HeadTree, foldID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, evidence, err := transform.ApplyWithOrigins(gitx.WithoutLazyFetch(ctx), offline, data.Entries[0].BaseTree, loaded.Manifest, transform.ImporterEligibility(""), transform.SourceInput{Origin: extra})
+	if err != nil || evidence.Source == nil || evidence.Source.OriginCommit != extra || got == "" {
+		t.Fatalf("additional exact-origin offline request = %s, %+v, %v", got, evidence.Source, err)
+	}
+	t.Setenv("LEGION_REGISTRY_SOURCE_ORIGIN", strings.Repeat("0", 40))
+	if _, err := projectInputs(t, projector, dir, "head", base, head); err == nil {
+		t.Fatal("projector accepted an unavailable explicit origin")
+	}
+	t.Setenv("LEGION_REGISTRY_SOURCE_ORIGIN", "")
+	out, err = projectInputs(t, projector, dir, "head", base, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = readDeclared(t, filepath.Join(out, "comparison.json"))
+	offline = loadTrees(t, filepath.Join(out, "trees.pack"), data.ObjectFormat)
+	if got, err := transform.Apply(gitx.WithoutLazyFetch(ctx), offline, data.Entries[0].BaseTree, loaded.Manifest, transform.SourceInput{Origin: extra}); err == nil || got != "" {
+		t.Fatalf("unpacked explicit origin accepted: %s, %v", got, err)
+	}
 }

@@ -42,6 +42,54 @@
     }
   },
   {
+    "path": "example.com/fork",
+    "version": "v1.55.1-legion.17",
+    "files": {
+      "go.mod": "module example.com/fork\n\ngo 1.24.0\n",
+      "fork.go": "package replaced\n\nconst Value = 17\n"
+    }
+  },
+  {
+    "path": "example.com/fork",
+    "version": "v1.55.1-legion.18",
+    "files": {
+      "go.mod": "module example.com/fork\n\ngo 1.24.0\n",
+      "fork.go": "package replaced\n\nconst Value = 18\n"
+    }
+  },
+  {
+    "path": "example.com/fork",
+    "version": "v1.55.1-legion.19",
+    "files": {
+      "go.mod": "module example.com/fork\n\ngo 1.24.0\n",
+      "fork.go": "package replaced\n\nconst Value = 19\n"
+    }
+  },
+  {
+    "path": "example.com/fork",
+    "version": "v1.55.1-legion.20",
+    "files": {
+      "go.mod": "module example.com/fork\n\ngo 1.24.0\n",
+      "fork.go": "package replaced\n\nconst Value = 20\n"
+    }
+  },
+  {
+    "path": "example.com/fork",
+    "version": "v1.55.1-legion.28",
+    "files": {
+      "go.mod": "module example.com/fork\n\ngo 1.24.0\n",
+      "fork.go": "package replaced\n\nconst Value = 28\n"
+    }
+  },
+  {
+    "path": "example.com/fork",
+    "version": "v1.55.1-legion.29",
+    "files": {
+      "go.mod": "module example.com/fork\n\ngo 1.24.0\n",
+      "fork.go": "package replaced\n\nconst Value = 29\n"
+    }
+  },
+  {
     "path": "example.com/mapfork",
     "version": "v1.0.0",
     "files": {

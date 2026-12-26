@@ -24,8 +24,14 @@ func CheckRegenerates(ctx context.Context, r *gitx.Repo, head, main string, m ma
 	return CheckRegeneratesTrees(ctx, r, head, base, m)
 }
 
-func CheckRegeneratesTrees(ctx context.Context, r *gitx.Repo, head, base string, m manifest.Loaded) error {
-	want, err := transform.Apply(ctx, r, base+"^{tree}", m.Manifest)
+func CheckRegeneratesTrees(ctx context.Context, r *gitx.Repo, head, base string, m manifest.Loaded, source ...transform.SourceInput) error {
+	if len(source) == 0 {
+		source = []transform.SourceInput{{Origin: base}}
+	}
+	if len(source) == 1 {
+		source[0].Carry = nil
+	}
+	want, err := transform.Apply(ctx, r, base+"^{tree}", m.Manifest, source...)
 	if err != nil {
 		return fmt.Errorf("map %s applied to the merge base %s: %w", m.ID, base, err)
 	}

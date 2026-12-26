@@ -3,7 +3,7 @@
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
 load("//bazel/go:module_proxy.bzl", "go_module_proxy")
 
-_VARIABLES = ["LEGION_BASE_SHA", "CI_COMPARISON_KIND", "REGISTRY_MODE", "REGISTRY_HEAD_SHA"]
+_VARIABLES = ["LEGION_BASE_SHA", "CI_COMPARISON_KIND", "REGISTRY_MODE", "REGISTRY_HEAD_SHA", "LEGION_REGISTRY_SOURCE_ORIGIN"]
 
 _BUILD = """\
 exports_files(["comparison.json", "trees.pack", "unused"])

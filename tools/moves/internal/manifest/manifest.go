@@ -3,6 +3,8 @@ package manifest
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,32 +39,34 @@ type SymbolsScope string
 const ScopeModule SymbolsScope = "module"
 
 type Manifest struct {
-	ID            string            `json:"id"`
-	Kind          Kind              `json:"kind"`
-	Sources       []string          `json:"sources"`
-	Destinations  []string          `json:"destinations,omitempty"`
-	Module        string            `json:"module,omitempty"`
-	Replace       []string          `json:"replace,omitempty"`
-	Ignore        []string          `json:"ignore,omitempty"`
-	NonGoTargets  []string          `json:"non_go_targets,omitempty"`
-	Symbols       map[string]string `json:"symbols,omitempty"`
-	SymbolsScope  SymbolsScope      `json:"symbols_scope,omitempty"`
-	Splitter      []string          `json:"splitter,omitempty"`
-	Joiner        []string          `json:"joiner,omitempty"`
-	Settle        []string          `json:"settle,omitempty"`
-	SourcePackage string            `json:"source_package,omitempty"`
-	DestPackage   string            `json:"dest_package,omitempty"`
-	Types         []string          `json:"types,omitempty"`
-	Funcs         []string          `json:"funcs,omitempty"`
-	Consts        []string          `json:"consts,omitempty"`
-	Aliases       bool              `json:"aliases,omitempty"`
-	Reads         []string          `json:"reads,omitempty"`
-	Writes        []string          `json:"writes"`
-	Patches       []string          `json:"patches,omitempty"`
-	PatchesBase   string            `json:"patches_base,omitempty"`
-	BazelFormat   bool              `json:"bazel_format,omitempty"`
-	BazelRenames  map[string]string `json:"bazel_renames,omitempty"`
-	Registry      string            `json:"-"`
+	ID                 string               `json:"id"`
+	Kind               Kind                 `json:"kind"`
+	Sources            []string             `json:"sources"`
+	Destinations       []string             `json:"destinations,omitempty"`
+	Module             string               `json:"module,omitempty"`
+	Replace            []string             `json:"replace,omitempty"`
+	ReplacementSources []ReplacementSources `json:"replacement_sources,omitempty"`
+	Ignore             []string             `json:"ignore,omitempty"`
+	NonGoTargets       []string             `json:"non_go_targets,omitempty"`
+	Symbols            map[string]string    `json:"symbols,omitempty"`
+	SymbolsScope       SymbolsScope         `json:"symbols_scope,omitempty"`
+	Splitter           []string             `json:"splitter,omitempty"`
+	Joiner             []string             `json:"joiner,omitempty"`
+	Settle             []string             `json:"settle,omitempty"`
+	SourcePackage      string               `json:"source_package,omitempty"`
+	DestPackage        string               `json:"dest_package,omitempty"`
+	Types              []string             `json:"types,omitempty"`
+	Funcs              []string             `json:"funcs,omitempty"`
+	Consts             []string             `json:"consts,omitempty"`
+	Aliases            bool                 `json:"aliases,omitempty"`
+	Reads              []string             `json:"reads,omitempty"`
+	Writes             []string             `json:"writes"`
+	Patches            []string             `json:"patches,omitempty"`
+	PatchesBase        string               `json:"patches_base,omitempty"`
+	BazelFormat        bool                 `json:"bazel_format,omitempty"`
+	BazelRenames       map[string]string    `json:"bazel_renames,omitempty"`
+	Registry           string               `json:"-"`
+	Digest             string               `json:"-"`
 }
 
 var idPattern = regexp.MustCompile(`^([0-9]{14})-[a-z0-9]+(?:-[a-z0-9]+)*$`)
@@ -91,6 +95,10 @@ func Parse(data []byte) (Manifest, error) {
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&m); err != nil {
 		return Manifest{}, fmt.Errorf("the map is not the manifest schema: %w", err)
+	}
+	if len(m.ReplacementSources) > 0 {
+		sum := sha256.Sum256(data)
+		m.Digest = hex.EncodeToString(sum[:])
 	}
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		return Manifest{}, errors.New("the map holds more than one JSON value")
@@ -189,6 +197,9 @@ func Parse(data []byte) (Manifest, error) {
 		return Manifest{}, err
 	}
 	if err := validateBazelFields(m, fields); err != nil {
+		return Manifest{}, err
+	}
+	if err := validateReplacementSources(m, fields); err != nil {
 		return Manifest{}, err
 	}
 	return m, nil

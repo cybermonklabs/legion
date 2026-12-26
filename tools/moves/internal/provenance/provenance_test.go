@@ -400,6 +400,49 @@ func TestReadModuleMergeOriginsKeepPackageIdentity(t *testing.T) {
 	}
 }
 
+func TestReadSourceAwareModuleMergeBindsOrigin(t *testing.T) {
+	t.Parallel()
+	policy := `"replacement_sources":[{"old":{"path":"example.com/old","version":""},"owner":"service/go.mod","replicas":["service/nested/go.mod"]}]`
+	manifestText := `{"id":"20261220000000-fold","kind":"module_merge","sources":["service","service/nested"],"module":"example.com/root",` + policy + `,"writes":["**"]}`
+	root := testrepo.Init(t, map[string]string{
+		"go.work":               "go 1.27\n\nuse (\n ./service\n ./service/nested\n)\n",
+		"service/go.mod":        "module example.com/m\n\ngo 1.27\n\nreplace example.com/old => example.com/fork v1.0.0\n",
+		"service/a/a.go":        "package a\n\nimport _ \"example.com/m/p\"\n",
+		"service/p/p.go":        "package p\n",
+		"service/nested/go.mod": "module example.com/nested\n\ngo 1.27\n\nreplace example.com/old => example.com/fork v1.0.0\n",
+		"service/nested/a/a.go": "package a\n\nimport _ \"example.com/m/p\"\n",
+		"list.txt":              "service/nested/a/a.go service/p rule remover\n",
+	})
+	base := testrepo.Git(t, root, "rev-parse", "HEAD")
+	testrepo.Commit(t, root, map[string]string{
+		"tools/moves/registry/20261220000000-fold/manifest.json": manifestText,
+	}, nil, "source-aware fold")
+	got, err := Read(testrepo.Context(context.Background()), root, base, []string{"list.txt"}, Options{})
+	if err != nil || len(got.Maps) != 1 || got.Maps[0].Source == nil {
+		t.Fatalf("head-mode source provenance = %+v, %v", got, err)
+	}
+	if got.Maps[0].Inputs["/source-origin-tree"] != testrepo.Git(t, root, "rev-parse", base+"^{tree}") || got.Maps[0].Inputs["/source-request"] == "" || got.Maps[0].Source.OriginCommit != base {
+		t.Fatalf("head-mode inputs did not bind source origin: %+v", got.Maps[0].Inputs)
+	}
+	ranged, err := Read(testrepo.Context(context.Background()), root, base, []string{"list.txt"}, Options{Mode: "merged-range"})
+	if err != nil || len(ranged.Maps) != 1 || ranged.Maps[0].Inputs["/source-request"] != got.Maps[0].Inputs["/source-request"] {
+		t.Fatalf("merged-range source provenance = %+v, %v", ranged, err)
+	}
+	diverged := testrepo.Init(t, map[string]string{
+		"service/go.mod":        "module example.com/m\n\ngo 1.27\n\nreplace example.com/old => example.com/fork v1.0.0\n",
+		"service/p/p.go":        "package p\n",
+		"service/nested/go.mod": "module example.com/nested\n\ngo 1.27\n\nreplace example.com/old => example.com/fork v2.0.0\n",
+		"list.txt":              "service/nested/a/a.go service/p rule remover\n",
+	})
+	divergedBase := testrepo.Git(t, diverged, "rev-parse", "HEAD")
+	testrepo.Commit(t, diverged, map[string]string{
+		"tools/moves/registry/20261220000000-fold/manifest.json": manifestText,
+	}, nil, "conflicting source-aware fold")
+	if doc, err := Read(testrepo.Context(context.Background()), diverged, divergedBase, []string{"list.txt"}, Options{}); err == nil {
+		t.Fatalf("conflicting source provenance returned clean document: %+v", doc)
+	}
+}
+
 func TestReadOriginsUseWorkspaceModuleRoots(t *testing.T) {
 	t.Parallel()
 	root := testrepo.Init(t, map[string]string{

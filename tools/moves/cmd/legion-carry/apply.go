@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
 
-func apply(ctx context.Context, dir, id, onto string, kindOnly bool, stdout io.Writer) (err error) {
+func apply(ctx context.Context, dir, id, onto string, kindOnly bool, stdout io.Writer, sourceOrigin string) (err error) {
 	ctx, stopBridge := tsbridge.With(ctx)
 	defer func() {
 		if stopErr := stopBridge(); stopErr != nil {
@@ -30,6 +30,9 @@ func apply(ctx context.Context, dir, id, onto string, kindOnly bool, stdout io.W
 	retry := "legion-carry -C " + vcs.ShellQuoted(co.Root()) + " apply"
 	if kindOnly {
 		retry += " --kind-only"
+	}
+	if sourceOrigin != "" {
+		retry += " --source-origin " + vcs.ShellQuoted(sourceOrigin)
 	}
 	retry += " " + vcs.ShellQuoted(id)
 	if onto != "" {
@@ -51,6 +54,24 @@ func apply(ctx context.Context, dir, id, onto string, kindOnly bool, stdout io.W
 	if kindOnly {
 		loaded.Patches, loaded.BazelFormat = nil, false
 	}
+	source := transform.SourceInput{}
+	if len(loaded.ReplacementSources) > 0 && sourceOrigin == "" {
+		return &refuse.Refusal{Kind: "source-origin-required", Subject: id,
+			Reason: "this map requires an explicit replacement source origin",
+			Next:   retry + " --source-origin <immutable-commit-or-tree>"}
+	}
+	if sourceOrigin != "" {
+		if len(loaded.ReplacementSources) == 0 {
+			return &refuse.Refusal{Kind: "bad-source-origin", Subject: id, Reason: "this map declares no replacement_sources",
+				Next: "run apply without --source-origin"}
+		}
+		source, err = transform.ResolveSourceInput(ctx, r, transform.SourceInput{Origin: sourceOrigin}, loaded.Manifest)
+		if err != nil {
+			return &refuse.Refusal{Kind: "bad-source-origin", Subject: sourceOrigin, Reason: err.Error(),
+				Next: "name an immutable commit or tree that this checkout holds"}
+		}
+		_, _ = fmt.Fprintf(stdout, "legion-carry: SOURCE ORIGIN: map %s uses tree %s\n", id, source.Origin)
+	}
 	target := head
 	if onto != "" {
 		if _, target, err = co.Heads(ctx, onto); err != nil {
@@ -58,7 +79,11 @@ func apply(ctx context.Context, dir, id, onto string, kindOnly bool, stdout io.W
 		}
 	}
 	if target != head {
-		if err := check.CheckRegenerates(ctx, r, head, target, loaded); err != nil {
+		base, err := r.SingleMergeBase(ctx, head, target)
+		if err != nil {
+			return err
+		}
+		if err := check.CheckRegeneratesTrees(ctx, r, head, base, loaded, transform.SourceInput{Origin: base}); err != nil {
 			var mismatch *check.RegenerationMismatch
 			if !errors.As(err, &mismatch) {
 				return err
@@ -75,7 +100,7 @@ func apply(ctx context.Context, dir, id, onto string, kindOnly bool, stdout io.W
 	if err != nil {
 		return err
 	}
-	if tree, err = transform.Apply(ctx, r, tree, loaded.Manifest); err != nil {
+	if tree, err = transform.Apply(ctx, r, tree, loaded.Manifest, source); err != nil {
 		return err
 	}
 	if err := stopBridge(); err != nil {

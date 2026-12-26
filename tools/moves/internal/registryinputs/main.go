@@ -70,9 +70,16 @@ type projection struct {
 }
 
 type addedMap struct {
-	Kind        string   `json:"kind"`
-	PatchesBase string   `json:"patches_base"`
-	Sources     []string `json:"sources"`
+	Kind               string   `json:"kind"`
+	PatchesBase        string   `json:"patches_base"`
+	Sources            []string `json:"sources"`
+	ReplacementSources []struct {
+		Owner    string   `json:"owner"`
+		Replicas []string `json:"replicas"`
+		Stale    []struct {
+			Source string `json:"source"`
+		} `json:"stale"`
+	} `json:"replacement_sources"`
 }
 
 type gitRepo struct {
@@ -384,6 +391,9 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 			if err != nil {
 				return data, err
 			}
+			if slices.ContainsFunc(read, func(m addedMap) bool { return len(m.ReplacementSources) > 0 }) {
+				commits[span.before] = true
+			}
 			for _, m := range read {
 				patchesBase := ""
 				if oid.MatchString(m.PatchesBase) {
@@ -395,6 +405,12 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 					continue
 				}
 				reads := [][2]string{{span.after, "go.sum"}, {span.before, "go.work.sum"}}
+				if supplied := os.Getenv("LEGION_REGISTRY_SOURCE_ORIGIN"); supplied != "" && len(m.ReplacementSources) > 0 {
+					reads = append(reads, [2]string{supplied, "go.work.sum"})
+					for _, source := range m.Sources {
+						reads = append(reads, [2]string{supplied, path.Join(source, "go.sum")})
+					}
+				}
 				if patchesBase != "" {
 					reads = append(reads, [2]string{patchesBase, "go.work.sum"})
 				}
@@ -402,6 +418,18 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 					reads = append(reads, [2]string{span.before, path.Join(source, "go.sum")})
 					if patchesBase != "" {
 						reads = append(reads, [2]string{patchesBase, path.Join(source, "go.sum")})
+					}
+				}
+				for _, policy := range m.ReplacementSources {
+					sources := append([]string{policy.Owner}, policy.Replicas...)
+					for _, stale := range policy.Stale {
+						sources = append(sources, stale.Source)
+					}
+					for _, source := range sources {
+						reads = append(reads, [2]string{span.before, path.Join(path.Dir(source), "go.sum")})
+						if patchesBase != "" {
+							reads = append(reads, [2]string{patchesBase, path.Join(path.Dir(source), "go.sum")})
+						}
 					}
 				}
 				for _, at := range reads {
@@ -420,6 +448,24 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 			}
 		}
 		entries = append(entries, entry)
+	}
+	if supplied := os.Getenv("LEGION_REGISTRY_SOURCE_ORIGIN"); supplied != "" {
+		kind, err := r.line("cat-file", "-t", supplied)
+		if err != nil {
+			return data, fmt.Errorf("explicit source origin %s: %w", supplied, err)
+		}
+		tree, err := r.line("rev-parse", "--verify", supplied+"^{tree}")
+		if err != nil {
+			return data, err
+		}
+		trees[tree] = true
+		if kind == "commit" {
+			commit, err := r.commit(supplied)
+			if err != nil {
+				return data, err
+			}
+			commits[commit] = true
+		}
 	}
 	data = projection{State: "base", Mode: mode, Entries: &entries, sums: sums}
 	if len(trees) != 0 {

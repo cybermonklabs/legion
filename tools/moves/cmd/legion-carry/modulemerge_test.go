@@ -16,8 +16,10 @@ import (
 	"golang.org/x/mod/module"
 	"golang.org/x/mod/zip"
 
+	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
+	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
 const moduleMergeID = "20261210120000-root-module"
@@ -157,6 +159,14 @@ func (f moduleMergeFixture) command(dir string, args ...string) *exec.Cmd {
 	return cmd
 }
 
+func (f moduleMergeFixture) useEnvironment(t *testing.T) {
+	t.Helper()
+	for _, setting := range f.env {
+		name, value, _ := strings.Cut(setting, "=")
+		t.Setenv(name, value)
+	}
+}
+
 func (f moduleMergeFixture) mapCommit(t *testing.T) {
 	t.Helper()
 	testrepo.Commit(t, f.dir, map[string]string{moduleMergeManifest: mapJSON(t, f.m)}, nil, "module merge map")
@@ -254,6 +264,132 @@ func requireModuleVersion(t *testing.T, f *modfile.File, path, version string) {
 		}
 	}
 	t.Fatalf("root go.mod does not require %s@%s: %+v", path, version, f.Require)
+}
+
+func TestModuleMergeSourceReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name, origin, input, wantValue string
+		replica                        string
+		fixture                        string
+	}{
+		{name: "older owner-only update", origin: "v1.55.1-legion.18", input: "v1.55.1-legion.19", wantValue: "19"},
+		{name: "current owner-only update", origin: "v1.55.1-legion.28", input: "v1.55.1-legion.29", wantValue: "29"},
+		{name: "compatible owner and copy update", origin: "v1.55.1-legion.18", input: "v1.55.1-legion.19", replica: "v1.55.1-legion.19", wantValue: "19"},
+		{name: "fixture updated compatibly", origin: "v1.55.1-legion.18", input: "v1.55.1-legion.19", fixture: "v1.55.1-legion.19", wantValue: "19"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newModuleMergeFixture(t)
+			owner := strings.Replace(mergeModuleA, "example.com/fork v1.1.0", "example.com/fork "+tc.origin, 1)
+			f.useEnvironment(t)
+			f.base = testrepo.Commit(t, f.dir, map[string]string{
+				"go.work":         "go 1.27.3\n\nuse (\n ./a\n ./a/nested\n ./a/alerts/check\n ./unfolded\n)\n",
+				"a/go.mod":        owner,
+				"a/nested/go.mod": mergeModuleB + "replace example.com/replaced => example.com/fork " + tc.origin + "\n",
+				"a/alerts/check/go.mod": `module example.com/alerts/check
+
+go 1.24.0
+
+require example.com/replaced v1.0.0
+
+replace example.com/replaced => example.com/fork v1.55.1-legion.17
+`,
+				"a/alerts/check/check.go": "package check\n\nimport \"example.com/replaced\"\n\nconst Value = replaced.Value\n",
+				"a/cmd/replacement/main.go": `package main
+
+import (
+	"fmt"
+
+	"example.com/replaced"
+)
+
+func main() { fmt.Print(replaced.Value) }
+`,
+			}, nil, "record coherent owner and replica with stale fixture")
+			origin := testrepo.Git(t, f.dir, "rev-parse", f.base+"^{tree}")
+			f.m.Sources = slices.Concat(f.m.Sources, []string{"a/alerts/check"})
+			f.m.ReplacementSources = moduleSourcePolicy()
+			mapping := mapJSON(t, f.m)
+			testrepo.Git(t, f.dir, "checkout", "-q", "-b", "move")
+			testrepo.Commit(t, f.dir, map[string]string{moduleMergeManifest: mapping}, nil, "module source merge map")
+			f.run(t, "apply", "-C", f.dir, "--source-origin", origin, moduleMergeID)
+			old := module.Version{Path: "example.com/replaced"}
+			requireModuleReplacement(t, mergedModule(t, f.dir), old, module.Version{Path: "example.com/fork", Version: tc.origin})
+			testrepo.Commit(t, f.dir, nil, nil, "fold the modules")
+
+			testrepo.Git(t, f.dir, "checkout", "-q", "-b", "branch", f.base)
+			changes := map[string]string{
+				"a/go.mod":          strings.Replace(owner, "example.com/fork "+tc.origin, "example.com/fork "+tc.input, 1),
+				moduleMergeManifest: mapping,
+			}
+			if tc.replica != "" {
+				changes["a/nested/go.mod"] = mergeModuleB + "replace example.com/replaced => example.com/fork " + tc.replica + "\n"
+			}
+			if tc.fixture != "" {
+				changes["a/alerts/check/go.mod"] = "module example.com/alerts/check\n\ngo 1.24.0\n\nrequire example.com/replaced v1.0.0\n\nreplace example.com/replaced => example.com/fork " + tc.fixture + "\n"
+			}
+			head := testrepo.Commit(t, f.dir, changes, nil, "update source replacements")
+			r, err := gitx.Open(testrepo.Context(t.Context()), f.dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := manifest.Read(testrepo.Context(t.Context()), r, head, moduleMergeID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			provenanceTree, origins, err := transform.ApplyWithOrigins(testrepo.Context(t.Context()), r, head, loaded.Manifest, transform.ImporterEligibility(""), transform.SourceInput{Origin: origin})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if origins.Source == nil || origins.Source.OriginTree != origin || origins.Source.InputTree != testrepo.Git(t, f.dir, "rev-parse", head+"^{tree}") {
+				t.Fatalf("provenance source binding = %+v", origins.Source)
+			}
+			f.run(t, "-C", f.dir, "move")
+			requireModuleReplacement(t, mergedModule(t, f.dir), old, module.Version{Path: "example.com/fork", Version: tc.input})
+			if status := testrepo.Git(t, f.dir, "status", "--porcelain"); status != "" {
+				t.Fatalf("clean owner update leaves checkout changes: %s", status)
+			}
+			carried := testrepo.Git(t, f.dir, "rev-parse", "HEAD^{tree}")
+			probe := filepath.Join(t.TempDir(), "replacement")
+			moduleMergeGo(t, f.dir, slices.Concat(f.env, []string{"GOPROXY=off"}), "build", "-o", probe, "./a/cmd/replacement")
+			if out, err := testrepo.Try(f.dir, probe); err != nil || out != tc.wantValue {
+				t.Fatalf("built replacement value = %q, want %q: %v", out, tc.wantValue, err)
+			}
+
+			testrepo.Git(t, f.dir, "checkout", "-q", "-b", "replay", head)
+			f.run(t, "apply", "-C", f.dir, "--source-origin", origin, moduleMergeID)
+			if replayed := testrepo.Git(t, f.dir, "write-tree"); replayed != carried {
+				t.Fatalf("direct replay tree %s differs from clean carry tree %s for origin %s", replayed, carried, origin)
+			}
+			if provenanceTree != carried {
+				t.Fatalf("origin-aware tree %s differs from clean carry %s", provenanceTree, carried)
+			}
+		})
+	}
+}
+
+func requireModuleReplacement(t *testing.T, f *modfile.File, old, target module.Version) {
+	t.Helper()
+	count := 0
+	for _, rep := range f.Replace {
+		if rep.Old.Path != old.Path {
+			continue
+		}
+		count++
+		if rep.Old != old || rep.New != target {
+			t.Fatalf("replacement = %s => %s, want %s => %s", rep.Old, rep.New, old, target)
+		}
+	}
+	if count != 1 {
+		t.Fatalf("replacement count for %s = %d, want 1", old.Path, count)
+	}
+}
+
+func moduleSourcePolicy() []manifest.ReplacementSources {
+	return []manifest.ReplacementSources{{
+		Old:   manifest.ModuleVersion{Path: "example.com/replaced"},
+		Owner: "a/go.mod", Replicas: []string{"a/nested/go.mod"},
+		Stale: []manifest.StaleReplacement{{Source: "a/alerts/check/go.mod", Target: manifest.ModuleVersion{Path: "example.com/fork", Version: "v1.55.1-legion.17"}}},
+	}}
 }
 
 func TestModuleMergeTidy(t *testing.T) {

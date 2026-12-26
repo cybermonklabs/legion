@@ -21,7 +21,12 @@ func Register(k manifest.Kind, t Transformer) {
 	transformers[k] = t
 }
 
-func Apply(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error) {
+func Apply(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest, input ...SourceInput) (string, error) {
+	var err error
+	ctx, err = sourceContext(ctx, input)
+	if err != nil {
+		return "", err
+	}
 	out, err := applyKind(ctx, r, tree, m)
 	if err == nil && len(m.Patches) > 0 {
 		out, err = applyPatches(ctx, r, out, m)
@@ -33,6 +38,12 @@ func Apply(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) 
 }
 
 func applyKind(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error) {
+	input, _ := ctx.Value(sourceInputKey{}).(SourceInput)
+	input, err := resolveSourceInput(ctx, r, input, m)
+	if err != nil {
+		return "", err
+	}
+	ctx = context.WithValue(ctx, sourceInputKey{}, input)
 	t, ok := transformers[m.Kind]
 	if !ok {
 		return "", &refuse.Refusal{
@@ -62,13 +73,39 @@ func FailedMap(err error) (manifest.Manifest, bool) {
 	return manifest.Manifest{}, false
 }
 
-func Compose(ctx context.Context, r *gitx.Repo, tree string, ms []manifest.Loaded) (string, error) {
+func Compose(ctx context.Context, r *gitx.Repo, tree string, ms []manifest.Loaded, source ...SourceSequence) (string, error) {
+	if len(source) > 1 {
+		return "", fmt.Errorf("composition accepts one source sequence")
+	}
+	sequence := SourceSequence{}
+	if len(source) == 1 {
+		sequence = source[0]
+		if sequence.Capture && sequence.Origins == nil {
+			return "", fmt.Errorf("capturing source origins requires an invocation-owned origins map")
+		}
+	}
 	tracked, _ := ctx.Value(splitEntriesKey{}).(SplitEntries)
-	for _, m := range ms {
+	for i, m := range ms {
 		if err := checkLaterPatchMap(ctx, r, tree, "", m.ID); err != nil {
 			return "", err
 		}
-		next, err := Apply(ctx, r, tree, m.Manifest)
+		input := SourceInput{Carry: sequence.Carry}
+		if len(m.ReplacementSources) > 0 {
+			if sequence.Capture {
+				origin, err := r.Tree(ctx, tree)
+				if err != nil {
+					return "", err
+				}
+				bound := SourceInput{Origin: origin, OriginAnchor: sequence.OriginCommit}
+				if i == 0 {
+					bound.OriginCommit = sequence.OriginCommit
+				}
+				sequence.Origins[m.ID] = bound
+			}
+			bound := sequence.Origins[m.ID]
+			input.Origin, input.OriginCommit, input.OriginAnchor = bound.Origin, bound.OriginCommit, bound.OriginAnchor
+		}
+		next, err := Apply(ctx, r, tree, m.Manifest, input)
 		if err == nil {
 			err = tracked.invalidateChangedPaths(ctx, r, tree, next, m.Manifest)
 			if err == nil {

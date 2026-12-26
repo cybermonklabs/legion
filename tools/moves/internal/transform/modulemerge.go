@@ -37,11 +37,41 @@ func moduleMergeTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.
 	for _, e := range entries {
 		byPath[e.Path] = e
 	}
+	_, rootPresent := byPath["go.mod"]
+	foldedAlready := rootPresent && !slices.ContainsFunc(m.Sources, func(source string) bool {
+		_, present := byPath[path.Join(source, "go.mod")]
+		return present
+	})
+	originEntries := map[string]gitx.Entry{}
+	if len(m.ReplacementSources) > 0 {
+		ctx = gitx.WithoutLazyFetch(ctx)
+		input, _ := ctx.Value(sourceInputKey{}).(SourceInput)
+		listed, err := r.LsTree(gitx.WithoutLazyFetch(ctx), input.Origin)
+		if err != nil {
+			return "", err
+		}
+		for _, entry := range listed {
+			originEntries[entry.Path] = entry
+		}
+	}
+	if foldedAlready {
+		if err := reconcileModuleSources(ctx, r, tree, m, nil); err != nil {
+			return "", err
+		}
+		return tree, nil
+	}
+	declaredPaths := moduleSourcePaths(m)
 	var folded []*modfile.File
 	var pairs []renamePair
 	for _, source := range m.Sources {
 		name := path.Join(source, "go.mod")
 		e, present := byPath[name]
+		if (!present || (e.Mode != "100644" && e.Mode != "100755")) && slices.Contains(declaredPaths, name) {
+			e, present = originEntries[name]
+		}
+		if present && e.Mode != "100644" && e.Mode != "100755" {
+			return "", fmt.Errorf("source module %s has no regular metadata at input or origin", name)
+		}
 		if !present {
 			continue
 		}
@@ -56,6 +86,9 @@ func moduleMergeTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.
 		if f.Module == nil {
 			return "", fmt.Errorf("%s has no module directive", name)
 		}
+		if entry, present := byPath[name]; !present || (entry.Mode != "100644" && entry.Mode != "100755") {
+			f = &modfile.File{Module: f.Module, Syntax: f.Syntax}
+		}
 		folded = append(folded, f)
 		pairs = append(pairs, renamePair{oldImport: f.Module.Mod.Path, newImport: m.Module + "/" + source})
 	}
@@ -68,6 +101,9 @@ func moduleMergeTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.
 	slices.SortFunc(pairs, func(a, b renamePair) int { return len(b.oldImport) - len(a.oldImport) })
 	if trace := traceOf(ctx); trace != nil {
 		trace.pairs = pairs
+	}
+	if err := reconcileModuleSources(ctx, r, tree, m, folded); err != nil {
+		return "", err
 	}
 
 	var edits []gitx.Edit

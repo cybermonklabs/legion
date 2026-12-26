@@ -190,7 +190,7 @@ func MoveCommit(t testing.TB, r *gitx.Repo, parent string, m manifest.Manifest) 
 func MoveTree(t testing.TB, r *gitx.Repo, tree string, m manifest.Manifest) string {
 	t.Helper()
 	ctx := Context(context.Background())
-	moved, err := transform.Apply(ctx, r, tree, m)
+	moved, err := transform.Apply(ctx, r, tree, m, transform.SourceInput{Origin: tree})
 	if err != nil {
 		t.Fatal(err)
 	}

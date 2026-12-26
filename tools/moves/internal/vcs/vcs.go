@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -41,12 +42,18 @@ type Merge struct {
 	Stages                       []gitx.Stage
 	Repaired                     []string
 	Companions                   []Companion
+	Sources                      []SourceCompanion
 	Unsplit                      []SplitRecovery
 }
 
 type Companion struct {
 	Path, Real, Map string
 	Settled         bool
+}
+
+// SourceCompanion labels a module-source conflict separately from the actual target.
+type SourceCompanion struct {
+	Path, Evidence, Owner, Source, Map string
 }
 
 type SplitRecovery struct {
@@ -191,4 +198,17 @@ func companionReconcile(cs []Companion, inPlace string) string {
 	default:
 		return "reconcile the choices and clean hunks of both conflicts into each real path" + inPlace
 	}
+}
+
+func sourceRecovery(cs []SourceCompanion, root string, jj bool) string {
+	var out strings.Builder
+	for _, c := range cs {
+		fmt.Fprintf(&out, "; at %s, the side labelled as the target is instead input owner %s, your branch's side is competing source %s, and the base is that source at the invocation origin; %s records the exact map, trees, blobs, modes and presence", refuse.Path(c.Path), refuse.Path(c.Owner), refuse.Path(c.Source), refuse.Path(c.Evidence))
+		if jj {
+			fmt.Fprintf(&out, "; reconcile these alternatives into go.mod in @, then remove only `rm -- %s %s`", ShellQuoted(filepath.Join(root, c.Path)), ShellQuoted(filepath.Join(root, c.Evidence)))
+		} else {
+			fmt.Fprintf(&out, "; reconcile these alternatives into go.mod, stage it, then `git -C %s rm -q -- %s %s`", ShellQuoted(root), ShellQuoted(c.Path), ShellQuoted(c.Evidence))
+		}
+	}
+	return out.String()
 }

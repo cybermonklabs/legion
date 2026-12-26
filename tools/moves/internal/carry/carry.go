@@ -111,11 +111,13 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 		headCtx = transform.WithPatchCarry(headCtx, patches, true)
 	}
 	baseSide, headSide := base, head
+	sources := &transform.ModuleSourceCarry{}
+	sourceOrigins := map[string]transform.SourceInput{}
 	if len(moves) > 0 {
-		if baseSide, err = transform.Compose(baseCtx, r, base+"^{tree}", moves); err != nil {
+		if baseSide, err = transform.Compose(baseCtx, r, base+"^{tree}", moves, transform.SourceSequence{Origins: sourceOrigins, OriginCommit: base, Capture: true, Carry: sources}); err != nil {
 			return result, baseTransformRefusal(ctx, co, base, head, upstream, target, o, err)
 		}
-		if headSide, err = transform.Compose(headCtx, r, head+"^{tree}", moves); err != nil {
+		if headSide, err = transform.Compose(headCtx, r, head+"^{tree}", moves, transform.SourceSequence{Origins: sourceOrigins, Carry: sources}); err != nil {
 			var later *transform.PatchLaterMap
 			if errors.As(err, &later) {
 				return result, patchLaterMapRefusal(ctx, co, base, head, upstream, target, o, later)
@@ -163,8 +165,12 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 			}
 		}
 	}
+	merged, sourceCompanions, err := addModuleSourceConflicts(ctx, co, sources, []string{base, head, upstream, baseSide, headSide}, merged, stdout)
+	if err != nil {
+		return result, err
+	}
 
-	m := vcs.Merge{Tree: merged.Tree, Head: head, Upstream: upstream, Target: target, Companions: companions}
+	m := vcs.Merge{Tree: merged.Tree, Head: head, Upstream: upstream, Target: target, Companions: companions, Sources: sourceCompanions}
 	for _, c := range repaired {
 		m.Repaired = append(m.Repaired, c.Path)
 	}
@@ -357,7 +363,7 @@ func baseTransformRefusal(ctx context.Context, co vcs.Checkout, base, head, upst
 	}
 	refusal := *original
 	refusal.Reason = fmt.Sprintf("the merge base %s cannot take map %s: %s", gitx.Short(base), m.ID, original.Reason)
-	if _, applyErr := transform.Apply(ctx, r, parent+"^{tree}", m); applyErr != nil {
+	if _, applyErr := transform.Apply(ctx, r, parent+"^{tree}", m, transform.SourceInput{Origin: parent}); applyErr != nil {
 		refusal.Next = fmt.Sprintf("legion-carry cannot carry this branch across map %s, which %s itself does not take: %s", m.ID, gitx.Short(parent), co.Next(vcs.ByHand, vcs.Merge{Head: head, Upstream: upstream, Target: target}))
 		return &refusal
 	}

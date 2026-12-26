@@ -104,6 +104,7 @@ Exit codes: 0 clean, 1 refused or failed before anything was written, 2 conflict
 
 func newApply(dir *string, stdout, stderr io.Writer) *cobra.Command {
 	var kindOnly bool
+	var sourceOrigin string
 	cmd := &cobra.Command{
 		Use:   "apply <id> [<onto>]",
 		Short: "Apply a move's map to the checkout's head, or take main forward in a move by applying it to main's tree",
@@ -115,6 +116,10 @@ moved files, after committing its map. With <onto> (main), the map applies to th
 the map's registry directory is kept, and the result is left as the merge of <onto> into the move
 (parents: the move, then <onto>): this is how a move takes main forward.
 
+Maps with replacement_sources require --source-origin <immutable-commit-or-tree>, including
+--kind-only. Replay uses that exact origin; an onto operation verifies the introducing move against
+its own merge-base origin separately.
+
 For a resolved whole-file carry, --kind-only applies only the map's kind transform, without its
 patches or bazel_format. The resolved file already holds the patch choices the author kept.`,
 		Args: usageArgs(cobra.RangeArgs(1, 2)),
@@ -123,12 +128,13 @@ patches or bazel_format. The resolved file already holds the patch choices the a
 			if len(args) == 2 {
 				onto = args[1]
 			}
-			if err := apply(cmd.Context(), *dir, args[0], onto, kindOnly, stdout); err != nil {
+			if err := apply(cmd.Context(), *dir, args[0], onto, kindOnly, stdout, sourceOrigin); err != nil {
 				return finish(refuse.Print(stderr, err))
 			}
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&kindOnly, "kind-only", false, "split a resolved whole-file carry without applying patches or bazel_format")
+	cmd.Flags().StringVar(&sourceOrigin, "source-origin", "", "bind replacement source policy to this immutable commit or tree")
 	return cmd
 }

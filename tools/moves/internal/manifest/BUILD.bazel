@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "bazel.go",
         "manifest.go",
+        "module_sources.go",
         "patch.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/moves/internal/manifest",
@@ -22,6 +23,7 @@ go_test(
     srcs = [
         "bazel_test.go",
         "manifest_test.go",
+        "module_sources_test.go",
         "pathspec_test.go",
     ],
     deadline = 30,  # keep

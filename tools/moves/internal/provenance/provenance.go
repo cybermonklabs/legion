@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -217,10 +218,17 @@ func Read(ctx context.Context, checkout, base string, lists []string, options Op
 	if err != nil {
 		return Document{}, err
 	}
-	for _, loaded := range ordered {
-		next, origins, err := transform.ApplyWithOrigins(ctx, r, tree, loaded.Manifest, eligible)
+	for i, loaded := range ordered {
+		source := transform.SourceInput{Origin: tree, OriginAnchor: base}
+		if i == 0 {
+			source.OriginCommit = base
+		}
+		next, origins, err := transform.ApplyWithOrigins(ctx, r, tree, loaded.Manifest, eligible, source)
 		if err != nil {
 			return Document{}, fmt.Errorf("map %s provenance: %w", loaded.ID, err)
+		}
+		if err := bindModuleSourceInputs(inputs[loaded.ID], origins.Source); err != nil {
+			return Document{}, err
 		}
 		out.Maps = append(out.Maps, Map{
 			ID: loaded.ID, Inputs: inputs[loaded.ID],
@@ -309,9 +317,16 @@ func readMergedRange(ctx context.Context, r *gitx.Repo, base, head string, baseI
 			if !retired && !maps.Equal(bound, inputs[loaded.ID]) {
 				return Document{}, fmt.Errorf("registry layer %s map %s inputs differ from the checkout", commit, loaded.ID)
 			}
-			next, origins, err := transform.ApplyWithOrigins(ctx, r, tree, loaded.Manifest, eligible)
+			source := transform.SourceInput{Origin: tree, OriginAnchor: parent}
+			if i == 0 {
+				source.OriginCommit = parent
+			}
+			next, origins, err := transform.ApplyWithOrigins(ctx, r, tree, loaded.Manifest, eligible, source)
 			if err != nil {
 				return Document{}, fmt.Errorf("map %s provenance: %w", loaded.ID, err)
+			}
+			if err := bindModuleSourceInputs(bound, origins.Source); err != nil {
+				return Document{}, err
 			}
 			layerEnd := i == len(ordered)-1
 			out.Maps = append(out.Maps, Map{
@@ -432,4 +447,18 @@ func listLines(ctx context.Context, r *gitx.Repo, tree, file string) ([]string, 
 		lines = append(lines, strings.TrimSuffix(line, "\n"))
 	}
 	return lines, nil
+}
+
+func bindModuleSourceInputs(inputs map[string]string, evidence *transform.SourceEvidence) error {
+	if evidence == nil {
+		return nil
+	}
+	data, err := json.Marshal(evidence)
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256(data)
+	inputs["/source-origin-tree"] = evidence.OriginTree
+	inputs["/source-request"] = hex.EncodeToString(sum[:])
+	return nil
 }

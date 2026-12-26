@@ -229,7 +229,11 @@ func (j *jjCheckout) sameHead(ctx context.Context, head string) error {
 }
 
 func message(m Merge) string {
-	return fmt.Sprintf("Merge %s into the branch\n\nCarried by legion-carry: %s is %s.\n", m.Target, m.Target, m.Upstream)
+	text := fmt.Sprintf("Merge %s into the branch\n\nCarried by legion-carry: %s is %s.\n", m.Target, m.Target, m.Upstream)
+	for _, source := range m.Sources {
+		text += fmt.Sprintf("%s: competing source %s versus input owner %s; neither is the upstream target.\n", source.Path, source.Source, source.Owner)
+	}
+	return text
 }
 
 func (j *jjCheckout) WriteTree(ctx context.Context, tree string) error {
@@ -354,15 +358,26 @@ func (j *jjCheckout) WriteConflict(ctx context.Context, m Merge) error {
 }
 
 func (j *jjCheckout) mergeSides(ctx context.Context, env []string, m Merge, base, branch, target string) (string, []string, error) {
-	b, err := j.repo.CommitTree(ctx, env, base, nil, "legion-carry: the merge base with the moves applied\n")
+	baseDescription := "legion-carry: the merge base with the moves applied\n"
+	branchDescription, targetDescription := branchLabel+"\n", targetLabel(m)+"\n"
+	if len(m.Sources) > 0 {
+		var labels strings.Builder
+		for _, source := range m.Sources {
+			fmt.Fprintf(&labels, "%s: invocation origin source %s; branch alternative %s; owner alternative %s\n", source.Path, source.Source, source.Source, source.Owner)
+		}
+		baseDescription += labels.String()
+		branchDescription += labels.String()
+		targetDescription += labels.String()
+	}
+	b, err := j.repo.CommitTree(ctx, env, base, nil, baseDescription)
 	if err != nil {
 		return "", nil, err
 	}
-	h, err := j.repo.CommitTree(ctx, env, branch, []string{b}, branchLabel+"\n")
+	h, err := j.repo.CommitTree(ctx, env, branch, []string{b}, branchDescription)
 	if err != nil {
 		return "", nil, err
 	}
-	u, err := j.repo.CommitTree(ctx, env, target, []string{b}, targetLabel(m)+"\n")
+	u, err := j.repo.CommitTree(ctx, env, target, []string{b}, targetDescription)
 	if err != nil {
 		return "", nil, err
 	}
@@ -427,6 +442,7 @@ func (j *jjCheckout) Next(o Outcome, m Merge) string {
 			fmt.Fprintf(&next, "; each companion holds the original conflict of a patch (%s): there the side labelled %q is the patch postimage, not the target, so `--tool :theirs` takes the patch postimage, the base is the patch preimage, and your branch's side is your branch's input; %s, then remove only the companions (`rm -- %s`) and describe the merge (`jj -R %s describe -m <message>`)",
 				companionSummary(m.Companions), targetLabel(m), companionReconcile(m.Companions, " in @"), strings.Join(remove, " "), root)
 		}
+		next.WriteString(sourceRecovery(m.Sources, j.root, true))
 		fmt.Fprintf(&next, "; `jj -R %s resolve --list` lists what is left, then `jj -R %s new%s`%s; nothing pushes until they are resolved. To drop the carry, `jj -R %s abandon --ignore-immutable @` and `jj -R %s new %s`", root, root, split, note, root, root, gitx.Short(m.Head))
 		return next.String()
 	case Applied:

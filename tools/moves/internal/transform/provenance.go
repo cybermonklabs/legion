@@ -41,6 +41,7 @@ type Origins struct {
 	Packages        []PackageChange `json:"packages"`
 	Dropped         []Import        `json:"dropped"`
 	DroppedPackages []string        `json:"dropped_packages"`
+	Source          *SourceEvidence `json:"source,omitempty"`
 }
 
 type importOrigin struct{ file, imported, destination string }
@@ -75,7 +76,17 @@ func patchTraceOf(ctx context.Context) *patchTrace {
 
 // ApplyWithOrigins applies the existing kind and patches without Bazel formatting.
 // Patches can remove origins, but cannot supply an origin for an added import.
-func ApplyWithOrigins(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest, eligible func(string) bool) (string, Origins, error) {
+func ApplyWithOrigins(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest, eligible func(string) bool, input ...SourceInput) (string, Origins, error) {
+	var err error
+	ctx, err = sourceContext(ctx, input)
+	if err != nil {
+		return "", Origins{}, err
+	}
+	request, _ := ctx.Value(sourceInputKey{}).(SourceInput)
+	request.Carry = nil
+	ctx = context.WithValue(ctx, sourceInputKey{}, request)
+	var evidence *SourceEvidence
+	ctx = context.WithValue(ctx, sourceEvidenceKey{}, &evidence)
 	trace := &originTrace{files: map[string][]string{}, rewritten: map[string][2]string{}}
 	kind, err := applyKind(context.WithValue(ctx, originTraceKey{}, trace), r, tree, m)
 	if err != nil {
@@ -85,6 +96,7 @@ func ApplyWithOrigins(ctx context.Context, r *gitx.Repo, tree string, m manifest
 	if err != nil {
 		return "", Origins{}, err
 	}
+	origins.Source = evidence
 	patched := kind
 	if len(m.Patches) > 0 {
 		patches := &patchTrace{dropped: &origins.Dropped, droppedPackages: &origins.DroppedPackages, eligible: eligible}

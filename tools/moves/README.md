@@ -452,7 +452,7 @@ Those changes must be in the patch before native Bazel evaluates the merged grap
 
 - `module` is the new repository-root module path.
   A `module_merge` has no `destinations`.
-  Only `module_merge` accepts `module`, `replace` and `ignore`.
+  Only `module_merge` accepts `module`, `replace`, `replacement_sources` and `ignore`.
 
 - `replace` holds arguments in the exact dialect of `go mod edit -replace`, `old[@version]=new[@version]`.
   Go validates them.
@@ -480,6 +480,65 @@ Set any proxy or checksum setting they need as an environment variable.
 Include every rewritten Go or non-Go path in `writes`, even an importer outside the folded directories.
 A tree with no remaining source `go.mod` is returned unchanged, so applying the same map to its folded result makes no further change.
 When source modules remain, an existing root `go.mod` is refused rather than overwritten.
+
+#### Source-aware replacements
+
+Use `replacement_sources` when folded modules repeat one owner's replacement but one explicitly named fixture has a witnessed stale target:
+
+```json
+"replacement_sources": [
+  {
+    "old": {"path": "example.com/old", "version": ""},
+    "owner": "service/go.mod",
+    "replicas": ["daemon/go.mod", "tools/go.mod"],
+    "stale": [
+      {
+        "source": "service/check/go.mod",
+        "target": {"path": "example.com/fork", "version": "v1.2.0"}
+      }
+    ]
+  }
+]
+```
+
+Every source is an exact `go.mod` path at a root listed in `sources`.
+The `old` key includes its version, empty for a bare replacement.
+One policy covers the complete declaration set for that logical path; a version-specific key added beside the bare key remains an edit.
+Do not also name that logical path in literal `replace`.
+No owner target version is stored in this policy.
+
+The operation binds `(input tree, exact map bytes, source origin tree)` before tidy.
+For direct application, including `--kind-only`, supply `legion-carry apply --source-origin <immutable-commit-or-tree> <id>`.
+Initial construction can explicitly name its own base; replay names the origin of the input changes.
+The command resolves and prints the exact origin tree.
+A missing origin or unavailable origin object refuses before tidy or checkout writes.
+An `apply <id> <onto>` operation regenerates the introducing move from its own merge-base origin and applies the target using the separate `--source-origin` input.
+
+A replica compatible with the input owner follows that owner.
+An unchanged replica also follows the owner when its origin declaration matched the origin owner.
+The comparison includes all replacements of the logical path, full old versions, file presence and mode.
+Only a source listed in `stale` may retain its declared stale target, and only when that declaration is unchanged from this invocation's origin.
+An edited fixture, removal, additional key or incompatible replica remains competing intent.
+A source absent in both origin and input is not a deletion.
+
+Carry supplies the base side's immediate before-map tree as the shared origin for both base and head.
+Each later map gets its own corresponding before-tree.
+Evidence records a matching origin commit when one exists.
+For a later map's generated before-tree it records the original comparison commit as an anchor, not as the generated tree's commit identity.
+Regeneration uses its immutable base tree; origin-aware provenance uses the same resolver and binds the source tree, blob identities and declaration sets.
+Declared patch preimages instead use their own `patches_base` tree and a distinct invocation role.
+The offline registry pack includes the source-aware comparison origin and declared patch bases.
+Set `LEGION_REGISTRY_SOURCE_ORIGIN` when generating inputs for an additional direct-apply origin; the pack must contain that exact object.
+
+Direct apply, check and provenance refuse competing declarations rather than return an owner-selected intermediate.
+Carry uses that valid intermediate only to run tidy and later maps.
+A deleted source's origin supplies only its module namespace for that intermediate; deleted requirements, tools and unrelated replacement directives are not restored.
+It always exits 2 and leaves first-class Git or jj source conflicts at `.legion-carry-source-<n>`, with `.json` evidence beside each, while preserving the ordinary final merge.
+Each competing source gets its own conflict, so several alternatives do not disappear into a three-stage limit.
+The source companion's native stages are 1 invocation-origin source, 2 input owner and 3 competing input source.
+Git index stages are 1 invocation-origin source, 2 competing input source and 3 input owner.
+The side jj labels as the target is the input owner at a source companion, not the upstream target; the output and evidence identify both source paths.
+Reconcile every companion into `go.mod`, resolve any ordinary conflicts, remove only the named companion and its evidence, and finish the merge.
 
 ### Patches after a kind transform
 
