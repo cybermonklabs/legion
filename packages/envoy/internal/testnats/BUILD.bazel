@@ -257,6 +257,7 @@ go_test(
         "proxy_rewrite_live_test.go",
         "proxy_stream_live_test.go",
         "proxy_subjects_test.go",
+        "publish_boundary_test.go",
         "server_info_live_test.go",
         "snapshot_live_test.go",
         "stream_snapshot_codec_live_test.go",

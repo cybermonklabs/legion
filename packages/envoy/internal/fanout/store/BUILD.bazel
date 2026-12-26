@@ -143,6 +143,7 @@ go_test(
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/fanouttest/batchjson",
         "//packages/envoy/internal/fanout/marks",
         "//packages/envoy/internal/fanout/protocol",
         "//packages/envoy/internal/fanout/router",

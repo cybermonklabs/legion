@@ -183,6 +183,7 @@ go_test(
         "readers_live_test.go",
         "restore_marks_live_test.go",
         "settings_test.go",
+        "sockettrace_test.go",
         "standins_live_test.go",
         "storedtime_live_test.go",
         "stores_live_test.go",
