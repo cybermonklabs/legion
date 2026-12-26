@@ -272,40 +272,25 @@ var capturedCallers = []capturedCaller{
 		"scope person, listing the request's projects, and minted for her pod (PersonPod), so it holds person and is not her",
 		only: callerPersonDecisionMounts,
 		present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
-			return w.says(ciphertoken.Introspection{
-				Active: true, Session: callerPodSession, Person: "alice", ProjectScope: ciphertoken.ProjectScopePerson, Projects: target.projects,
-				Scope: "dispatch.write", PersonPod: true, ExpiresAt: time.Now().Add(pastTheRun).Unix(), ClientID: ciphertoken.ExchangeClientID,
-				Thumbprint: w.key.jkt,
-			})
+			return w.personSessionToken(callerPodSession, "alice", target.projects, true)
 		})},
 	{id: "person-pod-hidden", what: "the broker token of " + callerOutsiderPod + ", the session of " + callerOutsider + "'s pod, in person-pod's " +
 		"shape: the person it acts for does not see the private projects the request's rows are in",
 		only: callerPersonDecisionMounts,
 		present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
-			return w.says(ciphertoken.Introspection{
-				Active: true, Session: callerOutsiderPod, Person: callerOutsider, ProjectScope: ciphertoken.ProjectScopePerson, Projects: target.projects,
-				Scope: "dispatch.write", PersonPod: true, ExpiresAt: time.Now().Add(pastTheRun).Unix(), ClientID: ciphertoken.ExchangeClientID,
-				Thumbprint: w.key.jkt,
-			})
+			return w.personSessionToken(callerOutsiderPod, callerOutsider, target.projects, true)
 		})},
 	{id: "person-pod-elsewhere", what: "the broker token of " + callerElsewherePod + ", alice's pod's session, in person-pod's shape " +
 		"but listing " + callerOtherProject + " alone, another project than the request's",
 		only: callerPersonDecisionMounts,
 		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
-			return w.says(ciphertoken.Introspection{
-				Active: true, Session: callerElsewherePod, Person: "alice", ProjectScope: ciphertoken.ProjectScopePerson, Projects: []string{callerOtherProject},
-				Scope: "dispatch.write", PersonPod: true, ExpiresAt: time.Now().Add(pastTheRun).Unix(), ClientID: ciphertoken.ExchangeClientID,
-				Thumbprint: w.key.jkt,
-			})
+			return w.personSessionToken(callerElsewherePod, "alice", []string{callerOtherProject}, true)
 		})},
 	{id: "person-elsewhere", what: "the broker token of " + callerElsewhere + ", acting for alice under the project scope person and listing " +
 		callerOtherProject + " alone: it holds person and names another project than the request's, sent on the Legion daemons' writes",
 		only: callerDaemonMounts,
 		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
-			return w.says(ciphertoken.Introspection{
-				Active: true, Session: callerElsewhere, Person: "alice", ProjectScope: ciphertoken.ProjectScopePerson, Projects: []string{callerOtherProject},
-				Scope: "dispatch.write", ExpiresAt: time.Now().Add(pastTheRun).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: w.key.jkt,
-			})
+			return w.personSessionToken(callerElsewhere, "alice", []string{callerOtherProject}, false)
 		})},
 	{id: "daemon", what: "the broker token of the Legion daemon of the request's project: session " + legionDaemonSessionPrefix +
 		"<project>, legion-status, acting for alice, named scope [<project>]",
@@ -385,6 +370,31 @@ func (mount callerMount) sessionOf(target string) string {
 		}
 	}
 	return ""
+}
+
+func (mount callerMount) pathValue(target, wildcard string) string {
+	return mount.pathValues(target)[strings.Trim(wildcard, "{}")]
+}
+
+func (mount callerMount) pathValues(target string) map[string]string {
+	path, _, _ := strings.Cut(target, "?")
+	values := strings.Split(path, "/")
+	named := map[string]string{}
+	for at, segment := range strings.Split(mount.pattern, "/") {
+		name, wildcard := strings.CutPrefix(segment, "{")
+		if !wildcard || at >= len(values) {
+			continue
+		}
+		name = strings.TrimSuffix(name, "}")
+		value := values[at]
+		if rest, ok := strings.CutSuffix(name, "..."); ok {
+			name, value = rest, strings.Join(values[at:], "/")
+		}
+		if unescaped, err := url.PathUnescape(value); err == nil {
+			named[name] = unescaped
+		}
+	}
+	return named
 }
 
 type callerDocumentService struct{ docs.API }
@@ -523,6 +533,7 @@ func (run *callerRun) take(got callerAnswer, mount callerMount, kind capturedCal
 		if decision, expected, decided := callerRuleChecks.decided(mount, kind, want, got.reply(), run.baseOf(want), run.baseOf(public)); decided {
 			if got.reply() != expected {
 				run.fail(passBase, "%s answered %s; the base answered %s, which %s changes to %s", where, got.reply(), want.reply(), decision, expected)
+				return callerReply{}, false
 			} else {
 				run.count(passBase, "changed by "+decision)
 			}
@@ -531,6 +542,7 @@ func (run *callerRun) take(got callerAnswer, mount callerMount, kind capturedCal
 	}
 	if got.reply() != want.reply() {
 		run.fail(passBase, "%s answered %s, and the base answered %s", where, got.reply(), want.reply())
+		return callerReply{}, false
 	} else {
 		run.count(passBase, "the base's answer")
 	}
@@ -582,8 +594,8 @@ func (w *callerWorld) send(t *testing.T, mount callerMount, request *http.Reques
 //
 // With -capture-caller-answers the test writes that table from the answers it gets, and judges no
 // pass but the mounts no caller is answered below 400 on, which must be callerUnadmitted's for it
-// to write the table. The table is the base's only where the tree's product code is: it names the
-// base's commit and the command.
+// to write the table. The table records the checkout's commit and the command; its answers are the
+// base's only when the checkout's product code is.
 //
 // Each server setting has a world of the reads and one of the writes, and the deployment's writes,
 // the most, are dealt by their order to callerWriteLanes worlds of their own; each world runs as a

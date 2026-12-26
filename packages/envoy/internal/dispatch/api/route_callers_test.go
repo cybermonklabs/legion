@@ -761,12 +761,8 @@ func (s *server) callerRuleAdmits(route apiRoute, r *http.Request, actor model.A
 		gate(s, func(http.ResponseWriter, *http.Request) { admits = true })(httptest.NewRecorder(), r)
 		return admits, false
 	}
-	if facts.scopeRefuses != nil {
-		refused := true
-		s.refusingGate(route, facts.scopeRefuses, func(http.ResponseWriter, *http.Request) { refused = false })(httptest.NewRecorder(), r)
-		if refused {
-			return false, false
-		}
+	if facts.scopeRefuses != nil && facts.scopeRefuses(s, r, actor, human) {
+		return false, false
 	}
 	early := false
 	lateParts := s.gateControllerRule(route, s.gateCallerRuleLate(route, func(http.ResponseWriter, *http.Request) { admits = true }))

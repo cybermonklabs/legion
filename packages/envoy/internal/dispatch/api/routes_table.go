@@ -135,6 +135,8 @@ type routeDecl struct {
 
 	ResultsScope bool
 
+	DeploysScope bool
+
 	CreatesCredential bool
 
 	ApproveOnly         bool

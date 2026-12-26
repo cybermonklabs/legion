@@ -45,13 +45,6 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	for name, drive := range readRowDrives {
 		add(name, callerGET(drive))
 	}
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		requests["GET "+version+"/request-keys/{key}/received"] = func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
-			return w.readsBuild(m, func(t *testing.T) callerSend {
-				return callerSend{method: http.MethodGet, target: version + "/request-keys/" + w.receivingKey(t) + "/received"}
-			})
-		}
-	}
 	for name, drive := range getWriteDrives {
 		add(name, callerGET(drive))
 	}
@@ -132,12 +125,30 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 			add(name, callerTourWrite(step, name))
 		}
 	}
+	add(http.MethodGet+" "+liveSocketPattern, func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+		return w.readsBuild(m, func(*testing.T) callerSend {
+			return callerSend{method: http.MethodGet, target: liveSocketPattern + "?" + contracts.LiveSocketWebBuildParam + "=dev"}
+		})
+	})
+	add(http.MethodGet+" "+documentSocketPath.Pattern(), func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+		return w.readsBuild(m, func(*testing.T) callerSend {
+			return callerSend{method: http.MethodGet, target: strings.Replace(documentSocketPath.Pattern(), "{room}", w.drive.values["notes"], 1) +
+				"?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())}
+		})
+	})
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		requests["GET "+version+"/request-keys/{key}/received"] = func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+			return w.readsBuild(m, func(t *testing.T) callerSend {
+				return callerSend{method: http.MethodGet, target: version + "/request-keys/" + receivingRequestKey(t, w.served, "caller-") + "/received"}
+			})
+		}
+	}
 	if build, ok := requests["POST /api/v2/issues/{key}/parent-approvals"]; ok {
 		requests["POST /api/v2/issues/{key}/parent-approvals"] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 			made := build(t, w, m)
 			return func(t *testing.T) callerBuilt {
 				built := made(t)
-				child, _, _ := strings.Cut(strings.TrimPrefix(built.send.target, "/api/v2/issues/"), "/")
+				child := m.pathValue(built.send.target, "{key}")
 				w.holdParentArchitect(t, child, w.session)
 				return built
 			}
@@ -155,17 +166,6 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 			}
 		}
 	}
-	add(http.MethodGet+" "+liveSocketPattern, func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
-		return w.readsBuild(m, func(*testing.T) callerSend {
-			return callerSend{method: http.MethodGet, target: liveSocketPattern + "?" + contracts.LiveSocketWebBuildParam + "=dev"}
-		})
-	})
-	add(http.MethodGet+" "+documentSocketPath.Pattern(), func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
-		return w.readsBuild(m, func(*testing.T) callerSend {
-			return callerSend{method: http.MethodGet, target: strings.Replace(documentSocketPath.Pattern(), "{room}", w.drive.values["notes"], 1) +
-				"?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())}
-		})
-	})
 	mounted := map[string]bool{}
 	var missing []string
 	for _, mount := range mounts {
@@ -189,10 +189,10 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	return requests
 }
 
-func (w *callerWorld) receivingKey(t *testing.T) string {
+func receivingRequestKey(t *testing.T, served *server, prefix string) string {
 	t.Helper()
-	key := "caller-" + uuid.NewString()
-	body, stop := w.served.receiving.start(model.CanonicalLogin("alice"), key, io.NopCloser(strings.NewReader("arriving")), int64(len("arriving")))
+	key := prefix + uuid.NewString()
+	body, stop := served.receiving.start(model.CanonicalLogin("alice"), key, io.NopCloser(strings.NewReader("arriving")), int64(len("arriving")))
 	testcleanup.Add(t, stop)
 	if _, err := io.CopyN(io.Discard, body, 3); err != nil {
 		t.Fatalf("read the keyed body: %v", err)
@@ -207,12 +207,23 @@ func (w *callerWorld) holdParentArchitect(t *testing.T, child, session string) {
 	if err := w.database.Pool.QueryRow(ctx, `select parent_key from issues where key = $1`, child).Scan(&parent); err != nil {
 		t.Fatalf("read the parent of %s: %v", child, err)
 	}
-	if _, err := w.database.Pool.Exec(ctx, `
+	tx, err := w.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin replacing the architect holder of %s: %v", parent, err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `delete from issue_role_session_holders where issue_key = $1 and role = 'architect'`, parent); err != nil {
+		t.Fatalf("clear the architect holders of %s: %v", parent, err)
+	}
+	if _, err := tx.Exec(ctx, `
 		insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at, daemon_proven)
 		values ($1, 'architect', $2, $3, true, now(), true)
 		on conflict (issue_key, session) do update set role = excluded.role, claim = excluded.claim, works_step = true, daemon_proven = true
 	`, parent, session, claimTokenOf(parent, "architect")); err != nil {
 		t.Fatalf("hold the architect claim of %s for %s: %v", parent, session, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("replace the architect holder of %s: %v", parent, err)
 	}
 }
 

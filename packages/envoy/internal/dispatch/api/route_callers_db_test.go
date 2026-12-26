@@ -20,7 +20,7 @@ import (
 )
 
 func init() {
-	callerRuleChecks = &callerRuleCheck{decided: callerDecided, judge: callerJudge, finish: callerFinish,
+	callerRuleChecks = &callerRuleCheck{decided: callerDecided, judge: callerJudge, finish: callerListedChecksReached,
 		passes: []string{passGate, passMalformed, passRuleTable}}
 }
 
@@ -56,14 +56,15 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 			return decisionBeforeSight, want.reply().refusedAs(browser), true
 		}
 	case "personal-person", "personal-person-login", "personal-person-approve", "person-elsewhere":
-		daemon := rule.Kind == callerLegionDaemon || rule.Kind == callerRoleHolderDaemon
-		invalid := want.Status == http.StatusForbidden && want.Code == mount.codeName(apicode.ActorSessionMismatch)
-		missing := want.Status == http.StatusNotFound && want.Code == mount.codeName(apicode.IssueNotFound)
-		if browser, refused := mount.refusesAlicesBrowser(base); daemon && (missing || invalid) && refused {
-			if invalid {
-				return decisionBeforeActorCheck, want.reply().refusedAs(browser), true
-			}
-			return decisionDaemonPerson, want.reply().refusedAs(browser), true
+		decision := ""
+		switch {
+		case want.Status == http.StatusForbidden && want.Code == mount.codeName(apicode.ActorSessionMismatch):
+			decision = decisionBeforeActorCheck
+		case want.Status == http.StatusNotFound && want.Code == mount.codeName(apicode.IssueNotFound):
+			decision = decisionDaemonPerson
+		}
+		if browser, refused := mount.refusesAlicesBrowser(base); daemonRule(rule.Kind) && decision != "" && refused {
+			return decision, want.reply().refusedAs(browser), true
 		}
 	case "none-unkeyed":
 		if keyed, ok := base("none"); ok && keyed.Status == http.StatusUnauthorized && keyed.reply() != want.reply() {
@@ -149,7 +150,7 @@ func (w *callerWorld) credentialOf(t *testing.T, mount callerMount, kind capture
 	return credential
 }
 
-var limitedTokenRefusals = []apicode.Code{apicode.ReadOnlyToken, apicode.AsOfTokenNotServed, apicode.ResultsOnlyToken, apicode.ApproveOnlyToken}
+var limitedTokenRefusals = []apicode.Code{apicode.ReadOnlyToken, apicode.AsOfTokenNotServed, apicode.ResultsOnlyToken, apicode.ApproveOnlyToken, apicode.DeploysOnlyToken}
 
 func (mount callerMount) routerRefusal(reply callerReply, credential callerCredential) (string, bool) {
 	switch {
@@ -187,12 +188,6 @@ func (mount callerMount) refusedByRule(reply callerReply, credential callerCrede
 	case reply.status != http.StatusForbidden:
 		return "", false
 	}
-	if code := rule.refusalCode(); !code.IsZero() && reply.code == mount.codeName(code) {
-		if credential.admission == callerAdmits {
-			return "", false
-		}
-		return "the caller rule, its own 403 " + reply.code, true
-	}
 	switch {
 	case reply.code == mount.codeName(apicode.OAuthScopeRequired) && rule.alternative() == controllerRule && credential.session:
 		return "the caller rule's controller gate, 403 " + reply.code + " of a scope it needs", true
@@ -205,9 +200,19 @@ func (mount callerMount) refusedByRule(reply callerReply, credential callerCrede
 	case reply.code == mount.codeName(apicode.SessionScope) && rule.Kind == callerOwnSession:
 		return "the caller rule, 403 " + reply.code, false
 	}
+	if code := rule.refusalCode(); !code.IsZero() && reply.code == mount.codeName(code) {
+		if credential.admission == callerAdmits {
+			return "", false
+		}
+		return "the caller rule, its own 403 " + reply.code, true
+	}
 	if reply.code == mount.codeName(apicode.OAuthScopeRequired) && rule.Kind == callerPersonalCredential &&
 		reply.challenge == insufficientScopeChallenge(model.ScopePerson) && credential.admission != callerAdmits {
 		return "the caller rule, 403 " + reply.code + " of the person scope its late part needs", true
+	}
+	if reply.code == mount.codeName(apicode.IssueCreateScopeRequired) && rule.Kind == callerProjectDaemon &&
+		reply.challenge == insufficientScopeChallenge(model.ScopeIssueCreate) && credential.admission != callerAdmits {
+		return "the caller rule, 403 " + reply.code + " of the issue-create scope its late part needs", true
 	}
 	return "", false
 }
@@ -335,12 +340,12 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 			return
 		}
 		if entry, check, listed := mount.handlerCheck(want); listed {
-			run.reach(entry)
 			if admitted := check.admit(t, vary); !admitted.succeeded() {
 				run.fail(passGate, "%s: the base answered %s, which %s gives, and on a server whose state it admits it is answered %s, want a 2xx",
 					where, want, check.check, admitted)
 				return
 			}
+			run.reach(entry)
 			run.count(passGate, "a decided check of the server's own state, answered a 2xx once that state admits the caller, "+check.check)
 			return
 		}
@@ -483,17 +488,21 @@ type callerProbedDocuments struct {
 
 func (d callerProbedDocuments) ServeHTTP(w http.ResponseWriter, r *http.Request) { d.serve(w, r) }
 
-func callerFinish(run *callerRun) {
-	callerListedChecksReached(run)
+func daemonRule(kind callerKind) bool {
+	return kind == callerLegionDaemon || kind == callerRoleHolderDaemon
+}
+
+func TestCallerDaemonMountsMatchRouteRules(t *testing.T) {
+	t.Parallel()
 	var daemon []string
-	for _, route := range (&server{}).routes() {
-		if kind := route.Caller.Kind; kind == callerLegionDaemon || kind == callerRoleHolderDaemon {
-			daemon = append(daemon, route.Method+" "+route.Pattern)
+	for _, mount := range callerMounts(t) {
+		if daemonRule(mount.rule().Kind) {
+			daemon = append(daemon, mount.name())
 		}
 	}
 	slices.Sort(daemon)
 	if listed := slices.Sorted(slices.Values(callerDaemonMounts)); !slices.Equal(listed, daemon) {
-		run.fail(passRuleTable, "callerDaemonMounts names %v, and the routes whose rule is a Legion daemon's are %v", listed, daemon)
+		t.Errorf("callerDaemonMounts names %v, and the routes whose rule is a Legion daemon's are %v", listed, daemon)
 	}
 }
 

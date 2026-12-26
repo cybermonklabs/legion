@@ -9,7 +9,7 @@ var _ = declareRoute(routeDecl{
 	Pattern: "/api/v1/issues/{key}/results/dry-run",
 	Caller:  callerRule{Kind: callerSignedIn},
 	Sight:   sightPath,
-	Description: "The dry run of a result's record: the record's body, refused as the record refuses it before it writes (400 RESULT_INPUT, 400 RESULT_CONTRADICTS, 400 UNKNOWN_CHECK, 409 CHECK_AMBIGUOUS, 409 CHECK_PROVED_BY_CI, 400 RESULT_COMMIT_UNKNOWN, 502 GITHUB_UNREADABLE, 400 NEGATIVE_CONTROL_REQUIRED), and otherwise answered {line}, the result line the record would answer, with nothing recorded and no event appended. " + resultLineMarksText + " A closed issue, a screenshot and a check reworded while the record writes are refused by the record alone. " +
+	Description: "The dry run of a result's record: the record's body, refused as the record refuses it before it writes (400 RESULT_INPUT, 400 RESULT_CONTRADICTS, 400 UNKNOWN_CHECK, 409 CHECK_AMBIGUOUS, 409 CHECK_PROVED_BY_CI, 400 RESULT_COMMIT_UNKNOWN, 502 GITHUB_UNREADABLE, 400 NEGATIVE_CONTROL_REQUIRED), and otherwise answered {line}, the result line the record would answer, with nothing recorded and no event appended. " + resultLineMarksText + " The dry run does not test the record's write-time guards for a closed issue, a screenshot, or a check reworded during the write. " +
 		"Only a before_merge pass with an absent, empty or whitespace-only negative_control returns 400 NEGATIVE_CONTROL_REQUIRED. " +
 		"The dry run checks this after resolving the check. The record checks it after the closed-issue refusal." +
 		"\n\n" +

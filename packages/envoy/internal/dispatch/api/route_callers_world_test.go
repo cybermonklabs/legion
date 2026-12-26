@@ -83,7 +83,8 @@ func (s callerServer) projectsSetting() string {
 }
 
 func (s callerServer) sends(mount callerMount) bool {
-	return mount.hook == s.hooks && (!s.issueCreateScope || slices.Contains(callerIssueCreateMounts, mount.name()))
+	return mount.hook == s.hooks && (!s.issueCreateScope || slices.Contains(callerIssueCreateMounts, mount.name()) ||
+		mount.name() == "POST /api/v2/projects/{key}/legion-outages")
 }
 
 func (s callerServer) String() string {
@@ -578,14 +579,19 @@ func (w *callerWorld) sessionToken(session, scope string, projects []string) str
 	})
 }
 
+func (w *callerWorld) personSessionToken(session, person string, projects []string, personPod bool) string {
+	return w.says(ciphertoken.Introspection{
+		Active: true, Session: session, Person: person, ProjectScope: ciphertoken.ProjectScopePerson, Projects: projects,
+		Scope: "dispatch.write", PersonPod: personPod, ExpiresAt: time.Now().Add(pastTheRun).Unix(),
+		ClientID: ciphertoken.ExchangeClientID, Thumbprint: w.key.jkt,
+	})
+}
+
 func (w *callerWorld) sessionCaller(session string, target callerTarget) string {
 	if !target.person {
 		return w.sessionToken(session, "dispatch.write", []string{target.project})
 	}
-	return w.says(ciphertoken.Introspection{
-		Active: true, Session: session, Person: "alice", ProjectScope: ciphertoken.ProjectScopePerson, Projects: target.projects,
-		Scope: "dispatch.write", ExpiresAt: time.Now().Add(pastTheRun).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: w.key.jkt,
-	})
+	return w.personSessionToken(session, "alice", target.projects, false)
 }
 
 func (w *callerWorld) says(answer ciphertoken.Introspection) string {

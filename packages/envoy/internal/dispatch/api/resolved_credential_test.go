@@ -204,7 +204,9 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 			},
 			func() *http.Request { return presented(namedToken, http.MethodPost, "/api/v1/widgets") }},
 		{"the sign-in check of a write, for a machine's broker token that names a service and no person",
-			func(next http.HandlerFunc) http.HandlerFunc { return served.writeNeedsASignedInPerson(next) },
+			func(next http.HandlerFunc) http.HandlerFunc {
+				return served.writeNeedsASignedInPerson(apiRoute{}, next)
+			},
 			func() *http.Request { return presented(machineToken, http.MethodPost, "/api/v1/widgets") }},
 		{"the sight gate of a project's write, for a broker token that names one project",
 			func(next http.HandlerFunc) http.HandlerFunc {

@@ -331,7 +331,10 @@ func callerPathSessionRule(_ *callerWorld, mount callerMount, call callerCall) c
 			return callerRefusesLate
 		}
 	}
-	writer, ok := call.writer()
+	writer, ok := call.proves(), true
+	if writer == "" {
+		writer, ok = call.writer()
+	}
 	path := call.path["session_id"]
 	if mount.rule().Kind == callerFollower {
 		path = strings.TrimSpace(path)

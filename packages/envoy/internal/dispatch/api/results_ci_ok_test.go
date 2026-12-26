@@ -40,7 +40,7 @@ func ciOKCheckOf(issue, ciCheck string) displaymodel.CheckBlock {
 func ciOKDerived(t *testing.T, served *server, issue string, check displaymodel.CheckBlock) displaymodel.CheckBlock {
 	t.Helper()
 	checks := []displaymodel.CheckBlock{check}
-	reader := newComparisonReader(t.Context(), served, noCommitNamed, false, map[string]repositoryAnswer{})
+	reader := newComparisonReader(served, noCommitNamed, false, map[string]repositoryAnswer{})
 	reader.learn(t.Context(), checks)
 	if _, err := served.deriveCIResults(t.Context(), reader, issue, checks, nil); err != nil {
 		t.Fatalf("derive the CI results of %s: %v", issue, err)

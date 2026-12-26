@@ -47,5 +47,8 @@ func (s *server) mount(next http.HandlerFunc) http.HandlerFunc {
 func refusesRunGrant(s *server, r *http.Request) bool {
 	caller, _ := admittedCallerOf(r)
 	_, err := s.goingGrantOf(r, caller)
+	if err == nil {
+		_, err = s.keepGoingReview(r, caller)
+	}
 	return err != nil
 }

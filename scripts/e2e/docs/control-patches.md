@@ -40,7 +40,15 @@ Analysis refuses one whose tags, services or env differ from the test it runs; t
 | | `remove-issue` | `//packages/envoy/internal/dispatch/pmdoc:control_composed_workflows_remove_issue` |
 | | `v87-drop-owner-hint` | `//packages/daemon/internal/prompts:control_composed_workflows_v87_drop_owner_hint` |
 
-The patches that mutate `packages/envoy/internal/dispatch/api` have no control test: `edit-drops`, `mint-authority`, `p0`, `read-beside` and `read-only` of `issue-create-clients.sh`, `no-person`, `other-project`, `owner` and `v1-only` of `issue-create-receiver.sh`, of which `issue-create-scope.sh` applies `other-project` and `v1-only` too, and `no-refusal` and `skip-v1` of `issue-create-scope.sh`.
-Only their drivers apply them, when they run.
+## The controls without a test
 
-Six other patches under those directories have no control test: `settings-drops` and `signin-scopes` of `issue-create-clients.sh` and `send-order-case1` and `send-order-case3` of `live-conversation.ts`, which their drivers apply when they run; `hook-prompt-two-builds-legacy.patch`, which applies only to the archived base tree; and `daemon-go-job-planted.patch`, which only adds two test files, so only a new file of one of those names stops it applying, and `go_control_test` refuses a patch that adds files.
+Only their drivers apply these patches when they run:
+
+| Driver | Controls without a control test |
+| --- | --- |
+| `issue-create-clients.sh` | `edit-drops`, `mint-authority`, `p0`, `read-beside`, `read-only`, `settings-drops`, `signin-scopes` |
+| `issue-create-receiver.sh` | `no-person`, `other-project`, `owner`, `v1-only` |
+| `issue-create-scope.sh` | The receiver's `other-project` and `v1-only`, and `no-refusal`, `skip-v1` |
+| `live-conversation.ts` | `send-order-case1`, `send-order-case3` |
+| `hook-prompt-two-builds.sh` | `hook-prompt-two-builds-legacy.patch`, which applies only to the archived base tree |
+| `daemon-go-job.sh` | `daemon-go-job-planted.patch`, which adds two test files: only a new file of one of those names stops it applying, and `go_control_test` refuses a patch that adds files |

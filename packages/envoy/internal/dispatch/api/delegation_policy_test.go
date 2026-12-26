@@ -92,14 +92,6 @@ func delegationInventoryProbe(t *testing.T, caller *brokerCaller, route apiRoute
 	return request
 }
 
-func callerRefusesEveryToken(rule callerRule) bool {
-	switch rule.Kind {
-	case callerBrowser, callerBrowserSignIn, callerSignInPerson, callerSignInApprove:
-		return true
-	}
-	return false
-}
-
 func TestDelegationPolicyInventory(t *testing.T) {
 	t.Parallel()
 	listenerURL, sends := delegationListener(t, nil)
@@ -139,7 +131,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 		name := route.Method + " " + route.Pattern
 		t.Run(name, func(t *testing.T) {
 			admitted := route.CallerIntrospection || delegationInventoryRead(route) || delegationComputationRows[name] || delegationOperationRows[name]
-			refusesTokens := admitted && callerRefusesEveryToken(route.Caller)
+			refusesTokens := false
 			key := fmt.Sprintf("delegation-inventory-%d", index)
 			beforeKeys := delegationKeyCount(t, rig.database, key)
 			ran := 0
@@ -149,6 +141,8 @@ func TestDelegationPolicyInventory(t *testing.T) {
 				w.WriteHeader(http.StatusNoContent)
 			}
 			switch route.Caller.Kind {
+			case callerBrowser, callerBrowserSignIn:
+				refusesTokens = admitted
 			case callerProjectRepositoryReader, callerServiceAlone, callerUnscoped, callerExclusionRosterReader,
 				callerAccessAccount, callerSessionMoveConsumer, callerBoxSession, callerProvenSession, callerPrivacyStore:
 				if admitted {

@@ -250,8 +250,9 @@ var callerHandlerChecks = []callerHandlerCheck{
 		why:    "the proven-session rule admits every proven session's broker token, and only the approval's transaction reads, under the locks of the child and its parent, which sessions the Legion daemon published as the parent's architect",
 		mounts: []string{"POST /api/v2/issues/{key}/parent-approvals"},
 		admit: func(t *testing.T, v callerVary) callerReply {
-			v.w.holdParentArchitect(t, v.mount.pathValue(v.built.send.target, "{key}"), v.credentialActor(t, v.built).ID)
-			return v.send(t, v.built.send.rekeyed(), v.built.target)
+			built := v.fresh(t)
+			v.w.holdParentArchitect(t, v.mount.pathValue(built.send.target, "{key}"), v.credentialActor(t, built).ID)
+			return v.send(t, built.send, built.target)
 		}},
 	{code: apicode.BrowserSignInRequired, check: "the handler's check of the deployment's sign-in (github_account.go)",
 		why:    "the browser rule admits any person at a browser, and the handler alone reads whether the deployment's sign-in holds a verified principal for that browser",
@@ -307,6 +308,16 @@ var callerHandlerChecks = []callerHandlerCheck{
 			}
 			v.exec(t, `update projects set owner = $2 where key = $1`, key, login)
 			defer v.exec(t, `update projects set owner = $2 where key = $1`, key, owner)
+			return v.send(t, v.built.send.rekeyed(), v.built.target)
+		}},
+	{code: apicode.IssueCreateScopeRequired, check: "the outage join's hold of an opening issue to DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS (outageIssueGranted)",
+		why:    "the project-daemon rule admits the project's proven daemon, and the outage handler alone reads whether the deployment grants that project an outage issue when the join opens one",
+		mounts: []string{"POST /api/v2/projects/{key}/legion-outages"},
+		admit: func(t *testing.T, v callerVary) callerReply {
+			key := v.mount.pathValue(v.built.send.target, "{key}")
+			prior := v.w.served.deps.OutageIssueProjects
+			v.w.served.deps.OutageIssueProjects = append(slices.Clone(prior), key)
+			defer func() { v.w.served.deps.OutageIssueProjects = prior }()
 			return v.send(t, v.built.send.rekeyed(), v.built.target)
 		}},
 }
@@ -468,31 +479,6 @@ func (mount callerMount) segmentBefore(wildcard string) string {
 		return segments[at-1]
 	}
 	return ""
-}
-
-func (mount callerMount) pathValue(target, wildcard string) string {
-	return mount.pathValues(target)[strings.Trim(wildcard, "{}")]
-}
-
-func (mount callerMount) pathValues(target string) map[string]string {
-	path, _, _ := strings.Cut(target, "?")
-	values := strings.Split(path, "/")
-	named := map[string]string{}
-	for at, segment := range strings.Split(mount.pattern, "/") {
-		name, wildcard := strings.CutPrefix(segment, "{")
-		if !wildcard || at >= len(values) {
-			continue
-		}
-		name = strings.TrimSuffix(name, "}")
-		value := values[at]
-		if rest, ok := strings.CutSuffix(name, "..."); ok {
-			name, value = rest, strings.Join(values[at:], "/")
-		}
-		if unescaped, err := url.PathUnescape(value); err == nil {
-			named[name] = unescaped
-		}
-	}
-	return named
 }
 
 func callerBodyEdited(t *testing.T, send callerSend, edit func(body map[string]any)) callerSend {

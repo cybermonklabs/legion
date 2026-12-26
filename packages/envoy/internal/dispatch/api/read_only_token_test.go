@@ -75,6 +75,11 @@ func notTheGatesRefusal(response *httptest.ResponseRecorder, code, cut string) s
 	return ""
 }
 
+func notTheCallerRulesRefusal(response *httptest.ResponseRecorder, route apiRoute) string {
+	code, _ := renderCode(route.Version, route.Caller.refusalCode(), 0)
+	return notTheGatesRefusal(response, code, "")
+}
+
 func readOnlyTable() []apiRoute {
 	return (&server{deps: Deps{TestHooksEnabled: true}}).routes()
 }
@@ -293,10 +298,12 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 						token.name, name, ran, response.Code, response.Body.String(), readWalkScopeCode)
 				}
 			case readWalkRuleRefusal:
-				if refusal := gateRefusalOf(response); ran != 0 || response.Code != http.StatusForbidden || !answersCode(refusal.Code, route.Caller.refusalCode()) ||
-					response.Header().Get("WWW-Authenticate") != "" {
-					t.Errorf("%s: %s ran its handler %d times and answered %d %s (challenge %q), want its caller rule's 403 %s with no challenge and no handler",
-						token.name, name, ran, response.Code, response.Body.String(), response.Header().Get("WWW-Authenticate"), route.Caller.refusalCode())
+				if ran != 0 {
+					t.Errorf("%s: %s ran its handler %d times, want none", token.name, name, ran)
+				}
+				if why := notTheCallerRulesRefusal(response, route); why != "" {
+					t.Errorf("%s: %s %s, want its caller rule's 403 %s with no challenge",
+						token.name, name, why, route.Caller.refusalCode())
 				}
 			default:
 				if ran != 0 {

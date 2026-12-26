@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -76,6 +77,39 @@ func deployRepository(value string) (string, error) {
 	return strings.ToLower(owner + "/" + repo), nil
 }
 
+type deployRecorderRow struct{ repo, program string }
+type deployRecorderOwner struct{ service, session string }
+
+// DeployRecorderRows names the one verified workflow and session allowed to write each row.
+// Its zero value grants nothing.
+type DeployRecorderRows map[deployRecorderRow]deployRecorderOwner
+
+// ParseDeployRecorderRows parses whitespace-separated SERVICE=SESSION=REPO=PROGRAM entries.
+func ParseDeployRecorderRows(value string) (DeployRecorderRows, error) {
+	rows := make(DeployRecorderRows)
+	for i, entry := range strings.Fields(value) {
+		fields := strings.Split(entry, "=")
+		if len(fields) != 4 || fields[0] == "" || fields[1] == "" {
+			return nil, fmt.Errorf("entry %d must be SERVICE=SESSION=REPO=PROGRAM", i+1)
+		}
+		repo, err := deployRepository(fields[2])
+		if err != nil || !deployProgram.MatchString(fields[3]) {
+			return nil, fmt.Errorf("entry %d must name a valid repository and program", i+1)
+		}
+		row := deployRecorderRow{repo, fields[3]}
+		if _, exists := rows[row]; exists {
+			return nil, fmt.Errorf("entry %d repeats a deploy row", i+1)
+		}
+		rows[row] = deployRecorderOwner{fields[0], fields[1]}
+	}
+	return rows, nil
+}
+
+func (rows DeployRecorderRows) allows(actor model.Actor, repo, program string) bool {
+	owner, ok := rows[deployRecorderRow{repo, program}]
+	return ok && actor.Proven && actor.Service != nil && *actor.Service == owner.service && actor.ID == owner.session
+}
+
 func (s *server) createDeploy(w http.ResponseWriter, r *http.Request) {
 	actor, _, ok := s.admittedCaller(w, r)
 	if !ok {
@@ -122,6 +156,9 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	}
 	if !deployProgram.MatchString(input.Program) || !commitid.Valid(input.Commit) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "program must be 1 to 64 lowercase letters, digits or hyphens, and commit must be "+commitid.Words)
+	}
+	if actor.Credential != nil && actor.Credential.DeploysOnly && !s.deps.DeployRecorderRows.allows(actor, repo, input.Program) {
+		return displaymodel.Deploy{}, false, errorf(apicode.DeploysOnlyToken, "the deploy token cannot record this repository and program")
 	}
 	if input.Generation != nil && !validDeployGeneration(*input.Generation) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "generation must be an integer of 1 or more")

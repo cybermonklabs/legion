@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -101,7 +102,12 @@ func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.Han
 		if follower {
 			path = strings.TrimSpace(path)
 		}
-		if acting, err := bearerSessionActor(r, caller, supplied); err == nil && acting.ID != path {
+		acting := caller
+		var err error
+		if !credentialProvesSession(caller) {
+			acting, err = bearerSessionActor(r, caller, supplied)
+		}
+		if err == nil && acting.ID != path {
 			s.refuseCaller(w, r, rule)
 			return
 		}
@@ -134,11 +140,25 @@ func (s *server) gateProjectDaemon(route apiRoute, next http.HandlerFunc) http.H
 			return
 		}
 		key := r.PathValue(keyPath)
+		provenDaemon := writer.provesProjectDaemon(key)
+		if s.deps.IssueCreateScope && !provenDaemon {
+			decoded, ok := decodedV2(r)
+			if !ok || !decoded.bodyRead {
+				s.writeHandlerError(w, r, fmt.Errorf("project-daemon caller gate reached without a decoded body"))
+				return
+			}
+			if input, ok := decoded.body.(legionOutageInput); ok && input.Action == "join" {
+				if err := refuseIssueCreateWithoutScope(true, writer, key, false, false, false); err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+			}
+		}
 		switch covers := writer.callerProject; {
 		case covers != "" && covers != key:
 			s.writeHandlerError(w, r, outsideProjectScopeError(covers))
 			return
-		case !writer.provesProjectDaemon(key):
+		case !provenDaemon:
 			s.refuseCaller(w, r, rule)
 			return
 		}

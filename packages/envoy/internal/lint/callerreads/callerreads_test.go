@@ -8,12 +8,13 @@ import (
 
 var (
 	testAllowed = []Entry{
-		{Function: "server.optionalActor", CalledBy: []string{"server.gateCaller"}, Reason: "the resolution itself"},
-		{Function: "server.signInLogin", CalledBy: []string{"server.optionalActor", "server.wrappedLogin", "server.vouchedLogin"}, Reason: "reads the sign-in through the identity resolver"},
+		{Function: "server.optionalActor", CalledBy: []string{"server.gateCaller"}, Reads: []string{"resolvedCallerKey"}, Reason: "the resolution itself"},
+		{Function: "server.signInLogin", CalledBy: []string{"server.optionalActor", "server.wrappedLogin", "server.vouchedLogin"}, Reads: []string{"Deps.Identity"}, Reason: "reads the sign-in through the identity resolver"},
 		{Function: "server.gateCaller", CalledBy: []string{"server.mount"}, Reason: "the caller gate"},
 		{Function: "server.wrappedLogin", CalledBy: []string{"server.gateCaller"}, Reason: "a part of the gate that reads the sign-in"},
 		{Function: "server.principalOf", CalledBy: []string{"server.gateCaller"}, Reads: []string{"Deps.Identity"}, Reason: "the one read of the principal"},
-		{Function: "server.goingGrantOf", CalledBy: []string{"refusesRunGrant"}, Reason: "the run grant's decision, which the gate calls"},
+		{Function: "server.goingGrantOf", CalledBy: []string{"refusesRunGrant", "server.keepGoingReview"}, Reads: []string{"Deps.Identity"}, Reason: "the run grant's decision, which the gate calls"},
+		{Function: "server.keepGoingReview", CalledBy: []string{"refusesRunGrant"}, Reason: "checks the stored grant through its permitted reader"},
 	}
 	testExempt = []Entry{
 		{Function: "server.mount", Reason: "mounts the gate"},

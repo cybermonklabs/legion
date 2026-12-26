@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -182,7 +183,7 @@ func callerTableOf(rows []callerAnswer) callerAnswers {
 		}
 		byMount[name][row.Caller] = row.reply().String()
 	}
-	table := callerAnswers{BaseCommit: callerAnswersBaseCommit, Command: callerAnswersCommand, Callers: callerEntries()}
+	table := callerAnswers{Command: callerAnswersCommand, Callers: callerEntries()}
 	for _, name := range slices.SortedFunc(maps.Keys(byMount), func(a, b [5]string) int { return slices.Compare(a[:], b[:]) }) {
 		table.Mounts = append(table.Mounts, callerMountAnswers{
 			Pattern: name[0], Method: name[1], Hooks: name[2], IssueCreateScope: name[3], Projects: name[4], Answers: byMount[name],
@@ -225,6 +226,11 @@ func callerEntries() []callerEntry {
 
 func (table callerAnswers) write(t *testing.T) {
 	t.Helper()
+	head, err := exec.CommandContext(t.Context(), "git", "rev-parse", "--verify", "HEAD^{commit}").CombinedOutput()
+	if err != nil {
+		t.Fatalf("resolve the capture checkout's HEAD: %v: %s", err, head)
+	}
+	table.BaseCommit = strings.TrimSpace(string(head))
 	line := func(value any) []byte {
 		var encoded bytes.Buffer
 		encoder := json.NewEncoder(&encoded)

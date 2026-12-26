@@ -30,8 +30,10 @@ body: |-
   that holds `person` or `issue-create` (an issue's create, which still holds a credential that
   holds `issue-create` alone and names one project to that project). The server refuses to start
   with a route or socket that declares no rule. The caller-read analyzer runs in non-race Bazel
-  builds and in the supplemental code-rule checks. The route indexes and the OpenAPI documents
-  give each route the same `auth` and `scopes` as before. A caller refused in the early part
+  builds and in the supplemental code-rule checks; call-only entries permit no direct verifier
+  or caller-context read. Follower and subscription-removal rules compare a credential's proved
+  session with the path independently of the body's actor, before claiming or replaying a key.
+  The route indexes and the OpenAPI documents give each route the same `auth` and `scopes` as before. A caller refused in the early part
   gets that refusal before the as_of check, the query and body decoders, the id resolver and the
   sight check, so a restricted member or a reader who does not see the row a path names gets the
   rule's refusal where Dispatch answered 404 or `403 RESTRICTED_MEMBER` first; on a project's

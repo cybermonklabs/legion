@@ -383,8 +383,17 @@ func addressesOneSession(route apiRoute) bool {
 	return route.Scope == scopeSession && route.SessionPath != ""
 }
 
-func (s *server) writeNeedsASignedInPerson(handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) writeNeedsASignedInPerson(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	deploysScope := route.DeploysScope
 	return func(w http.ResponseWriter, r *http.Request) {
+		caller, _, ok := s.admittedCaller(w, r)
+		if !ok {
+			return
+		}
+		if !deploysScope && caller.Credential != nil && caller.Credential.DeploysOnly {
+			writeError(w, r, apicode.DeploysOnlyToken, s.deploysRefusal)
+			return
+		}
 		service, required, err := s.signInRequired(r)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -412,7 +421,7 @@ func (s *server) signInRequired(r *http.Request) (string, bool, error) {
 	return *actor.Service, true, nil
 }
 
-var writingServiceScopes = []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePublic}
+var writingServiceScopes = []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePublic, ciphertoken.ProjectScopeDeploys}
 
 func writesAsItsService(credential *model.Credential) bool {
 	return credential != nil && slices.Contains(writingServiceScopes, credential.ProjectScope)

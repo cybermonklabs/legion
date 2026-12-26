@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -18,6 +19,225 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T) {
+	t.Parallel()
+	envoyURL, listener := newFakeListener(t, nil, nil)
+	rig := newBrokerTokenRigOn(t, testServerOptions{envoyURL: envoyURL})
+	issue := createInteractionIssue(t, rig.handler, brokerTestProject, "Follower caller boundary", "# Spec")
+	askID := openAskAs(t, rig.handler, issue.Key, "session-asker", "Ship it?")
+	comment := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "A thread to follow.",
+	}, brokerTestPerson)
+	if comment.Code != http.StatusCreated {
+		t.Fatalf("create comment: status=%d body=%s", comment.Code, comment.Body.String())
+	}
+	commentID := decodeBody[struct {
+		ID string `json:"id"`
+	}](t, comment).ID
+	document := createProjectDocument(t, rig.handler, brokerTestProject, "Follower notes", "# Notes")
+	const sessionA, sessionB = "session-follower-a", "session-follower-b"
+	callerA, callerB := newBrokerCaller(t), newBrokerCaller(t)
+	answerA, answerB := liveNamedToken(callerA.jkt), liveNamedToken(callerB.jkt)
+	answerA.Session, answerB.Session = sessionA, sessionB
+	rig.broker.Says("follower-a", answerA)
+	rig.broker.Says("follower-b", answerB)
+	body := map[string]any{"actor": map[string]string{"kind": "session", "id": sessionB}}
+	for _, route := range []struct {
+		name, method, target, event, code string
+		status                            int
+	}{
+		{"ask-v1-follow", http.MethodPut, "/api/v1/asks/" + askID + "/followers/" + sessionB, "ask.follower_added", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
+		{"ask-v1-unfollow", http.MethodDelete, "/api/v1/asks/" + askID + "/followers/" + sessionB, "ask.follower_removed", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
+		{"ask-v2-follow", http.MethodPut, "/api/v2/asks/" + askID + "/followers/" + sessionB, "ask.follower_added", "FOLLOWER_FORBIDDEN", http.StatusOK},
+		{"ask-v2-unfollow", http.MethodDelete, "/api/v2/asks/" + askID + "/followers/" + sessionB, "ask.follower_removed", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
+		{"thread-follow", http.MethodPut, "/api/v1/comments/" + commentID + "/followers/" + sessionB, "thread.follower_added", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
+		{"thread-unfollow", http.MethodDelete, "/api/v1/comments/" + commentID + "/followers/" + sessionB, "thread.follower_removed", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
+		{"issue-v1-unsubscribe", http.MethodDelete, "/api/v1/issues/" + issue.Key + "/subscribers/" + sessionB, "subscription.removed", "OAUTH_SCOPE_REQUIRED", http.StatusNoContent},
+		{"issue-v2-unsubscribe", http.MethodDelete, "/api/v2/issues/" + issue.Key + "/subscribers/" + sessionB, "subscription.removed", "OAUTH_SCOPE_REQUIRED", http.StatusNoContent},
+		{"document-v1-unsubscribe", http.MethodDelete, "/api/v1/artifacts/" + document.ID + "/subscribers/" + sessionB, "subscription.removed", "OAUTH_SCOPE_REQUIRED", http.StatusNoContent},
+		{"document-v2-unsubscribe", http.MethodDelete, "/api/v2/artifacts/" + document.ID + "/subscribers/" + sessionB, "subscription.removed", "OAUTH_SCOPE_REQUIRED", http.StatusNoContent},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			listener.mu.Lock()
+			listener.interests[sessionB] = []string{
+				issueSubscriberBase(issue.Key) + ".>",
+				documentSubscriberBase(document.Project, document.Slug) + ".>",
+			}
+			listener.mu.Unlock()
+			send := func(caller *brokerCaller, token, key string) *httptest.ResponseRecorder {
+				request := caller.presenting(t, route.method, route.target, token, body)
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				return rig.serve(request)
+			}
+			events := func() int64 {
+				return countRows(t, rig.database, `
+					select count(*) from events
+					where type = $1 and payload->>'session_id' = $2
+					  and actor->>'kind' = 'session' and actor->>'id' = $2
+				`, route.event, sessionB)
+			}
+			refused := func(when string, response *httptest.ResponseRecorder) {
+				t.Helper()
+				var answer refusalAnswer
+				err := json.Unmarshal(response.Body.Bytes(), &answer)
+				if response.Code != http.StatusForbidden || err != nil || answer.Code != route.code {
+					t.Errorf("%s: status=%d body=%s, want 403 %s", when, response.Code, response.Body.String(), route.code)
+				}
+				if echo, replay := response.Header().Get(contracts.IdempotencyKeyHeader), response.Header().Get(contracts.IdempotencyReplayedHeader); echo != "" || replay != "" {
+					t.Errorf("%s: key=%q replay=%q, want no key or replay header", when, echo, replay)
+				}
+			}
+			before := events()
+			freshKey := route.name + "-fresh"
+			refused("another proved session with a fresh key", send(callerA, "follower-a", freshKey))
+			if rows := countRows(t, rig.database, `select count(*) from request_keys where idempotency_key = $1`, freshKey); rows != 0 {
+				t.Errorf("another proved session's fresh key stored %d rows, want none", rows)
+			}
+			if after := events(); after != before {
+				t.Errorf("the fresh-key refusal left %d matching events, want %d", after, before)
+			}
+
+			heldKey := route.name + "-held"
+			success := send(callerB, "follower-b", heldKey)
+			if success.Code != route.status || replayed(success) || success.Header().Get(contracts.IdempotencyKeyHeader) != heldKey {
+				t.Fatalf("the path's proved session: status=%d headers=%v body=%s, want a new %d answer naming its key",
+					success.Code, success.Header(), success.Body.String(), route.status)
+			}
+			if rows := countRows(t, rig.database, `
+				select count(*) from request_keys where login = $1 and idempotency_key = $2 and status = $3
+			`, brokerTestPerson, heldKey, route.status); rows != 1 {
+				t.Fatalf("the path's session stored %d successful keys for its owner, want one", rows)
+			}
+			if after := events(); after != before+1 {
+				t.Fatalf("the path's session left %d matching events, want %d", after, before+1)
+			}
+			if route.status == http.StatusOK {
+				if follower := decodeBody[model.AskFollower](t, success); follower.SessionID != sessionB || follower.Since.IsZero() {
+					t.Fatalf("the saved success = %+v, want the path's persisted follower", follower)
+				}
+			}
+			wrong := send(callerA, "follower-a", heldKey)
+			refused("another proved session with its owner's held key", wrong)
+			if success.Body.Len() > 0 && wrong.Body.String() == success.Body.String() {
+				t.Error("another proved session received the saved success body")
+			}
+			if after := events(); after != before+1 {
+				t.Errorf("the held-key refusal left %d matching events, want %d", after, before+1)
+			}
+			again := send(callerB, "follower-b", heldKey)
+			if again.Code != success.Code || !replayed(again) || again.Body.String() != success.Body.String() {
+				t.Errorf("the admitted session's saved success changed: status=%d replay=%t body=%s, want %d %s",
+					again.Code, replayed(again), again.Body.String(), success.Code, success.Body.String())
+			}
+			if rows := countRows(t, rig.database, `select count(*) from request_keys where idempotency_key = $1`, heldKey); rows != 1 {
+				t.Errorf("the held key has %d rows, want only the admitted session's answer", rows)
+			}
+		})
+	}
+}
+
+func TestFollowerCallerRulePreservesActorBoundaries(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	issue := createInteractionIssue(t, rig.handler, brokerTestProject, "Follower actor boundary", "# Spec")
+	askID := openAskAs(t, rig.handler, issue.Key, "session-asker", "Ship it?")
+	const session = "session-follower"
+	caller := newBrokerCaller(t)
+	narrow, person := liveNamedToken(caller.jkt), personScopedTokenAnswer(caller.jkt)
+	narrow.Session, person.Session = session, "session-person"
+	rig.broker.Says("follower", narrow)
+	rig.broker.Says("person-follower", person)
+	for _, tc := range []struct {
+		name, token, path, named, code string
+		status                         int
+		stored                         bool
+	}{
+		{"own-session", "follower", session, "", "", http.StatusOK, true},
+		{"trimmed-path", "follower", "%20" + session + "%20", "", "", http.StatusOK, true},
+		{"own-session-body-mismatch", "follower", session, "session-other", "ACTOR_SESSION_MISMATCH", http.StatusForbidden, true},
+		{"person-other-session", "person-follower", session, session, "", http.StatusOK, true},
+		{"unproved-own-body", "agent-token", session, session, "", http.StatusOK, true},
+		{"unproved-other-body", "agent-token", session, "session-other", "FOLLOWER_FORBIDDEN", http.StatusForbidden, false},
+		{"unproved-missing-body-actor", "agent-token", session, "", "ACTOR_KIND", http.StatusBadRequest, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := map[string]any{}
+			if tc.named != "" {
+				body["actor"] = map[string]string{"kind": "session", "id": tc.named}
+			}
+			target := "/api/v2/asks/" + askID + "/followers/" + tc.path
+			send := func() *httptest.ResponseRecorder {
+				var request *http.Request
+				if tc.token == "agent-token" {
+					request = brokerRequest(t, http.MethodPut, target, body, "Bearer agent-token", "")
+				} else {
+					request = caller.presenting(t, http.MethodPut, target, tc.token, body)
+				}
+				request.Header.Set(contracts.IdempotencyKeyHeader, tc.name)
+				return rig.serve(request)
+			}
+			response := send()
+			if response.Code != tc.status {
+				t.Fatalf("status=%d body=%s, want %d", response.Code, response.Body.String(), tc.status)
+			}
+			if tc.code != "" {
+				if code, _ := refusalOf(t, response); code != tc.code {
+					t.Fatalf("refusal=%s body=%s, want %s", code, response.Body.String(), tc.code)
+				}
+			} else if follower := decodeBody[model.AskFollower](t, response); follower.SessionID != session {
+				t.Fatalf("answered follower=%+v, want %s", follower, session)
+			}
+			wantRows, wantEcho := int64(0), ""
+			if tc.stored {
+				wantRows, wantEcho = 1, tc.name
+			}
+			if rows := countRows(t, rig.database, `select count(*) from request_keys where idempotency_key = $1`, tc.name); rows != wantRows {
+				t.Errorf("stored %d keys, want %d", rows, wantRows)
+			}
+			if echo := response.Header().Get(contracts.IdempotencyKeyHeader); echo != wantEcho {
+				t.Errorf("key=%q, want %q", echo, wantEcho)
+			}
+			if tc.name == "own-session-body-mismatch" {
+				again := send()
+				if again.Code != response.Code || !replayed(again) || again.Body.String() != response.Body.String() {
+					t.Errorf("the handler's value refusal was not kept: status=%d replay=%t body=%s",
+						again.Code, replayed(again), again.Body.String())
+				}
+			}
+		})
+	}
+}
+
+func TestSubscriptionCallerRuleKeepsIssueVisibilityBeforeSessionRefusal(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	issue := createInteractionIssue(t, rig.handler, brokerTestProject, "Hidden subscription", "# Spec")
+	seedExec(t, rig.database, "make the subscription's project private",
+		`update projects set owner = 'alice', visibility = 'private' where key = $1`, brokerTestProject)
+	caller := newBrokerCaller(t)
+	answer := liveNamedToken(caller.jkt)
+	answer.Person, answer.Session = "bob", "session-reader"
+	rig.broker.Says("hidden-subscription-reader", answer)
+	body := map[string]any{"actor": map[string]string{"kind": "session", "id": "session-other"}}
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			target := "/api/" + version + "/issues/" + issue.Key + "/subscribers/session-other"
+			request := caller.presenting(t, http.MethodDelete, target, "hidden-subscription-reader", body)
+			request.Header.Set(contracts.IdempotencyKeyHeader, version+"-hidden-subscription")
+			response := rig.serve(request)
+			if response.Code != http.StatusNotFound || responseCode(t, response) != "ISSUE_NOT_FOUND" {
+				t.Fatalf("status=%d body=%s, want 404 ISSUE_NOT_FOUND before session refusal", response.Code, response.Body.String())
+			}
+			if echo := response.Header().Get(contracts.IdempotencyKeyHeader); echo != "" {
+				t.Errorf("the visibility refusal echoed key %q", echo)
+			}
+			if rows := countRows(t, rig.database, `select count(*) from request_keys where idempotency_key = $1`, version+"-hidden-subscription"); rows != 0 {
+				t.Errorf("the visibility refusal stored %d keys, want none", rows)
+			}
+		})
+	}
+}
 
 func followerSessions(followers []model.AskFollower) []string {
 	ids := make([]string, 0, len(followers))
