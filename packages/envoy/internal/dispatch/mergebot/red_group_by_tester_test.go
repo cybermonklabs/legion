@@ -218,6 +218,33 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 			t.Fatalf("main intent = %+v; want distinct run of landed %s and its parent", main, landed)
 		}
 		tester := r.b.BuildTester
+		submitted, err := r.s.BuildEvents(t.Context(), stagingRepo, first.ID, main.Push)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan mergebot.BuildEvent
+		plans := 0
+		for _, event := range submitted {
+			if event.Kind == mergebot.BuildJobIntent && event.Role == mergebot.BuildRolePlan {
+				plan = event
+				plans++
+			}
+		}
+		if plans != 1 {
+			t.Fatalf("the landed main intent submitted %d plan Jobs before worker evidence; want one", plans)
+		}
+		idx := slices.IndexFunc(submitted, func(event mergebot.BuildEvent) bool {
+			return event.Kind == mergebot.BuildJobCreated && event.Job == plan.Job && event.UID != ""
+		})
+		if idx < 0 {
+			t.Fatalf("the landed main intent has no accepted manager create for its plan Job %q", plan.Job)
+		}
+		created := submitted[idx]
+		job, found, err := tester.Manager.GetJob(t.Context(), created.Name)
+		if err != nil || !found || job.UID != created.UID || plan.Token == "" ||
+			job.Labels[tester.Settings.TokenLabel] != plan.Token {
+			t.Fatalf("the manager did not hold the exact main plan Job: journal=%+v job=%+v found=%t err=%v", created, job, found, err)
+		}
 		r.b.BuildTester = &mergebot.BuildTester{
 			Settings: tester.Settings, Manager: tester.Manager, Worker: tester.Worker, Bucket: tester.Bucket,
 			Journal: r.s, MainRunsAt: r.s.MainBuildRunsAt, PredecessorRunAt: r.s.PredecessorBuildRunAt,
