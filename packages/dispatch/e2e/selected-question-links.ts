@@ -614,9 +614,19 @@ export async function assertSelectedQuestionLinks(
       expect(row.body, `accepted comment ${source.id} retains its complete text`).toBe(source.body);
       if (Object.hasOwn(row, "question_document")) {
         named = true;
-        expect(row.question_document, `comment ${source.id} names the selected result`).toBe(
-          document
-        );
+        expect(
+          row.question_document,
+          row.question_document === document
+            ? `comment ${source.id} names the selected result`
+            : `comment ${source.id} names a different scope: ${JSON.stringify({
+                document,
+                fixture,
+                metadata,
+                observations: observed.evidence(),
+                row,
+                source,
+              })}`
+        ).toBe(document);
       } else absent = true;
     }
     if (metadata === "named") expect(absent, "the modern source names scope").toBe(false);
@@ -1326,8 +1336,9 @@ export function selectedQuestionSurfaceReads(url: URL, fixture: SelectedQuestion
       ? "asks"
       : "comments";
   return (
-    url.pathname === `/api/v1/issues/${fixture.issue}/${kind}` ||
-    url.pathname === `/api/v2/issues/${fixture.issue}/${kind}` ||
+    ((url.pathname === `/api/v1/issues/${fixture.issue}/${kind}` ||
+      url.pathname === `/api/v2/issues/${fixture.issue}/${kind}`) &&
+      (kind !== "comments" || !url.searchParams.has("artifact"))) ||
     url.pathname === `/api/v1/${kind}/${fixture.source.id}` ||
     url.pathname === `/api/v2/${kind}/${fixture.source.id}`
   );
@@ -1424,8 +1435,22 @@ export async function assertSelectedQuestionSurface(
   const absent = scoped.filter((row) => !Object.hasOwn(row, "question_document"));
   if (metadata === "named") expect(absent, "the retained form names scope").toHaveLength(0);
   if (metadata === "omitted") expect(absent).toHaveLength(scoped.length);
-  for (const row of scoped)
-    if (Object.hasOwn(row, "question_document")) expect(row.question_document).toBe(document);
+  for (const row of scoped) {
+    if (Object.hasOwn(row, "question_document")) {
+      expect(
+        row.question_document,
+        row.question_document === document
+          ? `${fixture.form} names the selected result`
+          : `${fixture.form} names a different scope: ${JSON.stringify({
+              document,
+              fixture,
+              metadata,
+              observations: observed.evidence(),
+              row,
+            })}`
+      ).toBe(document);
+    }
+  }
   const omitted = absent.length === 0 ? [] : [{ ...fixture.source, text: fixture.text }];
   assertMaps(observed, document, fixture.question, fixture.issue, omitted, cachedDocument);
 }
@@ -1666,8 +1691,9 @@ export async function installSelectedQuestionFault(
   const matches = (url: URL) =>
     logicalReads(url).some(
       (read) =>
-        read.pathname === `/api/v1/issues/${fixture.issue}/comments` ||
-        read.pathname === `/api/v2/issues/${fixture.issue}/comments` ||
+        ((read.pathname === `/api/v1/issues/${fixture.issue}/comments` ||
+          read.pathname === `/api/v2/issues/${fixture.issue}/comments`) &&
+          !read.searchParams.has("artifact")) ||
         fixture.replies.some(
           (source) =>
             read.pathname === `/api/v1/comments/${source.id}` ||
