@@ -26,30 +26,40 @@ import (
 )
 
 func (w *workflowRuntime) followHead(ctx context.Context, github githubrest.Client, pr record.PullRequest, pull githubPullRequest) (record.PullRequest, error) {
+	current, follow, err := w.prepareReadHead(ctx, github, pr, pull)
+	if err != nil || follow == nil {
+		return current, err
+	}
+	return follow(ctx)
+}
+
+func (w *workflowRuntime) prepareReadHead(ctx context.Context, github githubrest.Client, pr record.PullRequest, pull githubPullRequest) (record.PullRequest, func(context.Context) (record.PullRequest, error), error) {
 	head := storetext.Text(pull.Head.SHA)
 	if pull.State != "open" || head == "" || head == pr.HeadSHA {
-		return pr, nil
+		return pr, nil, nil
 	}
 	current, err := w.openRecord(ctx, pr)
 	if err != nil || current.HeadSHA == head {
-		return current, err
+		return current, nil, err
 	}
 	if current.HeadSHA != pr.HeadSHA && !pull.UpdatedAt.After(current.HeadUpdatedAt) {
-		return current, nil
+		return current, nil, nil
 	}
 	pr = current
 	pushes, err := w.headPushes(ctx, github, pr, head, pull.baseRepository())
 	if err != nil {
-		return pr, err
+		return pr, nil, err
 	}
-	w.log.Warn("workflow: GitHub shows a pull request at a head the daemon has not recorded; applying the synchronize its webhook would",
-		"repo", pr.Repo, "pullRequest", pr.Number, "issue", pr.Issue, "recorded", pr.HeadSHA, "head", head, "updated_at", pull.UpdatedAt, "pushes", len(pushes))
-	for _, push := range pushes {
-		if _, err := intake.ApplyFact(ctx, w.pool, "github", push.eventID, push.fact, w.handlers...); err != nil {
-			return pr, fmt.Errorf("apply the push to %s: %w", push.fact.After, err)
+	return pr, func(ctx context.Context) (record.PullRequest, error) {
+		w.log.Warn("workflow: GitHub shows a pull request at a head the daemon has not recorded; applying the synchronize its webhook would",
+			"repo", pr.Repo, "pullRequest", pr.Number, "issue", pr.Issue, "recorded", pr.HeadSHA, "head", head, "updated_at", pull.UpdatedAt, "pushes", len(pushes))
+		for _, push := range pushes {
+			if _, err := intake.ApplyFact(ctx, w.pool, "github", push.eventID, push.fact, w.handlers...); err != nil {
+				return pr, fmt.Errorf("apply the push to %s: %w", push.fact.After, err)
+			}
 		}
-	}
-	return w.applyReadHead(ctx, pr, head, pull.Body, pull.UpdatedAt)
+		return w.applyReadHead(ctx, pr, head, pull.Body, pull.UpdatedAt)
+	}, nil
 }
 
 func (w *workflowRuntime) applyReadHead(ctx context.Context, pr record.PullRequest, head, body string, updatedAt time.Time) (record.PullRequest, error) {
@@ -152,7 +162,11 @@ func (w *workflowRuntime) recheckHead(ctx context.Context, read pullRead, clock 
 
 func (w *workflowRuntime) openRecord(ctx context.Context, pr record.PullRequest) (record.PullRequest, error) {
 	var current *record.PullRequest
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	options, joining := pg.CommitOptions(ctx)
+	if !joining {
+		options.AccessMode = pgx.ReadOnly
+	}
+	if err := store.TransactWith(ctx, w.pool, options, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		current, err = w.records.PullRequestRowByNumber(ctx, tx, pr.Repo, pr.Number)
 		return err
@@ -215,6 +229,12 @@ func (w *workflowRuntime) applyMergeability(ctx context.Context, github githubre
 }
 
 func (w *workflowRuntime) applyMergeabilityAnswer(ctx context.Context, github githubrest.Client, pr record.PullRequest, pull githubPullRequest, readAt time.Time, eventID string) (intake.PullRequestMergeability, error) {
+	fact := w.mergeabilityFact(ctx, github, pr, pull, readAt)
+	_, err := intake.ApplyFact(ctx, w.pool, "github", eventID, fact, w.handlers...)
+	return fact, err
+}
+
+func (w *workflowRuntime) mergeabilityFact(ctx context.Context, github githubrest.Client, pr record.PullRequest, pull githubPullRequest, readAt time.Time) intake.PullRequestMergeability {
 	base, mergeable, state := pull.Base.Ref, pull.mergeability(), pull.mergeState()
 	fact := intake.PullRequestMergeability{Repo: pr.Repo, Number: pr.Number, Base: base, BaseSHA: pull.Base.SHA, HeadSHA: pull.Head.SHA,
 		Mergeable: mergeable, MergeState: state, ReviewsRequested: pull.reviewsRequested(), ReadAt: readAt}
@@ -228,8 +248,7 @@ func (w *workflowRuntime) applyMergeabilityAnswer(ctx context.Context, github gi
 		rules := w.readBaseRules(ctx, github, pr, base)
 		fact.Rules = &rules
 	}
-	_, err := intake.ApplyFact(ctx, w.pool, "github", eventID, fact, w.handlers...)
-	return fact, err
+	return fact
 }
 
 func (w *workflowRuntime) readMergeabilityAnswer(ctx context.Context, pr record.PullRequest, pull githubPullRequest, readAt time.Time) (githubPullRequest, time.Time) {
@@ -302,16 +321,24 @@ func answerIncomplete(fact intake.PullRequestMergeability) bool {
 }
 
 func (w *workflowRuntime) readFailed(ctx context.Context, pr record.PullRequest) {
-	if ctx.Err() != nil || !classify.NullMergeableStanding(pr) {
-		return
-	}
-	at := time.Now().UTC()
-	eventID := fmt.Sprintf("merge-state-unread:%s:%s:%s#%d:%d", w.dispatchProject, w.bootID, pr.Repo, pr.Number, at.UnixNano())
-	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID,
-		intake.PullRequestMergeStateUnread{Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA}, w.handlers...); err != nil && ctx.Err() == nil {
+	if err := w.recordUnreadMergeState(ctx, pr); err != nil && ctx.Err() == nil {
 		w.log.Warn("github: ask the review round again after a failed merge-state read; the next failed read asks again",
 			"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", pr.HeadSHA, "error", err)
 	}
+}
+
+func (w *workflowRuntime) recordUnreadMergeState(ctx context.Context, pr record.PullRequest) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if !classify.NullMergeableStanding(pr) {
+		return nil
+	}
+	at := time.Now().UTC()
+	eventID := fmt.Sprintf("merge-state-unread:%s:%s:%s#%d:%d", w.dispatchProject, w.bootID, pr.Repo, pr.Number, at.UnixNano())
+	_, err := intake.ApplyFact(ctx, w.pool, "github", eventID,
+		intake.PullRequestMergeStateUnread{Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA}, w.handlers...)
+	return err
 }
 
 func (w *workflowRuntime) mergeabilityEventID(pr record.PullRequest, readAt time.Time) string {

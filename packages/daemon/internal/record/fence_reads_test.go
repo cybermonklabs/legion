@@ -27,7 +27,8 @@ type readCall func(ctx context.Context, tx pgx.Tx) error
 var listedFencedReads = []string{
 	"record Postgres.ControllerNoticePending",
 	"record Postgres.Issues", "record Postgres.LiveIssues", "record Postgres.QueuedRootsUnder",
-	"record Postgres.SlottedIssues", "record Postgres.OpenPullRequestsOnBase", "record Postgres.Slots",
+	"record Postgres.SlottedIssues", "record Postgres.MoveOpenPullRequestBases", "record Postgres.Slots",
+	"record Postgres.OpenPullRequestsOnBase",
 	"record HeldTodoWake", "record Postgres.OpenPullRequests", "record Postgres.HolderClaims",
 	"record Postgres.AllPhases", "record Postgres.GatedIssues", "record Postgres.UnfinishedLanes",
 	"record Postgres.PendingStatusWrites", "record Postgres.Assignments", "record Postgres.TreeTold",
@@ -166,6 +167,10 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		},
 		"record ReadLineFactsUnder": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := ReadLineFactsUnder(ctx, tx, records, "TEST", nil, nil, SlotRule{})
+			return err
+		},
+		"record Postgres.MoveOpenPullRequestBases": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.MoveOpenPullRequestBases(ctx, tx, "TEST", "main", "new-base", time.Now(), []string{"acme/widgets"}, nil)
 			return err
 		},
 		"record Postgres.OpenPullRequestsOnBase": func(ctx context.Context, tx pgx.Tx) error {
