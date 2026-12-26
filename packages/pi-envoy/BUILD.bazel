@@ -27,10 +27,10 @@ _PACK_DATA = _SRCS + [
     "//scripts:bundled-dependencies.ts",
     "//scripts:pi-plugin-prepack.sh",
     "//scripts:third-party-notices.ts",
-    "//skills:tree",
+    "//skills:envoy_plugin",
 ]
 
-_PACKS = ["//:bun_install_inputs"]
+_PACKS = ["//:bun_workspace_manifests"]
 
 _TEST_DATA = _PACK_DATA + [
     "//packages/contracts:reads_pi_envoy",

@@ -7,6 +7,44 @@ all_files()
 workspace_sources(name = "tree")
 
 filegroup(
+    name = "envoy_plugin",
+    srcs = glob([
+        "agent-secrets/**",
+        "asd-ste100/**",
+        "asking-well/**",
+        "dispatch-decision-support/**",
+        "dispatch-first/**",
+        "dispatch-writing-specs/**",
+        "envoy/**",
+        "plain-words/**",
+        "spec-statement-review/**",
+        "thermonuclear-code-quality/**",
+        "thermonuclear-deep-review/**",
+        "using-dispatch/**",
+    ]),
+    visibility = [
+        "//packages/claude-envoy:__pkg__",
+        "//packages/pi-envoy:__pkg__",
+        "//packages/pi-legion:__pkg__",
+    ],
+)
+
+filegroup(
+    name = "legion_plugin",
+    srcs = glob([
+        "legion-fast-feedback/**",
+        "legion-goal-check/**",
+        "legion-plan-review/**",
+        "legion-retro/**",
+        "legion-stalled-work/**",
+    ]),
+    visibility = [
+        "//packages/claude-envoy:__pkg__",
+        "//packages/pi-legion:__pkg__",
+    ],
+)
+
+filegroup(
     name = "skill_files",
     srcs = glob(["*/SKILL.md"]),
     visibility = [

@@ -19,7 +19,8 @@ _BUILD_SOURCES = _PACKAGE + [
     "//packages/pi-legion:reads_claude_envoy",
     "//packages/pi-shared:srcs",
     "//scripts:third-party-notices.ts",
-    "//skills:tree",
+    "//skills:envoy_plugin",
+    "//skills:legion_plugin",
 ]
 
 _BUILD_DATA = _BUILD_SOURCES + [
@@ -31,8 +32,6 @@ _ROOT_FILES = [
     "//:.claude-code-pin",
     "//:.claude-plugin/marketplace.json",
 ]
-
-_PACKS = ["//:bun_install_inputs"]
 
 _RELEASE_SCRIPTS = [
     "//:.github/scripts/check-private-names.sh",
@@ -215,7 +214,10 @@ bun_test(
     size = "small",
     srcs = _ARTIFACT_TESTS,
     before = _UNPACK_BUILT,
-    data = _TEST_DATA + _PACKS + [":built"],
+    data = _TEST_DATA + [
+        ":built",
+        "//:package.json",
+    ],
     env = _BUILT_ENV,
     script = "test:main",
     store_in_copy = True,
@@ -292,8 +294,9 @@ bun_test(
         _BUILD_INPUTS_TEST,
     ],
     case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_build_inputs.tsv",
-    data = _BUILD_DATA + _PACKS + [
+    data = _BUILD_DATA + [
         ":built",
+        "//:package.json",
         "//packages/test-fixtures:srcs",
     ],
     env = _BUILT_ENV,
@@ -308,9 +311,10 @@ bun_script_test(
         "bash",
         "tests/pack-check.sh",
     ],
-    data = _BUILD_SOURCES + _ROOT_FILES + _PACKS + _RELEASE_SCRIPTS + [
+    data = _BUILD_SOURCES + _ROOT_FILES + _RELEASE_SCRIPTS + [
         ":built",
         "//:.github/actions/private-names-packed-plugin/action.yml",
+        "//:bun_workspace_manifests",
         "//scripts:daemon-contract.sh",
     ],
     env = _BUILT_ENV,
@@ -372,7 +376,6 @@ filegroup(
     srcs = [
         ":channel_server",
         "//:.agents/plugins/marketplace.json",
-        "//:bun_install_inputs",
         "//packages/contracts:daemon_api_fixtures",
         "//packages/envoy-client:dispatch_cli",
         "//scripts:third-party-notices.ts",

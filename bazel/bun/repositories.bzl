@@ -4,10 +4,9 @@ bun_toolchain: the Bun binary for the host, of the version .bun-version pins, he
   of its row of .github/ci-tools.yaml, as .github/actions/setup-bun holds the Bun a CI job runs.
 bun_install: the node_modules of a project, from `bun install --frozen-lockfile --ignore-scripts`
   over the bun.lock and package.json of the manifest's directory, every workspace manifest it
-  lists, each file: tarball a manifest installs, and that directory's patches/ where it has one:
-  the whole workspace at the root, or a project of its own, such as the worker image's CodeGraph
-  plugin or CLI. After installation, missing bins of resolved dependencies in isolated-store
-  dependency cycles are finalized without changing existing links.
+  lists, each file: tarball a workspace manifest installs, and each patch its root manifest
+  names in patchedDependencies. After installation, missing bins of resolved dependencies in
+  isolated-store dependency cycles are finalized without changing existing links.
 """
 
 load("//bazel:ci_tools.bzl", "ci_tools_row")
@@ -107,13 +106,9 @@ def copy_bun_install_inputs(rctx, package_json, prefix = ""):
             for spec in json.decode(rctx.read(base.get_child(path))).get(field, {}).values():
                 if spec.startswith("file:"):
                     inputs.append(_normalize(workspace + "/" + spec[len("file:"):]))
-    for path in inputs:
+    inputs.extend([_normalize(path) for path in manifest.get("patchedDependencies", {}).values()])
+    for path in sorted(depset(inputs).to_list()):
         _copy(rctx, base, path, prefix)
-    patches = base.get_child("patches")
-    if patches.exists:
-        rctx.watch_tree(patches)
-        for patch in patches.readdir():
-            _copy(rctx, base, "patches/" + patch.basename, prefix)
     return workspaces
 
 def _bun_install_impl(rctx):
