@@ -5,11 +5,9 @@
   "destinations": ["packages/envoy/prtext"],
   "non_go_targets": [
     ".dispatch/architecture/contracts.md",
-    "packages/contracts/BUILD.bazel",
-    "packages/envoy/docker/intake-receiver.Dockerfile",
-    "packages/envoy/internal/contracts/BUILD.bazel",
-    "packages/envoy/internal/dispatch/delivery/BUILD.bazel",
-    "packages/envoy/prtext/BUILD.bazel"
+    "**/BUILD.bazel",
+    "**/*.bzl",
+    "packages/envoy/docker/intake-receiver.Dockerfile"
   ],
   "symbols": {"internal/prtext": "prtext"},
   "symbols_scope": "module",
@@ -17,6 +15,9 @@
   "patches_base": "334f73b0b9efbf783ff11f7d0b5726c4be944326",
   "reads": ["packages/envoy/internal/prtext"],
   "writes": [
+    "**/*.go",
+    "**/BUILD.bazel",
+    "**/*.bzl",
     ".dispatch/architecture/contracts.md",
     "MODULE.bazel",
     "packages/contracts/.changes/unreleased/INFRA-10018-Fixed-20261226-082436.yaml",
