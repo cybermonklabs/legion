@@ -112,6 +112,31 @@ func awaitHubRefusal(t *testing.T, a *replica) {
 	})
 }
 
+// refuseHub has the hub check of a, whose gates refusingHubGate(t, refuse) makes, refuse, at a
+// reconnect of its answering connection, and returns once it does.
+func refuseHub(t *testing.T, a *replica, refuse *atomic.Bool) {
+	t.Helper()
+	refuse.Store(true)
+	a.answer.Cut()
+	a.answer.Restore()
+	testwait.Until(t, "the hub check to refuse at the answering connection's reconnect", func() (bool, bool) {
+		holds := catchup.HubCheckHoldsForTest(a.service)
+		return holds, !holds
+	})
+}
+
+// passHub has the hub check of a, which refuses (refuseHub), pass at another reconnect.
+func passHub(t *testing.T, a *replica, refuse *atomic.Bool) {
+	t.Helper()
+	refuse.Store(false)
+	a.answer.Cut()
+	a.answer.Restore()
+	testwait.Until(t, "the hub check to pass at the answering connection's next reconnect", func() (bool, bool) {
+		holds := catchup.HubCheckHoldsForTest(a.service)
+		return holds, holds
+	})
+}
+
 // A witness attempt that runs while the replica's hub check refuses stores no witness: it asks the
 // hub check, beside the record form, before its publish, so an attempt of a dial that the check
 // passed before it came to refuse, a retry among them, stores nothing while it refuses. The hub
@@ -134,6 +159,77 @@ func TestAWitnessAttemptStoresNothingWhileTheHubCheckRefuses(t *testing.T) {
 	}
 	if after := lastSequenceOn(t, r, native.CatchupWitnessSubject); after != witnesses {
 		t.Fatalf("a witness attempt while the hub check refuses stored a witness at %d, after the one at %d", after, witnesses)
+	}
+}
+
+// A witness attempt whose hub check reads the replica's servers again, and whose replica meanwhile
+// reads a confirmation record it cannot take, stores no witness: the record form is asked after the
+// check, which can wait for a connection. The hub seam fails the form as the check makes its gate,
+// and the gate then passes.
+func TestAWitnessIsNotStoredWhereTheRecordFormFailsDuringItsHubCheck(t *testing.T) {
+	var fails atomic.Bool
+	var a *replica
+	gate := func(service natsversion.Service, clients ...*bus.Client) *bus.HubGate {
+		if fails.CompareAndSwap(true, false) {
+			catchup.FailRecordFormForTest(a.service)
+		}
+		return bus.NewHubGateForTest(t, service, natsversion.HubRule{}, clients...)
+	}
+	r := newRig(t, rigConfig{})
+	h := catchup.Hooks{}
+	parked := parkFollower(t, &h)
+	a = r.start("witness", 0, replicaConfig{hooks: h, hubGate: gate})
+	parked()
+	witnesses := lastSequenceOn(t, r, native.CatchupWitnessSubject)
+	catchup.ForgetHubVerdictForTest(a.service)
+	fails.Store(true)
+	if err := catchup.WitnessSendingAttemptForTest(testnats.Context(t), a.service, id.New(), 1); err == nil {
+		t.Error("a witness attempt whose record form failed during its hub check answered nil, as for a stored witness")
+	}
+	if fails.Load() {
+		t.Fatal("the attempt's hub check made no gate, so the record form did not fail during it")
+	}
+	if after := lastSequenceOn(t, r, native.CatchupWitnessSubject); after != witnesses {
+		t.Fatalf("a witness attempt whose record form failed during its hub check stored a witness at %d, after the one at %d", after, witnesses)
+	}
+}
+
+// A store waits for another store's hub check no longer than its own bound: while one check waits
+// for a server's build, a second whose context ends answers the verdict in force at that end.
+func TestAStoreWaitsForAnothersHubCheckOnlyWithinItsOwnBound(t *testing.T) {
+	var holds atomic.Bool
+	waits, release := make(chan struct{}), make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	gate := func(service natsversion.Service, clients ...*bus.Client) *bus.HubGate {
+		if holds.CompareAndSwap(true, false) {
+			close(waits)
+			<-release
+		}
+		return bus.NewHubGateForTest(t, service, natsversion.HubRule{}, clients...)
+	}
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{hubGate: gate})
+	catchup.ForgetHubVerdictForTest(a.service)
+	holds.Store(true)
+	first := make(chan bool, 1)
+	go func() { first <- catchup.MayStoreForTest(testnats.Context(t), a.service) }()
+	testwait.Receive(t, "the first store's hub check to wait", waits)
+	bounded, cancel := context.WithTimeout(testnats.Context(t), 100*time.Millisecond)
+	defer cancel()
+	second := make(chan bool, 1)
+	go func() { second <- catchup.MayStoreForTest(bounded, a.service) }()
+	select {
+	case may := <-second:
+		if !may {
+			t.Error("a store whose bound ended while another's hub check waited was held, want the passing verdict in force")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("a store bounded by 100 ms still waited after 5 s for another's hub check")
+	}
+	free()
+	if !testwait.Receive(t, "the first store's hub check to end", first) {
+		t.Error("the first store was held once its hub check passed")
 	}
 }
 
@@ -661,10 +757,10 @@ func TestAReplicaServesOnceItsStartWaitEnds(t *testing.T) {
 	}
 }
 
-// A replica whose first read of the confirmation record comes after its start wait ends serves
-// within half of storeRetryWait of that read: its sending loop waits for whichever of the start
-// wait's end and the record form's first hold comes last, and dials at once. The writer's turns
-// are held until the start wait has ended.
+// A replica whose first read of the confirmation record comes after its start check passes serves
+// within half of storeRetryWait of that read: the served marker waits for the record's form, its
+// store follows the read at once, and the sending loop dials once that store ends the start wait.
+// The writer's turns are held until the start check has passed.
 func TestAReplicaServesOnceItsFirstConfirmationReadFollowsItsStartWait(t *testing.T) {
 	var parked atomic.Bool
 	parked.Store(true)
@@ -684,10 +780,9 @@ func TestAReplicaServesOnceItsFirstConfirmationReadFollowsItsStartWait(t *testin
 	if err := a.service.Start(testnats.Context(t)); err != nil {
 		t.Fatalf("start the replica: %v", err)
 	}
-	testwait.Until(t, "the replica's start wait to end", func() (bool, bool) {
-		ended := catchup.SendingStartPassedForTest(a.service)
-		return ended, ended
-	})
+	if n := counter(t, a.service, catchup.StartWaitingSeries); n != 0 {
+		t.Fatalf("once its start returned the replica exports %s %d, want its start check passed", catchup.StartWaitingSeries, n)
+	}
 	if catchup.ServingForTest(a.service) {
 		t.Fatal("the replica serves before its first read of the confirmation record")
 	}

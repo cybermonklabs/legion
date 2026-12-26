@@ -119,7 +119,7 @@ func requireRemovalHeadAndDelete(t *testing.T, r *rig, c *contextClient, sent *s
 
 func TestTheSlotWritesOfCollectionAtAFullBucketStoreNothingAndLandOnceRoomFrees(t *testing.T) {
 	const otherSession = "ses_collector_slot_full"
-	t.Run("entry_removal", func(t *testing.T) {
+	t.Run("head_fence", func(t *testing.T) {
 		r := newRig(t, rigConfig{sessions: []string{otherSession}, store: limitedContextRecords})
 		clock := &collectionClock{}
 		a := r.start("a", 0, replicaConfig{now: clock.now, env: []string{catchup.LandingWaitSetting + "=" + fullBucketLandingWait.String()}})
@@ -170,11 +170,11 @@ func TestTheSlotWritesOfCollectionAtAFullBucketStoreNothingAndLandOnceRoomFrees(
 			mu.Lock()
 			n := attempts[subject]
 			mu.Unlock()
-			if n == 0 {
-				t.Errorf("the pass sent no entry removal of %s at the full bucket", k.ctx)
+			if n != 0 {
+				t.Errorf("the pass attempted %d entry removals of %s after the full bucket refused its head fence, want none", n, k.ctx)
 			}
-			if sent.refusals(subject) == 0 {
-				t.Errorf("the entry removal of %s never answered ErrBucketFull", k.ctx)
+			if sent.refusals(fenceSubject(t, k.sid)) == 0 {
+				t.Errorf("the fence before removal of %s never answered ErrBucketFull", k.ctx)
 			}
 			if _, revision := slotRecord(t, r, k.sid); revision != slotRevisions[subject] {
 				t.Errorf("the refused entry removal moved the slot record of %s from %d to %d", k.sid, slotRevisions[subject], revision)
@@ -188,6 +188,45 @@ func TestTheSlotWritesOfCollectionAtAFullBucketStoreNothingAndLandOnceRoomFrees(
 		for subject, k := range slotKeys {
 			requireRemovalHeadAndDelete(t, r, k, sent, subject, last)
 		}
+	})
+	t.Run("entry_removal", func(t *testing.T) {
+		r := newRig(t, rigConfig{store: limitedContextRecords})
+		clock := &collectionClock{}
+		a := r.start("a", 0, replicaConfig{now: clock.now, env: []string{catchup.LandingWaitSetting + "=" + fullBucketLandingWait.String()}})
+		c, _ := collectableRetirement(t, r)
+		clock.advance(73 * time.Hour)
+		collector := passCollector(a)
+		sent := &slotCollectionWrites{}
+		t.Cleanup(catchup.PinnedClientForTest(a.service).AnswerStoresForTest(sent.answer))
+		subject := slotSubject(t, c.sid)
+		var free func()
+		var last uint64
+		catchup.SetCollectorSlotWritingForTest(collector, func(_ context.Context, key string) {
+			if key == subject && free == nil {
+				requireFenceOver(t, r, c, r.writer.Head(c.sid, c.ctx).Revision)
+				free = fillContextRecords(t, r)
+				last = r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+			}
+		})
+		p := collectedPass(t, r, collector, c)
+		recorded := r.writer.Head(c.sid, c.ctx).Revision
+		_, slotted := slotRecord(t, r, c.sid)
+		deleteHeadsWithin(t, p)
+		if free == nil || sent.refusals(subject) != 1 {
+			t.Fatalf("the slot entry took %d full-bucket refusals after its head fence, want one", sent.refusals(subject))
+		}
+		if got := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; got != last {
+			t.Errorf("the full bucket's last sequence moved from %d to %d", last, got)
+		}
+		if _, revision := slotRecord(t, r, c.sid); revision != slotted {
+			t.Errorf("the refused entry removal moved the slot record from %d to %d", slotted, revision)
+		}
+		if head := r.writer.Head(c.sid, c.ctx); head.Marker || head.Revision != recorded {
+			t.Errorf("the refused entry removal changed the head at %d: %+v", recorded, head)
+		}
+		free()
+		collectionPass(t, collector)
+		requireRemovalHeadAndDelete(t, r, c, sent, subject, last)
 	})
 	t.Run("record_delete", func(t *testing.T) {
 		r := newRig(t, rigConfig{store: limitedContextRecords})

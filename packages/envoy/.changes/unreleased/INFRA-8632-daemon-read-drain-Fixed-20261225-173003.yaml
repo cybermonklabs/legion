@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  An admitted daemon read now ends within `request_time`, as a session's stored read does, so a
+  read stalled on storage answers before the program's drain limit closes its connections.
+time: 2026-12-25T17:30:03Z
+custom:
+    Issue: INFRA-8632

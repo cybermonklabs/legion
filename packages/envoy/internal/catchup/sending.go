@@ -38,6 +38,7 @@ type sendingConn struct {
 	endMu      sync.Mutex
 	end        *time.Timer
 	done       chan struct{}
+	witness    storedWitness
 }
 
 func newLeaseEvents(registry *metrics.Registry) *metrics.Counter {
@@ -92,7 +93,7 @@ func (s *Service) startSending(ctx context.Context) {
 				}
 				continue
 			}
-			if ctx.Err() != nil || !s.causeHolds(servingRecordForm) || !s.causeHolds(servingHubCheck) {
+			if ctx.Err() != nil || !s.recordFormHolds() || !s.causeHolds(servingHubCheck) {
 				next.close()
 				continue
 			}
@@ -118,6 +119,7 @@ func (s *Service) startSending(ctx context.Context) {
 					_ = old.flush(flushCtx)
 				})
 			}
+			next.readClockOffset(ctx)
 		}
 	})
 }
@@ -136,6 +138,9 @@ func sendingPause(ctx context.Context, wait time.Duration, changed <-chan struct
 }
 
 func (s *Service) dialSending(ctx context.Context) (*sendingConn, error) {
+	if !s.recordFormHolds() {
+		return nil, errStoresHeld
+	}
 	dialed := time.Now()
 	connection := id.New()
 	urls := s.settings.NATSURLs
@@ -143,7 +148,7 @@ func (s *Service) dialSending(ctx context.Context) (*sendingConn, error) {
 		urls = s.hooks.sendingURLs
 	}
 	client, err := s.connect(urls, ServiceName+"-send-"+connection, IdentityAnswer,
-		bus.WithoutReconnect(), bus.WithoutStreamSubjects(), bus.WithInboxPrefix(s.replyPrefix))
+		bus.WithoutReconnect(), bus.WithOneConnectTry(), bus.WithoutStreamSubjects(), bus.WithInboxPrefix(s.replyPrefix), bus.WithDialGate(s.replyPermission))
 	if err != nil {
 		return nil, err
 	}
@@ -352,7 +357,7 @@ func (c *sendingConn) sendDecided(ctx context.Context, msg bus.SubjectWrite, dec
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	if !c.s.causeHolds(servingRecordForm) {
+	if !c.s.recordFormHolds() {
 		return false, bus.ErrConnectionEnded
 	}
 	if decide != nil {
@@ -365,7 +370,7 @@ func (c *sendingConn) sendDecided(ctx context.Context, msg bus.SubjectWrite, dec
 	if hook := c.s.hooks.handoverHeld; hook != nil {
 		hook(ctx, msg)
 	}
-	if c.closed.Load() || c.retired.Load() || !c.s.causeHolds(servingRecordForm) {
+	if c.closed.Load() || c.retired.Load() || !c.s.recordFormHolds() {
 		return false, bus.ErrConnectionEnded
 	}
 	err := c.client.Send(msg)

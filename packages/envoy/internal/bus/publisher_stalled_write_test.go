@@ -258,7 +258,7 @@ func TestAStoredPublishKeepsItsBoundWhileAConnectionEventWaitsForAStalledWrite(t
 		_, err := client.PublishReportingDuplicateWithin(context.Background(), item)
 		published <- err
 	}()
-	end := start.Add(publishBound)
+	end := start.Add(PublishBound)
 	clock.AwaitArmedAt(t, "the stored publish's bound", end)
 	clock.Set(end.Add(-time.Nanosecond))
 	select {

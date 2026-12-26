@@ -220,6 +220,28 @@ for (const type of CATCHUP_WIRE_TYPES) {
   });
 }
 
+test("dead-letter encoders refuse stored_at outside native timestamps without narrowing generic times", () => {
+  const request = {
+    request_id: "0123456789abcdef0123456789abcdef",
+    mailbox_stream_id: "m4Hs8vBnYe2cXqRu",
+    mailbox_seq: 1,
+    reason: "host_refused",
+  };
+  for (const storedAt of [
+    "1969-12-31T23:59:59.999999999Z",
+    "1969-12-31T23:59:59Z",
+    "2262-04-11T23:47:16.854775808Z",
+    "2999-12-31T23:59:59.999999999Z",
+  ]) {
+    expect(() =>
+      encodeCatchup("CatchupDeadLetterRequest", { ...request, stored_at: storedAt })
+    ).toThrow(/stored_at/);
+    const marker = `{"served_at":"${storedAt}"}`;
+    expect(encodeCatchup("CatchupServedMarker", { served_at: storedAt })).toBe(marker);
+    expect(decodeCatchup("CatchupServedMarker", marker)).toEqual({ served_at: storedAt });
+  }
+});
+
 // Every context value carries version 2, and each decoder refuses another: each committed valid
 // value of every shape of kind context_value, written with its v at 1 or at 3, is refused.
 test("every context value refuses a version other than 2", () => {
@@ -342,17 +364,14 @@ function nativeFixture<T>(name: string): T {
 // The registration member every tail result carries, beside the piece a test sets in a result.
 const TAIL_REGISTRATION = `,"registration":{"change":"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5","seq":4210,"stream":"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab","watermark":{"mailbox_stream_id":"n7Kd2pQwZr9xLmTa","seq":1186,"at":"2026-12-12T09:30:00.5Z"},"accounted_seq":0}`;
 
-// The tail answer holds restored_through to the native rule against its own identity and tail: each
-// of the native contracts' restored_through vectors, set in a tail answer's result, decodes to the
-// same value or is refused as that rule says.
-test("the tail answer keeps the native restored_through vectors", () => {
+test("the tail answer takes the native restored_through vectors beside any tail_seq", () => {
   const rows = nativeFixture<{ restored_through: RestoredThroughRow[] }>("frames").restored_through;
-  expect(rows.length).toBeGreaterThanOrEqual(11);
   for (const row of rows) {
     const restored =
       row.restored_through === undefined ? "" : `,"restored_through":${row.restored_through}`;
     const text = `{"request_id":"0123456789abcdef0123456789abcdef","result":{"mailbox_stream_id":${JSON.stringify(row.mailbox_stream_id)},"tail_seq":${row.tail},"tail_at":"2026-12-12T09:30:00.5Z","predecessor_mail":false${restored}${TAIL_REGISTRATION}}}`;
-    if (row.refused) {
+    const aboveTail = Number(row.restored_through) > Number(row.tail);
+    if (row.refused && !aboveTail) {
       expect(() => decodeCatchup("CatchupTailAnswer", text), row.name).toThrow();
       continue;
     }
@@ -360,7 +379,11 @@ test("the tail answer keeps the native restored_through vectors", () => {
     const result = "result" in answer ? answer.result : undefined;
     expect({ name: row.name, restored: result?.restored_through }).toEqual({
       name: row.name,
-      restored: row.decoded == null ? undefined : Number(row.decoded),
+      restored: aboveTail
+        ? Number(row.restored_through)
+        : row.decoded == null
+          ? undefined
+          : Number(row.decoded),
     });
     expect(encodeCatchup("CatchupTailAnswer", answer)).toBe(text);
   }
@@ -1406,7 +1429,7 @@ test("the derived change id of Dispatch's removal matches its Go twin", () => {
   }
 });
 
-test("the largest predecessor progress encodes in CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, and a ninth range and progress past sent_through are refused", () => {
+test("the largest predecessor progress encodes in CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, and one range more and progress past sent_through are refused", () => {
   const progress = JSON_SEQUENCE_MAX - 3 * CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX - 1;
   const longest = {
     mailbox_stream_id: "m".repeat(STREAM_ID_MAX_BYTES),

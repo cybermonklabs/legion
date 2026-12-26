@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A registered tail check's tail_seq is the newest item in the mailboxes that the context's next
+  read would read, capped at the captured stream tail, and zero where they hold none. It covers
+  all the session's mailboxes until a position under the current registration and mailbox stream
+  says activated, then only the context's own mailbox. Other sessions' mail no longer makes a
+  quiet context start a read and write its position at every heartbeat. The service still checks
+  restored_through against the captured stream tail, not the smaller tail_seq in the answer.
+time: 2026-12-25T17:10:03Z
+custom:
+    Issue: INFRA-8632

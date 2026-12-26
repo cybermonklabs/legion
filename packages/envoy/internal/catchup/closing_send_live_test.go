@@ -4,6 +4,7 @@ package catchup_test
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -237,7 +238,11 @@ func TestAnInheritedGapItemBecomesACopyWhenItsFinalDecisionPermitsIt(t *testing.
 	}
 }
 
-func TestARefusalBeforeTheInheritedSentBoundWaitsAndThenSucceeds(t *testing.T) {
+// A library refuses a copy only after the answer of the read that sent it, which comes after the
+// read stored its sends. A refusal between the two finds no send in N's progress, so it is answered
+// copy_not_found and records nothing, and the read still stores its sends over the progress that
+// answer wrote.
+func TestARefusalBeforeTheInheritedSentBoundRecordsNothingAndThenSucceeds(t *testing.T) {
 	held, release := make(chan struct{}, 1), make(chan struct{})
 	var armed atomic.Bool
 	r := newRig(t, rigConfig{})
@@ -264,11 +269,14 @@ func TestARefusalBeforeTheInheritedSentBoundWaitsAndThenSucceeds(t *testing.T) {
 	}()
 	testwait.Receive(t, "frame before inherited bound", held)
 	answer := n.refuseCopy(seq)
-	if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable || answer.Refusal.RetryAfterMs == nil {
-		t.Fatalf("refusal before bound answered %+v, want unavailable", answer)
+	if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalCopyNotFound {
+		t.Fatalf("refusal before bound answered %+v, want copy_not_found", answer)
 	}
 	if progress := r.predecessorProgress(rigSession, cid, pred); progress.SentThrough != 0 {
 		t.Fatalf("bound raised before sends completed: %+v", progress)
+	}
+	if letters := r.messagesOn(must(native.DeadLetterSubject(rigSession, cid))); len(letters) != 0 {
+		t.Fatalf("the refusal before the bound recorded %d dead letters, want none", len(letters))
 	}
 	close(release)
 	sent := testwait.Receive(t, "inherited terminal after bound", result)
@@ -317,7 +325,7 @@ func TestAnInheritedEarlyStopRaisesOnlyEachPredecessorsActualSentBound(t *testin
 			t.Fatalf("%s report not capped: %+v, want %d", pred, got, want)
 		}
 	}
-	if got := n.refuseCopy(four); got.Result != nil || got.Refusal == nil || got.Refusal.Code != listenerwire.CatchupRefusalUnavailable {
+	if got := n.refuseCopy(four); got.Result != nil || got.Refusal == nil || got.Refusal.Code != listenerwire.CatchupRefusalCopyNotFound {
 		t.Fatalf("unsent fourth copy accepted: %+v", got)
 	}
 }
@@ -351,7 +359,8 @@ func TestASelectedInheritedCopyExcludedAtSendDoesNotRaiseItsBound(t *testing.T) 
 
 // unsentCase is N's public context, which lists closingListed, with one gone predecessor whose
 // copies of closingP, private until a test says otherwise, N inherits only while closingP is
-// public.
+// public, and whose copies of closingQ, which no pass record names, N never inherits. logs holds
+// what the replica logged, and chainReads counts the pages it read of N's chain.
 type unsentCase struct {
 	t        *testing.T
 	r        *rig
@@ -359,6 +368,10 @@ type unsentCase struct {
 	n        *client
 	pred, x  string
 	revision uint64
+	logs     *predecessorLog
+	chains   *catchuptest.Chains
+	// chainReads is its own allocation: the replica's reads add to it from before the case exists.
+	chainReads *atomic.Int64
 }
 
 func newUnsentCase(t *testing.T, pred string, hooks catchup.Hooks) *unsentCase {
@@ -366,8 +379,10 @@ func newUnsentCase(t *testing.T, pred string, hooks catchup.Hooks) *unsentCase {
 	r := newRig(t, rigConfig{})
 	chains := catchuptest.NewChains()
 	chains.Set(rigSession, chainRows(rigSession, catchup.PredecessorGone, time.Now().Add(time.Hour), pred)...)
-	c := &unsentCase{t: t, r: r, pred: pred, x: newContext(), revision: 9}
-	c.a = r.start("a", 0, replicaConfig{chain: chains, hooks: hooks})
+	chainReads := &atomic.Int64{}
+	chains.BeforePage = func(context.Context, string, string) { chainReads.Add(1) }
+	c := &unsentCase{t: t, r: r, pred: pred, x: newContext(), revision: 9, logs: &predecessorLog{}, chains: chains, chainReads: chainReads}
+	c.a = r.start("a", 0, replicaConfig{chain: chains, hooks: hooks, logger: slog.New(c.logs)})
 	c.n = r.client(1, r.publicContext(rigSession, closingListed))
 	c.visibility(native.ProjectVisibilityPrivate)
 	return c
@@ -466,7 +481,7 @@ func TestARefusalOfAPredecessorCopyAGapItemStoodInForIsCopyNotFound(t *testing.T
 	if frames[0].frame.Item.Type == native.ItemTypeCopy {
 		t.Fatalf("the frame of %d carries the copy, want a gap item in its place: %+v", stoodIn, frames[0].frame)
 	}
-	c.requireProgress(0, after, one(stoodIn))
+	c.requireProgress(0, after, listenerwire.CatchupUnsentRange{First: missing, Last: stoodIn})
 	c.visibility(native.ProjectVisibilityPublic)
 	c.requireRefused(stoodIn, listenerwire.CatchupRefusalCopyNotFound)
 	c.requireRefused(after, "")
@@ -488,11 +503,11 @@ func TestARefusalIsRecordedOnceALaterReadSendsThePassedOverCopy(t *testing.T) {
 	c.requireProgress(0, sent)
 }
 
-// Nine copies of private closingP, each between two copies N inherits, would need nine unsent
-// ranges once the tenth inherited copy is sent: the read ends its page before it. N's progress
-// through the ninth sent copy frees the eight ranges, and the next read sends the tenth.
-func TestAnInheritedReadEndsItsPageBeforeANinthUnsentRange(t *testing.T) {
-	c := newUnsentCase(t, "ses_unsent_ninth", catchup.Hooks{})
+// UnsentMax + 1 copies of private closingP, each between two copies N inherits, would need a range
+// past the bound once the last inherited copy is sent: the read ends its page before it. N's
+// progress through the last sent copy frees the ranges, and the next read sends the rest.
+func TestAnInheritedReadEndsItsPageBeforeASeventeenthUnsentRange(t *testing.T) {
+	c := newUnsentCase(t, "ses_unsent_seventeenth", catchup.Hooks{})
 	var sent, skipped []uint64
 	for range listenerwire.CatchupPredecessorProgressUnsentMax + 1 {
 		sent = append(sent, c.copyOf(closingListed))

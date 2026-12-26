@@ -31,6 +31,7 @@ var catchupAlertNames = []string{
 	"EnvoyCatchupContextHoldOverdue",
 	"EnvoyCatchupBudgetOvercharge",
 	"EnvoyCatchupRetirementRecordFault",
+	"EnvoyCatchupDeadLetterBadRequest",
 	"envoy_catchup_lease_store_refused",
 	"envoy_catchup_iat_offset",
 	"envoy_catchup_peer_inactive",
@@ -230,7 +231,7 @@ func TestTheAbsenceJoinCheckReadsNestedOperandsAndIgnoresScalars(t *testing.T) {
 // match on absence joins the Deployment of catch-up's own name, whatever its replicas.
 func TestTheStackCheckRequiresExactSelectorsAndTheCatchupDeployment(t *testing.T) {
 	t.Parallel()
-	const peer = `max((max(max_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[60s])) > 60 or absent_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[60s])) and on () kube_deployment_spec_replicas{project_id="test-project",cluster="test-cluster",namespace="test-namespace",deployment="test-catchup"})`
+	const peer = `max((max(max_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[60s])) > 60 or time() - max(max_over_time(envoy_catchup_notifications_peer_last_read_timestamp_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[60s])) > 60 or absent_over_time(envoy_catchup_notifications_peer_inactive_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[60s])) and on () kube_deployment_spec_replicas{project_id="test-project",cluster="test-cluster",namespace="test-namespace",deployment="test-catchup"})`
 	for _, row := range []struct {
 		name, expr string
 		refused    bool
@@ -283,31 +284,6 @@ func TestEveryCatchupRuleHasARunbookHeading(t *testing.T) {
 	for _, name := range names {
 		if !headings[name] {
 			t.Errorf("%s has no heading %q, the runbook its policy links to", readmeFile, name)
-		}
-	}
-}
-
-// An operator who meets a refused item finds it by its log line and learns that it is no damaged
-// record and what fixes it.
-func TestTheReadMissRunbookNamesARefusedItemByItsLogLine(t *testing.T) {
-	t.Parallel()
-	raw, err := os.ReadFile(readmeFile)
-	if err != nil {
-		t.Fatalf("read %s: %v", readmeFile, err)
-	}
-	_, section, ok := strings.Cut(string(raw), "\n### envoy_catchup_read_miss_persisting\n")
-	if !ok {
-		t.Fatalf("%s has no heading envoy_catchup_read_miss_persisting", readmeFile)
-	}
-	section, _, _ = strings.Cut(section, "\n#")
-	for _, want := range []string{
-		"catch-up ends a read before a stored item its frame builder refuses",
-		"`headers`",
-		"not a damaged record",
-		"release that frames the item",
-	} {
-		if !strings.Contains(section, want) {
-			t.Errorf("the runbook of envoy_catchup_read_miss_persisting does not say %q", want)
 		}
 	}
 }

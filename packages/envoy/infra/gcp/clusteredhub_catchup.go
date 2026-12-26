@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // The rows of envoy-catchup's settings table (packages/envoy/internal/catchup/settings.go,
@@ -121,11 +122,12 @@ type ClusteredHubCatchupArgs struct {
 	// ENVOY_CATCHUP_IDENTITY: the answering connection takes the answers to its own requests under
 	// _INBOX_envoy.catchup.<identity>, the one inbox family that grant lets it subscribe, and a
 	// replica whose identity the grant does not name serves nothing. Required, one NATS subject
-	// token; the deployment that first runs catch-up gives it the identity its grant names.
+	// token that an entry of BROKER_NATS_SERVICES can name; the deployment that first runs catch-up
+	// gives it the identity its grant names.
 	Identity string `pulumi:"identity"`
 	// The cap must be from 2 to listenerwire.CatchupSlotsMax, as envoy-catchup requires.
 	ContextCap int `pulumi:"contextCap"`
-	// D, Q and R, each a Go duration such as 5m: ENVOY_CATCHUP_READ_BOUND,
+	// D, Q and R, each a Go duration such as 5m: ENVOY_CATCHUP_READ_BOUND (above 20s),
 	// ENVOY_CATCHUP_MAX_QUEUE_AGE and ENVOY_CATCHUP_RESPONSE_THRESHOLD (each at least 1s). R is the
 	// session export's response threshold, so it is the value the store account's export is
 	// rendered with. Unset, each variable is unset and the program takes its default; envoy-catchup
@@ -222,8 +224,9 @@ func catchupSeedFields(c *ClusteredHubCatchupArgs) []struct{ path, value string 
 // core.InputError naming the input, an empty or absent builds, an image not pinned by digest, an
 // image whose digest no entry of builds names, so that no pin goes below catch-up's first
 // production build, fewer than two replicas, no natsAudience, one without authCallout or one
-// checkNatsAudience refuses, no identity or one the role chain's builder refuses
-// (native.RoleChainReplyPrefix), as envoy-catchup does at its start, a context cap below two
+// checkNatsAudience refuses, no identity, one the role chain's builder refuses
+// (native.RoleChainReplyPrefix), as envoy-catchup does at its start, or one that no entry of
+// BROKER_NATS_SERVICES can name (natsgrant.ServiceMachineID), a context cap below two
 // or above listenerwire.CatchupSlotsMax, a duration that is not a Go duration at or above its row's
 // minimum, a page bound below one byte, the sender limit core.CheckSenderLimit refuses, and a
 // dispatchHealthUrl that is not an absolute http or https URL with a host and no user. The rule
@@ -271,6 +274,10 @@ func newClusteredHubCatchup(args *ClusteredNatsHubArgs, s clusteredHubSettings) 
 		return nil, core.InputErrorf("catchup.identity", "catchup.identity %q must be one NATS subject token of at most %d bytes, with no dot, wildcard, white space or control character: envoy-catchup builds its reply prefix from %s with the role chain's builder and refuses to start on any identity that builder refuses",
 			c.Identity, native.RoleChainIdentityMaxBytes, catchupIdentitySetting)
 	}
+	if !natsgrant.ServiceMachineID(c.Identity) {
+		return nil, core.InputErrorf("catchup.identity", "catchup.identity %q holds '/' or '=', or is '-', which no BROKER_NATS_SERVICES entry can name: "+
+			"the auth service admits catch-up's answering connections by its entry catchup-answer/<identity>", c.Identity)
+	}
 	if c.ContextCap < clusteredHubCatchupMinContextCap {
 		return nil, core.InputErrorf("catchup.contextCap", "catchup.contextCap %d must be at least %d: %s, the most contexts one session holds at once, which envoy-catchup requires",
 			c.ContextCap, clusteredHubCatchupMinContextCap, catchupContextCapSetting)
@@ -288,12 +295,19 @@ func newClusteredHubCatchup(args *ClusteredNatsHubArgs, s clusteredHubSettings) 
 	}
 	// envoy-catchup refuses to start on a duration outside its row's rule, so the component refuses
 	// it rather than render pods that exit at start.
+	if c.ReadBound != nil {
+		const minReadBoundAbove = 20 * time.Second
+		if parsed, err := time.ParseDuration(*c.ReadBound); err != nil || parsed <= minReadBoundAbove {
+			return nil, core.InputErrorf("catchup.readBound", "catchup.readBound %q must be a Go duration such as 5m, above %s: envoy-catchup reads it as %s and refuses to start on any other",
+				*c.ReadBound, minReadBoundAbove, catchupReadBoundSetting)
+		}
+		env = append(env, catchupReadBoundSetting+"="+*c.ReadBound)
+	}
 	for _, d := range []struct {
 		input, setting string
 		value          *string
 		minimum        time.Duration
 	}{
-		{"catchup.readBound", catchupReadBoundSetting, c.ReadBound, time.Second},
 		{"catchup.maxQueueAge", catchupMaxQueueAgeSetting, c.MaxQueueAge, time.Second},
 		{"catchup.responseThreshold", catchupResponseThresholdSetting, c.ResponseThreshold, time.Second},
 	} {
@@ -346,9 +360,15 @@ func newClusteredHubCatchup(args *ClusteredNatsHubArgs, s clusteredHubSettings) 
 	// carry a password.
 	if c.DispatchHealthUrl != nil {
 		address, err := url.Parse(*c.DispatchHealthUrl)
-		if err != nil || (address.Scheme != "http" && address.Scheme != "https") || address.Host == "" || address.User != nil {
+		if err != nil || (address.Scheme != "http" && address.Scheme != "https") || address.Hostname() == "" || address.User != nil {
 			return nil, core.InputErrorf("catchup.dispatchHealthUrl", "catchup.dispatchHealthUrl must be an absolute http or https URL with a host and no user, such as http://<hostname>.dispatch.svc.cluster.local:8766/healthz: envoy-catchup reads it as %s and refuses to start on any other",
 				catchupDispatchHealthURLSetting)
+		}
+		if port := address.Port(); port != "" {
+			if parsed, err := strconv.ParseUint(port, 10, 16); err != nil || parsed == 0 {
+				return nil, core.InputErrorf("catchup.dispatchHealthUrl", "catchup.dispatchHealthUrl must be an absolute http or https URL with a host and no user, and any port must be from 1 to 65535: envoy-catchup reads it as %s and refuses to start on any other",
+					catchupDispatchHealthURLSetting)
+			}
 		}
 		env = append(env, catchupDispatchHealthURLSetting+"="+*c.DispatchHealthUrl)
 	}

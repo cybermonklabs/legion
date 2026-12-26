@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -323,6 +324,101 @@ func TestNoConfirmationWhileTheHubCheckRefuses(t *testing.T) {
 	}
 }
 
+// The writer's wait runs only from reads made after the replacement of a pinned connection that
+// ended unplanned was installed. The pinned connection drops while the storage connection stands, as
+// where a writer hold reaches the replica's servers one after another, and the replica's follower
+// goes on reading copy A there for two seconds before the pinned connection is dialled again: the
+// record of A lands no sooner than L + M after that dial could be made.
+func TestTheWriterStartsAgainAsAnUnplannedPinnedReplacementIsInstalled(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	log := &confirmationLog{}
+	var ends recorder[string]
+	h := log.hooks(catchup.Hooks{PinnedEnded: func(cause string) { ends.add(cause) }})
+	a := r.launch("a", 0, replicaConfig{step: confirmationStepOff{}, hooks: h})
+	a.pinned.Cut()
+	waitFor(t, "the drop of the pinned connection", &ends, func(causes []string) (string, bool) {
+		return "connection", slices.Contains(causes, "connection")
+	})
+	r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(closingP, native.ProjectVisibilityPrivate, 20)}})
+	seq, identity := r.writer.LastCopy(), r.writer.ControlIdentity()
+	first := log.read(t, identity, seq)
+	waitFor(t, "the follower to read the copy again two seconds after its first read", &log.reads, func(events []confirmationReadEvent) (confirmationReadEvent, bool) {
+		last := events[len(events)-1]
+		return last, last.seq == seq && last.at.Sub(first.at) >= 2*time.Second
+	})
+	restored := time.Now()
+	a.pinned.Restore()
+	stored := log.confirmed(t, identity, seq)
+	if waited := stored.published.Sub(restored); waited < confirmationWait {
+		t.Errorf("the record of copy %d was published %s after the replacement could be dialled, before L + M %s: its wait began at a read made before the install", seq, waited, confirmationWait)
+	}
+	requireStoredRecord(t, r, stored)
+}
+
+// A walk of the copies that began before the pinned connection's unplanned end gives the writer no
+// read, though its answer reaches the replica after the replacement is installed: the walk can have
+// read its copy before a writer hold. The test holds the follower's first answer that carries copy A
+// across the end and the replacement; the replica then applies A, the writer keeps no read of it, and
+// the follower's next walk gives it one.
+func TestAWalkHeldAcrossAnUnplannedPinnedEndGivesTheWriterNoRead(t *testing.T) {
+	var armed, parks atomic.Bool
+	answered, release := make(chan struct{}), make(chan struct{})
+	parked, resume := make(chan struct{}, 1), make(chan struct{})
+	free, goOn := sync.OnceFunc(func() { close(release) }), sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(free)
+	t.Cleanup(goOn)
+	r := newRig(t, rigConfig{})
+	a := r.launch("a", 0, replicaConfig{step: confirmationStepOff{}, hooks: catchup.Hooks{
+		HoldPassAnswer: func(context.Context, uint64) {
+			if armed.CompareAndSwap(true, false) {
+				close(answered)
+				<-release
+			}
+		},
+		PassReading: func(ctx context.Context) {
+			if parks.CompareAndSwap(true, false) {
+				parked <- struct{}{}
+				select {
+				case <-resume:
+				case <-ctx.Done():
+				}
+			}
+		},
+	}})
+	armed.Store(true)
+	r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{line(closingP, native.ProjectVisibilityPrivate, 20)}})
+	seq := r.writer.LastCopy()
+	testwait.Receive(t, "the follower's first answer that carries the copy", answered)
+	original, err := catchup.PinnedForTest(a.service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.pinned.Cut()
+	testwait.Until(t, "the pinned connection to drop", func() (bool, bool) {
+		connected := original.Connected()
+		return connected, !connected
+	})
+	a.pinned.Restore()
+	testwait.Until(t, "the replacement pinned connection", func() (*bus.Client, bool) {
+		client, err := catchup.PinnedForTest(a.service)
+		return client, err == nil && client != original
+	})
+	parks.Store(true)
+	free()
+	testwait.Receive(t, "the follower to end the held walk", parked)
+	if applied := catchup.AppliedForTest(a.service).Seq; applied != seq {
+		t.Fatalf("after the held walk the replica applies the copy %d, want %d", applied, seq)
+	}
+	if reads := catchup.ConfirmationReadsForTest(a.service); len(reads) != 0 {
+		t.Errorf("a walk begun before the pinned connection dropped gave the writer the reads %v, want none", reads)
+	}
+	goOn()
+	testwait.Until(t, "the follower's next walk to give the writer the copy", func() ([]uint64, bool) {
+		reads := catchup.ConfirmationReadsForTest(a.service)
+		return reads, slices.Contains(reads, seq)
+	})
+}
+
 // With a test's age of each read, a store names the newest copy read at least L + M before that
 // ENVOY_CONTROL still holds, and a store whose newest such read is younger stores nothing.
 func TestTheStoreNamesTheNewestCopyReadLPlusMBefore(t *testing.T) {
@@ -450,8 +546,18 @@ func confirmationControlFull(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.cluster.Callout().SetSendingLife(confirmationLife)
 	log := &confirmationLog{}
+	type confirmationTry struct {
+		started time.Time
+		done    bool
+	}
+	var tries recorder[confirmationTry]
 	var closed recorder[leaseSocket]
-	h := log.hooks(catchup.Hooks{SocketClosed: func(connection string, at time.Time) { closed.add(leaseSocket{connection, at}) }})
+	h := log.hooks(catchup.Hooks{
+		ConfirmTry: func(started time.Time, done bool) { tries.add(confirmationTry{started, done}) },
+		SocketClosed: func(connection string, at time.Time) {
+			closed.add(leaseSocket{connection, at})
+		},
+	})
 	a := r.start("a", 0, replicaConfig{hooks: h})
 	r.cover(a)
 	identity := r.writer.ControlIdentity()
@@ -468,14 +574,44 @@ func confirmationControlFull(t *testing.T) {
 	if time.Since(read.at) >= confirmationWait {
 		t.Fatal("ENVOY_CONTROL filled only after the newer copy's record fell due")
 	}
-	testwait.Until(t, "the refused store of the record that falls due", func() (bool, bool) {
-		for _, event := range log.stores.all() {
-			if event.record.Confirmed >= newer && errors.Is(event.err, bus.ErrStreamRefused) {
-				return true, true
-			}
+	storeBy := func(due time.Time, refused bool) confirmationStoreEvent {
+		t.Helper()
+		want := "stream-refused confirmation attempt while ENVOY_CONTROL is full"
+		if !refused {
+			want = "acknowledged confirmation after ENVOY_CONTROL has room again"
 		}
-		return false, false
-	})
+		bound := due.Add(time.Second)
+		return testwait.Until(t, want, func() (confirmationStoreEvent, bool) {
+			now := time.Now()
+			attempts := tries.all()
+			for _, event := range log.stores.all() {
+				if event.record.StreamID != identity || event.record.Confirmed < newer {
+					continue
+				}
+				if refused && !errors.Is(event.err, bus.ErrStreamRefused) || !refused && (event.err != nil || event.acked.Before(due)) {
+					continue
+				}
+				if slices.ContainsFunc(attempts, func(attempt confirmationTry) bool {
+					return attempt.done && attempt.started.Equal(event.started)
+				}) {
+					return event, true
+				}
+			}
+			if now.Before(bound) {
+				return confirmationStoreEvent{}, false
+			}
+			if len(attempts) > 0 {
+				last := attempts[len(attempts)-1]
+				if !last.done && !last.started.After(bound) {
+					return confirmationStoreEvent{}, false
+				}
+			}
+			t.Fatalf("no %s for copy %d of %s. No confirmation try started by %s remains in flight", want, newer, identity, bound.Format(time.RFC3339Nano))
+			return confirmationStoreEvent{}, false
+		})
+	}
+	refused := storeBy(read.at.Add(confirmationWait), true)
+	requireWaitedFrom(t, read, refused)
 	if n := counter(t, a.service, catchup.LeaseEventsSeries+`{event="store_refused"}`); n < 1 {
 		t.Fatalf("the refused store counted %d under store_refused, want at least 1 from the first", n)
 	}
@@ -497,7 +633,7 @@ func confirmationControlFull(t *testing.T) {
 	requireLocalSendingCloses(t, &closed, r.cluster.Callout().Requests())
 	freed := time.Now()
 	free()
-	stored := log.confirmed(t, identity, newer)
+	stored := storeBy(freed, false)
 	if storeTime := stored.acked.Sub(stored.started); stored.acked.After(freed.Add(time.Second + storeTime)) {
 		t.Errorf("the record landed %s after room freed, later than a second plus its store time %s", stored.acked.Sub(freed), storeTime)
 	}
@@ -956,7 +1092,15 @@ func unansweredConfirmation(t *testing.T, rows ...string) {
 					_, err := catchup.PinnedForTest(a.service)
 					return err == nil, err == nil
 				})
-				read := log.read(t, identity, newer)
+				installed := time.Now()
+				read := waitFor(t, "a read of the newer copy made after the new pinned connection stood", &log.reads, func(events []confirmationReadEvent) (confirmationReadEvent, bool) {
+					for _, event := range events {
+						if event.seq == newer && event.before == identity && event.after == identity && !event.at.Before(installed) {
+							return event, true
+						}
+					}
+					return confirmationReadEvent{}, false
+				})
 				if err := try(); err != nil {
 					t.Fatal(err)
 				}

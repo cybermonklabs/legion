@@ -20,6 +20,8 @@ go_library(
         "header.go",
         "json.go",
         "lane_message_id.go",
+        "marks.go",
+        "marks_generated.go",
         "position.go",
         "presence.go",
         "receipt.go",
@@ -54,6 +56,9 @@ go_test(
         "frames_vectors_test.go",
         "lane_message_id_vectors_test.go",
         "mailbox_predecessor_vectors_test.go",
+        "marks_encode_refusals_test.go",
+        "marks_fuzz_test.go",
+        "marks_vectors_test.go",
         "merge_state_subject_test.go",
         "position_vectors_test.go",
         "presence_vectors_test.go",
@@ -80,6 +85,7 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/frames.json",  # keep
         "//packages/contracts:fixtures/envoy-native/inherited-read.json",  # keep
         "//packages/contracts:fixtures/envoy-native/lane-message-id.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/marks.json",  # keep
         "//packages/contracts:fixtures/envoy-native/position.json",  # keep
         "//packages/contracts:fixtures/envoy-native/presence.json",  # keep
         "//packages/contracts:fixtures/envoy-native/receipts.json",  # keep
@@ -117,6 +123,7 @@ filegroup(
     srcs = [
         "envelope_generated.go",
         "frames_generated.go",
+        "marks_generated.go",
         "records_generated.go",
         "role_chain_generated.go",
         "subjects_generated.go",

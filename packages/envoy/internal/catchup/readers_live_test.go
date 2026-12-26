@@ -84,10 +84,15 @@ func inRow[A any](t *testing.T, r *rig, a *replica, c *contextClient, row, label
 		defer held.Release()
 		answer := start()
 		testwait.Receive(t, "the head-subject scan to be withheld", held.Held())
+		original := catchup.PinnedClientForTest(a.service)
 		a.pinned.Cut()
 		got := answer()
 		held.Release()
 		a.pinned.Restore()
+		testwait.Until(t, "the pinned connection that replaces the cut connection", func() (*bus.Client, bool) {
+			current := catchup.PinnedClientForTest(a.service)
+			return current, current != nil && current != original && current.Connected()
+		})
 		awaitServing(t, r, a)
 		return got
 	case "24h restore across the reads":
@@ -581,7 +586,11 @@ func everyReaderAnswers(t *testing.T, name string) {
 			what := "the restarted tail check of " + row.name + " after every record expired"
 			tailUnavailable(t, what+" before its replica's sync lands", c.tailCheck())
 			awaitSyncLanded(t, r)
-			answersRegistration(t, what, registeredTail(t, what, c.tailCheck()).Registration, prior, pair, prior.Watermark.Seq, prior.Watermark.At)
+			wantSeq, wantAt := prior.Watermark.Seq, prior.Watermark.At
+			if row.name == "24b" {
+				wantSeq, wantAt = 0, time.Time{}
+			}
+			answersRegistration(t, what, registeredTail(t, what, c.tailCheck()).Registration, prior, pair, wantSeq, wantAt)
 			for _, read := range readersOf(t, r, n) {
 				what := "the restarted " + read.name + " of " + row.name
 				probe.served(t, what, read, read.start()())

@@ -3,7 +3,7 @@ package catchup
 import (
 	"context"
 	"log/slog"
-	"sync"
+	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsversion"
@@ -20,10 +20,12 @@ const (
 // hubCheck is the replica's hub check: the shared hub check (bus.HubGate) of the connections
 // the replica holds open, and what its gate was made over. A gate keeps the verdict of a connection
 // while it stays on the server it read, so the check makes the gate again at each connection event,
-// and so reads anew the server a reconnect or a new dial reaches, whatever its server ID.
+// and so reads anew the server a reconnect or a new dial reaches, whatever its server ID. One check
+// runs at a time, the one whose entry turn holds.
 type hubCheck struct {
-	mu   sync.Mutex
-	gate *bus.HubGate
+	turn    chan struct{}
+	gate    *bus.HubGate
+	refused atomic.Bool
 	// pinned is the pinned client the gate checks, nil while none stands, and storeChanged and
 	// answerChanged the connection events of the storage and answering clients the gate was made
 	// before.
@@ -36,9 +38,15 @@ type hubCheck struct {
 // one stands, since a pinned connection that has closed leaves the check until its new dial. A
 // refusal, natsversion.ErrHubUnread among them, stops the replica serving (servingHubCheck), and a
 // check that passes lets it serve again. Each run that reads the servers again, at a connection
-// event, logs each connection's build and the verdict. A check that ctx ended before it could read
-// answers the verdict in force.
+// event, logs each connection's build and the verdict. A check that ctx ended before it could read,
+// or while another check ran, answers the verdict in force.
 func (s *Service) checkHub(ctx context.Context) bool {
+	select {
+	case s.hub.turn <- struct{}{}:
+	case <-ctx.Done():
+		return s.causeHolds(servingHubCheck)
+	}
+	defer func() { <-s.hub.turn }()
 	s.mu.Lock()
 	store, answer, pinned := s.store, s.answer, s.pinnedClient
 	s.mu.Unlock()
@@ -48,8 +56,6 @@ func (s *Service) checkHub(ctx context.Context) bool {
 	if pinned != nil && !pinned.Connected() {
 		pinned = nil
 	}
-	s.hub.mu.Lock()
-	defer s.hub.mu.Unlock()
 	fresh := s.hub.gate == nil || s.hub.pinned != pinned || happened(s.hub.storeChanged) || happened(s.hub.answerChanged)
 	if fresh {
 		s.hub.storeChanged, s.hub.answerChanged, s.hub.pinned = store.ConnectionChanged(), answer.ConnectionChanged(), pinned
@@ -69,6 +75,7 @@ func (s *Service) checkHub(ctx context.Context) bool {
 	if err != nil {
 		reason = err.Error()
 	}
+	s.hub.refused.Store(err != nil)
 	s.setServing(servingHubCheck, err == nil, reason)
 	if fresh || held != (err == nil) {
 		s.logHubCheck(ctx, []hubConnection{{"pinned", pinned}, {"storage", store}, {"answering", answer}}, err)

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -229,7 +230,14 @@ func (d *firstDeployRow) waiting(fact string) {
 	d.waitFact(fact, 2)
 	d.neither()
 	d.noMarker()
-	d.gauge(1)
+	want := 1
+	if fact == catchup.FactBucketRecovery {
+		want = 0
+	}
+	d.gauge(want)
+	if code, body := d.get("/metrics"); code != http.StatusOK || !slices.Contains(strings.Split(string(body), "\n"), catchup.SlotsHeldSeries+" 0") {
+		d.t.Fatalf("while the start check waits on %s, slots_held must be 0; GET /metrics answered %d:\n%s", fact, code, body)
+	}
 	for _, path := range []string{"/healthz", "/readyz"} {
 		code, body := d.get(path)
 		var health listenerwire.Health
@@ -309,6 +317,98 @@ func (d *firstDeployRow) both(over uint64) *jetstream.RawStreamMsg {
 func TestFirstDeployRow01StepOnAndOwned(t *testing.T) { firstDeployRow01(t, "row01_step_on_and_owned") }
 
 func TestFirstDeployRow01FirstStoreRefused(t *testing.T) {
+	t.Run("native_history_with_only_served_refused", func(t *testing.T) {
+		d := newFirstDeployRow(t, catchuptest.DispatchStepOnState, true, "-tags", "natslive")
+		catchuptest.PutFanoutReadiness(t, d.r.cluster, catchuptest.FanoutReadiness())
+		refusalFile := filepath.Join(t.TempDir(), "refuse-served")
+		if err := os.WriteFile(refusalFile, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		d.start(false, "ENVOY_CATCHUP_TEST_HISTORY=native", "ENVOY_CATCHUP_TEST_SERVED_REFUSAL_FILE="+refusalFile)
+		testwait.Until(t, "three refused served stores with native history", func() (string, bool) {
+			d.running()
+			output := d.program.Output.String()
+			return output, strings.Count(output, "catch-up's store of its served marker failed") >= 3
+		})
+
+		unanswered := func(err error) bool {
+			return errors.Is(err, natsgo.ErrNoResponders) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, natsgo.ErrTimeout)
+		}
+		var early []string
+		registration := d.client.registerRequest()
+		for round := range acknowledgementRounds + unavailableRetries + 1 {
+			ctx := testwait.Context(t)
+			cancel := func() {}
+			if round == 0 {
+				ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+			}
+			msg, err := d.client.conn.RequestWithContext(ctx, d.client.subject(listenerwire.CatchupVerbRegister), encode(t, registration))
+			cancel()
+			if err != nil {
+				if !unanswered(err) {
+					early = append(early, fmt.Sprintf("native registration: %v", err))
+				}
+				break
+			}
+			early = append(early, fmt.Sprintf("native registration: %s", msg.Data))
+			answer, err := decodeContextReply[listenerwire.CatchupRegisterResult](msg)
+			if err != nil {
+				break
+			}
+			if answer.Challenge != nil {
+				registration = acknowledging(registration, answer.Challenge.Challenge)
+			} else if answer.Refusal != nil && answer.Refusal.Refused == native.ContextRefusalUnavailable {
+				registration = retryOf(registration)
+			} else {
+				break
+			}
+		}
+		request := removal(rigSession, newChangeID(), issueProjectForm)
+		ctx, cancel := context.WithTimeout(testwait.Context(t), time.Second)
+		msg, err := d.remover.RequestWithContext(ctx, dispatchEndpoint(t), encode(t, request))
+		cancel()
+		if err == nil {
+			early = append(early, fmt.Sprintf("Dispatch removal: %s", msg.Data))
+		} else if !unanswered(err) {
+			early = append(early, fmt.Sprintf("Dispatch removal: %v", err))
+		}
+		marker := servedRecord(t, d.r)
+		head := d.r.writer.Head(d.client.sid, d.client.ctx)
+		if marker != nil {
+			t.Errorf("while the served write is refused, served contains sequence %d: %s", marker.Sequence, marker.Data)
+		}
+		if head.Revision != 0 {
+			t.Fatalf("while the served write is refused, the registration's context has head revision %d, want 0; head %+v; early answers %v", head.Revision, head.Value, early)
+		}
+		if len(early) != 0 {
+			t.Fatalf("while the served write is refused, the requests drew %v, want silence or no responders", early)
+		}
+
+		if err := os.Remove(refusalFile); err != nil {
+			t.Fatal(err)
+		}
+		for _, subject := range catchuptest.EndpointSubjects() {
+			d.r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, strings.ReplaceAll(subject, "*", "interest"))
+			requireMarker(t, "before endpoint "+subject+" can answer", servedRecord(t, d.r), 0)
+		}
+		before := servedRecord(t, d.r)
+		d.client.registered()
+		request = removal(rigSession, newChangeID(), issueProjectForm)
+		msg, err = d.remover.RequestWithContext(testwait.Context(t), dispatchEndpoint(t), encode(t, request))
+		if err != nil {
+			t.Fatalf("Dispatch removal after releasing the served write: %v", err)
+		}
+		removed, err := listenerwire.DecodeCatchup[listenerwire.CatchupDispatchUnfollowAnswer](msg.Data)
+		if err != nil {
+			t.Fatalf("Dispatch removal answered %s: %v", msg.Data, err)
+		}
+		removedFrom(t, "Dispatch removal after releasing the served write", request, removed, 0, 0)
+		after := servedRecord(t, d.r)
+		requireMarker(t, "after both native-history answers", after, 0)
+		if after.Sequence != before.Sequence || string(after.Data) != string(before.Data) {
+			t.Fatalf("answering the native-history requests changed served from %+v to %+v", before, after)
+		}
+	})
 	firstDeployRow01(t, "row01_first_store_refused")
 }
 

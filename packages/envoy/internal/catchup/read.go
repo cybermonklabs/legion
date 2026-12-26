@@ -206,14 +206,14 @@ func (s *Service) finishingPinned() (*bus.Client, error) {
 // of the daemon's project, a copy of the daemon's agent-input family among them, and the answer
 // counts every other item it read, a copy of another project or of none, as held back. A subject
 // whose token is no project token is refused bad_request; a store read that fails is answered
-// unavailable. Its bounds hold from the moment it takes the request (readBounds). A read that
-// reached the replica while it covers no rate slot is refused unavailable for reason rate
-// and reads nothing.
+// unavailable. Its bounds hold from the moment it takes the request (readBounds) and end at its
+// request_time at the latest. A read that reached the replica while it covers no rate slot is
+// refused unavailable for reason rate and reads nothing.
 func (s *Service) serveDaemonRead(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupDaemonReadRequest) (listenerwire.CatchupDaemonReadAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupDaemonReadAnswer, bool) {
 		return listenerwire.CatchupDaemonReadAnswer{RequestID: request.RequestID, Refusal: refusal}, true
 	}
-	ctx, cancel, waitEnds := readBounds(storedReadCaller(ctx), min(time.Duration(request.WaitMs)*time.Millisecond, cmp.Or(s.hooks.readWaitBound, waitBound)), cmp.Or(s.hooks.readsBound, readsBound))
+	ctx, cancel, waitEnds := readBounds(s.headWriteBound(storedReadCaller(ctx)), min(time.Duration(request.WaitMs)*time.Millisecond, cmp.Or(s.hooks.readWaitBound, waitBound)), cmp.Or(s.hooks.readsBound, readsBound))
 	defer cancel()
 	token := strings.TrimPrefix(req.Subject(), daemonReadPrefix)
 	if subject, err := native.DaemonReadSubject(token); err != nil || subject != req.Subject() {
@@ -533,27 +533,31 @@ type pageRead struct {
 // readPage reads r into a page, under ctx, which readBounds bounds, and returns it with the count
 // of items it held back. A read that returns no item, holds none back and reports no gap waits
 // until r.waitEnds, holding no subscription and reading nothing meanwhile, then reads the store once
-// more and answers what that read finds: a page it finds nothing for says its bound ended. A since
-// start that found nothing waits from the cursor it found, under the identity it read. A stop
-// (Service.Stop) ends the wait as its bound would: the read answers the page of the read the wait
-// follows, which holds nothing, with its bound ended, so its next_seq keeps every item after it for
-// the read the library asks for next, which another replica answers. A stop while the read reads the
-// store again ends the wait the same way.
+// more and answers what that read finds: a page it finds nothing for says its bound ended. A first
+// read that began before r.waitEnds and ended at or after it is followed by that last read at once,
+// since the first took the stream's last sequence before the wait's end; one that began at or after
+// r.waitEnds, as a read of no wait does, is itself the last. A since start that found nothing waits
+// from the cursor it found, under the identity it read. A stop (Service.Stop) ends the wait as its
+// bound would: the read answers the page of the read the wait follows, which holds nothing, with its
+// bound ended, so its next_seq keeps every item after it for the read the library asks for next,
+// which another replica answers. A stop while the read reads the store again ends the wait the same
+// way.
 func (s *Service) readPage(ctx context.Context, r pageRead) (native.StoredReadPage, uint64, error) {
 	s.mu.Lock()
 	budget := s.pageBytes
 	s.mu.Unlock()
+	began := time.Now()
 	page, heldBack, err := s.readOnce(ctx, r, budget)
 	if err != nil {
 		return native.StoredReadPage{}, 0, err
 	}
-	if pageFound(page, heldBack) || s.stopped() || !time.Now().Before(r.waitEnds) {
+	if pageFound(page, heldBack) || s.stopped() || !began.Before(r.waitEnds) {
 		page.BoundEnded = !pageFound(page, heldBack)
 		return page, heldBack, nil
 	}
 	page.BoundEnded = true
 	cursor := page.NextSeq
-	r.start = readStart{streamID: page.StreamID, afterSeq: &cursor}
+	r.start = readStart{since: r.start.since, streamID: page.StreamID, afterSeq: &cursor}
 	s.hooks.readWaiting(ctx, r.subject)
 	wait := time.NewTimer(time.Until(r.waitEnds))
 	defer wait.Stop()
@@ -587,7 +591,7 @@ type streamState struct {
 }
 
 func (s *Service) streamState(ctx context.Context, name string) (streamState, error) {
-	status, err := s.store.StreamStatus(ctx, name, "")
+	status, err := s.readStreamStatus(ctx, s.store, name)
 	if err != nil {
 		return streamState{}, fmt.Errorf("read the stream information of %s: %w", name, err)
 	}
@@ -705,10 +709,14 @@ pass:
 		for _, record := range records {
 			msg := record.msg
 			gap := chain != nil && chain.tells(record)
-			if msg.Sequence > through || gap && len(items) > 0 {
+			beforeSince := msg.Time.Before(r.start.since)
+			if msg.Sequence > through || !beforeSince && gap && len(items) > 0 {
 				break pass
 			}
 			next, read = msg.Sequence+1, msg.Sequence
+			if beforeSince {
+				continue
+			}
 			if _, found := slices.BinarySearchFunc(known, msg.Sequence, func(p passItem, seq uint64) int { return cmp.Compare(p.item.Seq, seq) }); found {
 				continue
 			}
@@ -716,6 +724,9 @@ pass:
 				item: native.StoredReadItem{Seq: msg.Sequence, Subject: msg.Subject, StoredAt: msg.Time, Envelope: msg.Data},
 				kept: r.keep == nil || r.keep(msg),
 				gap:  gap,
+			}
+			if !item.kept {
+				item.item.Envelope = nil
 			}
 			if known == nil && item.kept {
 				if item.size, err = native.StoredReadItemBytes(item.item); err != nil {
@@ -874,20 +885,22 @@ func (s *Service) startCursor(ctx context.Context, r pageRead, state streamState
 }
 
 // cursorSince halves the subject's sequences, since the stream stores messages in stored-time
-// order. Its newest item is read as readKey reads a key: "no message" on a subject the leader's
-// index then lists no message under starts the read after the stream's last sequence, and one the
-// index lists is read once more and answers unavailable while it still misses, so a miss alone
-// proves neither the first matching item nor a safe cursor.
+// order. A newest item before since bounds the cursor at that item's own sequence. An unlisted
+// subject bounds it at the lower of the captured tail and the index's tail under that identity.
 func (s *Service) cursorSince(ctx context.Context, r pageRead, state streamState) (uint64, error) {
-	newest, read, err := s.readKey(ctx, s.store, r.stream, r.subject, ReadMissPage)
+	var index bus.StreamStatus
+	newest, read, err := s.readKeyIndex(ctx, s.store, r.stream, r.subject, ReadMissPage, false, &index)
 	if err != nil {
 		return 0, err
 	}
 	if read == keyUnlisted {
-		return state.last, nil
+		if index.ID != state.identity {
+			return 0, fmt.Errorf("the index of %s in %s names identity %q, not captured identity %q", r.subject, r.stream, index.ID, state.identity)
+		}
+		return min(state.last, index.LastSequence), nil
 	}
 	if newest.Time.Before(r.start.since) {
-		return max(state.last, newest.Sequence), nil
+		return newest.Sequence, nil
 	}
 	low, high := max(state.first, 1), newest.Sequence
 	for low < high {

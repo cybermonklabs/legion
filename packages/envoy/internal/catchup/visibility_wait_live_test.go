@@ -337,10 +337,14 @@ func TestAWaitEndsAtItsEnds(t *testing.T) {
 		v.waits(v.n)
 		v.step(30 * time.Second)
 		v.pass(false, line(waitW, native.ProjectVisibilityPublic, 10))
-		testwait.Until(t, "the replica's follower of the pass subject to end the wait the copy decides", func() (int64, bool) {
-			got, present := waitGauge(t, v.replicas[0], "merged", "no_line")
-			return got, !present
-		})
+		var got int64
+		var present bool
+		if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+			got, present = waitGauge(t, v.replicas[0], "merged", "no_line")
+			return !present
+		}) {
+			t.Errorf("merged/no_line wait gauge %d present=%t after W became decidable at 30s, want no sample within 10s", got, present)
+		}
 		v.step(2960 * time.Second)
 		v.pass(false, listenerwire.CatchupPassProject{Project: waitW, Outcome: listenerwire.CatchupPassFailed})
 		v.step(10 * time.Second)
@@ -596,7 +600,10 @@ func TestOnlyTheFollowerOfTheCopiesForgetsADecidedWait(t *testing.T) {
 	requireWaitGauge(t, v.replicas[0], "merged", "no_line", 60)
 	resume <- struct{}{}
 	testwait.Receive(t, "the follower's next read", held)
-	requireNoWaitGauge(t, v.replicas[0], "merged", "no_line")
+	testwait.Until(t, "the follower's wait scan to end the decided wait", func() (int64, bool) {
+		value, present := waitGauge(t, v.replicas[0], "merged", "no_line")
+		return value, !present
+	})
 	holding.Store(false)
 	resume <- struct{}{}
 }

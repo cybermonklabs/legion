@@ -42,9 +42,9 @@ const sendingRetryObservation = sendingRetryPause + sendingDialTimeout + sending
 // and its own-user expiry read, which waits at most leaseLife.
 const sendingRecoveryObservation = sendingDialTimeout + sendingRetryPause + sendingDialTimeout + leaseLife + sendingRouteAllowance
 
-// sendingAttemptObservation covers one refused dialSending, whose bus connect makes ten tries of a
-// dial timeout and a retry pause each, then the dialer's own retry pause.
-const sendingAttemptObservation = 10*(sendingDialTimeout+sendingRetryPause) + sendingRetryPause + sendingRouteAllowance
+// sendingAttemptObservation covers one refused dialSending, whose bus connect makes one try of at
+// most a dial timeout, then the dialer's own retry pause.
+const sendingAttemptObservation = sendingDialTimeout + sendingRetryPause + sendingRouteAllowance
 
 type leaseSocket struct {
 	connection string
@@ -114,8 +114,8 @@ func (r *sendingRig) dials() []testnats.CatchupCalloutRequest {
 	return requests
 }
 
-// The bus retries one connection name, so raw callout count cannot prove the dialer retries after
-// its connect call returns an error.
+// A dial that the bus tried again would keep its connection name, so the callout's count of requests
+// alone does not show a new dial.
 func (r *sendingRig) sendingAttempts() int {
 	connections := map[string]bool{}
 	for _, dial := range r.dials() {
@@ -163,9 +163,35 @@ func TestServingStopsWhileTheSendingCalloutIsSilentAndResumesOnceItAnswers(t *te
 
 // With the callout refusing every sending dial after the replica's start wait, the replica holds no
 // usable sending connection and serves nothing while it keeps dialing, a new connection after each
-// refused one's tries; once the callout answers, it serves with no restart.
+// refused try; once the callout answers, it serves with no restart.
 func TestServingStopsWhileTheSendingCalloutRefusesAndResumesOnceItAnswers(t *testing.T) {
 	servingStopsUntilTheCalloutAnswers(t, testnats.AnswerRefused)
+}
+
+// Once the replica has read a confirmation record it cannot take, it dials no sending connection
+// again: with the callout refusing every sending dial, the replica dials one after another until it
+// reads the record, and in the four retry pauses after that the callout sees at most the dial under
+// way then.
+func TestNoSendingDialFollowsABadConfirmationRecord(t *testing.T) {
+	r := newSendingRig(t, testnats.AnswerRefused, catchup.Hooks{}, nil)
+	testwait.Until(t, "the replica's second refused sending dial", func() (int, bool) {
+		n := len(r.dials())
+		return n, n >= 2
+	})
+	if _, err := r.js.Publish(testnats.Context(t), native.CatchupVisibilitySubject, []byte(`{"form":4,"stream_id":"control","confirmed":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := catchup.ConfirmationTryForTest(testnats.Context(t), r.p.service); err != nil {
+		t.Fatal(err)
+	}
+	if n := counter(t, r.p.service, catchup.RecordFormRefusedSeries); n != 1 {
+		t.Fatalf("%s counts %d after the replica's read of the record, want 1", catchup.RecordFormRefusedSeries, n)
+	}
+	before := len(r.dials())
+	testwait.Span(t, 4*sendingRetryPause, "a sending dial that does not come shows only as its absence")
+	if n := len(r.dials()) - before; n > 1 {
+		t.Errorf("the replica made %d sending dials after it read a confirmation record it cannot take, want at most the one under way then", n)
+	}
 }
 
 func holdsWithin(t *testing.T, bound time.Duration, what string, holds func() bool) {
@@ -212,7 +238,7 @@ func servingStopsUntilTheCalloutAnswers(t *testing.T, mode testnats.CatchupAnswe
 	}
 	if mode == testnats.AnswerRefused {
 		attempts := r.sendingAttempts()
-		holdsWithin(t, sendingAttemptObservation, "a new sending connection after refused dials, or the end of the bus's ten tries, each up to its dial timeout and retry pause, and the dialer's retry pause", func() bool {
+		holdsWithin(t, sendingAttemptObservation, "a new sending connection after refused dials, or the end of one try up to its dial timeout and the dialer's retry pause", func() bool {
 			return r.sendingAttempts() > attempts
 		})
 		if n := r.sendingAttempts(); n <= attempts {

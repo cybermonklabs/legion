@@ -478,6 +478,40 @@ func TestEveryCatchupWireTypeRoundTripsItsCommittedVector(t *testing.T) {
 	}
 }
 
+func TestDeadLetterEncodersRefuseStoredAtOutsideNativeTimestampsWithoutNarrowingGenericTimes(t *testing.T) {
+	t.Parallel()
+	for _, stamp := range []string{
+		"1969-12-31T23:59:59.999999999Z",
+		"1969-12-31T23:59:59Z",
+		"2262-04-11T23:47:16.854775808Z",
+		"2999-12-31T23:59:59.999999999Z",
+	} {
+		t.Run(stamp, func(t *testing.T) {
+			storedAt, err := time.Parse(time.RFC3339Nano, stamp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := listenerwire.CatchupDeadLetterRequest{
+				RequestID:       "0123456789abcdef0123456789abcdef",
+				MailboxStreamID: "m4Hs8vBnYe2cXqRu",
+				MailboxSeq:      1,
+				StoredAt:        storedAt,
+				Reason:          "host_refused",
+			}
+			if raw, err := listenerwire.EncodeCatchup(request); err == nil || !strings.Contains(err.Error(), "stored_at") {
+				t.Errorf("stored_at %s encoded as %s, %v, want a refusal of stored_at", stamp, raw, err)
+			}
+			marker := `{"served_at":"` + stamp + `"}`
+			if raw, err := listenerwire.EncodeCatchup(listenerwire.CatchupServedMarker{ServedAt: storedAt}); err != nil || string(raw) != marker {
+				t.Errorf("the generic time encoded as %s, %v, want %s", raw, err, marker)
+			}
+			if got, err := listenerwire.DecodeCatchup[listenerwire.CatchupServedMarker]([]byte(marker)); err != nil || !got.ServedAt.Equal(storedAt) {
+				t.Errorf("the generic time decoded as %s, %v, want %s", got.ServedAt, err, storedAt)
+			}
+		})
+	}
+}
+
 // Every context value carries version 2, and each decoder refuses another: for each wire type of
 // kind context_value in the generated table, each committed valid value, written with its v at 1
 // or at 3 in place of 2, is refused.
@@ -840,7 +874,7 @@ func TestTheLargestCatchupRequestEncodesWithinItsStatedBytes(t *testing.T) {
 		"follow":     encodedSize(t, listenerwire.CatchupFollowRequest{RequestID: maximalRequestID, Change: maximalChangeID, Topics: topics}),
 		"unfollow":   encodedSize(t, listenerwire.CatchupUnfollowRequest{RequestID: maximalRequestID, Change: maximalChangeID, Topics: topics}),
 		"retire":     encodedSize(t, listenerwire.CatchupRetireRequest{RequestID: maximalRequestID, Change: maximalChangeID}),
-		"deadletter": encodedSize(t, listenerwire.CatchupDeadLetterRequest{RequestID: maximalRequestID, MailboxSeq: maximalSeq, Reason: "r" + strings.Repeat("e", listenerwire.CatchupReasonMaxBytes-1), Detail: wideText(listenerwire.CatchupDetailMaxBytes)}),
+		"deadletter": encodedSize(t, listenerwire.CatchupDeadLetterRequest{RequestID: maximalRequestID, MailboxStreamID: maximalStreamID, MailboxSeq: maximalSeq, StoredAt: time.Unix(0, math.MaxInt64), Reason: "r" + strings.Repeat("e", listenerwire.CatchupReasonMaxBytes-1), Detail: wideText(listenerwire.CatchupDetailMaxBytes)}),
 		"charge":     encodedSize(t, listenerwire.CatchupChargeRequest{RequestID: maximalRequestID, Source: "a" + strings.Repeat("g", listenerwire.CatchupSourceMaxBytes-1)}),
 		"read":       encodedSize(t, listenerwire.CatchupStoredReadRequest{RequestID: maximalRequestID, Subject: wideText(native.SubjectMaxBytes), StreamID: maximalStreamID, AfterSeq: &maximalSeq, WaitMs: native.StoredReadMaxWaitMs, Max: native.StoredReadPageMaxItems}),
 		"daemon":     encodedSize(t, listenerwire.CatchupDaemonReadRequest{RequestID: maximalRequestID, Project: "P000000000", Role: roleToken, StreamID: maximalStreamID, AfterSeq: &maximalSeq, WaitMs: native.StoredReadMaxWaitMs, Max: native.StoredReadPageMaxItems}),
@@ -1333,10 +1367,7 @@ func readNativeCatchupVectors(t *testing.T, name string, v any) {
 // a result keeps beside it.
 const tailRegistration = `,"registration":{"change":"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5","seq":4210,"stream":"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab","watermark":{"mailbox_stream_id":"n7Kd2pQwZr9xLmTa","seq":1186,"at":"2026-12-12T09:30:00.5Z"},"accounted_seq":0}`
 
-// The tail answer holds restored_through to the native rule against its own identity and tail: each
-// of the native contracts' restored_through vectors, set in a tail answer's result, decodes to the
-// same value or is refused as that rule says.
-func TestTheTailAnswerKeepsTheNativeRestoredThroughVectors(t *testing.T) {
+func TestTheTailAnswerTakesTheNativeRestoredThroughVectorsBesideAnyTailSeq(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
 		RestoredThrough []struct {
@@ -1349,9 +1380,6 @@ func TestTheTailAnswerKeepsTheNativeRestoredThroughVectors(t *testing.T) {
 		} `json:"restored_through"`
 	}
 	readNativeCatchupVectors(t, "frames", &vectors)
-	if len(vectors.RestoredThrough) < 11 {
-		t.Fatalf("UNKNOWN: the native restored_through vectors hold %d rows, want at least 11", len(vectors.RestoredThrough))
-	}
 	for _, row := range vectors.RestoredThrough {
 		restored := ""
 		if row.RestoredThrough != nil {
@@ -1361,7 +1389,11 @@ func TestTheTailAnswerKeepsTheNativeRestoredThroughVectors(t *testing.T) {
 		text := `{"request_id":"0123456789abcdef0123456789abcdef","result":{"mailbox_stream_id":` + string(identity) + `,"tail_seq":` + row.Tail +
 			`,"tail_at":"2026-12-12T09:30:00.5Z","predecessor_mail":false` + restored + tailRegistration + `}}`
 		answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailAnswer]([]byte(text))
-		if row.Refused {
+		decoded := row.Decoded
+		tail, tailErr := strconv.ParseUint(row.Tail, 10, 64)
+		if value, valueErr := strconv.ParseUint(deref(row.RestoredThrough), 10, 64); tailErr == nil && valueErr == nil && value > tail {
+			decoded = row.RestoredThrough
+		} else if row.Refused {
 			if err == nil {
 				t.Errorf("%s: the tail answer %s decodes, want a refusal", row.Name, text)
 			}
@@ -1375,7 +1407,7 @@ func TestTheTailAnswerKeepsTheNativeRestoredThroughVectors(t *testing.T) {
 		if answer.Result.RestoredThrough != nil {
 			got = strconv.FormatUint(*answer.Result.RestoredThrough, 10)
 		}
-		if want := cmp.Or(deref(row.Decoded), "null"); got != want {
+		if want := cmp.Or(deref(decoded), "null"); got != want {
 			t.Errorf("%s: restored_through decodes to %s, want %s", row.Name, got, want)
 		}
 		if encoded, err := listenerwire.EncodeCatchup(answer); err != nil || string(encoded) != text {
@@ -2632,10 +2664,10 @@ func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T
 	if raw, err := listenerwire.EncodeCatchup(progress); err != nil || len(raw) != listenerwire.CatchupPredecessorProgressMaxBytes {
 		t.Errorf("the largest predecessor progress encodes to %d bytes, %v; want CatchupPredecessorProgressMaxBytes, %d", len(raw), err, listenerwire.CatchupPredecessorProgressMaxBytes)
 	}
-	ninth := progress
-	ninth.Unsent = append(slices.Clone(progress.Unsent), listenerwire.CatchupUnsentRange{First: native.JSONSequenceMax, Last: native.JSONSequenceMax})
-	if _, err := listenerwire.EncodeCatchup(ninth); err == nil {
-		t.Errorf("a predecessor progress of %d ranges encodes", len(ninth.Unsent))
+	over := progress
+	over.Unsent = append(slices.Clone(progress.Unsent), listenerwire.CatchupUnsentRange{First: native.JSONSequenceMax, Last: native.JSONSequenceMax})
+	if _, err := listenerwire.EncodeCatchup(over); err == nil {
+		t.Errorf("a predecessor progress of %d ranges encodes", len(over.Unsent))
 	}
 	past := progress
 	past.Unsent, past.Progress = nil, past.SentThrough

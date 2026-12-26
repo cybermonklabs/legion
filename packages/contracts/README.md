@@ -38,7 +38,7 @@ Change the source and regenerate; never edit these by hand.
   `listenerwire/legion_project_token_generated.go` (`LegionProjectToken` and
   `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`),
   `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go`,
-  `token_generated.go` and `role_chain_generated.go` (the words and bounds of
+  `token_generated.go`, `role_chain_generated.go` and `marks_generated.go` (the words and bounds of
   `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`),
   `listenerwire/catchup_generated.go` (the catch-up wire's types, field tables and constants, from
   `src/envoy-catchup.ts` and `src/envoy-catchup-shapes.ts`) and

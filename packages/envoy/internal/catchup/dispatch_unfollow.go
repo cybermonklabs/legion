@@ -46,6 +46,15 @@ func (s *Service) serveDispatchUnfollow(ctx context.Context, req *bus.ServiceReq
 		texts = append(texts, text)
 	}
 	slices.Sort(texts)
+	digests := make([]string, 0, len(named))
+	for digest := range named {
+		digests = append(digests, digest)
+	}
+	slices.Sort(digests)
+	logRemoval := func(c dispatchContext, seq uint64) {
+		s.logger.Info("catch-up committed Dispatch's removal of a session's follow", "identity", identity, "asker_kind", request.Asker.Kind, "asker", request.Asker.ID,
+			"session", request.SessionID, "context", c.h.cid, "change", request.Change, "derived_change", c.derived, "topic_digests", digests, "seq", seq)
+	}
 	ctx, cancel := context.WithTimeout(ctx, s.operationWait())
 	defer cancel()
 	for {
@@ -77,17 +86,17 @@ func (s *Service) serveDispatchUnfollow(ctx context.Context, req *bus.ServiceReq
 				switch {
 				case c.found:
 					committed, counted, err = s.foundUnfollow(ctx, conn, c)
+					if err == nil && counted && committed != 0 {
+						logRemoval(c, committed)
+					}
 					if err == nil {
 						err = s.readFence(ctx, conn, c.h, readFenceDispatchRemoval)
 					}
 				case c.h.registered() && followsNamedForm(c.h, named):
 					committed, counted, err = s.dispatchCommit(ctx, c, texts)
 					if err == nil && counted {
+						logRemoval(c, committed)
 						err = s.committedRemoval(ctx, conn, c, request.Change, named)
-					}
-					if err == nil && counted {
-						s.logger.Info("catch-up committed Dispatch's removal of a session's follow", "identity", identity, "asker_kind", request.Asker.Kind, "asker", request.Asker.ID,
-							"session", request.SessionID, "context", c.h.cid, "change", request.Change, "derived_change", c.derived, "requested_topics", texts, "seq", committed)
 					}
 				default:
 					err = s.readFence(ctx, conn, c.h, readFenceDispatchRemoval)
@@ -277,7 +286,26 @@ func removalOf(change listenerwire.CatchupHeadChange, named map[string]string) b
 }
 
 func (s *Service) foundUnfollow(ctx context.Context, conn *bus.Client, c dispatchContext) (uint64, bool, error) {
-	if c.h.change() == c.derived {
+	if c.h.registered() {
+		classified, stale, err := s.classifyHead(ctx, conn, c.h, s.now(), landingStep2)
+		if err != nil {
+			return 0, false, err
+		}
+		if stale {
+			return 0, false, errHeadMoved
+		}
+		c.h = classified.head
+		if classified.class.Kind == ClassUnavailable {
+			return 0, false, refusedWith(listenerwire.CatchupRefusalUnavailable)
+		}
+		if classified.class.Confirms() {
+			if err := s.settle(ctx, conn, classified); err != nil && !errors.Is(err, errHeadMoved) {
+				return 0, false, err
+			}
+			return 0, false, errHeadMoved
+		}
+	}
+	if !c.h.registered() && c.h.change() == c.derived {
 		landed, err := s.awaitLanding(ctx, conn, c.h, landingStep2)
 		if err != nil {
 			return 0, false, err
@@ -285,15 +313,21 @@ func (s *Service) foundUnfollow(ctx context.Context, conn *bus.Client, c dispatc
 		if landed.stale {
 			return 0, false, errHeadMoved
 		}
+		c.h.anchor = landed.anchor
+		c.h.minNotificationSeq = max(c.h.minNotificationSeq, landed.last)
 	}
-	commit, found, err := s.committedChange(ctx, conn, c.h, c.derived, nil)
+	_, subject, err := headSubjects(c.h.sid, c.h.cid)
 	if err != nil {
-		return 0, false, noFollowInForce(err)
+		return 0, false, err
+	}
+	record, found, err := s.ownRecordOf(ctx, conn, c.h, subject, c.derived, 1)
+	if err != nil {
+		return 0, false, err
 	}
 	if !found {
 		return 0, true, nil
 	}
-	return commit.Seq, true, nil
+	return record.seq, true, nil
 }
 
 func (s *Service) dispatchCommit(ctx context.Context, c dispatchContext, texts []string) (uint64, bool, error) {
@@ -307,6 +341,23 @@ func (s *Service) dispatchCommit(ctx context.Context, c dispatchContext, texts [
 		var refused *refusedError
 		if errors.As(err, &refused) && refused.refusal.Code == listenerwire.CatchupRefusalRetired {
 			return 0, false, errHeadMoved
+		}
+		if errors.As(err, &refused) && refused.refusal.Code == listenerwire.CatchupRefusalUnknown {
+			h, readErr := s.readHead(ctx, c.conn, c.h.sid, c.h.cid)
+			if readErr != nil {
+				return 0, false, readErr
+			}
+			_, subject, readErr := headSubjects(h.sid, h.cid)
+			if readErr != nil {
+				return 0, false, readErr
+			}
+			_, found, readErr := s.ownRecordOf(ctx, c.conn, h, subject, c.derived, 1)
+			if readErr != nil {
+				return 0, false, readErr
+			}
+			if found {
+				return 0, false, errHeadMoved
+			}
 		}
 		return 0, false, noFollowInForce(err)
 	}

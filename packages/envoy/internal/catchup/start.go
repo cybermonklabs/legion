@@ -26,8 +26,8 @@ type PartitionOwnership interface {
 }
 
 const (
-	// StartWaitingSeries is 1 while the replica waits at its start for a fact its start check
-	// reads, and 0 otherwise.
+	// StartWaitingSeries is 1 while the hub check passes, no bad confirmation record was read,
+	// and the replica waits at its start for Dispatch's step or fan-out's ownership, and 0 otherwise.
 	StartWaitingSeries = "envoy_catchup_start_waiting"
 	// startCheckEvery is how often the start check reads every fact again while the replica waits:
 	// neither Dispatch's turn-on, fan-out's ownership nor a restore of the bucket announces itself
@@ -126,17 +126,20 @@ func (o *fanoutOwnership) Owned(ctx context.Context) (bool, string) {
 }
 
 // startCheck reads Dispatch's step, fan-out's ownership and the bucket's recovery records once,
-// each of them each time, and reports whether every one lets the replica serve. While one does not,
-// envoy_catchup_start_waiting is 1 and a line names each fact that fails.
+// each of them each time, and reports whether every one lets the replica serve. Only a wait for
+// Dispatch's step or fan-out's ownership suppresses the no-slot alert.
 func (s *Service) startCheck(ctx context.Context) bool {
 	on, whyStep := s.step.StepOn(ctx)
 	owned, whyOwned := s.ownership.Owned(ctx)
 	oldForm, err := s.unservedOldFormRecord(ctx)
-	if on && owned && oldForm == "" && err == nil {
+	if !on || !owned {
+		s.startWaiting.Store(1)
+	} else {
 		s.startWaiting.Store(0)
+	}
+	if on && owned && oldForm == "" && err == nil {
 		return true
 	}
-	s.startWaiting.Store(1)
 	if !on {
 		s.logger.Warn("catch-up waits at its start: Dispatch does not report the native removal step on", "fact", factDispatchStep, "reason", whyStep)
 	}
@@ -182,9 +185,8 @@ func (s *Service) unservedOldFormRecord(ctx context.Context) (string, error) {
 // channel ends and Stop waits for: unless checked says the start check has passed already, it
 // reads every fact every startCheckEvery until all hold (startCheck), and it never reads them
 // again in the process; then it stores the served marker, trying every servedRetry until it
-// stands (storeServed), and begins serving (beginServing). checked also says Start's own try of
-// the store has just failed.
-func (s *Service) waitAtStart(ctx context.Context, checked bool) {
+// stands (storeServed, which takes wait), and begins serving (beginServing).
+func (s *Service) waitAtStart(ctx context.Context, checked, wait bool) {
 	ctx, cancel := serviceboot.FromStop(context.WithoutCancel(ctx), s.stop)
 	waiting := make(chan struct{})
 	s.mu.Lock()
@@ -204,12 +206,8 @@ func (s *Service) waitAtStart(ctx context.Context, checked bool) {
 				}
 				checked = s.startCheck(ctx)
 			}
-			if s.servedStored(ctx) {
-				s.begin(ctx)
-				return
-			}
 		}
-		if s.storeServed(ctx, true) == nil {
+		if s.storeServed(ctx, wait) == nil {
 			s.begin(ctx)
 		}
 	}()

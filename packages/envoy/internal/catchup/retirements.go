@@ -43,7 +43,7 @@ func (s *Service) ownerRetirementDelivery(ctx context.Context, delivery bus.Deli
 		s.logger.Error("catch-up terminates an undecodable owner retirement", "sequence", delivery.Message.Sequence, "error", err)
 		return bus.Poison("invalid owner retirement")
 	}
-	if err := s.ownerRetirement(ctx, request); err != nil {
+	if err := s.ownerRetirement(ctx, request, delivery.Message.Time); err != nil {
 		s.logger.Warn("catch-up retries an owner retirement", "session", request.SessionID, "context", request.ContextID, "error", err)
 		return bus.Retry(time.Second)
 	}
@@ -75,11 +75,11 @@ func ownerRetirementChange(request listenerwire.CatchupOwnerRetirementRequest) s
 // it names, while that revision holds a registration: one that carries lost too, whose retirement
 // keeps lost and confirms nothing, since no reader confirms a lost head's registration. The request
 // is void on a head revision above the named one, a later write, or on the named one holding no
-// registration. A read below it, "no message" included, is retried: a stale copy answers an older
-// head, and "no message" proves no absence. Each turn of its loop is an attempt on the pinned
-// connection standing at the turn's start, while the delivery's pull and acknowledgement stay on
-// the storage client.
-func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.CatchupOwnerRetirementRequest) error {
+// registration. A read below it, "no message" included, is retried unless a visible bucket restore
+// started after the request was stored and restored through a lower revision than it names.
+// Each turn of its loop is an attempt on the pinned connection standing at the turn's start,
+// while the delivery's pull and acknowledgement stay on the storage client.
+func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.CatchupOwnerRetirementRequest, storedAt time.Time) error {
 	change := ownerRetirementChange(request)
 	for {
 		if err := ctx.Err(); err != nil {
@@ -106,6 +106,19 @@ func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.Catc
 		}
 		switch {
 		case h.revision < request.Revision:
+			status, err := conn.StreamStatus(ctx, contextRecordsStream, "")
+			if err != nil {
+				return fmt.Errorf("read the bucket recovery records for an owner retirement: %w", err)
+			}
+			history, err := listenerwire.DecodeRecoveryChain(contextRecordsStream, status.ID, status.Metadata)
+			if err != nil {
+				return err
+			}
+			for _, restore := range history.Links() {
+				if !storedAt.IsZero() && restore.StartedAt.After(storedAt) && restore.RestoredThrough < request.Revision {
+					return nil
+				}
+			}
 			return fmt.Errorf("the head key of %s.%s reads revision %d, below the revision %d the request names", request.SessionID, request.ContextID, h.revision, request.Revision)
 		case h.revision > request.Revision || h.value == nil || h.value.Status != listenerwire.CatchupStatusRegistered:
 			return nil

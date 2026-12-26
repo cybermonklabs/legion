@@ -127,7 +127,7 @@ func (h *authHoldRun) inFlight() {
 	}
 	h.held = append(append(h.held, commits...), writes...)
 	h.follow = askContextAsync[native.ContextCommitAnswer](h.c, listenerwire.CatchupVerbFollow, encode(t, h.followRequest()))
-	h.answer = askAsync[listenerwire.CatchupDeadLetterAnswer](h.c, listenerwire.CatchupVerbDeadLetter, encode(t, refusal(h.letter)))
+	h.answer = askAsync[listenerwire.CatchupDeadLetterAnswer](h.c, listenerwire.CatchupVerbDeadLetter, encode(t, h.c.refusal(h.letter)))
 	heldAt(t, "the follow's commit, sent once its step 2 read the head,", commits)
 	heldAt(t, "the dead-letter record's write", writes)
 }
@@ -341,12 +341,12 @@ func (h *authHoldRun) keepsTheLossMark() {
 func (h *authHoldRun) letterLandsOnce() {
 	t := h.t
 	t.Helper()
-	answer := h.c.deadLetter(refusal(h.letter))
+	answer := h.c.deadLetter(h.c.refusal(h.letter))
 	for range unavailableRetries {
 		if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable {
 			break
 		}
-		answer = h.c.deadLetter(refusal(h.letter))
+		answer = h.c.deadLetter(h.c.refusal(h.letter))
 	}
 	seq := stored(t, "the dead letter sent again after the release", answer.Result, answer.Refusal)
 	if letters := lettersOf(h.c.deadLetters(), h.digest); len(letters) != 1 || letters[0].seq != seq {

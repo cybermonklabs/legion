@@ -1,5 +1,5 @@
 {
-  "description": "N's progress through predecessor P, the value of p.<pred> in envoy_session_positions, which the catch-up service alone writes: the mailbox stream identity every sequence counts in, progress (the last copy of P's that N handled), sent_through (the last frame of P's mailboxes the service sent N) and unsent (the ranges of sequences above progress and at or below sent_through whose copy the service did not send N), with progress never above sent_through; at most CatchupPredecessorProgressUnsentMax ranges, in ascending order, each first at most last, the first above progress, the last at or below sent_through, and a sequence or more between each range and the next; always written, empty for none; at most CatchupPredecessorProgressMaxBytes encoded. It refuses a field it does not know, in the record and in a range, and any protocol but 2.",
+  "description": "N's progress through predecessor P, the value of p.<pred> in envoy_session_positions, which the catch-up service alone writes: the mailbox stream identity every sequence counts in, progress (the last copy of P's that N handled), sent_through (the last frame of P's mailboxes the service sent N) and unsent (the ranges of sequences above progress and at or below sent_through whose copy the service did not send N). A read may merge stored neighbouring ranges across copies an earlier read sent N, but never across a copy the current page sends. A refusal covered by such a merge answers copy_not_found. Progress is never above sent_through; at most CatchupPredecessorProgressUnsentMax ranges, in ascending order, each first at most last, the first above progress, the last at or below sent_through, and a sequence or more between each range and the next; always written, empty for none; at most CatchupPredecessorProgressMaxBytes encoded. It refuses a field it does not know, in the record and in a range, and any protocol but 2.",
   "type": "CatchupPredecessorProgress",
   "valid": [
     {
@@ -15,16 +15,16 @@
       "value": "{\"protocol\":2,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"progress\":2,\"sent_through\":20,\"unsent\":[{\"first\":3,\"last\":4},{\"first\":6,\"last\":6},{\"first\":18,\"last\":20}]}"
     },
     {
-      "name": "eight ranges, CatchupPredecessorProgressUnsentMax",
-      "value": "{\"protocol\":2,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"progress\":0,\"sent_through\":16,\"unsent\":[{\"first\":1,\"last\":1},{\"first\":3,\"last\":3},{\"first\":5,\"last\":5},{\"first\":7,\"last\":7},{\"first\":9,\"last\":9},{\"first\":11,\"last\":11},{\"first\":13,\"last\":13},{\"first\":15,\"last\":16}]}"
+      "name": "sixteen ranges, CatchupPredecessorProgressUnsentMax",
+      "value": "{\"protocol\":2,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"progress\":0,\"sent_through\":32,\"unsent\":[{\"first\":1,\"last\":1},{\"first\":3,\"last\":3},{\"first\":5,\"last\":5},{\"first\":7,\"last\":7},{\"first\":9,\"last\":9},{\"first\":11,\"last\":11},{\"first\":13,\"last\":13},{\"first\":15,\"last\":15},{\"first\":17,\"last\":17},{\"first\":19,\"last\":19},{\"first\":21,\"last\":21},{\"first\":23,\"last\":23},{\"first\":25,\"last\":25},{\"first\":27,\"last\":27},{\"first\":29,\"last\":29},{\"first\":31,\"last\":32}]}"
     },
     {
       "name": "both sequences at the native bound, an identity of 64 bytes, and none unsent",
       "value": "{\"protocol\":2,\"mailbox_stream_id\":\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\",\"progress\":9007199254740991,\"sent_through\":9007199254740991,\"unsent\":[]}"
     },
     {
-      "name": "the largest value: eight ranges, an identity of 64 bytes and every sequence of 16 digits",
-      "value": "{\"protocol\":2,\"mailbox_stream_id\":\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\",\"progress\":9007199254740966,\"sent_through\":9007199254740991,\"unsent\":[{\"first\":9007199254740967,\"last\":9007199254740968},{\"first\":9007199254740970,\"last\":9007199254740971},{\"first\":9007199254740973,\"last\":9007199254740974},{\"first\":9007199254740976,\"last\":9007199254740977},{\"first\":9007199254740979,\"last\":9007199254740980},{\"first\":9007199254740982,\"last\":9007199254740983},{\"first\":9007199254740985,\"last\":9007199254740986},{\"first\":9007199254740988,\"last\":9007199254740989}]}"
+      "name": "the largest value: sixteen ranges, an identity of 64 bytes and every sequence of 16 digits",
+      "value": "{\"protocol\":2,\"mailbox_stream_id\":\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\",\"progress\":9007199254740942,\"sent_through\":9007199254740991,\"unsent\":[{\"first\":9007199254740943,\"last\":9007199254740944},{\"first\":9007199254740946,\"last\":9007199254740947},{\"first\":9007199254740949,\"last\":9007199254740950},{\"first\":9007199254740952,\"last\":9007199254740953},{\"first\":9007199254740955,\"last\":9007199254740956},{\"first\":9007199254740958,\"last\":9007199254740959},{\"first\":9007199254740961,\"last\":9007199254740962},{\"first\":9007199254740964,\"last\":9007199254740965},{\"first\":9007199254740967,\"last\":9007199254740968},{\"first\":9007199254740970,\"last\":9007199254740971},{\"first\":9007199254740973,\"last\":9007199254740974},{\"first\":9007199254740976,\"last\":9007199254740977},{\"first\":9007199254740979,\"last\":9007199254740980},{\"first\":9007199254740982,\"last\":9007199254740983},{\"first\":9007199254740985,\"last\":9007199254740986},{\"first\":9007199254740988,\"last\":9007199254740989}]}"
     }
   ],
   "refused": [
@@ -61,8 +61,8 @@
       "value": "{\"protocol\":2,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"progress\":0,\"sent_through\":7,\"unsent\":null}"
     },
     {
-      "name": "nine ranges, one past CatchupPredecessorProgressUnsentMax",
-      "value": "{\"protocol\":2,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"progress\":0,\"sent_through\":18,\"unsent\":[{\"first\":1,\"last\":1},{\"first\":3,\"last\":3},{\"first\":5,\"last\":5},{\"first\":7,\"last\":7},{\"first\":9,\"last\":9},{\"first\":11,\"last\":11},{\"first\":13,\"last\":13},{\"first\":15,\"last\":15},{\"first\":17,\"last\":18}]}"
+      "name": "seventeen ranges, one past CatchupPredecessorProgressUnsentMax",
+      "value": "{\"protocol\":2,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"progress\":0,\"sent_through\":34,\"unsent\":[{\"first\":1,\"last\":1},{\"first\":3,\"last\":3},{\"first\":5,\"last\":5},{\"first\":7,\"last\":7},{\"first\":9,\"last\":9},{\"first\":11,\"last\":11},{\"first\":13,\"last\":13},{\"first\":15,\"last\":15},{\"first\":17,\"last\":17},{\"first\":19,\"last\":19},{\"first\":21,\"last\":21},{\"first\":23,\"last\":23},{\"first\":25,\"last\":25},{\"first\":27,\"last\":27},{\"first\":29,\"last\":29},{\"first\":31,\"last\":31},{\"first\":33,\"last\":34}]}"
     },
     {
       "name": "a range whose first is past its last",
@@ -122,7 +122,7 @@
     },
     {
       "name": "an encoding one byte past CatchupPredecessorProgressMaxBytes",
-      "value": "{\"protocol\":2,\"mailbox_stream_id\":\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\",\"progress\":9007199254740966,\"sent_through\":9007199254740991,\"unsent\":[{\"first\":9007199254740967,\"last\":9007199254740968},{\"first\":9007199254740970,\"last\":9007199254740971},{\"first\":9007199254740973,\"last\":9007199254740974},{\"first\":9007199254740976,\"last\":9007199254740977},{\"first\":9007199254740979,\"last\":9007199254740980},{\"first\":9007199254740982,\"last\":9007199254740983},{\"first\":9007199254740985,\"last\":9007199254740986},{\"first\":9007199254740988,\"last\":9007199254740989}]} "
+      "value": "{\"protocol\":2,\"mailbox_stream_id\":\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\",\"progress\":9007199254740942,\"sent_through\":9007199254740991,\"unsent\":[{\"first\":9007199254740943,\"last\":9007199254740944},{\"first\":9007199254740946,\"last\":9007199254740947},{\"first\":9007199254740949,\"last\":9007199254740950},{\"first\":9007199254740952,\"last\":9007199254740953},{\"first\":9007199254740955,\"last\":9007199254740956},{\"first\":9007199254740958,\"last\":9007199254740959},{\"first\":9007199254740961,\"last\":9007199254740962},{\"first\":9007199254740964,\"last\":9007199254740965},{\"first\":9007199254740967,\"last\":9007199254740968},{\"first\":9007199254740970,\"last\":9007199254740971},{\"first\":9007199254740973,\"last\":9007199254740974},{\"first\":9007199254740976,\"last\":9007199254740977},{\"first\":9007199254740979,\"last\":9007199254740980},{\"first\":9007199254740982,\"last\":9007199254740983},{\"first\":9007199254740985,\"last\":9007199254740986},{\"first\":9007199254740988,\"last\":9007199254740989}]} "
     }
   ]
 }

@@ -394,7 +394,11 @@ func testRouteCheck(t *testing.T, group routeCheckGroup) {
 				rid = strings.TrimSuffix(after, " - Route connection created")
 			}
 		}
-		require.NotEmpty(t, rid, "control: the log the check read names the bare connection")
+		// bareOnLog hands the check the log cut just after this connection's created line, so the
+		// log the check read holds no close line for it: as far as that log says, the connection
+		// is open, the case this row exists for. The created line must be in it, for its rid,
+		// which the wait below matches the server's close line by.
+		require.NotEmpty(t, rid, "the log the check read has no created line for the bare connection from 127.0.0.9:%s", port)
 		require.NotContains(t, string(bare.read), " - rid:"+rid+" - Router connection closed: ", "control: the log the check read has no close line for it")
 		require.Equal(t, routes.Unknown, report.Verdict(), "findings: %v", report.Findings)
 		require.True(t, findingNames(report, routes.Unknown, s.name,
@@ -526,18 +530,23 @@ func testRouteCheck(t *testing.T, group routeCheckGroup) {
 		rec := record(t, h)
 		s := h.servers[0]
 		now := time.Now().UTC()
+		// One line carries another process id; one this server's id and a time an hour before it is
+		// written, the back-dated line the late side of the rule refuses; and one this server's id
+		// and a time an hour after, logged after the runtime reads it. None is the server's.
 		otherPID := serverLine("4141", now, "INF", removedRouteLine("notThePassword"))
 		stale := serverLine(strconv.Itoa(s.proc.Cmd.Process.Pid), now.Add(-time.Hour), "INF", removedRouteLine("notThePassword"))
-		f := dialFakeRoute(t, "127.0.0.5", s.route, "", "", "x\n"+otherPID+"\n"+stale+"\n")
+		ahead := serverLine(strconv.Itoa(s.proc.Cmd.Process.Pid), now.Add(time.Hour), "INF", removedRouteLine("notThePassword"))
+		f := dialFakeRoute(t, "127.0.0.5", s.route, "", "", "x\n"+otherPID+"\n"+stale+"\n"+ahead+"\n")
 		f.awaitPong(t)
 		f.close()
 		awaitLine(t, s, otherPID)
 		awaitLine(t, s, stale)
+		awaitLine(t, s, ahead)
 		h.reload(t, "routes")
 		h.reload(t, "authorization")
 		report := routes.Check(ctx, h, rec)
 		require.Equal(t, routes.Unknown, report.Verdict(), "control: each forged line is in the log in the logger's form; findings: %v", report.Findings)
-		require.True(t, findingNames(report, routes.Unknown, s.name, "2 line(s) in nats-server's form that its server did not write when they say"),
+		require.True(t, findingNames(report, routes.Unknown, s.name, "3 line(s) in nats-server's form that its server did not write when they say"),
 			"findings: %v", report.Findings)
 	})
 

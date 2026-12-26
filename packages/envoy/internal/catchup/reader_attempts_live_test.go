@@ -270,8 +270,8 @@ func TestAReaderIsDeliveredNoCopyOfItsTailsOtherMailbox(t *testing.T) {
 	for _, frame := range c.framesOf(id, end) {
 		got = append(got, frame.frame.Sequence)
 	}
-	if len(got) != len(copies) || got[0] != copies[0] || got[1] != copies[1] || result.LastFrameSeq != copies[1] || result.TailSeq != tail || result.BoundEnded {
-		t.Errorf("the read answered %s with frames %v, want its copies %v, completed through the tail %d", encoded(answer), got, copies, tail)
+	if len(got) != len(copies) || got[0] != copies[0] || got[1] != copies[1] || result.LastFrameSeq != copies[1] || result.TailSeq != copies[1] || result.BoundEnded {
+		t.Errorf("the read answered %s with frames %v, want its copies %v and mailbox tail %d below unrelated stream tail %d", encoded(answer), got, copies, copies[1], tail)
 	}
 	if delivered.Load() == 0 {
 		t.Fatal("the reader was delivered nothing, so its filter was never read")

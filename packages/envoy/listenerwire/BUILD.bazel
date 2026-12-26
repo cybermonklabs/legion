@@ -11,7 +11,9 @@ go_library(
         "expects_reply.go",
         "legion_project_token_generated.go",
         "listenerwire.go",
+        "moveback_sender.go",
         "recovery.go",
+        "stored_header_block.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
     visibility = ["//visibility:public"],
@@ -31,8 +33,11 @@ go_test(
         "health_live_test.go",
         "health_test.go",
         "legion_handoff_test.go",
+        "moveback_sender_test.go",
+        "moveback_sender_vectors_test.go",
         "outage_test.go",
         "recovery_live_test.go",
+        "stored_header_block_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/envoy-native/context-records.json",  # keep
@@ -44,6 +49,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
 

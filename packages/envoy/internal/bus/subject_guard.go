@@ -194,7 +194,7 @@ func CreateIfAbsent[A any](ctx context.Context, api JetStreamAPI, stream, subjec
 	if refusedAtZero(err) {
 		return none, &UnreadableSubjectError{Stream: stream, Subject: subject}
 	}
-	if !errors.Is(err, ErrWrongLastSequence) {
+	if !sequenceRefused(err) {
 		return written, err
 	}
 	again, readErr := ReadSubject(ctx, api, stream, subject, writer)
@@ -205,6 +205,12 @@ func CreateIfAbsent[A any](ctx context.Context, api JetStreamAPI, stream, subjec
 		return none, &SubjectExistsError{Stream: stream, Subject: subject, Seq: again.Seq}
 	}
 	return none, fmt.Errorf("%w: %w", ErrCreateUnknown, err)
+}
+
+func sequenceRefused(err error) bool {
+	var refusal *jetstream.APIError
+	return errors.Is(err, ErrWrongLastSequence) || errors.As(err, &refusal) &&
+		(refusal.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || refusal.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant)
 }
 
 func refusedAtZero(err error) bool {

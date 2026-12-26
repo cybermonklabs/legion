@@ -30,6 +30,7 @@ type copyWaitError struct {
 	key       copyKey
 	needs     []string
 	authority string
+	scope     contextScope
 }
 
 func (e *copyWaitError) Error() string {
@@ -61,9 +62,13 @@ func listedVerdict(projects []string, permitted func(string) (bool, error)) (cop
 			return copyWait, err
 		}
 		if missing == nil {
-			missing = &copyWaitError{project: project}
+			missing = &copyWaitError{}
 		}
-		missing.cause = firstCause(missing.cause, wait.cause)
+		selected := firstCause(missing.cause, wait.cause)
+		if selected != missing.cause {
+			missing.project = project
+		}
+		missing.cause = selected
 		missing.needs = append(missing.needs, project)
 	}
 	if missing != nil {
@@ -88,12 +93,13 @@ func (s *Service) githubCopyVerdict(ctx context.Context, conn *bus.Client, view 
 	}
 	copyID := copyKey{mailbox: frame.Subject, identity: frame.MailboxStreamID, seq: frame.Sequence}
 	if decides, cause := view.decides(notifications.stream.identity, notifications.newest, visibilityFreshness); !decides {
-		return copyWait, &copyWaitError{cause: cause, key: copyID, authority: key}
+		return copyWait, &copyWaitError{cause: cause, key: copyID, authority: key, scope: scope}
 	}
 	verdict, reason, err := s.githubCopyDecision(ctx, conn, view, notifications, scope, key, item.OriginSubject, data)
 	if wait := (*copyWaitError)(nil); errors.As(err, &wait) {
 		wait.key = copyID
 		wait.authority = key
+		wait.scope = scope
 	}
 	if verdict == copyWithhold {
 		s.withholdGitHub(reason)

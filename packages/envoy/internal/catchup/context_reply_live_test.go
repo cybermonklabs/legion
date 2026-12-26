@@ -226,7 +226,7 @@ func TestARequestOutsideItsKindsReplyFamilyIsDroppedOnEverySessionEndpoint(t *te
 		listenerwire.CatchupVerbFollow:     encode(t, listenerwire.CatchupFollowRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: []string{betaTopic}}),
 		listenerwire.CatchupVerbUnfollow:   encode(t, listenerwire.CatchupUnfollowRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: []string{alphaTopic}}),
 		listenerwire.CatchupVerbRetire:     encode(t, listenerwire.CatchupRetireRequest{RequestID: newRequestID(), Change: newChangeID()}),
-		listenerwire.CatchupVerbDeadLetter: encode(t, listenerwire.CatchupDeadLetterRequest{RequestID: newRequestID(), MailboxSeq: refused, Reason: "host_refused"}),
+		listenerwire.CatchupVerbDeadLetter: encode(t, listenerwire.CatchupDeadLetterRequest{RequestID: newRequestID(), MailboxStreamID: r.writer.MailboxIdentity(), MailboxSeq: refused, StoredAt: r.storedAt(refused), Reason: "host_refused"}),
 		listenerwire.CatchupVerbCharge:     encode(t, listenerwire.CatchupChargeRequest{RequestID: newRequestID(), Source: senderbudget.AgentSource}),
 		listenerwire.CatchupVerbRead:       encode(t, readAfter(alphaTopic, r.writer.NotificationsIdentity(), 0, 10)),
 		listenerwire.CatchupVerbTexts:      encode(t, listenerwire.CatchupTextsRequest{RequestID: newRequestID(), Digests: topicDigests(t, []string{alphaTopic})}),

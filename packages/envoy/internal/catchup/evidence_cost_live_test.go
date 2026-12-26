@@ -4,9 +4,11 @@ package catchup_test
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -22,10 +24,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// A context with a confirmed registration and 1,000 retained follow records classifies a further
-// follow with no read of its head subject's records (case 35): rows 1 and 2 decide from the
-// descriptor and the recovery records, so the cost of a change does not grow with the records the
-// head subject retains while the confirmed pair stays included.
 func TestAConfirmedRegistrationClassifiesAFollowWithoutReadingItsRecords(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	server := r.start("server", 0, replicaConfig{})
@@ -38,11 +36,20 @@ func TestAConfirmedRegistrationClassifiesAFollowWithoutReadingItsRecords(t *test
 	follow := *h.Value
 	follow.StatusBefore = listenerwire.CatchupStatusRegistered
 	revision := h.Revision
+	landed := r.writer.Landed(c.sid, c.ctx, revision)
+	reader := &bus.Client{Conn: r.operator}
 	for range 1000 {
 		follow.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Identity: listenerwire.CatchupHeadIdentity{Origin: r.writer.ContextRecordsIdentity()}, Kind: listenerwire.CatchupChangeFollow, Topics: []listenerwire.CatchupHeadTouch{}}
 		revision = r.writer.WriteHead(c.sid, c.ctx, follow, revision)
+		landed = testwait.Until(t, "the follow's head record to land before its next replacement", func() (uint64, bool) {
+			msg, err := reader.NextBySubject(testnats.Context(t), bus.Stream, c.contextSubject(), landed+1)
+			if err != nil {
+				return 0, false
+			}
+			origin, sourced := contextstate.ReadSourceOrigin(headerValueOf(msg.Header, "Nats-Stream-Source"), catchuptest.ContextRecordsStream, "")
+			return msg.Sequence, sourced && origin.Revision == revision
+		})
 	}
-	r.writer.Landed(c.sid, c.ctx, revision)
 	retained := len(c.records())
 	if retained < 1000 {
 		t.Fatalf("the head subject retains %d records, want at least 1,000", retained)
@@ -51,33 +58,28 @@ func TestAConfirmedRegistrationClassifiesAFollowWithoutReadingItsRecords(t *test
 		t.Fatal(err)
 	}
 	subject := c.contextSubject()
-	var reads atomic.Int64
-	r.start("classifier", 2, replicaConfig{hooks: catchup.Hooks{EvidenceRecordReads: func(_ context.Context, read string, _ uint64) {
-		if read == subject {
-			reads.Add(1)
-		}
-	}}})
+	var reads, firstReads atomic.Int64
+	r.start("classifier", 2, replicaConfig{hooks: catchup.Hooks{
+		EvidenceRecordReads: func(_ context.Context, read string, _ uint64) {
+			if read == subject {
+				reads.Add(1)
+			}
+		},
+		EvidenceFirstRecord: func(context.Context, uint64, *time.Time) (*time.Time, error) {
+			firstReads.Add(1)
+			return nil, errors.New("the first-record get is unavailable")
+		},
+	}})
 	c.followed(alphaTopic)
 	if n := reads.Load(); n != 0 {
 		t.Fatalf("the classification of the further follow read the head subject's records %d times, of which it retains %d; want no read", n, retained)
 	}
+	if n := firstReads.Load(); n != 0 {
+		t.Fatalf("the confirmed follow read the stream's first-record time %d times, want no read", n)
+	}
 	t.Logf("classified a follow over %d retained head-subject records with no read of them", retained)
 }
 
-// Row 3's scan passes a record of an earlier epoch (case 36). In the first run a restore of the
-// bucket to a new epoch reuses revisions: the head subject holds the earlier epoch's registration and
-// follows, at revisions above the current epoch's registration of the same context, and then that
-// registration's own record. The resolver passes the earlier epoch's records and resolves the own
-// record's pair; once the current epoch's creation record and own record are gone, under a later
-// follow, the fifth row's fourth way compares only current-epoch records, so the earlier epoch's
-// record at the stream's first sequence, above the registration's own revision, decides nothing:
-// the source's first current record is another context's creation record, written between them,
-// and the answer is unavailable. The creation record goes with the own record, as records leave the
-// stream oldest first, so the later follow's back-pointer, naming the own record's revision, meets
-// the earlier epoch's record before it, of another source epoch.
-// In the second run a registration is confirmed in one history of ENVOY_NOTIFICATIONS, and a
-// restore from an archive of an earlier history leaves that pair unreached while the registration's
-// own record is retained: the resolver scans and resolves the own record's pair.
 func TestARow3ScanPassesAnEarlierEpochsRecord(t *testing.T) {
 	t.Run("a restore of the bucket to a new epoch", func(t *testing.T) {
 		r := newRig(t, rigConfig{})
@@ -203,9 +205,76 @@ func TestARow3ScanPassesAnEarlierEpochsRecord(t *testing.T) {
 		r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{RecoveryID: "evidence-cost-archive", PreviousStreamID: original, StreamID: "evidence-cost-archive-restored", RestoredThrough: archived})
 		catchuptest.AttachHeadSource(t, r.cluster, 2, confirmed)
 		r.writer.Landed(c.sid, c.ctx, confirmed)
-		a := r.start("resolver", 2, recoveryReplicaConfig())
+		config := recoveryReplicaConfig()
+		var firstReads atomic.Int64
+		config.hooks.EvidenceFirstRecord = func(context.Context, uint64, *time.Time) (*time.Time, error) {
+			firstReads.Add(1)
+			return nil, errors.New("the first-record get is unavailable")
+		}
+		a := r.start("resolver", 2, config)
 		resolvesTo(t, a, c, "the own record under a confirmation of an unreached history", resolutionWant(3, listenerwire.CatchupResolutionPair, seq, resolutionStream(t, original)))
+		if n := firstReads.Load(); n != 0 {
+			t.Fatalf("the row-3 own-record resolution read the stream's first-record time %d times, want no read", n)
+		}
 	})
+}
+
+func TestARow4ResolutionReadsItsFirstRecordTimeOnlyOnDemand(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	state := testWrittenResolution(t, r, "24d", alphaTopic)
+	config := recoveryReplicaConfig()
+	var mode atomic.Int32
+	var firstReads atomic.Int64
+	failed := errors.New("the first-record get is unavailable")
+	config.hooks.EvidenceFirstRecord = func(_ context.Context, _ uint64, at *time.Time) (*time.Time, error) {
+		firstReads.Add(1)
+		switch mode.Load() {
+		case 1:
+			return nil, nil
+		case 2:
+			expired := time.Now().Add(-72 * time.Hour)
+			return &expired, nil
+		case 3:
+			return nil, failed
+		}
+		return at, nil
+	}
+	a := r.start("resolver", 2, config)
+	for _, c := range []struct {
+		name string
+		mode int32
+		want contextstate.Resolution
+	}{
+		{"held", 0, state.want},
+		{"missing", 1, resolutionWant(6, listenerwire.CatchupResolutionUnavailable, 0, "")},
+		{"expired", 2, resolutionWant(6, listenerwire.CatchupResolutionUnavailable, 0, "")},
+		{"failed", 3, resolutionWant(0, listenerwire.CatchupResolutionUnavailable, 0, "")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			mode.Store(c.mode)
+			before := firstReads.Load()
+			resolvesTo(t, a, state.c, "the row-4 first record "+c.name, c.want)
+			if n := firstReads.Load() - before; n != 1 {
+				t.Fatalf("the row-4 resolution read the first-record time %d times, want once before the consistency check", n)
+			}
+		})
+	}
+	mode.Store(3)
+	stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSequence(34)); err != nil {
+		t.Fatal(err)
+	}
+	if first := r.streamInfo(bus.Stream).State.FirstSeq; first <= 34 {
+		t.Fatalf("the stream's first sequence is %d after the purge, want above B + 1", first)
+	}
+	before := firstReads.Load()
+	resolvesTo(t, a, state.c, "the first sequence above the excluded pair", resolutionWant(5, listenerwire.CatchupResolutionUnknown, 0, ""))
+	if n := firstReads.Load() - before; n != 0 {
+		t.Fatalf("the unknown resolution read the first-record time %d times, want no read", n)
+	}
 }
 
 // landedAbove waits until the record of revision of c's head key has landed above sequence floor,

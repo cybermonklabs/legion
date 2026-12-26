@@ -1,6 +1,6 @@
 # Alert rules
 
-`delivery.rules.yaml` holds five listener and delivery-probe rules and seventeen catch-up-owned rules.
+`delivery.rules.yaml` holds five listener and delivery-probe rules and eighteen catch-up-owned rules.
 `docs/architecture.md` ("Delivery and traffic series", "Registration refusals") describes each series.
 Each rule names its threshold as a parameter, with its production value and the reason for that value, so a test sets a threshold while the expression stays one.
 The cluster deployment builds its alert policies from this file, and a load harness's rule evaluator reads the same file at a named commit: both can import `github.com/sjawhar/envoy/alertrules`, which loads and renders it.
@@ -19,19 +19,19 @@ rules:
         reason: A session's next registration, about 103 s away, makes its consumer, so one still missing after 10 minutes is a fault.
 ```
 
-The file holds one list, `rules`, with these fields:
+The file holds one list, `rules`, and each rule has every one of these fields but `owner`, which is optional:
 
 | Field | What it holds |
 | --- | --- |
 | `name` | The alert's name |
-| `owner` | Optional policy owner; exactly the seventeen catch-up rules carry `catchup`, and the render writes it as an annotation |
+| `owner` | The owner whose runbook answers the alert, rendered as the `owner` annotation; exactly the eighteen catch-up rules carry `catchup`; an omitted or YAML-null value names no annotation, while an explicitly empty or whitespace-only string is refused |
 | `summary` | One line a person reads when the alert fires |
 | `expr` | A PromQL expression with `${<parameter>}` for thresholds and the reserved stack placeholders `${project_id}`, `${cluster}`, `${namespace}` and `${catchup_deployment}`; other dollars, such as `$1` or a regular expression's end anchor, stay as written |
 | `for` | How long the expression must hold; catch-up-owned durations must be whole minutes, including `0s` for the first matching evaluation |
 | `params` | Each parameter by its name, with `value`, its production value, a number, and `reason`, why production uses that value |
 
 The file is one YAML document.
-`alertrules` refuses unknown placeholders, unused parameters, reserved stack names used as parameters, empty parameter reasons, and content after the one document.
+`alertrules` refuses unknown placeholders, unused parameters, reserved stack names used as parameters, empty parameter reasons, explicitly empty or whitespace-only owner strings, and content after the one document.
 
 Every expression except `EnvoySessionHoldOver15Minutes` aggregates away the scrape's `pod` and `instance` labels.
 That session-hold rule checks each fan-out replica alone so one stalled replica cannot be hidden by another.
@@ -46,9 +46,10 @@ A rule on the probe reads a stopped probe in a way that holds with staleness, as
 `alertrules` renders one group, `envoy_delivery`, without an `interval`; the policies evaluate every 30 seconds.
 Each rule writes its name as `alert`, its expanded expression as `expr`, its duration as `for`, and its `summary` and optional `owner` as annotations.
 `File.Render(alertrules.Values)` substitutes threshold values and preserves all four stack placeholders.
+It renders with the production values, or with a caller's values for some parameters, `alertrules.Values` keyed by rule name and then by parameter name, since two rules name a parameter `count`.
 `File.RenderForStack(alertrules.Values, alertrules.Stack)` also fills those placeholders.
 Stack values must be nonempty literal quoted label values, without quotes, backslashes, controls or placeholder syntax.
-Unknown rule or parameter overrides are refused.
+It refuses a value for a rule or a parameter the file does not have, so a value for one rule's parameter never sets another's.
 
 The production render is `delivery.rules.rendered.yaml`, with threshold values filled and stack placeholders intact.
 The promtool render is `delivery.rules.test-stack.yaml`, with `test-project`, `test-cluster`, `test-namespace` and `test-catchup`.
@@ -91,6 +92,7 @@ For each rule it gives an input past the production threshold, whose alert fires
 Each catch-up rule also has three stack cases, with the broker's counter at 0 in each: the listener's Deployment alone, catch-up's series in another namespace, and catch-up's series and Deployment under another `project_id`; no catch-up rule fires in any of them.
 The session-hold rule stays silent with a hold at 901 seconds in another namespace, cluster or project beside the stack's own at 600, and fires at 901 with no catch-up Deployment.
 The peer rule, the one catch-up rule that can match on absence, fires with catch-up's Deployment present and its gauge absent, present only in another namespace or project, or at 0 replicas, and stays silent with the Deployment only in another namespace.
+Its stale-read cases repeat a healthy inactivity value while the last-read timestamp stands still: 60 seconds is quiet, 61 seconds fires, and one replica that keeps reading prevents that alert.
 The missing-key rule fires on a gauge held at 1 for 15 minutes, past the 10-minute range of the longest increase rule, and resolves when it falls to 0; it fires with two replicas' gauges at 1 and 0; a count of the holding-latch case on one of two replicas fires it with both gauges at 0 and is resolved 5 minutes after the count; and a count of a refused case resolves when the gauge falls a minute later, while the missing-key counter's rise still stands in a 5-minute range.
 A group shows where its input stands with a `promql_expr_test` of the expression the rule compares with its threshold, at the evaluation its `alert_rule_test` names: refusals of one cause at 110 and at 100, a session without its consumer at 1 and at 0, `lost` and `repair` restarts that sum to 6 and to 5 beside far more `redeliver` restarts, overdue messages at 2 and at 0, and a last send 150 s and 120 s old.
 Each alert that fires is listed at the evaluation it fires at, and an empty alert list at each evaluation before it.
@@ -112,9 +114,12 @@ Unowned rules use only the listener and probe served-series lists.
 Catch-up-owned rules use `internal/catchup/testdata/served-series.txt`, `internal/cipher/natscallout/testdata/served-series.txt`, the contracts' `native.FanoutHoldSecondsSeries` and `native.FanoutHoldOldestAgeSeries`, and `kube_deployment_spec_replicas`, which kube-state-metrics serves.
 Catch-up's list also holds each counter and histogram sample that catch-up serves from its start, each at 0.
 
-- `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter` checks the owner-specific series sources and every rule's threshold parameters. Histograms contribute `_bucket`, `_sum` and `_count`, not the family name.
+- `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter` checks the owner-specific series sources and every rule's threshold parameters; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name.
+  Each number an expression compares with is a parameter, found by a second render that gives each parameter a marker value, and the production render compares with that parameter's production value.
 
-- `TestEveryRuleAggregatesAwayTargetLabels` refuses expressions whose results may retain `pod` or `instance`. Only the session-hold rule with `owner: catchup` is exempt; a join alone grants no exemption.
+- `TestEveryRuleAggregatesAwayTargetLabels` refuses expressions whose results may retain `pod` or `instance`.
+  Only the session-hold rule with `owner: catchup` is exempt; a join alone grants no exemption.
+  It reads only the forms the rules write (`sum`, `min`, `max`, `avg`, `count` or `group` by labels that name neither, `absent` and `absent_over_time` of a selector, `time()` and numbers, an operation of a vector with a scalar, and `or`), and refuses any other form as one it cannot show to drop them.
 
 - `TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot` pairs each threshold with firing and exact-threshold quiet cases on the test-stack render. Groups testing only unowned rules must still contain one program's series at its scrape interval, regardless of the alert's name.
 
@@ -128,7 +133,7 @@ Catch-up's list also holds each counter and histogram sample that catch-up serve
 
 - `TestTheAbsenceJoinCheckReadsNestedOperandsAndIgnoresScalars`, `TestTheStackCheckRequiresExactSelectorsAndTheCatchupDeployment` and `TestTheSeriesCheckUsesOnlyTheOwnersDeclaredSources` exercise invalid joins, selectors and series.
 
-- `TestEveryCatchupRuleHasARunbookHeading` and `TestTheReadMissRunbookNamesARefusedItemByItsLogLine` keep the policy links and the refused-item diagnosis available.
+- `TestEveryCatchupRuleHasARunbookHeading` keeps the policy links available.
 
 - `TestTheScriptRunsEveryTestOfThisModule` requires every check-module test in the runner's `CHECKS`.
 
@@ -148,7 +153,7 @@ The owner and stack tests of `alertrules` run with that package's other tests, `
 The check module's tests alone run with:
 
 ```bash
-GOWORK=off go -C packages/envoy/alerts/check test -count=1 -run '^(TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter|TestEveryRuleAggregatesAwayTargetLabels|TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot|TestThePromQLParserIsTheReleaseOfThePromtoolRow|TestEveryJoinOnAnAbsenceMatchesOnAnEmptyLabelList|TestEveryCatchupSelectorUsesExactStackMatchersAndAbsenceUsesItsDeployment|TestTheAggregationCheckRefusesAJoinedComparisonThatKeepsPod|TestTheAggregationCheckExemptsOnlyTheSessionHoldRuleThatCarriesTheField|TestTheOneProgramCheckAppliesToEveryRuleWithoutTheField|TestTheOneProgramCheckUsesTheOwnerField|TestTheAbsenceJoinCheckReadsNestedOperandsAndIgnoresScalars|TestTheStackCheckRequiresExactSelectorsAndTheCatchupDeployment|TestEveryCatchupRuleHasARunbookHeading|TestTheReadMissRunbookNamesARefusedItemByItsLogLine|TestTheScriptRunsEveryTestOfThisModule|TestTheSeriesCheckUsesOnlyTheOwnersDeclaredSources)$' .
+GOWORK=off go -C packages/envoy/alerts/check test -count=1 -run '^(TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter|TestEveryRuleAggregatesAwayTargetLabels|TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot|TestThePromQLParserIsTheReleaseOfThePromtoolRow|TestEveryJoinOnAnAbsenceMatchesOnAnEmptyLabelList|TestEveryCatchupSelectorUsesExactStackMatchersAndAbsenceUsesItsDeployment|TestEveryIncreaseACatchupRuleReadsIsServedAtZeroFromTheStart|TestTheAggregationCheckRefusesAJoinedComparisonThatKeepsPod|TestTheAggregationCheckExemptsOnlyTheSessionHoldRuleThatCarriesTheField|TestTheOneProgramCheckAppliesToEveryRuleWithoutTheField|TestTheOneProgramCheckUsesTheOwnerField|TestTheAbsenceJoinCheckReadsNestedOperandsAndIgnoresScalars|TestTheStackCheckRequiresExactSelectorsAndTheCatchupDeployment|TestTheStartCheckNamesAnIncreaseWithNoMatchingStartSample|TestEveryCatchupRuleHasARunbookHeading|TestTheScriptRunsEveryTestOfThisModule|TestTheSeriesCheckUsesOnlyTheOwnersDeclaredSources)$' .
 ```
 
 In CI, Bazel runs `//packages/envoy/alerts:test_rules` on Linux x86_64 with the declared promtool and a prebuilt expression test binary.
@@ -159,7 +164,7 @@ The shell test reads the rule files and served-series lists from its Bazel input
 
 ## Catch-up rules and runbooks
 
-The seventeen rules below carry `owner: catchup`.
+The eighteen rules below carry `owner: catchup`.
 Their parameter values and reasons live beside their expressions in `delivery.rules.yaml`.
 The two log-based policies, `EnvoyCatchupBudgetOverchargeLogged` and `hub-file-store-errors`, are declared by the deployment, not by this rules file.
 Use the incident's project, cluster and namespace for every metric and log query.
@@ -173,9 +178,9 @@ Restore slot ownership or the failing dependency before increasing load.
 
 ### envoy_catchup_no_slot
 
-No replica has held a slot for one minute, and at least one replica is not waiting at its start.
+No replica has held a slot for one minute, unless every replica waits for Dispatch's step or fan-out's ownership with a passing hub check and no bad confirmation record read.
 Read `envoy_catchup_slots_held` and `envoy_catchup_start_waiting` on every replica.
-All replicas waiting at start is suppressed; one waiting replica does not suppress stopped or hub-refused replicas.
+Only those two start waits suppress the alert; a wait on recovery records, a failed recovery read or a bad confirmation record does not.
 Inspect hub-check verdicts, the pinned connection, lease renewals and the start checks for Dispatch's native removal step, fan-out ownership and the context bucket's recovery records.
 Repair the refusing dependency or restore serving replicas; do not mark a hub refusal as a start wait.
 
@@ -226,6 +231,17 @@ Treat it as stream damage: preserve the stream, sequence and server evidence, in
 The retired context needs no repair: a pass collects its head once the next record of the source that dates it, or the head itself where none does, is more than 72 hours old.
 A record that landed late behind a stalled source and was then lost is not counted where the head is already over 72 hours old and no earlier record is held, since no read can tell that from an age-out.
 
+### EnvoyCatchupDeadLetterBadRequest
+
+Catch-up refused a dead letter `bad_request`, since its body did not decode as the contracts' `CatchupDeadLetterRequest`.
+The library that sent it gives up on the refusal, so the refused message has no dead letter and its sender gets no notice.
+Query catch-up container logs for `catch-up refused a dead letter bad_request`.
+The line names `session`, `context` and `reason`, which says what the body lacks or holds.
+Find the client library's release in that session's host, and compare its contracts with the request that this release of catch-up decodes: an older library that sends no `mailbox_stream_id` or no `stored_at` is one such mismatch.
+Repair or roll back the side that departs from the contracts.
+The library logs the sequence and the reason of each refusal it gave up on, which is the record of the lost dead letter.
+A rise of `copy_not_found` in the same series pages nobody: catch-up read the request and found no copy that the context was sent and has not passed.
+
 ### envoy_catchup_lease_store_refused
 
 One sending-lease event has `event="store_refused"`.
@@ -245,8 +261,11 @@ cipherd's `iat` policy is in cipherd's own project, so its operators, not catch-
 
 ### envoy_catchup_peer_inactive
 
-The largest ENVOY_NOTIFICATIONS peer inactivity exceeded 60 seconds, or the gauge has no sample in its 60-second range.
+The largest ENVOY_NOTIFICATIONS peer inactivity exceeded 60 seconds, no replica has completed a successful leader read for more than 60 seconds, or the inactivity gauge has no sample in its 60-second range.
 The rule is enabled by catch-up Deployment presence, including at zero replicas.
+Read `envoy_catchup_notifications_peer_inactive_seconds` beside `envoy_catchup_notifications_peer_last_read_timestamp_seconds`.
+The timestamp changes only on a successful leader read; repeated scrapes of a cached number do not advance it.
+The rule takes the newest read timestamp over all replicas, so one replica that still reads prevents a stale-read alert.
 Check each peer's process and node, raft connectivity, leader STREAM.INFO reads and catch-up's scrape path.
 Restore peer progress or the observation path; a cached scrape must not be mistaken for a fresh leader read.
 
@@ -321,9 +340,12 @@ Check the alerts on `envoy_unreadable_subject_total`, on `envoy_catchup_read_mis
 If a re-read fails, one that finds the key listed but unreadable included, repair nothing yet and run these steps again 25 seconds later.
 If the re-read shows no mismatch, or the logged transfer id is no longer the newest move, repair nothing.
 While one of those alerts fires, repair nothing yet and run these steps again once it resolves.
-Then act by what the key holds.
+Then act by what the key holds, and first by the session it names.
 
-For an `activated` key, naming the newest move's transfer, at another place than the chain's, under a latch at or above the chain's place, record the session and what its key holds, find the operator's write or the fault that caused it, and move nothing back: the registrations stay ordinary, and the wrong place acts only at a later write-back, which the place check refuses and which then falls into a refused case, whose gauge holds the page.
+For a key whose `key_session` is another session than the line's `session`, whatever its state, its transfer id, its place and the latch, treat the key as missing: it is a refused case, since every registration of the line's session is answered `transfer_pending`, so neither case of an `activated` or `open` key below applies.
+Record what the key holds, find the operator's write or the fault that caused it, and run the move tool's recovery for the line's session, found through the transfer id in the line, never for the session that the key names.
+
+For an `activated` key of the line's session, naming the newest move's transfer, at another place than the chain's, under a latch at or above the chain's place, record the session and what its key holds, find the operator's write or the fault that caused it, and move nothing back: the registrations stay ordinary, and the wrong place acts only at a later write-back, which the place check refuses and which then falls into a refused case, whose gauge holds the page.
 Under a holding latch the alert pages once at each replica's count: a replica that restarted, or one that the session's registrations newly reach, counts it again, and the alert fires again unless it is already firing; each page resolves within the rule's 5-minute range.
 
 For an `activated` key whose latch is absent or below the chain's place, at another place than the chain's, an `open` key at another place, a missing key or a key with another transfer id, run the move tool's recovery, which moves the session back, found through the transfer id that its transition's reason names; for an `open` key the activation deadline moves the session back in any case.

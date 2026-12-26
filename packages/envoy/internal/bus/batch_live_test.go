@@ -346,6 +346,27 @@ func TestABatchPastTheStreamsOpenBatchesIsBusy(t *testing.T) {
 	}
 }
 
+// A batch whose first message or whose commit is on a subject no stream captures is
+// ErrNoStreamResponder beside nats.ErrNoResponders, the server's own answer, and not
+// ErrUnacknowledged: the stream stores nothing of it.
+func TestABatchOnASubjectNoStreamCapturesIsErrNoStreamResponder(t *testing.T) {
+	t.Parallel()
+	const stream = "BATCH_UNCAPTURED"
+	client, _ := batchStream(t, stream, "batch.>")
+	for _, row := range []struct{ name, first, commit string }{
+		{"its first message", "uncaptured.a", "batch.b"},
+		{"its commit", "batch.a", "uncaptured.b"},
+	} {
+		seqs, err := client.PublishBatch(testwait.Context(t), stream, []BatchMessage{{Subject: row.first, Data: []byte("a")}, {Subject: row.commit, Data: []byte("b")}})
+		if !errors.Is(err, ErrNoStreamResponder) || !errors.Is(err, nats.ErrNoResponders) || errors.Is(err, ErrUnacknowledged) {
+			t.Errorf("the batch with %s on an uncaptured subject = %v, %v; want ErrNoStreamResponder", row.name, seqs, err)
+		}
+	}
+	if last := streamLast(t, client, stream); last != 0 {
+		t.Errorf("the batches no stream answered stored up to %d, want nothing", last)
+	}
+}
+
 // A client keeps at most two batches open at once: with two held open after their first message,
 // a third waits for one of them before it sends anything, and then commits; all three commit.
 func TestAClientKeepsAtMostTwoBatchesOpen(t *testing.T) {

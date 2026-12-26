@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Catch-up's dead-letter request, `CatchupDeadLetterRequest`, requires `mailbox_stream_id`: the
+  ENVOY_MAILBOXES identity that the refused frame carried, since a restore of the stream gives the
+  copy's sequence to another copy. A request without it is refused `bad_request`.
+time: 2026-12-25T15:20:00Z
+custom:
+    Issue: INFRA-8632

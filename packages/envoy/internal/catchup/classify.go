@@ -156,6 +156,8 @@ func (s *Service) classifyHead(ctx context.Context, conn *bus.Client, h head, at
 	if read.stale {
 		return classification{}, true, nil
 	}
+	h.anchor = read.landed.anchor
+	h.minNotificationSeq = max(h.minNotificationSeq, read.landed.last)
 	c := classification{
 		head: h, generation: read.ev.Generation, history: read.history, landed: read.landed, seen: read.seen, at: at,
 		class:   Classify(ClassInput{Failed: read.failure != nil, Creation: h.creation, Evidence: read.ev, Records: read.records}),
@@ -265,16 +267,13 @@ type evidenceRead struct {
 // then the head key and both streams' identities again, so a restore or write between the reads
 // makes the evidence inconsistent. Both streams' state is read once, and the landing and every
 // record read take the source's epoch and API prefix from it. reach is the caller's decision, run
-// on the evidence as the reads again will find it unchanged: the head subject's records it reads
-// are those the caller's decision from read.records, after the reads again, reaches, so they are
-// read before the reads again and only once. The record at the stream's first sequence is read
-// only for a registration that holds a witness, the one the fourth row can resolve, and the
-// source's first current record only where the fifth row's fourth way can decide; that read comes
-// before the landing wait, so a sync the wait puts over a source that holds no record decides the
-// next read and not this one. A classification waits for the value's landing, counted under wait,
-// the tail check's by reads alone (landedByReads), and reads the generation key of the generation
-// those reads name before the reads again; a resolve, whose wait is "", proves landing by reads
-// alone. The service's clock is read once the head subject's scan has ended.
+// on the evidence as the reads again will find it unchanged, so each demanded head record and
+// first-record time is read before the reads again and only once. The source's first current
+// record is read only where the fifth row's fourth way can decide, before the landing wait, so a
+// sync over a source that holds no record decides the next read and not this one. A classification
+// waits for the value's landing, counted under wait, the tail check's by reads alone
+// (landedByReads), and reads the generation key before the reads again; a resolve, whose wait is
+// "", proves landing by reads alone. The service's clock is read once the demanded reads end.
 func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h head, reg *listenerwire.CatchupHeadRegistration, subject string, wait landingPath, reach func(contextstate.Evidence, contextstate.Records)) (read evidenceRead) {
 	read.ev = contextstate.Evidence{Head: h.value, HeadRevision: h.revision, SkewMs: uint64(s.clockSkew.Milliseconds())}
 	read.records = contextstate.RecordsOf(contextstate.Evidence{})
@@ -296,11 +295,6 @@ func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h he
 		return read
 	}
 	read.ev.History, read.ev.HistoryRead = resolutionHistory(read.history), true
-	if reg != nil && reg.Witness != nil {
-		if read.ev.FirstRecordTime, err = s.firstRecordTime(ctx, conn, read.ev.FirstSeq); err != nil {
-			return failed(err)
-		}
-	}
 	epoch, epochErr := headEpochOf(bucket, notifications)
 	read.epoch = epoch
 	if h.revision == 0 || h.marker {
@@ -335,7 +329,7 @@ func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h he
 			return failed(err)
 		}
 	}
-	records := &headRecords{s: s, ctx: ctx, conn: conn, subject: subject, epoch: epoch, epochErr: epochErr, last: read.landed.last, anchor: read.landed.anchor, bounded: h.revision != 0 && !h.marker, read: map[uint64]recordRead{}, found: map[uint64]headRecord{}}
+	records := &headRecords{s: s, ctx: ctx, conn: conn, subject: subject, epoch: epoch, epochErr: epochErr, last: read.landed.last, anchor: read.landed.anchor, bounded: h.revision != 0 && !h.marker, read: map[uint64]recordRead{}, found: map[uint64]headRecord{}, firstSeq: read.ev.FirstSeq}
 	read.records, read.prefix = records, epoch.apiPrefix
 	unchanged := read.ev
 	unchanged.Clock = s.now()
@@ -441,25 +435,30 @@ func (r sourceRecords) Next(from uint64) (contextstate.Record, bool, error) {
 
 // headRecords is the head subject of one evidence read, read at the leader of ENVOY_NOTIFICATIONS
 // under the epoch the read began with; epochErr, where that epoch did not read, fails each record
-// read. The caller's decision runs twice, once to read the records and once after the reads again,
-// so each read is kept; once the reads have ended, a record the first run did not read fails, since
-// reading it then would follow the consistency check. The landing's last record bounds misses
-// without forcing the resolver to scan beyond its own decision point. found keeps each record a read
-// answered or passed over, by its sequence, for the back-pointer of the record after it.
+// read. The caller's decision runs twice, once to read what it needs and once after the reads again,
+// so each read is kept, the first record's time among them; once the reads have ended, a read the
+// first run did not make fails, since making it then would follow the consistency check. The
+// landing's last record bounds misses without forcing the resolver to scan beyond its own decision
+// point. found keeps each record a read answered or passed over, by its sequence, for the
+// back-pointer of the record after it.
 type headRecords struct {
-	s        *Service
-	ctx      context.Context
-	conn     *bus.Client
-	subject  string
-	epoch    headEpoch
-	epochErr error
-	last     uint64
-	anchor   landingAnchor
-	bounded  bool
-	read     map[uint64]recordRead
-	found    map[uint64]headRecord
-	ended    bool
-	failure  error
+	s         *Service
+	ctx       context.Context
+	conn      *bus.Client
+	subject   string
+	epoch     headEpoch
+	epochErr  error
+	last      uint64
+	anchor    landingAnchor
+	bounded   bool
+	read      map[uint64]recordRead
+	found     map[uint64]headRecord
+	firstSeq  uint64
+	firstTime *time.Time
+	firstRead bool
+	firstErr  error
+	ended     bool
+	failure   error
 }
 
 type recordRead struct {
@@ -483,6 +482,21 @@ func (r *headRecords) Next(from uint64) (contextstate.Record, bool, error) {
 		r.failure = got.err
 	}
 	return got.record, got.found, got.err
+}
+
+func (r *headRecords) FirstRecordTime() (*time.Time, error) {
+	if r.firstRead {
+		return r.firstTime, r.firstErr
+	}
+	if r.ended {
+		return nil, errUnreadRecord
+	}
+	r.firstTime, r.firstErr = r.s.firstRecordTime(r.ctx, r.conn, r.firstSeq)
+	r.firstRead = true
+	if r.firstErr != nil && r.failure == nil {
+		r.failure = r.firstErr
+	}
+	return r.firstTime, r.firstErr
 }
 
 // next is the first record at or after from that a source of the bucket stored, current when an

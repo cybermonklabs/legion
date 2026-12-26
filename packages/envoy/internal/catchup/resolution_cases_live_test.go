@@ -136,23 +136,14 @@ func fillResolutionThrough(t *testing.T, r *rig, seq uint64) {
 	}
 }
 
-// restoreStreamFrom deletes the stream name and restores it from snapshot. A restore can answer its
-// first chunk with no responders; it deletes and restores again, as cmd/listener's
-// restoreNotificationStream does.
 func restoreStreamFrom(t *testing.T, r *rig, name string, snapshot testnats.StreamSnapshot) {
 	t.Helper()
-	for attempt := 1; ; attempt++ {
-		if err := r.js.DeleteStream(testnats.Context(t), name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
-			t.Fatal(err)
-		}
-		r.cluster.AwaitMetaApplied(t)
-		err := testnats.RestoreStream(testnats.Context(t), r.operator, name, snapshot)
-		if err == nil {
-			break
-		}
-		if attempt == 5 {
-			t.Fatalf("restore %s, attempt %d: %v", name, attempt, err)
-		}
+	if err := r.js.DeleteStream(testnats.Context(t), name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
+		t.Fatal(err)
+	}
+	r.cluster.AwaitMetaApplied(t)
+	if err := testnats.RestoreStream(testnats.Context(t), r.operator, name, snapshot); err != nil {
+		t.Fatalf("restore %s: %v", name, err)
 	}
 	r.cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, name)
 }

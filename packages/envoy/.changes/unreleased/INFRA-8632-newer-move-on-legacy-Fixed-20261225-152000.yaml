@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A registration of a session that moved to native again and then back to legacy has catch-up read
+  the session's held transfer key sighting again 25 seconds later, as a registration that finds
+  another newest move does. Before, the registration was refused before catch-up compared the moves,
+  so `EnvoyCatchupTransferKeyMissing` stayed open for up to ten minutes after the newer move had
+  ended the mismatch.
+time: 2026-12-25T15:20:00Z
+custom:
+    Issue: INFRA-8632

@@ -88,13 +88,13 @@ import { SEQUENCE_MAX } from "./envoy-native-digest";
 import {
   type CatchupGap,
   decodeCatchupGap,
-  decodeRestoredThrough,
   decodeStoredReadPage,
   encodeCatchupGap,
   encodeStoredReadPage,
   isStreamId,
   JSON_SEQUENCE_MAX,
   parseCanonicalTime,
+  parseNatsTimeStamp,
   parseSequence,
   type StoredReadPage,
 } from "./envoy-native-frames";
@@ -162,7 +162,7 @@ export interface CatchupTailRequest {
   readonly registration_set?: boolean;
 }
 
-/** The identity, tail and time a read captures together. */
+/** The mailbox identity, the relevant mailboxes' newest item, and the capture time. */
 export interface CatchupCapture {
   readonly mailbox_stream_id: string;
   readonly tail_seq: number;
@@ -271,7 +271,9 @@ export interface CatchupRetireRequest {
 
 export interface CatchupDeadLetterRequest {
   readonly request_id: string;
+  readonly mailbox_stream_id: string;
   readonly mailbox_seq: number;
+  readonly stored_at: string;
   readonly reason: string;
   readonly detail?: string;
 }
@@ -902,6 +904,9 @@ function decodeValue(
       if (typeof value !== "boolean") fail(what, "not true or false");
       return value;
     case "time":
+      if (type.natsTimeStamp) {
+        return text((t) => parseNatsTimeStamp(t) !== undefined, "a canonical Nats-Time-Stamp");
+      }
       return text(
         (t) => t !== GO_ZERO_TIME && parseCanonicalTime(t) !== undefined,
         "a canonical RFC 3339 time in UTC"
@@ -1262,19 +1267,6 @@ const RULES: Record<string, (what: string, out: Fields, fields: Fields) => void>
     const { inherited } = out as Named<"inherited">;
     if (inherited !== undefined && (inherited as InheritedReadRequest).progress.length > 0) {
       fail(what, "a queued inherited read carries a progress report, which its endpoint stores");
-    }
-  },
-  CatchupTailResult(what, out) {
-    const result = out as Named<"mailbox_stream_id" | "tail_seq" | "restored_through">;
-    if (
-      result.restored_through !== undefined &&
-      decodeRestoredThrough(
-        result.mailbox_stream_id as string,
-        BigInt(result.tail_seq as number),
-        String(result.restored_through)
-      ) === undefined
-    ) {
-      fail(what, "restored_through is above tail_seq");
     }
   },
   CatchupInheritedAnswer(what, out) {

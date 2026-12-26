@@ -35,7 +35,11 @@ func (s *Service) serveCharge(ctx context.Context, req *bus.ServiceRequest, requ
 	}
 	ctx, cancel := context.WithTimeout(ctx, budgetOperationWait)
 	defer cancel()
-	if _, err := s.readProfile(ctx, sid); err != nil {
+	reading, err := s.readProfile(ctx, sid)
+	if err == nil {
+		_, err = reading.admission()
+	}
+	if err != nil {
 		return refuse(s.operationRefusal(err, req.Subject(), request.RequestID))
 	}
 	charge, err := s.budget.Charge(ctx, sid, request.Source)

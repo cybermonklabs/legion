@@ -117,6 +117,9 @@ func (o *owedAges) record(key string, check owedCheck) {
 	if o.checks == nil {
 		o.checks = map[string]owedCheck{}
 	}
+	if current, ok := o.checks[key]; ok && current.checked.After(check.checked) {
+		return
+	}
 	o.checks[key] = check
 }
 

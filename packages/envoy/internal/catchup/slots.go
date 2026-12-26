@@ -108,8 +108,10 @@ type rateSlots struct {
 	s     *Service
 	clock monotonic
 
-	mu    sync.Mutex
-	slots [rateSlotCount]rateSlot
+	mu         sync.Mutex
+	slots      [rateSlotCount]rateSlot
+	sending    context.Context
+	endSending context.CancelFunc
 	// epoch counts dropAll's calls: a write sent under an earlier epoch changes no slot.
 	epoch       uint64
 	round       *takeRound
@@ -147,7 +149,8 @@ type takeRound struct {
 }
 
 func newRateSlots(s *Service, clock monotonic) *rateSlots {
-	return &rateSlots{s: s, clock: clock}
+	sending, endSending := context.WithCancel(context.Background())
+	return &rateSlots{s: s, clock: clock, sending: sending, endSending: endSending}
 }
 
 // coversSlot reports whether the replica may admit on slot at monotonic time at: it holds the slot
@@ -294,6 +297,8 @@ func (r *rateSlots) dropAll(context.Context) {
 	r.mu.Lock()
 	at := r.clock.Now()
 	r.accountLocked(at)
+	r.endSending()
+	r.sending, r.endSending = context.WithCancel(context.Background())
 	r.epoch++
 	r.slots = [rateSlotCount]rateSlot{}
 	r.round = nil
@@ -686,7 +691,15 @@ func (r *rateSlots) write(ctx context.Context, conn *bus.Client, epoch uint64, w
 		revision uint64
 		err      error
 	)
+	r.mu.Lock()
+	sending, current := r.sending, r.epoch == epoch
+	r.mu.Unlock()
+	put := func(ctx context.Context, expected uint64) (uint64, error) {
+		return conn.PublishIfLastSubjectSequenceSentWithin(ctx, sending, contextRecordsStream, bus.SubjectWrite{Subject: slotSubject(w.slot), Data: value}, "", expected)
+	}
 	switch {
+	case !current:
+		err = bus.ErrStoreUnsent
 	case fault == slotUnsent:
 		err = bus.ErrUnacknowledged
 	case w.kind != writeCreate:
@@ -695,16 +708,20 @@ func (r *rateSlots) write(ctx context.Context, conn *bus.Client, epoch uint64, w
 			kind = kindSlotRenewal
 		}
 		if err = r.s.hooks.conditional(attempt, kind, slotSubject(w.slot), w.revision); err == nil {
-			revision, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, key, value, w.revision)
+			revision, err = put(attempt, w.revision)
 		}
 	case r.s.hooks.rateSlotCreate != nil && r.s.hooks.rateSlotCreate(w.slot):
-		revision, err = conn.PutKey(attempt, native.ContextRecordsBucket, key, value)
+		if sending.Err() != nil {
+			err = bus.ErrStoreUnsent
+		} else {
+			revision, err = conn.PutKey(attempt, native.ContextRecordsBucket, key, value)
+		}
 	default:
 		revision, err = r.s.createIfAbsent(attempt, conn, contextRecordsStream, slotSubject(w.slot), kindRateSlot, func(ctx context.Context, expected uint64) (uint64, error) {
 			if err := r.s.hooks.conditional(ctx, kindRateSlot, slotSubject(w.slot), expected); err != nil {
 				return 0, err
 			}
-			return conn.UpdateKey(ctx, native.ContextRecordsBucket, key, value, expected)
+			return put(ctx, expected)
 		})
 	}
 	if fault == slotAnswerLost && err == nil {
@@ -716,7 +733,7 @@ func (r *rateSlots) write(ctx context.Context, conn *bus.Client, epoch uint64, w
 	r.mu.Lock()
 	at := r.clock.Now()
 	r.accountLocked(at)
-	current := r.epoch == epoch
+	current = r.epoch == epoch
 	switch {
 	case err == nil:
 		outcome = slotAcknowledged

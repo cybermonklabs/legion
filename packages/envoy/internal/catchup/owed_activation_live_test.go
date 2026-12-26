@@ -92,13 +92,24 @@ func TestOldestOwedTakesNoActivationOfAnotherRegistration(t *testing.T) {
 }
 
 // A position that says activated under the mailbox stream identity from before a restore of
-// ENVOY_MAILBOXES says nothing of the restored stream: N's merged view counts from the stream's first
-// item, which is N's own copy that the position names as handled.
+// ENVOY_MAILBOXES says nothing of the restored stream: N owes X's older copy, not its own newer one.
 func TestOldestOwedTakesNoActivationOfAnotherMailboxStream(t *testing.T) {
-	c := newActivatedCase(t)
-	c.r.writer.Position(rigSession, c.n, c.record)
-	c.r.writer.RestoreMailboxes(listenerwire.CatchupRecoveryRecord{
-		RecoveryID: "test-written-mailboxes-restore", PreviousStreamID: c.identity, StreamID: "mailboxes-after-the-restore", RestoredThrough: c.r.writer.MailboxTail(),
+	clock := &fixedClock{}
+	v := newViewCase(t, replicaConfig{now: clock.now})
+	earlier := v.direct(v.x)
+	v.r.apart(earlier)
+	handled := v.own()
+	at := v.r.storedAt(handled).Add(time.Hour)
+	clock.set(at)
+	v.r.writer.Position(rigSession, v.n, native.NativePosition{
+		MailboxStreamID: v.identity, MailboxSeq: handled,
+		RegistrationSeq: v.cut, RegistrationStream: v.r.writer.RegistrationStream(), ReadSeq: handled, Activated: true,
 	})
-	c.owes("under a position that says activated with the identity from before a restore", c.age(c.handled))
+	v.r.writer.RestoreMailboxes(listenerwire.CatchupRecoveryRecord{
+		RecoveryID: "test-written-mailboxes-restore", PreviousStreamID: v.identity, StreamID: "mailboxes-after-the-restore", RestoredThrough: v.r.writer.MailboxTail(),
+	})
+	v.c.tail()
+	if got, want := owedAge(t, v.a.service), ageAt(at, v.r.storedAt(earlier)); got != want {
+		t.Errorf("the restored context owes %d s, want %d s from its sibling's older copy %d, not its own newer copy %d", got, want, earlier, handled)
+	}
 }

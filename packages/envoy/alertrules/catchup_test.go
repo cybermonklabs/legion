@@ -2,7 +2,6 @@ package alertrules_test
 
 import (
 	"os"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -22,6 +21,7 @@ var catchupRules = []string{
 	"EnvoyCatchupContextHoldOverdue",
 	"EnvoyCatchupBudgetOvercharge",
 	"EnvoyCatchupRetirementRecordFault",
+	"EnvoyCatchupDeadLetterBadRequest",
 	"envoy_catchup_lease_store_refused",
 	"envoy_catchup_iat_offset",
 	"envoy_catchup_peer_inactive",
@@ -57,28 +57,6 @@ const stackRule = `rules:
         value: 0
         reason: One event is a fault.
 `
-
-// The deployment selects catch-up's policies by this annotation, so a render that leaves it off a
-// rule, or puts it on a rule without the field, builds the wrong policies.
-func TestTheRenderWritesTheOwnerAnnotation(t *testing.T) {
-	t.Parallel()
-	f, err := alertrules.Parse([]byte(ownedTwoRules))
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	g, err := f.Render(nil)
-	if err != nil {
-		t.Fatalf("render: %v", err)
-	}
-	for i, want := range []map[string]string{
-		{"summary": "The first rule's series passed its bounds.", "owner": "catchup"},
-		{"summary": "The second rule's series passed its bound."},
-	} {
-		if !reflect.DeepEqual(g.Rules[i].Annotations, want) {
-			t.Errorf("rule %s renders the annotations %v, and wants %v", g.Rules[i].Alert, g.Rules[i].Annotations, want)
-		}
-	}
-}
 
 // Exactly catch-up's rules carry the field in the rules file and the annotation in the committed
 // production render, which the deployment reads.

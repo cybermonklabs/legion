@@ -3,9 +3,16 @@ package testnats
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+)
+
+const (
+	restoreInterestPoll = 10 * time.Millisecond
+	restoreInterestWait = 5 * time.Second
 )
 
 type StreamSnapshot struct {
@@ -52,6 +59,15 @@ func SnapshotStream(ctx context.Context, conn *natsgo.Conn, stream string) (Stre
 	}
 }
 
+// RestoreStream restores snap as stream through conn. The server that runs a restore subscribes to
+// its deliver subject and then answers the restore request from the system account (nats-server
+// v2.15.4 server/jetstream_api.go 4612-4622, 1192-1198), and a cluster's routes carry each account
+// on the pool connection its name picks (server/route.go 2694-2697, server/server.go 2773): the
+// answer can reach conn's server before the subscription's interest does, and the first piece of
+// data then meets no responders and reaches no one. So the first piece goes again until a server
+// answers it, for at most the 5 seconds after which the server ends a restore that received
+// nothing (activityInterval, server/jetstream_api.go 4636); a later piece's no responders is
+// returned.
 func RestoreStream(ctx context.Context, conn *natsgo.Conn, stream string, snap StreamSnapshot) error {
 	request, err := json.Marshal(map[string]any{"config": snap.config, "state": snap.state})
 	if err != nil {
@@ -68,12 +84,13 @@ func RestoreStream(ctx context.Context, conn *natsgo.Conn, stream string, snap S
 	if err := json.Unmarshal(answer.Data, &started); err != nil || started.Error != nil {
 		return fmt.Errorf("restore %s: %v %s", stream, err, answer.Data)
 	}
+	send := restoreSender(ctx, conn, started.DeliverSubject)
 	for i, chunk := range snap.chunks {
-		if _, err := conn.RequestWithContext(ctx, started.DeliverSubject, chunk); err != nil {
+		if _, err := send(chunk); err != nil {
 			return fmt.Errorf("restore %s: chunk %d: %w", stream, i, err)
 		}
 	}
-	end, err := conn.RequestWithContext(ctx, started.DeliverSubject, nil)
+	end, err := send(nil)
 	if err != nil {
 		return fmt.Errorf("restore %s: end of data: %w", stream, err)
 	}
@@ -87,4 +104,23 @@ func RestoreStream(ctx context.Context, conn *natsgo.Conn, stream string, snap S
 		return fmt.Errorf("restore %s: the server did not restore the snapshot: %s", stream, end.Data)
 	}
 	return nil
+}
+
+func restoreSender(ctx context.Context, conn *natsgo.Conn, subject string) func([]byte) (*natsgo.Msg, error) {
+	interestBy := time.Now().Add(restoreInterestWait)
+	answered := false
+	return func(data []byte) (*natsgo.Msg, error) {
+		for {
+			answer, err := conn.RequestWithContext(ctx, subject, data)
+			if answered || !errors.Is(err, natsgo.ErrNoResponders) || time.Now().After(interestBy) {
+				answered = true
+				return answer, err
+			}
+			select {
+			case <-ctx.Done():
+				return nil, err
+			case <-time.After(restoreInterestPoll):
+			}
+		}
+	}
 }

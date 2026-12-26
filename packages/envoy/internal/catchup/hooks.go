@@ -85,9 +85,9 @@ type hooks struct {
 	// the wait read once a record has landed.
 	landingReading func(ctx context.Context, subject string, revision uint64)
 	// headsListing answers each listing of a session's head keys that the enumeration of its
-	// contexts takes (sessionContexts), with the session, in the place of the leader's STREAM.INFO
-	// filtered on those keys, which list takes, so a test answers it as an older state of the
-	// stream does.
+	// contexts or the collector's delete of its own keys takes (listSessionHeads), with the session,
+	// in the place of the leader's STREAM.INFO filtered on those keys, which list takes, so a test
+	// answers it as an older state of the stream does.
 	headsListing func(ctx context.Context, sid string, list func() (bus.StreamStatus, error)) (bus.StreamStatus, error)
 	// headsListed is called by the enumeration of a session's contexts once it has taken its listing
 	// of the session's head keys, before it reads the first of them, with the session: a head stored
@@ -140,7 +140,7 @@ type hooks struct {
 	// holds a pass at its start.
 	passEntered    func(ctx context.Context)
 	passExited     func(ctx context.Context)
-	collectorWait  func(ctx context.Context, step int, armed time.Duration) (ended func(timedOut bool))
+	collectorWait  func(wait context.Context) (ended func(timedOut bool))
 	collectionAges CollectionAges
 	// retentionTTL takes the place of a session copy's TTL in the retention rule, so a test
 	// shortens the 72 hours to what the copies it writes carry; zero keeps native.FanoutCopyTTL.
@@ -489,11 +489,11 @@ func (h hooks) passExits(ctx context.Context) {
 	}
 }
 
-func (h hooks) collectorWaits(ctx context.Context, step int, armed time.Duration) (ended func(timedOut bool)) {
-	if h.collectorWait == nil {
+func (h hooks) landingWaits(wait context.Context, path landingPath) (ended func(timedOut bool)) {
+	if h.collectorWait == nil || path != landingCollector {
 		return func(bool) {}
 	}
-	return h.collectorWait(ctx, step, armed)
+	return h.collectorWait(wait)
 }
 
 // flushEndpoints is flush of the endpoints' subscriptions, or endpointsFlush's answer in its place

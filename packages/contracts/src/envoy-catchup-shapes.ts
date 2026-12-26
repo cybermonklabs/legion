@@ -109,8 +109,10 @@ export type CatchupFieldType =
   /** A whole number from min to max that min may put below 0, digits alone after one minus sign. */
   | { readonly of: "integer"; readonly min: number; readonly max: number }
   | { readonly of: "bool" }
-  /** A time in its canonical RFC 3339 text in UTC (`parseCanonicalTime`), not Go's zero time. */
-  | { readonly of: "time" }
+  /** A time in its canonical RFC 3339 text in UTC (`parseCanonicalTime`), not Go's zero time.
+   *  natsTimeStamp also requires the native stored-time range (`parseNatsTimeStamp`): 0 through
+   *  9,223,372,036,854,775,807 nanoseconds after the Unix epoch, both included. */
+  | { readonly of: "time"; readonly natsTimeStamp?: true }
   /** Non-empty well-formed text with no control character, of at most maxBytes UTF-8 bytes when
    *  maxBytes is given; without it the text states no bound of its own. */
   | { readonly of: "text"; readonly maxBytes?: number }
@@ -365,7 +367,7 @@ const activationFields: readonly CatchupField[] = [
   },
 ];
 
-const tailFields: readonly CatchupField[] = [
+const tailFields = (tailSeqDoc: string): readonly CatchupField[] => [
   {
     name: "mailbox_stream_id",
     go: "MailboxStreamID",
@@ -376,13 +378,13 @@ const tailFields: readonly CatchupField[] = [
     name: "tail_seq",
     go: "TailSeq",
     type: seq(),
-    doc: "The stream's last sequence, captured together with the identity.",
+    doc: tailSeqDoc,
   },
   {
     name: "tail_at",
     go: "TailAt",
     type: { of: "time" },
-    doc: "The service's clock, read just before it captured tail_seq.",
+    doc: "The service's clock, read just before it captured the stream's identity and tail.",
   },
 ];
 
@@ -570,9 +572,11 @@ export const CATCHUP_SHAPES = {
   },
   CatchupTailResult: {
     kind: "body",
-    doc: "What a tail check answers for a registered context: the identity, tail and time captured together, whether a predecessor holds a copy that can reach the context or a retention gap item the context is owed, the restored_through of the restore that made the identity, and the registration it answers for.",
+    doc: "What a tail check answers for a registered context: the identity it captured with the stream's tail and the time before that, the newest item of the mailboxes the context reads, whether a predecessor holds a copy that can reach the context or a retention gap item the context is owed, the restored_through of the restore that made the identity, and the registration it answers for.",
     fields: [
-      ...tailFields,
+      ...tailFields(
+        "The newest item of the mailboxes that the context's next read would read, never above the tail that the service captured, and 0 where they hold none: all the session's mailboxes until the context's position says activated, and its own from then on."
+      ),
       {
         name: PREDECESSOR_MAIL_FIELD,
         go: "PredecessorMail",
@@ -584,7 +588,7 @@ export const CATCHUP_SHAPES = {
         go: "RestoredThrough",
         type: seq(),
         optional: true,
-        doc: "For an identity that a restore of ENVOY_MAILBOXES made, and only then: that restore's restored_through from its recovery record, held to the native rule against tail_seq (decodeRestoredThrough).",
+        doc: "For an identity that a restore of ENVOY_MAILBOXES made, and only then: that restore's restored_through from its recovery record. The service holds it to the native rule against the tail that it captured (decodeRestoredThrough); it stands above tail_seq where the context's mailboxes hold nothing newer.",
       },
       {
         name: "registration",
@@ -784,9 +788,11 @@ export const CATCHUP_SHAPES = {
   },
   CatchupFramesResult: {
     kind: "body",
-    doc: "What a read that sends frames answers after its last frame: the identity, tail and time it captured, its last frame's sequence (its start cursor when it sent none), its gap, and whether it ended before its tail, so the library asks again.",
+    doc: "What a read that sends frames answers after its last frame: the identity it captured with the stream's tail and the time before that, the newest item it found, its last frame's sequence (its start cursor when it sent none), its gap, and whether it ended before its tail, so the library asks again.",
     fields: [
-      ...tailFields,
+      ...tailFields(
+        "The newest item that the read found in the mailboxes that it read, never below the read's start and never above the tail that the service captured."
+      ),
       {
         name: "last_frame_seq",
         go: "LastFrameSeq",
@@ -952,14 +958,26 @@ export const CATCHUP_SHAPES = {
   },
   CatchupDeadLetterRequest: {
     kind: "body",
-    doc: "A permanent refusal, envoy.catchup.v1.deadletter.session.<sid>.<ctx>: the refused copy by its mailbox sequence, which the service reads itself, and why.",
+    doc: "A permanent refusal, envoy.catchup.v1.deadletter.session.<sid>.<ctx>: the refused copy by its mailbox sequence, the stream identity that sequence counts in and its stored time, which the service reads itself, and why.",
     fields: [
       requestId,
+      {
+        name: "mailbox_stream_id",
+        go: "MailboxStreamID",
+        type: { of: "stream_id" },
+        doc: "The ENVOY_MAILBOXES identity that the refused frame carried. A restore gives its sequences to another stream: an earlier identity in the stream's recovery records answers copy_not_found, and one that they do not hold answers unavailable.",
+      },
       {
         name: "mailbox_seq",
         go: "MailboxSeq",
         type: seq(1),
         doc: "The ENVOY_MAILBOXES sequence of the refused copy.",
+      },
+      {
+        name: "stored_at",
+        go: "StoredAt",
+        type: { of: "time", natsTimeStamp: true },
+        doc: "The refused frame's Nats-Time-Stamp, the copy's stored time to the nanosecond. It must be canonical RFC 3339 in UTC, from 1970-01-01T00:00:00Z through 2262-04-11T23:47:16.854775807Z, both included: 0 through the signed 64-bit maximum nanoseconds after the Unix epoch. Any other value is bad_request. A message at the sequence with another stored time is another copy and answers unavailable; a sequence with no message answers copy_not_found once this time is past the age at which a session copy leaves.",
       },
       {
         name: "reason",
@@ -2338,7 +2356,7 @@ export const CATCHUP_SHAPES = {
           minItems: 0,
           maxItems: CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX,
         },
-        doc: "The sequences above progress and at or below sent_through whose copy of P's the service did not send N in a frame: a copy passed over at selection, one withheld at its send, and one in whose place a gap item went. A sequence that holds no copy of P's N can inherit may sit in a range too; a copy the service sent N never does. At most CatchupPredecessorProgressUnsentMax ranges in ascending order, the first above progress, the last at or below sent_through, and a sequence or more between each and the next, so one set of sequences has one encoding; always written, empty for none.",
+        doc: "The sequences above progress and at or below sent_through whose copy of P's the service did not send N in a frame: a copy passed over at selection, one withheld at its send, and one in whose place a gap item went. A sequence that holds no copy of P's N can inherit may sit in a range too. To make room, a read may merge stored neighbouring ranges across copies an earlier read sent N, but never across a copy that the current page sends. A refusal of a copy covered by such a merge answers copy_not_found. At most CatchupPredecessorProgressUnsentMax ranges in ascending order, the first above progress, the last at or below sent_through, and a sequence or more between each and the next, so one set of sequences has one encoding; always written, empty for none.",
       },
     ],
   },

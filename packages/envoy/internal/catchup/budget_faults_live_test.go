@@ -131,11 +131,40 @@ func (f *budgetFaultRig) part() collectionResponse {
 
 func (f *budgetFaultRig) partRequest() <-chan collectionResponse {
 	f.t.Helper()
-	body, err := native.EncodeContextPartRequest(native.ContextPartRequest{Change: newChangeID(), Items: []native.ContextPartItem{{Kind: native.ContextPartStagedAuthorityPart, Bytes: []byte("part")}}})
+	body, _ := f.stagedPart()
+	return collectionAsync(f.c, listenerwire.CatchupVerbFollow, body)
+}
+
+// stagedPart is a follow part of one staged authority part of f.c, whose store the guard writes
+// where the part's key holds nothing: its body and the subject of that key.
+func (f *budgetFaultRig) stagedPart() ([]byte, string) {
+	f.t.Helper()
+	change := newChangeID()
+	body, err := native.EncodeContextPartRequest(native.ContextPartRequest{Change: change, Items: []native.ContextPartItem{{Kind: native.ContextPartStagedAuthorityPart, Bytes: []byte("part")}}})
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return collectionAsync(f.c, listenerwire.CatchupVerbFollow, body)
+	subject, err := native.ContextStagedKeySubject(f.c.sid, f.c.ctx, change, 0)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return body, subject
+}
+
+// authorityRegistration makes f.c another context of the session, which holds no registration, with
+// a budget of its own, and is the registration of no topic that acknowledges its challenge, whose one
+// charged store is its authority part: its body and the subject of that part's key.
+func (f *budgetFaultRig) authorityRegistration() ([]byte, string) {
+	f.t.Helper()
+	f.c = f.r.contextOf(1, rigSession, 1)
+	request := f.c.registerRequest()
+	challenge := challenged(f.t, "the registration of a context with no head", f.c.registerWith(request))
+	subject, err := native.ContextAuthorityKeySubject(f.c.sid, f.c.ctx, 0)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	setBudget(f.t, f.r, f.c, 1000000, f.clock.now())
+	return encode(f.t, acknowledging(request, challenge.Challenge)), subject
 }
 
 func (f *budgetFaultRig) armSending(sending func(ctx context.Context, subject string)) {
@@ -850,14 +879,69 @@ func TestTheBudgetsFaultsBF14StoreDispatchedAfterRequestTimeSendsNothing(t *test
 	f.unavailable("the change whose store waits for its dispatch", testwait.Receive(t, "the change's answer", answers))
 	release()
 	f.settled(f.a.service)
-	if n := f.a.count(t, text); n != 0 {
-		t.Errorf("the replica published the text's store %d times after its change answered, want none", n)
+	f.sentNothing(text, before.Balance)
+}
+
+// A store delayed on the goroutine that sends it, after its change's last check of its deadline,
+// sends nothing once the change has answered (R7: a change "sends no write on the head subject after
+// its request_time"): the bus holds the change's charged store on that goroutine past the change's
+// request_time of two seconds and lets it go once the change has answered unavailable. That is so for
+// each store a change sends as one message: a staged part, which the guard writes, and a topic text
+// and a registration's authority part, which expect the head. No connection of the replica publishes
+// the store, its key holds no value, and its charge is refunded, counted refunded and not
+// store_unanswered.
+func TestTheBudgetsFaultsBF14StoreDelayedAfterItsLastCheckSendsNothing(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		verb   listenerwire.CatchupVerb
+		change func(f *budgetFaultRig) (body []byte, subject string)
+	}{
+		{"staged_part", listenerwire.CatchupVerbFollow, (*budgetFaultRig).stagedPart},
+		{"text", listenerwire.CatchupVerbUnfollow, func(f *budgetFaultRig) ([]byte, string) {
+			body, subject, _ := f.textPart()
+			return body, subject
+		}},
+		{"authority_part", listenerwire.CatchupVerbRegister, (*budgetFaultRig).authorityRegistration},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := newBudgetFaultRig(t)
+			body, subject := row.change(f)
+			before := budgetValue(t, f.r, f.c)
+			catchup.SetRequestTimeForTest(f.a.service, 2*time.Second)
+			delayed := make(chan struct{})
+			gate := make(chan struct{})
+			release := sync.OnceFunc(func() { close(gate) })
+			t.Cleanup(release)
+			var first atomic.Bool
+			t.Cleanup(catchup.PinnedClientForTest(f.a.service).HoldStoresForTest(func(write bus.StoredWrite) {
+				if write.Subject == subject && first.CompareAndSwap(false, true) {
+					close(delayed)
+					<-gate
+				}
+			}))
+			answers := f.request(row.verb, body)
+			testwait.Receive(t, "the store delayed on the goroutine that sends it", delayed)
+			f.unavailable("the change whose store is delayed", testwait.Receive(t, "the change's answer", answers))
+			release()
+			f.settled(f.a.service)
+			f.sentNothing(subject, before.Balance)
+		})
 	}
-	if msg, held := collectionKey(t, f.r, strings.TrimPrefix(text, "$KV."+native.ContextRecordsBucket+".")); held {
-		t.Errorf("the text's key holds the message %d, stored after its change answered, want none", msg.Sequence)
+}
+
+// sentNothing fails the test unless the one charged store of f.c's change, of the key on subject,
+// was never published, its key holds no value, and its charge was refunded in time, so that the
+// balance is balance again.
+func (f *budgetFaultRig) sentNothing(subject string, balance int64) {
+	f.t.Helper()
+	if n := f.a.count(f.t, subject); n != 0 {
+		f.t.Errorf("the replica published the store of %s %d times after its change answered, want none", subject, n)
 	}
-	if got := budgetValue(t, f.r, f.c).Balance; got != before.Balance {
-		t.Errorf("balance = %d, want %d: the unsent store's charge refunded", got, before.Balance)
+	if msg, held := collectionKey(f.t, f.r, strings.TrimPrefix(subject, "$KV."+native.ContextRecordsBucket+".")); held {
+		f.t.Errorf("%s holds the message %d, stored after its change answered, want none", subject, msg.Sequence)
+	}
+	if got := budgetValue(f.t, f.r, f.c).Balance; got != balance {
+		f.t.Errorf("balance = %d, want %d: the unsent store's charge refunded", got, balance)
 	}
 	f.fault("refunded", 1)
 	f.fault("store_unanswered", 0)

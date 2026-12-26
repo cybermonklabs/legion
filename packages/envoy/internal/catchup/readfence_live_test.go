@@ -331,10 +331,6 @@ func TestAnUnansweredReadFenceAnswersUnavailable(t *testing.T) {
 	requireFenceOver(t, r, c, current)
 }
 
-// The read-fence key of a session keeps one message however many fences its contexts write, no
-// message of it reaches ENVOY_NOTIFICATIONS, and the collector deletes it, conditional on its
-// revision, with the session's last head: the pass that deletes one context's head keeps it while
-// another context's head holds a value, and the pass that deletes the last one deletes it.
 func TestTheReadFenceKeyKeepsOneMessageAndGoesWithTheSessionsLastHead(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
@@ -366,26 +362,50 @@ func TestTheReadFenceKeyKeepsOneMessageAndGoesWithTheSessionsLastHead(t *testing
 	landedHead(t, r, first)
 	noFenceCopies(t, r, fences)
 
+	collect := func(c *contextClient) bus.SubjectMessage {
+		t.Helper()
+		counted := map[string]map[string]int64{}
+		for _, cause := range []string{"stored_read", "unknown", "dispatch_removal"} {
+			counted[cause] = fenceCounts(t, a.service, cause)
+		}
+		collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{})
+		head := catchuptest.HeadKey(t, c.sid, c.ctx)
+		var fenced bus.SubjectMessage
+		catchup.SetCollectorDeletesForTest(collector, func(_ context.Context, subject string) {
+			if subject == head {
+				fenced = requireFenceOver(t, r, c, r.writer.Head(c.sid, c.ctx).Revision)
+			}
+		})
+		collectionPass(t, collector)
+		collectionDeleted(t, r, strings.TrimPrefix(head, "$KV."+native.ContextRecordsBucket+"."), "72h")
+		if fenced.Sequence == 0 {
+			t.Fatalf("the pass sent no delete of the head of %s", c.ctx)
+		}
+		for cause, before := range counted {
+			requireFenceCounts(t, a.service, cause, before, nil)
+		}
+		return fenced
+	}
+
 	first.retired()
 	landedHead(t, r, first)
 	dropContextRecords(t, r)
 	clock.advance(73 * time.Hour)
-	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
-	collectionDeleted(t, r, strings.TrimPrefix(catchuptest.HeadKey(t, first.sid, first.ctx), "$KV."+native.ContextRecordsBucket+"."), "72h")
-	if kept := collectionPresent(t, r, key); kept.Sequence != fences[len(fences)-1] {
-		t.Errorf("the read-fence key is at %d after the first head went, want its fence at %d kept", kept.Sequence, fences[len(fences)-1])
+	collected := collect(first)
+	if kept := collectionPresent(t, r, key); kept.Sequence != collected.Sequence {
+		t.Errorf("the read-fence key is at %d after the first head went, want the collector's fence at %d kept", kept.Sequence, collected.Sequence)
 	}
 
 	second.retired()
 	landedHead(t, r, second)
 	dropContextRecords(t, r)
 	clock.advance(73 * time.Hour)
-	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
-	collectionDeleted(t, r, strings.TrimPrefix(catchuptest.HeadKey(t, second.sid, second.ctx), "$KV."+native.ContextRecordsBucket+"."), "72h")
+	last := collect(second)
 	marker := collectionDeleted(t, r, key, "72h")
-	if conditions := marker.Header[jetstream.ExpectedLastSubjSeqHeader]; len(conditions) != 1 || conditions[0] != strconv.FormatUint(fences[len(fences)-1], 10) {
-		t.Errorf("the read-fence key's delete was stored on the condition %v, want its revision %d", conditions, fences[len(fences)-1])
+	if conditions := marker.Header[jetstream.ExpectedLastSubjSeqHeader]; len(conditions) != 1 || conditions[0] != strconv.FormatUint(last.Sequence, 10) {
+		t.Errorf("the read-fence key's delete was stored on the condition %v, want its revision %d", conditions, last.Sequence)
 	}
+	noFenceCopies(t, r, []uint64{collected.Sequence, last.Sequence})
 }
 
 // Case (34)'s third run at the fence: a fence of a context of a session at the 1,905-byte bound
