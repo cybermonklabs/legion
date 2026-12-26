@@ -95,21 +95,6 @@ type requiredSetIdentity struct {
 	MainProtectionScope *branchObservation `json:"main_protection_scope,omitempty"`
 }
 
-type requiredSetRecord struct {
-	requiredSetIdentity
-	Ruleset                 ruleset           `json:"ruleset"`
-	Before                  json.RawMessage   `json:"before"`
-	MainRules               *[]branchRule     `json:"main_rules"`
-	MainProtection          *branchProtection `json:"main_protection"`
-	MainProtectionReadError string            `json:"main_protection_read_error,omitempty"`
-
-	replayJSON            json.RawMessage
-	replayProtectionError error
-	liveRules             json.RawMessage
-	liveBranch            []json.RawMessage
-	audit                 requiredSetAudit
-}
-
 type branchObservation struct {
 	Repo   string `json:"repo"`
 	Branch string `json:"branch"`

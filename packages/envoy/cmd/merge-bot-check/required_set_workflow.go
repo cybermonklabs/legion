@@ -1,14 +1,12 @@
 package main
 
 import (
-	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/cmd/merge-bot-check/internal/evidence"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"gopkg.in/yaml.v3"
 )
 
 const stagingBranches = "automation/merge-bot/**"
@@ -20,101 +18,39 @@ const (
 
 var defaultPullRequestTypes = []string{"opened", "synchronize", "reopened"}
 
-func readWorkflow(text string) (evidence, error) {
-	decoder := yaml.NewDecoder(strings.NewReader(text))
-	var doc, next yaml.Node
-	if err := decoder.Decode(&doc); err != nil {
-		return evidence{}, fmt.Errorf("not YAML: %w", err)
-	}
-	if err := decoder.Decode(&next); !errors.Is(err, io.EOF) {
-		if err != nil {
-			return evidence{}, fmt.Errorf("not YAML: %w", err)
-		}
-		return evidence{}, errors.New("it holds more than one YAML document")
-	}
-	return observed("", &doc), nil
+var pullRequestTypes = []string{
+	"assigned", "unassigned", "labeled", "unlabeled", "opened", "edited", "closed", "reopened",
+	"synchronize", "converted_to_draft", "locked", "unlocked", "enqueued", "dequeued",
+	"milestoned", "demilestoned", "ready_for_review", "review_requested", "review_request_removed",
+	"auto_merge_enabled", "auto_merge_disabled",
 }
 
-type yamlBlock string
-
-func (e evidence) decodeYAML(node *yaml.Node) any {
-	switch node.Kind {
-	case yaml.DocumentNode:
-		if len(node.Content) == 1 {
-			return e.decodeYAML(node.Content[0])
-		}
-	case yaml.AliasNode:
-		return e.decodeYAML(node.Alias)
-	case yaml.MappingNode:
-		fields := make(map[string]any)
-		for i := 0; i+1 < len(node.Content); i += 2 {
-			key := observed(e.path, node.Content[i])
-			if node.Content[i].ShortTag() == "!!merge" {
-				e.unread("uses a merge key (<<), which this check does not read")
-			}
-			read := key.read(evidenceText)
-			name, scalar := read.value.(string)
-			if !scalar {
-				e.unread("has a key that is not a scalar string")
-			}
-			if !read.readable {
-				key.unread("names an event that is not a non-empty string")
-			}
-			if _, repeated := fields[name]; repeated {
-				e.unread(fmt.Sprintf("repeats the key %q", name))
-			}
-			fields[name] = node.Content[i+1]
-		}
-		return fields
-	case yaml.SequenceNode:
-		items := make([]any, len(node.Content))
-		for i, child := range node.Content {
-			items[i] = child
-		}
-		return items
-	case yaml.ScalarNode:
-		switch node.ShortTag() {
-		case "!!str":
-			if node.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
-				return yamlBlock(node.Value)
-			}
-			return node.Value
-		case "!!null":
-			return nil
-		case "!!bool":
-			return strings.EqualFold(node.Value, "true")
-		}
+func workflowTriggers(top evidence.Value) (events []string, config evidence.Value) {
+	on := top.Field("on")
+	if on.Missing() {
+		on.Unread("it has no on: key")
 	}
-	return node
-}
-
-func workflowTriggers(top evidence) (events []string, config evidence) {
-	on := top.field("on")
-	if on.missing() {
-		on.unread("it has no on: key")
+	config = evidence.EmptyObject(on.Path())
+	if on.IsBlockText() {
+		on.Unread("its on: key names an event as a block scalar")
 	}
-	config = observed(on.path, map[string]any{})
-	read := on.read(evidenceShape{allowEmpty: true})
-	if read.block {
-		on.unread("its on: key names an event as a block scalar")
-	}
-	switch read.value.(type) {
-	case map[string]any:
-		events, config = on.keys(), on
-	case []any:
-		for _, item := range on.items(false, "its on: key names no event") {
-			events = append(events, item.require(evidenceText, "its on: key names an event that is not a non-empty string").(string))
+	switch {
+	case on.IsObject():
+		events, config = on.Keys(), on
+	case on.IsList():
+		for _, item := range on.Items(false, "its on: key names no event") {
+			events = append(events, item.RequireText("its on: key names an event that is not a non-empty string"))
 		}
 	default:
-		events = []string{on.require(evidenceText, "its on: key names an event that is not a non-empty string").(string)}
+		events = []string{on.RequireText("its on: key names an event that is not a non-empty string")}
 	}
 	if len(events) == 0 {
-		on.unread("its on: key names no event")
+		on.Unread("its on: key names no event")
 	}
 	return events, config
 }
 
-func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top evidence, triggers []string, config evidence, profile string, wantStagingPush bool) {
+func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top evidence.Value, triggers []string, config evidence.Value, profile string, wantStagingPush bool) {
 	var hasPullRequest, hasPush, hasStagingPush bool
 	pushRead := true
 	for _, event := range triggers {
@@ -124,7 +60,7 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 		case "push":
 			hasPush = true
 			pushRead = judgeEvidence(out, func() {
-				staging, alone := stagingPushFilter(config.field("push"))
+				staging, alone := stagingPushFilter(config.Field("push"))
 				hasStagingPush = staging
 				if !alone {
 					out.fail("%s has a push trigger other than branches: ['%s'] alone", target.Workflow, stagingBranches)
@@ -143,19 +79,24 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 	case !wantStagingPush && hasPush:
 		out.fail("%s has a push trigger, but under the profile %s it has none", target.Workflow, profile)
 	}
-	jobs := top.field("jobs")
-	for _, job := range jobs.keys() {
-		fields := jobs.field(job)
+	jobs := top.Field("jobs")
+	for _, job := range jobs.Keys() {
+		fields := jobs.Field(job)
 		if job != mergebot.CICheck {
 			out.fail("%s has unexpected job %q; a staging push's run must list ci alone, since GitHub lists a skipped job too", target.Workflow, job)
 			continue
 		}
 		judgeEvidence(out, func() {
-			if len(fields.keys()) == 0 {
-				fields.unread(fmt.Sprintf("job %q enumerated no fields", job))
+			if len(fields.Keys()) == 0 {
+				fields.Unread(fmt.Sprintf("job %q enumerated no fields", job))
 			}
-			if !fields.field("needs").missing() {
+			if !fields.Field("needs").Missing() {
 				out.fail("%s job %q must not depend on other jobs", target.Workflow, job)
+			}
+		})
+		judgeEvidence(out, func() {
+			if len(fields.Keys()) != 0 {
+				checkCIExecution(fields)
 			}
 		})
 		draftName := false
@@ -163,48 +104,65 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 			draftName = target.checkCIJob(out, job, fields)
 		})
 		if hasPullRequest {
-			target.checkPullRequestTrigger(out, job, config.field("pull_request"), draftName, nameRead)
+			target.checkPullRequestTrigger(out, job, config.Field("pull_request"), draftName, nameRead)
 		}
 	}
-	if jobs.field(mergebot.CICheck).missing() {
+	if jobs.Field(mergebot.CICheck).Missing() {
 		out.fail("%s has no job %s", target.Workflow, mergebot.CICheck)
 	}
 }
 
-func (target requiredSetTarget) checkCIJob(out *result, job string, fields evidence) bool {
-	name, condition := fields.field("name"), fields.field("if")
-	text := name.optionalText()
+func checkCIExecution(job evidence.Value) {
+	uses, steps := job.Field("uses"), job.Field("steps")
+	if !uses.Missing() {
+		uses.Text()
+		if !steps.Missing() {
+			steps.Unread("a reusable workflow job cannot also declare steps")
+		}
+		return
+	}
+	for _, step := range steps.Items(false, "a job must declare non-empty steps or use a reusable workflow") {
+		if run := step.Field("run"); !run.Missing() {
+			run.Text()
+		} else {
+			step.Field("uses").Text()
+		}
+	}
+}
+
+func (target requiredSetTarget) checkCIJob(out *result, job string, fields evidence.Value) bool {
+	name, condition := fields.Field("name"), fields.Field("if")
+	text := name.OptionalText()
 	draftName := text == ciReadyName
-	if hasCondition := !condition.missing(); hasCondition {
-		value := condition.require(evidenceShape{}, "is not a readable condition")
-		if value == ciReadyCondition && !draftName && (text == "" || text == mergebot.CICheck) {
+	if hasCondition := !condition.Missing(); hasCondition {
+		if condition.MatchesText(ciReadyCondition, "is not a readable condition") && !draftName && (text == "" || text == mergebot.CICheck) {
 			out.fail("%s job %q skips a draft under the check name %q, which GitHub reports as a passing check; name it %s", target.Workflow, job, mergebot.CICheck, ciReadyName)
 			return draftName
 		}
 	}
 	switch {
 	case draftName:
-		if condition.missing() || condition.require(evidenceShape{}, "is not a readable condition") != ciReadyCondition {
+		if condition.Missing() || !condition.MatchesText(ciReadyCondition, "is not a readable condition") {
 			out.fail("%s job %q is named %s only on a staging push or a pull request that is not a draft, so it must run with if: %s", target.Workflow, job, mergebot.CICheck, ciReadyCondition)
 		}
 	case text != "" && text != mergebot.CICheck:
 		out.fail("%s job %q must keep the check name %q, or skip only a draft under the name %s", target.Workflow, job, mergebot.CICheck, ciReadyName)
-	case !condition.missing():
+	case !condition.Missing():
 		out.fail("%s job %q must run on every pull request and every push to %s, with no if, or skip only a draft with if: %s", target.Workflow, job, stagingBranches, ciReadyCondition)
 	}
 	return draftName
 }
 
-func (target requiredSetTarget) checkPullRequestTrigger(out *result, job string, trigger evidence, draftName, nameRead bool) {
+func (target requiredSetTarget) checkPullRequestTrigger(out *result, job string, trigger evidence.Value, draftName, nameRead bool) {
 	judgeEvidence(out, func() {
-		if trigger.missing() || trigger.null() {
-			trigger = observed(trigger.path, map[string]any{})
+		if trigger.Missing() || trigger.Null() {
+			trigger = evidence.EmptyObject(trigger.Path())
 		}
-		if !trigger.read(objectValue).readable {
-			out.unread("%s's pull_request trigger: not a YAML mapping (%s)", target.Workflow, trigger.path)
+		if !trigger.IsObject() {
+			out.unread("%s's pull_request trigger: not a YAML mapping (%s)", target.Workflow, trigger.Path())
 			return
 		}
-		for _, key := range trigger.keys() {
+		for _, key := range trigger.Keys() {
 			switch key {
 			case "types":
 			case "branches", "branches-ignore", "paths", "paths-ignore":
@@ -215,8 +173,18 @@ func (target requiredSetTarget) checkPullRequestTrigger(out *result, job string,
 		}
 		judgeEvidence(out, func() {
 			types := defaultPullRequestTypes
-			if field := trigger.field("types"); !field.missing() {
-				types = field.workflowTypes(target.Workflow)
+			if field := trigger.Field("types"); !field.Missing() {
+				var read bool
+				types, read = workflowTypes(field)
+				if !read {
+					out.unread("%s's pull_request trigger: its types are not a string or a list of strings (%s)", target.Workflow, field.Path())
+					return
+				}
+				for _, activity := range types {
+					if !slices.Contains(pullRequestTypes, activity) {
+						out.fail("%s's pull_request trigger names unrecognized activity %q", target.Workflow, activity)
+					}
+				}
 			}
 			if !nameRead {
 				return
@@ -238,27 +206,27 @@ func (target requiredSetTarget) checkPullRequestTrigger(out *result, job string,
 	})
 }
 
-func (e evidence) workflowTypes(workflow string) []string {
-	switch e.read(evidenceShape{allowEmpty: true}).value.(type) {
-	case string:
-		return []string{e.text()}
-	case []any:
-		return e.textList(false, "pull_request trigger enumerated no types")
+func workflowTypes(value evidence.Value) ([]string, bool) {
+	switch {
+	case value.IsText():
+		return []string{value.Text()}, true
+	case value.IsList():
+		return value.TextList(false, "pull_request trigger enumerated no types"), true
 	default:
-		panic(unreadEvidence(fmt.Sprintf("%s's pull_request trigger: its types are not a string or a list of strings (%s)", workflow, e.path)))
+		return nil, false
 	}
 }
 
-func stagingPushFilter(push evidence) (staging, alone bool) {
-	if push.missing() || push.null() {
+func stagingPushFilter(push evidence.Value) (staging, alone bool) {
+	if push.Missing() || push.Null() {
 		return true, false
 	}
-	names := push.keys()
-	branches := push.field("branches")
-	if branches.missing() {
+	names := push.Keys()
+	branches := push.Field("branches")
+	if branches.Missing() {
 		return false, false
 	}
-	list := branches.textList(false, "push trigger enumerated no branches")
+	list := branches.TextList(false, "push trigger enumerated no branches")
 	staging = slices.Contains(list, stagingBranches)
 	return staging, staging && len(names) == 1 && len(list) == 1
 }

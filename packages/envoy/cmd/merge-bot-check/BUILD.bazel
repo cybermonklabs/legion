@@ -51,6 +51,7 @@ go_library(
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
+        "//packages/envoy/cmd/merge-bot-check/internal/evidence",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/githubapp",
@@ -60,7 +61,6 @@ go_library(
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/junit",
         "@com_github_google_uuid//:uuid",
-        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 
@@ -100,7 +100,6 @@ go_test(
         "native_invocation_test.go",
         "private_names_test.go",
         "read_table_test.go",
-        "required_set_evidence_test.go",
         "required_set_profile_test.go",
         "required_set_test.go",
         "scratch_repository_test.go",
@@ -112,13 +111,7 @@ go_test(
         "verdict_time_test.go",
         "writer_test.go",
     ],
-    data = glob(
-        [
-            "*.go",
-            "testdata/**",
-        ],
-        exclude = ["*_test.go"],
-    ) + [
+    data = glob(["testdata/**"]) + [
         "job-minutes.sh",
         "//:.github/workflows/ci.yaml",
         "//packages/contracts:api_documents",
@@ -126,6 +119,7 @@ go_test(
     embed = [":merge-bot-check_lib"],
     deps = [
         "//packages/envoy/checknames",
+        "//packages/envoy/cmd/merge-bot-check/internal/evidence",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
         "//packages/envoy/internal/dispatch/mergebot/runner",

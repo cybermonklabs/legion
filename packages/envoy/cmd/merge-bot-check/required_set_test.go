@@ -14,7 +14,18 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/cmd/merge-bot-check/internal/evidence"
 )
+
+type requiredSetRecord struct {
+	requiredSetIdentity
+	Ruleset                 ruleset           `json:"ruleset"`
+	Before                  json.RawMessage   `json:"before"`
+	MainRules               *[]branchRule     `json:"main_rules"`
+	MainProtection          *branchProtection `json:"main_protection"`
+	MainProtectionReadError string            `json:"main_protection_read_error,omitempty"`
+}
 
 const ciJobs = "\njobs:\n  ci:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: \"true\""
 
@@ -488,6 +499,8 @@ jobs:
     name: ` + draftName + `
     if: ` + draftCondition + `
     runs-on: ubuntu-24.04
+    steps:
+      - run: "true"
 `
 	for _, tc := range []struct {
 		name, text string
@@ -529,7 +542,7 @@ jobs:
 func TestRequiredSetChecksTheCICondition(t *testing.T) {
 	t.Parallel()
 	const (
-		workflow = stagingOn + "jobs:\n  ci:\n    name: ci\n    runs-on: ubuntu-24.04\n"
+		workflow = stagingOn + "jobs:\n  ci:\n    name: ci\n    runs-on: ubuntu-24.04\n    steps:\n      - run: 'true'\n"
 		everyRun = `job "ci" must run on every pull request and every push to automation/merge-bot/**, with no if, or skip only a draft with if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft`
 		runsOn   = "    runs-on: ubuntu-24.04\n"
 		trigger  = "  pull_request:\n"
@@ -576,7 +589,7 @@ func TestRequiredSetRefusesEveryPullRequestFilter(t *testing.T) {
 	t.Parallel()
 	const (
 		types    = "    types: [opened, synchronize, reopened]\n"
-		workflow = "on:\n  pull_request:\n" + types + stagingPush + "jobs:\n  ci:\n    runs-on: ubuntu-24.04\n"
+		workflow = "on:\n  pull_request:\n" + types + stagingPush + "jobs:\n  ci:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: 'true'\n"
 	)
 	refused := func(key string) string {
 		return fmt.Sprintf(`.github/workflows/ci.yaml's pull_request trigger has a %s filter, but job "ci" must run for every pull request into main, so the trigger takes no branch or path filter`, key)
@@ -692,6 +705,7 @@ func TestRequiredSetLiveRead(t *testing.T) {
 		protectionStatus int
 		protection       string
 		unreadResponse   bool
+		ambiguous        string
 		code             int
 		want             string
 	}{
@@ -705,6 +719,10 @@ func TestRequiredSetLiveRead(t *testing.T) {
 		{name: "protection that requires a check", protectionStatus: http.StatusOK, protection: `{"required_status_checks":{"contexts":["ci-ok"],"checks":[{"context":"ci-ok","app_id":15368}]}}`, code: 1, want: "main's classic branch protection requires status checks ci-ok"},
 		{name: "200 without a status check object", protectionStatus: http.StatusOK, protection: `{"required_status_checks":null}`, code: 0, want: "HTTP 200 with no required_status_checks object"},
 		{name: "error object returned as 200", protectionStatus: http.StatusOK, protection: `{"message":"Not Found"}`, unreadResponse: true, code: 3, want: "main_protection"},
+		{name: "url-only 200", protectionStatus: http.StatusOK, protection: `{"url":"x"}`, unreadResponse: true, code: 3, want: "main_protection.required_status_checks"},
+		{name: "null enabled 200", protectionStatus: http.StatusOK, protection: `{"enabled":null,"required_status_checks":null}`, unreadResponse: true, code: 3, want: "main_protection.enabled"},
+		{name: "ambiguous before ID", ambiguous: "before", protectionStatus: http.StatusNotFound, protection: notProtected, unreadResponse: true, code: 3, want: "before.ID"},
+		{name: "ambiguous applied source", ambiguous: "branch", protectionStatus: http.StatusNotFound, protection: notProtected, unreadResponse: true, code: 3, want: "main_rules[0].RULESET_SOURCE"},
 		{name: "null 200 protection", protectionStatus: http.StatusOK, protection: `null`, unreadResponse: true, code: 3, want: "main_protection"},
 		{name: "202 protection", protectionStatus: http.StatusAccepted, protection: `{"required_status_checks":null}`, unreadResponse: true, code: 3, want: "HTTP 202"},
 		{name: "duplicate enabled 404 protection", protectionStatus: http.StatusNotFound, protection: `{"message":"Branch not protected","enabled":true,"enabled":false}`, unreadResponse: true, code: 3, want: "main_protection.enabled"},
@@ -716,6 +734,9 @@ func TestRequiredSetLiveRead(t *testing.T) {
 			if tc.edit != nil {
 				tc.edit(&fixture)
 			}
+			if tc.ambiguous == "before" {
+				fixture.Before = []byte(strings.Replace(string(fixture.Before), "{", `{"ID":999,`, 1))
+			}
 			sha := cmp.Or(tc.sha, fixture.CIWorkflow.SHA)
 			contents := cmp.Or(tc.contents, fmt.Sprintf(`{"path":".github/workflows/ci.yaml","sha":%q,"encoding":"base64","content":%q}`, sha, base64.StdEncoding.EncodeToString([]byte(fixture.CIWorkflow.Text))))
 			var ref string
@@ -726,7 +747,15 @@ func TestRequiredSetLiveRead(t *testing.T) {
 				case "/repos/acme/widgets/rulesets/12331919":
 					_ = json.NewEncoder(w).Encode(fixture.Ruleset)
 				case "/repos/acme/widgets/rules/branches/main":
-					_ = json.NewEncoder(w).Encode(fixture.MainRules)
+					applied, err := json.Marshal(fixture.MainRules)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					if tc.ambiguous == "branch" {
+						applied = []byte(strings.Replace(string(applied), "{", `{"RULESET_SOURCE":"other/repo",`, 1))
+					}
+					_, _ = w.Write(applied)
 				case "/repos/acme/widgets/branches/main/protection":
 					w.WriteHeader(tc.protectionStatus)
 					_, _ = fmt.Fprint(w, tc.protection)
@@ -749,9 +778,26 @@ func TestRequiredSetLiveRead(t *testing.T) {
 			code := run(t.Context(), append(args, legionRequiredSetFlags()...), &stdout, &stderr)
 			t.Logf("live exit=%d\n%s%s", code, &stdout, &stderr)
 			if code != tc.code || !strings.Contains(stdout.String()+stderr.String(), tc.want) {
-				t.Fatalf("exit=%d, want %d naming %q: stdout=%s stderr=%s", code, tc.code, tc.want, &stdout, &stderr)
+				t.Errorf("exit=%d, want %d naming %q: stdout=%s stderr=%s", code, tc.code, tc.want, &stdout, &stderr)
 			}
 			if tc.unreadResponse {
+				if tc.name == "url-only 200" || tc.name == "null enabled 200" {
+					data, err := os.ReadFile(record)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var saved struct {
+						Protection map[string]any `json:"main_protection"`
+					}
+					if err := json.Unmarshal(data, &saved); err != nil {
+						t.Fatal(err)
+					}
+					delete(saved.Protection, "http_status")
+					got, err := json.Marshal(saved.Protection)
+					if err != nil || string(got) != tc.protection {
+						t.Errorf("recorded protection body = %s, want %s (%v)", got, tc.protection, err)
+					}
+				}
 				stdout.Reset()
 				stderr.Reset()
 				replay := run(t.Context(), []string{"required-set", "--from-file", record}, &stdout, &stderr)
@@ -1181,8 +1227,8 @@ func TestRequiredSetReplayBindsIdentityBeforeVerdict(t *testing.T) {
 		{name: "missing-workflow-sha", field: "ci_workflow.sha", edit: func(m map[string]any) { delete(m["ci_workflow"].(map[string]any), "sha") }},
 		{name: "missing-before-id", field: "before.id", edit: func(m map[string]any) { delete(m["before"].(map[string]any), "id") }},
 		{name: "missing-branch-ruleset-id", field: "main_rules[0].ruleset_id", edit: func(m map[string]any) { delete(m["main_rules"].([]any)[0].(map[string]any), "ruleset_id") }},
-		{name: "missing-before-checks", field: "required_status_checks", edit: setParameter("before", "required_status_checks", "required_status_checks", nil)},
-		{name: "missing-branch-check-parameters", field: "main_rules[4].parameters.required_status_checks", edit: func(m map[string]any) {
+		{name: "missing-before-checks", field: "required_status_checks", bound: true, edit: setParameter("before", "required_status_checks", "required_status_checks", nil)},
+		{name: "missing-branch-check-parameters", field: "main_rules[4].parameters.required_status_checks", bound: true, edit: func(m map[string]any) {
 			delete(m["main_rules"].([]any)[4].(map[string]any), "parameters")
 		}},
 		{name: "missing-protection-check-lists", field: "main_protection.required_status_checks.contexts", bound: true, edit: func(m map[string]any) {
@@ -1429,6 +1475,57 @@ func TestRequiredSetReportsIndependentFindings(t *testing.T) {
 	})
 }
 
+func TestRequiredSetSeventhReview(t *testing.T) {
+	t.Parallel()
+	t.Run("zero reviews with no verification evidence", func(t *testing.T) {
+		r := readFixture[requiredSetRecord](t, "required-set", "no-review-or-verification")
+		code, output := runRequiredSet(t, r, func(record map[string]any) {
+			without := func(rows []any) []any {
+				return slices.DeleteFunc(rows, func(row any) bool {
+					return row.(map[string]any)["type"] == "required_status_checks"
+				})
+			}
+			for _, name := range []string{"ruleset", "before"} {
+				snapshot := record[name].(map[string]any)
+				snapshot["rules"] = without(snapshot["rules"].([]any))
+			}
+			record["main_rules"] = without(record["main_rules"].([]any))
+		})
+		t.Logf("exit=%d\n%s", code, output)
+		checkResult(t, fixtureCase{"unread checks", 3, "no required status checks were read"}, code, output)
+		checkResult(t, fixtureCase{"bound summary", 3, "required checks: unread"}, code, output)
+		if strings.Contains(output, "FAIL:") {
+			t.Fatal("no check was read, but a policy failure was reported")
+		}
+	})
+	t.Run("before field has the wrong type", func(t *testing.T) {
+		r := readFixture[requiredSetRecord](t, "required-set", "profile-cutover")
+		code, output := runRequiredSet(t, r, func(record map[string]any) {
+			setParameter("before", "pull_request", "dismissal_restriction", map[string]any{"enabled": "yes", "allowed_actors": []any{}})(record)
+		})
+		t.Logf("exit=%d\n%s", code, output)
+		checkResult(t, fixtureCase{"unread before value", 3, "before.rules[3].parameters.dismissal_restriction.enabled"}, code, output)
+		if strings.Contains(output, "no evidence was read from ruleset.rules[3].parameters.dismissal_restriction.enabled") {
+			t.Fatal("the readable side was named as unread")
+		}
+	})
+	for _, tc := range []struct {
+		name, workflow, want string
+		exit                 int
+	}{
+		{"job with only metadata", stagingOn + "jobs:\n  ci:\n    name: ci\n    runs-on: ubuntu-24.04\n", "jobs.ci.steps", 3},
+		{"unrecognized activity", "on:\n  pull_request:\n    types: [opened, synchronize, reopened, unrecognized_event]\n" + stagingPush + ciJobs, "unrecognized_event", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := readFixture[requiredSetRecord](t, "required-set", "profile-cutover")
+			withCI(tc.workflow)(&r)
+			code, output := runRequiredSet(t, r, nil)
+			t.Logf("exit=%d\n%s", code, output)
+			checkResult(t, fixtureCase{tc.name, tc.exit, tc.want}, code, output)
+		})
+	}
+}
+
 func TestRequiredSetRefusesUnreadSelectorsAndEvents(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1470,7 +1567,7 @@ func TestRequiredSetDecisionRefusesAnUnsetNewField(t *testing.T) {
 				t.Fatal(err)
 			}
 			out := evidenceVerdict(func(out *result) {
-				if observed("record", recording).field("future_check").text() != "verified" {
+				if evidence.FromDecodedJSON("record", recording).Field("future_check").Text() != "verified" {
 					out.fail("the new check did not verify")
 				}
 			})
