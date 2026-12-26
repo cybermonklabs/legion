@@ -560,6 +560,15 @@ func provisionTask(ctx, checkout context.Context, run Runner, issue Workspace, b
 	}
 	store := &storeLock{locker: lock, held: true}
 	defer store.unlock()
+	if restore && !exists {
+		rows, err := readBookmark(ctx, run, task, task.Bookmark)
+		if err != nil {
+			return Workspace{}, err
+		}
+		if !rows.origin.present {
+			return Workspace{}, nil
+		}
+	}
 	if exists {
 		if err := restoreGitWorktree(ctx, run, task, log); err != nil {
 			return Workspace{}, err

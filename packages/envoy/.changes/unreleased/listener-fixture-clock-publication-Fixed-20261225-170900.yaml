@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Listener registration test fixtures hold their session connection's stream-read
+  clock and route budget before registering a session. The reconnect-unsubscribe
+  fixture also reuses one fake clock from setup through the outage, so registration's
+  background consumer creation cannot race with replacement of that clock.
+time: 2026-12-25T17:09:00Z
+custom:
+    Issue: listener-fixture-clock-publication

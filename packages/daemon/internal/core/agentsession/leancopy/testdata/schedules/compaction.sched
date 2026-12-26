@@ -1,0 +1,18 @@
+# A compaction while a call is open stops below the reply that holds it; the checkpoint drops the
+# calls it covers, and a second compaction after the call ends covers the whole exchange.
+input 1 wake
+turn_started 2 1
+reply 3 1 1 more none "call-1" executor
+tool_planned 4 "call-1"
+tool_started 5 "call-1"
+tool_result 6 "call-1" ok
+reply 7 1 2 more none "call-2" executor
+tool_planned 8 "call-2"
+context_full "shake"
+context_full "soft"
+checkpoint 9 6
+tool_started 10 "call-2"
+tool_result 11 "call-2" ok
+context_full "soft"
+checkpoint 12 11
+context_full "shake"

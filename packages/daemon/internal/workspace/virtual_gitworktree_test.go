@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -48,6 +49,7 @@ func TestVirtualWorkspaceOf(t *testing.T) {
 	t.Run("restore_published_task_copy", func(t *testing.T) { testRestoreVirtualTaskCopy(t, true) })
 	t.Run("skip_unpublished_task_copy", func(t *testing.T) { testRestoreVirtualTaskCopy(t, false) })
 	t.Run("refuse_locally_deleted_task_bookmark", testRefuseLocallyDeletedVirtualTaskBookmark)
+	t.Run("skip_task_branch_removed_after_preflight", testSkipTaskBranchRemovedAfterPreflight)
 }
 
 func useVirtualWorkspaceRoots(t *testing.T) {
@@ -213,6 +215,58 @@ func testRefuseLocallyDeletedVirtualTaskBookmark(t *testing.T) {
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("refusing the deleted task bookmark must leave %s absent: %v", path, err)
 		}
+	}
+}
+
+type taskBranchRemovedAfterRead struct {
+	*recordingRunner
+	remove func(string)
+}
+
+func (r *taskBranchRemovedAfterRead) Run(ctx context.Context, command Command) (Result, error) {
+	result, err := r.recordingRunner.Run(ctx, command)
+	if remove := r.remove; remove != nil && err == nil && result.ExitCode == 0 &&
+		commandWith(command.Argv, "jj", "bookmark", "list") {
+		r.remove = nil
+		remove(result.Stdout)
+	}
+	return result, err
+}
+
+func testSkipTaskBranchRemovedAfterPreflight(t *testing.T) {
+	issue, run := newVirtualTaskIssue(t)
+	request := provisionRequest(t)
+	request.StateDir = virtualStateDir
+	issue.DefaultBranch = request.DefaultBranch
+
+	const branch = "legion/WIDGETS-42.d"
+	pushRemoteBranch(t, run.remote, branch, "task.txt")
+	runSetup(t, issue.Clone, "jj", "git", "fetch", "--branch", "exact:"+branch, "-R", issue.Clone)
+
+	ctx := t.Context()
+	race := &taskBranchRemovedAfterRead{recordingRunner: run, remove: func(printed string) {
+		before, bad, ok := parseBookmarkRows(printed)
+		if !ok || !before.origin.present {
+			t.Fatalf("preflight must see a published bookmark, invalid row %q in %q", bad, printed)
+		}
+		runSetup(t, run.remote, "git", "update-ref", "-d", "refs/heads/"+branch)
+		fromOrigin(t, run, issue.Clone, "jj", "git", "fetch", "-R", issue.Clone)
+		runSetup(t, issue.Clone, "jj", "bookmark", "set", branch, "-r", "main@origin", "-R", issue.Clone)
+		after, err := readBookmark(ctx, run, issue, branch)
+		if err != nil || after.origin.present || !after.local.present || after.local.conflict {
+			t.Fatalf("the origin removal must leave a usable local bookmark: %+v, %v", after, err)
+		}
+	}}
+	err := RestoreTaskCopies(ctx, race, request, issue, []string{branch})
+	if race.remove != nil {
+		t.Fatalf("restore did not read the published bookmark: %v", err)
+	}
+	if err != nil {
+		t.Fatalf("restore after origin removed %s = %v, want to skip it", branch, err)
+	}
+	task := filepath.Join(virtualStateDir, "workspaces", "acme", "widgets", "widgets-42.d")
+	if _, err := os.Lstat(task); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("restore from the local-only bookmark left a checkout at %s: %v", task, err)
 	}
 }
 

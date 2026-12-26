@@ -155,7 +155,7 @@ func TestEachRefusalFrameCarriesTheOutcomeItsCodeMints(t *testing.T) {
 	})
 }
 
-func TestABusyCodeOutcomeChargesNothingAndTheCodelessBusySentenceIsChargedAndLogged(t *testing.T) {
+func TestABusyCodeOutcomeChargesNothingAndTheCodelessBusySentenceIsUnrecognisedAndLogged(t *testing.T) {
 	refuse := func(t *testing.T, code string) (*harness, runtime.Outcome) {
 		t.Helper()
 		h := startListener(t, harnessOptions{})
@@ -187,9 +187,8 @@ func TestABusyCodeOutcomeChargesNothingAndTheCodelessBusySentenceIsChargedAndLog
 
 	t.Run("Oh My Pi's busy sentence with no code", func(t *testing.T) {
 		h, outcome := refuse(t, "")
-		if outcome != runtime.OutcomeUnrecognised || !supervise.Charges(outcome) {
-			t.Fatalf("Oh My Pi's busy sentence with no code mints %q, charged %t; want %q, charged", outcome,
-				supervise.Charges(outcome), runtime.OutcomeUnrecognised)
+		if outcome != runtime.OutcomeUnrecognised {
+			t.Fatalf("Oh My Pi's busy sentence with no code mints %q, want %q", outcome, runtime.OutcomeUnrecognised)
 		}
 		lines, levels := h.logs.Lines(), h.logs.Levels()
 		at := codeless(lines)

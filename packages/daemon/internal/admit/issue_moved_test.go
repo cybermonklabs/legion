@@ -481,8 +481,8 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		stands := issue(t, pool, issueKey)
 		stands.Phase, stands.Status, stands.DispatchStatus, stands.LastDispatchSeq = phase.Implementing, "in_progress", "in_progress", 1
 		putIssue(t, pool, stands)
-		putWorkerClaim(t, pool, issueKey, issueKey, claim.RoleImplementer, stands.Generation, supervise.StateSuspended,
-			supervise.SuspendedByDaemon)
+		putWorkerClaim(t, pool, issueKey, issueKey, claim.RoleImplementer, stands.Generation, supervise.StateQueued)
+
 		before := movedAt(t, pool, issueKey)
 		if before.IsZero() {
 			t.Fatalf("the record of %s carries no movement before the boot: every row is stamped when it is written", issueKey)

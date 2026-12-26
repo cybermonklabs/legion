@@ -154,7 +154,7 @@ func TestTransformedBaseCarrySettleRules(t *testing.T) {
 			if !strings.Contains(o.stdout, "legion-carry: SETTLED ["+tc.rule+"]: "+tc.path+": ") {
 				t.Fatalf("the report does not say %s was settled by %s:\n%s", tc.path, tc.rule, o)
 			}
-			got, ok := splitShow(openRepo(t, s.dir), "HEAD", tc.path)
+			got, ok := splitShow(s.repo, "HEAD", tc.path)
 			switch {
 			case tc.gone && ok:
 				t.Fatalf("%s is still in the carried tree:\n%s", tc.path, got)
@@ -207,13 +207,20 @@ func TestTransformedBaseCarrySettleRules(t *testing.T) {
 				if o.err != nil || o.code != 2 || !slices.Equal(o.result.Conflicted, []string{beta}) {
 					t.Fatalf("want exit 2 with only %s in conflict:\n%s\nConflicted: %v", beta, o, o.result.Conflicted)
 				}
-				if got := testrepo.JJ(t, ws, "file", "list", "-r", "@", "-T", `if(conflict, path ++ "\n")`); got != beta {
+				listed := testrepo.JJ(t, ws, "file", "list", "-r", "@", "-T", `path ++ if(conflict, " (conflict)") ++ "\n"`)
+				var conflicted []string
+				for line := range strings.Lines(listed) {
+					if p, ok := strings.CutSuffix(strings.TrimSuffix(line, "\n"), " (conflict)"); ok {
+						conflicted = append(conflicted, p)
+					}
+				}
+				if got := strings.Join(conflicted, "\n"); got != beta {
 					t.Fatalf("@'s conflicted paths are %q, want %s", got, beta)
 				}
-				if files := testrepo.JJ(t, ws, "file", "list", "-r", "@"); strings.Contains(files, entryPath("alpha")) {
-					t.Fatalf("@ still holds the settled-away %s:\n%s", entryPath("alpha"), files)
+				if strings.Contains(listed, entryPath("alpha")) {
+					t.Fatalf("@ still holds the settled-away %s:\n%s", entryPath("alpha"), listed)
 				}
-				noLeftovers(t, ws)
+				noLeftovers(t, openRepo(t, ws))
 			})
 		}
 	})

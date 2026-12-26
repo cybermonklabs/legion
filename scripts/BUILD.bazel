@@ -5,6 +5,7 @@ load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load("//scripts/e2e/lib:delivery-rank.bzl", "delivery_rank_tests")  # keep
 load("//scripts/e2e/lib:proofs.bzl", "daemon_proof_test", "live_proofs")
+load(":agentsession_controls.bzl", "agentsession_controls")
 
 live_proofs()
 
@@ -435,6 +436,20 @@ bun_test(
     script = None,
 )
 
+bun_test(
+    name = "bun_test_results_many_heads_receipts",
+    size = "small",
+    srcs = ["e2e/results-many-heads-receipts.test.ts"],
+    bun_args = ["scripts/e2e/results-many-heads-receipts.test.ts"],
+    data = [
+        ":e2e_files",
+        "//packages/test-fixtures:srcs",
+        "//scripts/e2e/lib:all_files",
+    ],
+    directory = "",
+    script = None,
+)
+
 bun_script_test(
     name = "typecheck_guide_layout",
     size = "small",
@@ -515,6 +530,9 @@ exports_files(
     [
         "e2e/daemon-go-job.sh",
         "e2e/daemon-go-job.yaml",
+        "e2e/docs/daemon-go-job.md",
+        "e2e/docs/results-many-heads.md",
+        "e2e/docs/verification-results.md",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
@@ -574,6 +592,8 @@ exports_files(
     ],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
+
+agentsession_controls()  # keep
 
 all_files()
 

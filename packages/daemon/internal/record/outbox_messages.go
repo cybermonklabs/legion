@@ -121,6 +121,18 @@ func escapePartiesOnce(body string) string {
 }
 
 func partyAddress(body string, start, end int) bool {
+	if namesParty(body, start, end) {
+		return true
+	}
+	if end == len(body) || body[end] != '\'' || !strings.HasSuffix(body[:start], "](") ||
+		!strings.HasPrefix(body[start:end], "dispatch://person/") {
+		return false
+	}
+	width := strings.IndexAny(body[end:], "():/ \t\r\n\\<>{}[]\"")
+	return width >= 0 && body[end+width] == ')' && namesParty(body, start, end+width)
+}
+
+func namesParty(body string, start, end int) bool {
 	raw, dispatch := strings.CutPrefix(body[start:end], "dispatch://")
 	if !dispatch {
 		return false

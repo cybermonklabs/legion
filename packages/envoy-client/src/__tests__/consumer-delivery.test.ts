@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { settled as waitSettled } from "@legion/test-fixtures/wait";
 import { decode } from "@toon-format/toon";
 import namedOnlyFollow from "../../../contracts/fixtures/github-named-only-follow.json";
 import {
@@ -175,7 +176,10 @@ function setup(
     let seen: number;
     do {
       seen = running.length + notices.length;
-      await Promise.allSettled([...running, ...notices]);
+      await waitSettled(
+        "pending consumer deliveries and notices to finish",
+        Promise.allSettled([...running, ...notices])
+      );
       await Promise.resolve();
     } while (running.length + notices.length !== seen);
   };
@@ -1202,8 +1206,8 @@ describe("hand-off order", () => {
       delivery.receive(relay({ seq: 2, delivered: 2 }));
       expect(seqs(handed)).toEqual([1]);
 
-      monotonicMs = 40;
       first.resolve();
+      now.mockRestore();
       await settled();
 
       expect(seqs(handed)).toEqual([1, 2]);
