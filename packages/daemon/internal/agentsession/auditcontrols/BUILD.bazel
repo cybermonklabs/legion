@@ -104,13 +104,6 @@ _CORE = "//packages/daemon/internal/core/agentsession"
             "TestChildResumesOnAnotherDriver",
             "the child did not resume on the replacement driver",
         ),
-        (
-            "notes-keyed-by-root",
-            _HARNESS + "driver",
-            "e2e_turns",
-            "TestNotesBelongToTheirSession",
-            "a session read another session's notes",
-        ),
         ("harness-todo-command", _LEGION, "legion_harness_runtime", "TestNoTodoTool", "the harness exposes a to-do command"),
         (
             "omit-model",
@@ -331,6 +324,7 @@ _CORE = "//packages/daemon/internal/core/agentsession"
         filter = "TestCredentialFilesUnreadableOnOneHost",
         library = "",
         message = "a tool read " + fixture,
+        run_line = "=== RUN   TestCredentialFilesUnreadableOnOneHost/run\n=== RUN   TestCredentialFilesUnreadableOnOneHost/split",
         test = "e2e_tooluser_files",
     )
     for fixture in [
@@ -385,7 +379,17 @@ audit_control(
     filter = "TestToolUserCannotReadRunCredentials",
     library = _HARNESS + "executor",
     message = "the tool did not run as the tool user",
+    run_line = "=== RUN   TestToolUserCannotReadRunCredentials/run\n=== RUN   TestToolUserCannotReadRunCredentials/split",
     test = "e2e_tooluser",
+)
+
+audit_control(
+    name = "control_audit_notes_keyed_by_root",
+    filter = "TestNotesBelongToTheirSession",
+    library = _HARNESS + "driver",
+    message = "a session read another session's notes",
+    run_line = "=== RUN   TestNotesBelongToTheirSession/run\n=== RUN   TestNotesBelongToTheirSession/split",
+    test = "e2e_turns",
 )
 
 audit_inventory()
