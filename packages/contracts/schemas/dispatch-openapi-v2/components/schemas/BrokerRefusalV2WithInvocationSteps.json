@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "answer_id": {
+      "type": "string"
+    },
+    "approve_url": {
+      "type": "string"
+    },
+    "code": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "steps": {
+      "items": {
+        "$ref": "#/components/schemas/Step"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "code",
+    "error"
+  ],
+  "type": "object"
+}

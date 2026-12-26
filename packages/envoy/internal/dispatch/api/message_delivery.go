@@ -363,7 +363,7 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 				return
 			}
 			proofCtx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
-			at, eventID, err := reader.DirectSendReceivedAt(proofCtx, actor.ID, message.ID, number, claim.key, receipt.token)
+			at, eventID, err := reader.DirectSendReceivedAt(proofCtx, actor.ID, message.ID, number, claim.logical, receipt.token)
 			cancel()
 			if err != nil || at.IsZero() || eventID == "" {
 				stale()

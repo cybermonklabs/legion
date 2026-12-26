@@ -104,6 +104,7 @@ export type CollaboratorReason = NonNullable<IssueCollaboratorPerson["reasons"]>
 
 export const issueEventChangesFields = {
   changed: z.array(z.string()).optional(),
+  reason: z.string().optional(),
   ancestors: z.array(z.string()).optional(),
   thread_logins: z.array(z.string()).optional(),
   forced: z
@@ -144,6 +145,7 @@ export const IssueEventPayloadSchema = z.object({
   route: issueFields.route.optional(),
   rank_revision: issueEventChangesFields.rank_revision,
   changed: issueEventChangesFields.changed,
+  reason: issueEventChangesFields.reason,
   ancestors: issueEventChangesFields.ancestors,
   thread_logins: issueEventChangesFields.thread_logins,
   p0_role: issueEventChangesFields.p0_role,

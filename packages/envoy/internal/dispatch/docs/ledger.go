@@ -65,6 +65,8 @@ type Ledger struct {
 	askAuthors   map[string]map[string]model.Actor
 	restored     []string
 	settledAsks  map[string]asks.Settled
+	newAsks      map[string]newAsk
+	closing      []preparedClose
 	settleReads  map[string]*asks.HeldAnswerRead
 	partReads    map[string]*refs.ItemIndexRead
 	owners       map[string]artifactOwner
@@ -73,6 +75,11 @@ type Ledger struct {
 	// kept for one release: stored-ask-state
 	liveAhead    *[]processes.Process
 	membersAhead map[string]roomMembersRead
+}
+
+type newAsk struct {
+	marked bool
+	opened *int64
 }
 
 func (l *Ledger) logger() *slog.Logger {
@@ -181,6 +188,11 @@ func eventSink(ctx context.Context) func(model.Event) {
 	ledger := ledgerFrom(ctx)
 	return func(event model.Event) {
 		if ledger != nil {
+			if payload, opened := event.Payload.(model.AskEventPayload); opened && event.Type == "ask.opened" {
+				if created, pending := ledger.newAsks[payload.ID]; pending {
+					*created.opened = event.ID
+				}
+			}
 			ledger.events = append(ledger.events, event)
 		}
 	}
@@ -590,6 +602,8 @@ func (l *Ledger) PlanSettle(ctx context.Context, askID string, change asks.Chang
 	var err error
 	if earlier, planned := l.settledAsks[askID]; planned {
 		settled, err = asks.PlanSettleAfter(earlier, change)
+	} else if created, pending := l.newAsks[askID]; pending {
+		settled, err = asks.PlanSettleNew(askID, created.marked, change)
 	} else if read, ahead := l.settleReads[askID]; ahead {
 		delete(l.settleReads, askID)
 		settled, err = read.PlanSettle(change)
@@ -619,6 +633,9 @@ func (l *Ledger) QueueAskReads(b *pgx.Batch, askID string) error {
 	}
 	if l.sealed {
 		return ErrQueueSealed
+	}
+	if _, created := l.newAsks[askID]; created {
+		return nil
 	}
 	held := asks.QueueHeldAnswer(b, askID)
 	parts, err := refs.QueueWholeItemIndex(b, refs.ItemAsk, askID)
@@ -796,6 +813,10 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 			captures = append(captures, roomCapture{room: artifactID, capture: authorCapture{state: write.state}, shadow: shadow})
 		}
 	}
+	for index := range l.closing {
+		prepared := &l.closing[index]
+		captures = append(captures, roomCapture{room: prepared.settlement.room, capture: authorCapture{state: prepared.settlement.state}, close: prepared})
+	}
 	l.takeRoomCursors()
 	err = l.service.commitConsuming(ctx, l.tx, captures, func(error) {
 		l.endRebuilds()
@@ -819,6 +840,9 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	l.noteAppended()
 	l.flushes = nil
 	l.creditRooms()
+	for _, prepared := range l.closing {
+		prepared.settlement.reconciliation.logCopiedBlocks(l.service.logger, prepared.settlement.room)
+	}
 	return nil
 }
 
@@ -872,6 +896,7 @@ type roomCapture struct {
 	capture authorCapture
 	flush   *RoomFlush
 	shadow  *roomShadow
+	close   *preparedClose
 }
 
 func flushCapture(flush *RoomFlush) roomCapture {
@@ -905,6 +930,9 @@ func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roo
 			}
 			if written.shadow != nil {
 				s.installShadowLocked(written.room, written.capture.state, written.shadow)
+			}
+			if written.close != nil {
+				written.close.consumeLocked()
 			}
 		}
 	}
@@ -946,6 +974,8 @@ func (l *Ledger) Discard() {
 	l.approvals = nil
 	l.reviews = nil
 	l.settledAsks = nil
+	l.newAsks = nil
+	l.closing = nil
 	l.seeds = nil
 	l.rooms = nil
 	l.lockedRooms = nil

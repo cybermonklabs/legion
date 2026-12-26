@@ -221,6 +221,12 @@ type closeCheckRead struct {
 }
 
 func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBasisEdit) (*closeCheckRead, error) {
+	return s.readProjectedCloseChecks(ctx, key, edit, nil)
+}
+
+func (s *server) readProjectedCloseChecks(
+	ctx context.Context, key string, edit *closeBasisEdit, projection *issueStateVerification,
+) (*closeCheckRead, error) {
 	pool, err := s.readyPool()
 	if err != nil {
 		return nil, err
@@ -245,7 +251,8 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 	if inputs.artifact == "" {
 		return read, nil
 	}
-	results, reader, err := s.readIssueChecks(store.WithoutBeforeCommit(ctx), key, noCommitNamed, nil, nil, nil)
+	results, reader, err := s.readIssueChecksFrom(store.WithoutBeforeCommit(ctx), pool, key, noCommitNamed,
+		nil, nil, nil, resultsView{}, projection)
 	if err != nil {
 		read.refusal = err
 		return read, nil

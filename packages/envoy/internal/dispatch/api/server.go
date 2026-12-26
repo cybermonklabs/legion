@@ -248,6 +248,8 @@ type Deps struct {
 	// is unconfigured) means the feature is off: the pending list answers null, and every other
 	// handler that needs it answers 404 FEATURE_OFF.
 	AgentSecrets *cipher.Client
+	// InvocationsDeclared controls the whole-document OpenAPI declaration, never invocation handling.
+	InvocationsDeclared bool
 	// IssueCreateScope requires person or issue-create before createIssueFrom writes anything
 	// (cmd/dispatch: DISPATCH_ISSUE_CREATE_SCOPE). False preserves existing create behavior.
 	IssueCreateScope bool
@@ -678,6 +680,8 @@ type DepsInput struct {
 	// projected Kubernetes ServiceAccount token, which the client presents on every broker call.
 	AgentSecretsURL       string
 	AgentSecretsTokenFile string
+	// InvocationsDeclared is DISPATCH_INVOCATIONS. See Deps.InvocationsDeclared.
+	InvocationsDeclared bool
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See Deps.IssueCreateScope.
 	IssueCreateScope bool
 	// OutageIssueProjects is DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS. See Deps.OutageIssueProjects.
@@ -899,6 +903,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentStream:                  input.AgentStream,
 		AgentPublisher:               input.AgentPublisher,
 		AgentSecrets:                 agentSecretsClient,
+		InvocationsDeclared:          input.InvocationsDeclared,
 		IssueCreateScope:             input.IssueCreateScope,
 		OutageIssueProjects:          input.OutageIssueProjects,
 		DeployRecorderRows:           input.DeployRecorderRows,
@@ -1566,6 +1571,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	v2Routes := servedAt(apiV2, routes)
 	s.routeIndexV2 = routeIndexV2Entries(v2Routes)
 	s.openAPI.routes = v2Routes
+	s.openAPI.invocationsDeclared = deps.InvocationsDeclared
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
 	// (reference_reads.go); a read it names that the table does not hold refuses the table.
 	s.referenceReads = referenceReadsMux(s, routes)
@@ -1610,6 +1616,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 // session check, which wrap few, hold the facts their closures read instead.
 func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	handler := s.routeLayers(route)
+	handler = s.addInvocationStepsToRefusals(route, handler)
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
 	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler)))
@@ -2857,9 +2864,8 @@ func (s *server) gateRouteScopes(route apiRoute, handler http.HandlerFunc) http.
 // No refusal carries a WWW-Authenticate challenge, unlike a missing scope's
 // (refuseMissingScope): RFC 6750 Section 3.1 has the challenge name the scope a request needs,
 // and no scope makes such a route the token's to call. Their codes are the contract a client
-// reads, and the results and approve refusals' messages are the routes each list names, in words
-// (server.resultsRefusal, built by resultsOnlyRefusal, and server.approveRefusal, which names
-// both versions' routes), followed by the mounted caller-introspection routes.
+// reads. Results, deploys and approve refusals also name the mounted caller-introspection
+// routes, because those credentials may use them without acquiring another scope.
 //
 // The gate's work, the personal token's resolution included, is the request's time on
 // authentication (authTime), which ends before anything is answered or next runs.
@@ -2875,7 +2881,7 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 	createsCredential, refuseReadOnly := route.CreatesCredential, route.Read.RefuseReadOnly
 	delegationAdmitted := delegationAdmits(route)
 	limitedTokenRefusal := func(r *http.Request) (code apicode.Code, message string, refused bool) {
-		if !deploysScope && deploysOnlyRequest(r) {
+		if !deploysScope && !introspection && deploysOnlyRequest(r) {
 			return apicode.DeploysOnlyToken, s.deploysRefusal, true
 		}
 		if isDispatchJudge(r) && !servesDispatchJudge(r, name) {
@@ -2975,7 +2981,7 @@ func deploysOnlyRefusal(routes []apiRoute) string {
 		}
 	}
 	return "this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (" +
-		strings.Join(listed, ", ") + ")"
+		strings.Join(listed, ", ") + ")" + callerIntrospectionRefusalSuffix(routes)
 }
 
 // resultsOnlyRefusal is the message of every 403 RESULTS_ONLY_TOKEN refuseLimitedToken answers:
@@ -2995,10 +3001,6 @@ func resultsOnlyRefusal(routes []apiRoute) string {
 		strings.Join(listed, ", ") + ")" + callerIntrospectionRefusalSuffix(routes)
 }
 
-// callerIntrospectionRefusalSuffix is the end of both limited-token messages: the
-// caller-introspection routes the server mounts, which a results-only and an approve-only token
-// may also call. The same message names both sets of routes on every refusal, /api/v1 and
-// GET /ws/live included.
 func callerIntrospectionRefusalSuffix(routes []apiRoute) string {
 	var names []string
 	for _, route := range routes {

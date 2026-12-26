@@ -452,9 +452,10 @@ export const REFERENCE_TARGETS_MAX = 256;
 
 /**
  * The request header that names one write's intent: the same on every retry of that write, and
- * different for every new press. Dispatch accepts it, optionally, on every `POST` and `PATCH`
- * route (`PUT` and `DELETE` are idempotent already): a repeat with the same key and the same
- * request, once the first has finished, is answered with the first's stored status and body and
+ * different for every new press. Dispatch accepts it, optionally, on `POST` and `PATCH` routes
+ * and on `/api/v2`'s `PUT` and `DELETE`, unless the route declares `NoRequestKey`. `/api/v1`
+ * keeps `PUT` and `DELETE` unkeyed. A repeat with the same key and request, once the first has
+ * finished, is answered with the first's stored status and body and
  * `IDEMPOTENCY_REPLAYED_HEADER`, and runs nothing again; the same key with a different request is
  * `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first is still running (within
  * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
@@ -489,8 +490,18 @@ export const REFERENCE_TARGETS_MAX = 256;
  * holds no part of it and ends nothing, and a stored refusal is replayed as it was. A write
  * without the header is run as it always was, with no replay (the IETF `Idempotency-Key` draft;
  * Google AIP-155).
+ * `/api/v2` accepts a bare key or an RFC 9651 String containing the same key alphabet.
+ * Replies echo this request's spelling; storage and fingerprints use the decoded text.
+ * `/api/v1` retains its existing quote and whitespace normalization.
  */
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
+
+/** The invocation a write belongs to: opaque, case-sensitive text of 1 to 128 key characters. */
+export const DISPATCH_INVOCATION_ID_HEADER = "Dispatch-Invocation-Id";
+
+/** The caller's SHA-256 of the invocation's inputs, exactly 64 ASCII hex characters,
+ * preserved and compared byte-for-byte, including letter case. */
+export const DISPATCH_INVOCATION_DIGEST_HEADER = "Dispatch-Invocation-Digest";
 
 /** The response header (`?1`, a structured-field boolean) on an answer Dispatch replayed from
  *  the first request under the key rather than ran again. */

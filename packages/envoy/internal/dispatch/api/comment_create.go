@@ -885,36 +885,64 @@ type issueComment struct {
 	words  func(before model.Issue) string
 }
 
+type preparedIssueComment struct {
+	comment model.Comment
+	reads   commentReads
+	index   docs.WriteStep
+	changes model.ReferenceChanges
+}
+
 func (s *server) queueIssueComment(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, key string, author model.Actor, body string,
 ) (*model.Event, string, error) {
-	body = pmdoc.LineFeeds(body)
-	if strings.TrimSpace(body) == "" {
-		return nil, "", fmt.Errorf("the comment that %s leaves on %s has no body", author.ID, key)
-	}
-	if err := blockBoundError(itemblocks.Check("body", body)); err != nil {
+	prepared, err := s.prepareIssueComment(ctx, tx, key, author, body)
+	if err != nil {
 		return nil, "", err
 	}
-	id := commentRowID()
-	owner := issueOwner(key)
+	return s.queuePreparedIssueComment(ctx, tx, ledger, prepared)
+}
+
+func (s *server) prepareIssueComment(
+	ctx context.Context, tx pgx.Tx, key string, author model.Actor, body string,
+) (*preparedIssueComment, error) {
+	body = pmdoc.LineFeeds(body)
+	if strings.TrimSpace(body) == "" {
+		return nil, fmt.Errorf("the comment that %s leaves on %s has no body", author.ID, key)
+	}
+	if err := blockBoundError(itemblocks.Check("body", body)); err != nil {
+		return nil, err
+	}
 	comment := model.Comment{
-		ID: id, IssueKey: owner.IssueKey, Author: author, Body: body,
+		ID: commentRowID(), IssueKey: new(key), Author: author, Body: body,
 		Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},
 	}
 	reads, err := readNewComment(ctx, tx, comment)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	stored, err := queueCommentRow(ctx, tx, ledger, &comment, graphstore.VisibilityProject, "", reads)
+	comment.CreatedAt = reads.createdAt
+	changes, index, err := s.planPendingItem(ctx, tx, author, refs.ItemComment, comment.ID, body,
+		refs.PendingSource{IssueKey: comment.IssueKey}, comment.CreatedAt, true, &reads.item)
+	if err != nil {
+		return nil, err
+	}
+	return &preparedIssueComment{comment: comment, reads: reads, index: index, changes: changes}, nil
+}
+
+func (s *server) queuePreparedIssueComment(
+	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, prepared *preparedIssueComment,
+) (*model.Event, string, error) {
+	comment := prepared.comment
+	stored, err := queueCommentRow(ctx, tx, ledger, &comment, graphstore.VisibilityProject, "", prepared.reads)
 	if err != nil {
 		return nil, "", err
 	}
-	references, err := s.queueCommentReferences(ctx, tx, ledger, comment, reads)
-	if err != nil {
+	if err := ledger.Queue(prepared.index); err != nil {
 		return nil, "", err
 	}
-	created, err := s.queueCommentCreated(ctx, tx, ledger, owner, &comment, "", commentThreadTarget{}, "", references, commentResolution{}, stored, reads)
-	return created, body, err
+	created, err := s.queueCommentCreated(ctx, tx, ledger, issueOwner(*comment.IssueKey), &comment, "",
+		commentThreadTarget{}, "", prepared.changes, commentResolution{}, stored, prepared.reads)
+	return created, comment.Body, err
 }
 
 func commentRowID() string {

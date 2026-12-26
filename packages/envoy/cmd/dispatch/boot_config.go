@@ -137,6 +137,7 @@ type bootConfig struct {
 	ExclusionRosterReaders    map[string]string
 	AgentSecretsURL           string
 	AgentSecretsTokenFile     string
+	InvocationsDeclared       bool
 	IssueCreateScope          bool
 	OutageIssueProjects       []string
 	DeployRecorderRows        api.DeployRecorderRows

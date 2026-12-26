@@ -13,6 +13,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/santhosh-tekuri/jsonschema/v6"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 )
@@ -201,52 +204,45 @@ func TestSessionMoveOpenAPIRequiresMoveBodyAndNoSessionQuery(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
-	documents := map[apiVersion]map[string]any{}
-	for _, version := range []apiVersion{apiV1, apiV2} {
-		tree, _ := readOpenAPITreeOf(t, version)
-		documents[version], _ = tree.(map[string]any)["paths"].(map[string]any)
-	}
-	plain := openAPISchemaPrefix + "ErrorBody"
-	checked := 0
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
-		paths := documents[route.Version]
-		name, method, pattern, shape := route.Method+" "+route.Pattern, route.Method, route.Pattern, route.Shape
-		for _, refusal := range route.richRefusals(shape) {
-			status := fmt.Sprint(refusal.Status)
-			operation, _ := paths[pattern].(map[string]any)[strings.ToLower(method)].(map[string]any)
-			response, _ := operation["responses"].(map[string]any)[status].(map[string]any)
-			schema, _ := response["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)
-			if _, plainOnly := refusal.Body.(errorBody); plainOnly {
-				if schema["$ref"] != plain && !slices.Contains(openAPIAnyOfRefs(schema), plain) {
-					t.Errorf("%s answers %s with %v, want %s", name, status, schema, plain)
+	for _, version := range openAPIVersions {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			raw := renderOpenAPI(t, version)
+			read, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			document := read.(map[string]any)
+			compiler := jsonschema.NewCompiler()
+			compiler.DefaultDraft(jsonschema.Draft2020)
+			location := fmt.Sprintf("https://example.com/plain-refusals-v%d.json", version)
+			if err := compiler.AddResource(location, document); err != nil {
+				t.Fatal(err)
+			}
+			contract := &tourContract{location: location, document: document, compiler: compiler, compiled: map[string]*jsonschema.Schema{}}
+			checked := 0
+			for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+				if route.Version != version {
+					continue
 				}
-				checked++
-				continue
+				for _, refusal := range route.richRefusals(route.Shape) {
+					checked++
+					status := fmt.Sprint(refusal.Status)
+					schema := contract.schemaAt(t, "paths", route.Pattern, strings.ToLower(route.Method),
+						"responses", status, "content", "application/json", "schema")
+					body := map[string]any{"code": "REFUSED", "error": "The request was refused."}
+					if err := schema.Validate(body); err != nil {
+						t.Errorf("%s %s %s rejects a plain refusal: %v", route.Method, route.Pattern, status, err)
+					}
+					body["error"] = float64(1)
+					if err := schema.Validate(body); err == nil {
+						t.Errorf("%s %s %s accepts a non-string refusal message", route.Method, route.Pattern, status)
+					}
+				}
 			}
-			if _, isAnyOf := schema["anyOf"].([]any); !isAnyOf {
-				t.Errorf("%s answers %s with %v, want an anyOf that holds %s beside its rich refusal", name, status, schema, plain)
-				continue
+			if checked == 0 {
+				t.Fatal("no route declares a refusal, so this test read nothing")
 			}
-			refs := openAPIAnyOfRefs(schema)
-			if !slices.Contains(refs, plain) || len(refs) < 2 {
-				t.Errorf("%s answers %s with %v, want %s beside its rich refusal", name, status, refs, plain)
-			}
-			checked++
-		}
-	}
-	if checked == 0 {
-		t.Fatal("no route declares a refusal, so this test read nothing")
-	}
-	patch, _ := documents[apiV1]["/api/v1/issues/{key}"].(map[string]any)["patch"].(map[string]any)
-	conflict, _ := patch["responses"].(map[string]any)["409"].(map[string]any)
-	encoded, err := json.Marshal(conflict)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{openAPISchemaPrefix + "ForeignChildOpenError", plain} {
-		if !strings.Contains(string(encoded), `"`+want+`"`) {
-			t.Errorf("PATCH /api/v1/issues/{key} answers 409 with %s, which does not name %s", encoded, want)
-		}
+		})
 	}
 }
 
@@ -694,4 +690,194 @@ func TestALaterRootRefersToWhatAnEarlierRootDeclared(t *testing.T) {
 			t.Errorf("the two roots reflected by one emitter declare %v, want what each declares alone: %v", both, apart)
 		}
 	})
+}
+
+func TestInvocationRefusalSchemasAcceptStepsOnlyOnV2KeyedWrites(t *testing.T) {
+	t.Parallel()
+	for _, version := range openAPIVersions {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			raw := renderOpenAPI(t, version)
+			read, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			document := read.(map[string]any)
+			t.Run("request_headers", func(t *testing.T) {
+				testInvocationRequestHeaders(t, version, document)
+			})
+			if version == apiV1 {
+				read, err := jsonschema.UnmarshalJSON(bytes.NewReader(committedOpenAPIOf(t, apiV1)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				committed := read.(map[string]any)
+				if !reflect.DeepEqual(document["paths"], committed["paths"]) ||
+					!reflect.DeepEqual(document["components"], committed["components"]) {
+					t.Error("invocation refusal schemas changed the v1 contract")
+				}
+				return
+			}
+			compiler := jsonschema.NewCompiler()
+			compiler.DefaultDraft(jsonschema.Draft2020)
+			location := fmt.Sprintf("https://example.com/dispatch-v%d.json", version)
+			if err := compiler.AddResource(location, document); err != nil {
+				t.Fatal(err)
+			}
+			contract := &tourContract{location: location, document: document, compiler: compiler, compiled: map[string]*jsonschema.Schema{}}
+			prefix := versionPrefix(version)
+			for _, row := range []struct {
+				path, method, status, body string
+				keyed                      bool
+			}{
+				{prefix + "/issues/{key}/comments", "post", "default", `{"code":"NOT_AUTHOR","error":"refused"}`, true},
+				{prefix + "/issues/{key}/comments", "post", "400", `{"code":"QUERY_KEY_UNKNOWN","error":"refused","key":"unknown","declared":[]}`, true},
+				{prefix + "/issues/{key}", "patch", "409", `{"code":"PARENT_STATUS_CONFLICT","error":"refused","issues":[],"changed":[]}`, true},
+				{prefix + "/issues/{key}", "get", "default", `{"code":"ISSUE_NOT_FOUND","error":"refused"}`, false},
+			} {
+				schema := contract.schemaAt(t, "paths", row.path, row.method, "responses", row.status, "content", "application/json", "schema")
+				var body map[string]any
+				if err := json.Unmarshal([]byte(row.body), &body); err != nil {
+					t.Fatal(err)
+				}
+				if err := schema.Validate(body); err != nil {
+					t.Fatalf("%s %s %s without steps: %v", row.method, row.path, row.status, err)
+				}
+				body["steps"] = []any{map[string]any{"key": "note", "state": "answered", "status": float64(201)}}
+				err := schema.Validate(body)
+				if row.keyed {
+					if err != nil {
+						t.Errorf("%s %s %s rejects durable steps: %v", row.method, row.path, row.status, err)
+					}
+					body["steps"] = []any{map[string]any{"key": "note", "state": "recovered", "status": nil}}
+					if err := schema.Validate(body); err != nil {
+						t.Errorf("%s %s rejects a nullable stored status: %v", row.method, row.path, err)
+					}
+					body["steps"] = []any{map[string]any{"key": "note", "state": "answered", "status": float64(201), "response": "private"}}
+					if err := schema.Validate(body); err == nil {
+						t.Errorf("%s %s accepts private step members", row.method, row.path)
+					}
+					body["steps"] = nil
+					if err := schema.Validate(body); err == nil {
+						t.Errorf("%s %s accepts null steps rather than an array", row.method, row.path)
+					}
+					delete(body, "steps")
+					body["unexpected"] = true
+					if err := schema.Validate(body); err == nil {
+						t.Errorf("%s %s no longer closes its refusal object", row.method, row.path)
+					}
+				} else if err == nil {
+					t.Errorf("%s %s gained invocation steps on a read", row.method, row.path)
+				}
+			}
+		})
+	}
+}
+
+func testInvocationRequestHeaders(t *testing.T, version apiVersion, document map[string]any) {
+	t.Helper()
+	names := []string{
+		contracts.IdempotencyKeyHeader,
+		contracts.DispatchInvocationIDHeader,
+		contracts.DispatchInvocationDigestHeader,
+	}
+	for _, route := range openAPIRoutes(version) {
+		operation := openAPIAt(document, "paths", route.Pattern, strings.ToLower(route.Method))
+		parameters, _ := operation["parameters"].([]any)
+		headers := map[string]map[string]any{}
+		for _, raw := range parameters {
+			parameter := raw.(map[string]any)
+			name, _ := parameter["name"].(string)
+			if !slices.Contains(names, name) {
+				continue
+			}
+			if parameter["in"] != "header" {
+				t.Errorf("%s %s declares %s outside the headers", route.Method, route.Pattern, name)
+			}
+			if headers[name] != nil {
+				t.Errorf("%s %s declares %s twice", route.Method, route.Pattern, name)
+			}
+			headers[name] = parameter
+		}
+		for _, name := range names {
+			parameter, present := headers[name]
+			want := version == apiV2 && keyedMethod(route)
+			if present != want {
+				t.Errorf("%s %s declares %s: %t, want %t", route.Method, route.Pattern, name, present, want)
+			}
+			if present && parameter["required"] == true {
+				t.Errorf("%s %s requires the optional %s header", route.Method, route.Pattern, name)
+			}
+		}
+	}
+	if version != apiV2 {
+		return
+	}
+	operation := openAPIAt(document, "paths", "/api/v2/issues/{key}/comments", "post")
+	parameters, _ := operation["parameters"].([]any)
+	for _, row := range []struct {
+		name    string
+		valid   []string
+		invalid []string
+	}{
+		{
+			name:  contracts.IdempotencyKeyHeader,
+			valid: []string{"a", "Step-1:._9", `"Step-1:._9"`, strings.Repeat("k", 128), `"` + strings.Repeat("k", 128) + `"`, " \t\"step\"\t "},
+			invalid: []string{
+				"", `""`, `"step`, `step"`, `"step\"key"`, `"step\\key"`, "step/key", "step key",
+				"step,other", `"step";p=1`, "étape", strings.Repeat("k", 129), `"` + strings.Repeat("k", 129) + `"`, "step\n",
+			},
+		},
+		{
+			name:  contracts.DispatchInvocationIDHeader,
+			valid: []string{"a", "Invocation-1:._9", strings.Repeat("i", 128)},
+			invalid: []string{
+				"", `"invocation"`, " invocation", "invocation ", "invocation/step", "invocation,other",
+				"invocation;v=1", "invocation\t", "invocation\n", "invocación", strings.Repeat("i", 129),
+			},
+		},
+		{
+			name:  contracts.DispatchInvocationDigestHeader,
+			valid: []string{strings.Repeat("0", 64), strings.Repeat("abcdef", 10) + "abcd", strings.Repeat("ABCDEF", 10) + "ABCD", strings.Repeat("aB09", 16)},
+			invalid: []string{
+				"", strings.Repeat("a", 63), strings.Repeat("a", 65), strings.Repeat("g", 64),
+				" " + strings.Repeat("a", 64), `"` + strings.Repeat("a", 64) + `"`, strings.Repeat("é", 64), strings.Repeat("a", 64) + "\n",
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var schema map[string]any
+			for _, raw := range parameters {
+				parameter := raw.(map[string]any)
+				if parameter["name"] == row.name && parameter["in"] == "header" {
+					schema, _ = parameter["schema"].(map[string]any)
+				}
+			}
+			if schema == nil {
+				t.Fatalf("POST /api/v2/issues/{key}/comments declares no %s header schema", row.name)
+			}
+			compiler := jsonschema.NewCompiler()
+			compiler.DefaultDraft(jsonschema.Draft2020)
+			const location = "https://example.com/header.json"
+			if err := compiler.AddResource(location, schema); err != nil {
+				t.Fatal(err)
+			}
+			compiled, err := compiler.Compile(location)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, value := range row.valid {
+				if err := compiled.Validate(value); err != nil {
+					t.Errorf("%s rejects valid value %q: %v", row.name, value, err)
+				}
+			}
+			for _, value := range row.invalid {
+				if err := compiled.Validate(value); err == nil {
+					t.Errorf("%s accepts malformed value %q", row.name, value)
+				}
+			}
+			if err := compiled.Validate(float64(1)); err == nil {
+				t.Errorf("%s accepts a number instead of header text", row.name)
+			}
+		})
+	}
 }

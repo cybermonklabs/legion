@@ -5,11 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -258,4 +264,446 @@ func TestAWriteAfterItsTransactionStoredTheRoomsLingeringUpdateForksTheRoom(t *t
 	if _, err := readAnchored(tree, MarkComment, markID); err != nil {
 		t.Fatalf("the stored document does not hold the comment's mark on the browser's words: %v", err)
 	}
+}
+
+func TestJoinedClosePreparationRollsBackWithoutPublishing(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Context.\n")
+	settleCurrentGeneration(t, service, artifactID)
+	author := model.Actor{Kind: "user", ID: "pending-author"}
+	editAsBrowserPeer(t, service, artifactID, 1, author,
+		appendBlockWithCraftedID(t, ":::ask{urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n", "bad\x00id"))
+	waitForLandedAppends(t, service, artifactID)
+	before := liveTree(t, service, artifactID)
+	version := latestVersionNumber(t, service, artifactID)
+	event := latestEventID(t, service.store)
+	tx, ledger := joinProbe(t, service)
+	ctx := ledger.ReadContext(context.Background())
+	projected, err := service.PrepareIssueClose(ctx, "DOC-1", nil)
+	if err != nil {
+		t.Fatalf("prepare pending document work: %v", err)
+	}
+	if len(projected) != 1 || projected[0].Question != "Ship it?" || !projected[0].Author.SameAs(author) {
+		t.Fatalf("projected asks = %+v, want the original author's pending ask", projected)
+	}
+	if assigned := transactionHasWriteID(t, tx); assigned {
+		t.Fatal("close preparation assigned a write transaction id")
+	}
+	if !liveTree(t, service, artifactID).EqualWithBlockIDs(before) || asksOn(t, service, artifactID) != 0 || latestVersionNumber(t, service, artifactID) != version || latestEventID(t, service.store) != event {
+		t.Fatal("close preparation changed the live document, asks, versions or events before commit")
+	}
+	refused := errors.New("refuse after close preparation")
+	if err := ledger.Queue(func(*store.WriteBatch) error { return refused }); err != nil {
+		t.Fatalf("queue a late refusal: %v", err)
+	}
+	if err := ledger.Commit(context.Background()); !errors.Is(err, refused) {
+		t.Fatalf("commit = %v, want the late refusal", err)
+	}
+	if !liveTree(t, service, artifactID).EqualWithBlockIDs(before) || asksOn(t, service, artifactID) != 0 || latestVersionNumber(t, service, artifactID) != version || latestEventID(t, service.store) != event {
+		t.Fatal("rollback left close-generated document, ask, version or event changes")
+	}
+}
+
+func TestJoinedClosePreparationIndexesAnUnchangedPendingAskWithoutAVersion(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, ":::ask{#pending-close urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n")
+	snapshotAndCommitVersion(t, service, artifactID, model.Actor{Kind: "user", ID: "seed"})
+	version := latestVersionNumber(t, service, artifactID)
+	_, _, beforeAuthors := latestDocumentVersion(t, service.store, artifactID)
+	_, ledger := joinProbe(t, service)
+	projected, err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil)
+	if err != nil {
+		t.Fatalf("prepare the pending ask: %v", err)
+	}
+	if len(projected) != 1 || !projected[0].Author.SameAs(model.Actor{Kind: "user", ID: "seed"}) {
+		t.Fatalf("projected asks = %+v, want the seeder's pending ask", projected)
+	}
+	if err := ledger.Commit(context.Background()); err != nil {
+		t.Fatalf("commit preparation: %v", err)
+	}
+	after, _, authors := latestDocumentVersion(t, service.store, artifactID)
+	if after != version || !reflect.DeepEqual(authors, beforeAuthors) {
+		t.Fatalf("preparation changed version %d to %d or authors %+v to %+v", version, after, beforeAuthors, authors)
+	}
+	requireNoRecordedAskAuthors(t, service.store, artifactID)
+	if rows := askRowsOn(t, service, artifactID); len(rows) != 1 || rows[0].ID != projected[0].ID {
+		t.Fatalf("committed asks = %+v, want projected ask %s", rows, projected[0].ID)
+	}
+	if projected[0].OpenedEventID == nil || *projected[0].OpenedEventID <= 0 {
+		t.Fatalf("the projected ask lost its attributed opening identity after commit: %+v", projected[0])
+	}
+}
+
+func transactionHasWriteID(t *testing.T, tx pgx.Tx) bool {
+	t.Helper()
+	var assigned bool
+	if err := tx.QueryRow(context.Background(), `select pg_current_xact_id_if_assigned() is not null`).Scan(&assigned); err != nil {
+		t.Fatalf("read the preparation transaction's id: %v", err)
+	}
+	return assigned
+}
+
+func TestJoinedClosePreparationReturnsChangedAndRetractedAsks(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, ":::ask{#kept urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n\n:::ask{#gone urgency=\"med\" multiple=\"false\"}\nKeep this?\n:::\n")
+	settleCurrentGeneration(t, service, artifactID)
+	kept := blockAskOn(t, service, artifactID, "kept")
+	gone := blockAskOn(t, service, artifactID, "gone")
+	author := model.Actor{Kind: "user", ID: "pending-author"}
+	editAsBrowserPeer(t, service, artifactID, 1, author, func(tree *pmdoc.Node) *pmdoc.Node {
+		tree = replaceRun("Ship it?", "Ship it tomorrow?")(tree)
+		return removeBlockWithID("gone")(tree)
+	})
+	waitForLandedAppends(t, service, artifactID)
+	_, ledger := joinProbe(t, service)
+	projected, err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil)
+	if err != nil {
+		t.Fatalf("prepare rewording and retraction: %v", err)
+	}
+	rows := asksByID(projected)
+	if row, found := rows[kept.ID]; !found || row.Question != "Ship it tomorrow?" || row.BlockArtifactID == nil || *row.BlockArtifactID != artifactID || !row.Author.SameAs(kept.Author) {
+		t.Fatalf("projected rewording = %+v, want the complete changed original row", rows[kept.ID])
+	}
+	if row, found := rows[gone.ID]; !found || !settlementRetracted(row) || row.BlockArtifactID == nil || *row.BlockArtifactID != artifactID {
+		t.Fatalf("projected removed ask = %+v, want its complete retracted row", rows[gone.ID])
+	}
+	if err := ledger.Commit(context.Background()); err != nil {
+		t.Fatalf("commit rewording and retraction: %v", err)
+	}
+	if rows := askRowsOn(t, service, artifactID); len(rows) != 2 {
+		t.Fatalf("stored asks = %+v, want the existing two identities", rows)
+	}
+}
+
+func TestJoinedClosePreparationMatchesPendingSiblingDocuments(t *testing.T) {
+	t.Parallel()
+	service, first := newTestService(t)
+	service.settle = time.Hour
+	second := createIssueDocument(t, service.store, 1, "# Sibling")
+	const pending = ":::ask{#same-pending urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
+	seedServiceText(t, service, first, pending)
+	seedServiceText(t, service, second, pending)
+	_, ledger := joinProbe(t, service)
+	projected, err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil)
+	if err != nil {
+		t.Fatalf("prepare pending sibling documents: %v", err)
+	}
+	if len(projected) != 1 || projected[0].BlockArtifactID == nil {
+		t.Fatalf("projected asks = %+v, want one shared pending ask", projected)
+	}
+	if err := ledger.Commit(context.Background()); err != nil {
+		t.Fatalf("commit pending sibling documents: %v", err)
+	}
+	if count := asksOn(t, service, first) + asksOn(t, service, second); count != 1 {
+		t.Fatalf("the sibling documents opened %d asks, want one", count)
+	}
+	copied := second
+	if *projected[0].BlockArtifactID == second {
+		copied = first
+	}
+	blocks := liveTree(t, service, copied)
+	found := false
+	pmdoc.Walk(blocks, func(node *pmdoc.Node) bool {
+		if node.ID() == "same-pending" {
+			id, _ := pmdoc.AskOf(node).CopiedFrom()
+			found = id == projected[0].ID
+		}
+		return true
+	})
+	if !found {
+		t.Fatalf("the sibling copy does not name the shared ask %s", projected[0].ID)
+	}
+}
+
+func TestJoinedClosePreparationDefersOnlyTheExactFailedSnapshot(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Context.\n")
+	corruptStoredHistory(t, service.store, artifactID)
+	prepare := func(deferred []CloseSnapshot) ([]model.Ask, error) {
+		tx, ledger := joinProbe(t, service)
+		rows, err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", deferred)
+		_ = tx.Rollback(context.Background())
+		ledger.Discard()
+		return rows, err
+	}
+	_, err := prepare(nil)
+	var failed *ClosePreparationError
+	if !errors.As(err, &failed) || failed.Snapshot.DocumentID() != artifactID || !errors.Is(err, ErrDocumentUnloadable) {
+		t.Fatalf("prepare corrupted history = %v, want a typed failure for this document snapshot", err)
+	}
+	token := failed.Snapshot
+	if _, err := prepare([]CloseSnapshot{token}); err != nil {
+		t.Fatalf("defer the unchanged failed snapshot: %v", err)
+	}
+	if _, err := service.store.Pool.Exec(context.Background(), `update doc_updates set update = decode('deadbeefff', 'hex') where artifact_id = $1`, artifactID); err != nil {
+		t.Fatalf("change the failed history in place: %v", err)
+	}
+	_, err = prepare([]CloseSnapshot{token})
+	failed = nil
+	if !errors.As(err, &failed) || failed.Snapshot == token {
+		t.Fatalf("prepare changed corrupted history = %v, want a new failure snapshot", err)
+	}
+}
+
+func TestJoinedClosePreparationRequiresAJoinedLedger(t *testing.T) {
+	t.Parallel()
+	service, _ := newTestService(t)
+	if _, err := service.PrepareIssueClose(context.Background(), "DOC-1", nil); !errors.Is(err, errUnjoined) {
+		t.Fatalf("prepare outside the owner's ledger = %v, want errUnjoined", err)
+	}
+}
+
+func TestJoinedClosePreparationConsumesAskAuthorsOnlyWhenCommitLands(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Context.\n")
+	settleCurrentGeneration(t, service, artifactID)
+	author := model.Actor{Kind: "user", ID: "pending-author"}
+	editAsBrowserPeer(t, service, artifactID, 1, author,
+		appendBlocks(t, ":::ask{#commit-credit urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n"))
+	waitForLandedAppends(t, service, artifactID)
+	state := service.lockState(artifactID)
+	source, held := state.askAuthors["commit-credit"]
+	service.unlockState(artifactID, state)
+	if !held || !source.SameAs(author) {
+		t.Fatalf("the pending block's in-memory author = %+v, %t, want its typist", source, held)
+	}
+	ctx := context.Background()
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin preparation: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	var beforeHeld, afterHeld bool
+	joined, ledger := service.Join(ctx, tx)
+	defer ledger.Discard()
+	if _, err := service.PrepareIssueClose(joined, "DOC-1", nil); err != nil {
+		t.Fatalf("prepare the pending ask: %v", err)
+	}
+	state.mu.Lock()
+	_, beforeHeld = state.askAuthors["commit-credit"]
+	state.mu.Unlock()
+	if !beforeHeld {
+		t.Fatal("preparation consumed the ask's author before commit")
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatalf("commit preparation: %v", err)
+	}
+	state.mu.Lock()
+	_, afterHeld = state.askAuthors["commit-credit"]
+	state.mu.Unlock()
+	if afterHeld {
+		t.Fatal("committed preparation left the indexed ask's author pending")
+	}
+	if ask := blockAskOn(t, service, artifactID, "commit-credit"); !ask.Author.SameAs(author) {
+		t.Fatalf("the indexed ask credits %+v, want %+v", ask.Author, author)
+	}
+}
+
+func TestJoinedClosePreparationKeepsALaterBrowserEditOutsideItsSnapshot(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Context.\n")
+	settleCurrentGeneration(t, service, artifactID)
+	first := model.Actor{Kind: "user", ID: "first-author"}
+	later := model.Actor{Kind: "user", ID: "later-author"}
+	editAsBrowserPeer(t, service, artifactID, 1, first,
+		appendBlocks(t, ":::ask{#first-close urgency=\"med\" multiple=\"false\"}\nFirst question?\n:::\n"))
+	waitForLandedAppends(t, service, artifactID)
+	inserted := false
+	service.afterForkRead = func(room string) {
+		if room != artifactID || inserted {
+			return
+		}
+		inserted = true
+		service.addConnection(artifactID, 2, later)
+		editAsPeer(t, service, artifactID,
+			appendBlocks(t, ":::ask{#later-close urgency=\"med\" multiple=\"false\"}\nLater question?\n:::\n"))
+		service.removeConnection(artifactID, 2)
+	}
+	_, ledger := joinProbe(t, service)
+	projected, err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil)
+	service.afterForkRead = nil
+	if err != nil {
+		t.Fatalf("prepare while a later edit reaches the room: %v", err)
+	}
+	if !inserted || len(projected) != 1 || projected[0].Question != "First question?" || !projected[0].Author.SameAs(first) {
+		t.Fatalf("projected snapshot = %+v (later edit inserted %t), want the first author's question alone", projected, inserted)
+	}
+	if err := ledger.Commit(context.Background()); err != nil {
+		t.Fatalf("commit the captured snapshot: %v", err)
+	}
+	_, markdown, authors := latestDocumentVersion(t, service.store, artifactID)
+	if strings.Contains(markdown, "Later question?") || slices.ContainsFunc(authors, later.SameAs) {
+		t.Fatalf("the captured version includes the later edit or its credit: %q %+v", markdown, authors)
+	}
+	settleCurrentGeneration(t, service, artifactID)
+	if ask := blockAskOn(t, service, artifactID, "later-close"); !ask.Author.SameAs(later) {
+		t.Fatalf("the later question credits %+v, want %+v", ask.Author, later)
+	}
+}
+
+func TestJoinedClosePreparationKeepsTheAskAuthorFromAnotherProcess(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	author := model.Actor{Kind: "user", ID: "original-typist"}
+	editAsBrowserPeer(t, pair.taskA, pair.artifactID, 1, author,
+		appendBlocks(t, ":::ask{#other-process-close urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"))
+	waitForLandedAppends(t, pair.taskA, pair.artifactID)
+	makeAliceTheLatestEditSource(t, pair.taskA, pair.artifactID)
+	_, ledger := joinProbe(t, pair.taskB)
+	projected, err := pair.taskB.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil)
+	if err != nil {
+		t.Fatalf("prepare another process's pending edits: %v", err)
+	}
+	if len(projected) != 1 || !projected[0].Author.SameAs(author) {
+		t.Fatalf("projected asks = %+v, want the original typist rather than the latest editor", projected)
+	}
+	if err := ledger.Commit(context.Background()); err != nil {
+		t.Fatalf("commit preparation on the second process: %v", err)
+	}
+	if ask := blockAskOn(t, pair.taskB, pair.artifactID, "other-process-close"); !ask.Author.SameAs(author) {
+		t.Fatalf("committed ask author = %+v, want %+v", ask.Author, author)
+	}
+}
+
+func TestJoinedClosePreparationCreditsARepeatedIDBeforeWithdrawal(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Context.\n\n"+regionBlock)
+	settleCurrentGeneration(t, service, artifactID)
+	original := blockAskOn(t, service, artifactID, "region")
+	author := model.Actor{Kind: "user", ID: "pasting-author"}
+	editAsBrowserPeer(t, service, artifactID, 1, author, appendBlocks(t, regionBlock))
+	waitForLandedAppends(t, service, artifactID)
+	_, ledger := joinProbe(t, service)
+	ctx := ledger.ReadContext(context.Background())
+	projected, err := service.PrepareIssueClose(ctx, "DOC-1", nil)
+	if err != nil {
+		t.Fatalf("prepare the repeated ask id: %v", err)
+	}
+	if len(projected) != 1 || projected[0].ID == original.ID || projected[0].BlockID == nil || *projected[0].BlockID == "region" || !projected[0].Author.SameAs(author) {
+		t.Fatalf("projected repeated block = %+v, want a freshly identified ask credited to its paster", projected)
+	}
+	closer := model.Actor{Kind: "user", ID: "closer"}
+	shown := []model.Ask{original, projected[0]}
+	for index := range shown {
+		shown[index].State = "resolved"
+	}
+	if _, err := service.WriteIssueAskStates(ctx, "DOC-1", shown, closer, false); err != nil {
+		t.Fatalf("prepare both block withdrawals: %v", err)
+	}
+	for _, ask := range []model.Ask{original, projected[0]} {
+		if _, err := WriteAskResolution(ctx, ledger.tx, ask, model.AskResolutionWithdrawn, "Issue closed.", closer, nil); err != nil {
+			t.Fatalf("queue a block withdrawal: %v", err)
+		}
+	}
+	if err := ledger.Commit(context.Background()); err != nil {
+		t.Fatalf("commit both withdrawals: %v", err)
+	}
+	asks := askRowsOn(t, service, artifactID)
+	if len(asks) != 2 {
+		t.Fatalf("stored asks = %+v, want the original and the pasted block", asks)
+	}
+	for _, ask := range asks {
+		if !closeWithdrawn(ask) || ask.Author.SameAs(closer) {
+			t.Fatalf("stored ask = %+v, want a withdrawal retaining its original author", ask)
+		}
+	}
+}
+
+func TestJoinedClosePreparationRollsBackAfterReadBackFails(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Context.\n")
+	settleCurrentGeneration(t, service, artifactID)
+	author := model.Actor{Kind: "user", ID: "pending-author"}
+	editAsBrowserPeer(t, service, artifactID, 1, author,
+		appendBlockWithCraftedID(t, ":::ask{urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n", "bad\x00id"))
+	waitForLandedAppends(t, service, artifactID)
+	before := liveTree(t, service, artifactID)
+	version := latestVersionNumber(t, service, artifactID)
+	event := latestEventID(t, service.store)
+	_, ledger := joinProbe(t, service)
+	projected, err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil)
+	if err != nil {
+		t.Fatalf("prepare pending document work: %v", err)
+	}
+	refused := errors.New("read-back failed")
+	if err := ledger.CommitReading(context.Background(), func(ctx context.Context, tx pgx.Tx) error {
+		var count int
+		if err := tx.QueryRow(ctx, `select count(*) from asks where id = $1`, projected[0].ID).Scan(&count); err != nil {
+			return err
+		}
+		if count != 1 {
+			t.Errorf("read-back saw %d pending ask rows, want one after the batch", count)
+		}
+		return refused
+	}); !errors.Is(err, refused) {
+		t.Fatalf("commit = %v, want the read-back failure", err)
+	}
+	if !liveTree(t, service, artifactID).EqualWithBlockIDs(before) || asksOn(t, service, artifactID) != 0 || latestVersionNumber(t, service, artifactID) != version || latestEventID(t, service.store) != event {
+		t.Fatal("read-back failure left close-generated document, ask, version or event changes")
+	}
+}
+
+func TestJoinedClosePreparationExposesItsProjectedDocumentWithoutAVersion(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, ":::ask{#projected-close urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n")
+	snapshotAndCommitVersion(t, service, artifactID, model.Actor{Kind: "user", ID: "seed"})
+	version := latestVersionNumber(t, service, artifactID)
+	_, ledger := joinProbe(t, service)
+	if _, _, prepared := ledger.PreparedDocumentMarkdown(artifactID); prepared {
+		t.Fatal("the ledger reports an untouched document as prepared")
+	}
+	if _, err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil); err != nil {
+		t.Fatalf("prepare the pending ask: %v", err)
+	}
+	markdown, number, prepared := ledger.PreparedDocumentMarkdown(artifactID)
+	if !prepared || number != version || !strings.Contains(markdown, "Ship it?") {
+		t.Fatalf("prepared rendering = %q, version %d, prepared %t; want current version %d with its question", markdown, number, prepared, version)
+	}
+	ledger.Discard()
+	if _, _, prepared := ledger.PreparedDocumentMarkdown(artifactID); prepared {
+		t.Fatal("a discarded ledger still exposes its projected document")
+	}
+}
+
+func TestJoinedClosePreparationPreservesRendererEquivalentApproval(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, looseList)
+	settleCurrentGeneration(t, service, artifactID)
+	approved := respellLatestVersion(t, service.store, artifactID, respelledLooseList, pmdoc.RendererVersion-1)
+	approveStoredVersion(t, service.store, artifactID, approved, "alice")
+	typeAndUndo(t, service, artifactID)
+	_, ledger := joinProbe(t, service)
+	if _, err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil); err != nil {
+		t.Fatalf("prepare the renderer-equivalent document: %v", err)
+	}
+	if err := ledger.Commit(context.Background()); err != nil {
+		t.Fatalf("commit renderer-equivalent preparation: %v", err)
+	}
+	if latest := latestVersionNumber(t, service, artifactID); latest != approved {
+		t.Fatalf("preparation wrote version %d past approved version %d for equivalent content", latest, approved)
+	}
+	if stored := latestVersionMarkdown(t, service, artifactID); stored != respelledLooseList {
+		t.Fatalf("preparation rewrote equivalent stored bytes %q", stored)
+	}
+	requireApprovedAt(t, service, artifactID, approved)
 }

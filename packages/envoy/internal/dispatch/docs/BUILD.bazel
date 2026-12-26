@@ -36,6 +36,7 @@ go_library(
         "caller_content.go",
         "check_branches.go",
         "ci_check.go",
+        "close_prepare.go",
         "closed_version_blocks.go",
         "compaction.go",
         "compaction_queue.go",

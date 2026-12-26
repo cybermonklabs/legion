@@ -68,6 +68,9 @@ func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries fun
 	if err := sweepRequestKeys(ctx, pool); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)
 	}
+	if err := sweepRequestInvocations(ctx, pool); err != nil {
+		slog.Warn("dispatch: invocation sweep failed", "error", err)
+	}
 	if _, err := dpopreplay.NewDPoPProofs(pool).Sweep(ctx); err != nil {
 		slog.Warn("dispatch: DPoP proof sweep failed", "error", err)
 	}

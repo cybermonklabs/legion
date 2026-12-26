@@ -753,9 +753,17 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"source_kind": "'issue'", "source_issue_key": "(select max(key) from issues)", "outcome": "'not_made'", "reason": "'blank_text'"},
 		},
 	},
+	"request_invocation_steps": {
+		meets: "the generation and physical-key foreign keys share login, supplied by both parents as seed-invocation-owner",
+		rows:  []map[string]string{{}, {}},
+	},
+	"request_invocations": {
+		meets: "the generation foreign key's login matches the request_keys parent of request_invocation_steps",
+		rows:  []map[string]string{{"login": "'seed-invocation-owner'"}, {"login": "'seed-invocation-owner'"}},
+	},
 	"request_keys": {
-		meets: "request_keys_check, a finished request holds no lease, and an unfinished one holds no response (request_keys_check1)",
-		rows:  []map[string]string{{"leased_at": "null"}, {}},
+		meets: "request_keys_check, a finished request holds no lease, and an unfinished one holds no response (request_keys_check1); login matches the invocation-step generation parent",
+		rows:  []map[string]string{{"login": "'seed-invocation-owner'", "leased_at": "null"}, {"login": "'seed-invocation-owner'"}},
 	},
 	"route_roster": {
 		meets: "route_roster_id_check, one row; route_roster_session_projects_sync reads its sessions as an array",

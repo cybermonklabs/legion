@@ -1,0 +1,32 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "issues": {
+      "items": {
+        "$ref": "#/components/schemas/ForeignChildOpen"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "steps": {
+      "items": {
+        "$ref": "#/components/schemas/Step"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "code",
+    "error",
+    "issues"
+  ],
+  "type": "object"
+}

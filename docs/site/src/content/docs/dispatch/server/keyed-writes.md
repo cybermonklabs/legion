@@ -15,9 +15,13 @@ The privacy acknowledgement also runs unkeyed: a retry must check whether the pr
 A `/api/v2` `PUT` whose whole body equals the object's present state and fields, sent by the caller the object records as having set them (anyone, for an object that records no setter; for a credential request, a caller the broker would let decide it, `record.MayDecide`), answers `200` with the object and writes nothing (`putChangesNothing`), and it is held first to the scopes and authorities the write it stands in for needs, so a caller the write would not let write is refused as the write refuses it;
 a `/api/v2` `PUT` answers `200` with the object, the follower `PUT` included, which `/api/v1` answers `204`.
 The fingerprint holds the route's pattern, so one key sent to a `/api/v1` route and then to its `/api/v2` route is two requests under one key, `422 KEY_REUSED`.
-A key is 1 to 128 letters, digits, `.`, `_`, `:` and `-`, bare or double-quoted, and belongs to the caller who sent it, in the owner `requestKeyLogin` ([`request_keys.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/request_keys.go)) names for that caller:
+A key is 1 to 128 letters, digits, `.`, `_`, `:` and `-`.
+On `/api/v2` it is a bare token or an RFC 9651 String in double quotes; escapes, lists, parameters and duplicate values are `400 KEY_INVALID`.
+Quoted and bare spellings address the same key, but each keyed answer echoes the spelling of its current request.
+`/api/v1` keeps its existing quote and whitespace normalization.
+The key belongs to the caller who sent it, in the owner `requestKeyLogin` ([`request_keys.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/request_keys.go)) names for that caller:
 for example a person's canonical login, from the dashboard or through a personal token, or a results token's CI job run (`ci-run:<repository>#<check run>`, since the person its result entry names sent nothing).
-Dispatch keeps each key's answer for 24 hours (`request_keys`, migration `0137`); the [maintenance sweep](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/maintenance.go) deletes older rows.
+Dispatch keeps each plain key's answer for 24 hours (`request_keys`); the [maintenance sweep](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/maintenance.go) deletes older rows.
 
 For an array or bodiless success, `Prefer: return=representation; include="dispatch-recipients"` asks this build for an object whose `value` is the original answer and whose `write_recipients` names its audience.
 A negotiated `204` becomes `200` with `value: null`.
@@ -168,6 +172,15 @@ It starts no new definition or use, but can resume an unfinished model call if i
 A status change (`POST /api/v1/issues/{key}/status-change`) keeps a recovery point beside its key as well (see the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 The recovery point and [`status_change.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/status_change.go) determine what a repeat writes and returns.
 
+`PUT /api/v2/issues/{key}/state` takes a `state` arm for each issue status, an optional `reason`, and the existing `expected_sequence`, `include_children`, `unlink_children`, `include_parent`, `dry_run` and `actor` options.
+It commits the complete status plan, the caller's untargeted reason message, pending decision-block work and its completed recovery point together.
+A refusal leaves all of them unchanged.
+Its answer is `{issue, changed}`, with no reason-message body.
+A replay returns that completed answer and resumes only owed postcommit work; it never posts another reason.
+A PUT of the current state by its latest status setter writes nothing, including its reason, unless the options change another issue.
+Reasoned status events carry `reason`; a reasoned close retains `issue.closed` and adds an `issue.updated` snapshot with `changed: []`, not another status move.
+The legacy status-change route and status-bearing PATCH retain their existing transaction and recovery behavior.
+
 A delivery a dead process left owed is made whether anyone asks again or not.
 Every write that delivers to sessions claims each attempt before its send and settles it after, on a context its client's cancellation does not reach.
 The maintenance loop's pass, once a minute, first settles `failed`, with its receipt, every owed attempt nothing can send:
@@ -205,3 +218,33 @@ An echoed 401 is not final, 408 and 429 are retried, and `409 KEY_IN_FLIGHT` lea
 Dropping or changing the echo turns an otherwise final refusal back into an unsettled write.
 It also reads the echo to judge a 2xx: a 2xx without exactly the write's key is something in Dispatch's place, so a change that drops the echo from a 2xx turns every write's success into an unsettled write.
 
+## Named invocations
+
+A keyed `/api/v2` write with `Dispatch-Invocation-Id` and `Dispatch-Invocation-Digest` names one step of an invocation.
+Its `Idempotency-Key` is a logical step key, separate from the owner's plain keys.
+Both invocation headers must be present exactly once together with a valid step key.
+The invocation id uses the key alphabet above and is opaque and case-sensitive, even when it looks like a UUID.
+The digest is exactly 64 ASCII hexadecimal characters, preserved and compared byte-for-byte, including case.
+The first step binds the id to that digest; a different digest is `422 KEY_REUSED` and runs nothing.
+Every step uses the ordinary keyed layer's replay, refusal, lease, commit-mark and recovery rules.
+
+The invocation and all its steps have one logical deadline, 24 hours after the first binding.
+Reusing an expired id creates a new generation that cannot reach an earlier generation's keys.
+Physical key rows retain their own creation times so a late admitted handler and its owed delivery can finish after logical expiry.
+The existing maintenance pass removes expired metadata without deleting those physically fresh rows.
+Clients never send or receive the physical storage address.
+
+`GET /api/v2/me/invocations/{id}` reads only the authenticated key owner's invocation and writes nothing.
+It returns `{id, digest, steps}`; an absent or expired invocation has `digest: null`.
+Each step is `{key, state, status}`, where `state` is `none`, `in_flight`, `answered`, `committed` or `recovered`, and `status` is the stored HTTP status or null.
+There is no command member, response body or stored header in this projection.
+Repeated `step_key` query values add unsent keys as `none` to the sorted, deduplicated union with all stored steps.
+At most 200 query values may be requested; this bound never truncates stored steps.
+A later invocation refusal includes earlier durable steps in `steps`, including a step that committed before it stored a refusal.
+
+The static `/api/v2` OpenAPI document declares `x-dispatch-invocations: false`.
+`DISPATCH_INVOCATIONS=on` changes the served whole-document declaration to true; unset, empty or `off` leaves it false, and another value refuses startup.
+The setting changes advertising only: this build handles invocation headers while it is off.
+Enable it only after every replica handles invocations.
+A client chooses plain or invocation mode before its first write and keeps that mode for the entire call, including retries across builds.
+Once clients use invocation mode, the deployment's rollback floor must exclude builds that ignore the invocation headers.

@@ -2,8 +2,11 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -48,6 +51,43 @@ func (s *server) prepareWithdrawal(ctx context.Context, tx pgx.Tx, issueKey stri
 	open, shown, err := s.readOpenIssueAsks(ctx, tx, issueKey)
 	if err != nil {
 		return withdrawal{}, err
+	}
+	if _, err := s.deps.Docs.WriteIssueAskStates(ctx, issueKey, shown, actor, false); err != nil {
+		return withdrawal{}, err
+	}
+	return planWithdrawal(ctx, tx, issueKey, open, actor)
+}
+
+func (s *server) prepareProjectedWithdrawal(
+	ctx context.Context, tx pgx.Tx, issueKey string, actor model.Actor, projected []model.Ask,
+) (withdrawal, error) {
+	stored, err := s.readIssueAsksWithScope(ctx, tx, `where a.issue_key = $1 order by a.id`, issueKey)
+	if err != nil {
+		return withdrawal{}, err
+	}
+	byID := make(map[string]askWithScope, len(stored)+len(projected))
+	for _, read := range stored {
+		byID[read.ask.ID] = read
+	}
+	for _, ask := range projected {
+		read := byID[ask.ID]
+		read.ask = ask
+		if ask.BlockArtifactID != nil {
+			read.scope = *ask.BlockArtifactID
+		}
+		byID[ask.ID] = read
+	}
+	open := make([]askWithScope, 0, len(byID))
+	for _, read := range byID {
+		if read.ask.State == "open" {
+			open = append(open, read)
+		}
+	}
+	slices.SortFunc(open, func(a, b askWithScope) int { return strings.Compare(a.ask.ID, b.ask.ID) })
+	shown := make([]model.Ask, len(open))
+	for index, read := range open {
+		shown[index] = read.ask
+		shown[index].State = "resolved"
 	}
 	if _, err := s.deps.Docs.WriteIssueAskStates(ctx, issueKey, shown, actor, false); err != nil {
 		return withdrawal{}, err
@@ -104,11 +144,47 @@ func (s *server) recordWithdrawnAsksTx(ledger *docs.Ledger, issueKey string, pla
 		if err := ledger.Queue(planned.settled[index].Queue); err != nil {
 			return nil, nil, err
 		}
+		needsOpenedID := ask.OpenedEventID == nil || *ask.OpenedEventID == 0
+		if needsOpenedID {
+			ask.OpenedEventID = nil
+		}
 		event, err := s.queueLoggedEvent(ledger, issueOwner(issueKey).event(
 			"ask.resolved", actor, model.NewAskEventPayload(ask, model.ReferenceChanges{}, resolved.scope),
 		), events.ThreadLoginsOf(ask.ID), "", "")
 		if err != nil {
 			return nil, nil, err
+		}
+		if needsOpenedID {
+			resolvedAskID := ask.ID
+			resolvedEvent := event
+			if err := ledger.Queue(func(b *store.WriteBatch) error {
+				b.Queue("stamp queued ask opening identity on withdrawal", `
+					update events set payload = jsonb_set(payload, '{opened_event_id}', to_jsonb(opened.id))
+					from (
+						select id from events
+						where type = 'ask.opened' and payload->>'id' = $1
+						order by id desc limit 1
+					) opened
+					where events.id = `+store.LatestEventID+`
+					returning opened.id
+				`, resolvedAskID).QueryRow(func(row pgx.Row) error {
+					var openedID int64
+					if err := row.Scan(&openedID); err != nil {
+						if errors.Is(err, pgx.ErrNoRows) {
+							return nil
+						}
+						return err
+					}
+					if payload, ok := resolvedEvent.Payload.(model.AskEventPayload); ok {
+						payload.OpenedEventID = &openedID
+						resolvedEvent.Payload = payload
+					}
+					return nil
+				})
+				return nil
+			}); err != nil {
+				return nil, nil, err
+			}
 		}
 		held := planned.held[index]
 		if err := ledger.Queue(func(b *store.WriteBatch) error {

@@ -237,7 +237,22 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 		}
 		var ownerRefusal *apiError
 		if keyed && errors.As(refusal, &ownerRefusal) && ownerRefusal.statusFor(r) < http.StatusInternalServerError {
-			answers, failed := s.lookUpRequestKeyAnswers(r.Context(), w, r, requestKeyLogin(actor, human), requestKey)
+			invocation, err := parseInvocation(r)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			login := requestKeyLogin(actor, human)
+			storageKey, found, err := s.resolveInvocationKey(r.Context(), login, invocation, requestKey.logical)
+			if err != nil {
+				requestKey.echo(w)
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			answers, failed := false, false
+			if found {
+				answers, failed = s.lookUpRequestKeyAnswers(r.Context(), w, r, login, storageKey, requestKey)
+			}
 			if failed {
 				return
 			}

@@ -120,7 +120,7 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the issue message route",
 		file:     "internal/dispatch/api/messages.go",
-		function: "createStoredMessage",
+		function: "prepareStoredMessage",
 		ready:    readyIssueMessage,
 	},
 	{

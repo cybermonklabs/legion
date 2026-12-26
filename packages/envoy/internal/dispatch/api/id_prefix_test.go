@@ -1136,3 +1136,21 @@ func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 		}
 	})
 }
+
+func TestInvocationPathIDIsOpaqueAndCaseSensitive(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestHandlerWithStore(t)
+	issue := createTestIssue(t, handler, "INVID", "Opaque invocation id")
+	const id = "ABCDEFAB-1234-4ABC-8ABC-ABCDEFABCDEF"
+	digest := strings.Repeat("a", 64)
+	first := invocationRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/comments",
+		map[string]any{"body": "The invocation id is not a UUID lookup."}, "alice", id, digest, "note")
+	if first.Code != http.StatusCreated {
+		t.Fatalf("first invocation step: %d %s", first.Code, first.Body)
+	}
+	requireInvocationRead(t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/me/invocations/"+id, nil, "alice"),
+		id, &digest, []string{"note"}, []string{"answered"}, []*int{new(201)})
+	lower := strings.ToLower(id)
+	requireInvocationRead(t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/me/invocations/"+lower, nil, "alice"),
+		lower, nil, []string{}, []string{}, []*int{})
+}

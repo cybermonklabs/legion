@@ -644,6 +644,13 @@ type resultsView struct {
 }
 
 func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader, claims *gateOpenHeads, view resultsView) (issueCheckResults, *comparisonReader, error) {
+	return s.readIssueChecksFrom(ctx, s.deps.Store.Pool, issueKey, at, gate, trees, claims, view, nil)
+}
+
+func (s *server) readIssueChecksFrom(
+	ctx context.Context, q queryer, issueKey, at string, gate *ciGate, trees *displayTreeReader,
+	claims *gateOpenHeads, view resultsView, projection *issueStateVerification,
+) (issueCheckResults, *comparisonReader, error) {
 	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
@@ -653,9 +660,15 @@ func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, g
 	var repo repositoryAnswer
 	var err error
 	if atCut {
-		artifact, held, err = s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
+		artifact, held, err = s.verificationDocument(ctx, q, issueKey, "")
 	} else {
-		artifact, held, repo, err = s.verificationDocumentOfRead(ctx, issueKey)
+		var own repoScan
+		artifact, err = docs.ScanArtifact(q.QueryRow(ctx, verificationDocumentOfReadQuery, issueKey), own.targets()...)
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = nil
+		} else if err == nil {
+			held, repo = true, own.answer(issueKey)
+		}
 	}
 	if err != nil {
 		return issueCheckResults{}, nil, err
@@ -668,16 +681,16 @@ func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, g
 	if atCut {
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
 	} else {
-		checks, err = checkBlocksOf(ctx, s.deps.Store.Pool, s.deps.Docs, artifact, trees)
+		checks, err = preparedCheckBlocks(ctx, q, s.deps.Docs, artifact, trees, projection)
 	}
 	if err != nil {
 		return issueCheckResults{}, nil, err
 	}
-	recorded, err := loadCheckResults(ctx, s.deps.Store.Pool, artifact.ID)
+	recorded, err := loadCheckResults(ctx, q, artifact.ID)
 	if err != nil {
 		return issueCheckResults{}, nil, err
 	}
-	retracted, err := loadCheckResultRetractions(ctx, s.deps.Store.Pool, artifact.ID)
+	retracted, err := loadCheckResultRetractions(ctx, q, artifact.ID)
 	if err != nil {
 		return issueCheckResults{}, nil, err
 	}
@@ -702,6 +715,9 @@ func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, g
 			defer func() { <-s.resultsReads }()
 		}
 		reader = newComparisonReader(ctx, s, at, map[string]repositoryAnswer{issueKey: repo})
+		if err := seedPreparedCheckWords(reader, projection, checks); err != nil {
+			return issueCheckResults{}, nil, err
+		}
 		reader.gateHeads = claims
 		reader.learn(ctx, checks)
 		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks, gate)

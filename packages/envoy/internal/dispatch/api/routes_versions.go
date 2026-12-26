@@ -220,10 +220,9 @@ type routeRow struct {
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
 	// (`session_id`), which withinSessionScope holds a credential that proved a session to;
-	SessionPath string
-	IDs         *idRoute
-	Read        readEntry
-	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
+	SessionPath         string
+	IDs                 *idRoute
+	Read                readEntry
 	CallerIntrospection bool
 	DelegationRead      bool
 	DeploysScope        bool

@@ -290,6 +290,8 @@ var Exemptions = map[string]map[string][]exemption{
 		"inspectAndClaim": {{"from comment_deliveries d where d.comment_id = $1 and d.target = $2 and d.attempt = $3 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/relay_message_intent.go": {
 		"inspectAndClaim": {{"from message_deliveries d where d.message_id = $1 and d.attempt = $2 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/api/request_invocations.go": {
+		"claimInvocationStep": {{"select generation::text, digest from request_invocations where login = $1 and invocation_id = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/search_opened_hits.go": {
 		"storeSearchOpenedHit": {{"from search_records where id = $1::uuid for key share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/state.go": {

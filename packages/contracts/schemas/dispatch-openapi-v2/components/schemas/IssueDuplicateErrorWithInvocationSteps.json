@@ -1,0 +1,32 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "candidates": {
+      "items": {
+        "$ref": "#/components/schemas/DuplicateCandidate"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "code": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "steps": {
+      "items": {
+        "$ref": "#/components/schemas/Step"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "candidates",
+    "code",
+    "error"
+  ],
+  "type": "object"
+}

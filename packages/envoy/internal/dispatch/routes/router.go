@@ -149,6 +149,7 @@ type AppContextOptions struct {
 	ConflictWorker               *api.ForwardMergeWorker
 	AgentSecretsURL              string
 	AgentSecretsTokenFile        string
+	InvocationsDeclared          bool
 	IssueCreateScope             bool
 	OutageIssueProjects          []string
 	DeployRecorderRows           api.DeployRecorderRows
@@ -284,6 +285,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AgentPublisher:               opts.AgentPublisher,
 		AgentSecretsURL:              opts.AgentSecretsURL,
 		AgentSecretsTokenFile:        opts.AgentSecretsTokenFile,
+		InvocationsDeclared:          opts.InvocationsDeclared,
 		IssueCreateScope:             opts.IssueCreateScope,
 		OutageIssueProjects:          opts.OutageIssueProjects,
 		DeployRecorderRows:           opts.DeployRecorderRows,

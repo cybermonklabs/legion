@@ -16,7 +16,7 @@ var (
 	moduleNoteIDs = []string{
 		"dispatch-agents", "dispatch-api", "dispatch-app", "dispatch-architecture", "dispatch-asks", "dispatch-checks",
 		"dispatch-deploys", "dispatch-documents", "dispatch-github", "dispatch-going", "dispatch-graph",
-		"dispatch-identity", "dispatch-issues", "dispatch-legion", "dispatch-lib", "dispatch-live", "dispatch-loadtest",
+		"dispatch-identity", "dispatch-invocations", "dispatch-issues", "dispatch-legion", "dispatch-lib", "dispatch-live", "dispatch-loadtest",
 		"dispatch-model", "dispatch-platform", "dispatch-posts", "dispatch-priorities", "dispatch-projects",
 		"dispatch-search", "dispatch-usecases",
 	}

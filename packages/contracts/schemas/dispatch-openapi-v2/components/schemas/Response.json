@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "digest": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "steps": {
+      "items": {
+        "$ref": "#/components/schemas/Step"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "id",
+    "digest",
+    "steps"
+  ],
+  "type": "object"
+}

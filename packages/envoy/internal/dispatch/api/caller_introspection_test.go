@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -20,13 +21,24 @@ import (
 )
 
 const (
-	introspectionDocument = "GET /api/v2/openapi"
-	introspectionCheck    = "POST /api/v2/me/capability-checks"
+	introspectionDocument   = "GET /api/v2/openapi"
+	introspectionCheck      = "POST /api/v2/me/capability-checks"
+	introspectionInvocation = "GET /api/v2/me/invocations/{id}"
 )
 
 func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	t.Parallel()
 	table := readOnlyTable()
+	var mounted []string
+	for _, route := range table {
+		if route.CallerIntrospection {
+			mounted = append(mounted, route.Method+" "+route.Pattern)
+		}
+	}
+	slices.Sort(mounted)
+	if want := []string{"GET /api/v2/me/invocations/{id}", "GET /api/v2/openapi"}; !slices.Equal(mounted, want) {
+		t.Fatalf("mounted caller-introspection inventory = %v, want %v", mounted, want)
+	}
 	future := futureIntrospectionRoutes()
 
 	t.Run("fourth-route", func(t *testing.T) {
@@ -62,7 +74,101 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	})
 
 	t.Run("admission", func(t *testing.T) {
-		driveCallerIntrospectionAdmission(t, append([]apiRoute{introspectionRoute(t, table, introspectionDocument)}, future...))
+		driveCallerIntrospectionAdmission(t, []apiRoute{
+			introspectionRoute(t, table, introspectionDocument),
+			future[0],
+			introspectionRoute(t, table, introspectionInvocation),
+		})
+	})
+
+	t.Run("mounted-document", func(t *testing.T) {
+		rig := newBrokerTokenRig(t)
+		caller := newBrokerCaller(t)
+		const token = "document-deploys-only"
+		rig.broker.Says(token, deploysOnlyToken(caller.jkt))
+		encodings := [2]string{"", "gzip"}
+		public := [2]*httptest.ResponseRecorder{
+			readServedOpenAPI(t, rig.handler, "", encodings[0]),
+			readServedOpenAPI(t, rig.handler, "", encodings[1]),
+		}
+		if public[0].Header().Get("ETag") == public[1].Header().Get("ETag") {
+			t.Fatal("plain and gzip documents have the same ETag")
+		}
+		for i, coding := range encodings {
+			tag, otherTag := public[i].Header().Get("ETag"), public[1-i].Header().Get("ETag")
+			request := caller.presenting(t, http.MethodGet, OpenAPIV2Path, token, nil)
+			request.Header.Set("Accept-Encoding", coding)
+			response := rig.serve(request)
+			if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), public[i].Body.Bytes()) {
+				t.Fatalf("deploy document with coding %q = %d %d bytes, want the public document's 200 and %d identical bytes", coding, response.Code, response.Body.Len(), public[i].Body.Len())
+			}
+			requireServedOpenAPIHeaders(t, response, coding)
+			for _, header := range []string{"Cache-Control", "ETag", "Vary", "Content-Type", "Content-Encoding"} {
+				if !slices.Equal(response.Header().Values(header), public[i].Header().Values(header)) {
+					t.Errorf("deploy document with coding %q changed %s: got %q, public %q", coding, header, response.Header().Values(header), public[i].Header().Values(header))
+				}
+			}
+			for _, conditional := range openAPIConditionalReads(tag, otherTag) {
+				anonymous := requestServedOpenAPI(t, rig.handler, "", coding, conditional.lines)
+				request := caller.presenting(t, http.MethodGet, OpenAPIV2Path, token, nil)
+				request.Header.Set("Accept-Encoding", coding)
+				for _, line := range conditional.lines {
+					request.Header.Add("If-None-Match", line)
+				}
+				response := rig.serve(request)
+				wantStatus := http.StatusOK
+				wantBody := public[i].Body.Bytes()
+				if conditional.match {
+					wantStatus, wantBody = http.StatusNotModified, nil
+				}
+				if anonymous.Code != wantStatus || response.Code != wantStatus ||
+					!bytes.Equal(anonymous.Body.Bytes(), wantBody) || !bytes.Equal(response.Body.Bytes(), wantBody) {
+					t.Errorf("coding %q conditional %s: public %d/%d bytes, deploy %d/%d bytes, want %d/%d identical bytes", coding, conditional.name, anonymous.Code, anonymous.Body.Len(), response.Code, response.Body.Len(), wantStatus, len(wantBody))
+				}
+				for _, header := range []string{"Cache-Control", "ETag", "Vary", "Content-Type", "Content-Encoding"} {
+					if !slices.Equal(response.Header().Values(header), anonymous.Header().Values(header)) {
+						t.Errorf("coding %q conditional %s changed %s: deploy %q, public %q", coding, conditional.name, header, response.Header().Values(header), anonymous.Header().Values(header))
+					}
+				}
+				if response.Header().Get("ETag") != tag || response.Header().Get("Cache-Control") != "max-age=300" {
+					t.Errorf("coding %q conditional %s lost its representation's cache headers: %v", coding, conditional.name, response.Header())
+				}
+			}
+		}
+		t.Run("restricted-credentials", func(t *testing.T) {
+			judge := readOnlyToken(caller.jkt)
+			judge.Service = "dispatch-judge"
+			rig.broker.Says("document-judge", judge)
+			publisher := readOnlyToken(caller.jkt)
+			publisher.Service = "legion-full-suite-publisher"
+			rig.broker.Says("document-publisher", publisher)
+			for _, restricted := range []struct {
+				name, code string
+				status     int
+				request    func(string) *http.Request
+			}{
+				{"missing-proof", "BROKER_TOKEN_PROOF_INVALID", http.StatusUnauthorized, func(path string) *http.Request {
+					return brokerRequest(t, http.MethodGet, path, nil, "DPoP "+token, "")
+				}},
+				{"judge", "UNAUTHORIZED", http.StatusUnauthorized, func(path string) *http.Request {
+					return caller.presenting(t, http.MethodGet, path, "document-judge", nil)
+				}},
+				{"publisher", "READ_ONLY_TOKEN", http.StatusForbidden, func(path string) *http.Request {
+					return caller.presenting(t, http.MethodGet, path, "document-publisher", nil)
+				}},
+			} {
+				paths := []string{OpenAPIV2Path, "/api/v2/me/invocations/restricted"}
+				if restricted.name != "publisher" {
+					paths = paths[1:]
+				}
+				for _, path := range paths {
+					response := rig.serve(restricted.request(path))
+					if response.Code != restricted.status || gateRefusalOf(response).Code != restricted.code {
+						t.Errorf("%s on GET %s = %d %s, want %d %s", restricted.name, path, response.Code, response.Body, restricted.status, restricted.code)
+					}
+				}
+			}
+		})
 	})
 
 	t.Run("mark-removed", func(t *testing.T) {
@@ -118,7 +224,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			}
 			return row
 		}
-		limited := []string{"APPROVE_ONLY_TOKEN", "RESULTS_ONLY_TOKEN", "READ_ONLY_TOKEN", "AS_OF_TOKEN_NOT_SERVED"}
+		limited := []string{"APPROVE_ONLY_TOKEN", "RESULTS_ONLY_TOKEN", "READ_ONLY_TOKEN", "AS_OF_TOKEN_NOT_SERVED", "DEPLOYS_ONLY_TOKEN"}
 		check := func(name string, codes map[string]any, public bool) {
 			for _, code := range limited {
 				if _, exists := codes[code]; exists {
@@ -131,16 +237,10 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 				}
 			}
 		}
-		wantDeployRefusal := func(name string, codes map[string]any) {
-			if got := codes["DEPLOYS_ONLY_TOKEN"]; got != http.StatusForbidden && got != float64(http.StatusForbidden) {
-				t.Errorf("%s lists DEPLOYS_ONLY_TOKEN at %v, want 403", name, got)
-			}
-		}
 		check(introspectionDocument, operation("/api/v2/openapi").RefusalCodes, true)
-		wantDeployRefusal(introspectionDocument, operation("/api/v2/openapi").RefusalCodes)
-		for _, route := range future {
+		check(introspectionInvocation, operation("/api/v2/me/invocations/{id}").RefusalCodes, false)
+		for _, route := range future[:1] {
 			check(route.Method+" "+route.Pattern, openAPIOperationCodes(route), false)
-			wantDeployRefusal(route.Method+" "+route.Pattern, openAPIOperationCodes(route))
 		}
 		me := operation("/api/v2/me")
 		for _, code := range limited[:2] {
@@ -161,31 +261,37 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	t.Run("refusal-texts", func(t *testing.T) {
 		rig := newBrokerTokenRig(t)
 		caller := newBrokerCaller(t)
+		const deployPrefix = "this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me)"
+		const supportSuffix = " and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran"
+		matches := func(message, prefix string) bool {
+			return strings.HasPrefix(message, prefix) && strings.HasSuffix(message, supportSuffix)
+		}
 		for _, row := range []struct {
-			name, code string
-			answer     ciphertoken.Introspection
-			listed     func(apiRoute) bool
+			name, code, prefix string
+			answer             ciphertoken.Introspection
+			listed             func(apiRoute) bool
 		}{
-			{"results-only", "RESULTS_ONLY_TOKEN", resultsOnlyToken(caller.jkt, resultsTokenProject), func(route apiRoute) bool { return route.ResultsScope }},
-			{"approve-only", "APPROVE_ONLY_TOKEN", approveOnlyAnswer(caller.jkt), func(route apiRoute) bool { return route.ApproveOnly }},
+			{"results-only", "RESULTS_ONLY_TOKEN", "this request's credential is a results token, which may call only the routes Dispatch's results list names (", resultsOnlyToken(caller.jkt, resultsTokenProject), func(route apiRoute) bool { return route.ResultsScope }},
+			{"approve-only", "APPROVE_ONLY_TOKEN", "this request's credential is an approve-only token, which may call only the routes Dispatch's approve list names (", approveOnlyAnswer(caller.jkt), func(route apiRoute) bool { return route.ApproveOnly }},
+			{"deploys-only", "DEPLOYS_ONLY_TOKEN", deployPrefix, deploysOnlyToken(caller.jkt), func(route apiRoute) bool { return route.DeploysScope }},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				rig.broker.Says(row.name, row.answer)
 				var message string
-				for _, path := range []string{"/api/v2/me", "/api/v1/whoami", "/ws/live"} {
+				for _, path := range []string{"/api/v2/issues", "/api/v1/issues", "/ws/live", "/ws/doc/00000000-0000-0000-0000-000000000001"} {
 					response := rig.serve(caller.presenting(t, http.MethodGet, path, row.name, nil))
 					if why := notTheGatesRefusal(response, row.code, ""); why != "" {
 						t.Errorf("GET %s %s, want 403 %s", path, why, row.code)
 					}
 					got := gateRefusalOf(response).Error
-					if path == "/api/v2/me" {
+					if path == "/api/v2/issues" {
 						message = got
 					} else if got != message {
-						t.Errorf("GET %s refusal message %q differs from GET /api/v2/me's %q", path, got, message)
+						t.Errorf("GET %s refusal message %q differs from GET /api/v2/issues's %q", path, got, message)
 					}
 				}
-				if !strings.HasSuffix(message, " and the caller-introspection routes (GET /api/v2/openapi): nothing ran") {
-					t.Errorf("the shared %s refusal does not name GET /api/v2/openapi as caller introspection: %q", row.code, message)
+				if !matches(message, row.prefix) {
+					t.Errorf("the live %s refusal = %q, want prefix %q and mounted support suffix %q", row.code, message, row.prefix, supportSuffix)
 				}
 				for _, route := range table {
 					name := route.Method + " " + route.Pattern
@@ -195,6 +301,40 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 				}
 			})
 		}
+		t.Run("mounted-route-omitted", func(t *testing.T) {
+			rig.broker.Says("deploys-only", deploysOnlyToken(caller.jkt))
+			omitted := rig.served.routes()
+			at := slices.IndexFunc(omitted, func(route apiRoute) bool {
+				return route.Method+" "+route.Pattern == introspectionInvocation
+			})
+			if at < 0 || !omitted[at].CallerIntrospection {
+				t.Fatalf("%s is not mounted as caller introspection", introspectionInvocation)
+			}
+			omitted[at].CallerIntrospection = false
+			rig.served.deploysRefusal = deploysOnlyRefusal(omitted)
+			mux := http.NewServeMux()
+			for _, route := range omitted {
+				mux.HandleFunc(route.Method+" "+route.Pattern, rig.served.routeHandler(route))
+			}
+			response := httptest.NewRecorder()
+			mux.ServeHTTP(response, caller.presenting(t, http.MethodGet, "/api/v2/issues", "deploys-only", nil))
+			if why := notTheGatesRefusal(response, "DEPLOYS_ONLY_TOKEN", ""); why != "" {
+				t.Fatalf("custom mounted server %s, want 403 DEPLOYS_ONLY_TOKEN", why)
+			}
+			message := gateRefusalOf(response).Error
+			if !strings.HasPrefix(message, deployPrefix) ||
+				!strings.HasSuffix(message, " and the caller-introspection routes (GET /api/v2/openapi): nothing ran") {
+				t.Fatalf("custom mounted refusal did not omit only invocation support: %q", message)
+			}
+			if matches(message, deployPrefix) {
+				t.Fatalf("the live refusal oracle accepted an omitted mounted invocation route: %q", message)
+			}
+			response = httptest.NewRecorder()
+			mux.ServeHTTP(response, caller.presenting(t, http.MethodGet, "/api/v2/me/invocations/omitted", "deploys-only", nil))
+			if why := notTheGatesRefusal(response, "DEPLOYS_ONLY_TOKEN", ""); why != "" {
+				t.Fatalf("unmarked mounted invocation route %s, want 403 DEPLOYS_ONLY_TOKEN", why)
+			}
+		})
 	})
 }
 
@@ -275,6 +415,7 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []apiRoute) {
 		{name: "box-sign-in", request: broker("box", signInApproveAnswer(caller.jkt)), want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession), Scopes: []string{"person", "approve"}}},
 		{name: "results-only", request: broker("results", resultsOnlyToken(caller.jkt, resultsTokenProject)), refusal: "RESULTS_ONLY_TOKEN"},
 		{name: "approve-only", request: broker("approve", approveOnlyAnswer(caller.jkt)), refusal: "APPROVE_ONLY_TOKEN"},
+		{name: "deploys-only", request: broker("deploys", deploysOnlyToken(caller.jkt)), want: meV2{Kind: "agent", Service: new(deploysTokenService), Session: new(deploysTokenSession), Scopes: []string{"deploys"}}},
 		{name: "read-only-broker", request: broker("reader", readOnlyToken(caller.jkt)), want: meV2{Kind: "agent", Service: new(brokerTestReader), Session: new(brokerTestSession), Scopes: []string{"read"}}},
 		{name: "cut", request: broker("cut", cutTokenAnswer(t, caller.jkt, cut)), want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession), Cut: new(cutText(cut.Time())), Scopes: []string{"person", "read"}}},
 		{name: "read-only-personal", request: bearer(readOnlyPersonal), want: meV2{Kind: "agent", Person: new(brokerTestPerson), Scopes: []string{"read"}}},

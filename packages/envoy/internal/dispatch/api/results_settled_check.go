@@ -409,6 +409,89 @@ func stampChecksFromStoredVersion(tree *pmdoc.Node, checks []displaymodel.CheckB
 	return fmt.Errorf("no rendered text for %d check blocks", len(byID))
 }
 
+type issueStateVerification struct {
+	artifact string
+	markdown string
+	version  int
+	approved int
+}
+
+func preparedCheckBlocks(
+	ctx context.Context, q queryer, documents docs.API, artifact model.Artifact,
+	trees *displayTreeReader, projection *issueStateVerification,
+) ([]displaymodel.CheckBlock, error) {
+	if projection == nil || projection.artifact != artifact.ID {
+		return checkBlocksOf(ctx, q, documents, artifact, trees)
+	}
+	approved, err := approvedVerificationVersion(ctx, q, artifact.ID)
+	if err != nil {
+		return nil, err
+	}
+	if projection.approved != 0 {
+		approved = projection.approved
+	}
+	if approved != 0 && approved != projection.version {
+		checks, err := approvedCheckBlocks(ctx, q, artifact.ID, approved, "", trees)
+		if err == nil {
+			addressChecks(checks, artifact)
+		}
+		return checks, err
+	}
+	tree, err := parseTypedBlocks(artifact.ID, "check", projection.markdown)
+	if err != nil {
+		return nil, err
+	}
+	checks := checkBlocksOfTree(artifact.ID, tree, nil, trees)
+	if len(checks) == 0 {
+		return []displaymodel.CheckBlock{}, nil
+	}
+	if err := stampChecksFromStoredVersion(tree, checks, projection.version); err != nil {
+		return nil, err
+	}
+	rows, err := q.Query(ctx, `
+		select block_id, changed_version, text_sha256
+		from document_blocks where artifact_id = $1 and type = 'check'
+	`, artifact.ID)
+	if err != nil {
+		return nil, err
+	}
+	if err := completeCheckIndex(rows, checks, false); err != nil {
+		return nil, err
+	}
+	addressChecks(checks, artifact)
+	return checks, nil
+}
+
+func seedPreparedCheckWords(reader *comparisonReader, projection *issueStateVerification, checks []displaymodel.CheckBlock) error {
+	if projection == nil {
+		return nil
+	}
+	tree, err := parseTypedBlocks(projection.artifact, "check", projection.markdown)
+	if err != nil {
+		return err
+	}
+	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+	if err != nil {
+		return err
+	}
+	if reader.words.checks == nil {
+		reader.words.checks = make(map[checkWordsKey]checkWordsHistory)
+	}
+	for _, offset := range offsets {
+		if offset.Type != "check" {
+			continue
+		}
+		for _, check := range checks {
+			if check.BlockID == offset.ID && check.Version == projection.version {
+				reader.words.checks[checkWordsKey{check.ArtifactID, check.BlockID, check.Version}] = checkWordsHistory{
+					current: markdown[offset.From:offset.To], moved: make(map[checkWordStamp]bool),
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func checkBlocksOf(ctx context.Context, q queryer, documents docs.API, artifact model.Artifact, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
 	version, err := approvedVerificationVersion(ctx, q, artifact.ID)
 	if err != nil {

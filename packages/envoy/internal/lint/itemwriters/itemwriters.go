@@ -111,8 +111,8 @@ var ItemRowWriters = map[string]map[string]string{
 			"(replyMessage's lockIssue); a direct message has no owner and needs none",
 	},
 	"internal/dispatch/api/messages.go": {
-		"createStoredMessage": "the issue's owner lock where the message names an issue " +
-			"(lockIssue); a direct message has no owner and needs none",
+		"prepareStoredMessage": "the issue's owner lock held by createStoredMessage or the joined issue-state transaction; " +
+			"a direct message has no owner and needs none",
 	},
 	"internal/dispatch/api/post_history.go": {
 		"clearDeletedPostBody": "the post's owner lock, which both deletes hold before they plan " +
@@ -150,8 +150,8 @@ var ItemRowWriters = map[string]map[string]string{
 			"that hands it back (lockArtifactOwner, api's lockIssue, requireOpenOwner)",
 	},
 	"internal/dispatch/docs/ask_blocks.go": {
-		"createAskBlock":     "the document's owner lock, which settlement holds (lockArtifactOwner)",
-		"reconcileAskBlocks": "the document's owner lock, which settlement holds (lockArtifactOwner)",
+		"createAskBlock":         "the document's owner lock, which settlement holds (lockArtifactOwner)",
+		"reconcileAskBlocksWith": "the document's owner lock, held by settlement or the joined issue-state transaction",
 	},
 	"internal/dispatch/docs/decided_wording.go": {
 		"restoreWordings": "the ask's owner lock, taken by the leased pass (restoreDecidedWording) " +

@@ -913,6 +913,9 @@ const DispatchFilePickerUploadSource = "file-picker"
 const IdempotencyKeyHeader = "Idempotency-Key"
 const IdempotencyReplayedHeader = "Idempotency-Replayed"
 
+const DispatchInvocationIDHeader = "Dispatch-Invocation-Id"
+const DispatchInvocationDigestHeader = "Dispatch-Invocation-Digest"
+
 // IdempotencyKeyMax is the longest key and IdempotencyKeyPattern a whole one. Generated from
 // IDEMPOTENCY_KEY_MAX and IDEMPOTENCY_KEY_PATTERN in packages/contracts so the server's refusal and
 // the keys every client mints cannot drift apart.

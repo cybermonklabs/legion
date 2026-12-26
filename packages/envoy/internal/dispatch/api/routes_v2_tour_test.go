@@ -393,6 +393,8 @@ func keepsItsAnswer(route apiRoute, request tourRequest, param string) bool {
 		return true
 	case param == "id" && route.Pattern == "/api/v2/me/marks/{kind}/{id}":
 		return request.Path["kind"] == "agent"
+	case param == "id" && route.Pattern == "/api/v2/me/invocations/{id}":
+		return true
 	case param == "owner" || param == "repo":
 		return strings.HasSuffix(route.Pattern, "/app-installation") || strings.HasSuffix(route.Pattern, "/forward-merge") ||
 			strings.HasSuffix(route.Pattern, "/snippet")

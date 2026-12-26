@@ -2518,6 +2518,7 @@ type IssueEventPayload struct {
 	Issue
 	ReferenceChangesPayload
 	Changed                  []string         `json:"changed,omitzero"`
+	Reason                   *string          `json:"reason,omitempty"`
 	Ancestors                []string         `json:"ancestors,omitzero"`
 	ThreadLogins             []string         `json:"thread_logins,omitzero"`
 	Forced                   *ForcedCreate    `json:"forced,omitempty"`
@@ -2528,6 +2529,7 @@ type IssueEventPayload struct {
 	AcceptancePreviousStatus string           `json:"acceptance_previous_status,omitempty"`
 	ClosedByPerson           bool             `json:"closed_by_person,omitempty"`
 	Cause                    *IssueEventCause `json:"cause,omitempty"`
+	FinalClosedAt            bool             `json:"-"`
 }
 
 // IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between
@@ -2592,6 +2594,9 @@ func (p IssueEventPayload) WithOwnerClosedAt(closedAt *time.Time) any {
 	p.ClosedAt = closedAt
 	return p
 }
+
+// TakesOwnerClosedAt marks a supplemental closed snapshot that must use the row's final stamp.
+func (p IssueEventPayload) TakesOwnerClosedAt() bool { return p.FinalClosedAt }
 
 // AskEditEventPayload is the full edited ask plus its prior mutable content, the actor who made
 // the edit, and what the new question text moved in the reference graph.

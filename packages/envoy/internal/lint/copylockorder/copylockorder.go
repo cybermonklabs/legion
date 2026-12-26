@@ -54,6 +54,7 @@ var OwnTransactionFunctions = []Function{
 	{"internal/dispatch/api/issue_ask_lifecycle.go", "server.settleIssueBeforeClose"},
 	{"internal/dispatch/api/issue_ask_lifecycle.go", "server.sweepClosedIssueAsks"},
 	{"internal/dispatch/api/issue_patch.go", "server.writeIssueAttempt"},
+	{"internal/dispatch/api/issue_state_v2.go", "issueStateRun.attempt"},
 	{"internal/dispatch/api/issue_patch_rank.go", "server.writeIssueWithRank"},
 	{"internal/dispatch/api/close_checks.go", "server.readCloseChecks"},
 	{"internal/dispatch/api/close_checks.go", "statusChangeRun.readClosingChecks"},

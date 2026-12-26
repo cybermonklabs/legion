@@ -350,11 +350,24 @@ func (s *server) planStatusChangeUnderLocks(
 	if !locksHeld(held, steps) {
 		return statusChangePlan{}, &again, nil
 	}
+	steps, writes, err := visibleStatusChangeSteps(ctx, tx, writer, again, steps)
+	if err != nil {
+		return statusChangePlan{}, nil, err
+	}
+	plan, err := s.judgeStatusChangePlan(ctx, tx, named, change, writer, steps, writes, resumed)
+	return plan, nil, err
+}
+
+func visibleStatusChangeSteps(
+	ctx context.Context, tx pgx.Tx, writer issueWriter, read statusChangeRead, steps []statusChangeStep,
+) ([]statusChangeStep, issueWritePlan, error) {
+	callerProject := writer.callerProject
+	credential := listedCredential(ctx, callerProject)
 	viewer, _ := viewerFrom(ctx)
 	hides := viewerHidesRows(ctx)
 	var keys []string
 	if callerProject != "" || hides {
-		keys = again.walked()
+		keys = read.walked()
 	} else {
 		keys = make([]string, 0, len(steps))
 		for _, step := range steps {
@@ -363,18 +376,18 @@ func (s *server) planStatusChangeUnderLocks(
 	}
 	rows, err := readIssueWriteRows(ctx, tx, keys)
 	if err != nil {
-		return statusChangePlan{}, nil, err
+		return nil, issueWritePlan{}, err
 	}
 	var leftOut map[string]bool
 	if callerProject != "" || hides {
-		leftOut = again.leftOut(func(key string) bool {
+		leftOut = read.leftOut(func(key string) bool {
 			row := rows[key]
 			return callerProject != "" && !access.CredentialCovers(credential, row.project, row.private) ||
 				hides && !slices.Contains(viewer.Sees, row.project)
 		})
 	}
 	writes := issueWritePlan{steps: make([]issueWriteStep, 0, len(steps))}
-	planned := steps[:0]
+	planned := make([]statusChangeStep, 0, len(steps))
 	for _, step := range steps {
 		if leftOut[step.key] {
 			continue
@@ -384,10 +397,16 @@ func (s *server) planStatusChangeUnderLocks(
 		planned = append(planned, step)
 		writes.steps = append(writes.steps, step.issueWriteStep)
 	}
-	steps = planned
+	return planned, writes, nil
+}
+
+func (s *server) judgeStatusChangePlan(
+	ctx context.Context, tx pgx.Tx, named model.Issue, change statusChange, writer issueWriter,
+	steps []statusChangeStep, writes issueWritePlan, resumed *statusChangeRecovery,
+) (statusChangePlan, error) {
 	for _, write := range writes.steps {
 		if _, err := s.authorizeChildStatus(ctx, tx, writer, write, nil, false); err != nil {
-			return statusChangePlan{}, nil, err
+			return statusChangePlan{}, err
 		}
 	}
 	var holds func(string) bool
@@ -398,24 +417,24 @@ func (s *server) planStatusChangeUnderLocks(
 	}
 	conflict, err := parentStatusConflictOf(ctx, tx, writes, holds, writer.callerProject)
 	if err != nil {
-		return statusChangePlan{}, nil, err
+		return statusChangePlan{}, err
 	}
 	var reopens []statusChangeEntry
-	if rule := s.deps.ParentStatusRule; named.ClosedAt != nil && change.status != "done" && rule.On() && !resumed.holds(key) {
+	if rule := s.deps.ParentStatusRule; named.ClosedAt != nil && change.status != "done" && rule.On() && !resumed.holds(named.Key) {
 		var above []string
 		if above, err = refs.IssueAncestors(ctx, tx, named.Key); err != nil {
-			return statusChangePlan{}, nil, err
+			return statusChangePlan{}, err
 		}
 		if err = rule.requireChildReopenAuthority(ctx, tx, writer, named, above); err != nil {
-			return statusChangePlan{}, nil, err
+			return statusChangePlan{}, err
 		}
 		if change.dryRun {
 			if reopens, err = previewReopenAbove(ctx, tx, writer, rule, above); err != nil {
-				return statusChangePlan{}, nil, err
+				return statusChangePlan{}, err
 			}
 		}
 	}
-	return statusChangePlan{named: named, steps: steps, reopens: reopens, conflict: conflict}, nil, nil
+	return statusChangePlan{named: named, steps: steps, reopens: reopens, conflict: conflict}, nil
 }
 
 type statusChangeRun struct {

@@ -440,6 +440,53 @@ test("an issue event parses with status-write fields and without them", () => {
   ).toBe(false);
 });
 
+test("issue events retain an optional status reason without adding it to issues", () => {
+  const issue = {
+    key: "ACME-5",
+    project: "ACME",
+    number: 5,
+    title: "Finish the change",
+    status: "done",
+    priority: null,
+    rank: "V",
+    labels: [],
+    parent: null,
+    blocked_by: [],
+    assignee: null,
+    claim: null,
+    components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
+    external_links: [],
+    route: null,
+    repo: null,
+    resolved_repo: null,
+    created_by: null,
+    created_at: "2026-12-01T00:00:00Z",
+    updated_at: "2026-12-26T00:00:00Z",
+    closed_at: "2026-12-26T00:00:00Z",
+    primary_artifact_id: "artifact-5",
+    last_seq: 12,
+  } satisfies z.input<typeof WrittenIssueEventPayloadSchema>;
+  const reason = "The accepted checks passed.";
+  const supplemental = { ...issue, changed: [], reason };
+  expect<unknown>(WrittenIssueEventPayloadSchema.safeParse(supplemental)).toEqual({
+    success: true,
+    data: supplemental,
+  });
+  expect(IssueEventPayloadSchema.parse({ status: "done", changed: [], reason })).toEqual({
+    status: "done",
+    changed: [],
+    reason,
+  });
+  expect(WrittenIssueEventPayloadSchema.parse(issue)).toEqual(issue);
+  expect(IssueEventPayloadSchema.parse({ status: "done" })).toEqual({ status: "done" });
+  expect(IssueSchema.safeParse({ ...issue, reason }).success).toBe(false);
+  for (const invalid of [null, 5, {}, []]) {
+    expect(WrittenIssueEventPayloadSchema.safeParse({ ...issue, reason: invalid }).success).toBe(
+      false
+    );
+  }
+});
+
 test("an issue event keeps a board move cause and rejects malformed causes", () => {
   const issue = {
     key: "ACME-4",

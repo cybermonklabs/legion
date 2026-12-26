@@ -126,6 +126,7 @@ const tables = [
   "block_grammar_owed",
   "doc_compaction_owed",
   "request_keys",
+  "request_invocations",
   "session_moves",
   "session_owners",
   "session_projects",
