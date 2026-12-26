@@ -26,7 +26,7 @@ type issuePullRequestHead struct {
 const issueSelectedPullRequestStatement = `
 		select repo, number, state, url from (
 			select h.repo, h.number, h.state, h.url, h.merged_at, ` + store.ProtectedPullRequestMerge + ` as protected
-			from pull_request_heads h left join merge_window_repositories r on r.repo = lower(h.repo)
+			from pull_request_heads h ` + store.PullRequestDefaultBranchJoins + `
 			where h.issue_key = $1 and h.attribution_complete
 		) pull
 		order by case state when 'open' then 0 when 'merged' then 1 else 2 end, protected desc, ` + delivery.NewestMergeFirst + `
