@@ -17,6 +17,8 @@ body: >-
   older than 0.38: a jj before 0.44 refuses `jj git init --colocate` in a SHA-256 repository and
   has no `jj git clone --object-hash`. The worker image's pinned jj meets that floor, so only a
   tmux host's older jj is refused.
+  The keyed-agent delivery and running-task text tests give their waiting tasks the implementer
+  step required to prepare a pull request.
 time: 2026-12-18T22:46:04Z
 custom:
     Issue: commit-id-formats
