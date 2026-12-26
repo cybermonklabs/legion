@@ -3,6 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSyn
 import * as path from "node:path";
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract";
 import { runReportingProcess } from "@legion/pi-shared/test/report-process";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { SkillCollections, sessionSkills } from "../src/role-skills";
 import { PACKED_CONTRACT_MARKER } from "../test/packed-contract";
@@ -14,6 +15,7 @@ const PACK_SCRIPT = "scripts/e2e/lib/pack-plugin.sh";
 describe("the e2e pack (scripts/e2e/lib/pack-plugin.sh)", () => {
   const work = temporaryDirectory("pi-legion-pack", { real: true });
   test("packs from a copy and the installed artifact supplies role skills, the API contract and preload", async () => {
+    useRowGuard(120_000);
     const file = path.join(PACKAGE_ROOT, "package.json");
     const before = { bytes: readFileSync(file, "utf8"), ctime: statSync(file).ctimeMs };
     const out = path.join(work, "out");

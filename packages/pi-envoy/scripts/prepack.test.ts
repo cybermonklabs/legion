@@ -71,6 +71,8 @@ fi
 `
       );
       chmodSync(path.join(buildBin, "bun"), 0o755);
+      const buildEnvironment = path.join(work, "build-environment.sh");
+      writeFileSync(buildEnvironment, `export PATH=${shellQuote(buildBin)}:"$PATH"\n`);
       const pack = Bun.spawnSync(
         [
           "bash",
@@ -82,7 +84,11 @@ fi
         ],
         {
           stderr: "pipe",
-          env: { ...process.env, PATH: `${buildBin}:${process.env.PATH ?? ""}` },
+          env: {
+            ...process.env,
+            PATH: `${buildBin}:${process.env.PATH ?? ""}`,
+            BASH_ENV: buildEnvironment,
+          },
         }
       );
       expect({
