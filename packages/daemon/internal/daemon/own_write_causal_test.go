@@ -658,6 +658,7 @@ func exploreStatusOrders(t *testing.T) {
 	if askers[1] == claim.RoleArchitect {
 		count = 4
 	}
+	count = min(count, len(rows))
 	fixtures := make(chan *causalRig, count)
 	for range cap(fixtures) {
 		fixtures <- newCausalFixture(t)
