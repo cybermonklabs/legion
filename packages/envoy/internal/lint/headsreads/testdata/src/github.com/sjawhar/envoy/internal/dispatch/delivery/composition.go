@@ -1,0 +1,198 @@
+package delivery
+
+var headStoredAtWriterRead = "with stored as (" + headStoredAtQuery + ") select * from stored"
+
+var sharedHeadRepoQuery = "select repo from (" + headStoredAtWriterRead + ") heads limit 1"
+
+// SharedHeadRepo runs a distinct registered statement built from another read.
+func SharedHeadRepo() string { return sharedHeadRepoQuery }
+
+// CallSharedHeadRepo calls the registered owner.
+func CallSharedHeadRepo() string { return SharedHeadRepo() }
+
+// CallSharedHeadRepoLocalAlias calls a local alias of the registered owner.
+func CallSharedHeadRepoLocalAlias() string {
+	read := SharedHeadRepo
+	return read()
+}
+
+var sharedHeadRepoOwnerAlias = SharedHeadRepo
+
+// CallSharedHeadRepoGlobalAlias calls a package alias of the registered owner.
+func CallSharedHeadRepoGlobalAlias() string { return sharedHeadRepoOwnerAlias() }
+
+func sharedHeadRepoOwnerHelper() string { return SharedHeadRepo() }
+
+// CallSharedHeadRepoHelper calls the registered owner through a helper.
+func CallSharedHeadRepoHelper() string { return sharedHeadRepoOwnerHelper() }
+
+// OrdinaryCanonicalWrapper calls the canonical owner, which remains valid.
+func OrdinaryCanonicalWrapper() string { return HeadStoredAt(HeadAnswers{}) }
+
+// ShortcutSharedHeadRepo bypasses the registered owner.
+func ShortcutSharedHeadRepo() string { // want `^headsreads: ShortcutSharedHeadRepo runs sharedHeadRepoQuery, the one statement of the read sharedHeadRepoQuery, and not through SharedHeadRepo:` `^headsreads: ShortcutSharedHeadRepo runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return sharedHeadRepoQuery
+}
+
+// LocalAliasSharedHeadRepo bypasses the owner through a local statement alias.
+func LocalAliasSharedHeadRepo() string { // want `^headsreads: LocalAliasSharedHeadRepo runs sharedHeadRepoQuery, the one statement of the read sharedHeadRepoQuery, and not through SharedHeadRepo:` `^headsreads: LocalAliasSharedHeadRepo runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	statement := sharedHeadRepoQuery
+	return statement
+}
+
+var sharedHeadRepoStatementAlias = sharedHeadRepoQuery
+
+// GlobalAliasSharedHeadRepo bypasses the owner through a package statement alias.
+func GlobalAliasSharedHeadRepo() string { // want `^headsreads: GlobalAliasSharedHeadRepo runs sharedHeadRepoQuery, the one statement of the read sharedHeadRepoQuery, and not through SharedHeadRepo:` `^headsreads: GlobalAliasSharedHeadRepo runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return sharedHeadRepoStatementAlias
+}
+
+func sharedHeadRepoStatementHelper() string { return sharedHeadRepoQuery }
+
+// HelperSharedHeadRepo bypasses the owner through a statement helper.
+func HelperSharedHeadRepo() string { // want `^headsreads: HelperSharedHeadRepo runs sharedHeadRepoQuery, the one statement of the read sharedHeadRepoQuery, and not through SharedHeadRepo:` `^headsreads: HelperSharedHeadRepo runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return sharedHeadRepoStatementHelper()
+}
+
+var directCompositionQuery = "select repo from (" + headStoredAtWriterRead + ") direct_heads"
+
+// CompositionDirect also reaches the underlying statement on a separate path.
+func CompositionDirect() string { // want `^headsreads: CompositionDirect runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return directCompositionQuery + headStoredAtQuery
+}
+
+var localAliasCompositionQuery = "select repo from (" + headStoredAtWriterRead + ") local_heads"
+
+// CompositionLocalAlias also reaches a local alias of the underlying statement.
+func CompositionLocalAlias() string { // want `^headsreads: CompositionLocalAlias runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	statement := headStoredAtQuery
+	return localAliasCompositionQuery + statement
+}
+
+var globalAliasCompositionQuery = "select repo from (" + headStoredAtWriterRead + ") global_heads"
+var storedAtStatementAlias = headStoredAtQuery
+
+// CompositionGlobalAlias also reaches a package alias of the underlying statement.
+func CompositionGlobalAlias() string { // want `^headsreads: CompositionGlobalAlias runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return globalAliasCompositionQuery + storedAtStatementAlias
+}
+
+var helperCompositionQuery = "select repo from (" + headStoredAtWriterRead + ") helper_heads"
+
+func storedAtStatementHelper() string { return headStoredAtQuery }
+
+// CompositionHelper also reaches the underlying statement through a helper.
+func CompositionHelper() string { // want `^headsreads: CompositionHelper runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return helperCompositionQuery + storedAtStatementHelper()
+}
+
+var functionAliasCompositionQuery = "select repo from (" + headStoredAtWriterRead + ") function_heads"
+var storedAtFunctionAlias = storedAtStatementHelper
+
+// CompositionFunctionAlias also reaches an alias of the underlying statement's helper.
+func CompositionFunctionAlias() string { // want `^headsreads: CompositionFunctionAlias runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return functionAliasCompositionQuery + storedAtFunctionAlias()
+}
+
+var registeredStatementAlias = headStoredAtWriterRead
+
+// RegisteredStatementAlias registers a re-export, not a distinct composition.
+func RegisteredStatementAlias() string { // want `^headsreads: RegisteredStatementAlias runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return registeredStatementAlias
+}
+
+var registeredParenthesizedAlias = (headStoredAtWriterRead)
+
+// RegisteredParenthesizedAlias registers a parenthesized re-export.
+func RegisteredParenthesizedAlias() string { // want `^headsreads: RegisteredParenthesizedAlias runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return registeredParenthesizedAlias
+}
+
+var registeredFunctionAlias = storedAtStatementHelper
+
+// RegisteredFunctionAlias registers an alias of a function returning the underlying statement.
+func RegisteredFunctionAlias() string { // want `^headsreads: RegisteredFunctionAlias runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return registeredFunctionAlias()
+}
+
+var registeredFunctionCallAlias = storedAtStatementHelper()
+
+// RegisteredFunctionCallAlias registers a function's unmodified result.
+func RegisteredFunctionCallAlias() string { // want `^headsreads: RegisteredFunctionCallAlias runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return registeredFunctionCallAlias
+}
+
+var registeredEmptyComposition = headStoredAtQuery + ""
+
+// RegisteredEmptyComposition adds no SQL to the underlying statement.
+func RegisteredEmptyComposition() string { // want `^headsreads: RegisteredEmptyComposition runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return registeredEmptyComposition
+}
+
+var registeredWhitespaceComposition = " \n\t" + headStoredAtQuery
+
+// RegisteredWhitespaceComposition changes no SQL beyond its whitespace.
+func RegisteredWhitespaceComposition() string { // want `^headsreads: RegisteredWhitespaceComposition runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return registeredWhitespaceComposition
+}
+
+var registeredCommentComposition = "/* select /* nested with */ comment */ -- select\n" + headStoredAtWriterRead
+
+// RegisteredCommentComposition adds only SQL comments to the underlying statement.
+func RegisteredCommentComposition() string { // want `^headsreads: RegisteredCommentComposition runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return registeredCommentComposition
+}
+
+var registeredTerminatedComposition = headStoredAtWriterRead + ";\n"
+
+// RegisteredTerminatedComposition adds only a statement terminator.
+func RegisteredTerminatedComposition() string { // want `^headsreads: RegisteredTerminatedComposition runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return registeredTerminatedComposition
+}
+
+var registeredSplitComment = "/*" + "select" + "*/" + headStoredAtWriterRead
+
+func RegisteredSplitComment() string { // want `^headsreads: RegisteredSplitComment runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return registeredSplitComment
+}
+
+var registeredCommentSuffix = headStoredAtWriterRead + " /* " + "select" + " */"
+
+func RegisteredCommentSuffix() string { // want `^headsreads: RegisteredCommentSuffix runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return registeredCommentSuffix
+}
+
+var registeredCalledComposition = "select repo from (" + storedAtStatementHelper() + ") heads"
+
+func RegisteredCalledComposition() string { // want `^headsreads: RegisteredCalledComposition runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return registeredCalledComposition
+}
+
+var missingCompositionQuery = "select repo from (" + headStoredAtWriterRead + ") missing_heads"
+
+// MissingComposition has no registered statement boundary.
+func MissingComposition() string { // want `^headsreads: MissingComposition runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return missingCompositionQuery
+}
+
+var staleCompositionQuery = "select repo from (" + headStoredAtWriterRead + ") stale_heads"
+
+// StaleComposition does not reach its registered statement.
+func StaleComposition() string { // want `^headsreads: StaleComposition does not run staleCompositionQuery, the one statement of the read staleCompositionQuery$`
+	return "select unrelated"
+}
+
+// ShortcutStaleComposition reaches the statement its registered owner does not run.
+func ShortcutStaleComposition() string { // want `^headsreads: ShortcutStaleComposition runs staleCompositionQuery, the one statement of the read staleCompositionQuery, and not through StaleComposition:` `^headsreads: ShortcutStaleComposition runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return staleCompositionQuery
+}
+
+const delegatedCanonicalQuery = "select head from pull_request_heads where delegated = $1"
+
+var delegatedDerivedQuery = "select repo from (" + delegatedCanonicalQuery + ") delegated_heads limit 1"
+
+func DelegatedDerived() string { return delegatedDerivedQuery }
+
+func DelegatedCanonical() string { // want `^headsreads: DelegatedCanonical does not run delegatedCanonicalQuery, the one statement of the read DelegatedCanonical$`
+	return DelegatedDerived()
+}

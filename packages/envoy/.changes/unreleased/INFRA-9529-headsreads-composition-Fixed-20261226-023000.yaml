@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The `headsreads` lint accepts a registered read whose one statement is built from another
+  registered read's statement, such as `SharedPullRequestHeadRepo`. It still reports a function
+  that reaches the other statement by any other path, and a read's owner that only calls another
+  read's owner.
+time: 2026-12-26T02:30:00Z
+custom:
+    Issue: INFRA-9529
