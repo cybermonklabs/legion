@@ -521,7 +521,7 @@ func seedDatabaseURL(t *testing.T, databaseURL string) string {
 			continue
 		}
 		key, _, _ := strings.Cut(pair, "=")
-		if name, err := url.PathUnescape(key); err == nil && strings.EqualFold(name, "application_name") {
+		if name, err := url.PathUnescape(strings.Trim(key, " ")); err == nil && strings.EqualFold(name, "application_name") {
 			continue
 		}
 		kept = append(kept, pair)
