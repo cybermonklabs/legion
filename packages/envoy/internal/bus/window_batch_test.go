@@ -258,8 +258,8 @@ func TestAFastBatchWhoseConnectionIsCutAnswersUnavailable(t *testing.T) {
 	requireBatchPrefix(t, client, items, int(info.State.Msgs))
 }
 
+//nolint:paralleltest // The second batch must finish within 800 ms on the wall clock.
 func TestAFastBatchBesideAnotherOpenOneDoesNotStall(t *testing.T) {
-	t.Parallel()
 	_, url := testnats.Start(t)
 	proxy := testnats.StartProxy(t, url, testnats.ProxyLatency(150*time.Millisecond))
 	client := batchClient(t, proxy.URL())

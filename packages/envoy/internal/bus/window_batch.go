@@ -335,6 +335,7 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 	}
 	var reportedMu sync.Mutex
 	var reported error
+	var reportedGate uint64
 	publisher, err := w.newFastPublisher(js,
 		jetstreamext.FastPublishFlowControl{AckTimeout: wait + time.Second, MaxOutstandingAcks: uint16(len(messages))},
 		jetstreamext.WithFastPublisherErrorHandler(func(err error) {
@@ -342,6 +343,9 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 			defer reportedMu.Unlock()
 			if reported == nil {
 				reported = err
+				if errors.Is(err, jetstreamext.ErrFastBatchNotEnabled) {
+					reportedGate = w.client.batchGateReads.Add(1)
+				}
 			}
 		}))
 	if err != nil {
@@ -427,12 +431,15 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 		return outcome
 	}
 	reportedMu.Lock()
-	cause := reported
+	cause, refusedAt := reported, reportedGate
 	reportedMu.Unlock()
 	notEnabled := !errors.Is(err, nats.ErrMaxPayload) &&
 		(errors.Is(err, jetstreamext.ErrFastBatchNotEnabled) || errors.Is(cause, jetstreamext.ErrFastBatchNotEnabled))
 	if notEnabled {
-		outcome.Gate = w.client.batchGateReads.Add(1)
+		outcome.Gate = refusedAt
+		if outcome.Gate == 0 {
+			outcome.Gate = w.client.batchGateReads.Add(1)
+		}
 	}
 	if cause != nil {
 		w.client.log().Warn("bus: the stream reported a fast batch error", "sent", outcome.Sent, "stored", outcome.Stored, "error", cause)

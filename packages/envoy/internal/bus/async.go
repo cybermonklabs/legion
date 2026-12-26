@@ -177,10 +177,9 @@ type RequestOptions struct {
 // whatever it says: a connection closed, draining or reconnecting, a reply subscription nats.go
 // could not make and a server that takes no headers among them. Nothing of such a send was handed
 // to NATS. A send's own refusal (ErrRefused, ErrTooLarge, ErrNotCaptured, ErrNoForwardMsgID) is
-// not wrapped, nor is any answer after the write. The one error nats.go's publish returns after it
-// took the message is its write to the connection failing, which the net package reports
-// (*net.OpError): part of the message can have gone, so the send answers ErrUnavailable without
-// ErrUnsent, as one whose connection was lost after its write.
+// not wrapped, nor is any answer after the write. When nats.go's publish returns a *net.OpError
+// from writing to the connection, part of the message can have gone, so the send answers
+// ErrUnavailable without ErrUnsent, as one whose connection was lost after its write.
 func (c *Client) WindowUntil(deadline func() time.Time) Sender {
 	return c.fencedWindowUntil(deadline, nil)
 }
@@ -213,6 +212,7 @@ type window struct {
 	requestDeadlineSet    atomic.Pointer[func(deadline time.Time)]
 	requestWaitBegins     atomic.Pointer[func(replies <-chan *nats.Msg)]
 	beforeRefusal         atomic.Pointer[func()]
+	beforeRefusalEnqueue  atomic.Pointer[func()]
 	payloadMu             sync.Mutex
 	payloadKnown          bool
 	payloadMax            int64
@@ -281,7 +281,7 @@ func (w *window) answered(answer func() error, refusal error) <-chan error {
 		if before := w.beforeRefusal.Load(); before != nil {
 			(*before)()
 		}
-		return w.answers.refuse(refusal)
+		return w.answers.refuse(refusal, w.beforeRefusalEnqueue.Load())
 	}
 	slot := w.answers.slot()
 	go func() { slot.give(answer()) }()

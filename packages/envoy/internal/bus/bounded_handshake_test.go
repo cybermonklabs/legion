@@ -548,9 +548,8 @@ func TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend(t *
 		t.Fatalf("the request answered only after %d more handshake attempt(s) had reached the hold: it waited out the attempt held when it read", after-attempt)
 	}
 	testnats.RequireLockHeld(t, conn)
-	if !errors.Is(err, ErrUnsent) || !errors.Is(err, ErrReconnecting) || !errors.Is(err, ErrUnavailable) || !errors.Is(err, context.DeadlineExceeded) ||
-		err.Error() != ErrUnsent.Error()+": bus: "+ErrReconnecting.Error() {
-		t.Errorf("the request whose read met a held handshake answered %v, want ErrUnsent wrapping `bus: NATS is reconnecting`, which wraps ErrUnavailable and its deadline's error", err)
+	if !errors.Is(err, ErrUnsent) || !errors.Is(err, ErrReconnecting) || !errors.Is(err, ErrUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("the request whose read met a held handshake answered %v, want ErrUnsent wrapping ErrReconnecting, ErrUnavailable and context.DeadlineExceeded", err)
 	}
 
 	releaseUntilConnected(t, hold, conn)

@@ -24,7 +24,7 @@ type stoppedPass struct {
 	sender            *laneStateSender
 	relays            map[string]chan error
 	failsBeforeTurn   map[string]error
-	heldByAnother     map[string]bool
+	beforeTurn        map[string]model.IntentOutcome
 	retriesUnsent     map[string]bool
 	settledByAnother  map[string]bool
 	taken             []laneStateBatch
@@ -69,8 +69,8 @@ func (p *stoppedPass) relay(ctx context.Context, intent model.DeliveryIntent, tu
 	if err := p.failsBeforeTurn[intent.ID]; err != nil {
 		return model.IntentOutcome{}, err
 	}
-	if p.heldByAnother[intent.ID] {
-		return model.IntentOutcome{Unsent: true}, nil
+	if outcome, ok := p.beforeTurn[intent.ID]; ok {
+		return outcome, nil
 	}
 	if err := turn.Await(ctx); err != nil {
 		return model.IntentOutcome{}, err
@@ -120,6 +120,13 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 	failedRead := fmt.Errorf("%w: load the attempt: the database refused the read", model.ErrRelayUnsent)
 	end := func(index int, outcome bus.BatchOutcome) func(*testing.T, *stoppedPass) {
 		return func(t *testing.T, p *stoppedPass) { p.batch(t, index).answer <- outcome }
+	}
+	terminalReached := func(t *testing.T, _ *stoppedPass, chains []*chain) {
+		t.Helper()
+		second := chains[0].sends[1]
+		if settled := (Deps{}).settleEvent(second.event, false); settled.state != published || !slices.Equal(settled.reached, []string{second.dest.subject}) {
+			t.Errorf("the terminal relay's event settled %s with %v reached, want it published with its intent's destination", settled.state, settled.reached)
+		}
 	}
 	for _, row := range []struct {
 		name          string
@@ -473,6 +480,43 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			},
 		},
 		{
+			name: "a terminal relay settled without a send before its turn and the stop, behind one that had not answered",
+			chains: func(p *stoppedPass) []*chain {
+				p.beforeTurn = map[string]model.IntentOutcome{"second": {Settled: true, State: model.IntentRefused, Unsent: true}}
+				return []*chain{p.relayChain("T-1", "first", "second")}
+			},
+			after: func(_ *testing.T, p *stoppedPass) { close(p.relays["first"]) },
+			want:  [][]sendState{{lost, reached}},
+			sent:  []int64{1},
+			check: terminalReached,
+		},
+		{
+			name: "a terminal relay settled without a send before its turn, behind one whose connection was lost",
+			chains: func(p *stoppedPass) []*chain {
+				p.beforeTurn = map[string]model.IntentOutcome{"second": {Settled: true, State: model.IntentRefused, Unsent: true}}
+				return []*chain{p.relayChain("T-1", "first", "second")}
+			},
+			before:  func(_ *testing.T, p *stoppedPass) { p.relays["first"] <- connectionLost },
+			want:    [][]sendState{{lost, reached}},
+			counted: []string{`envoy_dispatch_outbox_publish_failures_total{reason="failed"} 1`},
+			sent:    []int64{1},
+			check:   terminalReached,
+		},
+		{
+			name: "a terminal relay settled without a send lets its chain continue with no loss before it",
+			chains: func(p *stoppedPass) []*chain {
+				p.beforeTurn = map[string]model.IntentOutcome{"second": {Settled: true, State: model.IntentRefused, Unsent: true}}
+				return []*chain{p.relayChain("T-1", "first", "second", "third")}
+			},
+			before: func(_ *testing.T, p *stoppedPass) {
+				close(p.relays["first"])
+				close(p.relays["third"])
+			},
+			want:  [][]sendState{{reached, reached, reached}},
+			sent:  []int64{1, 2, 3},
+			check: terminalReached,
+		},
+		{
 			name: "a relay launched ahead answered before the stop, behind one that failed its settle and one that had not answered",
 			chains: func(p *stoppedPass) []*chain {
 				return []*chain{p.relayChain("T-1", "first", "second", "third")}
@@ -504,7 +548,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 		{
 			name: "a relay launched ahead whose attempt another sender holds, behind one that had not answered",
 			chains: func(p *stoppedPass) []*chain {
-				p.heldByAnother = map[string]bool{"second": true}
+				p.beforeTurn = map[string]model.IntentOutcome{"second": {Unsent: true}}
 				return []*chain{p.relayChain("T-1", "first", "second")}
 			},
 			after: func(_ *testing.T, p *stoppedPass) { close(p.relays["first"]) },
