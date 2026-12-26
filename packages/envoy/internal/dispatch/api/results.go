@@ -240,7 +240,7 @@ func (s *server) refreshResultPreview(ctx context.Context, request *resultReques
 }
 
 func refuseMissingNegativeControl(blockID string, input resultWrite) error {
-	if input.Verdict == "pass" && strings.TrimSpace(input.NegativeControl) == "" {
+	if input.CarriedFrom == nil && input.Verdict == "pass" && strings.TrimSpace(input.NegativeControl) == "" {
 		return errorf(apicode.NegativeControlRequired,
 			"negative_control is required: a pass of %s states a negative_control that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient", blockID)
 	}
