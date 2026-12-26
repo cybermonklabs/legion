@@ -25,6 +25,7 @@ const (
 	authAny     routeAuth = "any"
 	authBearer  routeAuth = "bearer"
 	authBrowser routeAuth = "browser"
+	authSignIn  routeAuth = "sign-in"
 )
 
 type writeScope string
@@ -138,6 +139,8 @@ type routeDecl struct {
 
 	ID *idRoute
 
+	ResolvesQueryIDPrefix bool
+
 	// priority of 0 on an issue whose own priority is not 0 (refuseP0WithoutScope or decidePatchP0),
 	// (refuseNewChildP0WithoutScope). Their personal tokens hold the set each token's row
 	// (CreatesCredential, refuseLimitedToken); and a Dispatch sign-in's token, which holds the ones
@@ -154,6 +157,8 @@ type routeDecl struct {
 
 	// (refuseLimitedToken), so a route added later stays closed to it until its declaration admits
 	ResultsScope bool
+
+	DeploysScope bool
 
 	// (refuseLimitedToken). Lookup is included with the credential decisions it prepares.
 	CreatesCredential bool
