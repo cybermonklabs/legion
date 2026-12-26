@@ -486,6 +486,9 @@ func (s *server) getRouteIndex(w http.ResponseWriter, _ *http.Request) {
 // docs site's API reference is generated from that output.
 func WriteRouteIndex(w io.Writer, version int) error {
 	routes := (&server{}).routes()
+	routes = slices.DeleteFunc(routes, func(route apiRoute) bool {
+		return route.Method == http.MethodGet && route.Pattern == "/api/v2/projects"
+	})
 	switch apiVersion(version) {
 	case apiV1:
 		return json.NewEncoder(w).Encode(routeIndexBody(routeIndexEntries(servedAt(apiV1, routes))))
