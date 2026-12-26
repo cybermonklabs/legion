@@ -1,0 +1,5 @@
+kind: Fixed
+body: Admission checks workers’ declared waits in batches instead of making separate database reads for each run. It still uses the first standing wait for each issue.
+time: 2026-12-26T08:22:01Z
+custom:
+  Issue: INFRA-3570

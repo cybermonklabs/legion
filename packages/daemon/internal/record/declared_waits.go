@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -17,29 +18,40 @@ func (w StartedWait) Waits() bool {
 
 func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue,
 ) (map[string]RunWait, map[string]struct{}, error) {
-	byKey := make(map[string]Issue, len(issues))
-	for _, issue := range issues {
-		byKey[issue.Key] = issue
+	byKey := make(map[string]*Issue, len(issues))
+	for i := range issues {
+		byKey[issues[i].Key] = &issues[i]
 	}
 	open, err := store.WaitingRuns(ctx, tx, project)
 	if err != nil {
 		return nil, nil, err
 	}
+	open = slices.DeleteFunc(open, func(run Run) bool {
+		issue := byKey[run.Ref.Issue()]
+		return issue == nil || run.Wait == nil || run.Mark != RunOpen || run.Ref.Generation() != issue.Generation
+	})
 	standing := make(map[string]RunWait)
-	for _, run := range open {
-		issue, ours := byKey[run.Ref.Issue()]
-		if !ours || run.Wait == nil {
-			continue
-		}
-		if _, kept := standing[issue.Key]; kept {
-			continue
-		}
-		cause, err := WaitEndCause(ctx, store, tx, issue, run)
+	if len(open) == 1 {
+		run := &open[0]
+		key := run.Ref.Issue()
+		cause, err := WaitEndCause(ctx, store, tx, *byKey[key], *run)
 		if err != nil {
 			return nil, nil, err
 		}
 		if cause == "" {
-			standing[issue.Key] = *run.Wait
+			standing[key] = *run.Wait
+		}
+	} else if len(open) > 1 {
+		causes, err := store.WaitEndCauses(ctx, tx, project, open)
+		if err != nil {
+			return nil, nil, err
+		}
+		for i := range open {
+			run := &open[i]
+			key := run.Ref.Issue()
+			if _, kept := standing[key]; !kept && causes[run.Ref] == "" {
+				standing[key] = *run.Wait
+			}
 		}
 	}
 	var released []string
