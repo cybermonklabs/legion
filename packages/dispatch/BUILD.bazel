@@ -218,7 +218,8 @@ bun_build(
     srcs = _TYPECHECK_WEB_DATA,
     memory = 2300,
     out_dir = ".tsbuild",
-    script = "typecheck:declarations",
+    overlay = API_GENERATED,
+    script = "typecheck:declarations:emit",
 )
 
 _WITH_DECLARATIONS = """
