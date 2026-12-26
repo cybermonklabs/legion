@@ -104,10 +104,6 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
   const issue = await createIssue({ project: "CORE", title: "HTML download" });
   const file = await uploadFixture(issue.key, "dashboard.html");
   await withAlice(browser, async (page) => {
-    await page.goto(filePage(issue.key, file.slug));
-    await expect(page.frameLocator('iframe[title="dashboard.html"]').locator("#ready")).toHaveText(
-      "Dashboard ready"
-    );
     const address = `/api/v2/artifacts/${encodeURIComponent(file.id)}/versions/1/page`;
     const artifactPath = `/artifacts/${encodeURIComponent(file.id)}/versions/1`;
     const observations: string[] = [];
@@ -157,6 +153,45 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
     observePage(page, "original");
     context.on("page", (created) => observePage(created, `new-${++nextPage}`));
 
+    // Verify the real frame's element and response policies before testing the same address in a tab.
+    const framedAnswer = page.waitForResponse((response) => {
+      const request = response.request();
+      return (
+        new URL(response.url()).pathname === address && request.frame() !== page.mainFrame()
+      );
+    });
+    await page.goto(filePage(issue.key, file.slug));
+    await expect(page.locator('iframe[title="dashboard.html"]')).toHaveAttribute(
+      "sandbox",
+      "allow-scripts"
+    );
+    const framed = await framedAnswer;
+    expect(framed.status()).toBe(200);
+    expect(framed.headers()["content-disposition"]).toBe("inline");
+    const policy = framed.headers()["content-security-policy"] ?? "";
+    const directives = policy.split(";").map((part) => part.trim().split(/\s+/));
+    expect(directives.filter((part) => part[0] === "sandbox")).toEqual([
+      ["sandbox", "allow-scripts"],
+    ]);
+    expect(directives.filter((part) => part[0] === "frame-ancestors")).toEqual([
+      ["frame-ancestors", "'self'"],
+    ]);
+    await expect(page.frameLocator('iframe[title="dashboard.html"]').locator("#ready")).toHaveText(
+      "Dashboard ready"
+    );
+    await expect(
+      page.frameLocator('iframe[title="dashboard.html"]').locator("#parent-access")
+    ).toHaveText("blocked");
+    const applicationControl = await page.evaluate(() => {
+      const marker = document.createElement("div");
+      marker.id = "synthetic-parent-canary";
+      marker.textContent = "synthetic parent";
+      document.body.append(marker);
+      return { origin: window.origin, marker: marker.textContent };
+    });
+    expect(applicationControl.origin).toBe(new URL(page.url()).origin);
+    expect(applicationControl.marker).toBe("synthetic parent");
+
     // This existing user-facing download is the control for browser download capture and bytes.
     const ordinaryDownload = page.waitForEvent("download");
     await page.getByRole("link", { name: "Download version 1" }).click();
@@ -165,6 +200,28 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
     const ordinaryPath = await ordinary.path();
     if (ordinaryPath === null) throw new Error("ordinary download has no local file");
     expect(await readFile(ordinaryPath, "utf8")).toBe(fixtureText("dashboard.html"));
+
+    // The verification document names page.goto: record that attempt separately from the link click.
+    const direct = await context.newPage();
+    const [directDownload, directNavigation] = await Promise.allSettled([
+      direct.waitForEvent("download", { timeout: 8_000 }),
+      direct.goto(new URL(address, baseUrl).href, { timeout: 8_000 }),
+    ]);
+    if (directDownload.status === "fulfilled") {
+      const downloaded = directDownload.value;
+      const path = await downloaded.path();
+      if (path === null) throw new Error("direct navigation's download has no local file");
+      expect(downloaded.suggestedFilename()).toBe("dashboard.html");
+      expect(await readFile(path, "utf8")).toBe(fixtureText("dashboard.html"));
+      observations.push("direct page.goto: downloaded the synthetic bytes");
+    } else {
+      observations.push(`direct page.goto download: ${String(directDownload.reason)}`);
+    }
+    observations.push(
+      directNavigation.status === "fulfilled"
+        ? `direct page.goto: response=${directNavigation.value?.status() ?? "none"}`
+        : `direct page.goto navigation failed: ${String(directNavigation.reason)}`
+    );
     await page.evaluate((href) => {
       const link = document.createElement("a");
       link.textContent = "Open file page address";
@@ -182,6 +239,9 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
       const path = await saved.path();
       if (path === null) throw new Error("page-address download has no local file");
       expect(await readFile(path, "utf8")).toBe(fixtureText("dashboard.html"));
+      if (directDownload.status !== "fulfilled") {
+        throw new Error("direct page.goto did not emit a download on its page");
+      }
     } catch (error) {
       const states = await Promise.all(
         context.pages().map(async (candidate) => {
@@ -190,6 +250,7 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
               path: location.pathname,
               origin: window.origin,
               syntheticReady: document.querySelector("#ready")?.textContent ?? null,
+              syntheticParent: document.querySelector("#synthetic-parent-canary")?.textContent ?? null,
             }));
           } catch (stateError) {
             return { path: candidate.url(), error: String(stateError) };
