@@ -184,6 +184,10 @@ func TestAFalseAbsenceOfAListedPositionKeyIsReadAgain(t *testing.T) {
 	e, n := r.contextOf(1, rigSession, 0), r.contextOf(1, rigSession, 1)
 	e.registered(alphaTopic)
 	mark := watermarkRow{t: t, r: r, sid: rigSession}.mark(e)
+	testwait.Until(t, "the tail check's oldest-owed observation to end before injecting position misses", func() (int64, bool) {
+		n, _ := catchup.OwedObservationsRunning(a.service)
+		return n, n == 0
+	})
 	r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: n.ctx})
 	healed, persisting := keyMisses(t, a.service)
 	reads, restore := keySeam(t, a, "KV_"+native.PositionsBucket, positionKeyOf(t, rigSession, e.ctx), nil, missFirst)
@@ -211,6 +215,10 @@ func TestAListedKeyThatMissesTwiceAnswersUnavailable(t *testing.T) {
 	e, n := r.contextOf(1, rigSession, 0), r.contextOf(1, rigSession, 1)
 	e.registered(alphaTopic)
 	watermarkRow{t: t, r: r, sid: rigSession}.mark(e)
+	testwait.Until(t, "the tail check's oldest-owed observation to end before injecting position misses", func() (int64, bool) {
+		n, _ := catchup.OwedObservationsRunning(a.service)
+		return n, n == 0
+	})
 	healed, persisting := keyMisses(t, a.service)
 	reads, restore := keySeam(t, a, "KV_"+native.PositionsBucket, positionKeyOf(t, rigSession, e.ctx), nil, missEvery)
 	answer, _ := n.admit(n.registerRequest(alphaTopic))

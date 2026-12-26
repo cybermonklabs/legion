@@ -197,6 +197,13 @@ func (h *authHoldRun) hold(during func()) {
 		default:
 		}
 	}
+	select {
+	case got := <-h.follow:
+		t.Fatalf("the follow was answered %+v before the hold, so its commit was not in flight", got)
+	case got := <-h.answer:
+		t.Fatalf("the dead letter was answered %+v before the hold, so its write was not in flight", got)
+	default:
+	}
 	h.r.cluster.WriteToken(t, testnats.CatchupToken(t, time.Now().Add(time.Hour)), time.Now())
 	before := len(h.r.cluster.Callout().Requests())
 	for member := range h.r.cluster.Servers {
@@ -212,18 +219,14 @@ func (h *authHoldRun) hold(during func()) {
 		})
 	}
 	h.began = time.Now()
-	select {
-	case got := <-h.follow:
-		t.Fatalf("the follow was answered %+v before the hold, so its commit was not in flight", got)
-	case got := <-h.answer:
-		t.Fatalf("the dead letter was answered %+v before the hold, so its write was not in flight", got)
-	default:
-	}
 	if head := h.r.writer.Head(h.c.sid, h.c.ctx); head.Revision != h.head.Revision {
 		t.Fatalf("the head moved to %d before the hold, past the revision %d the held commit expects", head.Revision, h.head.Revision)
 	}
 	if record, _, stands := newestConfirmation(t, h.r); stands {
 		t.Fatalf("a confirmation record of copy %d stands when the hold begins: %+v", record.Confirmed, record)
+	}
+	if letters := lettersOf(h.c.deadLetters(), h.digest); len(letters) != 0 {
+		t.Fatalf("the dead-letter subject holds %+v of the refused copy when the hold begins, want no record", letters)
 	}
 	for _, w := range h.held {
 		w.Drop()

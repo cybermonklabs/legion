@@ -192,7 +192,7 @@ func TestTheRetirementDecisionDatesARetiredHead43b3(t *testing.T) {
 			snapshot := snapshotBucket(t, s.r)
 			s.at(0.5)
 			replaced := s.commit(c, newChangeID(), listenerwire.CatchupChangeRegistration)
-			resumeHeadSource(t, s.r, 1)
+			resumeAfterHeadReplacement(t, s.r, 1, replaced.Revision)
 			s.landed(c.contextSubject(), replaced.Revision)
 			s.skipped(c, retired.Revision)
 			s.at(4)
@@ -223,7 +223,7 @@ func TestARecordOfAnEarlierChangeThatNamesASkippedOneIsAReadMiss(t *testing.T) {
 	skipped := s.commit(c, newChangeID(), listenerwire.CatchupChangeRegistration)
 	s.at(-1)
 	replaced := s.commit(c, newChangeID(), listenerwire.CatchupChangeRegistration)
-	resumeHeadSource(t, s.r, 1)
+	resumeAfterHeadReplacement(t, s.r, 1, replaced.Revision)
 	s.landed(c.contextSubject(), replaced.Revision)
 	s.skipped(c, skipped.Revision)
 	s.at(0)
@@ -857,7 +857,7 @@ func TestTheRetirementDecisionDatesARetiredHead43j(t *testing.T) {
 			}
 			later := newChangeID()
 			replaced := s.commit(c, later, listenerwire.CatchupChangeRegistration)
-			resumeHeadSource(t, s.r, 1)
+			resumeAfterHeadReplacement(t, s.r, 1, replaced.Revision)
 			s.landed(c.contextSubject(), replaced.Revision)
 			s.skipped(c, retired.Revision)
 			if run.removed {
@@ -1177,6 +1177,17 @@ func (s *retirementRig) skipped(c *contextClient, revision uint64) {
 	if records := s.r.writer.Records(c.sid, c.ctx); slices.ContainsFunc(records, func(r catchuptest.HeadRecord) bool { return r.Revision == revision }) {
 		s.t.Fatalf("the source stored the head of %s at %d, which was replaced before the source passed it", c.ctx, revision)
 	}
+}
+
+func resumeAfterHeadReplacement(t *testing.T, r *rig, epoch, revision uint64) {
+	t.Helper()
+	r.cluster.AwaitStreamStored(t, testnats.CatchupStoreAccount, catchuptest.ContextRecordsStream, len(r.cluster.Servers), revision)
+	admin, err := r.operator.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.cluster.AwaitStreamRestored(t, admin, testnats.CatchupStoreAccount, catchuptest.ContextRecordsStream)
+	resumeHeadSource(t, r, epoch)
 }
 
 // walksThrough fails t unless the bucket's visible records decode and the chain walk from its
