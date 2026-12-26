@@ -4,6 +4,7 @@ body: |-
   Search still files the issue when the intake session is a controller.
   Dispatch checks the configured destination before committing an automatic Search send and checks the recipient's role before sending it.
   A controller receives replies to its delivered mentions without needing to follow the thread.
+  A reply from an older browser reaches the controller that wrote the parent message when the reply keeps the recorded thread target.
   A schema rollback requires pending automatic Search sends to finish and keeps their settled delivery records.
 time: 2026-12-26T07:01:05Z
 custom:

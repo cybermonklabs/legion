@@ -70,6 +70,7 @@ func TestDispatchCopiesDistinguishAddressedControllerReplies(t *testing.T) {
 	}
 	rootMessage := seedMessage(t, rig.database, issue, controller, "Controller message", nil)
 	messageReply := seedMessage(t, rig.database, issue, person, "Person's reply", &rootMessage)
+	deliveredReply := seedMessage(t, rig.database, issue, person, "Reply delivered to the controller", &rootMessage)
 	doc := seedDocument(t, rig.database, new(issue), "notes", controller, []model.Actor{controller, agent})
 
 	outbox := holding(t, rig.deps())
@@ -100,9 +101,12 @@ func TestDispatchCopiesDistinguishAddressedControllerReplies(t *testing.T) {
 		{"exact message reply with inherited target", "message.answered", person, false, map[string]any{
 			"in_reply_to": rootMessage, "target": "session:" + agent.ID, "thread_target": "session:" + agent.ID, "inherited_target": true,
 		}, 1},
-		{"message reply already targets its controller author", "message.answered", person, false, map[string]any{
-			"in_reply_to": rootMessage, "target": "session:" + feedHolder, "thread_target": "session:" + feedHolder,
+		{"message reply with a receipt for its controller author", "message.answered", person, false, map[string]any{
+			"id": deliveredReply, "in_reply_to": rootMessage, "target": "session:" + feedHolder, "thread_target": "session:" + feedHolder,
 		}, 0},
+		{"message reply targeting its controller author without a receipt", "message.answered", person, false, map[string]any{
+			"in_reply_to": rootMessage, "target": "session:" + feedHolder, "thread_target": "session:" + feedHolder,
+		}, 1},
 		{"targeted message reply does not copy incidental thread root", "message.answered", person, false, map[string]any{
 			"in_reply_to": messageReply, "target": "session:" + agent.ID, "thread_target": "session:" + agent.ID, "inherited_target": true,
 		}, 0},
@@ -124,6 +128,20 @@ func TestDispatchCopiesDistinguishAddressedControllerReplies(t *testing.T) {
 				})[0]
 			} else {
 				event = appendEvent(t, rig.database, rig.broker, answer)
+			}
+			if tc.payload["id"] == deliveredReply {
+				if _, err := rig.database.Pool.Exec(t.Context(), `
+					with receipt as (
+						insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, requested_by)
+						values ($1, 1, 'aside', $2, 'delivered-reply-envelope', 'sent', '{"kind":"user","id":"alice"}')
+						returning message_id, attempt
+					)
+					insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_seq, addressee, reason, delivery, dedupe_id, state, settled_at)
+					select 'message', message_id, 'session:' || $2, attempt, $3, $4, $2, 'direct', 'aside', message_id::text || ':aside', 'sent', now()
+					from receipt
+				`, deliveredReply, feedHolder, event.ID, event.Seq); err != nil {
+					t.Fatal(err)
+				}
 			}
 			outbox.scan(t.Context(), unfenced{})
 			if publishedAt(t, rig.database, event.ID) == nil {
@@ -303,6 +321,45 @@ func TestControllerMessageReplyNeedsAnActualDeliveryReceipt(t *testing.T) {
 			t.Errorf("controller got %d extra event copies for a different explicit recipient, want zero", got)
 		}
 	})
+}
+
+func TestControllerReceivesLegacyReplyWithTheThreadTarget(t *testing.T) {
+	t.Parallel()
+	rig, deps := controllerReplyRig(t)
+	_, atRest := rig.runRelayOn(t, deps, nil)
+	const recipient = "ses_initial_holder"
+	const target = "session:" + recipient
+	path := "/api/v1/issues/" + relayIssue + "/messages"
+	parent := controllerReplyRequest(t, rig.handler, path, map[string]any{
+		"actor": model.Actor{Kind: "session", ID: feedHolder},
+		"body":  "Controller's message to the original session", "target": target, "delivery": "aside",
+	})
+	intents := intentsOfPost(t, rig.database, parent)
+	if len(intents) != 1 {
+		t.Fatalf("parent wrote %d intents, want one", len(intents))
+	}
+	original := awaitIntentSettled(t, rig.database, intents[0].ID)
+
+	reply := createdID(t, "legacy composer reply", dispatchAs(t, rig.handler, http.MethodPost, path, map[string]any{
+		"body": "Answer from the previous composer", "in_reply_to": parent, "target": target, "delivery": "aside",
+	}))
+	event := eventOfPost(t, rig.database, "message.answered", reply)
+	var threadTarget string
+	var flagged bool
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select payload->>'thread_target', payload ? 'inherited_target' from events where id = $1
+	`, event).Scan(&threadTarget, &flagged); err != nil || threadTarget != target || flagged {
+		t.Fatalf("recorded thread target %q, inheritance flag present %t, read error %v; want %q without the flag", threadTarget, flagged, err, target)
+	}
+	intents = intentsOfPost(t, rig.database, reply)
+	if len(intents) != 1 {
+		t.Fatalf("reply wrote %d intents, want one", len(intents))
+	}
+	rig.requireSentInOrder(t, recipient, []model.DeliveryIntent{original, awaitIntentSettled(t, rig.database, intents[0].ID)})
+	atRest("the legacy composer reply")
+	if got := countOfCopies(rig.listener.lanes.of(feedHolder), envelopeKey(event)); got != 1 {
+		t.Errorf("controller got %d copies of the legacy reply, want one", got)
+	}
 }
 
 func TestControllerReceivesAnExactDeliveredCommentReplyAfterUnfollow(t *testing.T) {

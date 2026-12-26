@@ -207,7 +207,8 @@ func addControllerReply(event model.Event, look lookup, d *destinations) error {
 			return nil
 		}
 		target := payloadString(event.Payload, "target")
-		if target != "" && !payloadBool(event.Payload, "inherited_target") {
+		if target != "" && !payloadBool(event.Payload, "inherited_target") &&
+			target != payloadString(event.Payload, "thread_target") {
 			return nil
 		}
 		author, found, err := look.messageAuthor(parent)
