@@ -579,10 +579,36 @@ By default the test unpacks `packages/dispatch/legacy-web-dist.tgz` into a tempo
 To use an existing build instead, set `DISPATCH_E2E_LEGACY_WEB_DIST=<dir>/web`. Its sibling `COMMIT` must hold the pinned commit above.
 `packages/dispatch/scripts/build-legacy-web-dist.sh` rebuilds the checked-in archive and checks its digest. It uses Bun 1.4.4.
 
-`//packages/dispatch:e2e_cross_build_previous` takes the earlier server and web app from
+`//packages/dispatch:e2e_cross_build_previous` is a test suite selecting all 34 scenarios in
+`e2e/cross-build.multiprocess.e2e.ts`, each once across seven semantic parts.
+Each part is a `small` test with the default short timeout, no numeric shard and no retry.
+Its target is `//packages/dispatch:e2e_cross_build_previous_<part>`:
+
+| Part | Scenarios |
+| --- | --- |
+| `exchange` | Both page/server directions and both lazy-load directions (4). |
+| `write_recovery` | A writer's document lock, kept writes in both directions and the retired tab's reload (4). |
+| `comments` | Newer-content refusal, comment edits including both whitespace controls, and session/role mentions (8). |
+| `saved_edits` | Removed and hidden documents, residual rows, rollback, references and login ownership (10). |
+| `held_store` | Both cross-process store-blocked observations, each with its real eight-second hold (2). |
+| `capability` | Returning and deleted tabs, count-zero edits, other callers and unknown events (5). |
+| `typing_lifetime` | One earlier page typing through the whole delete-and-restore lifetime (1). |
+
+The part-to-title regex mapping is `_CROSS_BUILD_PARTS` in `BUILD.bazel`.
+Each target passes its regex as the required argument to `e2e/cross-build-run.sh`, which selects
+whole scenarios with Playwright's `--grep`; a selection matching no tests fails.
+The patterns match the spec filename before its title, after Playwright's project prefix.
+For collection without running the scenarios, add `--test_arg=--list` to the Bazel suite command;
+`--test_arg=--reporter=json` also writes `playwright-list.json` in the target's undeclared outputs.
+On any one part target, `--test_arg=--list-all --test_arg=--reporter=json` lists the full file
+instead, with the same declared builds and no scenario execution.
+Each returning-tab, reload, rollback and delete-and-restore scenario keeps its page and context
+for its whole lifetime.
+Each part takes the earlier server and web app from
 `//packages/envoy/scripts:dispatch_previous_release` and checks its `COMMIT` before starting Playwright.
 Bazel uses `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt` unless
 you pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>`.
+The standalone command still selects every scenario in the file.
 To supply B yourself outside Bazel:
 
 ```bash
