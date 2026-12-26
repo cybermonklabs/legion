@@ -82,6 +82,7 @@ type repository struct {
 	httpOrigin       bool
 	stall            time.Duration
 	haveCommits      map[string]bool
+	refusedCommits   map[string]bool
 	compMu           sync.Mutex
 	compPool         []string
 	landings         *memoCache[landingKey, landing]
@@ -363,6 +364,17 @@ func (r *repository) recordHaveCommit(sha string) {
 	r.haveCommits[sha] = true
 }
 
+func (r *repository) refuseCommit(sha string) {
+	if r.refusedCommits == nil {
+		r.refusedCommits = make(map[string]bool)
+	} else if r.refusedCommits[sha] {
+		return
+	} else if len(r.refusedCommits) >= maxHaveCommits {
+		clear(r.refusedCommits)
+	}
+	r.refusedCommits[sha] = true
+}
+
 func (r *repository) wantCommits(shas []string) int64 {
 	r.wantMu.Lock()
 	defer r.wantMu.Unlock()
@@ -443,7 +455,7 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 		if len(unknown) >= keepFetchedRefs {
 			break
 		}
-		if objectFormatOf(sha) == format {
+		if objectFormatOf(sha) == format && !r.refusedCommits[sha] {
 			want(sha)
 		}
 	}
@@ -513,9 +525,23 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 		return err
 	}
 	err = fetch(waitingSpecs)
-	if err != nil && len(waitingSpecs) > 0 && ctx.Err() == nil {
-		waitingFetch = nil
-		err = fetch(nil)
+	if err != nil && ctx.Err() == nil {
+		message := err.Error()
+		refuseNamed := func(shas []string) bool {
+			named := false
+			for _, sha := range shas {
+				if strings.Contains(message, sha) {
+					r.refuseCommit(sha)
+					named = true
+				}
+			}
+			return named
+		}
+		refuseNamed(toFetch)
+		if refuseNamed(waitingFetch) {
+			waitingFetch = nil
+			err = fetch(nil)
+		}
 	}
 	if err == nil {
 		for _, sha := range toFetch {

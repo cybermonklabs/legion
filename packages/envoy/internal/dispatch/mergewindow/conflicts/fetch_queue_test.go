@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -94,24 +97,70 @@ func TestOneFetchTakesTheCommitsOfTheRequestsWaitingOnIt(t *testing.T) {
 // TestACommitTheRemoteLacksFailsOnlyTheRequestThatAsked: the request that holds the fetch lock adds
 // the commits of the requests waiting on it to its fetch, and a commit the remote lacks fails that
 // fetch. The holder then fetches its own commits alone and answers them: another request's bad
-// commit is not its error. The request that asked about the commit the remote lacks takes that
-// error itself.
+// commit is not its error, and the request that asked about it takes that error itself. The commit
+// the remote named costs one fetch once, not one for every later holder: a request that keeps
+// asking for it holds no other request to two fetches.
 func TestACommitTheRemoteLacksFailsOnlyTheRequestThatAsked(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
 	h, client, base, protected := warmedWorker(t, o, work, o.URL())
 	holding := o.Commit(t, work, base, "add holding", map[string]string{"holding.txt": "holding\n"})
+	later := o.Commit(t, work, base, "add later", map[string]string{"later.txt": "later\n"})
 	absent := strings.Repeat("c", 40)
 
-	if err := ask(t.Context(), client, base, protected, absent); err == nil {
-		t.Fatalf("the question about %s, which the remote lacks, was answered, want its own error", absent)
-	}
 	conflicts.WantCommits(t, h, mergewindowtest.Repo, absent)
 	before := fetchCalls(t, h)
 	askAnswered(t, client, base, protected, holding)
 	if n := fetchCalls(t, h) - before; n != 2 {
 		t.Fatalf("the request that held the fetch lock ran %d fetches, want 2: the fetch of both commits, which the one the remote lacks failed, and the fetch of its own alone", n)
+	}
+
+	before = fetchCalls(t, h)
+	askAnswered(t, client, base, protected, later)
+	if n := fetchCalls(t, h) - before; n != 1 {
+		t.Fatalf("the next request that held the fetch lock ran %d fetches, want 1: the remote named that commit once, so no later fetch carries it again", n)
+	}
+
+	if err := ask(t.Context(), client, base, protected, absent); err == nil {
+		t.Fatalf("the question about %s, which the remote lacks, was answered, want its own error", absent)
+	}
+}
+
+// TestAFetchThatNamesNoWaitingCommitRunsOnce: the holder's fetch of its own commits and the waiting
+// requests' fails for a reason of its own, such as a remote that answers nothing or hangs up, and
+// names no commit. The holder runs no second fetch then, so it holds the fetch lock for as long as
+// one fetch takes, as it did before it fetched for the requests waiting on it.
+func TestAFetchThatNamesNoWaitingCommitRunsOnce(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	work := o.Clone(t)
+	origin := o.ServeStalling(t)
+	target, err := url.Parse(origin.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refusing atomic.Bool
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if refusing.Load() {
+			http.Error(w, "the origin answered nothing", http.StatusInternalServerError)
+			return
+		}
+		httputil.NewSingleHostReverseProxy(target).ServeHTTP(w, r)
+	}))
+	t.Cleanup(front.Close)
+	h, client, base, protected := warmedWorker(t, o, work, front.URL)
+	waiting := o.Commit(t, work, base, "add waiting", map[string]string{"waiting.txt": "waiting\n"})
+	holding := o.Commit(t, work, base, "add holding", map[string]string{"holding.txt": "holding\n"})
+
+	conflicts.WantCommits(t, h, mergewindowtest.Repo, waiting)
+	refusing.Store(true)
+	before := fetchCalls(t, h)
+	if err := ask(t.Context(), client, base, protected, holding); err == nil {
+		t.Fatal("the request whose fetch the origin refused was answered, want its error")
+	}
+	if n := fetchCalls(t, h) - before; n != 1 {
+		t.Fatalf("the request that held the fetch lock ran %d fetches, want 1: a failure that names no commit of a waiting request is not fetched again", n)
 	}
 }
 
