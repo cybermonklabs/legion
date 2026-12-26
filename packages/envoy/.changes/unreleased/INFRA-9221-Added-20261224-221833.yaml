@@ -1,0 +1,5 @@
+kind: Added
+body: Select words in a Dispatch document and choose Quote reply or press `q`. Issue documents quote into the issue composer with a link to the selected block. Live project documents open an anchored comment. Saved project versions open a document comment with a link to the saved block.
+time: 2026-12-24T22:18:33Z
+custom:
+    Issue: INFRA-9221
