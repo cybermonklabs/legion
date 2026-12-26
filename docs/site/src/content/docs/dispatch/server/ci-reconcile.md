@@ -54,7 +54,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Both listener modes retry after 10 minutes, doubling the wait after each failed listing up to 6 hours.
   A workflow-listing failure alone, including a permission refusal or the page bound, never gives up the readable head.
   A stopped head still receives its guarded reactivation attempt before that wait; a refused clear instead keeps its existing next-pass retry.
-  An unrequested read keeps the ordinary completion and stamping conditions; its read stamp proves no missing suite fact.
+  An unrequested read keeps the ordinary completion and stamping conditions; its read stamp does not show that the suite facts were recorded.
 
 - **What a read of a head writes.**
   A read whose writes all succeed and create the head's CI record or change its settlement snapshot logs one INFO line, `ci reconcile repaired a head's CI record`, with `repository`, `pr` and `sha` (`noteRepair`).
@@ -183,7 +183,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   The pass goes back beside a listener that marks records at the first pass after a webhook writes a mark, and each head its marked record carries is stamped again with no GitHub read.
   A pass whose bucket holds no mark written in the last hour goes back to the release before: after a rollback of the listener below #6376, an hour after that listener's last webhook write, and after an hour in which no webhook wrote a mark, at the round's cost.
   The pass remembers a head it read beside the release before for at least 6 hours after its read (`UnrecordedRetryMax`), longer than a round takes, so the round's order outlives a round of more than an hour.
-  A failed workflow listing also keeps that history through its retry deadline and the following hour (`verifyForget`).
+  A requested whole read whose workflow listing failed also keeps that history through its retry deadline and the following hour (`verifyForget`).
 
 - **A head whose record expired.**
   The CI bucket keeps a record for its `MaxAge` after the record's latest put, and a state the check states settler computed from a record that has gone no longer stands ([Background loops](/legion/dispatch/server/background-loops/)).
