@@ -2,10 +2,10 @@
 input 1 wake
 checkpoint 2 0
 turn_started 3 1
-reply 4 1 1 final none "t1s1_call_1" executor
+reply 4 1 1 3 final none "t1s1_call_1" executor
 tool_planned 5 "t1s1_call_1"
 tool_started 6 "t1s1_call_1"
 recovered live "t1s1_call_1" exited missing
 tool_result 7 "t1s1_call_1" ok
-reply 8 1 2 final none
+reply 8 1 2 7 final none
 turn_ended 9 1 done

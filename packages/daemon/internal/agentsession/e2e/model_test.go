@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -21,14 +20,16 @@ type mockModel struct {
 	record string
 }
 
-func startMockModel(t *testing.T, dir string, record bool) *mockModel {
+func (r *rig) startMockModel(record bool) *mockModel {
+	t, dir := r.t, r.dir
 	t.Helper()
 	scenario, err := filepath.Abs(filepath.Join("testdata", "scenario.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	m := &mockModel{}
-	logFile, err := os.Create(filepath.Join(dir, "mockmodel.log"))
+	logPath := filepath.Join(dir, "mockmodel.log")
+	logFile, err := os.Create(logPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,32 +39,25 @@ func startMockModel(t *testing.T, dir string, record bool) *mockModel {
 		args = append(args, "--record", m.record)
 	}
 	cmd := exec.Command(binary(t, "mockmodel"), args...)
-	cmd.Stderr = logFile
-	stdout, err := cmd.StdoutPipe()
+	stdout, writer, err := os.Pipe()
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	exited := make(chan struct{})
-	t.Cleanup(func() {
-		_ = cmd.Process.Signal(syscall.SIGTERM)
-		select {
-		case <-exited:
-		case <-time.After(10 * time.Second):
-			_ = cmd.Process.Kill()
-			<-exited
-		}
 		_ = logFile.Close()
-	})
+		t.Fatal(err)
+	}
+	defer stdout.Close()
+	if deadline, ok := r.ctx.Deadline(); ok {
+		if err := stdout.SetReadDeadline(deadline); err != nil {
+			_ = writer.Close()
+			_ = logFile.Close()
+			t.Fatal(err)
+		}
+	}
+	cmd.Stdout = writer
+	cmd.Stderr = logFile
+	r.startProc("mockmodel", cmd, logPath, writer, logFile)
 	line, err := bufio.NewReader(stdout).ReadString('\n')
-	go func() {
-		_ = cmd.Wait()
-		close(exited)
-	}()
 	if err != nil {
-		t.Fatalf("the mock model printed no URL: %v", err)
+		t.Fatalf("the mock model printed no URL: %v\n%s", err, tail(logPath))
 	}
 	m.url = strings.TrimSpace(line)
 	return m
@@ -78,6 +72,7 @@ type modelRequest struct {
 	Prompt   string          `json:"prompt"`
 	Step     int             `json:"step"`
 	Rule     string          `json:"rule"`
+	Fail     string          `json:"fail"`
 	Calls    []string        `json:"calls"`
 	Request  json.RawMessage `json:"request"`
 }
@@ -135,7 +130,12 @@ func (r modelRequest) toolResults() []toolResultBlock {
 			if b.Type != "tool_result" {
 				continue
 			}
-			out = append(out, toolResultBlock{call: b.ToolUseID, isError: b.IsError, text: blockText(b.Content)})
+			items := blockItems(b.Content)
+			texts := make([]string, 0, len(items))
+			for _, item := range items {
+				texts = append(texts, item.Text)
+			}
+			out = append(out, toolResultBlock{call: b.ToolUseID, isError: b.IsError, items: items, text: strings.Join(texts, "\n")})
 		}
 	}
 	return out
@@ -144,24 +144,23 @@ func (r modelRequest) toolResults() []toolResultBlock {
 type toolResultBlock struct {
 	call    string
 	isError bool
+	items   []resultItem
 	text    string
 }
 
-func blockText(raw json.RawMessage) string {
+type resultItem struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+func blockItems(raw json.RawMessage) []resultItem {
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
-		return s
+		return []resultItem{{Type: "text", Text: s}}
 	}
-	var blocks []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	_ = json.Unmarshal(raw, &blocks)
-	var parts []string
-	for _, b := range blocks {
-		parts = append(parts, b.Text)
-	}
-	return strings.Join(parts, "\n")
+	var items []resultItem
+	_ = json.Unmarshal(raw, &items)
+	return items
 }
 
 func pgxConnect(ctx context.Context, dsn string) (*pgx.Conn, error) {

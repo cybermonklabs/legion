@@ -95,12 +95,14 @@ func (h hookedLog) AppendInput(ctx context.Context, sid uuid.UUID, actor event.A
 }
 
 type outsideBubbleLog struct {
-	Log
+	inner Log
 	ctx   context.Context
 	mu    sync.Mutex
 	calls chan func()
 	done  chan struct{}
 }
+
+var _ Log = (*outsideBubbleLog)(nil)
 
 func (l *outsideBubbleLog) call(fn func()) {
 	l.mu.Lock()
@@ -109,25 +111,55 @@ func (l *outsideBubbleLog) call(fn func()) {
 	<-l.done
 }
 
-func (l *outsideBubbleLog) Permit(_ context.Context, sid uuid.UUID, actor event.Actor, action access.Action) (err error) {
-	l.call(func() { err = l.Log.Permit(l.ctx, sid, actor, action) })
+func (l *outsideBubbleLog) Create(_ context.Context, creator event.Actor, s sessionlog.SessionSpec) (sid uuid.UUID, err error) {
+	l.call(func() { sid, err = l.inner.Create(l.ctx, creator, s) })
 	return
 }
 
 func (l *outsideBubbleLog) AppendInput(_ context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts sessionlog.AppendOpts) (seq int64, dup bool, err error) {
-	l.call(func() { seq, dup, err = l.Log.AppendInput(l.ctx, sid, actor, in, opts) })
+	l.call(func() { seq, dup, err = l.inner.AppendInput(l.ctx, sid, actor, in, opts) })
+	return
+}
+
+func (l *outsideBubbleLog) Permit(_ context.Context, sid uuid.UUID, actor event.Actor, action access.Action) (err error) {
+	l.call(func() { err = l.inner.Permit(l.ctx, sid, actor, action) })
+	return
+}
+
+func (l *outsideBubbleLog) Load(_ context.Context, sid uuid.UUID) (snap sessionlog.Snapshot, err error) {
+	l.call(func() { snap, err = l.inner.Load(l.ctx, sid) })
+	return
+}
+
+func (l *outsideBubbleLog) Head(_ context.Context, sid uuid.UUID) (h sessionlog.Head, err error) {
+	l.call(func() { h, err = l.inner.Head(l.ctx, sid) })
+	return
+}
+
+func (l *outsideBubbleLog) TurnAt(_ context.Context, sid uuid.UUID, seq int64) (turn int, err error) {
+	l.call(func() { turn, err = l.inner.TurnAt(l.ctx, sid, seq) })
 	return
 }
 
 func (l *outsideBubbleLog) Range(_ context.Context, sid uuid.UUID, from, to int64) (evs []event.Event, err error) {
-	l.call(func() { evs, err = l.Log.Range(l.ctx, sid, from, to) })
+	l.call(func() { evs, err = l.inner.Range(l.ctx, sid, from, to) })
 	return
 }
 
 // This test drives the connection, not the commit listener. The stream still
 // reads from PostgreSQL when it starts.
-func (*outsideBubbleLog) Follow(context.Context) (<-chan sessionlog.Notice, error) {
+func (*outsideBubbleLog) Follow(context.Context, string) (<-chan sessionlog.Notice, error) {
 	return nil, nil
+}
+
+func (l *outsideBubbleLog) PutAgentDefinition(_ context.Context, name string, body []byte) (digest string, err error) {
+	l.call(func() { digest, err = l.inner.PutAgentDefinition(l.ctx, name, body) })
+	return
+}
+
+func (l *outsideBubbleLog) InputAgent(_ context.Context, sid uuid.UUID) (spec sessionlog.SessionSpec, body []byte, head *event.WindowHead, err error) {
+	l.call(func() { spec, body, head, err = l.inner.InputAgent(l.ctx, sid) })
+	return
 }
 
 func errorData(t *testing.T, err error) (int, legionacp.ErrorData) {

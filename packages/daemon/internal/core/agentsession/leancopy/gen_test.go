@@ -84,6 +84,7 @@ type gen struct {
 	owed    []agentsession.Effect
 	events  []agentsession.Event
 	logged  []bool
+	asked   map[agentsession.CallModel]int64
 }
 
 func isLogEvent(e agentsession.Event) bool {
@@ -121,6 +122,12 @@ func (g *gen) feed(e agentsession.Event, logged bool) {
 	next, effects := agentsession.Step(g.s, e)
 	g.s = next
 	for _, effect := range effects {
+		if call, ok := effect.(agentsession.CallModel); ok {
+			if g.asked == nil {
+				g.asked = map[agentsession.CallModel]int64{}
+			}
+			g.asked[call] = g.seq
+		}
 		if g.valid && synchronous(effect) {
 			switch g.src.intn(12) {
 			case 0, 1:
@@ -203,7 +210,7 @@ func (g *gen) next() {
 	case choice == 14:
 		g.restart()
 	case choice == 15 && !g.valid && g.src.intn(3) == 0:
-		g.add(agentsession.CompactFailed{})
+		g.add(agentsession.CompactFailed{HistoryRefused: g.src.intn(2) == 0})
 	case choice == 15:
 		g.add(agentsession.ContextFull{Method: g.pick("shake", "soft")})
 	case choice == 16 && len(g.events) > 0:
@@ -228,10 +235,11 @@ func (g *gen) answer(e agentsession.Effect) {
 		if g.valid && !(g.s.Phase == agentsession.Running && g.s.Calling && g.s.Turn == e.Turn && g.s.Step == e.Step) {
 			return
 		}
-		r := agentsession.Reply{Seq: g.nextSeq(), Turn: e.Turn, Step: e.Step}
+		from, seq := g.asked[e], g.nextSeq()
+		r := agentsession.Reply{Seq: seq, Turn: e.Turn, Step: e.Step, RequestSeq: from + int64(g.src.intn(int(seq-from)))}
 		switch g.src.intn(8) {
 		case 0:
-			r.Fault = agentsession.FaultCostLimit + agentsession.Fault(g.src.intn(int(agentsession.FaultRefusedLoop-agentsession.FaultCostLimit)+1))
+			r.Fault = agentsession.FaultCostLimit + agentsession.Fault(g.src.intn(int(agentsession.FaultHistoryRefused-agentsession.FaultCostLimit)+1))
 		case 1, 2:
 			r.Final = true
 		case 3:
@@ -275,7 +283,7 @@ func (g *gen) answer(e agentsession.Effect) {
 		g.add(agentsession.TurnEnded{Seq: g.nextSeq(), Turn: g.s.Turn, Code: e.Code})
 	case agentsession.Compact:
 		if g.valid && g.src.intn(4) == 0 {
-			g.add(agentsession.CompactFailed{})
+			g.add(agentsession.CompactFailed{HistoryRefused: g.src.intn(2) == 0})
 			return
 		}
 		g.add(agentsession.Checkpoint{Seq: g.nextSeq(), CoversTo: e.CoversTo})
@@ -321,7 +329,7 @@ func (g *gen) junk() {
 	case 3:
 		g.add(agentsession.TurnStarted{Seq: seq, Turn: g.s.Turn + int64(g.src.intn(3)) - 1})
 	case 4:
-		g.add(agentsession.Reply{Seq: seq, Turn: g.s.Turn, Step: g.s.Step, Final: true})
+		g.add(agentsession.Reply{Seq: seq, Turn: g.s.Turn, Step: g.s.Step, RequestSeq: int64(g.src.intn(int(seq) + 1)), Final: true})
 	case 5:
 		g.add(agentsession.CancelApplied{Seq: seq, Turn: g.s.Turn, Code: g.turnCode()})
 	case 6:
@@ -335,7 +343,7 @@ func (g *gen) junk() {
 
 func (g *gen) turnCode() agentsession.TurnCode {
 	const first = agentsession.CodeCostLimit
-	n := g.src.intn(2 + int(agentsession.CodeClosed-first) + 1)
+	n := g.src.intn(2 + int(agentsession.CodeHistoryRefused-first) + 1)
 	if n < 2 {
 		return agentsession.TurnCode(n)
 	}

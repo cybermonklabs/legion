@@ -7,8 +7,10 @@ go_library(
     srcs = [
         "directory.go",
         "executor.go",
+        "file_state.go",
         "http.go",
         "record.go",
+        "scopes.go",
         "watch.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/executor",
@@ -30,15 +32,18 @@ TOOLWRAP = "//packages/daemon/cmd/legion-toolwrap"
 TOOLWRAP_ENV = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath %s)" % TOOLWRAP}
 
 # keep
-BURST_TEST = "TestA64MiBBurstReachesTheLogExactlyInBoundedMemory"
+BURST_TEST = "TestA64MiBBurstKeepsTheCappedOutputInBoundedMemory"
 
 # keep
 RECOVERY_TESTS = [
     "TestACallWhoseResultIsInTheLogLeavesNoRecord",
     "TestADroppedStartingRecordDoesNotLoseTheExecutor",
+    "TestAFollowerReadsAgainARecordItCouldNotRead",
+    "TestARecordThatStaysUnreadableLosesTheExecutor",
     "TestAnExecutorRemovesOutputItHasNoRecordOf",
     "TestAnExecutorStopsWhenItsRecordDirIsLost",
     "TestNoStopAfterRecordLoss",
+    "TestOutputThatStaysUnreadableEndsTheCallSayingSo",
     "TestReconcileFromRecords",
     "TestRemoveRetiredWaitsForItsTools",
 ]
@@ -79,12 +84,19 @@ go_test(
     name = "executor_core_test",
     size = "small",
     srcs = [
+        "bounded_test.go",
         "directory_test.go",
         "executor_linux_test.go",
         "executor_test.go",
+        "file_state_test.go",
+        "follow_test.go",
+        "follower_stop_test.go",
         "identity_test.go",
         "main_test.go",
         "pglog_test.go",
+        "quarantine_scope_test.go",
+        "scopes_test.go",
+        "toolmask_test.go",
     ],
     args = [
         "-test.skip",

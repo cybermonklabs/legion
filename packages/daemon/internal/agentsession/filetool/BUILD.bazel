@@ -4,23 +4,49 @@ go_library(
     name = "filetool",
     srcs = [
         "filetool.go",
+        "matcher.go",
         "patch.go",
+        "revision.go",
+        "staging.go",
+        "workspace.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/filetool",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/agentsession/toolargs",
-        "//packages/envoy/programfile",
+        "@org_golang_x_sys//unix",
     ],
 )
 
+# keep
 go_test(
     name = "filetool_test",
     size = "small",  # keep
-    srcs = ["filetool_test.go"],
+    timeout = "short",  # keep
+    srcs = [
+        "filetool_test.go",
+        "helpers_test.go",
+        "safety_test.go",
+    ],
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
     deps = [
         ":filetool",
         "//packages/daemon/internal/agentsession/tools",
+        "//packages/daemon/internal/testwait",
     ],
+)
+
+go_test(
+    # keep
+    name = "filetool_publish_test",
+    size = "small",  # keep
+    srcs = [
+        "create_linux_test.go",
+        "patch_fuzz_test.go",
+        "patch_memory_fuzz_test.go",
+        "workspace_test.go",
+    ],
+    deadline = 60,
+    embed = [":filetool"],
+    deps = ["@org_golang_x_sys//unix"],
 )

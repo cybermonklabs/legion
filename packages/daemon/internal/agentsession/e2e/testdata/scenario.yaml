@@ -196,6 +196,22 @@ rules:
     match: e2e-turn-provider-error
     steps:
       - fail: server
+  - name: turn-history-refused
+    match: e2e-turn-history-refused
+    steps:
+      - fail: history_refused
+  - name: turn-output-limit
+    match: e2e-turn-output-limit
+    steps:
+      - text: The saved partial answer.
+        stop: max_tokens
+  - name: turn-step-limit
+    match: e2e-turn-step-limit
+    steps:
+      - text: Still working.
+        stop: pause_turn
+        repeat: 9
+      - text: The driver should already have stopped this turn.
   # The input fits the offered schema; the harness rejects its patch syntax before starting it.
   - name: turn-refused-loop
     match: e2e-turn-refused-loop
@@ -305,12 +321,13 @@ rules:
     match: e2e-resume
     steps:
       - text: e2e-resume done
+  # Each step's command prints a line, so a measured step stores tool output, as a real call does.
   - name: steps
     match: "e2e-steps:"
     steps:
       - calls:
           - name: bash
-            input: {command: "true step {{step}}"}
+            input: {command: "echo step {{step}}"}
         repeat: 999
       - text: e2e-steps done
   # End each measured window on receipt of the cut's final request. The next
@@ -320,7 +337,7 @@ rules:
     steps:
       - calls: &step-shell
           - name: bash
-            input: {command: "true step {{step}}"}
+            input: {command: "echo step {{step}}"}
         repeat: 200
       - text: e2e-steps done
   - name: steps-400
@@ -360,7 +377,7 @@ rules:
     steps: &short-steps
       - calls:
           - name: bash
-            input: {command: "true step {{step}}"}
+            input: {command: "echo step {{step}}"}
         repeat: 49
       - text: e2e-short-steps done
   - name: baseline-steps
@@ -373,5 +390,5 @@ rules:
       - delay_ms: 50
         calls:
           - name: bash
-            input: {command: "sleep 0.08"}
+            input: {command: "sleep 0.08; echo slept"}
       - text: clock delayed done

@@ -7,8 +7,10 @@ go_library(
         "append.go",
         "log.go",
         "pg.go",
+        "quarantine.go",
         "read.go",
         "registry.go",
+        "stops.go",
         "wake.go",
         "workspace.go",
     ],
@@ -36,7 +38,9 @@ go_test(
     srcs = [
         "actors_test.go",
         "contract_test.go",
+        "fence_test.go",
         "log_test.go",
+        "quarantine_test.go",
     ],
     args = [
         "-test.skip",
@@ -54,6 +58,7 @@ go_test(
         "//packages/daemon/internal/core/agentsession",
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testpg/pgplan",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
         "@com_github_google_uuid//:uuid",

@@ -40,7 +40,7 @@ func stepLongFirst(t *testing.T, m mode) {
 
 func stepLongWindow(t *testing.T, m mode, start, stop int) {
 	t.Helper()
-	r := newRig(t, m)
+	r := newConfiguredRig(t, m, rigOptions{untilTeardown: true})
 	r.logStepDurability()
 	rule := fmt.Sprintf("steps-%d", stop)
 	prompt := "e2e-" + rule
@@ -48,15 +48,18 @@ func stepLongWindow(t *testing.T, m mode, start, stop int) {
 	if start == 0 {
 		r.startAll()
 		c := r.dial()
+		s := r.measure(fmt.Sprintf("steps 1 through %d", stop), 0.9)
 		stats = r.steps(c, r.session(c), prompt, rule, stop+1)
+		s.end()
 	} else {
 		depth := start
-		sid, last := seedStepPrefix(t, r, prompt+": step until the scenario ends.", depth)
+		sid, last := seedStepPrefix(t, r, prompt+": step until the scenario ends.", depth, 0.1)
 		r.startAll()
+		s := r.measure(fmt.Sprintf("steps %d through %d", start+1, stop), 0.8)
 		var first event.ModelReply
 		r.waitStepEvent(t, sid, last, event.KindModelReply, &first)
 		read := r.dbRead.Load()
-		wantArgs := fmt.Sprintf(`{"command":"true step %d"}`, start)
+		wantArgs := fmt.Sprintf(`{"command":"echo step %d"}`, start)
 		if first.Step != start+1 || len(first.Items) != 1 || first.Items[0].Arguments != wantArgs {
 			t.Fatalf("step window resumed at the wrong depth: reply step %d items %+v, want step %d calling %s", first.Step, first.Items, start+1, wantArgs)
 		}
@@ -66,6 +69,7 @@ func stepLongWindow(t *testing.T, m mode, start, stop int) {
 			t.Fatalf("the seeded turn ended %+v, want turn 1 done", end)
 		}
 		stats = r.measureSteps(sid, last+1, rule, start, stop-start+1, r.dbRead.Load()-read)
+		s.end()
 	}
 	if stats.steps != stop-start {
 		t.Fatalf("measured %d intervals, want %d", stats.steps, stop-start)
@@ -106,7 +110,7 @@ func checkStepPrefix(t *testing.T, request json.RawMessage, count int) {
 		for _, block := range message.Content {
 			switch block.Type {
 			case "tool_use":
-				want := fmt.Sprintf("true step %d", seen)
+				want := fmt.Sprintf("echo step %d", seen)
 				if pending != "" || block.ID == "" || block.Name != "bash" || block.Input.Command != want {
 					t.Fatalf("prefix exchange %d used %+v with %q pending, want bash %q", seen, block, pending, want)
 				}
@@ -125,26 +129,35 @@ func checkStepPrefix(t *testing.T, request json.RawMessage, count int) {
 	}
 }
 
-func seedStepPrefix(t *testing.T, r *rig, prompt string, count int) (uuid.UUID, int64) {
+func seedStepPrefix(t *testing.T, r *rig, prompt string, count int, share float64) (uuid.UUID, int64) {
 	t.Helper()
+	s := r.setup(fmt.Sprintf("seed %d completed exchanges", count), share)
 	owner := event.Person("e2e-owner@example.com")
-	sid, err := r.log.Create(r.ctx, owner, sessionlog.SessionSpec{
+	sid, err := r.log.Create(s.ctx, owner, sessionlog.SessionSpec{
 		Agent: "worker", Workspace: &event.WorkspaceRef{ExecutorID: executorID, Dir: r.workDir},
 	})
 	if err != nil {
-		t.Fatal(err)
+		s.fatalf("create the session: %v", err)
 	}
-	conn, err := pgxConnect(r.ctx, r.dsn)
+	snapshot, err := r.log.Load(s.ctx, sid)
 	if err != nil {
-		t.Fatal(err)
+		s.fatalf("load the session: %v", err)
+	}
+	ws := snapshot.Head.Spec.Workspace
+	conn, err := pgxConnect(s.ctx, r.dsn)
+	if err != nil {
+		s.fatalf("connect: %v", err)
 	}
 	defer conn.Close(r.ctx)
-	tx, err := conn.Begin(r.ctx)
+	tx, err := conn.Begin(s.ctx)
 	if err != nil {
-		t.Fatal(err)
+		s.fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(r.ctx)
+	incarnation := uuid.NewString()
+	removeSeed := seedHistoricalExecutor(t, r, tx, ws.ExecutorID, incarnation)
 	rows := make([][]any, 0, 2+4*count)
+	chunks := make([][]any, 0, count)
 	add := func(kind event.Kind, author event.Author, epoch int, actor any, body any) {
 		ev, err := event.New(kind, author, body)
 		if err != nil {
@@ -159,7 +172,8 @@ func seedStepPrefix(t *testing.T, r *rig, prompt string, count int) (uuid.UUID, 
 	add(event.KindTurnStarted, event.AuthorDriver, 1, nil, event.TurnStarted{Turn: 1, InputSeqs: []int64{1}})
 	for i := range count {
 		call := fmt.Sprintf("t1s%d_toolu_s%d_c0", i+1, i)
-		args := fmt.Sprintf(`{"command":"true step %d"}`, i)
+		args := fmt.Sprintf(`{"command":"echo step %d"}`, i)
+		output := fmt.Sprintf("step %d\n", i)
 		add(event.KindModelReply, event.AuthorDriver, 1, nil, event.ModelReply{
 			Turn: 1, Step: i + 1, Provider: "mock", API: "anthropic-messages", Model: "mock-model", APIVersion: "2023-06-01",
 			Items:  []event.Item{{Type: event.ItemFunctionCall, CallID: call, Name: "bash", Arguments: args}},
@@ -168,24 +182,47 @@ func seedStepPrefix(t *testing.T, r *rig, prompt string, count int) (uuid.UUID, 
 		add(event.KindToolPlanned, event.AuthorDriver, 1, nil, event.ToolPlanned{
 			Turn: 1, CallID: call, Name: "bash", Args: json.RawMessage(args), Placement: event.PlacementExecutor, DeadlineMS: 300_000,
 		})
-		add(event.KindToolStarted, event.AuthorExecutor, 1, nil, event.ToolStarted{CallID: call, ExecutorID: executorID, PID: 1, PGID: 1})
-		add(event.KindToolResult, event.AuthorExecutor, 1, nil, event.ToolResult{
-			CallID: call, Status: event.StatusOK, Result: event.TextResult("", false), ExitCode: new(int),
+		add(event.KindToolStarted, event.AuthorExecutor, 1, nil, event.ToolStarted{
+			CallID: call, ExecutorID: ws.ExecutorID, WorkspaceDir: ws.Dir, ExecutorIncarnation: incarnation, PID: 1, PGID: 1,
 		})
+		add(event.KindToolResult, event.AuthorExecutor, 1, nil, event.ToolResult{
+			CallID: call, Status: event.StatusOK, Result: event.TextResult(output, false), OutputRef: &event.OutputRef{From: 0, To: 1}, ExitCode: new(int),
+		})
+		chunks = append(chunks, []any{sid, call, 0, []byte(output)})
 	}
 	const table = "events"
-	n, err := tx.CopyFrom(r.ctx, pgx.Identifier{table}, []string{"session_id", "seq", "kind", "author", "epoch", "body", "actor"}, pgx.CopyFromRows(rows))
+	n, err := tx.CopyFrom(s.ctx, pgx.Identifier{table}, []string{"session_id", "seq", "kind", "author", "epoch", "body", "actor"}, pgx.CopyFromRows(rows))
 	if err != nil || n != int64(len(rows)) {
-		t.Fatalf("copied %d of %d fixture events: %v", n, len(rows), err)
+		s.fatalf("copied %d of %d fixture events: %v", n, len(rows), err)
 	}
-	res, err := tx.Exec(r.ctx, `update sessions set head_seq=$2, lease_epoch=1, open_turn=1 where id=$1`, sid, n)
+	if copied, err := tx.CopyFrom(s.ctx, pgx.Identifier{"output_chunks"}, []string{"session_id", "call_id", "n", "bytes"}, pgx.CopyFromRows(chunks)); err != nil || copied != int64(len(chunks)) {
+		s.fatalf("copied %d of %d fixture output chunks: %v", copied, len(chunks), err)
+	}
+	res, err := tx.Exec(s.ctx, `update sessions set head_seq=$2, lease_epoch=1, open_turn=1 where id=$1`, sid, n)
 	if err != nil || res.RowsAffected() != 1 {
-		t.Fatalf("set the fixture's open turn: %v (%v)", res, err)
+		s.fatalf("set the fixture's open turn: %v (%v)", res, err)
 	}
-	if err := tx.Commit(r.ctx); err != nil {
-		t.Fatal(err)
+	removeSeed()
+	if err := tx.Commit(s.ctx); err != nil {
+		s.fatalf("commit the seed: %v", err)
 	}
+	s.end()
 	return sid, n
+}
+
+func seedHistoricalExecutor(t *testing.T, r *rig, tx pgx.Tx, id, incarnation string) func() {
+	t.Helper()
+	if _, err := tx.Exec(r.ctx, `insert into executors (id, url, token, incarnation, expires_at)
+		values ($1, 'http://127.0.0.1:1', 'history-fixture', $2::text::uuid, clock_timestamp() + interval '1 hour')`,
+		id, incarnation); err != nil {
+		t.Fatalf("seed historical executor %s: %v", id, err)
+	}
+	return func() {
+		result, err := tx.Exec(r.ctx, `delete from executors where id = $1 and incarnation = $2::text::uuid`, id, incarnation)
+		if err != nil || result.RowsAffected() != 1 {
+			t.Fatalf("remove historical executor %s: %v (%v)", id, result, err)
+		}
+	}
 }
 
 func (r *rig) waitStepEvent(t *testing.T, sid uuid.UUID, after int64, kind event.Kind, dst any) {
@@ -195,7 +232,7 @@ func (r *rig) waitStepEvent(t *testing.T, sid uuid.UUID, after int64, kind event
 		t.Fatal(err)
 	}
 	defer conn.Close(r.ctx)
-	testwait.Eventually(t, "the long turn to commit "+string(kind), func() bool {
+	testwait.WithinPolling(t, testwait.Bounded(t, 5*time.Minute, rigTeardown), testwait.Poll, "the long turn to commit "+string(kind), func() bool {
 		var body []byte
 		err := conn.QueryRow(r.ctx, `select body from events where session_id=$1 and seq>$2 and kind=$3 order by seq limit 1`, sid, after, string(kind)).Scan(&body)
 		if err == pgx.ErrNoRows {

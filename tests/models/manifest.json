@@ -164,7 +164,7 @@
         { "name": "mayHaveRunMarked", "kind": "witness" },
         { "name": "checkpointCoversCall", "kind": "witness" },
         { "name": "cancelKilledRunning", "kind": "witness" },
-        { "name": "attachedWhileStarting", "kind": "witness" },
+        { "name": "attachedWhileStarting", "kind": "witness", "depths": ["deep"] },
         { "name": "notStartedReported", "kind": "witness" }
       ],
       "faults": [
@@ -336,7 +336,7 @@
             {
               "name": "witness-one",
               "part": "witness",
-              "members": ["attachedWhileStarting", "duplicateAcknowledged"]
+              "members": ["duplicateAcknowledged"]
             },
             {
               "name": "witness-two",
@@ -404,6 +404,35 @@
         }
       },
       "inputs": []
+    },
+    {
+      "id": "agentsession-liveness",
+      "kind": "quint",
+      "protocol": "A started harness turn ends or the driver sets the session aside with a recorded reason, under fair progress and recovery.",
+      "owner": "INFRA-9156",
+      "dir": "tests/models/agentsession-liveness",
+      "code": [
+        "packages/daemon/internal/agentsession/driver",
+        "packages/daemon/internal/agentsession/executor"
+      ],
+      "quint": { "main": "liveness.qnt", "module": "liveness", "tests": [] },
+      "properties": [
+        { "name": "TurnEventuallyEnds", "kind": "hold", "temporal": true }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "exhaustive": { "workers": 4, "heap": "2G", "timeout": "25s", "timeouts": { "transpile": "25s" } }
+        },
+        "deep": {
+          "limit": "55s",
+          "exhaustive": { "workers": 4, "heap": "2G", "timeout": "25s", "timeouts": { "transpile": "25s" } }
+        }
+      },
+      "inputs": [
+        { "path": "tests/models/agentsession/protocol.qnt", "depth": "deep", "use": "quint-test" }
+      ]
     },
     {
       "id": "revocation",

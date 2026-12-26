@@ -10,10 +10,12 @@
 package reqctx
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -53,16 +55,25 @@ func (h Head) System() string {
 }
 
 // Window is one context window of a session's log: the checkpoint that opened it (nil for the
-// first window) and the events after the seq it covers, in order.
+// first window), the seq of that checkpoint's event (0 for none), and the events after the seq it
+// covers, in order. A model reply whose request_seq is below OpenedAt answered a request an earlier
+// window built.
 type Window struct {
-	Checkpoint  *event.Checkpoint
-	Events      []event.Event
-	bodies      []body
-	projections map[Target]*projection
+	Checkpoint      *event.Checkpoint
+	OpenedAt        int64
+	Events          []event.Event
+	bodies          []body
+	held            int
+	projections     map[Target]*projection
+	workspaceNotice bool
+	refusals        map[Target]rejection
+	refusalsRead    int
+	failedRepair    int64
 }
 
 type body struct {
 	seq    int64
+	size   int
 	input  *event.Input
 	reply  *event.ModelReply
 	result *event.ToolResult
@@ -75,7 +86,7 @@ var decodes atomic.Int64
 func DecodeCount() int64 { return decodes.Load() }
 
 func decodeBody(ev event.Event) body {
-	b := body{seq: ev.Seq}
+	b := body{seq: ev.Seq, size: len(ev.Body)}
 	switch ev.Kind {
 	case event.KindInput:
 		decodes.Add(1)
@@ -89,17 +100,63 @@ func decodeBody(ev event.Event) body {
 		decodes.Add(1)
 		result, err := event.Decode[event.ToolResult](ev.Body)
 		b.result, b.err = &result, err
+	case event.KindWorkspaceSet:
+		set, err := event.Decode[event.WorkspaceSet](ev.Body)
+		if err != nil {
+			b.err = err
+			break
+		}
+		item := event.Text(event.RoleUser, event.HarnessNotice("The workspace was detached. Workspace tools cannot run."))
+		item.ID = event.WorkspaceDetachedItem
+		if set.Workspace != nil {
+			item = event.Text(event.RoleUser, event.HarnessNotice("A workspace is attached. Workspace tools can run."))
+			item.ID = event.WorkspaceAttachedItem
+		}
+		b.input = &event.Input{Items: []event.Item{item}}
 	}
 	return b
 }
 
-// Append keeps the decoded body alongside ev for later requests.
+// Append holds input text, a model reply and a tool result only in its decoded body. The durable
+// event keeps its original encoding in the log.
 func (w *Window) Append(ev event.Event) {
 	for i := len(w.bodies); i < len(w.Events); i++ {
-		w.bodies = append(w.bodies, decodeBody(w.Events[i]))
+		w.workspaceNotice = w.workspaceNotice || w.Events[i].Kind == event.KindWorkspaceSet
+		w.addBody(decodeBody(w.Events[i]))
 	}
-	w.bodies = append(w.bodies[:len(w.Events)], decodeBody(ev))
-	w.Events = append(w.Events, ev)
+	for _, dropped := range w.bodies[len(w.Events):] {
+		w.held -= dropped.size
+	}
+	w.bodies = w.bodies[:len(w.Events)]
+	b := decodeBody(ev)
+	w.addBody(b)
+	w.Events = append(w.Events, windowEvent(ev, b))
+	w.workspaceNotice = w.workspaceNotice || ev.Kind == event.KindWorkspaceSet
+}
+
+func (w *Window) addBody(b body) {
+	w.bodies = append(w.bodies, b)
+	w.held += b.size
+}
+
+func windowEvent(ev event.Event, decoded body) event.Event {
+	switch ev.Kind {
+	case event.KindInput, event.KindModelReply, event.KindToolResult:
+		if decoded.err == nil {
+			ev.Body = nil
+		}
+	}
+	return ev
+}
+
+// Bytes is the size of the window's events as the log encodes them: what the window holds
+// decoded, and what each request carries of it, grow with it, images at their encoded size.
+func (w Window) Bytes() int {
+	n := w.held
+	for _, ev := range w.Events[min(len(w.bodies), len(w.Events)):] {
+		n += len(ev.Body)
+	}
+	return n
 }
 
 func (w Window) body(i int) body {
@@ -110,26 +167,72 @@ func (w Window) body(i int) body {
 	return decodeBody(ev)
 }
 
+// Input returns the decoded input for ev. Its Items must not be changed.
+// The same event may be used by the window fold, core translation, and sizing.
+func (w Window) Input(ev event.Event) (event.Input, error) {
+	if b, ok := w.decoded(ev); ok && ev.Kind == event.KindInput {
+		return *b.input, b.err
+	}
+	return event.Decode[event.Input](ev.Body)
+}
+
+// Reply returns the decoded model reply for ev, as Input does an input's.
+func (w Window) Reply(ev event.Event) (event.ModelReply, error) {
+	if b, ok := w.decoded(ev); ok && ev.Kind == event.KindModelReply {
+		return *b.reply, b.err
+	}
+	return event.Decode[event.ModelReply](ev.Body)
+}
+
+// Result returns the decoded tool result for ev, as Input does an input's.
+func (w Window) Result(ev event.Event) (event.ToolResult, error) {
+	if b, ok := w.decoded(ev); ok && ev.Kind == event.KindToolResult {
+		return *b.result, b.err
+	}
+	return event.Decode[event.ToolResult](ev.Body)
+}
+
+func (w Window) decoded(ev event.Event) (body, bool) {
+	events := w.Events
+	i := len(events) - 1
+	if i >= 0 && events[i].Seq != ev.Seq {
+		i, _ = slices.BinarySearchFunc(events, ev.Seq, func(e event.Event, seq int64) int {
+			return cmp.Compare(e.Seq, seq)
+		})
+	}
+	if i >= 0 && i < len(events) && events[i].Seq == ev.Seq && events[i].Kind == ev.Kind {
+		return w.body(i), true
+	}
+	return body{}, false
+}
+
 // WindowOf is the window the checkpoint event cp opens, out of events that hold every event after
 // the seq it covers. Other checkpoints and events at or before that seq are left out.
 func WindowOf(cp event.Event, events []event.Event) (Window, error) {
+	return (Window{Events: events}).atCheckpoint(cp)
+}
+
+func (w Window) atCheckpoint(cp event.Event) (Window, error) {
 	body, err := event.Decode[event.Checkpoint](cp.Body)
 	if err != nil {
 		return Window{}, err
 	}
-	w := Window{Checkpoint: &body}
-	for _, ev := range events {
+	next := Window{Checkpoint: &body, OpenedAt: cp.Seq}
+	for i, ev := range w.Events {
 		if ev.Seq > body.CoversToSeq && ev.Kind != event.KindCheckpoint {
-			w.Append(ev)
+			b := w.body(i)
+			next.Events = append(next.Events, windowEvent(ev, b))
+			next.addBody(b)
+			next.workspaceNotice = next.workspaceNotice || ev.Kind == event.KindWorkspaceSet
 		}
 	}
-	return w, nil
+	return next, nil
 }
 
 // Rebase replaces the live window at every committed checkpoint. Cached messages and provider
 // encodings never cross the boundary, even if the checkpoint keeps some of the old tail.
 func (w *Window) Rebase(checkpoint event.Event) error {
-	next, err := WindowOf(checkpoint, w.Events)
+	next, err := w.atCheckpoint(checkpoint)
 	if err != nil {
 		return err
 	}
@@ -137,25 +240,44 @@ func (w *Window) Rebase(checkpoint event.Event) error {
 	return nil
 }
 
+// ForCompaction releases encoded request prefixes before building the summary's
+// separate request. The original events still rebuild the same prompt if the
+// compaction fails.
+func (w *Window) ForCompaction() Window {
+	w.projections = nil
+	return *w
+}
+
 // Resume is the window a driver resumes a session in, from what a load of its log read: the newest
 // checkpoint (nil for none) and the events after the seq it covers. With no checkpoint, it is the
 // first window.
 func Resume(checkpoint *event.Event, tail []event.Event) (Window, error) {
 	if checkpoint == nil {
-		w := Window{Events: tail, bodies: make([]body, len(tail))}
+		w := Window{Events: make([]event.Event, len(tail)), bodies: make([]body, 0, len(tail))}
 		for i, ev := range tail {
-			w.bodies[i] = decodeBody(ev)
+			w.addBody(decodeBody(ev))
+			w.Events[i] = windowEvent(ev, w.bodies[i])
+			w.workspaceNotice = w.workspaceNotice || ev.Kind == event.KindWorkspaceSet
 		}
 		return w, nil
 	}
 	return WindowOf(*checkpoint, tail)
 }
 
-// Target is the model a request is for. A reply's opaque items (thinking signatures, encrypted
-// reasoning) go back only to the API kind and model that wrote them.
+// Target is the destination of a request. ReplayScope binds opaque items to the
+// Responses credential scope; Anthropic thinking stays within its API family and prompt.
 type Target struct {
-	API   agentloop.Kind
-	Model string
+	API           agentloop.Kind
+	Model         string
+	ReplayScope   string
+	openedAt      int64
+	headDigest    string
+	opaqueThrough int64
+}
+
+// RouteTarget is the request destination of a resolved model route.
+func RouteTarget(route modelcall.Route) Target {
+	return Target{API: route.Model.Endpoint.Kind, Model: route.Model.ID, ReplayScope: route.ReplayScope()}
 }
 
 // WindowHead is the head a window opens with: h as one system prompt, and the tools, with a digest
@@ -185,7 +307,9 @@ func Build(current event.WindowHead, w Window, target Target) (modelcall.Request
 	if w.Checkpoint != nil && w.Checkpoint.WindowHead != nil {
 		head = *w.Checkpoint.WindowHead
 	}
-	items, err := Items(w, target)
+	rejected := w.rejectionFor(target)
+	target = rejected.target(target, head.Digest, w.OpenedAt)
+	items, err := projectItems(w, target)
 	if err != nil {
 		return modelcall.Request{}, err
 	}
@@ -193,7 +317,9 @@ func Build(current event.WindowHead, w Window, target Target) (modelcall.Request
 	if err != nil {
 		return modelcall.Request{}, err
 	}
-	return request(head, msgs, lastAssistant(msgs, 0, 0)), nil
+	req := request(head, msgs, lastAssistant(msgs, 0, 0))
+	req.RefusedHistory = rejected.plain.Seq != 0
+	return req, nil
 }
 
 func lastAssistant(msgs []agentloop.Message, start, otherwise int) int {
@@ -210,21 +336,84 @@ func request(head event.WindowHead, msgs []agentloop.Message, split int) modelca
 	for i, t := range head.Tools {
 		tools[i] = agentloop.ToolSpec{Name: t.Name, Description: t.Description, Schema: t.Schema}
 	}
-	return modelcall.Request{System: head.SystemPrompt, History: msgs[:split:split], Input: msgs[split:len(msgs):len(msgs)], Tools: tools}
+	return modelcall.Request{System: head.SystemPrompt, HeadDigest: head.Digest, History: msgs[:split:split], Input: msgs[split:len(msgs):len(msgs)], Tools: tools}
+}
+
+// WorkspaceChanges renders provider-native tool changes without editing the window's tools
+// array. Anchor each change after the last message of a user/tool group, which is where
+// Anthropic permits changes. The workspace event also has prose for routes with no native change.
+func (w Window) WorkspaceChanges(head event.WindowHead, req modelcall.Request) []agentloop.ToolChange {
+	if len(head.WorkspaceTools) == 0 || head.WorkspaceAtOpen && !w.workspaceNotice {
+		return nil
+	}
+	var changes []agentloop.ToolChange
+	var all, local []string
+	available, sent := head.WorkspaceAtOpen, true
+	last := -1
+	flush := func() {
+		if last < 0 || sent == available {
+			return
+		}
+		if all == nil {
+			all = make([]string, 0, len(req.Tools))
+			local = make([]string, 0, len(req.Tools)-len(head.WorkspaceTools))
+			for _, tool := range req.Tools {
+				all = append(all, tool.Name)
+				if !slices.Contains(head.WorkspaceTools, tool.Name) {
+					local = append(local, tool.Name)
+				}
+			}
+		}
+		allowed := local
+		if available {
+			allowed = all
+		}
+		changes = append(changes, agentloop.ToolChange{After: last, Allowed: allowed})
+		sent = available
+	}
+	index := 0
+	for _, messages := range [2][]agentloop.Message{req.History, req.Input} {
+		for _, msg := range messages {
+			if msg.Role == agentloop.Assistant {
+				flush()
+				last = -1
+			} else if len(msg.Blocks) > 0 {
+				last = index
+				switch msg.Blocks[0].ItemID {
+				case event.WorkspaceAttachedItem:
+					available = true
+				case event.WorkspaceDetachedItem:
+					available = false
+				}
+			}
+			index++
+		}
+	}
+	flush()
+	return changes
 }
 
 const noResult = "No result was recorded for this call: it did not run to its end."
 
 // Items is the window as Open Responses items: the checkpoint's window items, then each event's in
-// order. A failed attempt adds nothing. A reply's opaque items are kept only for target's API kind
-// and model. An input that committed after a reply's request was built (above its request_seq)
+// order. A failed attempt supplies no reply. Opaque items from the same prompt head may pass
+// the destination's replay rules. An input committed above request_seq
 // follows that reply, which never saw it. Each call's output follows the reply that made it, before
 // any input that arrived while the reply's calls ran, since a provider reads a call's answer in the
 // message right after it.
 func Items(w Window, target Target) ([]event.Item, error) {
+	digest := ""
+	if w.Checkpoint != nil && w.Checkpoint.WindowHead != nil {
+		digest = w.Checkpoint.WindowHead.Digest
+	}
+	target = w.rejectionFor(target).target(target, digest, w.OpenedAt)
+	return projectItems(w, target)
+}
+
+func projectItems(w Window, target Target) ([]event.Item, error) {
 	var f itemFold
 	if w.Checkpoint != nil {
-		f.out = append(f.out, w.Checkpoint.WindowItems...)
+		f.checkpoint(w.Checkpoint.WindowItems)
 	}
 	order, err := placeInputs(w)
 	if err != nil {
@@ -241,22 +430,39 @@ func Items(w Window, target Target) ([]event.Item, error) {
 
 type itemFold struct {
 	out, deferred []event.Item
-	pending       []string
+	pending       []pendingCall
+	seenCalls     map[string]bool
+	seenReasoning map[string]bool
 }
 
-func (f *itemFold) answer(callID string) bool {
-	for i, id := range f.pending {
-		if id == callID {
+type pendingCall struct{ logID, requestID string }
+
+func (f *itemFold) call(item event.Item) event.Item {
+	if f.seenCalls == nil {
+		f.seenCalls = make(map[string]bool)
+	}
+	id := item.CallID
+	for n := len(f.seenCalls); f.seenCalls[item.CallID]; n++ {
+		item.CallID = "r" + strconv.Itoa(n) + "_" + id
+	}
+	f.seenCalls[item.CallID] = true
+	f.pending = append(f.pending, pendingCall{id, item.CallID})
+	return item
+}
+
+func (f *itemFold) answer(callID string) (string, bool) {
+	for i, call := range f.pending {
+		if call.logID == callID {
 			f.pending = append(f.pending[:i], f.pending[i+1:]...)
-			return true
+			return call.requestID, true
 		}
 	}
-	return false
+	return "", false
 }
 
 func (f *itemFold) settle() {
-	for _, id := range f.pending {
-		f.out = append(f.out, modelcall.ResultItem(id, event.StatusError, event.TextResult(noResult, true)))
+	for _, call := range f.pending {
+		f.out = append(f.out, modelcall.ResultItem(call.requestID, event.StatusError, event.TextResult(noResult, true)))
 	}
 	f.pending = f.pending[:0]
 	f.out = append(f.out, f.deferred...)
@@ -269,7 +475,7 @@ func (f *itemFold) event(ev event.Event, b body, target Target) error {
 		return fmt.Errorf("seq %d: %w", ev.Seq, b.err)
 	}
 	switch ev.Kind {
-	case event.KindInput:
+	case event.KindInput, event.KindWorkspaceSet:
 		if len(f.pending) > 0 {
 			f.deferred = append(f.deferred, b.input.Items...)
 		} else {
@@ -281,26 +487,49 @@ func (f *itemFold) event(ev event.Event, b body, target Target) error {
 			return nil
 		}
 		f.settle()
-		replay := reply.API == string(target.API) && reply.Model == target.Model
-		for _, item := range reply.Items {
+		replay := ev.Seq > target.opaqueThrough && reply.RequestSeq >= target.openedAt &&
+			target.headDigest != "" && reply.ReplayHead == target.headDigest
+		replayThinking := replay && anthropicFamily(target.API) && anthropicFamily(agentloop.Kind(reply.API))
+		replayReasoning := replay && target.API == agentloop.OpenAIResponses && reply.API == string(target.API) &&
+			reply.Model == target.Model && target.ReplayScope != "" && reply.ReplayScope == target.ReplayScope
+		follows := lastReplyOutput(reply.Items)
+		var inline []event.Item
+		for i, item := range reply.Items {
 			switch item.Type {
-			case event.ItemReasoning, modelcall.ItemAnthropicThinking, modelcall.ItemAnthropicRedactedThinking:
-				if !replay {
+			case event.ItemReasoning:
+				if !replayReasoning || i >= follows ||
+					item.ID == "" || item.EncryptedContent == "" || f.seenReasoning[item.ID] {
+					continue
+				}
+				if f.seenReasoning == nil {
+					f.seenReasoning = make(map[string]bool)
+				}
+				f.seenReasoning[item.ID] = true
+			case modelcall.ItemAnthropicThinking, modelcall.ItemAnthropicRedactedThinking:
+				if !replayThinking || i >= follows || item.EncryptedContent == "" {
 					continue
 				}
 			case event.ItemFunctionCall:
-				f.pending = append(f.pending, item.CallID)
+				item = f.call(item)
 			case event.ItemFunctionCallOutput:
-				f.answer(item.CallID)
+				inline = append(inline, item)
+				continue
 			}
 			f.out = append(f.out, item)
 		}
+		for _, item := range inline {
+			if id, ok := f.answer(item.CallID); ok {
+				item.CallID = id
+				f.out = append(f.out, item)
+			}
+		}
 	case event.KindToolResult:
 		r := b.result
-		if !f.answer(r.CallID) {
+		id, ok := f.answer(r.CallID)
+		if !ok {
 			return nil
 		}
-		item := modelcall.ResultItem(r.CallID, r.Status, r.Result)
+		item := modelcall.ResultItem(id, r.Status, r.Result)
 		item.ID = resultID(ev.Seq)
 		f.out = append(f.out, item)
 		if len(f.pending) == 0 {
@@ -332,7 +561,7 @@ func placeInputs(w Window) ([]int, error) {
 	out := make([]int, 0, len(events))
 	var held []int
 	for i, ev := range events {
-		if ev.Kind == event.KindInput && nextRequestSeq[i] > 0 && ev.Seq > nextRequestSeq[i] {
+		if (ev.Kind == event.KindInput || ev.Kind == event.KindWorkspaceSet) && nextRequestSeq[i] > 0 && ev.Seq > nextRequestSeq[i] {
 			held = append(held, i)
 			continue
 		}

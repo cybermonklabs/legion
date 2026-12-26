@@ -1,33 +1,39 @@
 --- a/packages/daemon/internal/agentsession/executor/executor.go
 +++ b/packages/daemon/internal/agentsession/executor/executor.go
-@@ -172,6 +172,7 @@ type callKey struct {
+@@ -184,6 +184,8 @@ type Executor struct {
+ 	mu               sync.Mutex
+ 	sessions         map[uuid.UUID]*session
+ 	watching         map[callKey]bool
++	rememberedMu sync.Mutex
++	remembered   map[callKey]toolwrap.Record
+ 	activeNamespaces map[callKey]toolwrap.Record
+ 	lostErr          error
  }
- 
- type session struct {
-+	remembered map[string]toolwrap.Record
- 	mu     sync.Mutex
- 	loaded bool
- 	newest int64
-@@ -480,6 +481,12 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
+@@ -610,6 +612,14 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
  		}
  		e.cfg.Logf("executor: release %s: %v", r.Call, err)
  	}
 +	if rec, err := toolwrap.ReadRecord(path); err == nil && rec != nil && rec.State == toolwrap.StateRunning {
-+		if s.remembered == nil {
-+			s.remembered = make(map[string]toolwrap.Record)
++		e.rememberedMu.Lock()
++		if e.remembered == nil {
++			e.remembered = make(map[callKey]toolwrap.Record)
 +		}
-+		s.remembered[r.Call] = *rec
++		e.remembered[callKey{r.Session, r.Call}] = *rec
++		e.rememberedMu.Unlock()
 +	}
  	e.follow(r.Session, r.Call, sup.exited)
  	return nil
  }
-@@ -649,6 +656,9 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
+@@ -812,6 +822,12 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
  	s := e.session(k.Session)
- 	defer s.mu.Unlock()
+ 	defer s.unlock()
  	if err := e.checkIdentity(); err != nil {
-+		if rec, ok := s.remembered[k.Call]; ok && toolwrap.Alive(rec.PID, rec.Start) {
++		e.rememberedMu.Lock()
++		rec, ok := e.remembered[callKey{k.Session, k.Call}]
++		e.rememberedMu.Unlock()
++		if ok && toolwrap.Alive(rec.PID, rec.Start) {
 +			toolwrap.StopGroup(rec.PGID, e.cfg.Grace, toolwrap.KillBound)
 +		}
  		return err
  	}
- 	if err := validCall(k.Call); err != nil {
+ 	if k.All == (k.Call != "") {

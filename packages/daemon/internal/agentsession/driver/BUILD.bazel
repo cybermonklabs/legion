@@ -4,13 +4,16 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 go_library(
     name = "driver",
     srcs = [
+        "admission.go",
         "children.go",
         "driver.go",
         "effects.go",
         "facts.go",
         "incarnation.go",
         "lease.go",
+        "memory.go",
         "model.go",
+        "panic.go",
         "session.go",
         "size.go",
         "translate.go",
@@ -45,16 +48,45 @@ EXECUTOR_TESTS = [
     "TestHungExecutorDoesNotBlockTheLoop",
 ]
 
+# keep
+CRASH_TESTS = [
+    "TestAPoisonedCompactionIsStillSetAside",
+    "TestASuspectWaitsForAnUnmarkedSessionToMark",
+    "TestPoisonDuringResumeIsStillSetAside",
+    "TestSixBrownoutsUnderALiveDriverDoNotCount",
+    "TestSixProcessDeathsDuringASummaryDoNotCount",
+    "TestSixProcessDeathsDoNotSetAsideAHealthySession",
+    "TestTheMarkGapChargesAHealthySessionOnce",
+]
+
+# keep
+LEASE_RETRY_TESTS = [
+    "TestNewBuildRetriesQuarantineWithoutOperator",
+]
+
 go_test(
     name = "driver_test",
     size = "small",  # keep
     srcs = [
+        "callids_test.go",
+        "cancel_scope_test.go",
+        "compaction_parts_test.go",
+        "compaction_property_test.go",
+        "compaction_test.go",
+        "crash_test.go",
         "driver_test.go",
+        "history_test.go",
+        "memory_test.go",
+        "quarantine_test.go",
+        "replay_test.go",
         "rig_test.go",
+        "size_test.go",
+        "startbudget_test.go",
+        "supervision_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(EXECUTOR_TESTS),
+        anchored(EXECUTOR_TESTS + CRASH_TESTS + LEASE_RETRY_TESTS),
     ],  # keep
     data = ["//packages/daemon/cmd/legion-toolwrap"],  # keep
     deadline = 60,  # keep
@@ -70,6 +102,8 @@ go_test(
         "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/filetool",
+        "//packages/daemon/internal/agentsession/modelcall",
         "//packages/daemon/internal/agentsession/reqctx",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/tools",
@@ -80,10 +114,29 @@ go_test(
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/agentloop",
+        "//packages/envoy/agentloop/requestcheck",
+        "//packages/envoy/clock/clocktest",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+)
+
+# keep
+go_test_part(
+    name = "driver_replay_fuzz_test",
+    size = "small",
+    of = "driver_test",
+    args = [
+        "-test.run",
+        anchored([]),
+        "-test.fuzz",
+        anchored(["FuzzReplayStoredEvents"]),
+        "-test.fuzztime=10s",
+        "-test.parallel=2",
+    ],
+    deadline = 60,
+    gc_goopts = ["-d=libfuzzer"],
 )
 
 # keep
@@ -98,6 +151,32 @@ go_test_part(
     deadline = 60,
     shared = True,
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+)
+
+# keep
+go_test_part(
+    name = "driver_crash_test",
+    size = "small",
+    of = "driver_test",
+    args = [
+        "-test.run",
+        anchored(CRASH_TESTS),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "driver_lease_retry_test",
+    size = "small",
+    of = "driver_test",
+    args = [
+        "-test.run",
+        anchored(LEASE_RETRY_TESTS),
+    ],
+    deadline = 60,
+    shared = True,
 )
 
 # keep

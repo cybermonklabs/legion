@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -89,6 +90,57 @@ func TestRegisterExecutorMakesANewIncarnation(t *testing.T) {
 	}
 }
 
+func TestExpiredExecutorIsNotRoutableAndIsReaped(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	reg := Executor{ID: "expired", URL: "http://127.0.0.1:1", Token: "test"}
+	old, err := l.RegisterExecutor(ctx, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := l.RegisterExecutor(ctx, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.RenewExecutor(ctx, reg.ID, old); !errors.Is(err, ErrNoExecutor) {
+		t.Fatalf("superseded process renewed: %v", err)
+	}
+	if err := l.RenewExecutor(ctx, reg.ID, current); err != nil {
+		t.Fatalf("active executor could not renew: %v", err)
+	}
+	if err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		_, err := tx.Exec(ctx, pg.Write(`update executors set expires_at = '-infinity' where id = $1`, reg.ID))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.ResolveExecutor(ctx, reg.ID); !errors.Is(err, ErrNoExecutor) {
+		t.Errorf("expired endpoint was routable: %v", err)
+	}
+	if got, err := l.ExecutorIncarnations(ctx, []string{reg.ID}); err != nil || len(got) != 0 {
+		t.Errorf("expiry not visible to the driver: %v, %v", got, err)
+	}
+	if err := l.RenewExecutor(ctx, reg.ID, current); !errors.Is(err, ErrNoExecutor) {
+		t.Errorf("expired executor revived its lease: %v", err)
+	}
+	if err := l.reapExecutors(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		var remains bool
+		if err := tx.QueryRow(ctx, pg.Read(`select exists(select from executors where id = $1)`, reg.ID)).Scan(&remains); err != nil {
+			return err
+		}
+		if remains {
+			t.Error("expired executor registration still exists")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func newSession(t *testing.T, l *PG) uuid.UUID {
 	t.Helper()
 	sid, err := l.Create(testwait.Context(t), testOwner, SessionSpec{Agent: "implementer", AgentDigest: "sha256:test", Tools: []string{"bash"}})
@@ -139,7 +191,8 @@ func TestEachToolStepAppendUsesOneStatementInsideItsTransaction(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	l := openLog(t, time.Minute)
-	sid := newSession(t, l)
+	sid, start := registeredToolWorkspace(t, l, "step-executor")
+	start.CallID = "c"
 	epoch := acquire(t, l, sid, "driver")
 	trace := new(appendTrace)
 	cfg := l.pool.Config()
@@ -154,7 +207,7 @@ func TestEachToolStepAppendUsesOneStatementInsideItsTransaction(t *testing.T) {
 	events := []event.Event{
 		mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 1, Model: "m"}),
 		mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{CallID: "c", Turn: 1, Placement: event.PlacementExecutor}),
-		mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: "c"}),
+		mustEvent(t, event.KindToolStarted, event.AuthorExecutor, start),
 		mustEvent(t, event.KindToolResult, event.AuthorExecutor, event.ToolResult{CallID: "c", Status: event.StatusOK}),
 	}
 	for i, ev := range events {
@@ -176,6 +229,190 @@ func TestEachToolStepAppendUsesOneStatementInsideItsTransaction(t *testing.T) {
 	}
 	if got := actorHead(t, l, sid); got.HeadSeq != 4 || len(got.OpenCalls) != 0 {
 		t.Fatalf("head after the tool step: seq %d, open calls %v", got.HeadSeq, got.OpenCalls)
+	}
+}
+
+type startBudgetTrace struct {
+	appendTrace
+	received *atomic.Int64
+	openedAt int64
+}
+
+func (t *startBudgetTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {
+	t.openedAt = t.received.Load()
+}
+
+// The start path's two log calls: the driver's read of the saved reply and plan, and the
+// executor's fenced start. The driver's TestToolStartWireBudget counts their bytes through the
+// real driver and executor; this test pins their exchanges, which a byte count cannot show, and the
+// bytes of each. The Write's bytes start after BEGIN: the opening batch's decimal transaction ID
+// has a variable width.
+func TestToolStartLogCallExchanges(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	dsn := testdb.PlainDatabase(t, "legion_tool_start_wire")
+	l, _ := openLogAt(t, dsn, time.Minute)
+	sid, started := registeredToolWorkspace(t, l, "wire-executor")
+	epoch := acquire(t, l, sid, "wire-driver")
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}))
+
+	counted, received := testdb.Counted(t, dsn)
+	trace := &startBudgetTrace{received: received}
+	cfg, err := pg.PoolConfig(counted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.Tracer = trace
+	cfg.MaxConns = 1
+	cfg.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
+	raw, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := &PG{pool: pg.Wrap(raw)}
+	t.Cleanup(wire.Close)
+
+	head := int64(1)
+	for i, call := range []string{"warm", "test"} {
+		reply := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: i + 1, RequestSeq: head, Model: "m"})
+		plan := mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{CallID: call, Turn: 1, Placement: event.PlacementExecutor})
+		mustWrite(t, l, sid, epoch, reply, plan)
+		trace.queries = trace.queries[:0]
+		before := received.Load()
+		events, err := wire.Range(ctx, sid, head+1, head+2)
+		rangeBytes := received.Load() - before
+		if err != nil || len(events) != 2 || events[0].Kind != event.KindModelReply || events[1].Kind != event.KindToolPlanned {
+			t.Fatalf("read committed reply and plan: %v, %v", events, err)
+		}
+		started.CallID = call
+		ev := mustEvent(t, event.KindToolStarted, event.AuthorExecutor, started)
+		seqs, err := wire.Write(ctx, sid, epoch, ev)
+		if err != nil || !slices.Equal(seqs, []int64{head + 3}) {
+			t.Fatalf("start committed at %v, %v; want %d", seqs, err, head+3)
+		}
+		wireBytes := received.Load() - trace.openedAt
+		head += 3
+		if i == 0 {
+			continue
+		}
+		if len(trace.queries) != 4 || rangeBytes != 586 || wireBytes != 62 {
+			t.Fatalf("warm tool start: %d exchanges, %d PostgreSQL response bytes for the reply and plan, and %d for the start after BEGIN; want 4, 586 and 62; SQL: %q",
+				len(trace.queries), rangeBytes, wireBytes, trace.queries)
+		}
+	}
+}
+
+func TestReplyAndPlanAreOneStatementAndRollBackTogether(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}))
+	reply := func(seq int64, step int) event.Event {
+		return mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: step, RequestSeq: seq, Model: "m"})
+	}
+	plan := mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{CallID: "c", Turn: 1, Placement: event.PlacementExecutor})
+
+	trace := new(appendTrace)
+	cfg := l.pool.Config()
+	cfg.ConnConfig.Tracer = trace
+	raw, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := &PG{pool: pg.Wrap(raw)}
+	t.Cleanup(writer.Close)
+	seqs, err := writer.Write(ctx, sid, epoch, reply(1, 1), plan)
+	if err != nil || !slices.Equal(seqs, []int64{2, 3}) {
+		t.Fatalf("reply and plan got %v, %v; want [2 3], nil", seqs, err)
+	}
+	if q := trace.queries; len(q) != 3 || q[0] != "batch: begin isolation level read committed ; select pg_current_xact_id()::text" ||
+		strings.Count(q[1], "public.agentsession_append_event(") != 2 || q[2] != "commit" {
+		t.Errorf("reply and plan sent %d round trips, want the opening batch, one statement containing both appends, and COMMIT: %q", len(q), q)
+	}
+	if seqs, err := writer.Write(ctx, sid, epoch, reply(3, 2), plan); !errors.Is(err, ErrWriter) || len(seqs) != 0 {
+		t.Fatalf("duplicate plan with a new reply got %v, %v; want no sequences and ErrWriter", seqs, err)
+	}
+	late, err := l.Range(ctx, sid, 4, 4)
+	if err != nil || len(late) != 0 {
+		t.Fatalf("reply after its plan failed: %v, %v; want no event", late, err)
+	}
+	if head := actorHead(t, l, sid); head.HeadSeq != 3 || !slices.Equal(head.OpenCalls, []string{"c"}) {
+		t.Fatalf("head after failed batch: seq %d, open calls %v; want 3, [c]", head.HeadSeq, head.OpenCalls)
+	}
+}
+
+func TestReplyAndPlanWaitingOnTheSessionLockChecksTheFenceAfterIt(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, 2*time.Second)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "writer")
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}))
+	reply := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 1, RequestSeq: 1, Model: "m"})
+	plan := mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{CallID: "c", Turn: 1, Placement: event.PlacementExecutor})
+
+	held, release := make(chan int32, 1), make(chan struct{})
+	holderDone, done := make(chan error, 1), make(chan error, 1)
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	go func() {
+		holderDone <- l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+			var pid int32
+			if err := tx.QueryRow(ctx, pg.Write(`select pg_backend_pid() from sessions where id = $1 for share`, sid)).Scan(&pid); err != nil {
+				return err
+			}
+			held <- pid
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	var holder int32
+	select {
+	case holder = <-held:
+	case err := <-holderDone:
+		t.Fatalf("could not hold the session row: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	go func() {
+		_, err := l.Write(ctx, sid, epoch, reply, plan)
+		done <- err
+	}()
+	testwait.Eventually(t, "the reply-plan write to wait on the held row with a live lease", func() bool {
+		select {
+		case err := <-done:
+			t.Fatalf("reply and plan answered before getting the row: %v", err)
+		default:
+		}
+		var waiting, live bool
+		err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+			return tx.QueryRow(ctx, pg.Observe(`select exists (select 1 from pg_stat_activity
+				where datname = current_database() and $1 = any(pg_blocking_pids(pid))),
+				lease_expires_at > clock_timestamp()
+				from sessions where id = $2`, holder, sid)).Scan(&waiting, &live)
+		})
+		if err != nil || waiting && !live {
+			t.Fatalf("waiting on row: %v, lease live: %v, query: %v; want waiting with live lease", waiting, live, err)
+		}
+		return waiting
+	})
+	waitPastExpiry(t, l, sid)
+	unblock()
+	if err := testwait.Receive(t, "the holder to finish", holderDone); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the expired reply and plan to be refused", done); !errors.Is(err, ErrFenced) {
+		t.Fatalf("reply and plan after lease expiry: %v; want ErrFenced", err)
+	}
+	got, err := l.Range(ctx, sid, 2, 3)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("reply or plan committed after expiry: %v, %v; want no events", got, err)
 	}
 }
 
@@ -355,6 +592,21 @@ func acquire(t *testing.T, l *PG, sid uuid.UUID, owner string) int64 {
 	return epoch
 }
 
+func waitPastExpiry(t *testing.T, l *PG, sid uuid.UUID) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	testwait.Eventually(t, "the database clock to pass the lease's expiry", func() bool {
+		var past bool
+		err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+			return tx.QueryRow(ctx, pg.Read(`select lease_expires_at <= clock_timestamp() from sessions where id = $1`, sid)).Scan(&past)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return past
+	})
+}
+
 // The fenced write's SQL predicate, the one Write, Renew and Release send, agrees with the core's
 // Accept on generated heads, write epochs and clock readings, the boundaries among them: the
 // same epoch one microsecond before, at and after the expiry, a lower and a higher epoch, and a
@@ -448,7 +700,8 @@ func TestAPausedWriterPastItsLeaseIsFenced(t *testing.T) {
 	t.Parallel()
 	l := openLog(t, time.Hour)
 	ctx := testwait.Context(t)
-	sid := newSession(t, l)
+	sid, liveStart := registeredToolWorkspace(t, l, "x")
+	liveStart.CallID, liveStart.PID, liveStart.PGID = "c2", 1, 1
 
 	first := acquire(t, l, sid, "driver-a")
 	if _, err := l.Acquire(ctx, sid, "driver-b"); !errors.Is(err, ErrHeld) {
@@ -462,7 +715,7 @@ func TestAPausedWriterPastItsLeaseIsFenced(t *testing.T) {
 	if _, err := l.Write(ctx, sid, first, reply); !errors.Is(err, ErrFenced) {
 		t.Fatalf("write past expiry: %v, want ErrFenced", err)
 	}
-	if err := l.Renew(ctx, sid, first); !errors.Is(err, ErrFenced) {
+	if err := renewOne(ctx, l, sid, first); !errors.Is(err, ErrFenced) {
 		t.Fatalf("renew past expiry: %v, want ErrFenced", err)
 	}
 	if err := l.Release(ctx, sid, first); !errors.Is(err, ErrFenced) {
@@ -479,7 +732,7 @@ func TestAPausedWriterPastItsLeaseIsFenced(t *testing.T) {
 	if err != nil || !slices.Equal(seqs, []int64{2}) {
 		t.Fatalf("write at the live epoch: %v, %v; want [2]", seqs, err)
 	}
-	if err := l.Renew(ctx, sid, second); err != nil {
+	if err := renewOne(ctx, l, sid, second); err != nil {
 		t.Fatal(err)
 	}
 	if err := l.Release(ctx, sid, second); err != nil {
@@ -511,7 +764,7 @@ func TestAPausedWriterPastItsLeaseIsFenced(t *testing.T) {
 	if _, err := l.Write(ctx, sid, third, started("c9")); !errors.Is(err, ErrNotPlanned) {
 		t.Fatalf("tool_started of an unplanned call: %v, want ErrNotPlanned", err)
 	}
-	if _, err := l.Write(ctx, sid, third, started("c2")); err != nil {
+	if _, err := l.Write(ctx, sid, third, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, liveStart)); err != nil {
 		t.Fatalf("tool_started of a live turn's call: %v", err)
 	}
 	if _, err := l.Write(ctx, sid, third, started("c2")); !errors.Is(err, ErrStarted) {
@@ -853,8 +1106,8 @@ func TestLoadReadsTheNewestCheckpointAndTheTailOnly(t *testing.T) {
 	if len(snap.Inputs) != 1 || snap.Inputs[0].Seq != 2 || len(snap.Calls) != 1 || snap.Calls[0].Seq != 3 {
 		t.Fatalf("unfinished inputs %v and calls %v, want seq 2 and seq 3", seqsOf(snap.Inputs), seqsOf(snap.Calls))
 	}
-	if !bytes.Equal(snap.Tail[0].Raw, tailBefore[0].Raw) {
-		t.Fatal("the tail's raw output is not the bytes written")
+	if raw, err := l.Raw(ctx, sid, snap.Tail[0].Seq); err != nil || !bytes.Equal(raw, tailBefore[0].Raw) {
+		t.Fatalf("the tail's raw output read back %d bytes, %v; want the bytes written", len(raw), err)
 	}
 }
 
@@ -918,8 +1171,8 @@ func TestNULAndInvalidUTF8KeepTheirBytesInChunksAndBecomeFFFDInBodies(t *testing
 	if err != nil || len(evs) != 3 {
 		t.Fatalf("range: %d events, %v", len(evs), err)
 	}
-	if !bytes.Equal(evs[1].Raw, odd) {
-		t.Fatalf("the reply's raw output read back %q, want %q", evs[1].Raw, odd)
+	if raw, err := l.Raw(ctx, sid, evs[1].Seq); err != nil || !bytes.Equal(raw, odd) {
+		t.Fatalf("the reply's raw output read back %q, %v; want %q", raw, err, odd)
 	}
 	stored, err := event.Decode[event.Input](evs[2].Body)
 	if err != nil {
@@ -982,8 +1235,8 @@ func TestRangeIsOneRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(first) != 5 || first[0].Seq != 1 || first[4].Seq != 5 ||
-		first[0].Actor != testOwner || !bytes.Equal(first[4].Raw, reply.Raw) {
-		t.Fatalf("first Range returned %+v; want four inputs and the reply with its raw bytes", first)
+		first[0].Actor != testOwner || first[4].Raw != nil || first[4].RawSize != len(reply.Raw) {
+		t.Fatalf("first Range returned %+v; want four inputs and the reply with the size of its raw bytes", first)
 	}
 	if _, err := delayed.Range(ctx, sid, 1, 5); err != nil {
 		t.Fatal(err)
@@ -1067,11 +1320,11 @@ func TestWakeCarriesTheCommitsSeq(t *testing.T) {
 	seqs := mustWrite(t, l, s, epoch,
 		mustEvent(t, event.KindDocRevision, event.AuthorDriver, event.DocRevision{Doc: "notes", Text: "one"}),
 		mustEvent(t, event.KindDocRevision, event.AuthorDriver, event.DocRevision{Doc: "notes", Text: "two"}))
-	next(Notice{Session: s, Seq: seqs[1]})
+	next(Notice{Session: s, Seq: seqs[1], Owner: "driver"})
 
 	acquire(t, l, pending, "driver")
 	seq, _ = mustAppend(t, l, pending, input(t, "pending", true, "hi"), AppendOpts{})
-	next(Notice{Session: pending, Seq: seq})
+	next(Notice{Session: pending, Seq: seq, Owner: "driver"})
 	next(Notice{Session: pending})
 }
 
@@ -1123,7 +1376,7 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 		var cut int
 		err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
 			return tx.QueryRow(ctx, pg.Observe(`select count(pg_terminate_backend(pid)) from pg_stat_activity
-				where datname = current_database() and application_name = $1`, listenApplication)).Scan(&cut)
+				where datname = current_database() and application_name = $1`, listenApplication+" wake")).Scan(&cut)
 		})
 		if err != nil || cut != 1 {
 			t.Fatalf("cut Wake's connection: %d backends, %v; want 1", cut, err)
@@ -1236,5 +1489,41 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	})
 	if err != nil || unfinished {
 		t.Fatalf("an ended child with a wake input is unfinished %v, %v; want false", unfinished, err)
+	}
+}
+
+// A reply's raw provider output stays in the log when a reader takes a range or a snapshot: Range
+// and Load answer its size alone and read none of its bytes, and Raw reads the bytes for the
+// reader that uses them.
+func TestRangeAndLoadAnswerTheSizeOfRawOutputNotItsBytes(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	raw := make([]byte, 1<<20)
+	for i := range raw {
+		raw[i] = byte(i * 7)
+	}
+	reply := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 1, Model: "m"})
+	reply.Raw = raw
+	seq := mustWrite(t, l, sid, epoch, reply)[0]
+
+	evs, err := l.Range(ctx, sid, seq, seq)
+	if err != nil || len(evs) != 1 || evs[0].Raw != nil || evs[0].RawSize != len(raw) {
+		t.Fatalf("Range: %d events, %v; want the reply with no raw bytes and their size %d", len(evs), err, len(raw))
+	}
+	snap, err := l.Load(ctx, sid)
+	if err != nil || len(snap.Tail) != 1 || snap.Tail[0].Raw != nil || snap.Tail[0].RawSize != len(raw) {
+		t.Fatalf("Load: tail %+v, %v; want the reply with no raw bytes and their size %d", snap.Tail, err, len(raw))
+	}
+	if snap.BytesRead >= int64(len(raw)) {
+		t.Fatalf("Load read %d bytes; want fewer than the reply's %d raw bytes, which it does not read", snap.BytesRead, len(raw))
+	}
+	if got, err := l.Raw(ctx, sid, seq); err != nil || !bytes.Equal(got, raw) {
+		t.Fatalf("Raw: %d bytes, %v; want the %d bytes written", len(got), err, len(raw))
+	}
+	if got, err := l.Raw(ctx, sid, seq+1); err == nil {
+		t.Fatalf("Raw of a seq the log does not hold: %d bytes; want an error", len(got))
 	}
 }

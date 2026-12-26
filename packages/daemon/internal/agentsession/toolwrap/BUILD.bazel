@@ -1,11 +1,19 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "toolwrap",
     srcs = [
         "ambient_linux.go",
         "ambient_other.go",
+        "capture.go",
+        "file_state.go",
         "gate.go",
+        "group_linux.go",
+        "mask.go",
+        "namespace.go",
+        "namespace_linux.go",
+        "namespace_other.go",
+        "probe_linux.go",
         "record.go",
         "toolwrap.go",
     ],
@@ -16,4 +24,43 @@ go_library(
         "@com_github_google_uuid//:uuid",
         "@org_golang_x_sys//unix",
     ],
+)
+
+go_test(
+    name = "toolwrap_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "dir_linux_test.go",
+        "directory_linux_test.go",
+        "mask_fuzz_main_test.go",
+        "mask_test.go",
+        "record_test.go",
+    ],
+    embed = [":toolwrap"],
+    deps = [
+        "//packages/daemon/internal/testwait",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+# keep
+go_test(
+    name = "mask_fuzz_test",
+    size = "small",
+    srcs = [
+        "mask.go",
+        "mask_fuzz_main_test.go",
+        "mask_test.go",
+    ],
+    args = [
+        "-test.run=^$$",
+        "-test.fuzz=^FuzzMaskAcrossChunks$$",
+        "-test.fuzztime=5s",
+        "-test.parallel=2",
+    ],
+    deadline = 60,
+    env = {"LEGION_MASK_FUZZ": "1"},
+    gc_goopts = ["-d=libfuzzer"],
+    deps = ["//packages/daemon/internal/testwait"],
 )

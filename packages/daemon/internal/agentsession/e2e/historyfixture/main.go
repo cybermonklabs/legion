@@ -8,17 +8,20 @@
 // output chunks. The session is a root of the agent --agent, owned by --owner, idle with no
 // lease, and with the workspace D on executor ID when --executor-id names one: closed turns of
 // a bash call and its output, a soft checkpoint each --checkpoint-mib of history, and after the
-// newest checkpoint one more turn. Every checkpoint has the same summary, and the core state it
-// holds covers the same number of turns, so sessions of any size resume from a checkpoint and
-// tail of the same size.
+// newest checkpoint its turn's closing reply and one more turn (a checkpoint covers only what a
+// reply's request held, so it ends at the result the closing reply read). Every checkpoint has
+// the same summary, and the core state it holds covers the same number of turns, so sessions of
+// any size resume from a checkpoint and tail of the same size.
 // With --compressible-prefix, only the payloads before the newest checkpoint use repeated
 // bytes. The logical size and the checkpoint format are unchanged.
 //
 // It writes the log's events through the log's own writes, under a lease it takes, with the
 // core's Step deciding each write from the events before it, so the core state of each checkpoint
-// is the one a driver would have saved. Unlike a driver's, its checkpoints carry no window head
-// and the session opens with no open checkpoint, so a driver that resumes it builds its requests'
-// head from the agent definition as it is then.
+// is the one a driver would have saved. With --copy it stores the events before the last turn as
+// the rows those writes would store, with COPY in one transaction, and writes the last turn and the
+// release through the log (sink.go; sink_test.go compares the two). Unlike a driver's, its
+// checkpoints carry no window head and the session opens with no open checkpoint, so a driver
+// that resumes it builds its requests' head from the agent definition as it is then.
 package main
 
 import (
@@ -50,6 +53,7 @@ func main() {
 	every := flag.Int("checkpoint-mib", 2, "write a soft checkpoint after each this many MiB of history")
 	flag.Uint64Var(&o.seed, "seed", 1, "the seed of the text and bytes written")
 	flag.BoolVar(&o.compressiblePrefix, "compressible-prefix", false, "use repeated bytes before the newest checkpoint; keep a random tail")
+	flag.BoolVar(&o.copy, "copy", false, "store the history before the last turn with COPY in one transaction, as the log's writes store it")
 	executorID := flag.String("executor-id", "", "the executor of the session's workspace; with none the session has no workspace")
 	dir := flag.String("dir", "", "the session's workspace directory on --executor-id")
 	flag.Parse()
@@ -73,9 +77,10 @@ type options struct {
 	target, every         int64
 	seed                  uint64
 	compressiblePrefix    bool
+	copy                  bool
 }
 
-func run(ctx context.Context, o options) (uuid.UUID, error) {
+func run(ctx context.Context, o options) (_ uuid.UUID, retErr error) {
 	if o.dsnFile == "" {
 		return uuid.Nil, errors.New("--dsn-file names no file")
 	}
@@ -104,15 +109,62 @@ func run(ctx context.Context, o options) (uuid.UUID, error) {
 	if _, err := log.Migrate(ctx); err != nil {
 		return uuid.Nil, err
 	}
-	sid, err := log.Create(ctx, owner, sessionlog.SessionSpec{Agent: o.agent, Workspace: o.workspace})
+	fixture := event.WorkspaceRef{ExecutorID: "historyfixture-" + uuid.NewString(), Dir: os.TempDir()}
+	if o.workspace != nil {
+		fixture.Dir = o.workspace.Dir
+	}
+	sid, err := log.Create(ctx, owner, sessionlog.SessionSpec{Agent: o.agent, Workspace: &fixture})
 	if err != nil {
 		return uuid.Nil, err
+	}
+	snapshot, err := log.Load(ctx, sid)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	fixture = *snapshot.Head.Spec.Workspace
+	incarnation, err := log.RegisterExecutor(ctx, sessionlog.Executor{
+		ID: fixture.ExecutorID, URL: "http://127.0.0.1:1", Token: uuid.NewString(),
+	})
+	if err != nil {
+		return uuid.Nil, err
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := log.RemoveExecutor(cleanup, fixture.ExecutorID); err != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("remove seed registration: %w", err))
+		}
+	}()
+	renewed := time.Now()
+	keepRegistered := func() error {
+		if time.Since(renewed) < sessionlog.ExecutorLease/2 {
+			return nil
+		}
+		renewed = time.Now()
+		return log.RenewExecutor(ctx, fixture.ExecutorID, incarnation)
 	}
 	epoch, err := log.Acquire(ctx, sid, "historyfixture")
 	if err != nil {
 		return uuid.Nil, err
 	}
-	w := &writer{ctx: ctx, log: log, sid: sid, owner: owner, epoch: epoch, rng: rand.New(rand.NewPCG(o.seed, o.seed^0x9e3779b97f4a7c15))}
+	w := &writer{ctx: ctx, sid: sid, owner: owner, epoch: epoch, rng: rand.New(rand.NewPCG(o.seed, o.seed^0x9e3779b97f4a7c15))}
+	through := logSink{ctx: ctx, log: log, sid: sid, owner: owner, epoch: epoch}
+	w.sink = through
+	var copied *copySink
+	if o.copy {
+		head, err := log.Head(ctx, sid)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		if copied, err = newCopySink(ctx, strings.TrimSpace(string(raw)), sid, owner, head.HeadSeq, head.CheckpointSeq); err != nil {
+			return uuid.Nil, err
+		}
+		defer func() { retErr = errors.Join(retErr, copied.close()) }()
+		w.sink = copied
+	}
+	w.start = event.ToolStarted{
+		ExecutorID: fixture.ExecutorID, WorkspaceDir: fixture.Dir, ExecutorIncarnation: incarnation.String(),
+	}
 	w.fillPools()
 	if o.compressiblePrefix {
 		for _, pool := range [][]byte{w.text, w.raw} {
@@ -126,6 +178,9 @@ func run(ctx context.Context, o options) (uuid.UUID, error) {
 	var sinceCheckpoint int64
 	checkpoints := 0
 	for w.bytes < o.target {
+		if err := keepRegistered(); err != nil {
+			return uuid.Nil, err
+		}
 		before := w.bytes
 		if err := w.turn(); err != nil {
 			return uuid.Nil, err
@@ -139,18 +194,35 @@ func run(ctx context.Context, o options) (uuid.UUID, error) {
 			sinceCheckpoint = 0
 		}
 	}
+	if copied != nil {
+		if err := copied.commit(); err != nil {
+			return uuid.Nil, err
+		}
+		w.sink = through
+	}
 	if o.compressiblePrefix {
 		w.rng = rand.New(rand.NewPCG(o.seed, o.seed^0x9e3779b97f4a7c15))
 		w.fillPools()
 	}
+	if err := keepRegistered(); err != nil {
+		return uuid.Nil, err
+	}
 	if err := w.turn(); err != nil {
 		return uuid.Nil, err
 	}
+	restore := newEvent(event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{
+		DeliveryID: "historyfixture-workspace", Workspace: o.workspace, Reason: event.WorkspacePause,
+	})
+	head, _, err := log.AppendInput(ctx, sid, owner, restore, sessionlog.AppendOpts{IfIdle: true})
+	if err != nil {
+		return uuid.Nil, err
+	}
+	w.count([]event.Event{restore})
 	if err := log.Release(ctx, sid, epoch); err != nil {
 		return uuid.Nil, err
 	}
 	fmt.Fprintf(os.Stderr, "historyfixture: session %s: %d bytes of events to seq %d in %d turns, %d checkpoints, the newest covering to seq %d, in %s\n",
-		sid, w.bytes, w.state.Seq, w.state.Turn, checkpoints, w.state.Floor, time.Since(started).Round(time.Millisecond))
+		sid, w.bytes, head, w.state.Turn, checkpoints, w.state.Floor, time.Since(started).Round(time.Millisecond))
 	return sid, nil
 }
 
@@ -169,15 +241,17 @@ var summary = "Summary of the session so far: the work read each part of the bui
 
 type writer struct {
 	ctx   context.Context
-	log   sessionlog.Log
+	sink  sink
 	sid   uuid.UUID
 	owner event.Actor
 	epoch int64
 	rng   *rand.Rand
 	state core.State
+	read  core.State
 	bytes int64
 	text  []byte
 	raw   []byte
+	start event.ToolStarted
 }
 
 func (w *writer) fillPools() {
@@ -223,7 +297,7 @@ func (w *writer) write(evs ...event.Event) ([]int64, error) {
 	for i := range evs {
 		evs[i].Epoch = w.epoch
 	}
-	seqs, err := w.log.Write(w.ctx, w.sid, w.epoch, evs...)
+	seqs, err := w.sink.write(evs...)
 	if err != nil {
 		return nil, err
 	}
@@ -245,7 +319,7 @@ func (w *writer) turn() error {
 		DeliveryID: fmt.Sprintf("historyfixture-%d", n), Source: event.SourceACP, Wake: true,
 		Items: []event.Item{event.Text(event.RoleUser, fmt.Sprintf("Read part %d of the build log and say what it shows.", n))},
 	})
-	inSeq, _, err := w.log.AppendInput(w.ctx, w.sid, w.owner, in, sessionlog.AppendOpts{})
+	inSeq, err := w.sink.appendInput(in)
 	if err != nil {
 		return err
 	}
@@ -265,12 +339,13 @@ func (w *writer) turn() error {
 
 	callID := fmt.Sprintf("t%ds%d_toolu_1", call.Turn, call.Step)
 	args := fmt.Sprintf(`{"command":"cat build-part-%d.log"}`, n)
-	reply := w.reply(call, string(w.slice(w.text, replyText)), w.slice(w.raw, replyRaw),
+	reply := w.reply(call, seqs[0], string(w.slice(w.text, replyText)), w.slice(w.raw, replyRaw),
 		event.Item{Type: event.ItemFunctionCall, CallID: callID, Name: "bash", Arguments: args, Status: "completed"})
+	requestSeq := seqs[0]
 	if seqs, err = w.write(reply); err != nil {
 		return err
 	}
-	plan, err := effect[core.PlanTool](w.feed(core.Reply{Seq: seqs[0], Turn: call.Turn, Step: call.Step,
+	plan, err := effect[core.PlanTool](w.feed(core.Reply{Seq: seqs[0], Turn: call.Turn, Step: call.Step, RequestSeq: requestSeq,
 		Calls: []core.ToolCall{{ID: core.CallID(callID), Placement: core.PlaceExecutor}}, Final: true}), "a reply with a call")
 	if err != nil {
 		return err
@@ -284,9 +359,9 @@ func (w *writer) turn() error {
 	if _, err := effect[core.RunTool](w.feed(core.ToolPlanned{Seq: seqs[0], Call: plan.Call}), "tool_planned"); err != nil {
 		return err
 	}
-	if seqs, err = w.write(newEvent(event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{
-		CallID: callID, ExecutorID: "historyfixture", PID: 1000 + int(n), PGID: 1000 + int(n),
-	})); err != nil {
+	started := w.start
+	started.CallID, started.PID, started.PGID = callID, 1000+int(n), 1000+int(n)
+	if seqs, err = w.write(newEvent(event.KindToolStarted, event.AuthorExecutor, started)); err != nil {
 		return err
 	}
 	w.feed(core.ToolStarted{Seq: seqs[0], Call: plan.Call})
@@ -307,21 +382,24 @@ func (w *writer) turn() error {
 	})
 	result.Epoch = w.epoch
 	results = append(results, result)
-	resultSeqs, err := w.log.AppendResult(w.ctx, w.sid, results...)
+	resultSeqs, err := w.sink.appendResult(results...)
 	if err != nil {
 		return err
 	}
 	w.count(results)
-	next, err := effect[core.CallModel](w.feed(core.ToolResult{Seq: resultSeqs[len(resultSeqs)-1], Call: plan.Call, Status: core.ResultOK}), "the call's result")
+	resultSeq := resultSeqs[len(resultSeqs)-1]
+	next, err := effect[core.CallModel](w.feed(core.ToolResult{Seq: resultSeq, Call: plan.Call, Status: core.ResultOK}), "the call's result")
 	if err != nil {
 		return err
 	}
+	w.read = w.state
 
-	closing := w.reply(next, string(w.slice(w.text, closingText)), w.slice(w.raw, closingText))
+	closing := w.reply(next, resultSeq, string(w.slice(w.text, closingText)), w.slice(w.raw, closingText))
 	if seqs, err = w.write(closing); err != nil {
 		return err
 	}
-	end, err := effect[core.EndTurn](w.feed(core.Reply{Seq: seqs[0], Turn: next.Turn, Step: next.Step, Final: true}), "a final reply")
+	end, err := effect[core.EndTurn](w.feed(core.Reply{Seq: seqs[0], Turn: next.Turn, Step: next.Step, RequestSeq: resultSeq,
+		Final: true}), "a final reply")
 	if err != nil {
 		return err
 	}
@@ -334,28 +412,28 @@ func (w *writer) turn() error {
 	return nil
 }
 
-func (w *writer) reply(call core.CallModel, text string, raw []byte, items ...event.Item) event.Event {
+func (w *writer) reply(call core.CallModel, requestSeq int64, text string, raw []byte, items ...event.Item) event.Event {
 	all := append([]event.Item{{Type: event.ItemMessage, Role: event.RoleAssistant, Status: "completed",
 		Content: event.Parts{{Type: "output_text", Text: text}}}}, items...)
 	ev := newEvent(event.KindModelReply, event.AuthorDriver, event.ModelReply{
 		Turn: int(call.Turn), Step: int(call.Step), Provider: "mock", API: "anthropic-messages", Model: "mock-model",
 		APIVersion: "2023-06-01", Items: all, Usage: event.Usage{Input: 1000, Output: len(text) / 4}, Finish: "stop",
+		RequestSeq: requestSeq,
 	})
 	ev.Raw = raw
 	return ev
 }
 
 func (w *writer) checkpoint() error {
-	before := w.state
 	compact, err := effect[core.Compact](w.feed(core.ContextFull{Method: string(event.MethodSoft)}), "a full context")
 	if err != nil {
 		return err
 	}
-	if compact.CoversTo != before.Seq {
-		return fmt.Errorf("the core covers to seq %d, not the newest event %d, which ends a turn", compact.CoversTo, before.Seq)
+	if compact.CoversTo != w.read.Seq {
+		return fmt.Errorf("the core covers to seq %d, not %d, the newest event a closing reply's request held", compact.CoversTo, w.read.Seq)
 	}
 	seqs, err := w.write(newEvent(event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
-		Method: event.MethodSoft, CoversToSeq: compact.CoversTo, CoreState: core.EncodeState(before),
+		Method: event.MethodSoft, CoversToSeq: compact.CoversTo, CoreStateVersion: core.StateVersion, CoreState: core.EncodeState(w.read),
 		WindowItems: []event.Item{event.Text(event.RoleDeveloper, summary)},
 	}))
 	if err != nil {

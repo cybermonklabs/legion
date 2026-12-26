@@ -270,7 +270,7 @@ func TestLoadReplaysFromTheNewestCheckpoint(t *testing.T) {
 	}
 }
 
-func TestAnUncheckablePromptStillCommits(t *testing.T) {
+func TestAnUncheckablePromptDoesNotCommit(t *testing.T) {
 	t.Parallel()
 	r := newRigWith(t, Options{
 		Agent: "default", StdioActor: event.Person(testOwner),
@@ -284,18 +284,14 @@ func TestAnUncheckablePromptStillCommits(t *testing.T) {
 	c := r.dialStdio()
 	c.initialize()
 	sid := c.newSession()
-	raw, err := c.conn.CallExtension(c.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{
+	_, err := c.conn.CallExtension(c.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{
 		SessionID: sid.String(), DeliveryID: "missing-skill", Prompt: []acp.ContentBlock{acp.TextBlock("An ordinary prompt.")},
 	})
-	if err != nil {
-		t.Fatalf("size lookup prevented admission: %v", err)
+	if code, data := errorData(t, err); code != -32603 || !strings.Contains(data.Detail, "missing-at-gateway") {
+		t.Fatalf("uncheckable prompt got %v; want the skill lookup error", err)
 	}
-	var res legionacp.SubmitResult
-	if err := json.Unmarshal(raw, &res); err != nil {
-		t.Fatal(err)
-	}
-	if res.Seq != r.waitInput(sid, "missing-skill") {
-		t.Fatalf("submit did not return the committed sequence: %+v", res)
+	if evs, err := r.log.Range(c.ctx, sid, 1, 10); err != nil || len(evs) != 0 {
+		t.Fatalf("uncheckable prompt committed events: %v, %v", evs, err)
 	}
 	_, err = c.conn.CallExtension(c.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{
 		SessionID: sid.String(), DeliveryID: "oversized-with-missing-skill",
@@ -489,6 +485,54 @@ func TestAnUnknownSessionAnswersSessionNotFound(t *testing.T) {
 	}
 }
 
+func TestHistoryRecoveryNoticesReachConnectedClients(t *testing.T) {
+	r := newRig(t)
+	c := r.dialStdio()
+	c.initialize()
+	sid := c.newSession()
+	first := c.prompt(sid, "first", "history-refusal")
+	seq := r.waitInput(sid, "history-refusal")
+	r.startTurn(sid, 1, seq)
+	refused := r.write(sid, mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
+		Turn: 1, Step: 1, RequestSeq: seq, Items: []event.Item{}, Fault: &event.Fault{Status: 400, HistoryRefusal: event.HistoryRefusedPlain},
+	}))[0]
+	r.endTurn(sid, 1, event.CodeHistoryRefused, seq)
+	_, end := first.wait(t)
+	if end.Code != string(event.CodeHistoryRefused) {
+		t.Fatalf("first prompt ended %q", end.Code)
+	}
+	second := c.prompt(sid, "continue", "history-repair")
+	next := r.waitInput(sid, "history-repair")
+	r.startTurn(sid, 2, next)
+	r.write(sid, mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+		Method: event.MethodSoft, CoversToSeq: seq, HistoryRefusalSeq: refused,
+		WindowItems: []event.Item{event.Text(event.RoleUser, event.HistoryRecoveryNotice)},
+	}))
+	r.reply(sid, 2, 1, "resumed")
+	r.endTurn(sid, 2, event.CodeDone, next)
+	second.wait(t)
+	got := strings.Join(c.texts(sid, "agent"), "\n")
+	if !strings.Contains(got, "This turn stopped") || !strings.Contains(got, event.HistoryRecoveryNotice) ||
+		strings.Index(got, event.HistoryRecoveryNotice) >= strings.Index(got, "resumed") {
+		t.Fatalf("live client got %q; want refusal and compaction notices before the next answer", got)
+	}
+	third := c.prompt(sid, "again", "history-repair-fails")
+	again := r.waitInput(sid, "history-repair-fails")
+	r.startTurn(sid, 3, again)
+	r.write(sid, mustEvent(t, event.KindCompactionFailed, event.AuthorDriver, event.CompactionFailed{
+		Order: []event.Method{event.MethodShake}, Attempts: []event.Attempt{}, Reason: "no method of the order produced a checkpoint",
+		HistoryRefusalSeq: refused,
+	}))
+	r.endTurn(sid, 3, event.CodeHistoryRefused, again)
+	resp, end := third.wait(t)
+	if end.Code != string(event.CodeHistoryRefused) || resp.StopReason != acp.StopReasonEndTurn {
+		t.Fatalf("the failed repair's prompt ended %q with stop reason %q; want history_refused and end_turn", end.Code, resp.StopReason)
+	}
+	if got := strings.Join(c.texts(sid, "agent"), "\n"); !strings.Contains(got, "could not repair the refused context") {
+		t.Fatalf("live client got %q; want the failed repair notice", got)
+	}
+}
+
 // Every turn code the harness ends a turn with has an ACP stop reason in legionacp's table.
 func TestEveryTurnCodeHasAStopReason(t *testing.T) {
 	t.Parallel()
@@ -512,7 +556,7 @@ func TestACancelRightAfterAPromptCommitsAfterItsInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	log := &outsideBubbleLog{Log: r.log, ctx: r.ctx, calls: make(chan func()), done: make(chan struct{})}
+	log := &outsideBubbleLog{inner: r.log, ctx: r.ctx, calls: make(chan func()), done: make(chan struct{})}
 	workerDone := make(chan struct{})
 	go func() {
 		defer close(workerDone)
@@ -676,6 +720,17 @@ func TestDeltasComeBeforeTheReplyAndAreNotRepeated(t *testing.T) {
 	c := r.dialStdio()
 	c.initialize()
 	sid := c.newSession()
+	head, err := r.log.Load(r.ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := head.Head.Spec.Workspace
+	incarnation, err := r.log.RegisterExecutor(r.ctx, sessionlog.Executor{
+		ID: ws.ExecutorID, URL: "http://127.0.0.1:1", Token: "test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	p := c.prompt(sid, "list files", "d-1")
 	seq := r.waitInput(sid, "d-1")
@@ -686,7 +741,9 @@ func TestDeltasComeBeforeTheReplyAndAreNotRepeated(t *testing.T) {
 	r.g.Delta(sid, 1, 1, false, "look.")
 	r.reply(sid, 1, 1, "Let me look.")
 	r.write(sid, mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: "call-1", Name: "bash", Args: json.RawMessage(`{"command":"ls"}`), Placement: event.PlacementExecutor}))
-	r.write(sid, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: "call-1", ExecutorID: "local", PID: 7, PGID: 7}))
+	r.write(sid, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{
+		CallID: "call-1", ExecutorID: ws.ExecutorID, WorkspaceDir: ws.Dir, ExecutorIncarnation: incarnation.String(), PID: 7, PGID: 7,
+	}))
 	r.write(sid, mustEvent(t, event.KindToolResult, event.AuthorExecutor, event.ToolResult{CallID: "call-1", Status: event.StatusOK, Result: event.TextResult("a.txt\n", false)}))
 	r.endTurn(sid, 1, event.CodeDone, seq)
 	p.wait(t)
@@ -701,25 +758,21 @@ func TestDeltasComeBeforeTheReplyAndAreNotRepeated(t *testing.T) {
 		}
 		return false
 	})
-	if got, want := c.texts(sid, "agent"), []string{"I wi", attemptFailedText("stream cut"), "Let me ", "look."}; !slices.Equal(got, want) {
-		t.Fatalf("the client got the agent's text %q, want the deltas %q and nothing more", got, want)
+	if got, want := strings.Join(c.texts(sid, "agent"), ""), "I wi"+attemptFailedText("stream cut")+"Let me look."; got != want {
+		t.Fatalf("the client got the agent's text %q, want %q and nothing more", got, want)
 	}
-	var notices, deltas int
+	var notices int
 	for _, n := range c.notifications() {
 		var delta legionacp.Delta
 		if n.Meta.Get(legionacp.KeyDelta, &delta) != nil {
 			continue
 		}
-		deltas++
 		if delta.After < seq {
 			t.Fatalf("a delta is placed after seq %d, before the prompt's input %d", delta.After, seq)
 		}
 		if delta.Failed {
 			notices++
 		}
-	}
-	if deltas != 4 {
-		t.Fatalf("the client got %d deltas, want 4", deltas)
 	}
 	if notices != 1 {
 		t.Fatalf("the client got %d notices of a failed attempt, want 1", notices)
@@ -875,6 +928,11 @@ func TestNewSessionTakesItsAgentWorkspaceAndKey(t *testing.T) {
 	if code, data := errorData(t, err); code != -32602 || data.Code != legionacp.ErrInvalidParams || !strings.Contains(data.Detail, legionacp.KeyAgent) || !strings.Contains(data.Detail, legionacp.KeyAgentDefinition) {
 		t.Fatalf("a session/new naming an agent and carrying one answered %v; want %s naming both keys", err, legionacp.ErrInvalidParams)
 	}
+	escaping := legionacp.AgentDefinition{Name: "escaping", Body: "---\nmodel: test\nskills: [\"../../etc\"]\n---\nRead the skills."}
+	_, err = create(map[string]any{legionacp.KeyAgentDefinition: escaping})
+	if code, data := errorData(t, err); code != -32602 || data.Code != legionacp.ErrInvalidParams || !strings.Contains(data.Detail, `skill "../../etc"`) {
+		t.Fatalf("a carried definition naming the skill ../../etc answered %v; want %s naming the skill", err, legionacp.ErrInvalidParams)
+	}
 
 	byBody, err := create(map[string]any{legionacp.KeyAgentDefinition: definition, legionacp.KeyWorkspace: legionacp.WorkspaceRef{ExecutorID: "pod-7", Dir: "/repo"}})
 	if err != nil {
@@ -980,5 +1038,119 @@ func TestRequestsOnASessionThisConnectionNeverLoaded(t *testing.T) {
 	second, _ := event.Decode[event.CloseRequested](closes[1].Body)
 	if first.Reason != "claim retired" || second.Reason != acp.AgentMethodSessionClose || !strings.HasPrefix(first.DeliveryID, "acp:") || !strings.HasPrefix(second.DeliveryID, "acp:") {
 		t.Fatalf("the close requests read %+v and %+v; want their reasons and assigned delivery ids", first, second)
+	}
+}
+
+func TestBurstOfLiveDeltasDoesNotFillThePeerNotificationQueue(t *testing.T) {
+	s := newStream(newConn(t.Context(), nil, nil, event.Actor{}), uuid.Nil, 1)
+	const pieces = 1025
+	for i := range pieces {
+		s.offerLive(live{turn: 1, step: 2, text: fmt.Sprintf("%04d π ", i)})
+	}
+	s.offerLive(live{turn: 1, step: 2, failed: true, text: "retry"})
+	s.offerLive(live{turn: 1, step: 2, thought: true, text: "thinking"})
+	s.offerLive(live{turn: 1, step: 3, text: "next step"})
+	queued := s.takeLive()
+	if len(queued) > 40 {
+		t.Fatalf("the stream would send %d notifications for %d consecutive deltas; want at most 40", len(queued), pieces)
+	}
+	var got, want strings.Builder
+	for _, chunk := range queued[:len(queued)-3] {
+		got.WriteString(chunk.text)
+	}
+	for i := range pieces {
+		fmt.Fprintf(&want, "%04d π ", i)
+	}
+	if got.String() != want.String() {
+		t.Fatal("coalescing lost or reordered text")
+	}
+	last := queued[len(queued)-3:]
+	if !last[0].failed || last[0].text != "retry" || !last[1].thought || last[1].text != "thinking" || last[2].step != 3 {
+		t.Fatalf("coalescing crossed an attempt, content kind or step boundary: %+v", last)
+	}
+}
+
+func TestLiveDeltaBatchStopsAtACommittedBoundary(t *testing.T) {
+	s := newStream(newConn(t.Context(), nil, nil, event.Actor{}), uuid.Nil, 1)
+	s.offerLive(live{turn: 1, step: 2, text: "before"})
+	s.kickNow()
+	s.offerLive(live{turn: 1, step: 2, text: "after"})
+	queued := s.takeLive()
+	if len(queued) != 2 || queued[0].text != "before" || queued[1].text != "after" {
+		t.Fatalf("coalescing crossed a committed update: %+v", queued)
+	}
+}
+
+func TestFirstLivePieceDoesNotWaitForBatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		agent, peer := net.Pipe()
+		defer agent.Close()
+		defer peer.Close()
+		c := &conn{ctx: ctx, ready: make(chan struct{})}
+		c.side = acp.NewAgentSideConnection(c, agent, agent)
+		close(c.ready)
+		s := &stream{c: c, sid: uuid.New(), lived: make(chan struct{}, 1), streamed: map[step]bool{}}
+		go s.pump()
+		before := time.Now()
+		s.offerLive(live{turn: 1, step: 1, text: "first π"})
+		line, err := bufio.NewReader(peer).ReadString('\n')
+		if err != nil || !strings.Contains(line, "first π") {
+			t.Fatalf("first update: %q, %v", line, err)
+		}
+		if elapsed := time.Since(before); elapsed != 0 {
+			t.Fatalf("first live piece waited %s for batching", elapsed)
+		}
+	})
+}
+
+func TestSlowPeerLiveBudgetIncludesAllItsSessions(t *testing.T) {
+	slow := newConn(t.Context(), nil, nil, event.Actor{})
+	other := newConn(t.Context(), nil, nil, event.Actor{})
+	text := strings.Repeat("a", 900<<10)
+	for range 18 {
+		s := newStream(slow, uuid.New(), 1)
+		s.offerLive(live{turn: 1, step: 1, text: text})
+		if len(s.takeLive()) != 1 || slow.ctx.Err() != nil {
+			t.Fatal("the connection exceeded its budget too early")
+		}
+	}
+	s := newStream(slow, uuid.New(), 1)
+	s.offerLive(live{turn: 1, step: 1, text: text})
+	cause := context.Cause(slow.ctx)
+	if cause == nil || !strings.Contains(cause.Error(), "16 MiB") || len(s.takeLive()) != 0 {
+		t.Fatalf("the congested connection stayed open or queued past its 16 MiB limit: %v", cause)
+	}
+	s = newStream(other, uuid.New(), 1)
+	s.offerLive(live{turn: 1, step: 1, text: "independent connection"})
+	if other.ctx.Err() != nil || len(s.takeLive()) != 1 {
+		t.Fatal("closing the slow connection interrupted another client")
+	}
+}
+
+// A result whose output the log keeps only in part says so to the client: its content carries the
+// executor's line about what was left out, and its rawOutput counts the bytes the log does not
+// hold.
+func TestAToolResultTellsTheClientWhatTheLogLeftOut(t *testing.T) {
+	t.Parallel()
+	const line = "[96 bytes of output left out here; the output was 128 bytes, and the log keeps only the first 64 of them]"
+	ev, err := event.New(event.KindToolResult, event.AuthorExecutor, event.ToolResult{
+		CallID: "c1", Status: event.StatusOK, Result: event.TextResult("head\n"+line+"\ntail", false),
+		OutputRef: &event.OutputRef{From: 0, To: 1, Omitted: 64},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	update, ok := callUpdate(ev)
+	if !ok {
+		t.Fatal("a tool_result gave no update")
+	}
+	got, err := json.Marshal(update)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), `"omittedBytes":64`) || !strings.Contains(string(got), line) {
+		t.Fatalf("the update is %s; want rawOutput.omittedBytes 64 and the text's line %q", got, line)
 	}
 }

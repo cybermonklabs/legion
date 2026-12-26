@@ -96,8 +96,8 @@ var sweepShapes = []struct {
 	plan
 	writes int
 }{
-	{plan: plan{name: "one-call", inputs: []string{"u1"}, toolTime: 300 * time.Millisecond, calls: 1, maxCalls: 1}, writes: 6},
-	{plan: plan{name: "two-calls", inputs: []string{"u1"}, toolTime: 300 * time.Millisecond, calls: 2, maxCalls: 2}, writes: 7},
+	{plan: plan{name: "one-call", inputs: []string{"u1"}, toolTime: 300 * time.Millisecond, calls: 1, maxCalls: 1}, writes: 5},
+	{plan: plan{name: "two-calls", inputs: []string{"u1"}, toolTime: 300 * time.Millisecond, calls: 2, maxCalls: 2}, writes: 6},
 	{plan: plan{name: "lost-record", inputs: []string{"u1"}, toolTime: 3 * time.Second, calls: 1, maxCalls: 1, loseAt: 1, faultAcquire: 2,
 		reach: []string{"tool_result:may_have_run"}}, writes: 3},
 }
@@ -296,22 +296,22 @@ type driverLog struct {
 	s *simDriver
 }
 
-// Acquire takes only the schedule's own session: the schedules of one test share a database, and
-// an earlier one's session is no work of this schedule's drivers.
-func (l *driverLog) Acquire(ctx context.Context, sid uuid.UUID, owner string) (int64, error) {
+// AcquireLease takes only the schedule's own session: the schedules of one test share a database,
+// and an earlier one's session is no work of this schedule's drivers.
+func (l *driverLog) AcquireLease(ctx context.Context, sid uuid.UUID, owner string, alone bool) (sessionlog.Taken, error) {
 	if err := l.s.enter(); err != nil {
-		return 0, err
+		return sessionlog.Taken{}, err
 	}
 	if sid != l.s.w.sid {
-		return 0, sessionlog.ErrHeld
+		return sessionlog.Taken{}, sessionlog.ErrHeld
 	}
-	epoch, err := l.Log.Acquire(ctx, sid, owner)
+	taken, err := l.Log.AcquireLease(ctx, sid, owner, alone)
 	if err == nil {
-		l.s.epoch.Store(epoch)
+		l.s.epoch.Store(taken.Epoch)
 		l.s.loaded.Store(false)
-		l.s.w.acquired(l.s, epoch)
+		l.s.w.acquired(l.s, taken.Epoch)
 	}
-	return epoch, err
+	return taken, err
 }
 
 // Load keeps, for the first load after each acquire, the started calls with no result it shows.
@@ -365,11 +365,11 @@ func (l *driverLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs .
 	return seqs, nil
 }
 
-func (l *driverLog) Renew(ctx context.Context, sid uuid.UUID, epoch int64) error {
+func (l *driverLog) Renew(ctx context.Context, held ...sessionlog.Held) ([]uuid.UUID, error) {
 	if err := l.s.enter(); err != nil {
-		return err
+		return nil, err
 	}
-	return l.Log.Renew(ctx, sid, epoch)
+	return l.Log.Renew(ctx, held...)
 }
 
 func (l *driverLog) Release(ctx context.Context, sid uuid.UUID, epoch int64) error {

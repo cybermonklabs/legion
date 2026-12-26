@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -201,8 +202,35 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 			return fmt.Errorf("Load shows the started calls with no result %v, the model %v", got, want)
 		}
 		return nil
-	case "markMayHaveRun", "startTurn", "reply", "applyCancel", "compact":
-		_, dr := driver()
+	case "markMayHaveRun", "settleUnreachable", "settleLostRun", "startTurn", "reply", "applyCancel", "compact":
+		d, dr := driver()
+		if st.Action == "settleUnreachable" {
+			c := str(mustPick(st, "call"))
+			switch cause := str(mustPick(st, "cause")); cause {
+			case "registration_expired":
+			case "stop_unconfirmed":
+				if !slices.ContainsFunc(prev.Inbox, func(cmd command) bool {
+					return cmd.Kind == "kill" && cmd.Call == c && cmd.Epoch == dr.Epoch && cmd.Driver == d
+				}) {
+					return fmt.Errorf("unconfirmed stop of %s without a queued Kill under epoch %d", c, dr.Epoch)
+				}
+			default:
+				return fmt.Errorf("unknown executor failure %q", cause)
+			}
+			if len(added) != 1 || added[0].Kind != "tool_result" || added[0].Call != c || added[0].Status != "may_have_run" {
+				return fmt.Errorf("executor failure for %s added %v, want one may_have_run result", c, added)
+			}
+		}
+		if st.Action == "settleLostRun" {
+			c := str(mustPick(st, "c"))
+			rec, err := r.m.current().Reconcile(r.ctx, executor.Reconcile{Session: r.sid, Epoch: dr.Epoch, Calls: []string{c}})
+			if err != nil || !slices.Equal(rec.Missing, []string{c}) {
+				return fmt.Errorf("reconcile lost Run %s under epoch %d: missing %v, %v", c, dr.Epoch, rec.Missing, err)
+			}
+			if len(added) != 1 || added[0].Kind != "tool_result" || added[0].Call != c || added[0].Status != "may_have_run" {
+				return fmt.Errorf("lost Run %s added %v, want one may_have_run result", c, added)
+			}
+		}
 		if len(added) == 0 {
 			return nil
 		}
@@ -228,8 +256,8 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		return r.db.expire(r.ctx, r.sid, prev.LeaseEpoch)
 	case "driverFenced":
 		_, dr := driver()
-		if err := r.db.log.Renew(r.ctx, r.sid, dr.Epoch); !errors.Is(err, sessionlog.ErrFenced) {
-			return fmt.Errorf("a renewal of the lost epoch %d answered %v, want ErrFenced", dr.Epoch, err)
+		if fenced, err := r.db.log.Renew(r.ctx, sessionlog.Held{Session: r.sid, Epoch: dr.Epoch}); err != nil || len(fenced) != 1 {
+			return fmt.Errorf("a renewal of the lost epoch %d answered %v, %v, want it fenced", dr.Epoch, fenced, err)
 		}
 		return nil
 	case "driverCrash":
@@ -240,7 +268,7 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		ex := r.m.current()
 		go func() {
 			done <- ex.Run(r.ctx, executor.Run{
-				Session: r.sid, Call: cmd.Call, Epoch: cmd.Epoch, Name: "sim",
+				Session: r.sid, Call: cmd.Call, Epoch: cmd.Epoch, Name: "sim", Dir: r.m.work,
 				Args: toolArgsJSON(cmd.Call), Env: map[string]string{"PATH": os.Getenv("PATH")},
 			})
 		}()
@@ -369,6 +397,11 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		return r.waitHeld(r.exg, "forget/"+c, 1)
 	case "exForget":
 		c := str(mustPick(st, "c"))
+		if err := within(r.ctx, "the executor to collect "+c+" or wait to forget it", func() bool {
+			return r.exg.count("result/"+c) > 0 || r.exg.count("forget/"+c) > 0
+		}); err != nil {
+			return err
+		}
 		r.exg.let("result/"+c, nil)
 		if err := r.waitHeld(r.exg, "forget/"+c, 1); err != nil {
 			return err
@@ -831,6 +864,9 @@ func (r *replayRun) probe(s modelState) error {
 		if planned && (started || resultSeq > 0 || cancelled) && s.LeaseLive {
 			ts := mustEvent(r.t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: c, ExecutorID: "probe"})
 			_, err := r.db.log.Write(r.ctx, r.sid, s.LeaseEpoch, ts)
+			if !started && !cancelled && resultSeq > 0 && !errors.Is(err, sessionlog.ErrResultExists) {
+				return fmt.Errorf("late tool_started for %s after its result at seq %d: %v, want ErrResultExists", c, resultSeq, err)
+			}
 			if !errors.Is(err, sessionlog.ErrStarted) && !errors.Is(err, sessionlog.ErrResultExists) && !errors.Is(err, sessionlog.ErrCancelled) {
 				return fmt.Errorf("a tool_started for %s (started %t, result seq %d, turn cancelled %t) answered %v, want a refusal", c, started, resultSeq, cancelled, err)
 			}
@@ -846,24 +882,13 @@ func (r *replayRun) probe(s modelState) error {
 	return nil
 }
 
+var quintWitnessActions = []string{"exRunCrash", "resendReconcile", "toolwrapDie", "toolwrapGateClosed", "settleLostRun"}
+
 func replayQuint(t *testing.T, db *database, opts modelreplay.RunOptions) {
 	t.Logf("Quint replay: seed=%s traces=%d steps=%d", opts.Seed, opts.Traces, opts.Steps)
 	traces := quintTraces(t, opts)
-	if len(traces) != opts.Traces {
-		t.Fatalf("read %d traces, want %d", len(traces), opts.Traces)
-	}
+	requireActionCensus(t, traces)
 	part, stride := schedulePart(t, len(traces))
-	actions := map[string]bool{}
-	for _, trace := range traces {
-		for _, state := range trace.States[1:] {
-			actions[state.Action] = true
-		}
-	}
-	for _, a := range modelActions {
-		if !actions[a] {
-			t.Errorf("no sampled run takes %s: raise the traces or steps", a)
-		}
-	}
 	covered := map[string]int{}
 	steps := 0
 	for i := part; i < len(traces); i += stride {
@@ -884,11 +909,48 @@ func replayQuint(t *testing.T, db *database, opts modelreplay.RunOptions) {
 	t.Logf("replayed %d steps; actions: %v", steps, covered)
 }
 
+func requireActionCensus(t *testing.T, traces []modelreplay.Trace) {
+	t.Helper()
+	actions := make(map[string]int, len(modelActions))
+	for _, trace := range traces {
+		for _, state := range trace.States[1:] {
+			actions[state.Action]++
+		}
+	}
+	var missing, unexpected []string
+	for _, action := range modelActions {
+		if actions[action] == 0 {
+			missing = append(missing, action)
+		}
+	}
+	for action := range actions {
+		if !slices.Contains(modelActions, action) {
+			unexpected = append(unexpected, action)
+		}
+	}
+	slices.Sort(unexpected)
+	if len(missing) != 0 || len(unexpected) != 0 {
+		t.Fatalf("Quint replay action census: missing=%v unexpected=%v", missing, unexpected)
+	}
+	t.Logf("Quint replay action census: %d/%d actions %v", len(actions), len(modelActions), actions)
+}
+
 func quintTraces(t *testing.T, opts modelreplay.RunOptions) []modelreplay.Trace {
 	t.Helper()
 	path := os.Getenv("LEGION_TEST_SIM_TRACES")
 	if path == "" {
-		return modelreplay.Quint(t).Run(t, opts)
+		modelreplay.Quint(t)
+		root, err := modelreplay.RepoRoot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		path = filepath.Join(t.TempDir(), "quint-replay.tar")
+		cmd := exec.CommandContext(t.Context(), "bash",
+			"packages/daemon/internal/agentsession/sim/quint-replay-sample.sh", "quint", "jq", opts.Main, path)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("generate Quint replay sample (set LEGION_TEST_SIM_TRACES to use a pre-generated archive): %v\n%s", err, out)
+		}
 	}
 	return readQuintTraces(t, path, opts)
 }
@@ -920,11 +982,17 @@ func readQuintTraces(t *testing.T, path string, opts modelreplay.RunOptions) []m
 	if got := strings.TrimSpace(string(raw)); got != want {
 		t.Fatalf("Quint archive options are %q, want %q", got, want)
 	}
-	count := opts.Traces
+	count := opts.Traces + len(quintWitnessActions)
 	part, stride := schedulePart(t, count)
-	sorted := make([]string, count)
-	for i := range count {
-		sorted[i] = fmt.Sprintf("trace_%d.itf.json", i)
+	sorted := make([]string, 0, count)
+	for i := range opts.Traces {
+		sorted = append(sorted, fmt.Sprintf("trace_%d.itf.json", i))
+	}
+	witnesses := make(map[string]string, len(quintWitnessActions))
+	for _, action := range quintWitnessActions {
+		name := "witness_" + action + ".itf.json"
+		sorted = append(sorted, name)
+		witnesses[name] = action
 	}
 	slices.Sort(sorted)
 	own := make(map[string]bool, count/stride+1)
@@ -941,6 +1009,9 @@ func readQuintTraces(t *testing.T, path string, opts modelreplay.RunOptions) []m
 		if err != nil {
 			t.Fatal(err)
 		}
+		if _, known := slices.BinarySearch(sorted, header.Name); !known || names[header.Name] {
+			t.Fatalf("Quint archive has an unexpected or repeated trace %q", header.Name)
+		}
 		read := modelreplay.ReadITF
 		if !own[header.Name] {
 			read = readActions
@@ -949,17 +1020,29 @@ func readQuintTraces(t *testing.T, path string, opts modelreplay.RunOptions) []m
 		if err != nil {
 			t.Fatalf("read %s: %v", header.Name, err)
 		}
+		if action, witness := witnesses[header.Name]; witness {
+			last := action
+			if action == "settleLostRun" {
+				last = "exRun"
+				if !slices.ContainsFunc(trace.States, func(s modelreplay.State) bool { return s.Action == action }) {
+					t.Fatalf("lost Run witness %q lacks its settlement", header.Name)
+				}
+			}
+			if len(trace.States) < 2 || trace.States[len(trace.States)-1].Action != last {
+				t.Fatalf("Quint replay witness %q does not end at action %s", header.Name, last)
+			}
+		}
 		trace.Name = header.Name
 		names[trace.Name] = true
 		traces = append(traces, trace)
 	}
-	if len(traces) != count {
-		t.Fatalf("Quint archive has %d traces, want %d", len(traces), count)
-	}
-	for i := range count {
-		if name := fmt.Sprintf("trace_%d.itf.json", i); !names[name] {
-			t.Fatalf("Quint archive has no %s", name)
+	for _, name := range sorted {
+		if !names[name] {
+			t.Errorf("Quint archive is missing trace %q", name)
 		}
+	}
+	if t.Failed() {
+		t.FailNow()
 	}
 	slices.SortFunc(traces, func(a, b modelreplay.Trace) int { return strings.Compare(a.Name, b.Name) })
 	return traces
@@ -986,7 +1069,7 @@ func readActions(r io.Reader) (modelreplay.Trace, error) {
 
 var modelActions = []string{
 	"clientSend", "gwCommit", "gwAck", "gwCancel", "gwCrash",
-	"acquire", "markMayHaveRun", "startTurn", "reply", "applyCancel", "compact", "sendRun", "sendKill",
+	"acquire", "markMayHaveRun", "settleUnreachable", "settleLostRun", "startTurn", "reply", "applyCancel", "compact", "sendRun", "sendKill",
 	"pause", "driverFenced", "driverCrash", "expireOrphan",
 	"exRun", "exStart", "exReconcile", "exKill", "procExit", "exCollect", "exForget", "exCrash", "exRunCrash",
 	"machineLost", "resendReconcile", "toolwrapGateClosed", "toolwrapDie",

@@ -14,7 +14,9 @@
 //     executor the new epoch, so a Run of an older holder can start nothing afterwards.
 //   - A model call runs beside the session's loop, which meanwhile feeds nothing: the attempts the
 //     call records are judged once it returns, so a failed attempt that another model follows is
-//     no end of the turn. A cancel request read during the call cancels it.
+//     no end of the turn. A cancel request read during the call cancels it. A compaction runs
+//     beside the loop the same way, bounded as one model attempt is, and writes its checkpoint
+//     or compaction_failed once it returns.
 //   - A failed fenced write, a refused renewal, or Stop without a renewal loses the lease: Step
 //     gets LeaseLost and the driver writes and starts nothing more for the session.
 package driver
@@ -51,15 +53,44 @@ const (
 	DefaultExecutorCallTimeout = 10 * time.Second
 	// DefaultModelTime bounds one model attempt, its one retry included.
 	DefaultModelTime = 10 * time.Minute
-	// DefaultOutputTokens bounds each reply: agentloop makes no call without a bound, and every
-	// provider the harness calls takes this many.
+	// DefaultOutputTokens is the answer allowance for a route whose catalog does not set it.
 	DefaultOutputTokens = 16384
+	// DefaultMaxModelSteps leaves headroom for the single-turn, 1,000-step workload.
+	DefaultMaxModelSteps = 5_000
 	// DefaultDepth is the recursion limit of a root session created with none.
 	DefaultDepth = 3
 	// CompactAtWindow, as Config.CompactAt, compacts at windowShare of the serving model's
 	// context window.
 	CompactAtWindow = -1
 	windowShare     = 0.85
+	// DefaultShakeProtectTokens, DefaultShakeMinSavings and DefaultKeepRecentTokens are what the
+	// legion-harness binary sets Config.ShakeProtectTokens, Config.ShakeMinSavings and
+	// Config.KeepRecentTokens to: Oh My Pi's automatic shake (DEFAULT_SHAKE_CONFIG in
+	// packages/agent/src/compaction/shake.ts) keeps the newest 16,000 tokens intact and clears
+	// nothing unless it frees 4,000 tokens, and its soft compaction keeps the newest 20,000 tokens
+	// word for word (keepRecentTokens in DEFAULT_COMPACTION_SETTINGS, compaction.ts).
+	DefaultShakeProtectTokens = 16000
+	DefaultShakeMinSavings    = 4000
+	DefaultKeepRecentTokens   = 20000
+	// DefaultMemoryBudget is what the legion-harness binary sets Config.MemoryBudget to: the
+	// 512 MiB peak a role process may hold (INFRA-3862).
+	DefaultMemoryBudget = 512 << 20
+	// TogetherMemory is what the gateway and the executor may hold beside the driver where one
+	// process serves all three (legion-harness run), which admission and the soft memory limit
+	// count beside the driver's own idle allowance (Config.MemoryBeside). Measured with the A40
+	// load (200,000 tokens, two rounds alternating the modes on one machine): a together process's
+	// peak resident memory was 1.24 and 10.76 MiB above the split driver's at 32 turns, and 18.38
+	// and 48.18 MiB at 112; the largest with 5% added is 50.6 MiB. At 112 turns that is more than a
+	// together process admits at the default budget, 96 turns of 200,000 tokens.
+	TogetherMemory = 51 << 20
+	// DefaultGCPercent is the Go collector's percent (GOGC) the legion-harness binary's driver sets
+	// when it starts (Config.GCPercent): the heap grows to this percent above the live heap before
+	// the next collection. 90 is the largest percent at which the split driver's anonymous growth
+	// stayed under 4 MiB a busy turn in every repeat at 32, 64 and 112 turns of 200,000 tokens, in
+	// A48's build-machine Job at 6b9eceb49255 (reports/A-A48-gc-job.log, five repeats each): its
+	// largest repeats were 3.96, 3.77 and 3.58, where 100 reached 4.09 at 32 turns. CPU per turn at
+	// 32 turns was 56.73 ms against 55.37 at 100.
+	DefaultGCPercent = 90
 )
 
 // NewExecutorDirectory bounds each request without changing the client's connection pool.
@@ -72,28 +103,35 @@ func NewExecutorDirectory(log sessionlog.Log, timeout time.Duration) *executor.D
 
 // Config is a driver's setting. Log, Executor, Owner and Agents are required.
 type Config struct {
-	Log             sessionlog.Log
-	Activity        func(delta int)
-	Executor        func(ctx context.Context, id string) (executor.Commander, error)
-	CurrentExecutor func(ctx context.Context, id string) (executor.Commander, error)
-	Model           modelcall.Caller
-	Tracer          trace.Tracer
-	Clock           clock.Clock
-	Owner           string
-	Agents          func(name string) (body []byte, path string, err error)
-	Deployment      agentdef.Deployment
-	SkillDirs       []string
-	Rules           []string
-	ToolEnv         map[string]string
-	Depth           int
-	Renew, Stop     time.Duration
-	ModelTime       time.Duration
-	OutputTokens    int
-	CompactAt       int
-	ShakeMinBytes   int
-	CostLimit       float64
-	Stepped         func(sid uuid.UUID, from core.State, e core.Event)
-	Logger          *slog.Logger
+	Log                                                   sessionlog.Log
+	Activity                                              func(delta int)
+	Executor                                              func(ctx context.Context, id string) (executor.Commander, error)
+	CurrentExecutor                                       func(ctx context.Context, id string) (executor.Commander, error)
+	Model                                                 modelcall.Caller
+	Tracer                                                trace.Tracer
+	Clock                                                 clock.Clock
+	Owner                                                 string
+	Agents                                                func(name string) (body []byte, path string, err error)
+	Deployment                                            agentdef.Deployment
+	SkillDirs                                             []string
+	Rules                                                 []string
+	ToolEnv                                               map[string]string
+	ToolSecrets                                           map[string]string
+	Depth                                                 int
+	Renew, Stop                                           time.Duration
+	ModelTime                                             time.Duration
+	OutputTokens                                          int
+	MaxModelSteps                                         int
+	CompactAt                                             int
+	ShakeProtectTokens, ShakeMinSavings, KeepRecentTokens int
+	CostLimit                                             float64
+	MemoryBudget                                          int64
+	MemoryBeside                                          int64
+	MemoryLimit                                           func(int64) int64
+	GCPercent                                             int
+	SetGCPercent                                          func(int) int
+	Stepped                                               func(sid uuid.UUID, from core.State, e core.Event)
+	Logger                                                *slog.Logger
 }
 
 // LiveSink takes what a gateway in this process streams to its clients beside the log: each
@@ -158,7 +196,12 @@ type Driver struct {
 
 	mu       sync.Mutex
 	sessions map[uuid.UUID]*entry
+	memory   memoryAdmission
+	window   int
+	left     map[uuid.UUID]int64
 	wg       sync.WaitGroup
+	renewer  renewer
+	admit    admission
 }
 
 type entry struct {
@@ -166,7 +209,9 @@ type entry struct {
 	leaving          bool
 	again            bool
 	notified, leftAt int64
+	heard            int64
 	force            bool
+	reserved         int64
 }
 
 // New checks cfg and fills its defaults.
@@ -190,11 +235,20 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 	if cfg.Stop <= cfg.Renew {
 		return nil, fmt.Errorf("driver: Stop (%s) must be longer than Renew (%s)", cfg.Stop, cfg.Renew)
 	}
+	if lease := cfg.Log.Lease(); cfg.Stop >= lease {
+		return nil, fmt.Errorf("driver: Stop (%s) must be shorter than the log's lease (%s)", cfg.Stop, lease)
+	}
 	if cfg.ModelTime <= 0 {
 		cfg.ModelTime = DefaultModelTime
 	}
 	if cfg.OutputTokens <= 0 {
 		cfg.OutputTokens = DefaultOutputTokens
+	}
+	if cfg.MaxModelSteps < 0 {
+		return nil, errors.New("driver: MaxModelSteps must be positive")
+	}
+	if cfg.MaxModelSteps == 0 {
+		cfg.MaxModelSteps = DefaultMaxModelSteps
 	}
 	if cfg.Depth <= 0 {
 		cfg.Depth = DefaultDepth
@@ -202,7 +256,22 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	d := &Driver{cfg: cfg, live: noLive{}, publisher: noPublisher{}, sessions: map[uuid.UUID]*entry{}}
+	if cfg.MemoryBudget < 0 || cfg.MemoryBeside < 0 {
+		return nil, errors.New("driver: MemoryBudget and MemoryBeside must not be negative")
+	}
+	if cfg.SetGCPercent != nil && cfg.GCPercent < 1 {
+		return nil, errors.New("driver: GCPercent must be at least 1")
+	}
+	d := &Driver{cfg: cfg, live: noLive{}, publisher: noPublisher{}, sessions: map[uuid.UUID]*entry{}, left: map[uuid.UUID]int64{},
+		window: deploymentWindow(cfg.Deployment)}
+	if idle, turn := idleMemory+cfg.MemoryBeside, turnMemory(d.window); cfg.MemoryBudget > 0 {
+		if idle+turn > cfg.MemoryBudget {
+			return nil, fmt.Errorf("driver: MemoryBudget %d MiB holds no turn of the deployment's largest window (%d tokens, %d MiB beside %d MiB idle)",
+				cfg.MemoryBudget>>20, d.window, turn>>20, idle>>20)
+		}
+		cfg.Logger.Info("driver: memory budget", "budget_mib", cfg.MemoryBudget>>20, "idle_mib", idle>>20, "largest_window", d.window,
+			"turn_bytes", turn, "turns_at_largest_window", (cfg.MemoryBudget-idle)/turn)
+	}
 	for _, opt := range opts {
 		opt(d)
 	}
@@ -211,6 +280,8 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 		return nil, fmt.Errorf("driver: %w", err)
 	}
 	d.tools = registry
+	d.memory = newMemoryAdmission(cfg, cfg.Logger)
+	setGCPercent(cfg, cfg.Logger)
 	return d, nil
 }
 
@@ -256,6 +327,7 @@ func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if e := d.sessions[n.Session]; e != nil {
+		e.heard = max(e.heard, n.Seq)
 		if e.leaving {
 			if n.Seq == 0 || n.Seq > e.leftAt {
 				e.again = true
@@ -265,18 +337,64 @@ func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
 		e.notify(n.Seq)
 		return
 	}
-	e := &entry{kick: make(chan struct{}, 1)}
-	d.sessions[n.Session] = e
+	if fed, ok := d.left[n.Session]; ok && n.Seq != 0 {
+		if n.Seq >= fed {
+			delete(d.left, n.Session)
+		}
+		if n.Seq <= fed {
+			return
+		}
+	}
+	if n.Owner != "" && n.Owner != d.cfg.Owner {
+		d.memory.forget(n.Session)
+		return
+	}
+	size := turnMemory(d.window)
+	admitted, queued := d.memory.admit(n.Session, size)
+	if !admitted {
+		if queued {
+			d.cfg.Logger.Info("driver: the memory budget holds no more turns; the session waits in the log", "session", n.Session,
+				"reserved_mib", d.memory.reserved>>20, "budget_mib", d.memory.budget>>20, "waiting", len(d.memory.waiting))
+		}
+		return
+	}
+	d.startLocked(ctx, n.Session, size)
+}
+
+func (d *Driver) startLocked(ctx context.Context, sid uuid.UUID, size int64) {
+	e := &entry{kick: make(chan struct{}, 1), reserved: size}
+	d.sessions[sid] = e
 	if d.cfg.Activity != nil {
 		d.cfg.Activity(1)
 	}
 	d.wg.Add(1)
-	go d.serve(ctx, n.Session, e)
+	go d.serve(ctx, sid, e)
+}
+
+func (d *Driver) reserveLocked(ctx context.Context, e *entry, size int64) {
+	d.memory.resize(e.reserved, size)
+	e.reserved = size
+	if ctx.Err() != nil {
+		return
+	}
+	next := turnMemory(d.window)
+	for _, sid := range d.memory.take(next) {
+		d.startLocked(ctx, sid, next)
+	}
+}
+
+// Admission is how much of its MemoryBudget the driver has reserved, and how many sessions wait
+// in the log for room.
+func (d *Driver) Admission() (reserved, budget int64, waiting int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.memory.reserved, d.memory.budget, len(d.memory.waiting)
 }
 
 func (d *Driver) kickAll() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	clear(d.left)
 	for _, e := range d.sessions {
 		if e.leaving {
 			e.again = true
@@ -322,7 +440,7 @@ func (d *Driver) serve(ctx context.Context, sid uuid.UUID, e *entry) {
 	defer d.wg.Done()
 	for {
 		if err := d.runSession(ctx, sid, e); err != nil && ctx.Err() == nil {
-			d.cfg.Logger.Error("driver: session stopped; its lease runs out and Wake yields it again", "session", sid, "error", err)
+			d.cfg.Logger.Error("driver: session stopped; its lease is released, and a notice or Wake's next sweep yields it again", "session", sid, "error", err)
 		}
 		d.mu.Lock()
 		if e.again && ctx.Err() == nil {
@@ -331,9 +449,13 @@ func (d *Driver) serve(ctx context.Context, sid uuid.UUID, e *entry) {
 			continue
 		}
 		delete(d.sessions, sid)
+		if e.leaving && e.heard < e.leftAt {
+			d.left[sid] = e.leftAt
+		}
 		if d.cfg.Activity != nil {
 			d.cfg.Activity(-1)
 		}
+		d.reserveLocked(ctx, e, 0)
 		d.mu.Unlock()
 		return
 	}

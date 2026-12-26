@@ -42,6 +42,8 @@ And `step` takes `stepWeighted`'s branches with its weights.
 | `gwCancel` | `session/cancel` from a client that sees a turn running: `cancel_requested {}`. |
 | `acquire`, `resendReconcile` | `Acquire`, then `Load`. A driver that finds started calls with no result sends `Reconcile` and writes nothing until the answer; it sends `Reconcile` again when a restarted executor dropped the first. |
 | `markMayHaveRun` | `Recovered` into the core: a `may_have_run` result for each call the executor reported missing. |
+| `settleUnreachable` | The active driver, still holding the session lease, writes `may_have_run` for a started call without a result after its executor registration expires or it cannot confirm a queued stop after retry. It leaves the physical record and process alone. |
+| `settleLostRun` | The active driver records `may_have_run` after a sent `Run` lost its answer and reconciliation reports no record. A command still in flight can arrive, but its late `tool_started` must be refused. |
 | `startTurn`, `replyWith`, `applyCancel`, `compact` | The driver's fenced writes: `turn_started`; a `model_reply` with its `tool_planned` events (and `turn_ended` for a final reply) in one `Write`; `cancel_applied` with `turn_ended`; one `checkpoint`. |
 | `sendRun`, `sendKill` | `RunTool` and `KillTool`: commands to the executor, which may arrive in any order. |
 | `pause`, `driverFenced`, `driverCrash`, `expireOrphan` | A holder stops renewing and its lease runs out while it still acts; a refused write tells it; a driver crashes; a crashed holder's lease runs out. |
@@ -50,6 +52,8 @@ And `step` takes `stepWeighted`'s branches with its weights.
 | `exReconcile`, `exKill`, `procExit`, `exCollect`, `exForget` | `Reconcile` from the records; `Kill`: a running call's group is stopped and recorded cancelled, and a starting call's `toolwrap` is killed, which keeps the gate shut, and recorded not started; a process exit; `AppendResult` from an exited record (ok, cancelled or not started); the record's deletion once the log holds the call's result. The model's `not_started` result is, in the executor, a `tool_result` with status `error` and the text "the tool did not run: its executor ended before it released the tool" (`ending` in `executor/watch.go`); the model's `cancelled` is status `cancelled`. |
 | `exCrash`, `exRunCrash`, `machineLost` | The executor restarts and loses its memory; the records, `toolwrap` and the epoch file stay. A crash inside a `Run` after the fenced write comes after the go line (the tool runs, record running) or before it (`toolwrap` holds the tool at its gate, record starting); `exRunCrash` is a crash after the spawn and before the fenced write. At the restart the executor scans its records: it follows each starting record whose `toolwrap` lives, and drops each one whose `toolwrap` died while it was down (the crash's `dropped` set), which then counts as no record. The machine dies with its processes, records and epoch file. |
 | `toolwrapGateClosed`, `toolwrapDie` | A followed `toolwrap` that holds its tool at the gate reads the end of its input and records the call not started, or dies and the follower's `markLost` records the call not started. Both give not started: the record never said running, so the tool never ran. |
+
+The model treats an unreadable executor record as missing: the driver cannot establish the result from corrupted bytes, even when a file still exists.
 
 The bounds are 2 drivers, 2 deliveries, 2 tool calls, 1 checkpoint, 1 cancel, 2 lease epochs (`MAX_EPOCH`) and 2 crashes of any part in one run (`MAX_CRASHES`).
 A crash can happen at every step, and a lease can run out at every step of its holder.
@@ -78,6 +82,7 @@ So `protocol` keeps one variable per field, and each read of the log is a read o
 | `startEpoch` | the epoch of the call's `tool_started`, 0 when none | `startedIn(c)`, `startedEpoch(c)` |
 | `startCancelled` | calls whose `tool_started` committed after their turn's `cancel_applied` | `startOf(…).afterCancel` |
 | `results`, `statuses` | `tool_result` entries per call, and their statuses | `finished(c)`, the count `OneResultPerCall` reads, the `may_have_run` and `not_started` reads |
+| `unreachableSettled` | calls settled after registration expiry, an unconfirmed stop, or a lost Run followed by a missing-record answer | `unreachableCause` on trace entries only; not part of the stored `tool_result` |
 | `maxEpoch` | the highest epoch of a driver write or a `tool_started` | `newerThan`'s fold |
 | `unfenced` | some driver write committed while the fence failed | `FencedWrites`'s fold over `headEpoch` and `headLive` |
 | `checkpointed`, `coveredReplies`, `coveredResults` | a checkpoint exists; the calls whose reply, and whose result, it covers | the checkpoint entry, `pairsKept(covers)` |
@@ -85,7 +90,7 @@ So `protocol` keeps one variable per field, and each read of the log is a read o
 | `starts`, `startedAfterOutcome`, `startedAfterNewer`, `startedAfterCancel` | tool starts per call, and whether some start had each flag | `ghost.starts` |
 
 Each guard keeps the log model's conjuncts in its order, with only the reads replaced.
-Every driver write runs `noteWrite(e)`, which raises `maxEpoch` and sets `unfenced` when the fence failed; `markMayHaveRun` runs it only when it marks a call, since it appends no entry for an empty set.
+Every driver write runs `noteWrite(e)`, which raises `maxEpoch` and records whether the fence failed. `markMayHaveRun` runs it only for a nonempty set; `settleUnreachable` writes one result under the same fence.
 `exRun`'s write keeps its refusals (stale, record, fence, cancelled turn, and the log's two: started and finished) as one predicate, `writes`, and sets `startEpoch`, `startCancelled` and `maxEpoch`.
 
 **The boundary rule** (`coverNow`, which `compact` writes and `Agrees` checks in every state).
@@ -110,6 +115,16 @@ A branch listed twice is the same branch, so the two steps have the same transit
 [`steps-agree.sh`](steps-agree.sh) holds the four lists to that, and the `//tests/models:agentsession_steps` target runs it: it exits 1 naming a branch that one list has and another lacks, and 2 when a list is not one line of action names or is empty, so that a list it cannot read never passes.
 Keep each list on one line.
 
+## Turn liveness
+
+[`liveness.qnt`](../agentsession-liveness/liveness.qnt) checks `TurnEventuallyEnds` with TLC: after a turn starts it eventually ends or the session is set aside with a nonempty reason. It imports this directory's `protocol.qnt` and takes its driver, executor, fault and expiry steps unchanged, with two drivers, one tool call, one input and two lease epochs. A change to `protocol.qnt` that can leave a started turn open within those bounds makes `//tests/models:formal_model_agentsession_liveness` fail.
+
+Client cancellation is possible but not fair: a client need never request one. A continuously enabled progress step cannot starve. Progress includes a process exiting or its executor being reported unreachable. The model also assumes that an orphan tool wrapper eventually observes its closed gate, a known bad session gets retried, and a healthy active turn does not lose its last available lease epoch. A recorded resume failure represents a permanently bad session; two further attempts set it aside. Operator release starts a separate recovery regime. This is not a claim about permanently unavailable Postgres or unbounded crashes.
+
+Each tool has a per-call deadline. A nonresponsive executor's request also has a deadline; an expired registration or an unconfirmed stop lets the driver settle the uncertain result. A lost `Run` can leave a command in flight while reconciliation reports no record. The shared `settleLostRun` action and `lostRunResultRefusesLateStartTest` check that race; `NoStartAfterResult` is the part of `NoSecondStart` that rules out a late start after either a normal result or an uncertainty result.
+
+Run `MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession-liveness --depth ci --jobs 4 --enforce-limit`, or use `//tests/models:formal_model_agentsession_liveness`.
+
 ## Properties
 
 | Property | Holds when |
@@ -119,10 +134,12 @@ Keep each list on one line.
 | `OneResultPerCall` | The log holds at most one `tool_result` per call. |
 | `FencedWrites` | Every driver write committed while the lease row held the writer's epoch, unexpired. |
 | `CheckpointKeepsPairs` | No checkpoint covers the model reply that made a call without also covering the call's result. |
-| `MayHaveRunOnlyWithoutRecord` | A call is marked may-have-run only while the executor holds no record of its process. |
+| `MayHaveRunOnlyWithoutRecord` (R2) | Normal recovery can mark a started call missing. A lost Run can also settle a planned call before any `tool_started`. Expired registration, an unconfirmed stop and lost Run settlement carry model evidence; they make no claim that a record stays absent. |
 | `NotStartedOnlyWithoutStart` | An executor result says not started only for a call whose tool was never released. |
 | `NoStartAfterNewerReconcile` | No process starts after a newer epoch reconciled its call or wrote in the session. |
 | `NoStartAfterCancel` | No process starts whose `tool_started` committed after its turn's `cancel_applied`. A call whose `tool_started` came first was running at the cancel, and its `Kill` waits behind its `Run`. |
+
+R2 does not say the tool failed or did not run. It says the driver could not establish its outcome. `NoSecondStart` and `OneResultPerCall` require the harness to leave the call settled even if its actual result becomes available later.
 
 Each witness shows that the runs reach a state a property must survive: `duplicateAcknowledged`, `staleDriverActive`, `attachedAfterReconcile`, `attachedWhileStarting`, `mayHaveRunMarked`, `checkpointCoversCall`, `cancelKilledRunning` and `notStartedReported`.
 
@@ -136,11 +153,11 @@ So each property holds in every reachable state of the model at these bounds, at
 - `TypeOK` gives each variable a finite set, and `Bounds` keeps two of those ranges closed under a step: there are at most as many turns as committed deliveries, and at most as many call-planning replies as planned calls.
 - `InvGateway`: an input to acknowledge is committed, and no delivery is sent more than its bound.
 - `InvTurns`: no turn means no ended turn and no cancel; a cancelled turn has started; the newest turn, once cancelled, is over.
-- `InvCalls`: a call that started, finished or has a record was planned; reply numbers count replies; a call's `tool_started` and reconcile are no newer than the lease; a result has a status; a starting or not-started record means no start, and a running, ok or cancelled one means one; a not-started result means no start, and a may-have-run result a `tool_started`; no `tool_started` follows a `cancel_applied`.
+- `InvCalls`: calls that started, finished or have records were planned. A result has a status; a starting or not-started record means no process start, and a running, ok or cancelled one means one. A `may_have_run` has a recorded start or explicit settlement evidence. No `tool_started` follows `cancel_applied`.
 - `InvDrivers`: a driver is idle exactly when it holds no epoch; two drivers never hold one epoch; what a driver sent or killed was planned; what a reconciled driver will mark has no record and started.
 - `InvInbox`: one driver holds each epoch and sends a call's `Run` or `Kill` once in it; a `Run` of a started call is older than the `Run` that started it, so the executor refuses it as stale; a reconcile names started calls.
 - `InvBusy`: a `Run` between its fenced write and the release holds a starting record of its own epoch, its call has no result and no start, nothing newer reached the session, and no newer driver has its `Reconcile` answer.
-- `InvSafety`: the facts of the properties that no other clause implies.
+- `InvSafety`: the facts of the properties that no other clause implies, including that a present record beside a `may_have_run` result needs `unreachableSettled` evidence.
 
 ## What ties the replayed module to the proved step
 
@@ -161,20 +178,27 @@ Run that pair again after any change to either step.
 
 ## Where each check runs
 
-At the `ci` depth: `typecheck`; the scripted runs and their four fault patches; `inductive`, which decides the 9 holds; and `simulate` in `agentsessionSim`, which checks the 8 witnesses and 10 holds and searches for the 10 search faults.
-At the `deep` depth: the same, with an inductive check of each fault on one of the 9 holds, `Agrees` and the search for `summary-drifts` in `agentsession`, and TLC in `agentsessionTlc` with `VIEW ViewSym` searching each witness and any of the ten protocol search faults that sampling misses.
+At the `ci` depth: `typecheck`; the scripted runs and their four fault patches; `inductive`, which decides the 9 holds; and `simulate` in `agentsessionSim`, which checks seven witnesses and 10 holds and searches for the 10 search faults. The eighth witness, `attachedWhileStarting`, is required by `heldToolwrapNeverStartsTest`: driver 2 acquires the lease, then reconciles driver 1's still-starting call. The test checks that acquiring alone does not satisfy the witness and that reconciling does, in both the protocol and log models. Random sampling is not required to find this rare state in CI.
+At the `deep` depth: the same, with all eight witnesses sampled, an inductive check of each fault on one of the 9 holds, `Agrees` and the search for `summary-drifts` in `agentsession`, and TLC in `agentsessionTlc` with `VIEW ViewSym` searching each witness and any of the ten protocol search faults that sampling misses.
 
 Random runs stay because the inductive check cannot show that a state is reachable.
 They show that the properties are not vacuous (the witnesses), that a planted fault breaks its property and not only the invariant, that the summary agrees with the log (`Agrees`), and they check the holds on a second engine.
 They sample the model, not the Go code: `TestSimulation` in `packages/daemon/internal/agentsession/sim` runs the real log, driver and executor under fault schedules and replays the model's runs against them.
+
+The Go replay archive keeps all 200 sampled traces at seed `0x1234`. Five fixed prefixes cover `exRunCrash`, `resendReconcile`, `toolwrapDie`, `toolwrapGateClosed` and a late `exRun` after `settleLostRun` under the live lease. [`quint-replay-sample.sh`](../../../packages/daemon/internal/agentsession/sim/quint-replay-sample.sh) chooses the shortest matching prefixes from pinned pools. Every test part checks the same action census; each trace is replayed by one part.
 
 ## Scripted runs and the defect random runs missed
 
 The `run` definitions at the end of `agentsession` are fixed traces of the same paths.
 `runAfterResultRefusedTest` is a 15-step trace found by reasoning toward the inductive invariant: a `Run` dies before its fenced write and leaves its call a `not_started` result; the executor deletes the record; a newer epoch's queued `Run` of the call then reached the executor and started the tool, breaking `NoSecondStart` and `NotStartedOnlyWithoutStart`.
 The fenced write now refuses a call whose `tool_started` or result the log holds, as the session log does (`ErrStarted`, `ErrResultExists`), and the scripted run holds both properties to its end.
+`mayHaveRunAfterRegistrationExpiryTest` first attaches a live record after driver takeover, with no `may_have_run`. It then expires the executor route while the record is still running. `mayHaveRunAfterFailedStopTest` loses confirmation of the queued stop and then acquires the session under a new lease without reconciling or starting the settled call again. In both runs the tool exits and its executor collects the local outcome and deletes the record; the log still has exactly one `may_have_run` result and the tool starts only once.
+
+The Go trace replay injects these failures at the driver boundary and exercises the fenced result write and late executor collection against the real log. It does not simulate registry heartbeats or stop retries; the driver tests cover those paths.
+
 `endsTurnTwoResults` starts two calls from one reply, marks the first as turn-ending, and collects both results.
 It requires no turn end on the first result and exactly one `done` end, without a further model call, on the last result.
+`failedEndingToolKeepsTurnOpenTest` checks that an ending tool returning `not_started` does not end the turn. Only an `ok` result from an ending tool can end it, and only after all calls finish.
 
 Random simulation did not find this trace, before or after the fix's fault was planted. On the log model with `start-without-log-refusals` applied, no run broke `NoSecondStart` in 10,000 samples of 40 steps on seeds 0x51a7, 0x1 and 0x2, in 10,000 samples of 60 and of 80 steps, or in 50,000 samples of 40 steps (seed 0x51a7); nor `NotStartedOnlyWithoutStart` in 10,000 samples of 40 steps. On this model, with the same patch, 10,000 runs of 40 steps found no violation either. Two other weightings (`exRunCrash` listed three times; also `toolwrapGateClosed` and `toolwrapDie` among the executor's steps) missed it on all three seeds, and the second stopped reaching `attachedWhileStarting`. A probe counted how far 10,000 runs got along the path: a `Run` crashed before its fenced write in 102, a newer epoch held the lease with that call unstarted in 51, a newer epoch's `Run` of the call was queued in 5, the call then had its result in 1, and the record was also gone in 0. A sampled run is no evidence for a path this narrow; the inductive check over every state is.
 
@@ -200,11 +224,11 @@ The patches in [`faults/`](faults/) change `protocol.qnt` or `agentsession.qnt`.
 | `end-after-first-result` | The driver ends the turn as soon as the turn-ending call returns. | `endsTurnTwoResults` before the last result |
 | `extra-model-call` | The driver calls the model again after emitting `turn_ended`. | `endsTurnTwoResults` after the last result |
 
-Each patch in [`proof-controls/`](proof-controls/), applied alone, must make its own inductive obligation fail with a counterexample. The dedicated Job runs the solver for these controls. In CI, `//tests/models:agentsession_proof_controls_apply` checks only that each control applies and that every registered fault patch still applies afterward.
+Each `//tests/models:control_agentsession_inductive_*` target applies one patch from [`proof-controls/`](proof-controls/) and runs that obligation with Apalache. It requires a counterexample to that obligation, including the second state for a failed preservation step. A timeout or missing verdict fails the target. Separately, `//tests/models:agentsession_proof_controls_apply` checks that each control and every registered fault still apply and that offset hunks stay in their named scopes.
 
 Each of the twelve faults on a property also breaks `IndInv`.
 The runner applies each test-stage patch and reruns its named scripted run, which must fail.
-`summary-drifts` changes no property; only `Agrees` sees it, after an input commits while a turn runs, which no scripted run does.
+`summary-drifts` changes no property; only `Agrees` sees it after an input commits while a turn runs. `//tests/models:control_agentsession_summary_drifts` checks that the fixed-seed Quint run refutes only `Agrees` with the patch and completes without a violation on the clean model. The deeper sampling check remains separate.
 
 `start-despite-refused-write` is the `c-model` check's two-runs control ("Let the executor start a tool without checking the token: Quint must report a trace with two runs of one call"). On the patched model this trace runs one call twice: acquire d1, `clientSend` u1, `gwCommit` u1, `startTurn` d1, `replyWith(d1, {c1})`, `sendRun(d1, c1)`, `pause` d1, acquire d2, d1's `exRun` of c1 at epoch 1 (its write refused, the tool released), `exStart`, `machineLost`, `sendRun(d2, c1)`, d2's `exRun` at epoch 2, `exStart`: two starts of c1, and `NoSecondStart` false. A committed scripted run cannot reach the second start, because on the correct model the refused `Run` starts nothing; the check CI runs is `staleRunStartsNothingTest` failing on the patched model. Random simulation missed it (10,000 samples of 40 steps at seed 0x51a7): the record check holds d2's `Run` back until a machine loss takes it.
 
@@ -220,7 +244,7 @@ The properties hold for this protocol, so the Go code must keep each rule the mo
 - `Kill` of a starting call kills its `toolwrap` and records the call not started, so its result reaches the log; a call whose tool was released is recorded cancelled. Not started is reported only for a tool that was never released.
 - The executor deletes a call's record once the log holds the call's result. A later `Reconcile` of that call answers missing, so a driver reconciles, and marks may-have-run, only calls whose result the log does not hold.
 - A driver sends `Run` for a call at most once in its lease epoch, and never once the log holds the call's `tool_started`. A retried `Run` whose first try reached `toolwrap` starts the tool twice.
-- A driver that acquires a session with started calls and no result writes nothing until `Reconcile` answers, and sends `Reconcile` again when a restarted executor dropped it.
+- During ordinary recovery, a driver that acquires a session with started calls and no result waits for `Reconcile` and resends it when a restarted executor drops it. A fenced driver may settle a started call without an outcome after registration expiry or an unconfirmed stop, even if its record still exists.
 - `AppendResult` commits nothing for a call that already has a `tool_result`, a `may_have_run` one included.
 - A compaction covers to an exchange boundary: no call whose reply is before it has its result after it.
 
@@ -228,12 +252,11 @@ The properties hold for this protocol, so the Go code must keep each rule the mo
 
 - Postgres does not fail, and `NOTIFY` is not modelled: a driver reads the log as it stands. In one epoch a driver's own `Run` is the only source of a `tool_started`, and `Load` after `Acquire` reads every one committed before, so a later view changes none of its decisions.
 - `acquire` reads the whole log, where the contract's `Load` reads the newest checkpoint and the events after it. The checkpoint takes no part in recovery here, so the model cannot see a resume that loses an input or a call the checkpoint covers; `CheckpointKeepsPairs` is what keeps a covered call's result inside the covered part.
-- Time: a lease runs out by `pause` or `expireOrphan`; renewal and the 20-second stop are not modelled.
+- Time: a session lease runs out by `pause` or `expireOrphan`. Executor-registration expiry and an unconfirmed stop are modeled as inputs to the settlement action; neither heartbeat intervals nor stop retry timing are modeled.
 - The executor's process start time check against a reused pid, and the 30-second bound on `toolwrap`'s answer.
 - The executor's `markLost`: a running record whose `toolwrap` and tool are both gone becomes exited with its end unknown, and its result has status `error`. The model has no action for it; such a call is still recorded exited, so no property depends on it.
 - A release failure inside a live `Run`: `toolwrap` ends before the go line, the executor removes the record, and the call is then missing, so the next driver marks it may-have-run. The model has no action for it; marking a call that never ran as may-have-run is conservative, so no property depends on it.
 - A `Reconcile` that reaches a starting record after its `toolwrap` died and before the follower's `markLost` drops the record and reports the call missing, so the driver marks it may-have-run. The model has no action for that race, in which the follower loses; marking a call that never ran as may-have-run is conservative, so no property depends on it.
-- A crash of the executor drops the commands it had not handled, a `Kill` included, and the driver does not send it again; a call that was running at the cancel can then run to its end and log `ok`.
 - Deadlines, provider errors and fallbacks, documents, subagents and the child-end outbox, Envoy, and ACP streaming.
 - A compaction covers to the newest boundary that splits no pair; the core may choose an older one.
 - The proof covers this instance's bounds, not every number of drivers, calls, deliveries, epochs and crashes.
@@ -246,7 +269,15 @@ Install the pinned tools as [Tools](../README.md#tools) says (`tools --java` for
 MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession --depth ci --enforce-limit
 quint typecheck tests/models/agentsession/agentsession.qnt
 quint test tests/models/agentsession/agentsession.qnt --main agentsession
-bash tests/models/agentsession/steps-agree.sh tests/models/agentsession/protocol.qnt
+bash tests/models/agentsession/steps-agree.sh tests/models/agentsession/protocol.qnt \
+  tests/models/agentsession/agentsession.qnt tests/models/manifest.json
+bash tests/models/agentsession/proof-controls-applies.sh
+```
+
+To replay the sampled steps against the Go harness, set `LEGION_TEST_PG_DSN` to an isolated PostgreSQL instance:
+
+```sh
+GOFLAGS=-p=2 go -C packages/daemon test ./internal/agentsession/sim -run '^TestSimulation$/^quint$' -count=1
 ```
 
 The inductive check runs against an Apalache server of its own, on a port no other run uses:

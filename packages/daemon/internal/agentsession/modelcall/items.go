@@ -1,8 +1,11 @@
 package modelcall
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -131,6 +134,9 @@ func AppendMessages(out []agentloop.Message, items []event.Item) ([]agentloop.Me
 						return nil, fmt.Errorf("item %d: %w", i, err)
 					}
 					b.Phase = item.Phase
+					if b.Kind == agentloop.TextBlock && strings.TrimSpace(b.Text) == "" {
+						continue
+					}
 					add(agentloop.Assistant, b, true)
 				}
 				continue
@@ -147,6 +153,10 @@ func AppendMessages(out []agentloop.Message, items []event.Item) ([]agentloop.Me
 				msg.Blocks = append(msg.Blocks, b)
 			}
 			if len(msg.Blocks) > 0 {
+				switch item.ID {
+				case event.WorkspaceAttachedItem, event.WorkspaceDetachedItem:
+					msg.Blocks[0].ItemID = item.ID
+				}
 				out = append(out, msg)
 			}
 		case event.ItemFunctionCall:
@@ -154,9 +164,9 @@ func AppendMessages(out []agentloop.Message, items []event.Item) ([]agentloop.Me
 			if !json.Valid(input) || !strings.HasPrefix(strings.TrimSpace(item.Arguments), "{") {
 				input = json.RawMessage("{}")
 			}
-			add(agentloop.Assistant, agentloop.Block{Kind: agentloop.ToolCallBlock, ToolCallID: item.CallID, Name: item.Name, Input: input}, true)
+			add(agentloop.Assistant, agentloop.Block{Kind: agentloop.ToolCallBlock, ToolCallID: wireCallID(item.CallID), Name: wireToolName(item.Name), Input: input}, true)
 		case event.ItemFunctionCallOutput:
-			b := agentloop.Block{Kind: agentloop.ToolResultBlock, ToolCallID: item.CallID, IsError: item.Status == outputIncomplete}
+			b := agentloop.Block{Kind: agentloop.ToolResultBlock, ToolCallID: wireCallID(item.CallID), IsError: item.Status == outputIncomplete}
 			if len(item.Output) == 1 && item.Output[0].Type != "input_image" {
 				b.Text = item.Output[0].Text
 			} else {
@@ -164,6 +174,9 @@ func AppendMessages(out []agentloop.Message, items []event.Item) ([]agentloop.Me
 					pb, err := partBlock(part)
 					if err != nil {
 						return nil, fmt.Errorf("item %d: %w", i, err)
+					}
+					if pb.Kind == agentloop.TextBlock && strings.TrimSpace(pb.Text) == "" {
+						continue
 					}
 					b.Content = append(b.Content, pb)
 				}
@@ -189,6 +202,24 @@ func AppendMessages(out []agentloop.Message, items []event.Item) ([]agentloop.Me
 		}
 	}
 	return out, nil
+}
+
+var invalidToolChar = regexp.MustCompile(`[^A-Za-z0-9_-]`)
+
+func wireCallID(id string) string {
+	if len(id) > 0 && len(id) <= 64 && !invalidToolChar.MatchString(id) {
+		return id
+	}
+	hash := sha256.Sum256([]byte(id))
+	return "h_" + hex.EncodeToString(hash[:31])
+}
+
+func wireToolName(name string) string {
+	if len(name) > 0 && len(name) <= 64 && !invalidToolChar.MatchString(name) {
+		return name
+	}
+	hash := sha256.Sum256([]byte(name))
+	return "invalid_tool_" + hex.EncodeToString(hash[:12])
 }
 
 func partBlock(p event.Part) (agentloop.Block, error) {

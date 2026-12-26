@@ -122,6 +122,7 @@ type Block struct {
 	MediaType, Data           string
 	Content                   []Block
 	Phase                     string
+	Pieces                    []string
 }
 
 type Message struct {
@@ -181,11 +182,13 @@ type Usage struct {
 	ReasoningReported                               bool
 	CostUSD                                         float64
 	Metered                                         bool
+	Estimated                                       bool
 }
 
 type Step struct {
 	Blocks     []Block
 	Native     []json.RawMessage
+	Wire       []json.RawMessage
 	Usage      Usage
 	Finish     string
 	Model      string

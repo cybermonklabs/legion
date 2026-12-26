@@ -35,31 +35,47 @@ const (
 )
 
 // TestDriverMemoryA10 checks that resuming a turn does not read its whole
-// history. The two topologies use the same three checkpointed fixtures.
+// history. The two topologies use the same three checkpointed fixtures, written
+// before the driver starts, as in the checkpoint-history and deep tests:
+// fixture writes are not work the measured process needs to handle between
+// samples. With the driver started first, the turn after the 50 MiB write took
+// 7.6 s in both modes on a CI node (12a7), against 0.3-0.5 s for the other two.
+// The three turns are one measured span. Each turn's idle reading waits for the
+// harness's own idle report, which came 10 s apart in a run on the dev pod, so the turns get most
+// of the rig's time and the fixtures are written as in the deep test: random
+// bytes only after the newest checkpoint (--compressible-prefix), stored with
+// COPY (--copy; historyfixture/sink_test.go holds them to the log's own rows).
+// With random bytes throughout, COPY of the 200 MiB history took over 30 s on
+// the dev pod, slower than the log's own writes (21.7 s).
 func TestDriverMemoryA10(t *testing.T) {
+	sizes := []int{20, 50, 200}
+	fixtureShare := map[int]float64{20: 0.02, 50: 0.03, 200: 0.1}
 	forEachMode(t, func(t *testing.T, m mode) {
 		r := newConfiguredRig(t, m, rigOptions{memoryTest: true})
+		sids := map[int]uuid.UUID{}
+		history := map[int]int64{}
+		for _, size := range sizes {
+			sids[size], history[size] = r.fixture(size, fixtureShare[size], "--compressible-prefix", "--copy")
+		}
 		r.startAll()
 		driver := r.proc(r.driverRole())
-
 		c := r.dial()
 		read := map[int]int64{}
-		history := map[int]int64{}
-		for _, size := range []int{20, 50, 200} {
-			sid, bytes := r.fixture(size)
-			history[size] = bytes
-			if loaded := c.load(t, sid, r.workDir); !loaded.FromCheckpoint {
+		s := r.measure("a turn on each history", 0.7)
+		for _, size := range sizes {
+			if loaded := c.load(t, sids[size], r.workDir); !loaded.FromCheckpoint {
 				t.Fatalf("session/load of the %d MiB history did not start from its checkpoint: %+v", size, loaded)
 			}
 			before := r.dbRead.Load()
-			end := c.prompt(sid, "e2e-resume: answer at once.", "").wait(t, 5*time.Minute)
+			end := c.prompt(sids[size], "e2e-resume: answer at once.", "").wait(t, 5*time.Minute)
 			read[size] = r.dbRead.Load() - before
 			if end.Code != string(event.CodeDone) {
 				t.Fatalf("the turn on the %d MiB history ended %s", size, end.Code)
 			}
 			after := r.idleMemory(driver)
-			t.Logf("%s: a turn on %s of history read %s from Postgres; the idle driver then holds %s", m, mib(bytes), mib(read[size]), mib(after))
+			t.Logf("%s: a turn on %s of history read %s from Postgres; the idle driver then holds %s", m, mib(history[size]), mib(read[size]), mib(after))
 		}
+		s.end()
 		if read[200] > 2*read[20]+1<<20 || read[200]*20 > history[200] {
 			t.Errorf("resuming 200 MiB of history read %s, against %s for 20 MiB: the bytes a resume reads must not grow with the history", mib(read[200]), mib(read[20]))
 		}
@@ -90,13 +106,17 @@ func idleReleaseMemory(t *testing.T, m mode) {
 	r := newConfiguredRig(t, m, rigOptions{memoryTest: true, idlePressure: true})
 	r.startAll()
 	driver := r.proc(r.driverRole())
-	r.idleSessions(42, "e2e-resume: answer at once.")
-	r.idleSessions(8, idlePreloadPrompt)
+	r.idleSessions(42, "e2e-resume: answer at once.", 0.08)
+	r.idleSessions(8, idlePreloadPrompt, 0.05)
+	s := r.measure("the driver idle at 50 sessions", 0.06)
 	r.requireSessionCount(t, 50)
 	at50 := r.idleMemory(driver)
-	r.idleSessions(950, idlePreloadPrompt)
+	s.end()
+	r.idleSessions(950, idlePreloadPrompt, 0.6)
+	s = r.measure("the driver idle at 1,000 sessions", 0.06)
 	r.requireSessionCount(t, 1000)
 	at1000 := r.idleMemory(driver)
+	s.end()
 	t.Logf("%s: idle release at 50: %s; at 1,000: %s", m, mib(at50), mib(at1000))
 	if growth := at1000 - at50; growth > 16<<20 {
 		t.Errorf("idle memory grew beyond 16 MiB: %s over 950 completed sessions", mib(growth))
@@ -110,11 +130,11 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 		ctx context.Context
 	}
 	type hold struct {
-		mu        sync.Mutex
-		duplicate uuid.UUID
-		sessions  map[uuid.UUID]bool
-		arrived   chan arrival
-		release   chan struct{}
+		mu       sync.Mutex
+		sessions map[uuid.UUID]bool
+		arrived  chan arrival
+		rejected chan error
+		release  chan struct{}
 	}
 	var current atomic.Pointer[hold]
 	wrapModel := func(upstream string) string {
@@ -124,27 +144,39 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 		}
 		proxy := httputil.NewSingleHostReverseProxy(target)
 		proxy.ModifyResponse = func(resp *http.Response) error {
-			if resp.StatusCode != http.StatusOK {
-				return fmt.Errorf("history model replied %s", resp.Status)
-			}
-			sid, err := uuid.Parse(resp.Header.Get("X-Legion-Mock-History-Session"))
 			h := current.Load()
-			if err != nil || h == nil {
-				return fmt.Errorf("model response has no session in this hold: %s", sid)
+			if h == nil {
+				return fmt.Errorf("history model responded when no hold was active")
+			}
+			reject := func(err error) error {
+				select {
+				case h.rejected <- err:
+				default:
+				}
+				return err
+			}
+			if resp.StatusCode != http.StatusOK {
+				return reject(fmt.Errorf("history model replied %s", resp.Status))
+			}
+			marker := resp.Header.Get("X-Legion-Mock-History-Session")
+			sid, err := uuid.Parse(marker)
+			if err != nil {
+				return reject(fmt.Errorf("history model response has no valid session marker: %q", marker))
 			}
 			h.mu.Lock()
 			claimed, known := h.sessions[sid]
+			var refusal error
 			switch {
 			case !known:
-				h.mu.Unlock()
-				return fmt.Errorf("model response names a session outside the hold: %s", sid)
+				refusal = reject(fmt.Errorf("history model response names a session outside the hold: %s", sid))
 			case claimed:
-				h.duplicate = sid
-				h.mu.Unlock()
-				return fmt.Errorf("session %s reached the model twice in one hold", sid)
+				refusal = reject(fmt.Errorf("session %s reached the history model twice in one hold", sid))
 			default:
 				h.sessions[sid] = true
-				h.mu.Unlock()
+			}
+			h.mu.Unlock()
+			if refusal != nil {
+				return refusal
 			}
 			ctx := resp.Request.Context()
 			select {
@@ -169,13 +201,16 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 	r.prepareHistoryStorage()
 	sizes := [...]int{20, 50, 200}
 	var histories [len(sizes)][turns]uuid.UUID
+	fixtureShares, cloneShares := [len(sizes)]float64{0.06, 0.08, 0.22}, [len(sizes)]float64{0.03, 0.03, 0.05}
 	for i, size := range sizes {
-		histories[i][0], _ = r.fixture(size, "--compressible-prefix")
-		r.cloneHistory(histories[i][0], histories[i][1:], int64(size)<<20)
+		histories[i][0], _ = r.fixture(size, fixtureShares[i], "--compressible-prefix")
+		r.cloneHistory(histories[i][0], histories[i][1:], int64(size)<<20, cloneShares[i])
 	}
 	r.startAll()
 	driver := r.proc(r.driverRole())
 	client := r.dial()
+	measured := r.measure("resumes and held turns on each history", 0.43)
+	defer measured.end()
 	var baseline [turns]int64
 	var initialPerTurn int64
 	var measuredBaseline bool
@@ -196,9 +231,19 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 					t.Errorf("%s: expected a checkpoint and at least one measured row", sid)
 					continue
 				}
-				if snap.MinSeq < snap.Head.CheckpointSeq {
-					t.Errorf("%s: resume read an event from before the newest checkpoint: %d < %d",
-						sid, snap.MinSeq, snap.Head.CheckpointSeq)
+				stored, err := r.log.Range(r.ctx, sid, snap.Head.CheckpointSeq, snap.Head.CheckpointSeq)
+				if err != nil || len(stored) != 1 {
+					t.Errorf("%s: read the newest checkpoint %d: %d events, %v", sid, snap.Head.CheckpointSeq, len(stored), err)
+					continue
+				}
+				cp, err := event.Decode[event.Checkpoint](stored[0].Body)
+				if err != nil {
+					t.Error(err)
+					continue
+				}
+				if snap.MinSeq <= cp.CoversToSeq {
+					t.Errorf("%s: resume read an event from before the newest checkpoint: seq %d, which checkpoint %d covers (to %d)",
+						sid, snap.MinSeq, snap.Head.CheckpointSeq, cp.CoversToSeq)
 				}
 				if size == 20 {
 					baseline[i] = snap.BytesRead
@@ -212,7 +257,10 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 		})
 		t.Run("memory/"+label, func(t *testing.T) {
 			idle := r.idleMemory(driver)
-			h := &hold{sessions: make(map[uuid.UUID]bool, turns), arrived: make(chan arrival, turns), release: make(chan struct{})}
+			h := &hold{
+				sessions: make(map[uuid.UUID]bool, turns), arrived: make(chan arrival, turns),
+				rejected: make(chan error, 1), release: make(chan struct{}),
+			}
 			for _, sid := range sessions {
 				h.sessions[sid] = false
 			}
@@ -230,6 +278,8 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 			for i := range observed {
 				select {
 				case observed[i] = <-h.arrived:
+				case err := <-h.rejected:
+					t.Fatalf("cannot hold eight history model responses: %v", err)
 				case <-deadline.C:
 					t.Fatalf("only %d of %d turns reached a successful model response", i, turns)
 				}
@@ -241,11 +291,15 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 				}
 			}
 			h.mu.Lock()
-			duplicate := h.duplicate
+			var rejection error
+			select {
+			case rejection = <-h.rejected:
+			default:
+			}
 			release()
 			h.mu.Unlock()
-			if duplicate != uuid.Nil {
-				t.Fatalf("session %s reached the model twice in one hold", duplicate)
+			if rejection != nil {
+				t.Fatalf("history model refused a response while sampling: %v", rejection)
 			}
 			for _, turn := range pendingTurns {
 				if end := turn.wait(t, 5*time.Minute); end.Code != string(event.CodeDone) {
@@ -278,15 +332,17 @@ func (r *rig) sessionCountMemory(t *testing.T, driver *proc) {
 	for i := range held {
 		held[i] = r.session(c)
 	}
-	r.idleSessions(50-len(held), idlePreloadPrompt)
+	r.idleSessions(50-len(held), idlePreloadPrompt, 0.04)
+	s := r.measure("the driver at 50 sessions, idle and with eight model turns held", 0.08)
 	r.requireSessionCount(t, 50)
 	at50 := r.idleMemory(driver)
 	busy50 := r.memoryWithModelTurnsHeld(t, c, driver, held, 1)
+	s.end()
 	t.Logf("%s: measured the 50-session population; preloading the next 950 idle sessions", r.mode)
-	started := time.Now()
-	r.idleSessions(950, idlePreloadPrompt)
+	r.idleSessions(950, idlePreloadPrompt, 0.48)
+	s = r.measure("the driver at 1,000 sessions, idle and with eight turns held", 0.3)
+	defer s.end()
 	r.requireSessionCount(t, 1000)
-	t.Logf("%s: idle preload reached 1,000 sessions (950 in %s); sampling the driver", r.mode, time.Since(started).Round(time.Millisecond))
 	at1000 := r.idleMemory(driver)
 	busy1000 := r.memoryWithModelTurnsHeld(t, c, driver, held, 2)
 	delta50, delta1000 := busy50-at50, busy1000-at1000
@@ -341,41 +397,100 @@ func (r *rig) requireSessionCount(t *testing.T, want int) {
 
 func (r *rig) memoryWithModelTurnsHeld(t *testing.T, c *client, driver *proc, sids []uuid.UUID, turn int) int64 {
 	t.Helper()
-	dir := r.mkdir("model-holds")
-	phase := strconv.Itoa(turn)
-	held := func(sid uuid.UUID) bool {
-		_, err := os.Stat(filepath.Join(dir, "ready-"+phase+"-"+sid.String()))
-		if os.IsNotExist(err) {
-			return false
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		evs := r.events(sid)
-		return len(ofKind(evs, event.KindTurnStarted)) == turn && len(ofKind(evs, event.KindModelReply)) == turn-1
-	}
-	pendingTurns := make([]*pending, len(sids))
-	for i, sid := range sids {
-		pendingTurns[i] = c.prompt(sid, "e2e-busy-model: "+phase+"/"+sid.String(), "")
-	}
-	for _, sid := range sids {
-		waitForMemoryCondition(t, "a model turn to be held", func() bool { return held(sid) })
-	}
+	h := r.holdModelTurns(t, c, sids, turn)
 	most := r.sampleBusyMemory(driver)
+	h.stillHeld(t)
+	h.end(t)
+	return most
+}
+
+type modelHolds struct {
+	r       *rig
+	dir     string
+	turn    int
+	phase   string
+	sids    []uuid.UUID
+	pending []*pending
+}
+
+func (r *rig) holdModelTurns(t *testing.T, c *client, sids []uuid.UUID, turn int) *modelHolds {
+	t.Helper()
+	h := &modelHolds{r: r, dir: r.mkdir("model-holds"), turn: turn, phase: strconv.Itoa(turn), sids: sids}
 	for _, sid := range sids {
-		if !held(sid) {
+		h.pending = append(h.pending, c.prompt(sid, "e2e-busy-model: "+h.phase+"/"+sid.String(), ""))
+	}
+	for _, sid := range sids {
+		waitForMemoryCondition(t, "a model turn to be held", func() bool { return h.held(t, sid) })
+	}
+	return h
+}
+
+func (h *modelHolds) held(t *testing.T, sid uuid.UUID) bool {
+	t.Helper()
+	_, err := os.Stat(filepath.Join(h.dir, "ready-"+h.phase+"-"+sid.String()))
+	if os.IsNotExist(err) {
+		return false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	evs := h.r.events(sid)
+	return len(ofKind(evs, event.KindTurnStarted)) == h.turn && len(ofKind(evs, event.KindModelReply)) == h.turn-1
+}
+
+func (h *modelHolds) stillHeld(t *testing.T) {
+	t.Helper()
+	for _, sid := range h.sids {
+		if !h.held(t, sid) {
 			t.Fatalf("session %s left its model hold before the memory reading ended", sid)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, "release-"+phase), nil, 0o600); err != nil {
+}
+
+func (h *modelHolds) end(t *testing.T) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(h.dir, "release-"+h.phase), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range pendingTurns {
-		if end := p.wait(t, time.Minute); end.Turn != turn || end.Code != string(event.CodeDone) {
+	for _, p := range h.pending {
+		if end := p.wait(t, time.Minute); end.Turn != h.turn || end.Code != string(event.CodeDone) {
 			t.Fatalf("the held model turn ended %+v", end)
 		}
 	}
-	return most
+}
+
+func TestDriverMemoryBusyReleaseRun(t *testing.T)   { busyReleaseMemory(t, together) }
+func TestDriverMemoryBusyReleaseSplit(t *testing.T) { busyReleaseMemory(t, apart) }
+
+const busyChurn = 450
+
+func busyReleaseMemory(t *testing.T, m mode) {
+	t.Helper()
+	r := newConfiguredRig(t, m, rigOptions{memoryTest: true, idlePressure: true})
+	r.startAll()
+	driver := r.proc(r.driverRole())
+	c := r.dial()
+	held := make([]uuid.UUID, 8)
+	for i := range held {
+		held[i] = r.session(c)
+	}
+	r.idleSessions(50-len(held), idlePreloadPrompt, 0.08)
+	s := r.measure("the driver idle at 50 sessions, then eight model turns held", 0.08)
+	r.requireSessionCount(t, 50)
+	at50 := r.idleMemory(driver)
+	h := r.holdModelTurns(t, c, held, 1)
+	s.end()
+	r.idleSessions(busyChurn, idlePreloadPrompt, 0.5)
+	s = r.measure("the driver after a release while busy", 0.15)
+	r.requireSessionCount(t, 50+busyChurn)
+	busy := r.busyMemory(driver)
+	h.stillHeld(t)
+	h.end(t)
+	s.end()
+	t.Logf("%s: the driver idle at 50 sessions: %s; with eight turns held throughout %d more, after a release while busy: %s", m, mib(at50), busyChurn, mib(busy))
+	if growth := busy - at50; growth > 16<<20 {
+		t.Errorf("busy memory grew beyond 16 MiB: %s over %d completed sessions while eight turns stayed held", mib(growth), busyChurn)
+	}
 }
 
 func TestStepClocksChargeTheRightIntervals(t *testing.T) {
@@ -457,7 +572,7 @@ func stepOverheadPaired(t *testing.T, m mode) {
 	}
 	r.measureReadSteps(c)
 	pairBarrier(t, "fixture")
-	long, history := r.fixture(200)
+	long, history := r.fixture(200, 0.15)
 	r.measureDeepSteps(c, long, history)
 }
 
@@ -480,9 +595,11 @@ func (r *rig) measureReadSteps(c *client) {
 func stepOverheadDeep(t *testing.T, m mode) {
 	t.Helper()
 	r := newConfiguredRig(t, m, rigOptions{untilTeardown: true})
+	long, history := r.fixture(200, 0.3, "--compressible-prefix", "--copy")
 	r.startAll()
-	long, history := r.fixture(200, "--compressible-prefix")
+	s := r.measure("50 steps on the 200 MiB history and 50 on a new session", 0.6)
 	r.measureDeepSteps(r.dial(), long, history)
+	s.end()
 }
 
 func (r *rig) measureDeepSteps(c *client, long uuid.UUID, history int64) {
@@ -503,6 +620,11 @@ func (r *rig) measureDeepSteps(c *client, long uuid.UUID, history int64) {
 	}
 	if deep.stages[4].p50 > 2*fresh.stages[4].p50+10*time.Millisecond {
 		t.Errorf("the driver's part of a step on 200 MiB of history took %s at p50, against %s on a new session: a step must cost no more as the history grows", deep.stages[4].p50, fresh.stages[4].p50)
+	}
+	for _, i := range []int{2, 3} {
+		if deep.stages[i].p50 > 2*fresh.stages[i].p50+10*time.Millisecond {
+			t.Errorf("the executor's part of a step (%s) on 200 MiB of history took %s at p50, against %s on a new session: a step's executor cost must not grow with the history", stageNames[i], deep.stages[i].p50, fresh.stages[i].p50)
+		}
 	}
 }
 
@@ -679,6 +801,9 @@ func (r *rig) measureSteps(sid uuid.UUID, from int64, rule string, offset, want 
 		if res.Status != event.StatusOK || res.Result.IsError {
 			t.Fatalf("step %d: call %q ended %s: %s", k, call, res.Status, resultText(res))
 		}
+		if res.OutputRef == nil || res.OutputRef.To < 1 {
+			t.Fatalf("step %d: call %q stored no output chunk; a measured step's tool must print", k, call)
+		}
 		times := [...]time.Time{reqs[k].Answered, reply.At, plan.At, start.At, result.At, reqs[k+1].Received}
 		for i := range samples {
 			samples[i] = append(samples[i], times[i+1].Sub(times[i]))
@@ -724,16 +849,16 @@ func mib(n int64) string { return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20)) }
 
 const idlePreloadPrompt = "e2e-idle: print 64 KiB."
 
-func (r *rig) idleSessions(n int, prompt string) {
-	t := r.t
-	t.Helper()
+func (r *rig) idleSessions(n int, prompt string, share float64) {
+	r.t.Helper()
+	s := r.setup(fmt.Sprintf("open %d idle sessions", n), share)
 	const workers = 8
 	errs := make(chan error, workers)
 	var wg sync.WaitGroup
 	for i := range workers {
 		wg.Go(func() {
 			for j := i; j < n; j += workers {
-				if err := r.quickTurn(prompt); err != nil {
+				if err := r.quickTurn(s.ctx, prompt); err != nil {
 					errs <- fmt.Errorf("preload session %d of %d: %w", j+1, n, err)
 					return
 				}
@@ -743,12 +868,13 @@ func (r *rig) idleSessions(n int, prompt string) {
 	wg.Wait()
 	close(errs)
 	for err := range errs {
-		t.Fatalf("an idle session's turn: %v", err)
+		s.fatalf("an idle session's turn: %v", err)
 	}
+	s.end()
 }
 
-func (r *rig) quickTurn(prompt string) error {
-	c, err := r.connect(r.ctx)
+func (r *rig) quickTurn(ctx context.Context, prompt string) error {
+	c, err := r.connect(ctx)
 	if err != nil {
 		return err
 	}
@@ -768,6 +894,14 @@ func (r *rig) quickTurn(prompt string) error {
 }
 
 func (r *rig) idleMemory(p *proc) int64 {
+	return r.memoryAfterRelease(p, `msg="legion-harness: idle"`, " idle_since_us=")
+}
+
+func (r *rig) busyMemory(p *proc) int64 {
+	return r.memoryAfterRelease(p, `msg="legion-harness: released"`, " at_us=")
+}
+
+func (r *rig) memoryAfterRelease(p *proc, msg, key string) int64 {
 	t := r.t
 	t.Helper()
 	conn, err := pgxConnect(r.ctx, r.dsn)
@@ -784,14 +918,14 @@ func (r *rig) idleMemory(p *proc) int64 {
 	if err != nil {
 		t.Fatalf("read the last committed event time: %v", err)
 	}
-	waitForMemoryCondition(t, p.role+" to report idle after its workload", func() bool {
+	waitForMemoryCondition(t, p.role+" to log "+msg+" after its workload", func() bool {
 		data, err := os.ReadFile(p.log)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for line := range bytes.Lines(data) {
-			if bytes.Contains(line, []byte(`msg="legion-harness: idle"`)) {
-				_, stamp, _ := bytes.Cut(bytes.TrimSpace(line), []byte(" idle_since_us="))
+			if bytes.Contains(line, []byte(msg)) {
+				_, stamp, _ := bytes.Cut(bytes.TrimSpace(line), []byte(key))
 				at, err := strconv.ParseInt(string(stamp), 10, 64)
 				if err == nil && at >= last.UnixMicro() {
 					return true
@@ -854,17 +988,24 @@ func (r *rig) sampleBusyMemory(p *proc) int64 {
 	return most
 }
 
-func (r *rig) fixture(size int, extra ...string) (uuid.UUID, int64) {
+func (r *rig) fixture(size int, share float64, extra ...string) (uuid.UUID, int64) {
 	t := r.t
 	t.Helper()
 	var stdout, stderr bytes.Buffer
 	args := []string{"--dsn-file", r.dsnFile, "--mib", strconv.Itoa(size),
 		"--owner", rigOwnerActor, "--executor-id", executorID, "--dir", r.workDir}
-	cmd := exec.CommandContext(r.ctx, binary(t, "historyfixture"), append(args, extra...)...)
+	path := binary(t, "historyfixture")
+	what := fmt.Sprintf("write the %d MiB history", size)
+	if len(extra) > 0 {
+		what += " (" + strings.Join(extra, " ") + ")"
+	}
+	s := r.setup(what, share)
+	cmd := exec.CommandContext(s.ctx, path, append(args, extra...)...)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		t.Fatalf("historyfixture --mib %d: %v\n%s", size, err, stderr.String())
+		s.fatalf("historyfixture --mib %d: %v\n%s", size, err, stderr.String())
 	}
+	s.end()
 	sid, err := uuid.Parse(strings.TrimSpace(stdout.String()))
 	if err != nil {
 		t.Fatalf("historyfixture printed %q, not a session id", stdout.String())
@@ -898,63 +1039,76 @@ func (r *rig) prepareHistoryStorage() {
 	}
 }
 
-func (r *rig) cloneHistory(source uuid.UUID, copies []uuid.UUID, minBytes int64) {
+func (r *rig) cloneHistory(source uuid.UUID, copies []uuid.UUID, minBytes int64, share float64) {
 	t := r.t
 	t.Helper()
-	start := time.Now()
+	s := r.setup(fmt.Sprintf("copy the %d MiB history %d times", minBytes>>20, len(copies)), share)
 	for i := range copies {
 		copies[i] = uuid.New()
 	}
-	conn, err := pgxConnect(r.ctx, r.dsn)
+	conn, err := pgxConnect(s.ctx, r.dsn)
 	if err != nil {
-		t.Fatal(err)
+		s.fatalf("connect: %v", err)
 	}
 	defer conn.Close(r.ctx)
-	tx, err := conn.Begin(r.ctx)
+	tx, err := conn.Begin(s.ctx)
 	if err != nil {
-		t.Fatal(err)
+		s.fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(r.ctx)
 	var events, chunks, logicalBytes int64
-	if err := tx.QueryRow(r.ctx, `select event_rows, chunk_rows, event_bytes + chunk_bytes
+	if err := tx.QueryRow(s.ctx, `select event_rows, chunk_rows, event_bytes + chunk_bytes
 		from (select count(*) as event_rows, coalesce(sum(octet_length(body::text) + coalesce(octet_length(raw), 0)), 0) as event_bytes
 			from events where session_id = $1) as events,
 			(select count(*) as chunk_rows, coalesce(sum(octet_length(bytes)), 0) as chunk_bytes
 			from output_chunks where session_id = $1) as chunks`, source).Scan(&events, &chunks, &logicalBytes); err != nil {
-		t.Fatal(err)
+		s.fatalf("measure history fixture %s: %v", source, err)
 	}
 	if events == 0 || chunks == 0 || logicalBytes < minBytes {
 		t.Fatalf("history fixture %s is incomplete: %d events, %d output chunks, %d logical bytes (want at least %d)", source, events, chunks, logicalBytes, minBytes)
 	}
+	var id, dir, incarnation string
+	if err := tx.QueryRow(s.ctx, `select body ->> 'executor_id', body ->> 'workspace_dir', body ->> 'executor_incarnation'
+		from events where session_id = $1 and kind = 'tool_started' and author = 'executor' order by seq limit 1`,
+		source).Scan(&id, &dir, &incarnation); err != nil {
+		s.fatalf("read seed registration from %s: %v", source, err)
+	}
+	removeSeed := seedHistoricalExecutor(t, r, tx, id, incarnation)
 	for _, copy := range []struct {
 		table, sql string
+		args       []any
 		rows       int64
 	}{
 		{"sessions", `insert into sessions
 			(id, root_id, depth, agent, agent_digest, workspace, tools, env, lease_epoch,
 			 head_seq, checkpoint_seq, owner, ancestors, definition_origin, definition_digest)
-			select id_copy, id_copy, depth, agent, agent_digest, workspace, tools, env, lease_epoch,
+			select id_copy, id_copy, depth, agent, agent_digest, jsonb_build_object('executor_id', $3::text, 'dir', $4::text), tools, env, lease_epoch,
 			 head_seq, checkpoint_seq, owner, ancestors, definition_origin, definition_digest
 			from sessions cross join unnest($2::uuid[]) as copy(id_copy)
-			where id = $1 and parent_id is null and not unfinished and lease_owner is null and state = 'open'`, 1},
+			where id = $1 and parent_id is null and not unfinished and lease_owner is null and state = 'open'`,
+			[]any{source, copies, id, dir}, 1},
 		{"events", `insert into events (session_id, seq, kind, at, author, epoch, body, raw, actor, actor_via)
 			select id_copy, seq, kind, at, author, epoch, body, raw, actor, actor_via
-			from events cross join unnest($2::uuid[]) as copy(id_copy) where session_id = $1`, events},
+			from events cross join unnest($2::uuid[]) as copy(id_copy) where session_id = $1`, []any{source, copies}, events},
 		{"output_chunks", `insert into output_chunks (session_id, call_id, n, bytes)
 			select id_copy, call_id, n, bytes
-			from output_chunks cross join unnest($2::uuid[]) as copy(id_copy) where session_id = $1`, chunks},
+			from output_chunks cross join unnest($2::uuid[]) as copy(id_copy) where session_id = $1`, []any{source, copies}, chunks},
+		{"workspace", `update sessions as copied set workspace = src.workspace from sessions as src
+			where src.id = $1 and copied.id = any($2::uuid[])`, []any{source, copies}, 1},
 	} {
-		result, err := tx.Exec(r.ctx, copy.sql, source, copies)
+		result, err := tx.Exec(s.ctx, copy.sql, copy.args...)
 		if err != nil {
-			t.Fatalf("copy history fixture %s: %v", copy.table, err)
+			s.fatalf("copy history fixture %s: %v", copy.table, err)
 		}
 		if want := copy.rows * int64(len(copies)); result.RowsAffected() != want {
 			t.Fatalf("copied %d history fixture rows into %s, want %d", result.RowsAffected(), copy.table, want)
 		}
 	}
-	if err := tx.Commit(r.ctx); err != nil {
-		t.Fatal(err)
+	removeSeed()
+	if err := tx.Commit(s.ctx); err != nil {
+		s.fatalf("commit the copies: %v", err)
 	}
-	t.Logf("cloned %s into %d distinct histories (%d event rows, %d output chunks, %d logical bytes each) in %s",
-		source, len(copies), events, chunks, logicalBytes, time.Since(start).Round(time.Millisecond))
+	s.end()
+	t.Logf("cloned %s into %d distinct histories (%d event rows, %d output chunks, %d logical bytes each)",
+		source, len(copies), events, chunks, logicalBytes)
 }

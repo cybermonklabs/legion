@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"os/user"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 )
 
 func TestHarnessConfigReadsTheRecordAndOutputDirs(t *testing.T) {
@@ -104,6 +107,92 @@ func TestHarnessExecutorCallTimeoutConfig(t *testing.T) {
 			}
 			if got, err := cmd.Flags().GetDuration("executor-call-timeout"); err != nil || got != tc.want {
 				t.Errorf("%s %v: executor-call-timeout = %v, %v; want %v", cmd.Name(), tc.args, got, err, tc.want)
+			}
+		}
+	}
+}
+
+func TestHarnessMaxModelStepsConfig(t *testing.T) {
+	t.Parallel()
+	valid := writeFile(t, "steps.yaml", "harness:\n  max_model_steps: 2000\n")
+	zero := writeFile(t, "zero.yaml", "harness:\n  max_model_steps: 0\n")
+	fraction := writeFile(t, "fraction.yaml", "harness:\n  max_model_steps: 1.5\n")
+	null := writeFile(t, "null.yaml", "harness:\n  max_model_steps: null\n")
+	for _, newCommand := range []func(io.Writer, io.Writer) *cobra.Command{newHarnessRunCommand, newHarnessDriverCommand} {
+		for _, tc := range []struct {
+			args []string
+			want int
+		}{
+			{nil, 5000},
+			{[]string{"--config", valid}, 2000},
+			{[]string{"--config", valid, "--max-model-steps", "1200"}, 1200},
+			{[]string{"--config", zero}, 0},
+			{[]string{"--max-model-steps", "0"}, 0},
+			{[]string{"--max-model-steps", "-1"}, 0},
+			{[]string{"--config", fraction}, 0},
+			{[]string{"--config", null}, 0},
+		} {
+			cmd := newCommand(io.Discard, io.Discard)
+			if err := cmd.ParseFlags(tc.args); err != nil {
+				t.Fatal(err)
+			}
+			err := cmd.PreRunE(cmd, nil)
+			if tc.want == 0 {
+				if err == nil || !strings.Contains(err.Error(), "--max-model-steps must be positive") {
+					t.Fatalf("%s %v: got %v; want rejection of a non-positive step limit", cmd.Name(), tc.args, err)
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := cmd.Flags().GetInt("max-model-steps"); err != nil || got != tc.want {
+				t.Fatalf("%s %v: step limit %d, %v; want %d", cmd.Name(), tc.args, got, err, tc.want)
+			}
+		}
+	}
+}
+
+func TestHarnessMaxActiveDescendantsConfig(t *testing.T) {
+	t.Parallel()
+	valid := writeFile(t, "descendants.yaml", "harness:\n  max_active_descendants: 2\n")
+	rows := []struct {
+		args []string
+		want int
+	}{
+		{nil, 32},
+		{[]string{"--config", valid}, 2},
+		{[]string{"--config", valid, "--max-active-descendants", "3"}, 3},
+	}
+	for _, invalid := range []string{"0", "-1", "1.5", "null", "unbounded", `"2"`} {
+		file := writeFile(t, "descendants-invalid.yaml", "harness:\n  max_active_descendants: "+invalid+"\n")
+		rows = append(rows, struct {
+			args []string
+			want int
+		}{[]string{"--config", file}, 0},
+			struct {
+				args []string
+				want int
+			}{[]string{"--max-active-descendants", invalid}, 0})
+	}
+	for _, newCommand := range []func(io.Writer, io.Writer) *cobra.Command{newHarnessRunCommand, newHarnessDriverCommand} {
+		for _, tc := range rows {
+			cmd := newCommand(io.Discard, io.Discard)
+			err := cmd.ParseFlags(tc.args)
+			if err == nil {
+				err = cmd.PreRunE(cmd, nil)
+			}
+			if tc.want == 0 {
+				if err == nil {
+					t.Fatalf("%s %v accepted an invalid descendant limit", cmd.Name(), tc.args)
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatalf("%s %v: %v", cmd.Name(), tc.args, err)
+			}
+			if got, err := cmd.Flags().GetInt("max-active-descendants"); err != nil || got != tc.want {
+				t.Fatalf("%s %v: descendant limit %d, %v; want %d", cmd.Name(), tc.args, got, err, tc.want)
 			}
 		}
 	}
@@ -228,5 +317,38 @@ func TestReservedActorRefused(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A credential reaches tools only through --tool-secret-env, which masks it in their output. The
+// same name also given to --tool-env is refused, so its value cannot reach a tool unmasked by that
+// route. Control: the name given to --tool-secret-env alone is accepted and stays out of ToolEnv.
+func TestHarnessToolSecretEnvRefusesAToolEnvName(t *testing.T) {
+	// Not parallel: t.Setenv sets the credential for the whole process.
+	const name, value = "LEGION_TEST_TOOL_SECRET", "a-credential-value"
+	t.Setenv(name, value)
+	for _, newCommand := range []func(io.Writer, io.Writer) *cobra.Command{newHarnessRunCommand, newHarnessDriverCommand} {
+		cmd := newCommand(io.Discard, io.Discard)
+		if usage := cmd.Flags().Lookup("tool-env").Usage; !strings.Contains(usage, "not for credentials: use --tool-secret-env") {
+			t.Errorf("%s --tool-env help %q does not send credentials to --tool-secret-env", cmd.Name(), usage)
+		}
+	}
+	logger := slog.New(slog.DiscardHandler)
+	flags := driverFlags{
+		routeFlags:    routeFlags{agentsDir: t.TempDir(), models: &agentdef.ModelTable{}},
+		toolEnv:       []string{"PATH=/usr/bin:/bin"},
+		toolSecretEnv: []string{name},
+	}
+	cfg, err := flags.config(nil, nil, nil, logger)
+	if err != nil || cfg.ToolSecrets[name] != value {
+		t.Fatalf("--tool-secret-env %s alone: secrets %v, error %v; want the value registered", name, cfg.ToolSecrets, err)
+	}
+	if _, plain := cfg.ToolEnv[name]; plain {
+		t.Fatalf("--tool-secret-env %s also put the value in the unmasked tool environment %v", name, cfg.ToolEnv)
+	}
+	flags.toolEnv = append(flags.toolEnv, name+"="+value)
+	if _, err := flags.config(nil, nil, nil, logger); err == nil ||
+		!strings.Contains(err.Error(), name+" is set by both --tool-env and --tool-secret-env") {
+		t.Fatalf("%s given to both --tool-env and --tool-secret-env: got %v; want a refusal naming both flags", name, err)
 	}
 }

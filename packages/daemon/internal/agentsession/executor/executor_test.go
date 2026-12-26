@@ -3,6 +3,7 @@ package executor
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -34,15 +36,18 @@ import (
 )
 
 type rig struct {
-	t     *testing.T
-	log   *pgLog
-	dir   string
-	work  string
-	sid   uuid.UUID
-	epoch int64
-	user  *toolwrap.Identity
-	e     *Executor
-	logs  chan string
+	t            *testing.T
+	log          *pgLog
+	dir          string
+	work         string
+	sid          uuid.UUID
+	epoch        int64
+	user         *toolwrap.Identity
+	e            *Executor
+	logs         chan string
+	followGiveUp time.Duration
+	toolwrap     string
+	namespaces   bool
 }
 
 func TestOutputFilesLiveInTheOutputDir(t *testing.T) {
@@ -141,6 +146,33 @@ func TestClosingAnExecutorReleasesALockAForkStillHolds(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.open()
+}
+
+func TestClosingExecutorDoesNotWaitForAFollowersCommandSlot(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	slot := r.e.session(r.sid)
+	defer slot.unlock()
+	const call = "orphaned"
+	path := recordPath(r.dir, r.sid, call)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := toolwrap.WriteRecord(path, &toolwrap.Record{State: toolwrap.StateRunning,
+		Session: r.sid, Call: call, Output: outputPath(r.dir, r.sid, call)}); err != nil {
+		t.Fatal(err)
+	}
+	r.e.follow(r.sid, call, nil)
+	closed := make(chan error, 1)
+	go func() { closed <- r.e.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("executor Close waited for a follower blocked on the command slot")
+	}
 }
 
 func TestAnExecutorStopsWhenItsRecordDirIsLost(t *testing.T) {
@@ -337,8 +369,12 @@ func newRig(t *testing.T) *rig {
 
 func newRigIn(t *testing.T, work string, user *toolwrap.Identity) *rig {
 	t.Helper()
+	work, err := filepath.EvalSymlinks(work)
+	if err != nil {
+		t.Fatal(err)
+	}
 	log := newTestLog(t)
-	r := &rig{t: t, log: log, dir: t.TempDir(), work: work, sid: log.session(t), epoch: 1, user: user}
+	r := &rig{t: t, log: log, dir: t.TempDir(), work: work, sid: log.session(t, work), epoch: 1, user: user}
 	r.e = r.open()
 	return r
 }
@@ -357,14 +393,22 @@ func (r *rig) openWith(outputDir string, poll time.Duration) *Executor {
 		}
 	}
 	e, err := New(Config{
-		ID: "executor-test", Dir: r.dir, OutputDir: outputDir, Workdir: r.work, Toolwrap: toolwrapBin,
+		ID: "executor-test", Dir: r.dir, OutputDir: outputDir, Toolwrap: cmp.Or(r.toolwrap, toolwrapBin),
 		User: r.user, Resolve: shell, Log: r.log, Start: procgroup.NoReaper,
-		Grace: 500 * time.Millisecond, Poll: poll, Logf: logf,
+		Grace: 500 * time.Millisecond, Poll: poll, Logf: logf, FollowGiveUp: r.followGiveUp,
+		EnableToolNamespaces: r.namespaces,
 	})
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	r.t.Cleanup(func() { _ = e.Close() })
+	incarnation, err := r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Executor{
+		ID: e.cfg.ID, URL: "http://127.0.0.1:1", Token: "test",
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	e.BindRegistration(incarnation)
 	return e
 }
 
@@ -397,7 +441,7 @@ func (r *rig) command(call string, a shellArgs) Run {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	return Run{Session: r.sid, Call: call, Epoch: r.epoch, Name: "sh", Args: args, Env: map[string]string{"PATH": "/usr/bin:/bin"}}
+	return Run{Session: r.sid, Call: call, Epoch: r.epoch, Name: "sh", Dir: r.work, Args: args, Env: map[string]string{"PATH": "/usr/bin:/bin"}}
 }
 
 func (r *rig) run(call, command string) {
@@ -449,18 +493,20 @@ func text(res event.ToolResult) string {
 	return res.Result.Content[0].Text
 }
 
-// A tool that prints 64 MiB at once reaches the log as its exact bytes, in 1,024 chunks of
-// 64 KiB, while the model's text is its first and last 16 KiB, and the executor holds a few
-// chunks at a time, not the output.
-func TestA64MiBBurstReachesTheLogExactlyInBoundedMemory(t *testing.T) {
+// A tool that prints 64 MiB at once reaches the log as its first StoredOutput bytes exactly, in
+// chunks of 64 KiB, while the model's text is its first and last 16 KiB around a line that says
+// what the log left out, the result counts the bytes the log does not hold, and the executor holds
+// a few chunks at a time, not the output.
+func TestA64MiBBurstKeepsTheCappedOutputInBoundedMemory(t *testing.T) {
 	// Not parallel: it reads the process's heap, which other tests' allocations would move.
-	r := newRig(t)
+	work := t.TempDir()
 	const lines = 64 << 20 / 16
 	write := exec.Command("sh", "-c", fmt.Sprintf("seq -f '%%015.0f' 0 %d > lines.txt", lines-1))
-	write.Dir = r.work
+	write.Dir = work
 	if out, err := write.CombinedOutput(); err != nil {
 		t.Fatalf("write the output's file: %v: %s", err, out)
 	}
+	r := newRigIn(t, work, nil)
 	runtime.GC()
 	base := heapInUse()
 	var peak atomic.Uint64
@@ -484,8 +530,8 @@ func TestA64MiBBurstReachesTheLogExactlyInBoundedMemory(t *testing.T) {
 	<-sampled
 
 	chunks := r.log.chunks(t, r.sid, "burst")
-	if len(chunks) != 1024 {
-		t.Fatalf("the log holds %d chunks, want 1024", len(chunks))
+	if len(chunks) != storedChunks {
+		t.Fatalf("the log holds %d chunks of the 64 MiB output, want %d (its first %d MiB)", len(chunks), storedChunks, StoredOutput>>20)
 	}
 	var want bytes.Buffer
 	for k, c := range chunks {
@@ -497,18 +543,22 @@ func TestA64MiBBurstReachesTheLogExactlyInBoundedMemory(t *testing.T) {
 			t.Fatalf("chunk %d holds %d bytes that are not lines %d to %d", k, c.size, k*ChunkSize/16, (k+1)*ChunkSize/16-1)
 		}
 	}
-	if res.Status != event.StatusOK || res.ExitCode == nil || *res.ExitCode != 0 || res.OutputRef == nil || *res.OutputRef != (event.OutputRef{From: 0, To: 1024}) {
-		t.Fatalf("result %+v, want ok, exit 0, output chunks 0 to 1024", res)
+	const omitted = 64<<20 - StoredOutput
+	if res.Status != event.StatusOK || res.ExitCode == nil || *res.ExitCode != 0 || res.OutputRef == nil ||
+		*res.OutputRef != (event.OutputRef{From: 0, To: storedChunks, Omitted: omitted}) {
+		t.Fatalf("result %+v, output %+v; want ok, exit 0, output chunks 0 to %d and %d bytes omitted", res, res.OutputRef, storedChunks, omitted)
 	}
 	got := text(res)
+	note := fmt.Sprintf("[%d bytes of output left out here; the output was %d bytes, and the log keeps only the first %d of them, in output chunks 0 to %d, and the last %d shown below]",
+		64<<20-2*HeadTail, 64<<20, StoredOutput, storedChunks-1, HeadTail)
 	if !utf8.ValidString(got) || !strings.HasPrefix(got, "000000000000000\n") || !strings.HasSuffix(got, "000000004194303\n") ||
-		!strings.Contains(got, fmt.Sprintf("[%d bytes of output left out here", 64<<20-2*HeadTail)) || len(got) > 2*HeadTail+200 {
-		t.Fatalf("the model's text is %d bytes, %q … %q; want the first and last %d bytes around the line that counts the rest", len(got), got[:min(len(got), 40)], got[max(0, len(got)-40):], HeadTail)
+		!strings.Contains(got, note) || len(got) > 2*HeadTail+300 {
+		t.Fatalf("the model's text is %d bytes, %q … %q; want the first and last %d bytes around %q", len(got), got[:min(len(got), 40)], got[max(0, len(got)-40):], HeadTail, note)
 	}
 	if grew := int64(peak.Load()) - int64(base); grew > 16<<20 {
-		t.Fatalf("the heap grew by %d MiB while the 64 MiB went to the log, want under 16 MiB", grew>>20)
+		t.Fatalf("the heap grew by %d MiB while the executor followed 64 MiB of output, want under 16 MiB", grew>>20)
 	}
-	t.Logf("heap: %d MiB before, %d MiB at most while 64 MiB went to the log", base>>20, peak.Load()>>20)
+	t.Logf("heap: %d MiB before, %d MiB at most while the executor followed 64 MiB of output", base>>20, peak.Load()>>20)
 }
 
 func heapInUse() uint64 {
@@ -530,6 +580,69 @@ func TestNULAndInvalidBytesReachTheChunksExactlyAndTheTextAsReplacements(t *test
 	}
 	if got := text(res); got != "a\uFFFDb\uFFFDc\n" || res.Status != event.StatusOK {
 		t.Fatalf("result %q, %s; want the text with U+FFFD for the NUL and the 0xff byte, ok", got, res.Status)
+	}
+}
+
+// A call whose output fits in one chunk reaches the log in one append: the chunk and the result
+// in one transaction, not a chunk append and then a result append.
+func TestASmallOutputReachesTheLogWithItsResultInOneAppend(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.run("small", "echo small")
+	res := r.result("small")
+	if res.Status != event.StatusOK || text(res) != "small\n" || res.OutputRef == nil || *res.OutputRef != (event.OutputRef{From: 0, To: 1}) {
+		t.Fatalf("result %+v, output %+v; want ok with the text and output chunk 0", res, res.OutputRef)
+	}
+	want := [][]event.Kind{{event.KindOutputChunk, event.KindToolResult}}
+	if got := r.log.appendsOf(r.sid); !slices.EqualFunc(got, want, slices.Equal) {
+		t.Fatalf("the executor's appends carried %v, want %v", got, want)
+	}
+}
+
+// A follower that starts again after its executor restarted reads on after the chunks the log
+// already holds, rather than sending each of them again.
+func TestAResumedFollowerSendsOnlyTheChunksTheLogLacks(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.run("long", "head -c 131072 /dev/zero; "+waitForGo)
+	testwait.Eventually(t, "the output's two whole chunks to reach the log", func() bool { return len(r.log.chunks(t, r.sid, "long")) == 2 })
+	_ = r.e.Close()
+	r.e = r.open()
+	if err := os.WriteFile(r.file("go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res := r.result("long")
+	if n := len(r.log.chunks(t, r.sid, "long")); n != 3 || res.OutputRef == nil || *res.OutputRef != (event.OutputRef{From: 0, To: 3}) {
+		t.Fatalf("the log holds %d chunks and the result %+v; want 3 and output chunks 0 to 3", n, res.OutputRef)
+	}
+	sent := 0
+	for _, kinds := range r.log.appendsOf(r.sid) {
+		sent += len(slices.DeleteFunc(slices.Clone(kinds), func(k event.Kind) bool { return k != event.KindOutputChunk }))
+	}
+	if sent != 3 {
+		t.Fatalf("the two executors appended %d output chunks for the call's 3", sent)
+	}
+}
+
+// A call whose output file is gone before a follower read it reaches the log with a result that
+// says its output is lost, not as a tool that printed nothing.
+func TestACallWhoseOutputFileIsGoneSaysItsOutputIsLost(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.run("gone", waitForGo)
+	rec := r.record("gone")
+	_ = r.e.Close()
+	if err := os.Remove(rec.Output); err != nil {
+		t.Fatal(err)
+	}
+	r.e = r.open()
+	if err := os.WriteFile(r.file("go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res := r.result("gone")
+	if res.OutputRef != nil || text(res) != "" || len(res.Result.Content) != 2 ||
+		!strings.Contains(res.Result.Content[1].Text, "could not read the rest of the output (its output file is gone); none of it is in the log") {
+		t.Fatalf("result %+v; want no output reference, no text, and a line that says the output is lost", res)
 	}
 }
 
@@ -563,7 +676,7 @@ func TestNewRefusesNonLinuxBeforeOpeningDirectories(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "records")
 	cfg := Config{
 		ID: "executor-test", Dir: dir, Toolwrap: toolwrapBin,
-		Resolve: shell, Log: &sessionlog.PG{}, Start: procgroup.NoReaper,
+		Resolve: shell, Log: fileStateCloseFeed{notices: make(chan sessionlog.Notice)}, Start: procgroup.NoReaper,
 	}
 	e, err := newOnOS(&cfg, "darwin")
 	if e != nil {
@@ -746,18 +859,202 @@ func TestTheResultSaysHowTheCallEnded(t *testing.T) {
 	})
 }
 
+func TestRunUsesTheRequestedDirectory(t *testing.T) {
+	t.Parallel()
+	r := newRigIn(t, t.TempDir(), nil)
+	dir := r.work
+	ctx := testwait.Context(t)
+	command := func(call, name, cwd string, args json.RawMessage) Run {
+		r.log.plan(t, r.sid, call)
+		wire, err := json.Marshal(map[string]any{
+			"session": r.sid, "epoch": r.epoch, "call": call, "name": name, "reply": int64(1),
+			"dir": cwd, "args": args, "env": map[string]string{"PATH": "/usr/bin:/bin"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var run Run
+		if err := json.Unmarshal(wire, &run); err != nil {
+			t.Fatal(err)
+		}
+		return run
+	}
+	write := command("write-session-file", "write", dir, json.RawMessage(`{"path":"marker","content":"session"}`))
+	if err := r.e.Run(ctx, write); err != nil {
+		t.Fatal(err)
+	}
+	if res := r.result(write.Call); res.Status != event.StatusOK {
+		t.Fatalf("file write: %+v", res)
+	}
+	marker := filepath.Join(dir, "marker")
+	if data, err := os.ReadFile(marker); err != nil || string(data) != "session" {
+		t.Fatalf("write at %s: %q, %v; want session", marker, data, err)
+	}
+	sh := command("read-session-file", "sh", dir, json.RawMessage(`{"command":"pwd -P; cat marker"}`))
+	if err := r.e.Run(ctx, sh); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := text(r.result(sh.Call)), dir+"\nsession"; got != want {
+		t.Errorf("session command output %q, want %q", got, want)
+	}
+	missing := filepath.Join(dir, "no-directory")
+	bad := command("missing-directory", "sh", missing, json.RawMessage(`{"command":"touch unexpected"}`))
+	if err := r.e.Run(ctx, bad); err == nil || !strings.Contains(err.Error(), missing) {
+		t.Errorf("Run with invalid directory: %v, want refusal naming %s", err, missing)
+	}
+	if _, ok := r.log.started(t, r.sid, bad.Call); ok {
+		t.Error("invalid-directory call committed a start")
+	}
+	t.Run("a final directory the tool user cannot enter is refused in the plain directory words", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root enters a mode 0600 directory")
+		}
+		locked := filepath.Join(dir, "locked")
+		if err := os.Mkdir(locked, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(locked, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		refused := command("locked-directory", "sh", locked, json.RawMessage(`{"command":"touch unexpected"}`))
+		want := fmt.Sprintf("toolwrap: enter directory %q: permission denied", locked)
+		if err := r.e.Run(ctx, refused); err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("Run in a mode 0600 directory: %v, want an error ending %q", err, want)
+		}
+		if _, ok := r.log.started(t, r.sid, refused.Call); ok {
+			t.Error("locked-directory call committed a start")
+		}
+	})
+}
+
+func TestReconcileOneMalformedRecordDoesNotHideARunningCall(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.run("running", waitForGo)
+	r.stopRunningToolAtCleanup(r.record("running"))
+	path := recordPath(r.dir, r.sid, "malformed")
+	if err := os.WriteFile(path, []byte(`{"state":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.e.Reconcile(testwait.Context(t), Reconcile{
+		Session: r.sid, Epoch: r.epoch, Calls: []string{"malformed", "running"},
+	})
+	if err != nil || len(got.Missing) != 1 || got.Missing[0] != "malformed" ||
+		len(got.Live) != 1 || got.Live[0] != "running" || len(got.Exited) != 0 {
+		t.Fatalf("Reconcile answered %+v, %v; want malformed missing and running live", got, err)
+	}
+	if err := os.WriteFile(r.file("go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res := r.result("running"); res.Status != event.StatusOK || text(res) != "done\n" {
+		t.Fatalf("the running call returned %+v; want its successful result", res)
+	}
+}
+
+func TestToolExitStopsItsGroup(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.run("background", `sh -c 'trap "echo term > term; exit" TERM; touch ready; while :; do sleep .02; done' &
+		echo $! > child.pid
+		sh -c 'trap "" TERM; touch stubborn-ready; exec sleep 30' &
+		echo $! > stubborn.pid
+		while [ ! -e ready ] || [ ! -e stubborn-ready ] || [ ! -e exit ]; do sleep .02; done`)
+	child, start := r.pidIn("child.pid")
+	stubborn, stubbornStart := r.pidIn("stubborn.pid")
+	t.Cleanup(func() {
+		if toolwrap.Alive(child, start) {
+			_ = syscall.Kill(child, syscall.SIGKILL)
+		}
+		if toolwrap.Alive(stubborn, stubbornStart) {
+			_ = syscall.Kill(stubborn, syscall.SIGKILL)
+		}
+	})
+	if err := os.WriteFile(r.file("exit"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res := r.result("background"); res.Status != event.StatusOK || toolwrap.Alive(child, start) || toolwrap.Alive(stubborn, stubbornStart) {
+		t.Fatalf("normal tool exit left its child running or failed: %+v", res)
+	}
+	if data, err := os.ReadFile(r.file("term")); err != nil || string(data) != "term\n" {
+		t.Fatalf("background child did not get a chance to handle SIGTERM: %q, %v", data, err)
+	}
+}
+
+func TestKillOfAnExitedRecordStopsItsVerifiedGroup(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	call := "exited"
+	r.log.plan(t, r.sid, call)
+	cmd := exec.Command("/bin/sh", "-c", treeScript)
+	cmd.Dir = r.work
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_ = cmd.Wait()
+		}
+	})
+	child, childStart := r.pidIn("grandchild.pid")
+	t.Cleanup(func() {
+		if toolwrap.Alive(child, childStart) {
+			_ = syscall.Kill(child, syscall.SIGKILL)
+		}
+	})
+	pid := cmd.Process.Pid
+	start, ok := toolwrap.StartTime(pid)
+	if !ok {
+		t.Fatal("fixture's group leader vanished")
+	}
+	path := recordPath(r.dir, r.sid, call)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record := &toolwrap.Record{State: toolwrap.StateExited, Session: r.sid, Call: call,
+		Supervisor: pid, SupervisorStart: start + 1, PID: pid, PGID: pid, Start: start + 1}
+	if err := toolwrap.WriteRecord(path, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.e.Kill(testwait.Context(t), Kill{Session: r.sid, Call: call, Epoch: r.epoch}); err == nil ||
+		!toolwrap.Alive(child, childStart) {
+		t.Fatalf("Kill trusted an exited record with no matching process identity: %v", err)
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	if !toolwrap.Alive(child, childStart) {
+		t.Fatal("fixture child did not survive the leader")
+	}
+	record.GroupRemaining = []toolwrap.ProcessRef{{PID: child, Start: childStart}}
+	if err := toolwrap.WriteRecord(path, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.e.Kill(testwait.Context(t), Kill{Session: r.sid, Call: call, Epoch: r.epoch}); err != nil {
+		t.Fatal(err)
+	}
+	if toolwrap.Alive(child, childStart) {
+		t.Fatal("Kill left the exited record's background child running")
+	}
+}
+
 const treeScript = `sleep 300 & echo $! > grandchild.pid; wait`
 
-// Kill ends the call's whole process group, a grandchild included. The control kills only the
-// shell, the group's leader, and the grandchild lives on: the check that it died can see it live.
+// Kill ends the call's whole process group, including the grandchild.
 func TestKillCallProcessGroup(t *testing.T) {
 	t.Parallel()
-	t.Run("control: killing only the shell leaves its child running", func(t *testing.T) {
+	t.Run("leader killed externally", func(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
 		r.run("shell", treeScript)
 		grandchild, start := r.pidIn("grandchild.pid")
-		t.Cleanup(func() { _ = syscall.Kill(grandchild, syscall.SIGKILL) })
+		t.Cleanup(func() {
+			if toolwrap.Alive(grandchild, start) {
+				_ = syscall.Kill(grandchild, syscall.SIGKILL)
+			}
+		})
 		started, ok := r.log.started(t, r.sid, "shell")
 		if !ok {
 			t.Fatal("no tool_started for the call")
@@ -765,11 +1062,8 @@ func TestKillCallProcessGroup(t *testing.T) {
 		if err := syscall.Kill(started.PID, syscall.SIGKILL); err != nil {
 			t.Fatal(err)
 		}
-		if res := r.result("shell"); res.Status != event.StatusError {
-			t.Fatalf("result %+v, want error for the killed shell", res)
-		}
-		if !toolwrap.Alive(grandchild, start) {
-			t.Fatal("the grandchild died with the shell alone killed: this control cannot tell a group kill from a kill of the shell")
+		if res := r.result("shell"); res.Status != event.StatusError || toolwrap.Alive(grandchild, start) {
+			t.Fatalf("killing the shell left its child running or returned the wrong status: %+v", res)
 		}
 	})
 	t.Run("Kill ends every process of the call", func(t *testing.T) {
@@ -967,6 +1261,21 @@ func TestReconcileFromRecords(t *testing.T) {
 
 var heldTouch = []string{"sh", "-c", "touch ran"}
 
+var toolSignals = []string{"SIGPIPE", "SIGHUP", "SIGINT"}
+
+func requireTrapShowsIgnoredAtStart(t *testing.T) {
+	t.Helper()
+	out, err := exec.CommandContext(testwait.Context(t), "bash", "-c", `trap '' PIPE HUP INT; exec bash -c 'trap -p'`).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sig := range toolSignals {
+		if !strings.Contains(string(out), "trap -- '' "+sig+"\n") {
+			t.Fatalf("a bash started with %s ignored printed trap -p %q, without it: this bash cannot report a signal ignored at its start", sig, out)
+		}
+	}
+}
+
 func TestTheHeldToolIsToolwrapsOwnChild(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -976,10 +1285,13 @@ func TestTheHeldToolIsToolwrapsOwnChild(t *testing.T) {
 		args string
 		code int
 	}{
-		{name: "bash", argv: []string{"bash", "-c", "echo $$; echo $0; nosuchcmd\n(\n"}, code: 2},
+		{name: "bash", argv: []string{"bash", "-c", "echo $$; echo $0; trap -p; echo traps end; nosuchcmd\n(\n"}, code: 2},
 		{name: "read", file: "read", args: `{"path":"a.txt"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.file == "" {
+				requireTrapShowsIgnoredAtStart(t)
+			}
 			r := newRig(t)
 			if tc.file != "" {
 				if err := os.WriteFile(r.file("a.txt"), []byte("x\n"), 0o600); err != nil {
@@ -994,17 +1306,6 @@ func TestTheHeldToolIsToolwrapsOwnChild(t *testing.T) {
 			}
 			if got, err := os.Readlink(proc + "/exe"); got != want || err != nil {
 				t.Fatalf("held executable = %q, %v; want %q", got, err, want)
-			}
-			status, err := os.ReadFile(proc + "/status")
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, mask, ok := strings.Cut(string(status), "\nSigIgn:")
-			mask, _, _ = strings.Cut(mask, "\n")
-			ignored, err := strconv.ParseUint(strings.TrimSpace(mask), 16, 64)
-			const unwanted = 1<<(syscall.SIGPIPE-1) | 1<<(syscall.SIGHUP-1) | 1<<(syscall.SIGINT-1)
-			if !ok || err != nil || ignored&unwanted != 0 {
-				t.Fatalf("held child SigIgn = %q; want SIGPIPE, SIGHUP and SIGINT not ignored", mask)
 			}
 			if _, err := io.WriteString(stdin, toolwrap.GoLine); err != nil {
 				t.Fatal(err)
@@ -1025,9 +1326,18 @@ func TestTheHeldToolIsToolwrapsOwnChild(t *testing.T) {
 				if got != "     1\tx\n" {
 					t.Fatalf("read output = %q", got)
 				}
-			} else if !strings.HasPrefix(got, fmt.Sprintf("%d\nbash\n", rec.PID)) ||
-				!strings.Contains(got, "line 1: nosuchcmd: command not found") || !strings.Contains(got, "line 3: syntax error") {
-				t.Fatalf("bash output = %q; want original pid, $0 and line numbers", got)
+				return
+			}
+			head := fmt.Sprintf("%d\nbash\n", rec.PID)
+			traps, rest, ok := strings.Cut(strings.TrimPrefix(got, head), "traps end\n")
+			if !strings.HasPrefix(got, head) || !ok ||
+				!strings.Contains(rest, "line 1: nosuchcmd: command not found") || !strings.Contains(rest, "line 3: syntax error") {
+				t.Fatalf("bash output = %q; want original pid, $0, its traps and line numbers", got)
+			}
+			for _, sig := range toolSignals {
+				if strings.Contains(traps, "trap -- '' "+sig+"\n") {
+					t.Errorf("the bash tool started with %s ignored; its trap -p:\n%s", sig, traps)
+				}
 			}
 		})
 	}
@@ -1048,7 +1358,7 @@ func (r *rig) held(call string, argv []string, file string, input []byte) (io.Wr
 	}
 	spec, err := json.Marshal(toolwrap.Spec{
 		Session: r.sid, Call: call, Epoch: r.epoch, Record: recordPath(r.dir, r.sid, call), Output: outputPath(r.e.cfg.OutputDir, r.sid, call),
-		Argv: argv, File: file, Stdin: inputPath, Env: []string{"LC_ALL=C"}, Dir: r.work, Grace: 500,
+		Argv: argv, File: file, Reply: 1, Stdin: inputPath, Env: []string{"LC_ALL=C"}, Dir: r.work, Grace: 500,
 	})
 	if err != nil {
 		r.t.Fatal(err)

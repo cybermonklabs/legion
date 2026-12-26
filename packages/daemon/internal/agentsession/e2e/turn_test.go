@@ -12,6 +12,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -166,8 +167,9 @@ func TestEveryTurnEndCode(t *testing.T) {
 }
 
 func testEveryTurnEndCode(t *testing.T, m mode) {
+	const modelStepLimit = 8
 	r := newRig(t, m)
-	r.driverArgs = []string{"--cost-limit", "0.01"}
+	r.driverArgs = []string{"--cost-limit", "0.01", "--max-model-steps", strconv.Itoa(modelStepLimit)}
 	r.file("models.yaml", fmt.Sprintf(`providers:
   mock:
     api: anthropic-messages
@@ -176,9 +178,12 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
     account: e2e
     api_version: "2023-06-01"
     models:
+      mock-model:
+        price: {input: 0.01, output: 0.01}
       costly:
-        price: {input: 1000000}
+        price: {input: 1000000, output: 1}
       tiny:
+        price: {input: 0.01, output: 0.01}
         context_window: 8192
 `, r.model.url, filepath.Join(r.dir, "model-token")))
 	for _, name := range []string{"costly", "tiny"} {
@@ -249,8 +254,11 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 		"cancelled":        {"worker", "e2e-actors"},
 		"cost_limit":       {"costly", "e2e-idle"},
 		"context_overflow": {"tiny", strings.Repeat("oversized context window ", 512)},
+		"output_limit":     {"worker", "e2e-turn-output-limit"},
+		"step_limit":       {"worker", "e2e-turn-step-limit"},
 		"model_refused":    {"worker", "e2e-turn-refusal"},
 		"provider_error":   {"worker", "e2e-turn-provider-error"},
+		"history_refused":  {"worker", "e2e-turn-history-refused"},
 		"refused_loop":     {"worker", "e2e-turn-refused-loop"},
 	}
 	if len(cases) != len(event.TurnCodes()) {
@@ -263,6 +271,24 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 				t.Fatalf("no fault drives committed turn code %s", code)
 			}
 			sid := do(t, tc.agent, tc.prompt, code)
+			if code == event.CodeHistoryRefused {
+				checkStoppedAfter(t, r.events(sid), "turn-history-refused", 1)
+			}
+			if code == event.CodeOutputLimit {
+				evs := r.events(sid)
+				replies := ofKind(evs, event.KindModelReply)
+				if len(replies) != 1 {
+					t.Fatalf("cut response recorded %d replies; want one without fallback", len(replies))
+				}
+				reply := decode[event.ModelReply](t, replies[0])
+				if reply.Fault != nil || reply.Finish != string(event.CodeOutputLimit) ||
+					!bytes.Contains(replies[0].Body, []byte("The saved partial answer.")) {
+					t.Fatalf("cut response was not retained as a partial reply: %+v", reply)
+				}
+			}
+			if code == event.CodeStepLimit && len(r.model.forRule(t, "turn-step-limit")) != modelStepLimit {
+				t.Fatalf("the harness did not stop the provider after %d model steps", modelStepLimit)
+			}
 			if code == "refused_loop" {
 				evs := r.events(sid)
 				results := ofKind(evs, event.KindToolResult)
@@ -614,7 +640,7 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 				if got := bytes.Count(request, []byte(`"type":"image"`)); got != tc.want {
 					t.Errorf("model received %d images, want %d", got, tc.want)
 				}
-				if got := bytes.Count(request, []byte("[Image not sent:")); got != 2-tc.want {
+				if got := bytes.Count(request, []byte("[Harness notice: Image not sent:")); got != 2-tc.want {
 					t.Errorf("model received %d omission markers, want %d", got, 2-tc.want)
 				}
 				input := decode[event.Input](t, ofKind(r.events(sid), event.KindInput)[0])
@@ -658,6 +684,7 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				sid := session(t, tc.model, tc.order)
+				start := len(r.model.requests(t))
 				for i, text := range []string{tc.first, tc.second} {
 					end, err := send(t, sid, acp.TextBlock(text))
 					if err != nil || end.Code != string(event.CodeDone) {
@@ -665,6 +692,11 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 					}
 				}
 				follow(t, sid, 3)
+				if tc.name == "summary leaves room for output" || tc.name == "summary fits the larger fallback" {
+					prompt := "The conversation to summarize:\n\nuser: " + strings.TrimSpace(tc.first)
+					inputModelRequest(t, r, "large-window", prompt)
+					assertNoProviderContextRefusals(t, r, start)
+				}
 				var summarized bool
 				for _, ev := range ofKind(r.events(sid), event.KindCheckpoint) {
 					summarized = summarized || decode[event.Checkpoint](t, ev).Method == event.MethodSoft
@@ -675,6 +707,8 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 			})
 		}
 		t.Run("tools count toward the model window", func(t *testing.T) {
+			start := len(r.model.requests(t))
+			defer assertNoProviderContextRefusals(t, r, start)
 			for _, image := range []bool{false, true} {
 				sid := openSession(t, "[mock/tool-narrow, mock/large-window]", "compaction: [shake]\n")
 				label := fmt.Sprintf("A short request with the built-in tools (image=%t).", image)
@@ -696,14 +730,16 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 			}
 		})
 		t.Run("tools count toward compaction", func(t *testing.T) {
-			sid := openSession(t, "mock/tool-compaction", "")
-			for i, text := range []string{strings.Repeat("abcd", 1000), strings.Repeat("efgh", 970)} {
+			start := len(r.model.requests(t))
+			defer assertNoProviderContextRefusals(t, r, start)
+			sid := openSession(t, "[mock/tool-compaction, mock/large-window]", "")
+			for i, text := range []string{strings.Repeat("abcd", 1000), strings.Repeat("efgh", 900), strings.Repeat("ijkl", 1500)} {
 				got, err := send(t, sid, acp.TextBlock(text))
 				if err != nil || got.Code != string(event.CodeDone) {
 					t.Errorf("prompt %d ended %s (%v), want done", i+1, got.Code, err)
 				}
 			}
-			follow(t, sid, 3)
+			follow(t, sid, 4)
 			for _, ev := range ofKind(r.events(sid), event.KindCheckpoint) {
 				if cp := decode[event.Checkpoint](t, ev); cp.Method == event.MethodSoft {
 					return
@@ -729,7 +765,8 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 			}
 			var ineffectiveShake bool
 			for _, attempt := range last.Attempts {
-				ineffectiveShake = ineffectiveShake || (attempt.Method == event.MethodShake && strings.Contains(attempt.Reason, "left the request"))
+				ineffectiveShake = ineffectiveShake || (attempt.Method == event.MethodShake &&
+					(strings.Contains(attempt.Reason, "left the request") || strings.Contains(attempt.Reason, "nothing eligible")))
 				if attempt.Method == event.MethodSoft {
 					t.Error("the chosen soft method also appears as a rejected attempt")
 				}
@@ -741,6 +778,7 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 		})
 		t.Run("fallback uses its own image token cost", func(t *testing.T) {
 			sid := session(t, "[mock/plain, mock/image-window, mock/large-window]")
+			start := len(r.model.requests(t))
 			const label = "Try the image fallback."
 			data := base64.StdEncoding.EncodeToString(pngFixture(t, 768, 768))
 			got, err := send(t, sid, acp.TextBlock(label), acp.ImageBlock(data, "image/png"))
@@ -748,6 +786,7 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 				t.Fatalf("image fallback ended %s on %q (%v), want done on large-window", got.Code, got.Model, err)
 			}
 			req := inputModelRequest(t, r, "large-window", label)
+			assertNoProviderContextRefusals(t, r, start)
 			if n := bytes.Count(req, []byte(`"type":"image"`)); n != 1 {
 				t.Errorf("the larger fallback got %d images, want 1", n)
 			}
@@ -811,7 +850,7 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 				}
 			}
 			req := inputModelRequest(t, r, "mock-model", "Small picture 21.")
-			if n := bytes.Count(req, []byte(`"type":"image"`)); n != 21 || bytes.Contains(req, []byte("[Image not sent:")) {
+			if n := bytes.Count(req, []byte(`"type":"image"`)); n != 21 || bytes.Contains(req, []byte("[Harness notice: Image not sent:")) {
 				t.Errorf("the 21st small-image request carried %d images; want 21 images and no marker", n)
 			}
 		})
@@ -847,6 +886,15 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 			}
 		})
 	})
+}
+
+func assertNoProviderContextRefusals(t *testing.T, r *rig, start int) {
+	t.Helper()
+	for _, req := range r.model.requests(t)[start:] {
+		if strings.HasPrefix(req.Fail, "prompt is too long:") {
+			t.Errorf("provider rejected an oversized request on %s: %s", req.Model, req.Fail)
+		}
+	}
 }
 
 func inputModelRequest(t *testing.T, r *rig, model, prompt string) json.RawMessage {

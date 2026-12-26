@@ -35,11 +35,12 @@ deriving DecidableEq, Repr, Inhabited
 
 inductive TurnCode where
   | done | cancelled | costLimit | contextOverflow | modelRefused | providerError | refusedLoop
-  | closed
+  | closed | outputLimit | stepLimit | historyRefused
 deriving DecidableEq, Repr, Inhabited
 
 inductive Fault where
-  | none | costLimit | contextOverflow | modelRefused | providerError | refusedLoop
+  | none | costLimit | contextOverflow | modelRefused | providerError | refusedLoop | outputLimit
+  | stepLimit | historyRefused
 deriving DecidableEq, Repr, Inhabited
 
 /-- Go's `Fault.Code`: the turn code a failed model call ends its turn with. -/
@@ -48,7 +49,14 @@ def Fault.code : Fault → TurnCode
   | .contextOverflow => .contextOverflow
   | .modelRefused => .modelRefused
   | .refusedLoop => .refusedLoop
+  | .outputLimit => .outputLimit
+  | .stepLimit => .stepLimit
+  | .historyRefused => .historyRefused
   | _ => .providerError
+
+def Fault.answered : Fault → Bool
+  | .none | .outputLimit | .refusedLoop => true
+  | _ => false
 
 structure Call where
   id : String
@@ -87,13 +95,14 @@ structure State where
   session : SessionState
   endCode : TurnCode
   lost : Bool
+  shown : Int64
 deriving DecidableEq, Repr, Inhabited
 
 inductive Event where
   | opened (parent : String)
   | input (seq : Int64) (wake : Bool)
   | turnStarted (seq turn : Int64)
-  | reply (seq turn step : Int64) (calls : List ToolCall) (final : Bool) (fault : Fault)
+  | reply (seq turn step requestSeq : Int64) (calls : List ToolCall) (final : Bool) (fault : Fault)
   | toolPlanned (seq : Int64) (call : String) (endsTurn : Bool)
   | toolStarted (seq : Int64) (call : String)
   | toolResult (seq : Int64) (call : String) (status : ResultStatus)
@@ -106,7 +115,7 @@ inductive Event where
   | leaseLost
   | recovered (live exited missing : List String)
   | contextFull (method : String)
-  | compactFailed
+  | compactFailed (historyRefused : Bool)
   | closeRequested (seq : Int64)
   | limitReached (turn : Int64)
 deriving DecidableEq, Repr, Inhabited

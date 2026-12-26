@@ -25,6 +25,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/envoy/agentloop/requestcheck"
 )
 
 func main() {
@@ -96,12 +98,15 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prompt, step := req.promptAndStep()
-	if sid, ok := strings.CutPrefix(prompt, "e2e-resume: history-memory "); ok {
+	lastLine := prompt[strings.LastIndexByte(prompt, '\n')+1:]
+	if sid, ok := strings.CutPrefix(lastLine, "e2e-resume: history-memory "); ok {
 		w.Header().Set("X-Legion-Mock-History-Session", sid)
 	}
 	a := m.scenario.answer(req.Model, prompt, step)
 	var requestFault string
-	if _, checksImages := m.scenario.ImageLimits[req.Model]; checksImages {
+	if err := requestcheck.AnthropicMessages(body); err != nil {
+		requestFault = err.Error()
+	} else if _, checksImages := m.scenario.ImageLimits[req.Model]; checksImages {
 		requestFault = req.imageFault(m.scenario.ImageLimits)
 	}
 	if requestFault == "" {

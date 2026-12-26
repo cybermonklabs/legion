@@ -5,7 +5,7 @@
 # then CallModel).
 input 1 wake
 turn_started 2 1
-reply 3 1 1 more none "call-3" executor "call-4" executor
+reply 3 1 1 2 more none "call-3" executor "call-4" executor
 tool_planned 4 "call-3"
 tool_started 5 "call-3"
 limit_reached 1

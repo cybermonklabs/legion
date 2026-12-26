@@ -59,6 +59,8 @@ MEMORY_PARTS = [
     ("turns_split", "TestDriverMemoryTurnsSplit"),
     ("idle_release_run", "TestDriverMemoryIdleReleaseRun"),
     ("idle_release_split", "TestDriverMemoryIdleReleaseSplit"),
+    ("busy_release_run", "TestDriverMemoryBusyReleaseRun"),
+    ("busy_release_split", "TestDriverMemoryBusyReleaseSplit"),
     ("checkpoint_history_run", "TestDriverMemoryCheckpointHistoryRun"),
     ("checkpoint_history_split", "TestDriverMemoryCheckpointHistorySplit"),
     ("a10", "TestDriverMemoryA10"),
@@ -66,6 +68,148 @@ MEMORY_PARTS = [
 
 # keep
 MEMORY_TESTS = [test for _, test in MEMORY_PARTS]
+
+# keep
+# Each control's exact witnesses, as controls.sh prints them: "case<TAB>diagnostic", with
+# supporting output and its emitting case where the diagnostic needs them. control_run.sh
+# holds each named case to its own assertion.
+E2E_WITNESSES = {
+    "accept-ineffective-shake": [
+        "TestAShakeThatLeavesTheRequestTooLargeFallsThrough\twant soft, after a shake that left the request too large",
+    ],
+    "accept-oversized-prompt": [
+        "TestAcceptedInputsStaySendable/run/unshrinkable_text\twant prompt_too_large",
+        "TestAcceptedInputsStaySendable/run/unshrinkable_text\trefused prompt committed",
+        "TestAcceptedInputsStaySendable/run/unshrinkable_text\tCode:context_overflow",
+        "TestAcceptedInputsStaySendable/split/unshrinkable_text\twant prompt_too_large",
+        "TestAcceptedInputsStaySendable/split/unshrinkable_text\trefused prompt committed",
+        "TestAcceptedInputsStaySendable/split/unshrinkable_text\tCode:context_overflow",
+    ],
+    "accept-unshrinking-shake": [
+        "TestAnAutomaticCompactionShrinksTheRequestOrWritesNothing\tless than its minimum",
+    ],
+    "authenticate-first-caller": [
+        "TestActorsAcceptance/run\tthe peer must not read the owner's session",
+        "TestActorsAcceptance/split\tthe peer must not read the owner's session",
+    ],
+    "driver-cost-grows-with-history": [
+        "TestStepOverheadDeepRun\ta step must cost no more as the history grows",
+        "TestStepOverheadDeepSplit\ta step must cost no more as the history grows",
+    ],
+    "driver-ignores-gone-executors": [
+        "TestAnExecutorThatIsGoneEndsItsCalls/restarted_without_records\tthe call never ended",
+        "TestAnExecutorThatIsGoneEndsItsCalls/replaced_by_a_new_id\tthe call never ended",
+    ],
+    "driver-ignores-record": [
+        "TestExecutorReconcile/run/a_running_tool_is_attached\twant the tool's own result",
+        "TestExecutorReconcile/split/a_running_tool_is_attached\twant the tool's own result",
+    ],
+    "driver-keeps-history": [
+        "TestDriverMemoryTurnsRun\tan idle session must cost it nothing",
+        "TestDriverMemoryTurnsSplit\tan idle session must cost it nothing",
+    ],
+    "driver-loads-whole-history": [
+        "TestDriverMemoryCheckpointHistoryRun/memory/200MiB\ta held turn's memory must not grow with the history behind its checkpoint",
+        "TestDriverMemoryCheckpointHistoryRun/resume_bytes/200MiB\t200MiB: resume must read only from the newest checkpoint",
+        "TestDriverMemoryCheckpointHistoryRun/resume_bytes/200MiB\tresume read an event from before the newest checkpoint",
+        "TestDriverMemoryCheckpointHistorySplit/memory/200MiB\ta held turn's memory must not grow with the history behind its checkpoint",
+        "TestDriverMemoryCheckpointHistorySplit/resume_bytes/200MiB\t200MiB: resume must read only from the newest checkpoint",
+        "TestDriverMemoryCheckpointHistorySplit/resume_bytes/200MiB\tresume read an event from before the newest checkpoint",
+    ],
+    "driver-reads-whole-log": [
+        "TestDriverMemoryA10/run\tthe bytes a resume reads must not grow with the history",
+        "TestDriverMemoryA10/split\tthe bytes a resume reads must not grow with the history",
+        "TestStepOverheadDeepRun\ta step must read no more as the history grows",
+        "TestStepOverheadDeepSplit\ta step must read no more as the history grows",
+    ],
+    "executor-cost-grows-with-history": [
+        "TestStepOverheadDeepRun\ta step's executor cost must not grow with the history",
+        "TestStepOverheadDeepSplit\ta step's executor cost must not grow with the history",
+    ],
+    "executor-ignores-lost-records": [
+        "TestAnExecutorThatIsGoneEndsItsCalls/records_removed_while_running\tthe executor kept running without its records",
+    ],
+    "fail-when-no-compaction-fits": [
+        "TestAcceptedInputsStaySendable/run/no_compaction_fits_the_first_route\tprompt 2 ended context_overflow",
+        "TestAcceptedInputsStaySendable/run/no_compaction_fits_the_first_route\tfound 1 checkpoints, want the opening and a compacted window",
+        "TestAcceptedInputsStaySendable/split/no_compaction_fits_the_first_route\tprompt 2 ended context_overflow",
+        "TestAcceptedInputsStaySendable/split/no_compaction_fits_the_first_route\tfound 1 checkpoints, want the opening and a compacted window",
+    ],
+    "ignore-anthropic-many-image-limit": [
+        "TestAcceptedInputsStaySendable/run/Anthropic_many-image_history\timage 21 ended",
+        "TestAcceptedInputsStaySendable/run/Anthropic_many-image_history\tCode:provider_error",
+        "TestAcceptedInputsStaySendable/split/Anthropic_many-image_history\timage 21 ended",
+        "TestAcceptedInputsStaySendable/split/Anthropic_many-image_history\tCode:provider_error",
+        "TestAcceptedInputsStaySendable/run/Anthropic_many-image_history\timage 21 ended\tan image exceeds 3000 pixels in a many-image request\tTestAcceptedInputsStaySendable/run",
+        "TestAcceptedInputsStaySendable/split/Anthropic_many-image_history\timage 21 ended\tan image exceeds 3000 pixels in a many-image request\tTestAcceptedInputsStaySendable/split",
+    ],
+    "ignore-fallback-image-tokens": [
+        "TestAcceptedInputsStaySendable/run/fallback_uses_its_own_image_token_cost\tprovider rejected an oversized request on image-window",
+        "TestAcceptedInputsStaySendable/split/fallback_uses_its_own_image_token_cost\tprovider rejected an oversized request on image-window",
+    ],
+    "ignore-provider-image-budgets": [
+        "TestAcceptedInputsStaySendable/run/provider_image_count_across_turns\tthird request had 101 images",
+        "TestAcceptedInputsStaySendable/split/provider_image_count_across_turns\tthird request had 101 images",
+        "TestAcceptedInputsStaySendable/run/provider_request_bytes_across_turns\tlarge image 4 ended provider_error\tprovider request byte limit exceeded",
+        "TestAcceptedInputsStaySendable/split/provider_request_bytes_across_turns\tlarge image 4 ended provider_error\tprovider request byte limit exceeded",
+    ],
+    "ignore-route-image-limits": [
+        "TestAcceptedInputsStaySendable/run/plain\tmodel received 2 images, want 0",
+        "TestAcceptedInputsStaySendable/run/plain\tCode:provider_error",
+        "TestAcceptedInputsStaySendable/split/plain\tmodel received 2 images, want 0",
+        "TestAcceptedInputsStaySendable/split/plain\tCode:provider_error",
+        "TestAcceptedInputsStaySendable/run/limited\tmodel received 2 images, want 1",
+        "TestAcceptedInputsStaySendable/run/limited\tCode:provider_error",
+        "TestAcceptedInputsStaySendable/split/limited\tmodel received 2 images, want 1",
+        "TestAcceptedInputsStaySendable/split/limited\tCode:provider_error",
+    ],
+    "ignore-summary-output-tokens": [
+        "TestAcceptedInputsStaySendable/run/summary_leaves_room_for_output\tprovider rejected an oversized request on small-window",
+        "TestAcceptedInputsStaySendable/split/summary_leaves_room_for_output\tprovider rejected an oversized request on small-window",
+    ],
+    "ignore-summary-size": [
+        "TestAcceptedInputsStaySendable/run/summary_fits_the_larger_fallback\tprovider rejected an oversized request on small-window",
+        "TestAcceptedInputsStaySendable/split/summary_fits_the_larger_fallback\tprovider rejected an oversized request on small-window",
+    ],
+    "ignore-tool-tokens": [
+        "TestAcceptedInputsStaySendable/run/tools_count_toward_the_model_window\tprovider rejected an oversized request on tool-narrow",
+        "TestAcceptedInputsStaySendable/split/tools_count_toward_the_model_window\tprovider rejected an oversized request on tool-narrow",
+        "TestAcceptedInputsStaySendable/run/tools_count_toward_compaction\tprovider rejected an oversized request on tool-compaction",
+        "TestAcceptedInputsStaySendable/split/tools_count_toward_compaction\tprovider rejected an oversized request on tool-compaction",
+    ],
+    "loader-reads-and-discards-older": [
+        "TestDriverMemoryCheckpointHistoryRun/resume_bytes/20MiB\tresume read an event from before the newest checkpoint",
+        "TestDriverMemoryCheckpointHistoryRun/resume_bytes/50MiB\tresume read an event from before the newest checkpoint",
+        "TestDriverMemoryCheckpointHistoryRun/resume_bytes/200MiB\tresume read an event from before the newest checkpoint",
+        "TestDriverMemoryCheckpointHistorySplit/resume_bytes/20MiB\tresume read an event from before the newest checkpoint",
+        "TestDriverMemoryCheckpointHistorySplit/resume_bytes/50MiB\tresume read an event from before the newest checkpoint",
+        "TestDriverMemoryCheckpointHistorySplit/resume_bytes/200MiB\tresume read an event from before the newest checkpoint",
+    ],
+    "log-permits-every-actor": [
+        "TestActorsAcceptance/run\tthe peer must not read the owner's session",
+        "TestActorsAcceptance/split\tthe peer must not read the owner's session",
+    ],
+    "measure-tail-by-index": [
+        "TestMeteredSizeCountsInputCommittedDuringTheCall\tthe metering-gap request went to \"small\", want big",
+    ],
+    "shallow-step-prefix": [
+        "TestStepOverheadLong999Run\tstep window resumed at the wrong depth",
+    ],
+    "stop-at-ineffective-shake": [
+        "TestAcceptedInputsStaySendable/run/shake_leaves_the_request_too_large\tprompt 2 ended context_overflow",
+        "TestAcceptedInputsStaySendable/run/shake_leaves_the_request_too_large\tno soft checkpoint kept the session sendable",
+        "TestAcceptedInputsStaySendable/split/shake_leaves_the_request_too_large\tprompt 2 ended context_overflow",
+        "TestAcceptedInputsStaySendable/split/shake_leaves_the_request_too_large\tno soft checkpoint kept the session sendable",
+    ],
+    "treat-all-images-as-wide": [
+        "TestAcceptedInputsStaySendable/run/Anthropic_small_images_past_twenty\tthe 21st small-image request carried 20 images",
+        "TestAcceptedInputsStaySendable/split/Anthropic_small_images_past_twenty\tthe 21st small-image request carried 20 images",
+    ],
+    "unbound-summary-transcript": [
+        "TestAcceptedInputsStaySendable/run/summary_bounds_the_covered_transcript\tprompt 2 ended context_overflow\tno model wrote the summary: context_overflow\tTestAcceptedInputsStaySendable/run",
+        "TestAcceptedInputsStaySendable/split/summary_bounds_the_covered_transcript\tprompt 2 ended context_overflow\tno model wrote the summary: context_overflow\tTestAcceptedInputsStaySendable/split",
+    ],
+}
 
 # keep
 TOOLUSER_TESTS = [
@@ -316,6 +460,15 @@ go_control_test(
 
 # keep
 go_control_test(
+    name = "control_e2e_executor_cost_grows_with_history",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/executor",
+    patch = "controls/executor-cost-grows-with-history.patch",
+)
+
+# keep
+go_control_test(
     name = "control_e2e_log_permits_every_actor",
     size = "small",
     driver = "controls.sh",
@@ -366,6 +519,24 @@ go_control_test(
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/driver",
     patch = "controls/accept-ineffective-shake.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_accept_unshrinking_shake",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/accept-unshrinking-shake.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_stop_at_ineffective_shake",
+    size = "small",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/stop-at-ineffective-shake.patch",
 )
 
 # keep
@@ -457,7 +628,7 @@ go_control_run_test(
     env = E2E_ENV,
     filter = "TestActorsAcceptance",
     library = "//packages/daemon/internal/agentsession/gateway",
-    message = "the peer must not read the owner's session",
+    message = E2E_WITNESSES["authenticate-first-caller"],
     patch = "controls/authenticate-first-caller.patch",
     services = ["postgres"],
     tags = [
@@ -468,14 +639,24 @@ go_control_run_test(
 )
 
 # keep
-DRIVER_LOADS_WHOLE_HISTORY = [
-    "a held turn's memory must not grow with the history behind its checkpoint",
-    "200MiB: resume must read only from the newest checkpoint",
-    "resume read an event from before the newest checkpoint",
-]
-
 # keep
 _RUN_CONTROLS = [
+    (
+        "driver_cost_grows_with_history",
+        "driver-cost-grows-with-history",
+        "driver",
+        "e2e_steps_deep_run_test",
+        "TestStepOverheadDeepRun",
+        "^TestStepOverheadDeepRun$",
+    ),
+    (
+        "driver_cost_grows_with_history_split",
+        "driver-cost-grows-with-history",
+        "driver",
+        "e2e_steps_deep_split_test",
+        "TestStepOverheadDeepSplit",
+        "^TestStepOverheadDeepSplit$",
+    ),
     (
         "driver_ignores_gone_executors",
         "driver-ignores-gone-executors",
@@ -483,7 +664,6 @@ _RUN_CONTROLS = [
         "e2e_recovery_test",
         "TestAnExecutorThatIsGoneEndsItsCalls/restarted_without_records",
         "^TestAnExecutorThatIsGoneEndsItsCalls$/^(restarted_without_records|replaced_by_a_new_id)$",
-        ["the call never ended"],
     ),
     (
         "driver_keeps_history",
@@ -492,10 +672,17 @@ _RUN_CONTROLS = [
         "e2e_memory_turns_run_test",
         "TestDriverMemoryTurnsRun",
         "^TestDriverMemoryTurnsRun$",
-        ["an idle session must cost it nothing"],
     ),
-    ("driver_loads_whole_history", "driver-loads-whole-history", "sessionlog", "e2e_memory_checkpoint_history_run_test", "TestDriverMemoryCheckpointHistoryRun", "^TestDriverMemoryCheckpointHistoryRun$", DRIVER_LOADS_WHOLE_HISTORY),
-    ("driver_loads_whole_history_split", "driver-loads-whole-history", "sessionlog", "e2e_memory_checkpoint_history_split_test", "TestDriverMemoryCheckpointHistorySplit", "^TestDriverMemoryCheckpointHistorySplit$", DRIVER_LOADS_WHOLE_HISTORY),
+    (
+        "driver_keeps_history_split",
+        "driver-keeps-history",
+        "driver",
+        "e2e_memory_turns_split_test",
+        "TestDriverMemoryTurnsSplit",
+        "^TestDriverMemoryTurnsSplit$",
+    ),
+    ("driver_loads_whole_history", "driver-loads-whole-history", "sessionlog", "e2e_memory_checkpoint_history_run_test", "TestDriverMemoryCheckpointHistoryRun", "^TestDriverMemoryCheckpointHistoryRun$"),
+    ("driver_loads_whole_history_split", "driver-loads-whole-history", "sessionlog", "e2e_memory_checkpoint_history_split_test", "TestDriverMemoryCheckpointHistorySplit", "^TestDriverMemoryCheckpointHistorySplit$"),
     (
         "driver_reads_whole_log_memory",
         "driver-reads-whole-log",
@@ -503,7 +690,6 @@ _RUN_CONTROLS = [
         "e2e_memory_a10_test",
         "TestDriverMemoryA10",
         "^TestDriverMemoryA10$",
-        ["must not grow with the history"],
     ),
     # One message: the deep steps end the test once the turn has read a tenth of the history,
     # before the cost check, which the clean test still runs, can print its line.
@@ -514,7 +700,30 @@ _RUN_CONTROLS = [
         "e2e_steps_deep_run_test",
         "TestStepOverheadDeepRun",
         "^TestStepOverheadDeepRun$",
-        ["a step must read no more as the history grows"],
+    ),
+    (
+        "driver_reads_whole_log_steps_split",
+        "driver-reads-whole-log",
+        "driver",
+        "e2e_steps_deep_split_test",
+        "TestStepOverheadDeepSplit",
+        "^TestStepOverheadDeepSplit$",
+    ),
+    (
+        "executor_cost_grows_with_history",
+        "executor-cost-grows-with-history",
+        "executor",
+        "e2e_steps_deep_run_test",
+        "TestStepOverheadDeepRun",
+        "^TestStepOverheadDeepRun$",
+    ),
+    (
+        "executor_cost_grows_with_history_split",
+        "executor-cost-grows-with-history",
+        "executor",
+        "e2e_steps_deep_split_test",
+        "TestStepOverheadDeepSplit",
+        "^TestStepOverheadDeepSplit$",
     ),
     (
         "executor_ignores_lost_records",
@@ -523,7 +732,6 @@ _RUN_CONTROLS = [
         "e2e_recovery_test",
         "TestAnExecutorThatIsGoneEndsItsCalls/records_removed_while_running",
         "^TestAnExecutorThatIsGoneEndsItsCalls$/^records_removed_while_running$",
-        ["the executor kept running without its records"],
     ),
     (
         "loader_reads_and_discards_older",
@@ -532,7 +740,14 @@ _RUN_CONTROLS = [
         "e2e_memory_checkpoint_history_run_test",
         "TestDriverMemoryCheckpointHistoryRun",
         "^TestDriverMemoryCheckpointHistoryRun$",
-        ["resume read an event from before the newest checkpoint"],
+    ),
+    (
+        "loader_reads_and_discards_older_split",
+        "loader-reads-and-discards-older",
+        "sessionlog",
+        "e2e_memory_checkpoint_history_split_test",
+        "TestDriverMemoryCheckpointHistorySplit",
+        "^TestDriverMemoryCheckpointHistorySplit$",
     ),
     (
         "log_permits_every_actor",
@@ -541,7 +756,6 @@ _RUN_CONTROLS = [
         "e2e_test",
         "TestActorsAcceptance",
         "^TestActorsAcceptance$",
-        ["the peer must not read the owner's session"],
     ),
     (
         "shallow_step_prefix",
@@ -550,7 +764,6 @@ _RUN_CONTROLS = [
         "e2e_steps_long_999_run_test",
         "TestStepOverheadLong999Run",
         "^TestStepOverheadLong999Run$",
-        ["step window resumed at the wrong depth"],
     ),
 ]
 
@@ -563,8 +776,9 @@ _RUN_CONTROLS = [
         env = E2E_ENV,
         filter = witness,
         library = library if library.startswith(":") else "//packages/daemon/internal/agentsession/" + library,
-        message = message,
+        message = [line for line in E2E_WITNESSES[patch] if line.split("\t")[0].split("/")[0] == witness.split("/")[0]],
         patch = "controls/" + patch + ".patch",
+        run_line = "=== RUN   " + witness.split("/")[0],
         services = ["postgres"],
         tags = (MEMORY_TAGS if test.startswith("e2e_memory_") else ["x86_64"]) + ["nightly-harness-control"],
         test = ":" + test,
@@ -574,7 +788,7 @@ _RUN_CONTROLS = [
             "-test.count=1",
         ],
     )
-    for name, patch, library, test, witness, cases, message in _RUN_CONTROLS
+    for name, patch, library, test, witness, cases in _RUN_CONTROLS
 ]
 
 # keep
@@ -585,18 +799,18 @@ exports_files(
 
 # keep
 _A18_CONTROLS = [
-    ("accept-oversized-prompt", "gateway", "unshrinkable_text", "^unshrinkable_text$", "refused prompt committed"),
-    ("ignore-route-image-limits", "modelcall", "plain", "^(plain|limited)$", "model received 2 images, want 0"),
-    ("ignore-anthropic-many-image-limit", "modelcall", "Anthropic_many-image_history", "^Anthropic_many-image_history$", "image 21 ended"),
-    ("accept-ineffective-shake", "driver", "shake_leaves_the_request_too_large", "^shake_leaves_the_request_too_large$", "prompt 2 ended context_overflow"),
-    ("ignore-summary-size", "driver", "summary_fits_the_larger_fallback", "^summary_fits_the_larger_fallback$", "prompt 2 ended context_overflow"),
-    ("unbound-summary-transcript", "reqctx", "summary_bounds_the_covered_transcript", "^summary_bounds_the_covered_transcript$", "prompt 2 ended context_overflow"),
-    ("ignore-provider-image-budgets", "modelcall", "provider_image_count_across_turns", "^provider_(image_count|request_bytes)_across_turns$", "third request had 101 images"),
-    ("ignore-tool-tokens", "modelcall", "tools_count_toward_the_model_window", "^tools_count_toward_(the_model_window|compaction)$", "request with image=false ended context_overflow"),
-    ("fail-when-no-compaction-fits", "driver", "no_compaction_fits_the_first_route", "^no_compaction_fits_the_first_route$", "prompt 2 ended context_overflow"),
-    ("treat-all-images-as-wide", "modelcall", "Anthropic_small_images_past_twenty", "^Anthropic_small_images_past_twenty$", "the 21st small-image request carried 20 images"),
-    ("ignore-summary-output-tokens", "driver", "summary_leaves_room_for_output", "^summary_leaves_room_for_output$", "prompt 2 ended context_overflow"),
-    ("ignore-fallback-image-tokens", "modelcall", "fallback_uses_its_own_image_token_cost", "^fallback_uses_its_own_image_token_cost$", "image fallback ended context_overflow on \"image-window\""),
+    ("accept-oversized-prompt", "gateway", "unshrinkable_text", "^unshrinkable_text$"),
+    ("ignore-route-image-limits", "modelcall", "plain", "^(plain|limited)$"),
+    ("ignore-anthropic-many-image-limit", "modelcall", "Anthropic_many-image_history", "^Anthropic_many-image_history$"),
+    ("stop-at-ineffective-shake", "driver", "shake_leaves_the_request_too_large", "^shake_leaves_the_request_too_large$"),
+    ("ignore-summary-size", "driver", "summary_fits_the_larger_fallback", "^summary_fits_the_larger_fallback$"),
+    ("unbound-summary-transcript", "reqctx", "summary_bounds_the_covered_transcript", "^summary_bounds_the_covered_transcript$"),
+    ("ignore-provider-image-budgets", "modelcall", "provider_image_count_across_turns", "^provider_(image_count|request_bytes)_across_turns$"),
+    ("ignore-tool-tokens", "modelcall", "tools_count_toward_the_model_window", "^tools_count_toward_(the_model_window|compaction)$"),
+    ("fail-when-no-compaction-fits", "driver", "no_compaction_fits_the_first_route", "^no_compaction_fits_the_first_route$"),
+    ("treat-all-images-as-wide", "modelcall", "Anthropic_small_images_past_twenty", "^Anthropic_small_images_past_twenty$"),
+    ("ignore-summary-output-tokens", "driver", "summary_leaves_room_for_output", "^summary_leaves_room_for_output$"),
+    ("ignore-fallback-image-tokens", "modelcall", "fallback_uses_its_own_image_token_cost", "^fallback_uses_its_own_image_token_cost$"),
 ]
 
 # keep
@@ -608,8 +822,9 @@ _A18_CONTROLS = [
         env = E2E_ENV,
         filter = "TestAcceptedInputsStaySendable/run/" + witness,
         library = "//packages/daemon/internal/agentsession/" + library,
-        message = message,
+        message = E2E_WITNESSES[patch],
         patch = "controls/" + patch + ".patch",
+        run_line = "=== RUN   TestAcceptedInputsStaySendable",
         services = ["postgres"],
         tags = [
             "nightly-harness-control",
@@ -622,7 +837,7 @@ _A18_CONTROLS = [
             "-test.count=1",
         ],
     )
-    for patch, library, witness, cases, message in _A18_CONTROLS
+    for patch, library, witness, cases in _A18_CONTROLS
 ]
 
 # keep
@@ -640,9 +855,41 @@ go_control_run_test(
 )
 
 # keep
+go_control_run_test(
+    name = "control_e2e_accept_ineffective_shake_run",
+    size = "small",
+    deadline = 60,
+    env = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)"},
+    filter = "TestAShakeThatLeavesTheRequestTooLargeFallsThrough",
+    library = "//packages/daemon/internal/agentsession/driver",
+    message = "want soft, after a shake that left the request too large",
+    patch = "controls/accept-ineffective-shake.patch",
+    services = ["postgres"],
+    test = "//packages/daemon/internal/agentsession/driver:driver_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_e2e_accept_unshrinking_shake_run",
+    size = "small",
+    deadline = 60,
+    env = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)"},
+    filter = "TestAnAutomaticCompactionShrinksTheRequestOrWritesNothing",
+    library = "//packages/daemon/internal/agentsession/driver",
+    message = "less than its minimum",
+    patch = "controls/accept-unshrinking-shake.patch",
+    services = ["postgres"],
+    test = "//packages/daemon/internal/agentsession/driver:driver_test",
+)
+
+# keep
 filegroup(
     name = "a18_control_patches",
-    srcs = ["controls/" + item[0] + ".patch" for item in _A18_CONTROLS] + ["controls/measure-tail-by-index.patch"],
+    srcs = ["controls/" + item[0] + ".patch" for item in _A18_CONTROLS] + [
+        "controls/accept-ineffective-shake.patch",
+        "controls/accept-unshrinking-shake.patch",
+        "controls/measure-tail-by-index.patch",
+    ],
     visibility = ["//scripts:__pkg__"],
 )
 

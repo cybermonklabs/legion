@@ -42,10 +42,12 @@ type Log interface {
 	AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts sessionlog.AppendOpts) (seq int64, dup bool, err error)
 	Permit(ctx context.Context, sid uuid.UUID, actor event.Actor, action access.Action) error
 	Load(ctx context.Context, sid uuid.UUID) (sessionlog.Snapshot, error)
+	Head(ctx context.Context, sid uuid.UUID) (sessionlog.Head, error)
+	TurnAt(ctx context.Context, sid uuid.UUID, seq int64) (int, error)
 	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
-	Follow(ctx context.Context) (<-chan sessionlog.Notice, error)
+	Follow(ctx context.Context, subscriber string) (<-chan sessionlog.Notice, error)
 	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
-	InputAgent(ctx context.Context, sid uuid.UUID) (sessionlog.SessionSpec, []byte, error)
+	InputAgent(ctx context.Context, sid uuid.UUID) (sessionlog.SessionSpec, []byte, *event.WindowHead, error)
 }
 
 // Options configure a Gateway.
@@ -68,10 +70,17 @@ type Gateway struct {
 	log             Log
 	opts            Options
 	checkPromptSize bool
+	stopped         chan struct{}
 
 	mu      sync.Mutex
 	streams map[uuid.UUID]map[*stream]struct{}
 }
+
+// ErrNoticesStopped ends the gateway's serving when the log's commit notices stop before its
+// context ends: its clients' streams could no longer move.
+var ErrNoticesStopped = errors.New("gateway: the log's commit notices stopped, so no stream can move")
+
+var errLiveConnectionBudget = errors.New("gateway: ACP connection exceeded its 16 MiB pending live update budget")
 
 // New is a Gateway on log. It follows the log's commits until ctx ends: the streams of every
 // connection move only on them.
@@ -79,16 +88,12 @@ func New(ctx context.Context, log Log, opts Options) (*Gateway, error) {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	notices, err := log.Follow(ctx)
+	notices, err := log.Follow(ctx, "gateway")
 	if err != nil {
 		return nil, fmt.Errorf("gateway: follow the log's commits: %w", err)
 	}
-	g := &Gateway{log: log, opts: opts, streams: map[uuid.UUID]map[*stream]struct{}{}}
-	for _, provider := range opts.Deployment.Providers {
-		for _, model := range provider.Models {
-			g.checkPromptSize = g.checkPromptSize || model.ContextWindow > 0
-		}
-	}
+	g := &Gateway{log: log, opts: opts, stopped: make(chan struct{}), streams: map[uuid.UUID]map[*stream]struct{}{}}
+	g.checkPromptSize = len(opts.Deployment.Providers) != 0
 	go g.follow(ctx, notices)
 	return g, nil
 }
@@ -101,23 +106,36 @@ func (g *Gateway) follow(ctx context.Context, notices <-chan sessionlog.Notice) 
 		case n, ok := <-notices:
 			if !ok {
 				if ctx.Err() == nil {
-					g.opts.Logger.Error("gateway: the log's commit notices stopped; streams no longer move")
+					g.opts.Logger.Error(ErrNoticesStopped.Error())
+					close(g.stopped)
 				}
 				return
 			}
-			g.kick(n.Session)
+			g.kickNotice(n.Session, n.StateChanged)
 		}
 	}
 }
 
 func (g *Gateway) kick(sid uuid.UUID) {
+	g.kickNotice(sid, false)
+}
+
+func (g *Gateway) kickNotice(sid uuid.UUID, stateChanged bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for sessionID, streams := range g.streams {
-		if sid != uuid.Nil && sessionID != sid {
-			continue
+	if sid != uuid.Nil {
+		for s := range g.streams[sid] {
+			if stateChanged {
+				s.kickState()
+			} else {
+				s.kickNow()
+			}
 		}
+		return
+	}
+	for _, streams := range g.streams {
 		for s := range streams {
+			s.kickState()
 			s.kickNow()
 		}
 	}
@@ -174,7 +192,8 @@ func (g *Gateway) offer(session uuid.UUID, l live) {
 
 // ServeStdio serves one ACP connection that reads its client's messages from in and writes its
 // own to out, as an agent a client starts as a child process does. The client started this
-// process, so it needs no token. It returns when the client disconnects or ctx ends.
+// process, so it needs no token. It returns when the client disconnects or ctx ends, or with
+// ErrNoticesStopped when the log's commit notices stop.
 func (g *Gateway) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) error {
 	if !directActor(g.opts.StdioActor) {
 		return fmt.Errorf("gateway: invalid stdio actor %q; name a person or service with harness.stdio_actor or --stdio-actor", g.opts.StdioActor)
@@ -183,8 +202,13 @@ func (g *Gateway) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) e
 }
 
 // Serve accepts ACP connections on ln, each carrying the same newline-delimited JSON-RPC as
-// stdio, until ctx ends; then it closes ln and every connection it accepted. A connection's
-// client authenticates with its own caller token (legionacp.AuthMethodToken).
+// stdio, until ctx ends or the log's commit notices stop (ErrNoticesStopped); then it closes ln
+// and every connection it accepted. A connection's client authenticates with its own caller token
+// (legionacp.AuthMethodToken).
+// A client following very many sessions should use several connections. If
+// one socket exceeds its pending live update budget, the gateway logs the
+// reason and closes that socket. A reconnect can read the durable log from
+// the last sequence it applied.
 func (g *Gateway) Serve(ctx context.Context, ln net.Listener, callers []access.Caller) error {
 	if len(callers) == 0 {
 		return errors.New("gateway: a listener needs at least one caller")
@@ -207,17 +231,21 @@ func (g *Gateway) Serve(ctx context.Context, ln net.Listener, callers []access.C
 	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	go func() {
-		<-ctx.Done()
+		select {
+		case <-ctx.Done():
+		case <-g.stopped:
+			cancel(ErrNoticesStopped)
+		}
 		_ = ln.Close()
 	}()
 	for {
 		nc, err := ln.Accept()
 		if err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return context.Cause(ctx)
 			}
 			if errors.Is(err, net.ErrClosed) {
 				return nil
@@ -258,8 +286,14 @@ func (g *Gateway) serve(ctx context.Context, in io.Reader, out io.Writer, caller
 	select {
 	case <-side.Done():
 		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	case <-c.ctx.Done():
+		cause := context.Cause(c.ctx)
+		if errors.Is(cause, errLiveConnectionBudget) {
+			g.opts.Logger.Warn("gateway: closing a slow ACP connection", "connection", c.id, "error", cause)
+		}
+		return cause
+	case <-g.stopped:
+		return ErrNoticesStopped
 	}
 }
 
