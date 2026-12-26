@@ -410,7 +410,7 @@ func NoScope(t *testing.T) { t.Log("plain") }
 		"p.TestUnnamed#self":   {"p.First", "p.runner"},
 		"p.TestHelpers#self":   nil,
 		"p.TestHelpers":        {"p.Local", "q.Elsewhere"},
-		"p.TestWrites#self":    {"p.TestWrites#run#0"},
+		"p.TestWrites#self":    {"p.TestWrites#run#0", "p.TestWrites#run#1"},
 	} {
 		if got := decl(t, s, id).Refs; !slices.Equal(got, want) {
 			t.Errorf("%s mentions %v, want %v", id, got, want)

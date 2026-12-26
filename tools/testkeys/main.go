@@ -222,7 +222,7 @@ func keysCommand(ctx context.Context, root string, args []string, stdout, stderr
 			Groups   []keys.Group   `json:"groups"`
 			Stats    keys.Stats     `json:"stats"`
 			Analysed []string       `json:"analysed"`
-		}{res.Tests, res.Groups, res.Stats, res.Analysed})
+		}{res.Tests, res.Groups, res.Stats, append([]string{}, res.Analysed...)})
 	}
 	for _, g := range res.Groups {
 		fmt.Fprintf(stdout, "group %s\n", strings.Join(g.Tests, " "))

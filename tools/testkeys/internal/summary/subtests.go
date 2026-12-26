@@ -52,6 +52,7 @@ func (a *analysis) scope(sc scope) ([]Item, bool) {
 	}
 	var items []Item
 	var writers []string
+	observed := false
 	cut, callees, escaping := []*ast.BlockStmt{}, map[*ast.Ident]bool{}, false
 	ast.PreorderStack(sc.body, nil, func(n ast.Node, stack []ast.Node) bool {
 		t, ok := n.(*ast.Ident)
@@ -61,6 +62,9 @@ func (a *analysis) scope(sc scope) ([]Item, bool) {
 		parent := stack[len(stack)-1]
 		sel, _ := parent.(*ast.SelectorExpr)
 		if sel != nil && sel.Sel.Name != "Run" {
+			// The scope reads its own test after a subtest of it ran, as t.Failed does, so what
+			// the code of the scope does next turns on how that subtest went.
+			observed = observed || len(cut) > 0
 			return true
 		}
 		if insideFuncLit(stack) {
@@ -80,7 +84,7 @@ func (a *analysis) scope(sc scope) ([]Item, bool) {
 			id := sc.id + "#run#" + strconv.Itoa(len(cut))
 			items = append(items, a.sub(sc, id, name, lit))
 			cut = append(cut, lit.Body)
-			if a.writesCaptured(lit) {
+			if a.capturesLocal(lit) || usedValue(stack) {
 				writers = append(writers, id)
 			}
 			return true
@@ -94,6 +98,14 @@ func (a *analysis) scope(sc scope) ([]Item, bool) {
 		escaping = true
 		return true
 	})
+	if observed {
+		writers = writers[:0]
+		for _, item := range items {
+			if item.Sub != "" {
+				writers = append(writers, item.Sub)
+			}
+		}
+	}
 	if len(items) > 0 {
 		a.self(sc, cut, callees, writers)
 	}
@@ -114,8 +126,8 @@ func (a *analysis) sub(sc scope, id, name string, lit *ast.FuncLit) Item {
 // self emits the node that holds a scope without the bodies of the closures it registers. The
 // scope is a part of its declaration, so it does not reference the declaration, which holds those
 // closures: the name of a function declaration is in its own self node's source alone. It does
-// reference each closure that writes a variable of the scope, since the code after it reads what
-// it wrote.
+// reference each closure that another closure of the scope can see, since what that one reads
+// then turns on this one's code.
 func (a *analysis) self(sc scope, cut []*ast.BlockStmt, callees map[*ast.Ident]bool, writers []string) {
 	m := a.newMentions()
 	skip := map[ast.Node]bool{}
@@ -186,7 +198,7 @@ func (a *analysis) scopeCallee(call *ast.CallExpr, t *ast.Ident) *ast.Ident {
 	}
 	params, at := fn.Signature().Params(), -1
 	for i := range params.Len() {
-		if isTesting(params.At(i).Type(), "T") {
+		if isTestingParam(params.At(i).Type()) {
 			if at >= 0 {
 				return nil
 			}
@@ -199,7 +211,11 @@ func (a *analysis) scopeCallee(call *ast.CallExpr, t *ast.Ident) *ast.Ident {
 	return callee
 }
 
-func (a *analysis) writesCaptured(lit *ast.FuncLit) bool {
+// capturesLocal reports whether a registered closure uses a variable that the code around it
+// declares. Such a closure can change what a later one reads, through a write of its own, a method
+// on it, a call it is passed to or an alias of it, and the analysis cannot tell those apart from a
+// read; so the closure joins the node that every subtest of the scope reaches.
+func (a *analysis) capturesLocal(lit *ast.FuncLit) bool {
 	found := false
 	ast.PreorderStack(lit.Body, nil, func(n ast.Node, stack []ast.Node) bool {
 		id, ok := n.(*ast.Ident)
@@ -210,11 +226,21 @@ func (a *analysis) writesCaptured(lit *ast.FuncLit) bool {
 		if !ok || v.IsField() || declID(v) != "" || lit.Pos() <= v.Pos() && v.Pos() < lit.End() {
 			return true
 		}
-		written, method := writes(a.p.Info, id, stack, false)
-		found = written || method != nil
-		return true
+		found = true
+		return false
 	})
 	return found
+}
+
+// usedValue reports whether the code takes the value of the Run call at the top of stack, rather
+// than writing that call as a statement of its own. A scope that reads whether a subtest passed
+// decides by it what it does next, so that subtest joins the key of each one after it.
+func usedValue(stack []ast.Node) bool {
+	if len(stack) < 3 {
+		return false
+	}
+	_, statement := stack[len(stack)-3].(*ast.ExprStmt)
+	return !statement
 }
 
 func insideLoop(stack []ast.Node) bool {
@@ -230,7 +256,7 @@ func insideLoop(stack []ast.Node) bool {
 func (a *analysis) testingT(f *ast.FuncType) types.Object {
 	var found types.Object
 	for _, field := range f.Params.List {
-		if !isTesting(a.p.Info.TypeOf(field.Type), "T") {
+		if !isTestingParam(a.p.Info.TypeOf(field.Type)) {
 			continue
 		}
 		if found != nil || len(field.Names) != 1 {
@@ -239,6 +265,18 @@ func (a *analysis) testingT(f *ast.FuncType) types.Object {
 		found = a.p.Info.Defs[field.Names[0]]
 	}
 	return found
+}
+
+// isTestingParam reports whether a parameter takes the *testing.T of its caller: that type, or the
+// testing.TB interface, which a helper takes where it reports and cleans up alone. testing.TB has
+// no Run method, so code cannot register a subtest through it without taking the *testing.T back
+// out of it, which makes the scope of that parameter escape.
+func isTestingParam(t types.Type) bool {
+	if isTesting(t, "T") {
+		return true
+	}
+	named, ok := types.Unalias(t).(*types.Named)
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "testing" && named.Obj().Name() == "TB"
 }
 
 func isTesting(t types.Type, name string) bool {

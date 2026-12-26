@@ -122,14 +122,17 @@ func NewGraph(sums []*summary.Summary, settings []string, pkgs []Package, tests 
 			} else {
 				g.tests = append(g.tests, testNode{name: name, roots: []int32{root}})
 			}
-			if d := g.decls[root]; len(d.Items) > 0 {
-				registered[name] = append(registered[name],
-					registration{scope: g.scope(path+"."+name, root, d.Items, d.Escaping), stack: []int32{root}})
-			}
+			// Every test of the name joins the space below it, also one whose registrations the
+			// walk cannot name: testing numbers the names of all of them against each other, and
+			// the code of each runs for whichever name it takes.
+			d := g.decls[root]
+			registered[name] = append(registered[name],
+				registration{scope: g.scope(path+"."+name, root, d.Items, d.Escaping), stack: []int32{root}})
 		}
 	}
 	for _, t := range g.tests {
-		g.names(t.name, g.gather(registered[t.name]))
+		regs, _ := g.gather(registered[t.name])
+		g.names(t.name, regs)
 	}
 	g.order = g.initLines(pkgs, byPath)
 	return g, nil
@@ -404,12 +407,13 @@ func (g *Graph) names(parent string, regs []registration) {
 		for _, r := range here {
 			roots = append(append(roots, r.inherited...), r.scope.node)
 		}
-		under, named := g.gather(here), false
+		under, chain := g.gather(here)
+		named := false
 		for _, full := range uniqueSubtestNames(parent, head, len(here), empty) {
 			g.addSubtest(full, roots)
 			kids := under
 			if full == base {
-				named, kids = true, slices.Concat(under, deeper)
+				named, kids = true, slices.Concat(under, inherit(deeper, chain))
 			}
 			g.names(full, kids)
 		}
@@ -420,8 +424,9 @@ func (g *Graph) names(parent string, regs []registration) {
 }
 
 // gather reads what the closures of one name register. Every one of them may run under that name,
-// so each registration inherits the nodes of all of them.
-func (g *Graph) gather(here []registration) []registration {
+// so each registration inherits the nodes of all of them, which gather gives back as well, for the
+// registrations that reach the same space by another path.
+func (g *Graph) gather(here []registration) ([]registration, []int32) {
 	var regs []registration
 	var chain []int32
 	for _, r := range here {
@@ -432,7 +437,22 @@ func (g *Graph) gather(here []registration) []registration {
 	for i := range regs {
 		regs[i].inherited = chain
 	}
-	return regs
+	return regs, chain
+}
+
+// inherit gives registrations that descend into a name space the nodes whose code runs for it. A
+// registration whose name holds a slash is written outside that space, so the nodes of its own
+// level are not those of the space its name reaches.
+func inherit(regs []registration, chain []int32) []registration {
+	if len(chain) == 0 {
+		return regs
+	}
+	out := make([]registration, len(regs))
+	for i, r := range regs {
+		r.inherited = slices.Concat(chain, r.inherited)
+		out[i] = r
+	}
+	return out
 }
 
 // collect reads the registrations of one scope: those it makes itself and those the functions it

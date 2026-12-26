@@ -22,6 +22,15 @@ func Prepare() int { return 20 }
 
 func Shared() int { return 21 }
 
+func Checked() int { return 23 }
+
+func Ready(tb testing.TB) {
+	tb.Helper()
+	if Checked() != 23 {
+		tb.Fatal("checked")
+	}
+}
+
 func Setup(t *testing.T) {
 	Count++
 	if Prepare() != 20 {
@@ -90,6 +99,8 @@ func rooted() int { return 20 }
 func trailing() int { return 21 }
 
 func bare() int { return 22 }
+
+func after() int { return 24 }
 `,
 	"subs/subs_test.go": `package subs
 
@@ -259,6 +270,15 @@ func TestEscape(t *testing.T) {
 		}
 	})
 }
+
+func TestThroughTB(t *testing.T) {
+	reg.Ready(t)
+	t.Run("after", func(t *testing.T) {
+		if after() != 24 {
+			t.Fatal("after")
+		}
+	})
+}
 `,
 }
 
@@ -273,6 +293,7 @@ var subtestNames = []string{
 	"TestParallelSub", "TestParallelSub/parallel", "TestParallelSub/serial",
 	"TestSetup", "TestSetup/high", "TestSetup/low",
 	"TestSiblings", "TestSiblings/first", "TestSiblings/second",
+	"TestThroughTB", "TestThroughTB/after",
 	"TestTwice", "TestTwice/same", "TestTwice/same#01",
 }
 
@@ -328,6 +349,8 @@ func TestEachConstantNamedSubtestHasAKeyOfWhatItRuns(t *testing.T) {
 			[]string{"TestHelperOne", "TestHelperOne/shared", "TestHelperTwo", "TestHelperTwo/shared"}},
 		{"the closure a helper that keeps the *testing.T registers", helper("box.t == nil", "box.t != nil"),
 			[]string{"TestEscape", "TestEscape/own"}},
+		{"the code of a helper the test hands its testing.TB to", helper("Checked() != 23", "Checked() != 0"),
+			[]string{"TestThroughTB", "TestThroughTB/after"}},
 	})
 	keys := byName(last)
 	for _, pair := range [][2]string{{"TestTwice/same", "TestTwice/same#01"}, {"TestNames/a/b", "TestNames/a/b#01"}} {
@@ -556,4 +579,162 @@ func TestTheGraphNamesTheSubtestsOfABinaryOnce(t *testing.T) {
 			t.Errorf("%s has no key: %q %q", k.Name, k.Key, k.Unknown)
 		}
 	}
+}
+
+func TestASubtestThatCanSeeAnotherHoldsItsKey(t *testing.T) {
+	c := newCheckout(t, map[string]string{
+		"subs/subs.go": `package subs
+
+type server struct{ items []string }
+
+func newServer() *server { return &server{} }
+
+func (s *server) add(name string) { s.items = append(s.items, name) }
+
+func alone() int { return 1 }
+`,
+		"subs/subs_test.go": `package subs
+
+import "testing"
+
+func TestShared(t *testing.T) {
+	srv := newServer()
+	t.Run("create", func(t *testing.T) {
+		srv.add("one")
+	})
+	t.Run("list", func(t *testing.T) {
+		if len(srv.items) != 1 {
+			t.Fatal("list")
+		}
+	})
+}
+
+func TestDecides(t *testing.T) {
+	if !t.Run("open", func(t *testing.T) {
+		if alone() != 1 {
+			t.Fatal("open")
+		}
+	}) {
+		return
+	}
+	t.Run("next", func(t *testing.T) {})
+}
+
+func TestReads(t *testing.T) {
+	t.Run("one", func(t *testing.T) {
+		if alone() != 1 {
+			t.Fatal("one")
+		}
+	})
+	if t.Failed() {
+		return
+	}
+	t.Run("two", func(t *testing.T) {})
+}
+
+func TestApart(t *testing.T) {
+	t.Run("first", func(t *testing.T) {
+		if alone() != 1 {
+			t.Fatal("first")
+		}
+	})
+	t.Run("second", func(t *testing.T) {})
+}
+`,
+	})
+	c.pkg = "./subs"
+	code := func(old, replacement string) func() { return func() { c.edit("subs/subs_test.go", old, replacement) } }
+	c.steps([]string{"TestApart", "TestApart/first", "TestApart/second", "TestDecides", "TestDecides/next",
+		"TestDecides/open", "TestReads", "TestReads/one", "TestReads/two", "TestShared", "TestShared/create",
+		"TestShared/list"}, []step{
+		{"a closure that uses what a later one reads", code(`srv.add("one")`, `srv.add("two")`),
+			[]string{"TestShared", "TestShared/create", "TestShared/list"}},
+		{"a closure whose result decides whether the next one runs", code(`t.Fatal("open")`, `t.Fatal("shut")`),
+			[]string{"TestDecides", "TestDecides/next", "TestDecides/open"}},
+		{"a closure whose test the code reads after it", code(`t.Fatal("one")`, `t.Fatal("first one")`),
+			[]string{"TestReads", "TestReads/one", "TestReads/two"}},
+		{"a closure that no other one can see", code(`t.Fatal("first")`, `t.Fatal("one")`),
+			[]string{"TestApart", "TestApart/first"}},
+	})
+}
+
+func TestAClosureTheWalkCannotNameIsInTheKeyOfTheNameItTakes(t *testing.T) {
+	c := newCheckout(t, map[string]string{
+		"subs/subs.go": "package subs\n\nfunc inner() int { return 1 }\n",
+		"subs/subs_test.go": `package subs
+
+import "testing"
+
+func TestCollide(t *testing.T) {
+	t.Run("a", func(t *testing.T) {
+		for range 1 {
+			t.Run("b", func(t *testing.T) {
+				if inner() != 1 {
+					t.Fatal("inner")
+				}
+			})
+		}
+	})
+	t.Run("a/b", func(t *testing.T) {})
+}
+
+func TestBoth(t *testing.T) {
+	for range 1 {
+		t.Run("looped", func(t *testing.T) {
+			if inner() != 1 {
+				t.Fatal("looped")
+			}
+		})
+	}
+}
+`,
+		"subs/outside_test.go": `package subs_test
+
+import "testing"
+
+func TestBoth(t *testing.T) {
+	t.Run("first", func(t *testing.T) {})
+}
+`,
+	})
+	c.pkg = "./subs"
+	// A run gives TestCollide/a/b to whichever of the two closures registers it first and
+	// TestCollide/a/b#01 to the other, and TestBoth/first stands beside the loop's names.
+	c.steps([]string{"TestBoth", "TestBoth/first", "TestCollide", "TestCollide/a", "TestCollide/a/b"}, []step{
+		{"the closure a loop registers under the name a sibling also makes", func() { c.edit("subs/subs_test.go", `t.Fatal("inner")`, `t.Fatal("deep")`) },
+			[]string{"TestCollide", "TestCollide/a", "TestCollide/a/b"}},
+		{"the closure a loop of the other test package's namesake registers", func() { c.edit("subs/subs_test.go", `t.Fatal("looped")`, `t.Fatal("again")`) },
+			[]string{"TestBoth", "TestBoth/first"}},
+	})
+}
+
+// A helper that takes the test back out of a testing.TB registers a name the walk cannot read.
+// Its caller keeps the names it writes itself, and the helper's whole declaration runs for each of
+// them, so an edit in the closure it registers moves their keys.
+func TestAHelperThatTakesTheTestOutOfATestingTBNamesNothingOfItsOwn(t *testing.T) {
+	c := newCheckout(t, map[string]string{
+		"subs/subs.go": "package subs\n\nfunc inner() int { return 1 }\n",
+		"subs/subs_test.go": `package subs
+
+import "testing"
+
+func hidden(tb testing.TB) {
+	tb.(*testing.T).Run("kept", func(t *testing.T) {
+		if inner() != 1 {
+			t.Fatal("inner")
+		}
+	})
+}
+
+func TestHidden(t *testing.T) {
+	hidden(t)
+	t.Run("own", func(t *testing.T) {})
+}
+`,
+	})
+	c.pkg = "./subs"
+	c.steps([]string{"TestHidden", "TestHidden/own"}, []step{
+		{"the closure such a helper registers", func() { c.edit("subs/subs_test.go", `t.Fatal("inner")`, `t.Fatal("deep")`) },
+			[]string{"TestHidden", "TestHidden/own"}},
+	})
 }

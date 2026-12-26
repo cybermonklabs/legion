@@ -6,8 +6,8 @@ A test whose key is unchanged since a run that passed could be skipped; nothing 
 
 A test here is what a plain `go test` runs: a `Test` function, a `Fuzz` target, or an `Example` that states its output.
 A constant-named subtest has a key of its own as well, under the name a `go test` run reports: its parent's name, a `/` and its own, with Go's own rewriting of a space into `_` and of a character that is not printable into its quoted form, and `#01`, `#02` … for each registration after the first that makes one full name.
-The analysis follows a registration whose receiver is the `*testing.T` of the function or closure it is written in, whose name is a constant string and whose second argument is a function literal, and that no loop encloses; everything else stays in its parent's key, so a subtest whose name the code makes while it runs, or that a `for` or `range` registers, has no key of its own and runs again with its parent.
-A test may also register its subtests through a helper that takes its `*testing.T`, which the analysis follows into the helper; where that `*testing.T` goes somewhere the analysis cannot follow, into a field or another closure, the names below it are unknown and every one of its closures stays in the parent's key.
+The analysis follows a registration whose receiver is the `*testing.T` of the function or closure it is written in, whose name is a constant string and whose second argument is a function literal, and that no loop encloses; everything else stays in its parent's key, so a subtest whose name the code makes while it runs, that a `for` or `range` registers, or whose body is a named function, a method value or a value from a variable, has no key of its own and runs again with its parent.
+A test may also register its subtests through a helper that takes its `*testing.T` or its `testing.TB`, which the analysis follows into the helper; where that test goes somewhere the analysis cannot follow, into a field or another closure, the names below it are unknown and every one of its closures stays in the parent's key.
 Several registrations can make one full name, as two registrations of one name do, as a name holding a `/` and a nesting of that depth do, and as two packages of one binary with a test of one name do. Which closure `testing` then runs under which of the names turns on the order in which they register, which the source does not say, so each of those names holds the closures of all of them and they share one key.
 A benchmark runs only when asked for, and has no key.
 
@@ -99,7 +99,9 @@ The command:
 - the files, environment and services that a test uses when it runs, a fuzz target's seed files under `testdata/fuzz` among them;
 - source positions and the bytes of the test binary. An edit that only moves lines changes no key, not even that of a test that reads line numbers through `runtime.Caller` or hashes its own binary;
 - the list of tests and examples that `testing.M` holds, which a `TestMain` could read only by reflection into private fields;
-- the state that another test left behind (below).
+- the state that another test left behind (below);
+- whether a subtest ends the test binary by a panic, after which the tests of its run never run at all;
+- the state a subtest leaves to a later subtest of the same test through a package-level variable. A closure that uses a variable the code around it declares is in the key of every subtest of that scope; a package-level variable is not, and the report of tests that share state is over top-level tests alone (below).
 
 The store keeps the analysis of each package under the hashes of its files and the shapes of what it imports: their source without function bodies.
 A run parses or type-checks the packages it has no stored analysis of, which are the changed packages and those that depend on them, and no others.
