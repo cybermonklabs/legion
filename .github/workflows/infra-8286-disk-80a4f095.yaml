@@ -1,0 +1,350 @@
+name: Build allocation diagnostic 80a4f095
+'on':
+  push:
+    branches:
+    - proof/infra-8286-disk-80a4f095
+permissions:
+  contents: read
+jobs:
+  disk-measurement:
+    name: disk-measurement-80a4f095
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 60
+    steps:
+    - name: Free disk space
+      run: "df -h /\nsudo rm -rf -- \\\n  /usr/share/dotnet \\\n  /usr/local/lib/android \\\n  /opt/ghc \\\n  /usr/local/.ghcup\
+        \ \\\n  /opt/hostedtoolcache/CodeQL\ndf -h /\n"
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: 80a4f0952e6a15e744d5d8cdcf56d0ff3effc5bc
+        fetch-depth: 1
+        filter: blob:none
+        persist-credentials: false
+    - name: Record and verify source and trigger
+      env:
+        PUSH_SHA: ${{ github.event.after }}
+      run: "set -euo pipefail\nsource_sha=80a4f0952e6a15e744d5d8cdcf56d0ff3effc5bc\nhead=$(git rev-parse HEAD)\n\
+        mkdir -p \"$RUNNER_TEMP/bazel-bep\"\n{\n  printf 'expected_source_sha=%s\\n' \"$source_sha\"\n  printf 'checked_out_source_sha=%s\\\
+        n' \"$head\"\n  printf 'trigger_sha=%s\\n' \"$GITHUB_SHA\"\n  printf 'push_after_sha=%s\\n' \"$PUSH_SHA\"\
+        \n  printf 'trigger_ref=%s\\n' \"$GITHUB_REF\"\n} | tee \"$RUNNER_TEMP/bazel-bep/source-and-trigger.txt\"\
+        \nif [[ \"$head\" != \"$source_sha\" ]]; then\n  printf '::error::Expected source %s; checked out %s.\\\
+        n' \"$source_sha\" \"$head\" >&2\n  exit 1\nfi\nif [[ \"$GITHUB_EVENT_NAME\" != push ||\n      \"$GITHUB_REF\"\
+        \ != refs/heads/proof/infra-8286-disk-80a4f095 ||\n      \"$GITHUB_SHA\" != \"$PUSH_SHA\" ]]; then\n  echo\
+        \ '::error::Expected the dedicated disk-measurement branch push.' >&2\n  exit 1\nfi\n{\n  printf 'BEP_DIR=%s/bazel-bep\\\
+        n' \"$RUNNER_TEMP\"\n  printf 'TESTED_SHA=%s\\n' \"$head\"\n} >> \"$GITHUB_ENV\"\ncat \"$RUNNER_TEMP/bazel-bep/source-and-trigger.txt\"\
+        \ >> \"$GITHUB_STEP_SUMMARY\"\n"
+    - uses: ./.github/actions/setup-bazel
+      with:
+        host-go: 'true'
+        export-go-env: 'true'
+        require-remote-cache: 'true'
+        cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+        cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+        cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+        cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+    - name: Measure bounded serverwait build allocation
+      id: disk-measurement
+      run: "#!/usr/bin/env bash\nset -euo pipefail\n\nexpected=80a4f0952e6a15e744d5d8cdcf56d0ff3effc5bc\ncd \"${GITHUB_WORKSPACE:?Run\
+        \ after the existing setup-bazel action in the GitHub measurement job}\"\n[[ $# == 0 ]] || { printf '%s\\\
+        n' 'This diagnostic takes no arguments.' >&2; exit 64; }\n[[ ${GITHUB_ACTIONS:-} == true ]] || { printf\
+        \ '%s\\n' 'Use the exact-source GitHub measurement job, not the native build worker.' >&2; exit 64; }\n\
+        [[ $(git rev-parse HEAD) == \"$expected\" ]] || { printf '%s\\n' 'Checkout does not match the assigned source\
+        \ commit.' >&2; exit 64; }\n[[ $(uname -m) == x86_64 ]] || { printf '%s\\n' 'This slice measures the failed\
+        \ linux_amd64 inputs.' >&2; exit 69; }\nfor tool in python3 du unshare; do command -v \"$tool\" >/dev/null\
+        \ || exit 69; done\nunshare --user --map-root-user true || { printf '%s\\n' 'No user namespace; linux-sandbox\
+        \ cannot enforce its network boundary.' >&2; exit 69; }\nwhile IFS= read -r line; do\n  grep -Fqx -- \"\
+        $line\" \"$HOME/.bazelrc\" || { printf 'setup-bazel did not install sandbox option: %s\\n' \"$line\" >&2;\
+        \ exit 69; }\ndone < <(bash .github/actions/setup-bazel/sandbox-rc.sh)\nscratch=$(mktemp -d \"${RUNNER_TEMP:?GitHub\
+        \ must supply RUNNER_TEMP}/r27-disk-work.XXXXXX\")\nevidence=$(mktemp -d \"$RUNNER_TEMP/r27-disk-evidence.XXXXXX\"\
+        )\nexport R27_SCRATCH=\"$scratch\" R27_EVIDENCE=\"$evidence\" R27_EXPECTED=\"$expected\"\nexport R27_BAZEL\n\
+        R27_BAZEL=$(command -v \"${BAZEL:-bazel}\")\nprintf 'R27_DISK_EVIDENCE=%s\\n' \"$evidence\"\nif [[ -n ${GITHUB_OUTPUT:-}\
+        \ ]]; then printf 'evidence=%s\\n' \"$evidence\" >> \"$GITHUB_OUTPUT\"; fi\npython3 -B - <<'PY'\nimport\
+        \ collections\nimport glob\nimport hashlib\nimport json\nimport os\nfrom pathlib import Path\nimport re\n\
+        import signal\nimport stat\nimport subprocess\nimport threading\nimport time\n\nROOT = Path.cwd()\nWORK\
+        \ = Path(os.environ['R27_SCRATCH'])\nOUT = Path(os.environ['R27_EVIDENCE'])\nBAZEL = os.environ['R27_BAZEL']\n\
+        TARGET = '//packages/envoy/internal/serverwait:serverwait'\nGIB = 1 << 30\nMAX_SECONDS = 1200\nMAX_ALLOCATED\
+        \ = 12 * GIB\nMAX_EVIDENCE = 128 << 20\nMAX_ROOTS = 16\nMAX_PAIRS = 64\nMAX_INVENTORY_FILES = 100000\nMAX_ACTION_PROCESSES\
+        \ = 64\nMAX_LIVE_SANDBOXES = 64\nMAX_LIVE_TREE_SAMPLES = 128\nFLAGS = ['--config=ci', '--remote_download_minimal',\
+        \ '--skip_incompatible_explicit_targets',\n         '--build_tag_filters=-manual', '--jobs=64',\n      \
+        \   '--build_metadata=COMMIT_SHA=' + os.environ['R27_EXPECTED'],\n         '--build_metadata=REPO_URL=https://github.com/cybermonklabs/legion']\n\
+        SERVERS = []\n\n\ndef dump(path, value):\n    path.write_text(json.dumps(value, indent=2, sort_keys=True)\
+        \ + '\\n')\n\n\ndef append(path, value):\n    with path.open('a') as stream:\n        stream.write(json.dumps(value,\
+        \ sort_keys=True) + '\\n')\n\n\ndef sha256(path):\n    result = hashlib.sha256()\n    with path.open('rb')\
+        \ as stream:\n        for block in iter(lambda: stream.read(1 << 20), b''):\n            result.update(block)\n\
+        \    return result.hexdigest()\n\n\ndef summarize_bep(path):\n    result = {'events': 0, 'action_types':\
+        \ collections.Counter(), 'actions': [], 'execution_metrics': []}\n    if not path.exists():\n        return\
+        \ {'unavailable': 'No build event file'}\n    try:\n        with path.open() as stream:\n            for\
+        \ line in stream:\n                event = json.loads(line)\n                result['events'] += 1\n   \
+        \             action = event.get('action')\n                if action:\n                    result['action_types'][action.get('type',\
+        \ 'unknown')] += 1\n                    if action.get('type') in ('RunNogo', 'GoCompilePkg', 'GoStdlib')\
+        \ and len(result['actions']) < 128:\n                        result['actions'].append({'id': event.get('id'),\
+        \ 'action': action})\n                metrics = event.get('buildMetrics', {}).get('actionSummary')\n   \
+        \             if metrics:\n                    result['execution_metrics'].append(metrics)\n    except (OSError,\
+        \ ValueError) as exc:\n        result['incomplete'] = str(exc)\n    return result\n\n\ndef run(argv, directory,\
+        \ name, seconds):\n    dump(directory / (name + '.command.json'), argv)\n    with (directory / (name + '.stdout')).open('wb')\
+        \ as out, (directory / (name + '.stderr')).open('wb') as err:\n        try:\n            code = subprocess.run(argv,\
+        \ stdout=out, stderr=err, timeout=seconds, check=False).returncode\n        except subprocess.TimeoutExpired:\n\
+        \            code = 124\n    (directory / (name + '.exit')).write_text(str(code) + '\\n')\n    return code\n\
+        \n\ndef allocated(path, seconds=10):\n    path = Path(path)\n    started = time.time()\n    if not path.exists()\
+        \ and not path.is_symlink():\n        return {'bytes': 0, 'blocks_512': 0, 'inodes': 0, 'absent': True,\
+        \ 'complete': True}\n    result = {'bytes': None, 'blocks_512': None, 'inodes': None, 'complete': True,\
+        \ 'started': started}\n    for field, flags in (('bytes', ['-B1']), ('inodes', ['--inodes'])):\n       \
+        \ try:\n            read = subprocess.run(['du', '-s'] + flags + ['--', str(path)],\n                  \
+        \                capture_output=True, text=True, timeout=seconds, check=False)\n            words = read.stdout.split()\n\
+        \            result[field] = int(words[0]) if words else None\n            result[field + '_complete'] =\
+        \ read.returncode == 0 and bool(words)\n            if not result[field + '_complete']:\n              \
+        \  result['complete'] = False\n                result[field + '_error'] = {'exit': read.returncode, 'stderr':\
+        \ read.stderr[:1024]}\n        except subprocess.TimeoutExpired:\n            result.update(complete=False)\n\
+        \            result[field + '_error'] = 'du exceeded ' + str(seconds) + ' seconds'\n    if result['bytes']\
+        \ is not None:\n        result['blocks_512'] = result['bytes'] // 512\n    result['finished'] = time.time()\n\
+        \    return result\n\n\ndef filesystem(path):\n    value = os.statvfs(path)\n    return {'device': os.stat(path).st_dev,\
+        \ 'size': value.f_blocks * value.f_frsize,\n            'available': value.f_bavail * value.f_frsize,\n\
+        \            'used': (value.f_blocks - value.f_bfree) * value.f_frsize,\n            'free_inodes': value.f_favail}\n\
+        \n\ndef cgroup_path():\n    for line in Path('/proc/self/cgroup').read_text().splitlines():\n        key,\
+        \ controllers, relative = line.split(':', 2)\n        if key == '0' and not controllers:\n            path\
+        \ = Path('/sys/fs/cgroup') / relative.lstrip('/')\n            if (path / 'memory.current').exists():\n\
+        \                return path\n    path = Path('/sys/fs/cgroup')\n    return path if (path / 'memory.current').exists()\
+        \ else None\n\n\nCGROUP = cgroup_path()\n\n\ndef memory():\n    if CGROUP is None:\n        return {'unavailable':\
+        \ 'No readable cgroup-v2 memory controller'}\n    result = {}\n    for name in ('memory.current', 'memory.peak',\
+        \ 'memory.max', 'memory.events',\n                 'memory.stat', 'memory.swap.current', 'memory.swap.max'):\n\
+        \        try:\n            text = (CGROUP / name).read_text().strip()\n            result[name] = int(text)\
+        \ if text.isdigit() else text\n        except OSError as exc:\n            result[name] = {'error': str(exc)}\n\
+        \    return result\n\n\ndef processes(base, client=None):\n    roots = {client} if client else set()\n \
+        \   try:\n        roots.add(int((base / 'server/server.pid.txt').read_text()))\n    except (OSError, ValueError):\n\
+        \        pass\n    rows = {}\n    for entry in Path('/proc').iterdir():\n        if not entry.name.isdigit():\n\
+        \            continue\n        try:\n            values = {}\n            for line in (entry / 'status').read_text().splitlines():\n\
+        \                key, _, value = line.partition(':')\n                if key in ('Name', 'PPid', 'VmRSS',\
+        \ 'VmHWM'):\n                    values[key] = value.strip()\n            values['pid'] = int(entry.name)\n\
+        \            values['ppid'] = int(values['PPid'])\n            rows[values['pid']] = values\n        except\
+        \ (OSError, KeyError, ValueError):\n            pass\n    selected = set(roots)\n    while True:\n     \
+        \   children = {pid for pid, row in rows.items() if row['ppid'] in selected}\n        count = len(selected)\n\
+        \        selected.update(children)\n        if len(selected) == count:\n            break\n    return [rows[pid]\
+        \ for pid in sorted(selected) if pid in rows]\n\n\ndef action_processes(rows):\n    identities = []\n  \
+        \  for row in rows[:MAX_ACTION_PROCESSES]:\n        proc = Path('/proc') / str(row['pid'])\n        try:\n\
+        \            with (proc / 'cmdline').open('rb') as stream:\n                raw = stream.read(8193)\n  \
+        \          args = raw[:8192].decode(errors='replace').strip('\\0').split('\\0')\n            names = {'compilepkg':\
+        \ 'GoCompilePkg', 'nogo': 'RunNogo'}\n            mnemonic = next((names[arg] for arg in args if arg in\
+        \ names), None)\n            if mnemonic is None:\n                continue\n            cwd = os.readlink(proc\
+        \ / 'cwd')\n            fields = (proc / 'stat').read_text().rsplit(')', 1)[1].split()\n            identities.append({'pid':\
+        \ row['pid'], 'ppid': row['ppid'], 'start_ticks': fields[19],\n                               'cwd': cwd,\
+        \ 'mnemonic_candidate': mnemonic,\n                               'argv': [arg[:512] for arg in args[:64]],\n\
+        \                               'argv_truncated': len(raw) > 8192 or len(args) > 64 or any(len(arg) > 512\
+        \ for arg in args),\n                               'output_configurations': sorted(set(re.findall(r'bazel-out/([^/]+)/',\
+        \ '\\0'.join(args))))})\n        except (OSError, IndexError):\n            pass\n    return {'identities':\
+        \ identities, 'process_scan_capped': len(rows) > MAX_ACTION_PROCESSES,\n            'matching_is_observational':\
+        \ 'Join cwd/argv to sandbox_execroot; input staging can precede the action process.'}\n\n\ndef resources(base,\
+        \ client=None):\n    rows = processes(base, client)\n    return {'time': time.time(), 'memory': memory(),\
+        \ 'processes': rows,\n            'action_processes': action_processes(rows),\n            'summed_rss_bytes_not_deduplicated':\
+        \ sum(int(row.get('VmRSS', '0 kB').split()[0]) * 1024 for row in rows),\n            'work_filesystem':\
+        \ filesystem(WORK), 'root_filesystem': filesystem('/')}\n\n\ndef fact(path):\n    def fields(value):\n \
+        \       return {'device': value.st_dev, 'inode': value.st_ino, 'links': value.st_nlink,\n              \
+        \  'mode': value.st_mode, 'size': value.st_size, 'allocated': value.st_blocks * 512}\n    links = []\n \
+        \   current = Path(path.anchor)\n    for component in path.parts[1:]:\n        current /= component\n  \
+        \      if current.is_symlink():\n            links.append({'path': str(current), 'target': os.readlink(current),\
+        \ 'lstat': fields(current.lstat())})\n    return {'path': str(path), 'realpath': os.path.realpath(path),\
+        \ 'path_symlinks': links,\n            'lstat': fields(path.lstat()), 'stat': fields(path.stat())}\n\n\n\
+        def stdlibs(execroot):\n    return sorted(Path(p) for p in glob.glob(str(execroot / 'bazel-out/*/bin/external/*/stdlib_')))\n\
+        \n\ndef live_execroots(sandbox):\n    for current, dirs, _ in os.walk(sandbox, followlinks=False):\n   \
+        \     if len(Path(current).relative_to(sandbox).parts) > 5:\n            dirs[:] = []\n        elif Path(current).name\
+        \ == 'execroot':\n            for name in dirs:\n                yield Path(current) / name\n          \
+        \  dirs[:] = []\n\n\ndef retained_outputs(execroot):\n    groups = collections.defaultdict(lambda: {'files':\
+        \ 0, 'allocated': 0, 'logical': 0})\n    seen, largest, count, errors = set(), [], 0, []\n    for current,\
+        \ _, files in os.walk(execroot / 'bazel-out', followlinks=False):\n        for name in files:\n        \
+        \    count += 1\n            if count > MAX_INVENTORY_FILES:\n                return {'groups': dict(groups),\
+        \ 'largest': largest, 'capped': True, 'errors': errors}\n            path = Path(current) / name\n     \
+        \       try:\n                value = path.lstat()\n                if not stat.S_ISREG(value.st_mode) or\
+        \ (value.st_dev, value.st_ino) in seen:\n                    continue\n                seen.add((value.st_dev,\
+        \ value.st_ino))\n                relative = path.relative_to(execroot / 'bazel-out')\n                kind\
+        \ = 'stdlib' if 'stdlib_' in relative.parts else path.suffix or ('executable' if value.st_mode & 0o111 else\
+        \ 'other')\n                group = groups[relative.parts[0] + ':' + kind]\n                group['files']\
+        \ += 1\n                group['allocated'] += value.st_blocks * 512\n                group['logical'] +=\
+        \ value.st_size\n                largest.append({'path': str(relative), 'allocated': value.st_blocks * 512,\n\
+        \                                'size': value.st_size, 'device': value.st_dev, 'inode': value.st_ino, 'links':\
+        \ value.st_nlink})\n                largest.sort(key=lambda row: row['allocated'], reverse=True)\n     \
+        \           del largest[20:]\n            except OSError as exc:\n                if len(errors) < 20:\n\
+        \                    errors.append(str(exc))\n    return {'groups': dict(groups), 'largest': largest, 'capped':\
+        \ False, 'errors': errors}\n\n\nclass Measurement:\n    def __init__(self, directory, base, execroot, sandbox,\
+        \ cache):\n        self.directory, self.base, self.execroot, self.sandbox = directory, base, execroot, sandbox\n\
+        \        self.paths = {'output_base': base, 'external': base / 'external', 'bazel_out': execroot / 'bazel-out',\n\
+        \                      'sandbox': sandbox, 'scratch_total': WORK, 'repository_cache': cache, 'evidence':\
+        \ OUT}\n        self.cache_before = allocated(cache)\n        self.peak, self.last = {}, {}\n        self.peak_inodes\
+        \ = {}\n        self.sandboxes = {}\n        self.live_tree_samples = 0\n        self.observed_action_candidates\
+        \ = set()\n        self.stop = threading.Event()\n        self.error = None\n        self.lock = threading.Lock()\n\
+        \        self.pairs = set()\n        self.peak_memory, self.peak_rss = 0, 0\n\n    def inventory(self, phase):\n\
+        \        started = time.monotonic()\n        roots = stdlibs(self.execroot)\n        paths = dict(self.paths)\n\
+        \        for root in roots[:MAX_ROOTS]:\n            paths['stdlib:' + str(root.relative_to(self.execroot))]\
+        \ = root\n        for config in sorted((self.execroot / 'bazel-out').glob('*')):\n            if config.is_dir()\
+        \ and not config.is_symlink():\n                paths['configuration:' + config.name] = config\n       \
+        \ values = {key: allocated(path) for key, path in paths.items()}\n        row = {'time': time.time(), 'phase':\
+        \ phase, 'paths': {k: str(v) for k, v in paths.items()},\n               'allocated': values, 'duration_seconds':\
+        \ time.monotonic() - started,\n               'stdlib_roots_seen': len(roots), 'stdlib_roots_capped': len(roots)\
+        \ > MAX_ROOTS}\n        with self.lock:\n            self.last = values\n            for key, value in values.items():\n\
+        \                if value.get('bytes_complete', value.get('complete')) and value['bytes'] is not None:\n\
+        \                    self.peak[key] = max(self.peak.get(key, 0), value['bytes'])\n                if value.get('inodes_complete',\
+        \ value.get('complete')) and value.get('inodes') is not None:\n                    self.peak_inodes[key]\
+        \ = max(self.peak_inodes.get(key, 0), value['inodes'])\n        append(self.directory / 'allocation.jsonl',\
+        \ row)\n        return row\n\n    def inventory_loop(self):\n        try:\n            while not self.stop.wait(3):\n\
+        \                self.inventory('during')\n        except Exception as exc:\n            self.error = repr(exc)\n\
+        \n    def live(self, sample):\n        roots = stdlibs(self.execroot)[:MAX_ROOTS]\n        remaining_tree_samples\
+        \ = 2\n        for index, live in enumerate(live_execroots(self.sandbox)):\n            if index >= MAX_LIVE_SANDBOXES:\n\
+        \                append(self.directory / 'live-trees.jsonl', {'time': time.time(), 'sandbox_scan_capped':\
+        \ True})\n                break\n            marker = live / 'packages/envoy/internal/serverwait/serverwait.go'\n\
+        \            matches = [row for row in sample['action_processes']['identities']\n                      \
+        \ if row['cwd'] == str(live) or row['cwd'].startswith(str(live) + '/')\n                       or any(str(live)\
+        \ in arg for arg in row['argv'])]\n            target_match = marker.exists() or any('serverwait' in arg\
+        \ for row in matches for arg in row['argv'])\n            if not target_match:\n                continue\n\
+        \            self.observed_action_candidates.update(row['mnemonic_candidate'] for row in matches)\n    \
+        \        if str(live) not in self.sandboxes and len(self.sandboxes) >= MAX_LIVE_SANDBOXES:\n           \
+        \     continue\n            observation = self.sandboxes.setdefault(str(live), {'first_seen': time.time(),\
+        \ 'last_seen': None,\n                                                               'trees': set(), 'samples':\
+        \ 0})\n            observation['last_seen'] = time.time()\n            identity = {'time': time.time(),\
+        \ 'resource_sample_time': sample['time'],\n                        'sandbox_execroot': str(live), 'serverwait_input_present':\
+        \ marker.exists(),\n                        'action_processes': matches,\n                        'identity_status':\
+        \ 'cwd/argv match' if matches else 'unmatched; staging may precede process launch'}\n            for root\
+        \ in roots:\n                target_root = live / root.relative_to(self.execroot)\n                if not\
+        \ target_root.exists():\n                    continue\n                observation['trees'].add(str(target_root))\n\
+        \                if remaining_tree_samples and self.live_tree_samples < MAX_LIVE_TREE_SAMPLES and observation['samples']\
+        \ < 8:\n                    row = dict(identity, stdlib_configuration=root.relative_to(self.execroot).parts[1],\n\
+        \                               source_tree=str(root), sandbox_tree=str(target_root),\n                \
+        \               source_tree_allocation=allocated(root, seconds=1),\n                               sandbox_tree_allocation=allocated(target_root,\
+        \ seconds=1),\n                               sandbox_execroot_allocation=allocated(live, seconds=1))\n\
+        \                    remaining_tree_samples -= 1\n                    append(self.directory / 'live-trees.jsonl',\
+        \ row)\n                    self.live_tree_samples += 1\n                    observation['samples'] += 1\n\
+        \                if len(self.pairs) >= MAX_PAIRS:\n                    continue\n                for package\
+        \ in ('linux_amd64', 'linux_amd64_race'):\n                    for name in ('fmt.a', 'crypto/x509.a'):\n\
+        \                        source = root / 'pkg' / package / name\n                        target = target_root\
+        \ / 'pkg' / package / name\n                        if str(target) in self.pairs or not target.exists()\
+        \ or len(self.pairs) >= MAX_PAIRS:\n                            continue\n                        row =\
+        \ dict(identity, stdlib_configuration=root.relative_to(self.execroot).parts[1])\n                      \
+        \  try:\n                            a, b = fact(source), fact(target)\n                            row.update(source=a,\
+        \ sandbox=b)\n                            if a['realpath'] == b['realpath']:\n                         \
+        \       row['relationship'] = 'same resolved path (inspect path_symlinks)'\n                           \
+        \ elif (a['stat']['device'], a['stat']['inode']) == (b['stat']['device'], b['stat']['inode']):\n       \
+        \                         row['relationship'] = 'same resolved inode: hardlink'\n                      \
+        \      else:\n                                row['relationship'] = 'distinct inodes: possible copy; shared\
+        \ physical extents not measured'\n                                if max(a['stat']['size'], b['stat']['size'])\
+        \ <= 16 << 20:\n                                    row['source_sha256'], row['sandbox_sha256'] = sha256(source),\
+        \ sha256(target)\n                            self.pairs.add(str(target))\n                        except\
+        \ OSError as exc:\n                            row['disappeared_or_error'] = str(exc)\n                \
+        \        append(self.directory / 'live-inputs.jsonl', row)\n\n    def guard(self, sample):\n        if self.error:\n\
+        \            return 'allocation sampler failed: ' + self.error\n        if sample['work_filesystem']['available']\
+        \ < GIB or sample['root_filesystem']['available'] < 256 << 20:\n            return 'diagnostic filesystem\
+        \ reserve reached'\n        with self.lock:\n            scratch = self.last.get('scratch_total', {}).get('bytes')\
+        \ or 0\n            cache = self.last.get('repository_cache', {}).get('bytes') or 0\n            evidence\
+        \ = self.last.get('evidence', {}).get('bytes') or 0\n        cache_growth = max(0, cache - (self.cache_before.get('bytes')\
+        \ or 0))\n        if scratch + cache_growth > MAX_ALLOCATED:\n            return 'diagnostic 12-GiB scratch\
+        \ plus cache-growth guard reached'\n        if evidence > MAX_EVIDENCE:\n            return 'diagnostic\
+        \ 128-MiB evidence guard reached'\n        current, limit = sample['memory'].get('memory.current'), sample['memory'].get('memory.max')\n\
+        \        if isinstance(current, int) and isinstance(limit, int) and current > limit * 0.95:\n          \
+        \  return 'diagnostic 95-percent cgroup-memory guard reached'\n        return None\n\n    def build(self,\
+        \ argv):\n        before = self.inventory('before')\n        dump(self.directory / 'resources-before.json',\
+        \ resources(self.base))\n        dump(self.directory / 'build.command.json', argv)\n        thread = threading.Thread(target=self.inventory_loop,\
+        \ daemon=True)\n        child, reason, code = None, None, 1\n        started = time.monotonic()\n      \
+        \  thread.start()\n        try:\n            with (self.directory / 'build.log').open('wb') as log:\n  \
+        \              child = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)\n\
+        \                while child.poll() is None:\n                    sample = resources(self.base, child.pid)\n\
+        \                    current = sample['memory'].get('memory.current')\n                    if isinstance(current,\
+        \ int):\n                        self.peak_memory = max(self.peak_memory, current)\n                   \
+        \ self.peak_rss = max(self.peak_rss, sample['summed_rss_bytes_not_deduplicated'])\n                    append(self.directory\
+        \ / 'resources.jsonl', sample)\n                    reason = self.guard(sample)\n                    if\
+        \ time.monotonic() - started > MAX_SECONDS:\n                        reason = 'diagnostic 1200-second command\
+        \ guard reached'\n                    if reason:\n                        break\n                    self.live(sample)\n\
+        \                    time.sleep(0.2)\n                if reason and child.poll() is None:\n            \
+        \        child.send_signal(signal.SIGINT)\n                    try:\n                        child.wait(timeout=15)\n\
+        \                    except subprocess.TimeoutExpired:\n                        os.killpg(child.pid, signal.SIGKILL)\n\
+        \                code = child.wait()\n        finally:\n            if child is not None and child.poll()\
+        \ is None:\n                child.kill()\n                child.wait()\n            self.stop.set()\n  \
+        \          thread.join()\n        after = self.inventory('after')\n        dump(self.directory / 'sandbox-cleanup.json',\
+        \ [\n            {'sandbox_execroot': path, 'first_seen': row['first_seen'], 'last_seen': row['last_seen'],\n\
+        \             'after_build': allocated(path),\n             'copied_stdlib_after_build': {tree: allocated(tree)\
+        \ for tree in sorted(row['trees'])},\n             'cleanup_observed': not Path(path).exists()}\n      \
+        \      for path, row in sorted(self.sandboxes.items())])\n        dump(self.directory / 'resources-after.json',\
+        \ resources(self.base))\n        dump(self.directory / 'bep-summary.json', summarize_bep(self.directory\
+        \ / 'bep.json'))\n        dump(self.directory / 'retained-outputs.json', retained_outputs(self.execroot))\n\
+        \        result = {'exit': code, 'diagnostic_stop': reason, 'seconds': time.monotonic() - started,\n   \
+        \               'sampled_peak_allocated_bytes': self.peak, 'sampled_peak_inodes': self.peak_inodes,\n  \
+        \                'sampled_peak_cgroup_current': self.peak_memory,\n                  'sampled_peak_summed_rss_not_deduplicated':\
+        \ self.peak_rss, 'live_input_pairs': len(self.pairs),\n                  'live_pair_cap_reached': len(self.pairs)\
+        \ >= MAX_PAIRS, 'sampler_error': self.error,\n                  'live_tree_samples': self.live_tree_samples,\n\
+        \                  'live_tree_cap_reached': self.live_tree_samples >= MAX_LIVE_TREE_SAMPLES,\n         \
+        \         'observed_action_candidates': sorted(self.observed_action_candidates),\n                  'before':\
+        \ before, 'after': after, 'peaks_are_sampled_lower_bounds': True}\n        dump(self.directory / 'measurement.json',\
+        \ result)\n        return result\n\n\ndef startup(base):\n    return [BAZEL, '--output_base=' + str(base)]\n\
+        \n\ndef measure_disk():\n    directory = OUT\n    base = WORK / 'output-base'\n    SERVERS.append((base,\
+        \ directory))\n    flags = FLAGS\n    code = run(startup(base) + ['info', '--config=ci', 'execution_root',\
+        \ 'repository_cache'], directory, 'info', 120)\n    if code:\n        return {'setup_exit': code, 'configurations':\
+        \ []}\n    fields = {}\n    for line in (directory / 'info.stdout').read_text().splitlines():\n        key,\
+        \ separator, value = line.partition(': ')\n        if separator and key in ('execution_root', 'repository_cache'):\n\
+        \            fields[key] = value\n    if set(fields) != {'execution_root', 'repository_cache'}:\n      \
+        \  return {'setup_error': 'bazel info did not name both paths', 'configurations': []}\n    execroot, sandbox\
+        \ = Path(fields['execution_root']), base / 'sandbox'\n    dump(directory / 'paths.json', {'output_base':\
+        \ str(base), 'execution_root': str(execroot),\n                                   'sandbox_scan_root': str(sandbox),\
+        \ 'repository_cache': fields['repository_cache']})\n    results = []\n    for configuration in ('default',\
+        \ 'race'):\n        part = directory / configuration\n        part.mkdir()\n        config_flags = flags\
+        \ + (['--config=race'] if configuration == 'race' else [])\n        measure = Measurement(part, base, execroot,\
+        \ sandbox, Path(fields['repository_cache']))\n        argv = startup(base) + ['build'] + config_flags +\
+        \ [\n            '--build_event_json_file=' + str(part / 'bep.json'), '--nobuild_event_json_file_path_conversion',\n\
+        \            '--build_event_publish_all_actions', '--execution_log_compact_file=' + str(part / 'execution.binpb.zst'),\
+        \ TARGET]\n        result = measure.build(argv)\n        result['configuration'] = configuration\n     \
+        \   results.append(result)\n        if result['diagnostic_stop'] or result['sampler_error']:\n         \
+        \   result['aquery_not_run'] = 'diagnostic resource stop'\n            break\n        query = '(mnemonic(\"\
+        GoCompilePkg|RunNogo\", ' + TARGET + ') + mnemonic(\"GoStdlib\", deps(' + TARGET + ')))'\n        result['aquery_exit']\
+        \ = run(startup(base) + ['aquery'] + config_flags + [\n            '--output=jsonproto', '--include_commandline',\
+        \ query], part, 'actions', 180)\n        if result['aquery_exit'] == 0:\n            try:\n            \
+        \    graph = json.loads((part / 'actions.stdout').read_text())\n                rows = graph.get('actions',\
+        \ [])\n                counts = {key: sum(row.get('mnemonic') == key for row in rows)\n                \
+        \          for key in ('GoCompilePkg', 'RunNogo', 'GoStdlib')}\n                dump(part / 'action-counts.json',\
+        \ {'mnemonics': counts,\n                    'configuration_ids': sorted({str(row.get('configurationId'))\
+        \ for row in rows}),\n                    'not_execution_evidence': 'Use execution.binpb.zst and bep.json\
+        \ to distinguish local actions, cache hits, and failures.'})\n                if not counts['RunNogo']:\n\
+        \                    result['missing_nogo_action'] = True\n            except (OSError, ValueError) as exc:\n\
+        \                result['action_summary_error'] = str(exc)\n    shutdown = run(startup(base) + ['shutdown'],\
+        \ directory, 'shutdown', 45)\n    dump(directory / 'after-shutdown.json', {'resources': resources(base),\
+        \ 'output_base': allocated(base),\n                                           'sandbox': allocated(sandbox)})\n\
+        \    return {'configurations': results, 'shutdown_exit': shutdown}\n\n\nsources = ['.bazelversion', '.bazelrc',\
+        \ 'MODULE.bazel', 'MODULE.bazel.lock',\n           '.github/ci-tools.yaml', '.github/scripts/ci-tools.sh',\n\
+        \           '.github/actions/setup-bazel/action.yml', '.github/actions/setup-bazel/sandbox.bazelrc',\n \
+        \          'packages/envoy/internal/serverwait/BUILD.bazel', 'packages/envoy/internal/serverwait/serverwait.go',\n\
+        \           'bazel/go/defs.bzl', 'bazel/go/vet.bzl']\ndump(OUT / 'source.json', {'commit': os.environ['R27_EXPECTED'],\
+        \ 'target': TARGET,\n    'sha256': {name: sha256(ROOT / name) for name in sources}, 'bazel_sha256': sha256(Path(BAZEL)),\n\
+        \    'home_bazelrc_sha256': sha256(Path.home() / '.bazelrc') if (Path.home() / '.bazelrc').is_file() else\
+        \ None,\n    'limits': {'build_seconds_per_configuration': MAX_SECONDS, 'scratch_plus_cache_growth_bytes':\
+        \ MAX_ALLOCATED,\n               'evidence_bytes': MAX_EVIDENCE, 'stdlib_root_cap': MAX_ROOTS, 'live_pair_cap':\
+        \ MAX_PAIRS,\n               'action_process_scan_cap': MAX_ACTION_PROCESSES, 'live_sandbox_scan_cap': MAX_LIVE_SANDBOXES,\n\
+        \               'live_tree_sample_cap': MAX_LIVE_TREE_SAMPLES, 'live_tree_samples_per_poll': 2,\n      \
+        \         'retained_output_file_cap': MAX_INVENTORY_FILES, 'stop_at_cgroup_fraction': 0.95},\n    'cache_policy':\
+        \ 'Normal inherited rc settings and Bazel caches remain enabled. No cache endpoint, credential, purge, or\
+        \ disable option is added.',\n    'allocation_semantics': 'Separate GNU du allocated-byte and inode traversals,\
+        \ no symlink traversal, hardlinks deduplicated within each root. blocks_512 is allocated bytes/512. Traversals\
+        \ are not atomic; overlapping roots must not be summed. No physical-extent measurement.',\n    'limits_are_diagnostic_guards':\
+        \ 'Sampled stop conditions, not hard quotas; the existing GitHub job deadline and resource bounds remain\
+        \ unchanged.',\n    'cgroup': str(CGROUP) if CGROUP else None, 'uname': list(os.uname())})\n(OUT / 'mountinfo.txt').write_text(Path('/proc/self/mountinfo').read_text())\n\
+        summary = {'kind': 'disk-only bounded diagnostic, never an original-CI verdict',\n           'concurrent_default_race':\
+        \ {'measured': False,\n               'reason': 'The existing serverwait library and test declare no race-on\
+        \ or split-transition target. Global --config=race configures the invocation, not an additional copy. Existing\
+        \ vet variants force race=False. No bounded existing graph requesting both configurations was established\
+        \ by the scoped source inspection; concurrent measurement is missing, not claimed impossible for all repository\
+        \ callers.',\n               'source_evidence': ['packages/envoy/internal/serverwait/BUILD.bazel:3-15',\n\
+        \                                   'bazel/go/defs.bzl:341-343,393-405,498-503',\n                     \
+        \              'bazel/go/vet.bzl:98-113']}}\nstatus = 0\ntry:\n    disk = measure_disk()\n    summary['disk']\
+        \ = disk\n    if disk.get('setup_exit') or disk.get('setup_error') or disk.get('shutdown_exit'):\n     \
+        \   status = 1\n    for part in disk.get('configurations', []):\n        if any(part.get(key) for key in\
+        \ ('exit', 'diagnostic_stop', 'sampler_error', 'aquery_exit',\n                                        \
+        \ 'missing_nogo_action', 'action_summary_error')):\n            status = 1\nexcept Exception as exc:\n \
+        \   summary['diagnostic_error'] = repr(exc)\n    status = 1\nfinally:\n    for base, directory in SERVERS:\n\
+        \        if (base / 'server/server.pid.txt').exists():\n            run(startup(base) + ['shutdown'], directory,\
+        \ 'final-shutdown', 45)\n    summary['exit'] = status\n    dump(OUT / 'summary.json', summary)\n    print(json.dumps({'evidence':\
+        \ str(OUT), 'exit': status,\n                      'diagnostic_error': summary.get('diagnostic_error')}),\
+        \ flush=True)\nraise SystemExit(status)\nPY\n"
+    - name: Upload bounded disk evidence
+      if: always()
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      with:
+        name: infra-8286-disk-80a4f095
+        path: '${{ runner.temp }}/r27-disk-evidence.*/
+
+          ${{ runner.temp }}/bazel-bep/'
+        include-hidden-files: true
+        retention-days: 14
+        if-no-files-found: error
