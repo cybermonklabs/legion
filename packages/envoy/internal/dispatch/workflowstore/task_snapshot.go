@@ -613,6 +613,22 @@ func (w *TaskWorkflow) TestingDecision(repository, head string) (string, int64) 
 	return "pass", set.Serial
 }
 
+func (w *TaskWorkflow) PullRequestsForClose() []TaskPull {
+	type providerIdentity struct {
+		repositoryID  int64
+		pullRequestID int64
+	}
+	merged := make(map[providerIdentity]bool)
+	for _, pull := range w.PullRequests {
+		if pull.State == "merged" && pull.repositoryID > 0 && pull.pullRequestID > 0 {
+			merged[providerIdentity{pull.repositoryID, pull.pullRequestID}] = true
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(w.PullRequests), func(pull TaskPull) bool {
+		return pull.State == "open" && merged[providerIdentity{pull.repositoryID, pull.pullRequestID}]
+	})
+}
+
 func (w *TaskWorkflow) Pull(repo string, number int) *TaskPull {
 	for i := range w.PullRequests {
 		p := &w.PullRequests[i]

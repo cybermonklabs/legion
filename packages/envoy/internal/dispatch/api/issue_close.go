@@ -292,7 +292,7 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 	var waitingForJoin []closeDeliveryJoin
 	var mergeRepositories []string
 	protected := false
-	for _, pull := range workflow.PullRequests {
+	for _, pull := range workflow.PullRequestsForClose() {
 		name := fmt.Sprintf("%s#%d", pull.Repository, pull.Number)
 		switch {
 		case pull.State == "open":
