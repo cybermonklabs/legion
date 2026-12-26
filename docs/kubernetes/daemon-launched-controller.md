@@ -137,22 +137,9 @@ The old daemon recorded its startup prompt in the same queue as a task from an o
 The queue does not say which produced a delivery.
 The new daemon preserves pending deliveries and does not create a startup prompt.
 
-Before switching releases, let the old controller complete its pending task.
-Stop the old daemon and wait for it to release its project hold.
-Then read the queue for the exact controller claim in the daemon database:
+The upgrade does not require an empty delivery queue.
+Do not delete pending deliveries, which can include operator tasks.
 
-```sql
-select c.token, c.state, d.delivery_id
-from claims c
-left join pending_task_deliveries d on d.claim_token = c.token
-where c.token = 'legion-<project>-controller';
-```
-
-For a project that has had a daemon-launched controller, expect one row with a null `delivery_id`.
-If a delivery is still present, let the old release serve it and repeat the check after stopping it.
-Do not delete a delivery to make the check pass.
-
-Start the matching daemon and worker release only after this check.
 A resumed transcript keeps ordinary conversation history, including any untagged startup text the old controller already took.
 The new daemon does not send that history as a new task.
 

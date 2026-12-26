@@ -52,9 +52,7 @@ claude-envoy is the same design for Claude Code.
 
 - In a controller process, transport diagnostics go to the host session's notification and log.
   Gap notices, failed-delivery cards, and shell results remain in its conversation.
-  The controller's requests omit automatic session answers.
   The broker's expiry or denial receipt for a secret request reaches the session the request's enrollment records and no other, a controller included, as the answer to its own request.
-  Addressed messages with the same format still reach the model.
 
 - A controller does not restore the retired `notifications.legion.<project>.controller` interest.
   Role claims and Slack mention subscriptions use their own paths.

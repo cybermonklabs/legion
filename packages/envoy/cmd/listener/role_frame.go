@@ -20,9 +20,9 @@ var utf8BOM = []byte("\xef\xbb\xbf")
 var errRoleFrameUnreadable = errors.New("the message's role cannot be read")
 
 type roleFrame struct {
-	data                 []byte
-	topic, mark, eventID json.RawMessage
-	role                 string
+	data                                  []byte
+	topic, mark, eventID, source, payload json.RawMessage
+	role                                  string
 }
 
 func readRoleFrame(data []byte) (roleFrame, error) {
@@ -35,6 +35,10 @@ func readRoleFrame(data []byte) (roleFrame, error) {
 			frame.mark = value
 		case keyNames(key, "event_id"):
 			frame.eventID = value
+		case keyNames(key, "source"):
+			frame.source = value
+		case keyNames(key, "payload"):
+			frame.payload = value
 		}
 	})
 	if err != nil {
@@ -56,6 +60,29 @@ func readRoleFrame(data []byte) (roleFrame, error) {
 		return roleFrame{}, fmt.Errorf("%w: %w", errRoleFrameUnreadable, err)
 	}
 	return frame, nil
+}
+
+func (f roleFrame) brokerRequestReceipt() bool {
+	if string(f.source) != `"envoy"` {
+		if bytes.IndexByte(f.source, '\\') < 0 {
+			return false
+		}
+		if source, err := fieldText("source", f.source); err != nil || source != "envoy" {
+			return false
+		}
+	}
+	payload, err := fieldText("payload", f.payload)
+	if err != nil || payload == "" {
+		return false
+	}
+	var receipt struct {
+		Type      string `json:"type"`
+		RequestID string `json:"request_id"`
+		State     string `json:"state"`
+	}
+	return json.Unmarshal([]byte(payload), &receipt) == nil &&
+		receipt.Type == "secret-request" && receipt.RequestID != "" &&
+		(receipt.State == "expired" || receipt.State == "denied")
 }
 
 func eachTopLevelField(data []byte, visit func(key, value []byte)) error {

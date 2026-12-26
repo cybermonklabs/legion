@@ -164,7 +164,6 @@ import {
   refusedTopicsNoticeText,
   registerWithRelay,
 } from "@legion/envoy-client/relay-registration";
-import { isSessionAnswersText } from "@legion/envoy-client/session-answers";
 import {
   sessionConfigFile,
   sessionDispatchSettings,
@@ -223,12 +222,7 @@ import {
   type DispatchMessageCardDetails,
   modelReference,
 } from "@legion/pi-shared/agent-stream";
-import {
-  isHandoffPrompt,
-  isPerRequestMessage,
-  isSideTurn,
-  leadingText,
-} from "@legion/pi-shared/context-request";
+import { isHandoffPrompt, isSideTurn } from "@legion/pi-shared/context-request";
 import {
   liveContext,
   transcriptPictures,
@@ -512,18 +506,6 @@ const LATE_BTW_NOTE =
   "answered.";
 const CONTROLLER_UNMATCHED_REQUEST =
   "The message was not sent: it does not match the request Dispatch stored for this controller.";
-
-function withoutSessionAnswers(messages: readonly unknown[]): unknown[] | undefined {
-  let kept: unknown[] | undefined;
-  for (const [index, item] of messages.entries()) {
-    if (isPerRequestMessage(item) && isSessionAnswersText(leadingText(item, "user") ?? "")) {
-      kept ??= messages.slice(0, index);
-    } else {
-      kept?.push(item);
-    }
-  }
-  return kept;
-}
 
 const PENDING_SHELL_MAX_AGE_MS = 60_000;
 
@@ -6563,14 +6545,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         if (context.sessionManager.getSessionId() !== id) return undefined;
       }
       const aged = cardAges.annotate(event.messages, readBranch, id, context.models?.current());
-      const answered = controllerHost(id)
-        ? withoutSessionAnswers(aged ?? event.messages)
-        : undefined;
-      const messages = answered ?? aged;
-      if (!atStart.dispatch.enabled) return messages === undefined ? undefined : { messages };
-      const withSkill = withDispatchFirst(messages ?? event.messages, DISPATCH_FIRST_CONTEXT);
+      if (!atStart.dispatch.enabled) return aged === undefined ? undefined : { messages: aged };
+      const withSkill = withDispatchFirst(aged ?? event.messages, DISPATCH_FIRST_CONTEXT);
       if (mainContext && withSkill !== undefined) recordStreamDispatchFirst(id, context);
-      const result = withSkill ?? messages;
+      const result = withSkill ?? aged;
       return result === undefined ? undefined : { messages: result };
     });
   }

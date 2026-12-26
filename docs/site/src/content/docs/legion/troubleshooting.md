@@ -2108,10 +2108,10 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
 
 - **`supervise: the claim abandons its session, so the record of what the old session's process
   ended is not told to the fresh agent; the abandoned session's sentence says that work is
-  gone`** at Info is a fresh session: the claim's first task names the session it left behind,
-  and the record of the old process's end is marked told with no prompt.
-  A record written later, of the fresh session's own process, is told after the abandoned session's
-  sentence, in the same prompt.
+  gone`** at Info means the claim has a fresh session and the old process's end is marked told without a prompt.
+  For a claim other than the controller's, the first task names the abandoned session.
+  A later record of the fresh session's own process is told after that sentence in the same prompt.
+  The controller's first task has no abandoned-session sentence.
   Nothing to do.
 
 - **`supervise: the daemon's own delivery of a relaunch's record has nothing to say, since that

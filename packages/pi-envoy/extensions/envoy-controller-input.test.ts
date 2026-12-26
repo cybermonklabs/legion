@@ -1,10 +1,8 @@
 import { expect, test } from "bun:test";
 import { legacyDispatchIssueSubject } from "@legion/contracts";
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first";
-import { SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers";
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import { consumerDelivery, projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
-import { userTextMessage } from "@legion/pi-shared/context-request";
 import { envoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { until } from "@legion/test-fixtures/wait";
@@ -57,11 +55,11 @@ function grantsRoles(respond?: Respond): Respond {
   };
 }
 
-async function claimByHand(role = ROLE): Promise<void> {
+async function claimByHand(): Promise<void> {
   expect(envoyPluginInterface().roleClaim.controllerProcess).toBe(false);
   const host = envoyPluginInterface().roleClaim.instances[0];
   if (host === undefined) throw new Error("Envoy did not publish the claim bridge");
-  await host.claim(SESSION, role);
+  await host.claim(SESSION, ROLE);
 }
 
 function noticeLog() {
@@ -443,7 +441,7 @@ test(
 );
 
 test(
-  "the controller omits session answers and keeps Dispatch-first, and another session keeps both",
+  "the controller keeps Dispatch-first without reading session answers",
   inRow(async () => {
     const reads: string[] = [];
     const session = await bootConsumer("controller-context", {
@@ -478,50 +476,10 @@ test(
       details: LOCAL_ENVOY_NOTICE,
     }));
     const conversation = [summary, human, ...historical, tail];
-    const stale = [
-      summary,
-      userTextMessage(DISPATCH_FIRST_MARKER),
-      human,
-      userTextMessage(SESSION_ANSWERS_MARKER),
-      ...historical,
-      tail,
-    ];
-    expect(await hook({ messages: stale }, session.context)).toEqual({
-      messages: [summary, userTextMessage(DISPATCH_FIRST_MARKER), human, ...historical, tail],
-    });
     expect(await hook({ messages: conversation }, session.context)).toBeUndefined();
-    expect(reads).toEqual([]);
-
-    envoyPluginInterface().roleClaim.controllerProcess = false;
-    expect(await hook({ messages: stale }, session.context)).toBeUndefined();
     const result = JSON.stringify(await hook({ messages: [summary, tail] }, session.context));
     expect(result).toContain("<dispatch-first-skill>");
     expect(reads).toEqual([]);
-  })
-);
-
-test(
-  "a hand-started session keeps session answers under a worker role and omits them once it claims the controller role",
-  inRow(async () => {
-    const session = await bootConsumer("controller-context-by-hand", { respond: grantsRoles() });
-    const hook = session.fixture.handlers.get("context");
-    if (hook === undefined) throw new Error("Envoy did not register the context hook");
-    const tail = {
-      role: "user",
-      content: [{ type: "text", text: "Real operator input" }],
-      timestamp: 2,
-    };
-    const answers = userTextMessage(SESSION_ANSWERS_MARKER);
-    await claimByHand("legion-demo-demo-9-reviewer");
-    const worker = JSON.stringify(await hook({ messages: [answers, tail] }, session.context));
-    expect(worker).toContain(SESSION_ANSWERS_MARKER);
-    await claimByHand();
-    const claimed = (await hook({ messages: [answers, tail] }, session.context)) as
-      | { readonly messages?: unknown[] }
-      | undefined;
-    expect(claimed?.messages).not.toContainEqual(answers);
-    expect(claimed?.messages).toContainEqual(tail);
-    expect(JSON.stringify(claimed)).toContain("<dispatch-first-skill>");
   })
 );
 

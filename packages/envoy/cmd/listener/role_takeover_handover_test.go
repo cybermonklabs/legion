@@ -9,9 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -185,6 +187,78 @@ func TestASessionThatReplacesAnotherReceivesItsUnreadMessages(t *testing.T) {
 		t.Run("case: the new session receives each unread role message of the replaced session", func(t *testing.T) {
 			copiesRequireEach(t, received, handoverNew, role...)
 		})
+	})
+}
+
+func TestASecretRequestReceiptStaysWithTheSessionItReached(t *testing.T) {
+	t.Parallel()
+	rig := newCopiesRig(t)
+	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayCopy: copiesRelayCopyHeld(handoverRole)})
+	enrolled, _, role := rig.handoverUnread(t, handoverOld, handoverOldProcess, "agent", 0, handoverRole)
+
+	send := func(body listenerwire.MessageBody) string {
+		t.Helper()
+		raw := rig.post(t, "/v1/messages/send", marshalled(t, listenerwire.SendRequest{
+			MessageBody: body, TargetSession: handoverOld,
+		}))
+		var response listenerwire.SendResponse
+		if err := json.Unmarshal([]byte(raw), &response); err != nil || response.EventID == "" || response.Recipient != handoverOld {
+			t.Fatalf("send to the enrolled session = %s (%v); want its receipt and event ID", raw, err)
+		}
+		return response.EventID
+	}
+
+	const sender = "ses_handover_sender"
+	rig.register(t, sender, nil)
+	direct := send(listenerwire.MessageBody{
+		Source: "agent", SourceSession: sender, Message: "An unread message from another agent.",
+	})
+	now := rig.listenerClock.Now()
+	dropped := listenerTestEnvelope(contracts.RoleTopicPrefix+handoverRole, "expired-role-message")
+	dropped.SourceSession = handoverOld
+	letter, _ := keptRoleDeadLetter(handoverRole, bus.StoredMessage{
+		Sequence: 1, Time: now.Add(-time.Hour),
+	}, dropped, now, keptRoleDrop{reason: deadLetterExpired})
+	if _, err := rig.harness.client.JS().Publish(letter.Topic, marshalListenerEnvelope(t, letter)); err != nil {
+		t.Fatalf("store the dead letter for the enrolled session: %v", err)
+	}
+	var receipts []string
+	for _, state := range []string{"expired", "denied"} {
+		payload := marshalled(t, map[string]string{
+			"type": "secret-request", "request_id": "request-" + state, "state": state,
+		})
+		receipts = append(receipts, send(listenerwire.MessageBody{
+			Source: "envoy", Message: "secret request " + state, Payload: &payload,
+		}))
+	}
+	want := append([]string{direct, letter.EventID}, receipts...)
+	seqs := copiesSeqs(t, receiveFrames(t, enrolled, len(want)), want...)
+	rig.requireUnacknowledged(t, handoverOld, seqs, want...)
+	rig.stopCleanly(t, handoverOld, handoverOldProcess, enrolled, handoverRole)
+
+	successor := rig.startTaker(t, handoverNew)
+	rig.claimReplacing(t, handoverNew, handoverRole, handoverOld, "")
+	received := rig.watch(t, successor, handoverNew, handoverRole, append(role, direct, letter.EventID)...)
+	t.Run("the successor received the unread agent message", func(t *testing.T) {
+		copiesRequireEach(t, received, handoverNew, direct)
+	})
+	t.Run("the successor received the unread Envoy dead letter", func(t *testing.T) {
+		copiesRequireEach(t, received, handoverNew, letter.EventID)
+	})
+	t.Run("the enrolled session received each receipt once", func(t *testing.T) {
+		for _, receipt := range receipts {
+			if n := rig.handedOverCopies(t, handoverOld, receipt); n != 1 {
+				t.Errorf("the enrolled session's own subject holds %d copies of receipt %s; want one", n, receipt)
+			}
+		}
+	})
+	t.Run("the successor received no broker receipt", func(t *testing.T) {
+		copiesRequireNone(t, received, handoverNew, receipts...)
+		for _, receipt := range receipts {
+			if n := rig.handedOverCopies(t, handoverNew, receipt); n != 0 {
+				t.Errorf("the successor's own subject holds %d copies of receipt %s; want none", n, receipt)
+			}
+		}
 	})
 }
 

@@ -1,8 +1,7 @@
 kind: Changed
 body: |-
-  Controller model requests omit automatic session answers. Addressed messages, failed-delivery
-  cards, gap notices, and shell results still reach the conversation. Envoy drains startup cards
-  before it starts a turn.
+  Addressed messages, failed-delivery cards, gap notices, and shell results still reach the
+  controller's conversation. Envoy drains startup cards before it starts a turn.
 time: 2026-12-22T07:34:12Z
 custom:
     Issue: INFRA-9487

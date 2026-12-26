@@ -1,8 +1,9 @@
 kind: Changed
 body: |-
   The broker sends a pending request's expiry or denial receipt to the live session that the
-  request's enrollment records, and to no other session. A request whose enrollment records no
-  session gets no receipt, whatever session the request itself names, because the broker cannot
+  request's enrollment records, and to no other session. The listener does not hand these receipts
+  to a replacement session. A request whose enrollment records no session gets no receipt,
+  whatever session the request itself names, because the broker cannot
   say whose request it is; its owner reads the outcome from `GET /v1/requests/{id}`.
 time: 2026-12-25T18:45:30Z
 custom:

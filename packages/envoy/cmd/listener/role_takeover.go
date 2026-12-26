@@ -667,7 +667,7 @@ func takenFrame(data []byte, role, previous string, handover bool) (roleFrame, t
 		return roleFrame{}, takenNone
 	case frame.role != "" && (frame.role == role || handover):
 		return frame, takenRoleCopy
-	case frame.role == "" && handover && messageToSession(frame, previous):
+	case frame.role == "" && handover && messageToSession(frame, previous) && !frame.brokerRequestReceipt():
 		return frame, takenDirectCopy
 	}
 	return roleFrame{}, takenNone
