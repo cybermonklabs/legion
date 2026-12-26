@@ -202,6 +202,24 @@ func (s *Store) ClaimStep(ctx context.Context, token claim.Token) (supervise.Ste
 }
 
 func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error) {
+	var (
+		report supervise.ActivityReport
+		held   bool
+	)
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) (err error) {
+		report, held, err = ClaimActivityTx(ctx, tx, token, generation)
+		return err
+	})
+	if err != nil {
+		return supervise.ActivityReport{}, false, err
+	}
+	return report, held, nil
+}
+
+// ClaimActivityTx is ClaimActivity's read through tx, for a caller whose transaction is already
+// open: the teller of a held refresh names the launch's last report by the same rule the hold was
+// decided by (internal/daemon's launchReport).
+func ClaimActivityTx(ctx context.Context, tx pgx.Tx, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error) {
 	if generation > math.MaxInt64 {
 		return supervise.ActivityReport{}, false, nil
 	}
@@ -210,10 +228,8 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 		report            supervise.ActivityReport
 		kinds             string
 	)
-	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `select activity_at, activity_background, activity_background_since, activity_kinds from claims
-			where token = $1 and generation = $2`, string(token), int64(generation)).Scan(&reportedAt, &report.Background, &since, &kinds)
-	})
+	err := tx.QueryRow(ctx, `select activity_at, activity_background, activity_background_since, activity_kinds from claims
+		where token = $1 and generation = $2`, string(token), int64(generation)).Scan(&reportedAt, &report.Background, &since, &kinds)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.ActivityReport{}, false, nil
 	}

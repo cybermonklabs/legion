@@ -37,9 +37,11 @@ import (
 func newPluginSupervisor(t *testing.T, contract int, relaunchable bool) (*supervisor, *fake.Runtime) {
 	t.Helper()
 	rt := fake.NewRuntime()
+	claims := &outboxClaimStore{}
 	sup := newSupervisor(context.Background(), nil, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
-		Runtime: rt, Conns: fake.NewConns(), Store: &outboxClaimStore{}, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
+		Runtime: rt, Conns: fake.NewConns(), Store: claims, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
+		ClaimActivity:      claims.ClaimActivity,
 		Limits:             supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:           supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract:     contract,
@@ -86,6 +88,7 @@ func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing(t *test
 			Generation: 1, State: supervise.StateReady, Session: "ses_implementer", SessionFile: sessionFiles[implementer],
 			PluginContract: contracts[implementer], Locator: pluginTestLocator(implementer)},
 	)
+	reportsActivity(t, cfg, 1, settledAt(time.Now()), architect, implementer)
 	rt := fake.NewRuntime()
 	rt.RefuseRunningPrevious = true
 	o := fakeRuntime(rt, &built{})
@@ -160,6 +163,7 @@ func TestAStalePluginRelaunchTheLaunchPathRefusesIsRetriedAtTheNextSweep(t *test
 			Generation: 1, State: supervise.StateReady, Session: "ses_architect", SessionFile: filepath.Join(cfg.StateDir, "architect.jsonl"),
 			PluginContract: api.DaemonAPIVersion(), Locator: pluginTestLocator(current)},
 	)
+	reportsActivity(t, cfg, 1, settledAt(time.Now()), stale)
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
 	o.orphanSweep = 20 * time.Millisecond
@@ -244,6 +248,7 @@ func TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot(t *testing.T) {
 			Generation: 1, State: supervise.StateReady, Session: "ses_implementer", SessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl"),
 			PluginContract: 0, Locator: pluginTestLocator(stale)},
 	)
+	reportsActivity(t, cfg, 1, settledAt(time.Now()), stale)
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
 	logs := &syncBuffer{}
@@ -322,7 +327,7 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 		}
 	}
 	claims := []supervise.Claim{
-		inRound(live, claim.RoleImplementer, supervise.StateIdle, pluginTestLocator(live)),
+		reportedSettled(t, sup, inRound(live, claim.RoleImplementer, supervise.StateIdle, pluginTestLocator(live)))[0],
 		inRound(suspended, claim.RoleTester, supervise.StateSuspended, nil),
 	}
 	passed := make(chan struct{})

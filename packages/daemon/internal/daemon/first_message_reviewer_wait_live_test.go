@@ -45,7 +45,7 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 			}
 		}
 		r.await("the reviewer's claim created and waiting", 3*time.Minute, func() bool {
-			view, found := r.heldClaim(reviewer)
+			view, found := r.d.heldClaim(reviewer)
 			return found && view.State == string(supervise.StateLaunching) &&
 				strings.Contains(view.LastStartFailure, "no pull request is recorded")
 		})
@@ -83,7 +83,7 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.await("the second reviewer's claim waiting", 3*time.Minute, func() bool {
-			view, found := r.heldClaim(reviewer2)
+			view, found := r.d.heldClaim(reviewer2)
 			return found && view.State == string(supervise.StateLaunching) &&
 				strings.Contains(view.LastStartFailure, "no pull request is recorded")
 		})

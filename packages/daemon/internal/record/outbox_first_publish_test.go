@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestARowKeepsItsFirstPublishUntilItIsGone(t *testing.T) {
@@ -91,4 +93,82 @@ func TestARowKeepsItsFirstPublishUntilItIsGone(t *testing.T) {
 	if _, err := keep(last.LeaseToken, first); !errors.Is(err, ErrOutboxLeaseLost) {
 		t.Fatalf("a keep for a row that is gone = %v, want ErrOutboxLeaseLost", err)
 	}
+}
+
+func TestRecordedRoleNoticeAcceptanceStaysUnderItsLeaseUntilSettlement(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, records := migratedStore(t), NewStore()
+	now := time.Now().UTC()
+	var row OutboxRow
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		queued, err := NewOutboxRow("LEGION-301", Notice{Kind: RefreshHeldNotice, Role: "implementer", Reason: "Background work runs.", HeldSince: &now}, now)
+		must(t, err)
+		id, err := records.EnqueueID(ctx, tx, queued)
+		must(t, err)
+		var ok bool
+		row, ok, err = records.ClaimRow(ctx, tx, id, now, time.Minute)
+		must(t, err)
+		if !ok {
+			t.Fatal("the queued notice was not claimed")
+		}
+		_, err = records.KeepFirstPublish(ctx, tx, id, row.LeaseToken, FirstPublish{Message: "held refresh", Payload: `{}`, DedupeKey: OutboxKey(id)})
+		must(t, err)
+		return nil
+	}); err != nil {
+		t.Fatalf("queue and lease the notice: %v", err)
+	}
+	decision, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+	must(t, err)
+	defer func() { _ = decision.Rollback(ctx) }()
+	taken, err := RoleNoticeAccepted(ctx, decision, row)
+	must(t, err)
+	if taken {
+		t.Fatal("an unsent notice was recorded accepted")
+	}
+	accepting := make(chan int32, 1)
+	accepted := make(chan error, 1)
+	go func() {
+		tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+		if err != nil {
+			accepted <- err
+			return
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		accepting <- int32(tx.Conn().PgConn().PID())
+		fresh, err := AcceptRoleNotice(ctx, tx, row)
+		if err == nil && !fresh {
+			err = errors.New("the first acceptance was not recorded")
+		}
+		if err == nil {
+			err = tx.Commit(ctx)
+		}
+		accepted <- err
+	}()
+	acceptancePID := testwait.Receive(t, "the acceptance backend", accepting)
+	testwait.Eventually(t, "the receipt to wait for the fallback decision's row lock", func() bool {
+		var waits bool
+		err := st.Pool().QueryRow(ctx, `select exists(select 1 from pg_stat_activity
+			where datname = current_database() and pid = $2 and $1 = any(pg_blocking_pids(pid)))`,
+			int32(decision.Conn().PgConn().PID()), acceptancePID).Scan(&waits)
+		return err == nil && waits
+	})
+	must(t, decision.Commit(ctx))
+	must(t, testwait.Receive(t, "the recorded acceptance after the decision commits", accepted))
+	inTx(t, st, func(tx pgx.Tx) {
+		taken, err := RoleNoticeAccepted(ctx, tx, row)
+		must(t, err)
+		if !taken {
+			t.Fatal("the next decision ignored the committed receipt")
+		}
+		stale := row
+		stale.LeaseToken = "another-lease"
+		if _, err := RoleNoticeAccepted(ctx, tx, stale); !errors.Is(err, ErrOutboxLeaseLost) {
+			t.Fatalf("read under another lease = %v, want ErrOutboxLeaseLost", err)
+		}
+		must(t, records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken))
+		if _, err := RoleNoticeAccepted(ctx, tx, row); !errors.Is(err, ErrOutboxLeaseLost) {
+			t.Fatalf("read after settlement = %v, want ErrOutboxLeaseLost", err)
+		}
+	})
 }

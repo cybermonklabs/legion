@@ -713,6 +713,22 @@ func (s *memStore) ClaimActivity(_ context.Context, token claim.Token, generatio
 		Kinds: slices.Clone(c.ActivityKinds)}, true, nil
 }
 
+// PutClaimActivity is the store's write of a session's activity report
+// (store.Store.PutClaimActivity), which the machine makes for the report of a claim whose plugin
+// is stale (RequestActivity, Deps.PutClaimActivity): it writes through reportActivity's rules and
+// answers whether the store holds the claim at that launch, or the error a test injected
+// (fail("PutClaimActivity")).
+func (s *memStore) PutClaimActivity(_ context.Context, token claim.Token, generation uint64, activity claim.SessionActivity) (bool, error) {
+	s.mu.Lock()
+	err := s.failures["PutClaimActivity"]
+	s.mu.Unlock()
+	if err != nil {
+		return false, err
+	}
+	return s.reportActivity(token, generation, ActivityReport{At: activity.At, Background: activity.BackgroundWork.Running,
+		Kinds: slices.Clone(activity.BackgroundWork.Kinds)}), nil
+}
+
 func (s *memStore) step(token claim.Token) StepRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1053,12 +1069,13 @@ func newBareHarness(t *testing.T) *harness {
 	}
 	h.rt.Now = h.clock.Now
 	h.deps = Deps{
-		Runtime:       h.rt,
-		Conns:         h.conns,
-		Store:         h.store,
-		ClaimActivity: h.store.ClaimActivity,
-		Specs:         h.specs,
-		Clock:         h.clock,
+		Runtime:          h.rt,
+		Conns:            h.conns,
+		Store:            h.store,
+		ClaimActivity:    h.store.ClaimActivity,
+		Specs:            h.specs,
+		Clock:            h.clock,
+		PutClaimActivity: h.store.PutClaimActivity,
 		Log: slog.New(logRecorder{
 			Handler: slog.NewTextHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}),
 			records: h.records,

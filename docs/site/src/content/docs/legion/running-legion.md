@@ -2581,8 +2581,14 @@ Closing the terminal leaves the project without one, and the daemon logs
   The lane holds at most one minute of the pacing at a time, so its `plugin-refresh` wakes are the
   share of that count the pacing holds now, not a second number beside it: a claim keeps its place
   in the count until the wake it is reserved for has run.
+  A worker whose relaunch waits for its turn, or for the background work its process reported,
+  to end holds no such wake: it stays in the count, and in the lane's stale set, until its
+  relaunch runs, so the count can stand above the wakes for as long as that work runs.
+  The daemon's log names why such a claim waits ([A tree does not move after a
+  restart](/legion/legion/troubleshooting/#a-tree-does-not-move-after-a-restart)).
   It is 0 whenever no session is on an earlier plugin, which is every moment but the minutes
-  after a boot onto a new plugin contract.
+  after a boot onto a new plugin contract, and longer where a held worker's reported work runs
+  longer.
 
   The `consumer` lines are the lag of the daemon's durable consumers on the
   `ENVOY_NOTIFICATIONS` stream: `legion-go-<project>-dispatch` (Dispatch's issue events),
@@ -2726,11 +2732,38 @@ Closing the terminal leaves the project without one, and the daemon logs
 The daemon sends alerts to the people who run the deployment, not to the project's controller.
 A failed watched run has the key `run/<owner>/<repo>/<run id>/<attempt>` of the first failed run
 of its workflow within 15 minutes, which may be the run itself. Each `claim-write-refused`,
-`session-store-fault`, `worker-stalled`, or `stall-stopped` notice has the key
-`outbox/<row id>/<created_at>`: the id and the created_at of its outbox row, in integer
+`session-store-fault`, `worker-stalled`, `stall-stopped`, or `refresh-held-alert` notice has the
+key `outbox/<row id>/<created_at>`: the id and the created_at of its outbox row, in integer
 microseconds since the epoch. A store made afresh, restored or cloned counts its row ids on from a
 number the old store used, and the created_at gives each of its alerts a line of its own on the
 same day.
+
+A `refresh-held-alert` tells of a stale-plugin refresh held past `worker_background_hours` whose
+telling its owner architect cannot take: the telling's delivery to that architect ends
+undelivered, or waits because the architect's claim is suspended other than by the idle release,
+in a tree that does not linger.
+A tree root's architect that its own exit suspended is such an owner too: the delivery can start it
+again, where a wake reaches its issue and no pause or queued start holds it, and it then takes its
+own copy as well, but that start can be refused or not come.
+At each such ending the daemon writes the telling on the held role's issue as a Dispatch comment,
+and queues one alert.
+The project's controller gets no copy.
+Where the architect's claim is suspended, the architect's own copy keeps waiting and reaches the
+architect when its claim resumes.
+The alert's `role` is the held role, its `issue` the held role's issue, and its detail the time
+the hold began, in RFC 3339.
+Its `text`, like the comment, holds the telling, then why the owner architect did not take it,
+then the operator's commands that end the hold: `legion claims suspend --claim <claim>` then
+`legion claims resume --claim <claim>`, and `legion claims stop --claim <claim>`.
+Neither names a stop for a tree's root architect, since the daemon refuses that stop.
+For a role held on an issue of another project, the daemon writes no comment and queues the alert
+alone, under its own project key: the alert's `issue` is that key, and its detail is the time the
+hold began, then the held issue (`<time>, issue <held issue>`).
+The comment and the alert do not wait for each other.
+A daemon without the workflow (no `dispatch_url`) queues no alert: it writes each telling once as
+a line of its log, with the operator's commands as the acts that end the hold.
+Read the comment on the held role's issue, or the alert's `text` where no comment is written, and
+end the hold with the operator's commands it names.
 
 A `terminal-fact-failed` alert is a claim's ready or failure that the daemon could not apply, and a
 `launch-fact-failed` alert is a claim's launch fact that it could not apply, live or in the boot's
@@ -2776,7 +2809,9 @@ line's text, `Legion daemon of <KEY>: ` and the summary; `url`, the alert's own 
 one (a failed watched run's GitHub URL), else this part of this page; `program`,
 `Legion daemon of <KEY>`; `key`, `legion/<KEY>/<alert key>`; `state`, `firing`; `summary`,
 `<kind> on <issue>`, then `, role <role>` where the alert names a role, then `: <detail>` where
-named (such as `<owner>/<repo>/<file>` for a watched workflow); and `instructions`, the whole text.
+named (such as `<owner>/<repo>/<file>` for a watched workflow, or the time the hold began for a
+`refresh-held-alert`, with the held issue where it is another project's); and `instructions`, the
+whole text.
 The line names the alert's subject and link; read the whole text in the alert line of the daemon's
 log.
 
@@ -2787,7 +2822,10 @@ that is not a topic's full name stops the daemon at boot, naming the variable;
 to it: a notice's outbox row stays for its backoff, and a watched run's message is delivered again
 until the intake gives it up and tells the controller
 ([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
-With the variable unset, alerts reach no one and never the controller.
+With the variable unset, alerts reach no one and never the controller, and a `refresh-held-alert`
+reaches only the operator who reads its alert line in the daemon's log: that line is then the
+deployment's telling of the held refresh, and the comment on the held role's issue is still
+written.
 Each alert line is followed by an ERROR line, `legion alert has no recipient: no alert topic is set`,
 naming the alert and the variable.
 The notice's outbox row ends, or the watched run's message is acknowledged, rather than tried again.

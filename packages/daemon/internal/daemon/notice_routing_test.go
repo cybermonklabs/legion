@@ -18,14 +18,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/wait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 type holderPublisher struct {
@@ -649,10 +647,7 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 				t.Fatalf("no machine supervises %s", token)
 			}
 			if tc.startQueued {
-				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", record.SuperviseRequest{
-					Op: "start", Tree: "LEGION-1", Role: claim.RoleArchitect, Generation: 1, WakeKind: pods.WakeRoleMessage, WakeDetail: string(token),
-					Task: workflow.WakeTask(pods.WakeRoleMessage, string(token), workflow.StoppedByExit), ExitWake: true,
-				}, clock.Add(time.Hour)))
+				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", exitWakeStart("LEGION-1", claim.RoleArchitect, token), clock.Add(time.Hour)))
 				err := runner.wakeForDelivery(context.Background(), token, "a notice of LEGION-2", 0)
 				if at, until := wait.UntilAt(err); !until || !at.Equal(clock.Add(deliveryWakeInRelease)) || !wait.OnlyRoutine(err) ||
 					!strings.Contains(err.Error(), "waits for the start queued for LEGION-1's architect") {

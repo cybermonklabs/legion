@@ -23,6 +23,7 @@ func TestAStaleClaimHoldsItsTaskUntilItsReplacementRegistersOnThisDaemonsContrac
 			p, next)
 	}
 
+	h.reportActivity()
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep", Credit: h.m.deps.RefreshGate.Admit()})
 	waiting := h.wantWaitingWake(WakePluginRefresh)
 	h.advance(waiting.At.Sub(h.clock.Now()))
@@ -38,12 +39,11 @@ func TestAStaleClaimHoldsItsTaskUntilItsReplacementRegistersOnThisDaemonsContrac
 	if got := h.claim(); got.PluginContract != refreshContract {
 		t.Fatalf("the relaunched claim records contract %d, want this daemon's %d", got.PluginContract, refreshContract)
 	}
-	ended := h.claim().EndedWork
-	if ended.Cause != endStalePlugin || ended.Reported || !ended.Tells() {
-		t.Fatalf("the relaunch recorded %+v, want an untold, unreported end of the stale plugin's process", ended)
+	if ended := h.claim().EndedWork; ended.Cause != "" {
+		t.Fatalf("the relaunch recorded %+v, want nothing: the process it replaced ended no work", ended)
 	}
-	if got, want := h.wantPrompts(sent + 1)[sent], relaunchSentence(ended, true)+"\n\n"+next; got.Message != want {
-		t.Fatalf("the prompt after the relaunch is %+v, want the task %q behind the relaunch's sentence, to the process this daemon serves", got, want)
+	if got := h.wantPrompts(sent + 1)[sent]; got.Message != next {
+		t.Fatalf("the prompt after the relaunch is %+v, want the task %q alone, to the process this daemon serves", got, next)
 	}
 }
 

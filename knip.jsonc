@@ -35,6 +35,8 @@
         "e2e/owner-steps-client.ts",
         "e2e/plan-pointer-drive.ts",
         "e2e/verification-results.ts",
+        "e2e/stale-plugin-background-host.ts",
+        "e2e/lib/stale-plugin-background-host-stub.ts",
         "e2e/claude-bridge-stop.ts",
         "e2e/claude-bridge-stop-probe.ts",
         "e2e/issue-create-receiver.ts",

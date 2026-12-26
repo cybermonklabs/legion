@@ -61,6 +61,7 @@ func TestAnOldPluginsRetroCompletesWithNoRatingAcrossTheDeploy(t *testing.T) {
 		t.Fatalf("the booted daemon reads %s at plugin contract %d, want %d: this case proves nothing", implementer.token, got, old)
 	}
 
+	putActivity(t, r.st, implementer.token, r.d.claim(implementer.token).Generation)
 	r.finish(implementer, "", r.retroCompletion(nil), phase.Merging)
 	r.awaitLaunch(implementer.token)
 	r.merge()

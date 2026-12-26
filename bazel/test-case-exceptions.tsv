@@ -2268,7 +2268,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/api:api_test	go	["TestSpawnRefusesARequestItCannotName"]	300	-
 //packages/daemon/internal/api:api_test	go	["TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld"]	300	["//packages/daemon/internal/api:api_test_shard_10","go",["TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld"]]
 //packages/daemon/internal/api:api_test	go	["TestStaleClaimIsRefusedOnHandoffComplete"]	300	["//packages/daemon/internal/api:api_test_shard_9","go",["TestStaleClaimIsRefusedOnHandoffComplete"]]
-//packages/daemon/internal/api:api_test	go	["TestStaleClaimIsRefusedOnReadyAndGrantsAndLogsAWarn"]	300	["//packages/daemon/internal/api:api_test_shard_8","go",["TestStaleClaimIsRefusedOnReadyAndGrantsAndLogsAWarn"]]
 //packages/daemon/internal/api:api_test	go	["TestStartWaitViewUnmarshalsABareRole"]	300	["//packages/daemon/internal/api:api_test_shard_8","go",["TestStartWaitViewUnmarshalsABareRole"]]
 //packages/daemon/internal/api:api_test	go	["TestStartedByReleaseIsAFirstPhaseTheReleaseBegan"]	300	["//packages/daemon/internal/api:api_test_shard_4","go",["TestStartedByReleaseIsAFirstPhaseTheReleaseBegan"]]
 //packages/daemon/internal/api:api_test	go	["TestStateNarrowedRepositoriesGolden"]	300	["//packages/daemon/internal/api:api_test_shard_4","go",["TestStateNarrowedRepositoriesGolden"]]
@@ -2446,7 +2445,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/api:api_test	go	["TestTwoReviewSubmissionsInOneSecondKeepTheirOwnDecisions"]	300	["//packages/daemon/internal/api:api_test_shard_10","go",["TestTwoReviewSubmissionsInOneSecondKeepTheirOwnDecisions"]]
 //packages/daemon/internal/api:api_test	go	["TestUndecodableGrantsBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne"]	300	["//packages/daemon/internal/api:api_test_shard_11","go",["TestUndecodableGrantsBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne"]]
 //packages/daemon/internal/api:api_test	go	["TestUndecodableHandoffCompleteBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne"]	300	-
-//packages/daemon/internal/api:api_test	go	["TestUndecodableReadyBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne"]	300	["//packages/daemon/internal/api:api_test_shard_12","go",["TestUndecodableReadyBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne"]]
 //packages/daemon/internal/api:api_test	go	["TestUndecodableRegisterBodyReachesRegistration"]	300	["//packages/daemon/internal/api:api_test_shard_2","go",["TestUndecodableRegisterBodyReachesRegistration"]]
 //packages/daemon/internal/api:api_test	go	["TestUnknownPathIsARefusedRoute"]	300	["//packages/daemon/internal/api:api_test_shard_3","go",["TestUnknownPathIsARefusedRoute"]]
 //packages/daemon/internal/api:api_test	go	["TestUnrelaunchableDaemonRefusesNoCallForAStaleClaim"]	300	["//packages/daemon/internal/api:api_test_shard_5","go",["TestUnrelaunchableDaemonRefusesNoCallForAStaleClaim"]]
@@ -9458,9 +9456,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestARelaunchRecordsAReportOlderThanABusyAnswersTurnAsNoReport"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARelaunchRecordsAReportOlderThanATurnTheAgentSaysItIsInAsNoReport"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARelaunchRecordsAReportOlderThanTheCutTurnAsNoReport"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestARelaunchRecordsAStalePluginRelaunch"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARelaunchRecordsASuspension"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestARelaunchRecordsAndDoesNotWait"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARelaunchRecordsAtAParkedWakesTurn"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARelaunchRecordsEveryLetGoKindInEveryClaimState"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARelaunchRecordsNoReportOfAnEarlierLaunch"]	300	-

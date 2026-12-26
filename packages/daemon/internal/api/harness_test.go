@@ -92,6 +92,11 @@ type testSupervisor struct {
 	onRelease                   func()
 }
 
+type raisedRefresh struct {
+	token   claim.Token
+	trigger string
+}
+
 func (s *testSupervisor) noteRead(format string, args ...any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -250,6 +255,7 @@ type harness struct {
 	handoffs           *statusRecorder
 	completions        workflowcore.CompletionRunner
 	serverLog          *lockedLog
+	raised             *[]raisedRefresh
 }
 
 type lockedLog struct {
@@ -317,6 +323,7 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 	roleHolders, roleHoldersErr := &[]supervise.Claim{}, new(error)
 	rounds := &PodUpdateRounds{}
 	serverLog := &lockedLog{}
+	raised := &[]raisedRefresh{}
 	h := &harness{
 		t: t, ctx: ctx, store: st, runtime: rt, conns: conns, tokens: tokens, supervisor: sup,
 		readied:            readied,
@@ -326,6 +333,7 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 		roleHoldersErr:     roleHoldersErr,
 		podUpdateRounds:    rounds,
 		serverLog:          serverLog,
+		raised:             raised,
 	}
 	server := NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
@@ -336,6 +344,9 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 		ClaimReady:         func(c supervise.Claim) { *readied = append(*readied, c) },
 		PromptAgents:       testPromptAgents,
 		PodUpdateRounds:    func() PodUpdateRounds { return *rounds },
+		RaiseStaleRefresh: func(_ context.Context, token claim.Token, trigger string) {
+			*raised = append(*raised, raisedRefresh{token: token, trigger: trigger})
+		},
 		CapabilityReported: func(ctx context.Context, _ supervise.Claim, report capabilities.Report) {
 			*reported = append(*reported, report)
 			*reportedContextErr = append(*reportedContextErr, ctx.Err())

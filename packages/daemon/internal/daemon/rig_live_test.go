@@ -557,8 +557,8 @@ func (r *rig) noticesFor(session, kind string) []rigNotice {
 	return notices
 }
 
-func (r *rig) heldClaim(token claim.Token) (api.OperatorClaim, bool) {
-	for _, held := range r.d.claims() {
+func (d *daemon) heldClaim(token claim.Token) (api.OperatorClaim, bool) {
+	for _, held := range d.claims() {
 		if held.Token == token {
 			return held, true
 		}
