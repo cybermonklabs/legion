@@ -313,7 +313,7 @@ func TestTheEntrySweepAppliesNoFactForARolePastThePhaseItsIssueStandsIn(t *testi
 	}
 	seedEntryRun(t, pool, member.Key, claim.RoleImplementer, record.RunEntry{Entry: 3,
 		Task: "Implement the member. Issue: " + member.Key + ". Phase: implementing."}, time.Time{})
-	held(implementer, claim.RoleImplementer, supervise.StateRetired, 1)
+	held(implementer, claim.RoleImplementer, supervise.StateQueued, 1)
 	held(tester, claim.RoleTester, supervise.StateIdle, entry)
 	testerEntry(entry)
 

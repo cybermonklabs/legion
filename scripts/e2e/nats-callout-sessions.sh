@@ -429,7 +429,7 @@ else
   printf '%s\n' '{"type":"get_state","id":"ncs-state"}' >&"$omp_fd"
   rpc_state() {
     [ -f "$omp_home/rpc.log" ] &&
-      jq -ecnR 'first(inputs | fromjson? | select(.type == "response" and .id == "ncs-state"))' "$omp_home/rpc.log"
+      jq -ecnR 'first(inputs | fromjson? | objects | select(.type == "response" and .id == "ncs-state"))' "$omp_home/rpc.log"
   }
   wait_for 120 rpc_state >/dev/null || refuse "Oh My Pi did not answer get_state: $(tail -n 10 "$omp_home/stderr.log")"
   state=$(rpc_state)
@@ -503,7 +503,7 @@ readonly omp_entry_text='def text: if type == "string" then . else (map(.text? /
     or (.type == "message" and .message.role == "user")) | (.content // .message.content | text)'
 # shellcheck disable=SC2016 # jq's variables, not the shell's
 readonly claude_entries='def text: if type == "string" then . else (map(select(.type? == "text") | .text) | join("\n")) end;
-  inputs | fromjson? | select(.type == "user" and (.isMeta | not) and .message.role == "user") | (.message.content | text)'
+  inputs | fromjson? | objects | select(.type == "user" and (.isMeta | not) and .message.role == "user") | (.message.content | text)'
 claude_transcript() {
   local file
   for file in "$claude_home/config/projects"/*/"$claude_session.jsonl"; do
@@ -514,7 +514,7 @@ claude_transcript() {
 omp_requests=0
 omp_entries_error=$scratch/omp-entries-error
 omp_answer() {
-  jq -ecnR --arg id "$1" 'first(inputs | fromjson? | select(.type == "response" and .id == $id))' \
+  jq -ecnR --arg id "$1" 'first(inputs | fromjson? | objects | select(.type == "response" and .id == $id))' \
     "$omp_home/rpc.log"
 }
 omp_entries() {

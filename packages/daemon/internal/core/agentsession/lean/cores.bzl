@@ -202,8 +202,8 @@ def _lean_link_impl(ctx):
     include = _toolchain_file(files, "/include/lean/lean.h").dirname[:-len("/lean")]
     headers = [f for f in files if f.path.startswith(include + "/lean/")]
     group = [ctx.file.archive] + [_toolchain_file(files, "/lib/lean/" + name) for name in ["libInit.a", "libleanrt.a"]]
-    runtime = [_toolchain_file(files, "/lib/" + name) for name in ["libc++.a", "libc++abi.a", "libgmp.a", "libuv.a"]]
-    glibc = [_toolchain_file(files, "/lib/glibc/" + name) for name in ["libpthread.so", "librt.so"]]
+    runtime = [_toolchain_file(files, "/lib/" + name) for name in ["libc++.a", "libc++abi.a", "libunwind.a", "libgmp.a", "libuv.a"]]
+    glibc = [_toolchain_file(files, "/lib/glibc/" + name) for name in ["libpthread.so", "libdl.so", "librt.so"]]
     autolink = []
     for source in glibc:
         lib = ctx.actions.declare_file(ctx.label.name + "_autolink/" + source.basename)

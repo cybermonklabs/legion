@@ -17,8 +17,6 @@ var ErrCompactNotEnded = errors.New("the compaction ended and the claim could no
 
 var ErrCompactProcessGone = errors.New("the claim lost its process while its session was being compacted, so it was not given back and the task it owes was not sent")
 
-var ErrCompactSuspended = errors.New("a suspension held over the claim ended its compaction, so the claim was not given back and the task it owes was not sent")
-
 type compacting struct {
 	conn       runtime.Conn
 	generation uint64
@@ -52,9 +50,6 @@ func (m *Machine) Compact(ctx context.Context, customInstructions string) error 
 	if err != nil {
 		m.log.Warn("supervise: the compaction whose claim the end did not give back was itself refused or unanswered",
 			"generation", run.generation, "error", err)
-	}
-	if errors.Is(endErr, ErrCompactSuspended) {
-		return ErrCompactSuspended
 	}
 	if errors.Is(endErr, ErrCompactProcessGone) {
 		return ErrCompactProcessGone
@@ -94,7 +89,6 @@ func (m *Machine) returnDroppedCompaction(ctx context.Context, kind runtime.Obse
 		return nil
 	}
 	if outsideHandle {
-		m.dropEndedPauseHold()
 		if err := m.settle(ctx); err != nil {
 			return err
 		}
@@ -104,9 +98,6 @@ func (m *Machine) returnDroppedCompaction(ctx context.Context, kind runtime.Obse
 	}
 	m.lostCompaction = nil
 	err := m.compactionOver(ctx, *lost, *lost.ended)
-	if errors.Is(err, ErrCompactSuspended) {
-		err = nil
-	}
 	if outsideHandle && m.refusal == nil {
 		err = errors.Join(err, m.settle(ctx))
 	}
@@ -120,10 +111,6 @@ func compactStart(m *Machine, ctx context.Context, _ Event) error {
 	}
 	if m.launchWaits() {
 		return errors.New("a launch waits its turn to replace the claim's process, so nothing is asked of its session")
-	}
-	if m.held != nil {
-		return &RefusedError{State: m.claim.State, Request: "compact",
-			Reason: "a suspension is held over the claim, so nothing is asked of a session that hold may stop"}
 	}
 	if err := m.holdRecorded(ctx, m.claim.Session, m.claim.SessionFile); err != nil {
 		if errors.Is(err, errHoldUnanswered) {
@@ -169,23 +156,7 @@ func (m *Machine) compactionOver(ctx context.Context, run compacting, ended Comp
 	m.log.Info("supervise: the compaction of the claim's session is over", "compacted", ended.Compacted,
 		"providerErrorRun", m.claim.ProviderErrorRun, "inTurn", run.inTurn)
 	if run.inTurn {
-		if err := m.persist(ctx); err != nil {
-			return err
-		}
-		if m.held != nil {
-			return ErrCompactSuspended
-		}
-		return nil
-	}
-	if m.held != nil {
-		if err := m.suspendHeldAtEnd(ctx, run.back); err != nil {
-			if m.held == nil {
-				return err
-			}
-			m.claim.State = run.back
-			return errors.Join(err, m.persist(ctx))
-		}
-		return ErrCompactSuspended
+		return m.persist(ctx)
 	}
 	if p := m.claim.Pending; p != nil && p.ConfirmedAt.IsZero() && m.outstandingPrompt(p.ID) && !m.processGone {
 		m.disarm(TimerTurn)

@@ -211,7 +211,7 @@ func TestAnIssuePodHasASlotForEachUnretiredClaimItsPlanNoLongerSteps(t *testing.
 		supervise.Claim{Token: secondImplementer, Project: testProject, Tree: testTree, Issue: testTree,
 			Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: 3},
 		supervise.Claim{Token: secondReviewer, Project: testProject, Tree: testTree, Issue: testTree,
-			Role: claim.RoleReviewer, State: supervise.StateRetired, Generation: 12})
+			Role: claim.RoleReviewer, State: supervise.StateQueued, Over: true, Generation: 12})
 	g.store.mu.Unlock()
 	loc := g.spawn(testSpec(t, rootToken, claim.RoleArchitect, testTree))
 	pod := g.pod(loc.Sandbox.Name)

@@ -19,6 +19,8 @@ import (
 
 const doneByChecksVersion = 20261201223437
 
+const podReleasesIssueSuspendingVersion = 20261205224500
+
 const doneByChecksRelease = "the release that closes an issue when its checks pass"
 
 func doneByChecksWayBack(t *testing.T) (blockA, blockB string) {

@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 var mergedHeadWork = runtime.WorkspaceWork{Head: snapshotHead, Commits: []string{snapshotHead}, Count: 1}
@@ -154,57 +153,9 @@ func TestAFailedReadOfTheMergedHeadsReadsThePodAsUnread(t *testing.T) {
 	})
 }
 
-func TestAPostPauseRoundKeepsAnUnusedDiskBelowTheMergedHeadsEntryWhoseReadFindsWork(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		work     runtime.WorkspaceWork
-		replaced int
-	}{
-		{name: "the read of every head answers the merged head as work", work: mergedHeadWork},
-		{name: "control: the disk is clean", work: roundClean, replaced: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: madeAt(api.DaemonAPIWorkspaceMergedHeads() - 1)}},
-				readyWorker(claim.RoleArchitect))
-			recordMergeSnapshot(t, rig.pool, rig.records, podUpdateIssue, 7, snapshotHead)
-			rig.tick()
-			if c := rig.awaitRound(claim.RoleArchitect, podUpdateRound); c.UpdateReasons != mergedHeadsRound() {
-				t.Fatalf("the round records reasons %q, want %q", c.UpdateReasons, mergedHeadsRound())
-			}
-			pause := openLegionPause(t, rig.pool, rig.clock.Now())
-			holdLegionPod(t, rig.st, pause, podUpdateIssue, rig.clock.Now())
-			rig.suspendBy(claim.RoleArchitect, supervise.SuspendedByReleased)
-			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-			rig.clock.advance(2 * podUpdateGrace)
-			rig.tick()
-			endLegionPause(t, rig.pool, pause, rig.clock.Now())
-			rig.rt.ScriptWorkspaceWork(podUpdateIssue, tc.work)
-			rig.awaitSwept(claim.RoleArchitect, "the post-pause round to read its disk and end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-
-			calls := rig.rt.CallsOf("PodWorkspaceWork")
-			if len(calls) == 0 {
-				t.Fatal("the round ended without a read through the pod's launcher")
-			}
-			for _, call := range calls {
-				if !call.AllHeads || !slices.Equal(call.MergedHeads, []string{snapshotHead}) {
-					t.Fatalf("the round's launcher reads = %+v, want each an all-head read sent the merged head %s", calls, snapshotHead)
-				}
-			}
-			if got := len(rig.rt.CallsOf("ReplaceIssuePod")); got != tc.replaced {
-				t.Fatalf("replaced the issue pod %d times, want %d", got, tc.replaced)
-			}
-			if kept := strings.Contains(rig.logs.String(), "post_pause_round_keep"); kept != (tc.replaced == 0) {
-				t.Fatalf("the post-pause keep's cause is on the log %t, want %t: %s", kept, tc.replaced == 0, rig.logs.String())
-			}
-		})
-	}
-}
-
 func TestABootReadingByIssueGivesAPodBelowTheMergedHeadsEntryItsKind(t *testing.T) {
 	t.Parallel()
-	member := suspendedRole(claim.RoleImplementer, supervise.SuspendedByOperator)
+	member := queuedRole(claim.RoleImplementer)
 	member.round, member.reasons = podUpdateRound, imageDrift
 	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: madeAt(api.DaemonAPIWorkspaceMergedHeads() - 1)}}, member)
 	recordMergeSnapshot(t, rig.pool, rig.records, podUpdateIssue, 7, snapshotHead)
@@ -220,7 +171,7 @@ func TestABootReadingByIssueGivesAPodBelowTheMergedHeadsEntryItsKind(t *testing.
 
 func TestABootReadingByIssueGivesNoMergedHeadsKindWhereTheRecordNamesNone(t *testing.T) {
 	t.Parallel()
-	member := suspendedRole(claim.RoleImplementer, supervise.SuspendedByOperator)
+	member := queuedRole(claim.RoleImplementer)
 	member.round, member.reasons = podUpdateRound, imageDrift
 	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: madeAt(api.DaemonAPIWorkspaceMergedHeads() - 1)}}, member)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)

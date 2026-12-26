@@ -440,7 +440,7 @@ func (r *Runtime) displacedObservation(loc runtime.Locator) runtime.Observation 
 	}
 }
 
-func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
+func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 	return r.stop(ctx, loc)
 }
 

@@ -351,20 +351,20 @@ func (h *memoryHarness) readOwed(t *testing.T) owedBeforeStart {
 
 func (h *memoryHarness) drainBeforeStart(t *testing.T, port string) {
 	t.Helper()
-	documents, items, itemBlocks, texts := h.drainOwed(t, "http://127.0.0.1:"+port)
+	documents, items, itemBlocks, texts := h.drainOwed(t, "http://127.0.0.1:"+port, nil)
 	t.Logf("block index before start (%s): indexed %d documents, %d items, %d item blocks, %d texts; owed %d",
 		t.Name(), documents, items, itemBlocks, texts, 0)
 }
 
-func (h *memoryHarness) drainAfterSnapshotBuild(t *testing.T, origin string) {
+func (h *memoryHarness) drainAfterSnapshotBuild(t *testing.T, origin string, documentIndexSlot chan struct{}) {
 	t.Helper()
 	began := time.Now()
-	documents, items, itemBlocks, texts := h.drainOwed(t, origin)
+	documents, items, itemBlocks, texts := h.drainOwed(t, origin, documentIndexSlot)
 	t.Logf("block index after a snapshot build (%s): indexed %d documents, %d items, %d item blocks, %d texts in %s",
 		t.Name(), documents, items, itemBlocks, texts, time.Since(began))
 }
 
-func (h *memoryHarness) drainOwed(t *testing.T, origin string) (documents, items, itemBlocks, texts int) {
+func (h *memoryHarness) drainOwed(t *testing.T, origin string, documentIndexSlot chan struct{}) (documents, items, itemBlocks, texts int) {
 	t.Helper()
 	owed := h.readOwed(t)
 	if owed.settlements+owed.documents+owed.items+owed.itemBlocks+owed.texts == 0 {
@@ -376,7 +376,10 @@ func (h *memoryHarness) drainOwed(t *testing.T, origin string) (documents, items
 		h.settleOwed(t, service)
 	}
 	if owed.documents+owed.items+owed.itemBlocks+owed.texts > 0 {
-		documents, items, itemBlocks, texts = h.writeOwedBlockIndex(t, service)
+		if owed.documents == 0 {
+			documentIndexSlot = nil
+		}
+		documents, items, itemBlocks, texts = h.writeOwedBlockIndex(t, service, documentIndexSlot)
 	}
 	left := h.readOwed(t)
 	remaining := left.settlements + left.documents + left.items + left.itemBlocks + left.texts
@@ -446,10 +449,21 @@ func (h *memoryHarness) pendingSettlements(t *testing.T) []string {
 	return pending
 }
 
-func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service) (documents, items, itemBlocks, texts int) {
+func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service, documentIndexSlot chan struct{}) (documents, items, itemBlocks, texts int) {
 	t.Helper()
-	ctx := context.Background()
 	deadline := time.Now().Add(120 * time.Second)
+	ctx := context.Background()
+	if documentIndexSlot != nil {
+		queued := time.Now()
+		testwait.Receive(t, "the owed document block index slot", documentIndexSlot)
+		ctx = testwait.Context(t)
+		began := time.Now()
+		defer func() {
+			t.Logf("owed document block index ended after %s", time.Since(began))
+			documentIndexSlot <- struct{}{}
+		}()
+		t.Logf("owed document block index started after %s waiting for the slot", began.Sub(queued))
+	}
 	var cursors docs.BlockIndexCursors
 	liveAheadTicks := 0
 	for {
@@ -470,14 +484,14 @@ func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service)
 			liveAheadTicks++
 			if liveAheadTicks > 1 {
 				t.Fatalf("the block index is owed documents whose stored text is ahead of their latest version, which nothing in this test process settles: %s",
-					strings.Join(h.owedDocumentNames(t), "; "))
+					strings.Join(h.owedDocumentNames(ctx), "; "))
 			}
 		} else {
 			liveAheadTicks = 0
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("the block index was still owed %d documents, %d items, %d item blocks and %d texts two minutes into the drain: %s",
-				tick.OwedDocuments, tick.OwedItems, tick.OwedItemBlocks, tick.OwedTexts, strings.Join(h.owedDocumentNames(t), "; "))
+				tick.OwedDocuments, tick.OwedItems, tick.OwedItemBlocks, tick.OwedTexts, strings.Join(h.owedDocumentNames(ctx), "; "))
 		}
 		if indexed == 0 {
 			time.Sleep(100 * time.Millisecond)
@@ -485,9 +499,8 @@ func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service)
 	}
 }
 
-func (h *memoryHarness) owedDocumentNames(t *testing.T) []string {
-	t.Helper()
-	rows, err := h.database.Pool.Query(context.Background(), `
+func (h *memoryHarness) owedDocumentNames(ctx context.Context) []string {
+	rows, err := h.database.Pool.Query(ctx, `
 		select owed.artifact_id::text, pending.marked_at
 		from document_block_versions owed
 		left join doc_settlements_pending pending on pending.artifact_id = owed.artifact_id
@@ -495,7 +508,7 @@ func (h *memoryHarness) owedDocumentNames(t *testing.T) []string {
 		order by owed.artifact_id
 	`)
 	if err != nil {
-		t.Fatalf("read the documents owed a block index: %v", err)
+		return []string{fmt.Sprintf("could not read the documents owed a block index: %v", err)}
 	}
 	defer rows.Close()
 	var names []string
@@ -503,7 +516,7 @@ func (h *memoryHarness) owedDocumentNames(t *testing.T) []string {
 		var artifactID string
 		var markedAt *time.Time
 		if err := rows.Scan(&artifactID, &markedAt); err != nil {
-			t.Fatalf("read a document owed a block index: %v", err)
+			return []string{fmt.Sprintf("could not read a document owed a block index: %v", err)}
 		}
 		if markedAt == nil {
 			names = append(names, artifactID+" owing no settlement")
@@ -512,7 +525,7 @@ func (h *memoryHarness) owedDocumentNames(t *testing.T) []string {
 		names = append(names, fmt.Sprintf("%s marked at %s", artifactID, markedAt.Format(time.RFC3339Nano)))
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read the documents owed a block index: %v", err)
+		return []string{fmt.Sprintf("could not read the documents owed a block index: %v", err)}
 	}
 	return names
 }

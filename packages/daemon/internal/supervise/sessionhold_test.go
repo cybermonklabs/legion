@@ -112,12 +112,12 @@ func TestARefusedSessionIsNeverEnrolled(t *testing.T) {
 		h.helloWithIdentity()
 		h.register()
 		h.ready()
-		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestEnd{Claim: h.token})
 		h.store.setHold(sessionID(session), "")
 		h.deps.Limits.LaunchFailures = 1
 		h.restart()
 		resumes := len(h.calls("Resume"))
-		err := h.handle(RequestResume{Claim: h.token, By: SuspendedByOperator})
+		err := h.handle(RequestSpawn{Claim: h.token, Exempt: true})
 		var refusal claim.Refusal
 		if !errors.As(err, &refusal) || refusal != claim.SessionHeldRefusal(session) {
 			t.Fatalf("resuming a claim whose session is held for no claim = %v, want %v", err, claim.SessionHeldRefusal(session))
@@ -429,10 +429,10 @@ func TestAClaudeLaunchIsHeldToItsClaim(t *testing.T) {
 	t.Run("a relaunch resuming another claim's Claude session", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
-		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestEnd{Claim: h.token})
 		stored := h.store.load(h.token)
 		stored.SessionFile = transcript
-		if err := h.store.PutClaim(h.ctx, stored); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, stored); err != nil {
 			t.Fatal(err)
 		}
 		h.store.setHold(sessionID(stolen), holder)
@@ -440,7 +440,7 @@ func TestAClaudeLaunchIsHeldToItsClaim(t *testing.T) {
 		h.restart()
 		resumes := len(h.calls("Resume"))
 
-		err := h.handle(RequestResume{Claim: h.token, By: SuspendedByOperator})
+		err := h.handle(RequestSpawn{Claim: h.token, Exempt: true})
 		var refusal claim.Refusal
 		if !errors.As(err, &refusal) || refusal != claim.SessionHeldRefusal(stolen) {
 			t.Fatalf("resuming a transcript of %s's Claude session = %v, want %v", holder, err, claim.SessionHeldRefusal(stolen))
@@ -510,10 +510,10 @@ func TestATmuxResumeByNameIsHeldToItsClaim(t *testing.T) {
 	t.Run("a relaunch resuming another claim's file by its name", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
-		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestEnd{Claim: h.token})
 		stored := h.store.load(h.token)
 		stored.SessionFile = "/legion/state/home/.omp/agent/sessions/--pod-workspace--/holder-session.jsonl"
-		if err := h.store.PutClaim(h.ctx, stored); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, stored); err != nil {
 			t.Fatal(err)
 		}
 		holdFor(h, "ses_named", named)
@@ -521,7 +521,7 @@ func TestATmuxResumeByNameIsHeldToItsClaim(t *testing.T) {
 		h.restart()
 		resumes := len(h.calls("Resume"))
 
-		err := h.handle(RequestResume{Claim: h.token, By: SuspendedByOperator})
+		err := h.handle(RequestSpawn{Claim: h.token, Exempt: true})
 		var refusal claim.Refusal
 		if !errors.As(err, &refusal) || refusal != claim.SessionHeldRefusal("holder-session.jsonl") {
 			t.Fatalf("resuming a file of the tester's name = %v, want the refusal of its name", err)
@@ -553,13 +553,13 @@ func TestAnUnansweredHoldAtAResumeChargesNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestEnd{Claim: h.token})
 	h.deps.Limits.LaunchFailures = 1
 	h.restart()
 	h.store.fail("HoldSessions", errors.New("connection refused"))
 	resumes := len(h.calls("Resume"))
 
-	if err := h.handle(RequestResume{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, errHoldUnanswered) {
+	if err := h.handle(RequestSpawn{Claim: h.token, Exempt: true}); !errors.Is(err, errHoldUnanswered) {
 		t.Fatalf("resuming with the store not answering the hold = %v, want errHoldUnanswered", err)
 	}
 	if c := h.claim(); c.State != StateLaunching || c.Budgets.LaunchFailures != 0 {
@@ -634,10 +634,10 @@ func TestAClaimAtTheCapOfHeldNamesIsRefusedANewSession(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
 		h.store.fillHolds(h.token, MaxHeldNamesPerClaim-h.store.heldBy(h.token))
-		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestEnd{Claim: h.token})
 		h.restart()
 		resumes := len(h.calls("Resume"))
-		h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestSpawn{Claim: h.token, Exempt: true})
 		if calls := h.calls("Resume")[resumes:]; len(calls) != 1 || calls[0].Spec.ResumeSessionFile != sessionFile {
 			t.Fatalf("the claim at the cap resumed %+v, want its own session once", calls)
 		}
@@ -660,13 +660,12 @@ func TestAForgottenSessionIsAskedOfTheStoreAgain(t *testing.T) {
 	h.helloWithIdentity()
 	h.register()
 	h.ready()
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-	h.must(RequestForgetSession{Claim: h.token, Session: session, By: SuspendedByOperator})
+	h.must(RequestEnd{Claim: h.token})
+	h.must(RequestFreshSession{Claim: h.token, By: AskedByOperator})
 	for _, name := range RecordedHolds(session, sessionFile) {
 		h.store.setHold(name, taker)
 	}
 	enrolled := len(broker.enrolled())
-	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
 	h.helloWithIdentity()
 
 	err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
@@ -737,7 +736,7 @@ func TestARecordedNameNoHoldCoversIsTakenByNoClaim(t *testing.T) {
 		h.t.Helper()
 		stored := h.store.load(h.token)
 		stored.Session, stored.SessionFile = session, file
-		if err := h.store.PutClaim(h.ctx, stored); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, stored); err != nil {
 			h.t.Fatal(err)
 		}
 	}
@@ -763,12 +762,12 @@ func TestARecordedNameNoHoldCoversIsTakenByNoClaim(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.reach(StateReady)
-			h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+			h.must(RequestEnd{Claim: h.token})
 			record(h, tc.session, tc.file)
 			h.deps.Limits.LaunchFailures = 1
 			h.restart()
 			resumes := len(h.calls("Resume"))
-			err := h.handle(RequestResume{Claim: h.token, By: SuspendedByOperator})
+			err := h.handle(RequestSpawn{Claim: h.token, Exempt: true})
 			var refusal claim.Refusal
 			if want := claim.SessionNameUnheldRefusal(tc.what); !errors.As(err, &refusal) || refusal != want {
 				t.Fatalf("resuming the claim = %v, want %v", err, want)
@@ -832,22 +831,24 @@ func TestAResumeOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
 	h.reach(StateReady)
 	h.store.setHold(sessionID(session), other)
 	h.restart()
-	h.must(RequestSuspend{Claim: h.token, Reason: "the boot contains it", By: SuspendedByOperator})
-	h.wantState(StateSuspended)
+	h.must(RequestEnd{Claim: h.token, Reason: "the boot contains it"})
+	h.wantState(StateQueued)
 	resumes := len(h.calls("Resume"))
 
-	err := h.handle(RequestResume{Claim: h.token, By: SuspendedByOperator})
+	err := h.handle(RequestSpawn{Claim: h.token, Exempt: true})
 	var refused *RefusedError
 	if !errors.As(err, &refused) {
 		t.Fatalf("the operator's resume of a claim recording %s, which %s holds = %v, want a refusal", session, other, err)
 	}
-	for _, want := range []string{"legion claims forget-session --claim " + string(h.token), freshSessionTool} {
+	for _, want := range []string{"ask a fresh session of the agent", freshSessionTool} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("the refusal %q does not name %q", err, want)
 		}
 	}
-	h.must(RequestRuleResume{Claim: h.token, Reason: "the outbox starts the claim's phase"})
-	h.wantState(StateSuspended)
+	if err := h.handle(RequestSpawn{Claim: h.token}); !errors.As(err, &refused) {
+		t.Fatalf("the daemon's start of the same claim = %v, want a refusal", err)
+	}
+	h.wantState(StateQueued)
 	if c := h.claim(); c.Budgets.LaunchFailures != 0 || c.Session != session {
 		t.Fatalf("the refused resumes left the claim with %d launch failures recording %q, want none and %s", c.Budgets.LaunchFailures, c.Session, session)
 	}
@@ -856,45 +857,9 @@ func TestAResumeOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
 	}
 
 	h.store.setHold(sessionID(session), h.token)
-	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestSpawn{Claim: h.token, Exempt: true})
 	if calls := h.calls("Resume")[resumes:]; len(calls) != 1 {
 		t.Fatalf("the resume of a claim holding its session asked the runtime %d times, want once", len(calls))
-	}
-}
-
-func TestAControllersResumeOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
-	t.Parallel()
-	const other = claim.Token("legion-legion-LEGION-209-tester")
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.store.setHold(sessionID(session), other)
-	h.restart()
-	h.must(RequestSuspend{Claim: h.token, Reason: "the controller holds the agent", By: SuspendedByController})
-	h.wantState(StateSuspended)
-	resumes := len(h.calls("Resume"))
-
-	err := h.handle(RequestResume{Claim: h.token, By: SuspendedByController})
-	var refused *RefusedError
-	if !errors.As(err, &refused) {
-		t.Fatalf("the controller's resume of an agent whose claim records %s, which %s holds = %v, want a refusal", session, other, err)
-	}
-	for _, want := range []string{"legion claims forget-session --claim " + string(h.token), freshSessionTool} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("the refusal %q does not name %q", err, want)
-		}
-	}
-	if c := h.claim(); c.State != StateSuspended || c.SuspendedBy != SuspendedByController || c.Budgets.LaunchFailures != 0 || c.Session != session {
-		t.Fatalf("after the refused resume the claim is %s by %q with %d launch failures recording %q, want it suspended by the controller with none and %s",
-			c.State, c.SuspendedBy, c.Budgets.LaunchFailures, c.Session, session)
-	}
-	if calls := h.calls("Resume")[resumes:]; len(calls) != 0 {
-		t.Fatalf("the runtime was asked to resume %d times, want none", len(calls))
-	}
-
-	h.store.setHold(sessionID(session), h.token)
-	h.must(RequestResume{Claim: h.token, By: SuspendedByController})
-	if calls := h.calls("Resume")[resumes:]; len(calls) != 1 {
-		t.Fatalf("the controller's resume of an agent whose claim holds its session asked the runtime %d times, want once", len(calls))
 	}
 }
 
@@ -902,9 +867,8 @@ func TestAReleaseReportsNoAbandonedSessionTheClaimRecordsAgain(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-	h.must(RequestForgetSession{Claim: h.token, Session: session, By: SuspendedByOperator})
-	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestEnd{Claim: h.token})
+	h.must(RequestFreshSession{Claim: h.token, By: AskedByOperator})
 	h.connect()
 	h.register()
 	if c := h.claim(); c.Session != session || c.Abandoned.Session != session {
@@ -927,7 +891,7 @@ func wantRefusedResume(t *testing.T, h *harness, err error) {
 	if !errors.As(err, &refused) {
 		t.Fatalf("the resume answered %v, want a refusal the operator's route answers 409", err)
 	}
-	if c := h.claim(); c.State != StateSuspended || c.Budgets.LaunchFailures != 0 {
+	if c := h.claim(); c.State != StateQueued || c.Budgets.LaunchFailures != 0 {
 		t.Fatalf("the claim is %s with %d launch failures charged, want it suspended with none rather than relaunched under a session it does not hold", c.State, c.Budgets.LaunchFailures)
 	}
 }
@@ -942,11 +906,11 @@ func TestARetryOrDeliveryOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
 		state    ClaimState
 		ask      func(h *harness) Event
 	}{
-		{name: "an operator's retry of a stopped claim", park: func(h *harness) { h.must(RequestStop{Claim: h.token, By: SuspendedByOperator}) }, state: StateRetired,
-			ask: func(h *harness) Event { return RequestAskedRetry{Claim: h.token, By: SuspendedByOperator} }},
-		{name: "an operator's delivery to a suspended claim", park: func(h *harness) { h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator}) }, state: StateSuspended,
-			ask: func(h *harness) Event { return RequestDeliver{Claim: h.token, Task: "the next task"} }},
-		{name: "a retry for another step's agent", recorded: stepAgentA, park: func(h *harness) { h.must(RequestStop{Claim: h.token, By: SuspendedByOperator}) }, state: StateRetired,
+		{name: "an operator's retry of a stopped claim", park: func(h *harness) { h.must(RequestStop{Claim: h.token, By: AskedByOperator}) }, state: StateQueued,
+			ask: func(h *harness) Event { return RequestAskedRetry{Claim: h.token, By: AskedByOperator} }},
+		{name: "an operator's start of an ended claim", park: func(h *harness) { h.must(RequestEnd{Claim: h.token}) }, state: StateQueued,
+			ask: func(h *harness) Event { return RequestSpawn{Claim: h.token, Exempt: true} }},
+		{name: "a retry for another step's agent", recorded: stepAgentA, park: func(h *harness) { h.must(RequestStop{Claim: h.token, By: AskedByOperator}) }, state: StateQueued,
 			ask: func(h *harness) Event { return RequestRetry{Claim: h.token, Start: StartWork{Agent: keyAgentB}} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -975,7 +939,7 @@ func TestARetryOrDeliveryOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
 			if !errors.As(err, &refused) {
 				t.Fatalf("%s recording %s, which %s holds = %v, want a refusal", tc.name, session, other, err)
 			}
-			for _, want := range []string{"legion claims forget-session --claim " + string(h.token), freshSessionTool} {
+			for _, want := range []string{"ask a fresh session of the agent", freshSessionTool} {
 				if !strings.Contains(err.Error(), want) {
 					t.Fatalf("the refusal %q does not name %q", err, want)
 				}
@@ -1017,7 +981,7 @@ func TestADeathsRelaunchIntoAHeldSessionIsChargedToTheLaunchBudget(t *testing.T)
 	}
 }
 
-func TestARuleResumeOfASessionTheClaimDoesNotHoldLeavesItSuspended(t *testing.T) {
+func TestAStartOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
 	t.Parallel()
 	const other = claim.Token("legion-legion-LEGION-209-tester")
 	for _, tc := range []struct {
@@ -1033,13 +997,13 @@ func TestARuleResumeOfASessionTheClaimDoesNotHoldLeavesItSuspended(t *testing.T)
 			c.SessionAgent = tc.recorded
 			h := newHarnessOf(t, c)
 			h.reach(StateReady)
-			h.must(RequestSuspend{Claim: h.token, Reason: "the boot contains it", By: SuspendedByDaemon})
-			h.wantState(StateSuspended)
+			h.must(RequestEnd{Claim: h.token, Reason: "the boot contains it"})
+			h.wantState(StateQueued)
 			h.store.setHold(sessionID(session), other)
 			h.restart()
 			resumes, spawns := h.startsSoFar()
 
-			h.must(RequestRuleResume{Claim: h.token, Reason: "the outbox starts the claim's phase", Start: StartWork{Agent: tc.start}})
+			err := h.handle(RequestSpawn{Claim: h.token, Start: StartWork{Agent: tc.start}})
 			if tc.recorded != "" {
 				if gotSpawns, gotResumes := len(h.calls("Spawn"))-spawns, len(h.calls("Resume"))-resumes; gotSpawns != 1 || gotResumes != 0 || h.claim().Session != "" {
 					t.Fatalf("the rule's resume for %s made %d spawns and %d resumes, the claim recording session %q; want one spawn of a session of its own and no resume of %s's",
@@ -1047,14 +1011,15 @@ func TestARuleResumeOfASessionTheClaimDoesNotHoldLeavesItSuspended(t *testing.T)
 				}
 				return
 			}
-			if c := h.claim(); c.State != StateSuspended || c.Budgets.LaunchFailures != 0 {
-				t.Fatalf("the claim is %s with %d launch failures, want it suspended with none", c.State, c.Budgets.LaunchFailures)
+			var refused *RefusedError
+			if !errors.As(err, &refused) {
+				t.Fatalf("the start of a claim recording %s, which %s holds = %v, want a refusal", session, other, err)
+			}
+			if c := h.claim(); c.State != StateQueued || c.Budgets.LaunchFailures != 0 {
+				t.Fatalf("the claim is %s with %d launch failures, want it queued with none", c.State, c.Budgets.LaunchFailures)
 			}
 			if calls := h.calls("Resume")[resumes:]; len(calls) != 0 {
 				t.Fatalf("the runtime was asked to resume %d times, want none", len(calls))
-			}
-			if lines := h.logs.lines("not resumed by rule: the claim records a session it does not hold"); len(lines) != 1 {
-				t.Fatalf("the rule's refusal wrote %d lines, want one: %v", len(lines), lines)
 			}
 		})
 	}

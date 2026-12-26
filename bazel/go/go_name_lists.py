@@ -12,8 +12,9 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
 1. Each name of a part's `-test.run` is a test its package declares: a top-level Test, Fuzz or
    Example (TestMain apart) of a _test.go file that a linux/amd64 build compiles under some tag
    set of the listed packages' test files (go_build_tags.compiled_files), so a tagged part's names
-   (the e2e rows) count. An alternative written as a pattern (`TestTable.*`) must match one. So is
-   each name a package's test_groups.bzl lists (TEST_GROUPS): its last group, which the package's
+   (the e2e rows) count. An alternative written as a pattern (`TestTable.*`) must match one. A
+   target's flags are read as Go reads them (read_args). So is each name a package's
+   test_groups.bzl can give a group (TEST_GROUPS, group_names): its last group, which the package's
    own `<dir>_test` runs by skipping the others, is in no target's `-test.run` or `-test.skip`, so
    the args alone never show a name of it that no test declares. A `-test.run` of `^$` names no
    test: it is a benchmark part's (docs_bench_test), which runs its package's benchmarks once and
@@ -54,15 +55,15 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
 
 The targets are every go_test, sh_test, service_test and timed_service_test of //packages/... and
 //tools/... (go_test_rules), read from the one answer every graph check reads
-(bazel_patterns.RuleGraph.load): under graph-checks.sh, whose --rules FILE names the file the
-checks share, it reads the answer the inventory already asked for, and asks Bazel only where no
-earlier check wrote one. Run by itself, it asks Bazel. A go_test tagged ci-inner is the
-inner test of a wrapper (bazel/go/defs.bzl, and packages/envoy/scripts/defs.bzl's two-build
-scenarios), which only the wrapper's public test runs, so it is no target here: the public test
-(a tools, tagged or deadline sh_test, or a service owner's service_test or timed_service_test) is,
-by its own label, read as its inner (the inner's package, race and build) with the arguments it
-passes the inner (its effective -test.run and -test.skip). A shell service test holds no inner Go
-test, so it is no target here either.
+(bazel_patterns.RuleGraph.load): bazel/test-inventory.sh, which the ci job runs on each pull
+request and merge-bot staging push, names through --rules FILE the answer its own graph checks
+read. Without --rules, or where FILE does not exist yet, it asks Bazel. A go_test
+tagged ci-inner is the inner test of a wrapper (bazel/go/defs.bzl, and
+packages/envoy/scripts/defs.bzl's two-build scenarios), which only the wrapper's public test runs,
+so it is no target here: the public test (a tools, tagged or deadline sh_test, or a service owner's
+service_test or timed_service_test) is, by its own label, read as its inner (the inner's package,
+race and build) with the arguments it passes the inner (its effective -test.run and -test.skip). A
+shell service test holds no inner Go test, so it is no target here either.
 
 Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
@@ -70,22 +71,30 @@ module's), and a by-name file (a _test.go file whose tests a plain part's -test.
 the claim model's or the pg_stat_statements rows') that lost its `//go:build !race` (its tests
 would then run twice, in the race target and in their part, not nowhere).
 
-Usage: go_name_lists.py   (run from the repository's root)
+Usage: go_name_lists.py [--rules FILE] [--findings FILE]   (run from the repository's root)
 BAZEL names the Bazel command to run (default: bazel). Prints each problem, and exits 1 on any.
+--findings FILE writes the same problems framed by their lengths (write_findings), which a reader
+takes back whole (read_findings) however a problem's own text reads.
 """
 
+import ast
 from functools import cache
+import io
 import itertools
 import json
+import os
 import re
+import stat
 import sys
+import tokenize
+import zlib
 from pathlib import Path
 from typing import NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO_ROOT / "bazel")]
 import bazel_patterns  # noqa: E402
-from bazel_patterns import flag_value  # noqa: E402
+from bazel_patterns import flag_value, manifest_of  # noqa: E402
 from go_build_tags import compiled, compiled_files  # noqa: E402
 
 
@@ -119,6 +128,265 @@ GO_NOT_CODE = re.compile(r"""//[^\n]*|/\*.*?(?:\*/|\Z)|"(?:[^"\\]|\\.?)*(?:"|\Z)
 NOT_NEWLINE = re.compile(r"[^\n]")
 
 problems: list[str] = []
+
+
+RECORD = re.compile(rb"([0-9]{1,9}) ([0-9a-f]{8})\n")
+HEADER = re.compile(rb"findings ([0-9]{1,9})\n")
+
+
+def write_findings(path, found) -> None:
+    """Write each problem of `found` to the file at `path`: a header naming how many problems
+    follow, then each problem framed by its length and a check of its bytes, the count of its
+    bytes, a space, the CRC-32 of them in hexadecimal, a line feed, those bytes, a line feed.
+
+    No byte of a problem's own text can be read as the end of its record, so a problem holding a
+    line feed, a carriage return, a NUL, a Unicode line separator or a count of its own stays one
+    problem. A surrogate, which a file of bytes that are no UTF-8 text leaves in the text read
+    from it, is written as its own bytes (surrogatepass) and read back as itself. The header lets
+    a reader see a count that lies, and the CRC-32 of each record lets it see a changed byte that
+    the counts still agree with: one digit of a length moved from one record to the next would
+    otherwise leave the header's count, the record total and the file's length all right while
+    two problems read as something else."""
+    with open(path, "wb") as records:
+        records.write(b"findings %d\n" % len(found))
+        for problem in found:
+            raw = problem.encode(errors="surrogatepass")
+            records.write(b"%d %08x\n%s\n" % (len(raw), zlib.crc32(raw), raw))
+
+
+def read_findings(path) -> list:
+    """Each problem the framed file at `path` holds (write_findings), read back as it was written.
+
+    The file is opened and read as a group file is (file_bytes), so a path this check cannot open
+    or read, one a permission denies, a directory, a dangling symlink or a file removed before the
+    open among them, is one refusal naming that path, and the inventory's other findings stand.
+
+    The file says how many problems it holds, and each record says how many bytes it holds and
+    what their CRC-32 is. All of it is checked: a header that is missing, a length this reader
+    cannot read, a length whose bytes no line feed ends, a length the file cannot hold, bytes
+    whose check does not match, and a run of records that is not the header's number. Each ends
+    the reading with a refusal of its own naming the file, and the problems before it stand, so a
+    changed byte anywhere gives back either what was written or a refusal, never another
+    problem."""
+    return read_spool(path)[0]
+
+
+def read_spool(path) -> tuple:
+    """(the problems the framed file at `path` holds, the warnings of reading it).
+
+    A close that fails once every byte is read loses nothing, since the bytes are already in
+    hand, so it is a warning naming the path rather than a refusal; a failure to open or read is
+    a refusal, which read_findings gives back as the file's one problem."""
+    raw, trouble = file_bytes(Path(path))
+    if raw is None:
+        return ([f"{path}: this check cannot read the findings of bazel/go/go_name_lists.py: {trouble}"], [])
+    warnings = [] if trouble is None else [f"{path}: the findings of bazel/go/go_name_lists.py are read whole, and "
+                                           f"{trouble}"]
+    return (framed(raw, path), warnings)
+
+
+def read_manifest(path) -> tuple:
+    """(what the JSON file at `path` holds, why this check cannot read it or None, the warnings of
+    reading it). The whole-file read behind it (read_manifest_text) reads the bytes once."""
+    value, trouble, warnings, _text = read_manifest_text(path)
+    return (value, trouble, warnings)
+
+
+def read_manifest_text(path) -> tuple:
+    """(what the JSON file at `path` holds, why this check cannot read it or None, the warnings of
+    reading it, the text of its bytes or None). The value it gives is of the shape manifest_shape
+    requires, with its workspaces a list of strings whichever of Bun's two forms the file writes,
+    and the text is the file read once, for a caller that must give the same bytes to another check
+    rather than let it read the file again.
+
+    A manifest goes through the one opener (file_bytes), so a path this check cannot open or read,
+    bytes that are no UTF-8 text, JSON it cannot parse and JSON of another shape each give no
+    value and a reason naming the path, where json.loads(Path(path).read_text()) raised and ended
+    the run. A close that fails once every byte is read loses none of them, so it is a warning."""
+    raw, trouble = file_bytes(Path(path))
+    if raw is None:
+        return (None, f"{path}: this check cannot read it ({trouble})", [], None)
+    warnings = [] if trouble is None else [f"{path}: it is read whole, and {trouble}"]
+    text = raw.decode(errors="surrogateescape")
+    try:
+        readable = raw.decode()
+    except UnicodeDecodeError as error:
+        return (None, f"{path}: its bytes are no UTF-8 text ({error.reason})", warnings, text)
+    data, wrong = manifest_of(path, readable)
+    if wrong is not None:
+        return (None, wrong, warnings, text)
+    return (data, None, warnings, text)
+
+
+class Manifests:
+    """The one reader of every package.json a run needs: each path is opened, read and shaped
+    once (read_manifest_text), and what it gave is kept, so every consumer takes the same answer
+    and none opens a manifest itself.
+
+    The invariant this holds up, with the rest of this program's readers: the single whole-run
+    UNKNOWN is a graph query the inventory cannot ask or a root manifest it cannot read; every
+    other failure is a reason naming its own path, with every other finding still reported; and
+    no file is opened twice.
+
+    `value(path)` is the validated manifest or None, `reason(path)` why it is None, `text(path)`
+    the bytes as text or None, `rejected` the paths with no value, and `texts()` the text of every
+    path this loader accepted, which a consumer that works on text takes whole. A path this loader
+    was never asked for is read on the first ask and kept, so asking twice opens nothing twice."""
+
+    def __init__(self):
+        self.read = {}
+        self.names = {}
+        self.warnings = []
+
+    def load(self, path):
+        # Two spellings of one file, `./pkg/package.json` and `pkg/package.json` among them, are
+        # one entry and one open: the key is the path the file system resolves (realpath), and
+        # the name the caller gave is kept for the reason it reads.
+        given = str(path)
+        key = os.path.realpath(given)
+        if key not in self.read:
+            value, trouble, warnings, text = read_manifest_text(given)
+            self.read[key] = (value, trouble, text)
+            self.names[key] = given
+            self.warnings += warnings
+        return self.read[key]
+
+    def value(self, path):
+        return self.load(path)[0]
+
+    def reason(self, path):
+        return self.load(path)[1]
+
+    def text(self, path):
+        return self.load(path)[2]
+
+    @property
+    def rejected(self):
+        return {self.names[key] for key, (value, _t, _x) in self.read.items() if value is None}
+
+    def texts(self):
+        return {self.names[key]: text for key, (value, _t, text) in self.read.items()
+                if value is not None and text is not None}
+
+    def workspace_manifests(self, root="package.json"):
+        """Load the root and each workspace manifest it names, once each, and give their paths,
+        one for each file: two spellings of one manifest, `./pkg` and `pkg` among a root's
+        workspaces, give the one path this loader kept."""
+        root_value = self.value(root)
+        paths = [self.name(root)]
+        for workspace in (root_value or {}).get("workspaces") or []:
+            manifest = f"{workspace}/package.json"
+            self.load(manifest)
+            name = self.name(manifest)
+            if name not in paths:
+                paths.append(name)
+        return paths
+
+    def name(self, path):
+        """The one name this loader keeps for the file at `path`, whatever spelling it is given."""
+        self.load(path)
+        return self.names[os.path.realpath(str(path))]
+
+
+def logged(path) -> tuple:
+    """(the bytes a run of this program wrote to `path` as its standard error, the problems of
+    reading them, the warnings of reading them).
+
+    The same rule as its findings: a path this check cannot open or read is one refusal naming it,
+    and every finding already read still reports, where reading it with Path.read_bytes ended the
+    whole run. A close that fails once the bytes are read loses none of them, so it is a warning
+    naming the path."""
+    raw, trouble = file_bytes(Path(path))
+    if raw is None:
+        return (b"", [f"{path}: this check cannot read what bazel/go/go_name_lists.py wrote to its standard "
+                      f"error: {trouble}"], [])
+    if trouble is None:
+        return (raw, [], [])
+    return (raw, [], [f"{path}: what bazel/go/go_name_lists.py wrote to its standard error is read whole, and "
+                      f"{trouble}"])
+
+
+def framed(raw: bytes, path) -> list:
+    """Each problem the framed bytes `raw`, written by write_findings for the file at `path`,
+    hold."""
+    header = HEADER.match(raw)
+    if header is None:
+        shown = raw[:40].decode(errors="replace").replace("\x00", "?")
+        return [f"{path}: this check cannot read the findings of bazel/go/go_name_lists.py: the file opens with "
+                f"{shown!r}, which is no header of theirs, so none of them is read"]
+    read, at, wanted = [], header.end(), int(header.group(1))
+    while at < len(raw):
+        record = RECORD.match(raw, at)
+        if record is None:
+            shown = raw[at:at + 40].decode(errors="replace").replace("\x00", "?")
+            read.append(f"{path}: this check cannot read a record of bazel/go/go_name_lists.py: it opens with "
+                        f"{shown!r}, which is no length and check, so the problems after it are unread")
+            break
+        start, length = record.end(), int(record.group(1))
+        if start + length + 1 > len(raw) or raw[start + length:start + length + 1] != b"\n":
+            read.append(f"{path}: this check cannot read a record of bazel/go/go_name_lists.py: it says {length} "
+                        "bytes, which no line feed ends, so the problems after it are unread")
+            break
+        held = raw[start:start + length]
+        if b"%08x" % zlib.crc32(held) != record.group(2):
+            read.append(f"{path}: this check cannot read a record of bazel/go/go_name_lists.py: its {length} bytes "
+                        f"do not match the check {record.group(2).decode()} written with them, so they are not what "
+                        "the run wrote and the problems after them are unread")
+            break
+        try:
+            read.append(held.decode(errors="surrogatepass"))
+        except UnicodeDecodeError:
+            read.append(f"{path}: this check cannot read a record of bazel/go/go_name_lists.py: its bytes match "
+                        "their check but are no text this program writes, so the problems after them are unread")
+            break
+        at = start + length + 1
+    else:
+        if len(read) != wanted:
+            read.append(f"{path}: the findings of bazel/go/go_name_lists.py read as {len(read)} problems, where "
+                        f"their header names {wanted}, so the file is not what that run wrote")
+        return read
+    if len(read) - 1 > wanted:
+        read.append(f"{path}: the findings of bazel/go/go_name_lists.py read as more records than the {wanted} of "
+                    "their header")
+    return read
+
+
+def verdict(path, status: int) -> tuple:
+    """(the problems of a run of this program, the warnings beside them), from the
+    framed file it wrote and the status it exited with.
+
+    The file is the result. A run that ends badly after writing a complete file, a run whose
+    output it could not print among them, is a warning beside its problems, never a verdict of its
+    own, and a file this check cannot open, read or frame is a refusal of that path, which fails
+    the inventory beside everything else it found. Nothing here is UNKNOWN: only the inventory
+    failing to run at all, a Bazel query it cannot ask among them, leaves the lists unchecked."""
+    found, warnings = read_spool(path)
+    if status not in (0, 1):
+        warnings.append(f"bazel/go/go_name_lists.py exited {status}, where its findings file holds {len(found)} "
+                        "problems: the exit is a warning, and the file is the result")
+    return (found, warnings)
+
+
+def emit(found, findings_file=None) -> None:
+    """Write the framed file, then print each problem for a person to read. The file is written
+    first and on its own, so a problem this output cannot print or cannot write, a surrogate of a
+    file whose bytes are no UTF-8 text among them, costs a warning on standard error and no
+    finding: the file holds every problem of the run whatever printing does."""
+    if findings_file is not None:
+        write_findings(findings_file, found)
+    for problem in found:
+        try:
+            print(problem)
+        except (UnicodeEncodeError, OSError) as error:
+            print(f"go_name_lists.py: this output cannot print one problem ({error}); it stands in the findings "
+                  "file", file=sys.stderr)
+
+
+def field(problem: str) -> str:
+    """`problem` as the inventory's finding fields can hold it: they are NUL-separated UTF-8, so a
+    NUL of the problem's own text becomes a question mark and a surrogate, which bytes that are no
+    UTF-8 text leave, becomes U+FFFD. The problem stays one finding; only those characters change."""
+    return problem.encode(errors="replace").decode().replace("\x00", "?")
 
 
 def go_code_only(text: str) -> str:
@@ -258,7 +526,305 @@ def built_tests(builds: set) -> dict:
 
 
 TEST_GROUPS = "**/test_groups.bzl"
-GROUP_NAME = re.compile(r'^\s*"((?:Test|Fuzz|Example)\w*)",\s*$')
+GROUP_NAME = re.compile(r"(?:Test|Fuzz|Example)\w*")
+GROUP_LINE = re.compile(r'^\s*"((?:Test|Fuzz|Example)\w*)",\s*$')
+
+
+class Unsupported(Exception):
+    """A construct of a test_groups.bzl this reader does not read."""
+
+
+def group_value(node):
+    """The value of a group expression `node`: a string literal, a list or tuple of such values, or
+    an addition of string literals. Unsupported for every other expression, since Starlark and
+    Python give some of them different values (`type([])`, `True == 1`), and this reader evaluates
+    neither language: a group it cannot read is refused, never guessed."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, (ast.List, ast.Tuple)):
+        return [group_value(item) for item in node.elts]
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        # Read a chain of additions along its left spine, so a concatenation of any length costs
+        # one call of this reader for each of its parts.
+        parts, walk = [], node
+        while isinstance(walk, ast.BinOp) and isinstance(walk.op, ast.Add):
+            parts.append(walk.right)
+            walk = walk.left
+        parts.append(walk)
+        held = [group_value(part) for part in reversed(parts)]
+        if all(isinstance(part, str) for part in held):
+            return "".join(held)
+        raise Unsupported(f"an addition of line {node.lineno} that is no addition of strings")
+    raise Unsupported(f"the expression {ast.unparse(node)}")
+
+
+def literal_default(node) -> bool:
+    """Whether `node` is a literal a def can take as a parameter default without evaluating
+    anything: a string, number, boolean or None, or a list or tuple of such literals. Starlark
+    evaluates a default where the def stands, even for a function nothing calls, so a default of
+    any other shape could change a group."""
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, (str, int, float, bool)) or node.value is None
+    return isinstance(node, (ast.List, ast.Tuple)) and all(literal_default(item) for item in node.elts)
+
+
+def load_calls(text: str) -> list:
+    """(line, the tokens of its arguments, the span it covers) for each load() that starts a
+    top-level statement. Python's grammar takes no positional argument after a keyword one, which
+    Starlark's load() does, so a load() is read from its tokens and left out of what Python parses."""
+    starts, offset = [], 0
+    for line in text.splitlines(keepends=True):
+        starts.append(offset)
+        offset += len(line)
+    skipped = {tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT,
+               tokenize.ENCODING}
+    tokens = [token for token in tokenize.generate_tokens(io.StringIO(text).readline)
+              if token.type not in skipped]
+    calls, at = [], 0
+    while at + 1 < len(tokens):
+        token = tokens[at]
+        if not (token.type == tokenize.NAME and token.string == "load" and token.start[1] == 0
+                and tokens[at + 1].string == "("):
+            at += 1
+            continue
+        depth, end = 0, at + 1
+        while end < len(tokens):
+            depth += tokens[end].string in ("(", "[", "{")
+            if tokens[end].string in (")", "]", "}"):
+                depth -= 1
+                if depth == 0:
+                    break
+            end += 1
+        if end == len(tokens):
+            break
+        calls.append((token.start[0], tokens[at + 2:end],
+                      (starts[token.start[0] - 1] + token.start[1],
+                       starts[tokens[end].start[0] - 1] + tokens[end].start[1] + 1)))
+        at = end + 1
+    return calls
+
+
+def load_refusal(tokens) -> str | None:
+    """Why Starlark refuses the load() whose argument tokens these are, or None where it takes it.
+    Starlark's rule (its specification's load statement, and Bazel's parser): the first argument is
+    a string label of the file to load, and every argument after it is either a string naming one
+    of that file's symbols or a name bound to such a string, in any order. One trailing comma is
+    allowed and an empty argument is not; a symbol that begins with an underscore is private and
+    loads nowhere; a load() that names no symbol is an error; and an argument that is no string,
+    a bytes or a number among them, is no load() argument."""
+    arguments, held = [], []
+    for token in tokens:
+        if token.type == tokenize.OP and token.string == ",":
+            arguments.append(held)
+            held = []
+        else:
+            held.append(token)
+    arguments.append(held)
+    if arguments and not arguments[-1]:
+        arguments.pop()
+    if not arguments:
+        return "it names no module to load"
+    read = []
+    for argument in arguments:
+        if not argument:
+            return "it holds an argument that is empty, between two commas"
+        written = " ".join(token.string for token in argument)
+        if len(argument) == 1 and argument[0].type == tokenize.STRING:
+            name, source = None, argument[0].string
+        elif (len(argument) == 3 and argument[0].type == tokenize.NAME and argument[1].string == "="
+                and argument[2].type == tokenize.STRING):
+            name, source = argument[0].string, argument[2].string
+        else:
+            return f"the argument {written} is no string and no name = string"
+        try:
+            value = ast.literal_eval(source)
+        except (ValueError, SyntaxError, MemoryError, RecursionError):
+            return f"the argument {written} is no string this check can read"
+        if not isinstance(value, str):
+            return f"the argument {written} is no string"
+        read.append((name, value))
+    label_name, label = read[0]
+    if label_name is not None:
+        return f"its first argument {label_name} = {label!r} is an alias, where the module's label stands"
+    if not label.startswith(("//", "@", ":")):
+        return f"its first argument {label!r} is no label"
+    if len(read) == 1:
+        return "it names no symbol to load"
+    for _, value in read[1:]:
+        if not value:
+            return "a symbol is empty"
+        if value.startswith("_"):
+            return f"the symbol {value!r} is private, so it loads nowhere"
+    return None
+
+
+
+
+
+def strings_in(value) -> set:
+    """Every string a list of `value` holds, at any depth; none of a bare string."""
+    if not isinstance(value, list):
+        return set()
+    return {item for item in value if isinstance(item, str)}.union(*map(strings_in, value))
+
+
+def group_names(path: Path) -> tuple:
+    """((line, name) of each test name the test_groups.bzl at `path` gives a group, (line, the
+    construct) of each statement this reader does not read).
+
+    A name is counted where it stands as a string of the file, outside a docstring, where a line
+    holds it alone as a group's line (GROUP_LINE), so a name written inside another string counts
+    too, and where a top-level assignment's value (group_value) holds it, so a name two literals
+    build counts. The file is never run, as Python or as Starlark.
+
+    Four top-level forms are read, and no other: a docstring; a load() of the shape Starlark takes
+    (load_calls, which reads each one from its tokens, and load_refusal); a def that carries no decorator and whose parameter defaults are literals
+    (literal_default); and an assignment to plain names of a value this reader reads whole
+    (group_value). Every other statement is refused with its file, line and construct, since a name
+    it gives a group would otherwise go unchecked: an assignment to a subscript or an attribute, an
+    augmented assignment, an annotated assignment, a loop, a conditional, a bare call, a pass, a
+    decorator, a load() Starlark refuses, and a parameter default that is no literal, which
+    Starlark evaluates where its def stands. The line reader (line_names) runs before any of this,
+    and a failure of this reader, of Python's parser or of the file's own bytes becomes a refusal
+    of its own (read_group_file, read_statement), so no input ends this check by raising and no
+    refusal stands in for a name: the names a file's lines hold are reported whatever else it
+    holds. Everything this check does with one file, the open, the stat, the read, the close and
+    the decode of the bytes read, stands inside one guard, so an OSError from any of them, and a
+    path that is no regular file, a directory, a dangling or looping symlink or a named pipe among
+    them, is a refusal of that path (file_bytes) and no path raises: the other files' findings
+    stand. A failure decides only what is still unread, so a file whose open, stat or read fails
+    is a refusal alone, and a file whose close fails keeps the names of the bytes already read,
+    with the refusal beside them."""
+    try:
+        raw, refusal = file_bytes(path)
+        refused = [(1, refusal)] if refusal else []
+        if raw is None:
+            return [], refused
+        try:
+            text = raw.decode()
+        except UnicodeDecodeError as error:
+            return sorted(line_names(raw.decode(errors="replace"))), refused + [
+                (1, f"bytes this check cannot read as UTF-8 text ({error.reason})")]
+    except OSError as error:
+        return [], [(1, f"a path this check cannot read ({error.strerror or type(error).__name__})")]
+    names = line_names(text)
+    try:
+        built, unread = read_group_file(text, path, {name for _, name in names})
+    except Exception as error:
+        return sorted(names), refused + [(1, f"a file this check cannot read ({type(error).__name__}: {error})")]
+    return sorted(names | built), refused + unread
+
+
+def file_bytes(path: Path) -> tuple:
+    """(the bytes of the regular file at `path`, why this check refuses the path or None).
+
+    A failure decides only what this check has not read yet. The open, the stat of the descriptor
+    and the read come before the content, so a failure of one of them gives no bytes and the file
+    is a refusal alone. The close comes after it, so a close that fails gives the bytes read and
+    the refusal beside them, and the file's own names stand.
+
+    It opens the path before it asks anything of it, and asks the descriptor it holds (os.fstat),
+    so no answer about the path can go stale between the question and the read: a path replaced by
+    a pipe after the look is still read as the file this descriptor holds, or refused. The open
+    takes O_NONBLOCK, so a pipe that wins that race opens and is refused rather than holding the
+    run. Each refusal names the path's shape or the system's own words."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError as error:
+        return None, f"a path this check cannot open ({error.strerror or type(error).__name__})"
+    read, refusal = [], None
+    try:
+        held = os.fstat(descriptor)
+        if not stat.S_ISREG(held.st_mode):
+            read = None
+            refusal = "a path that is no regular file (a directory, a pipe, a socket or a device)"
+        else:
+            while piece := os.read(descriptor, 1 << 20):
+                read.append(piece)
+    except OSError as error:
+        read = None
+        refusal = f"a path this check cannot read ({error.strerror or type(error).__name__})"
+    try:
+        os.close(descriptor)
+    except OSError as error:
+        refusal = refusal or f"a path this check cannot close ({error.strerror or type(error).__name__})"
+    return (None if read is None else b"".join(read)), refusal
+
+
+def line_names(text: str) -> set:
+    """(line, name) of each line that holds a test name alone as a group's line, as the line reader
+    this check replaces read them. It runs before anything else reads the file, and no refusal
+    below stands in for it, so a file this check cannot read still names each missing test."""
+    return {(number, found.group(1)) for number, line in enumerate(text.splitlines(), 1)
+            if (found := GROUP_LINE.match(line))}
+
+
+def read_group_file(text: str, path: Path, literal: set) -> tuple:
+    """(the names the statements of `text` give a group, (line, the construct) of each statement
+    this reader does not read). `literal` are the names its lines already gave, which it does not
+    name twice."""
+    names, unread, rest = set(), [], text
+    try:
+        calls = load_calls(text)
+    except (tokenize.TokenError, IndentationError, SyntaxError, ValueError):
+        calls = []
+    for line, tokens, (start, end) in calls:
+        refusal = load_refusal(tokens)
+        if refusal is not None:
+            unread.append((line, f"the load() of line {line}, which Starlark refuses: {refusal}"))
+        rest = rest[:start] + "".join(" " if letter != "\n" else "\n" for letter in rest[start:end]) + rest[end:]
+    try:
+        tree = ast.parse(rest, str(path))
+    except SyntaxError as error:
+        unread.append((error.lineno or 1, f"a statement Python's parser, whose grammar holds Starlark's, "
+                                          f"cannot read ({error.msg})"))
+        return names, unread
+    docstrings = {id(node.body[0].value) for node in ast.walk(tree)
+                  if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)) and node.body
+                  and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant)}
+    names |= {(node.lineno, node.value) for node in ast.walk(tree)
+              if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings
+              and GROUP_NAME.fullmatch(node.value)}
+    literal = literal | {name for _, name in names}
+    for statement in tree.body:
+        try:
+            names |= read_statement(statement, docstrings, literal, unread)
+        except Exception as error:
+            unread.append((statement.lineno, f"the statement of line {statement.lineno}, which this check cannot "
+                                             f"read ({type(error).__name__})"))
+    return names, unread
+
+
+def read_statement(statement, docstrings: set, literal: set, unread: list) -> set:
+    """The names the top-level `statement` gives a group, with each construct it holds that this
+    reader does not read added to `unread`."""
+    if isinstance(statement, ast.FunctionDef):
+        unread += [(decorator.lineno, f"the decorator {ast.unparse(decorator)} of {statement.name}")
+                   for decorator in statement.decorator_list]
+        unread += [(default.lineno, f"the default {ast.unparse(default)} of {statement.name}")
+                   for default in [*statement.args.defaults,
+                                   *(given for given in statement.args.kw_defaults if given is not None)]
+                   if not literal_default(default)]
+        return set()
+    if isinstance(statement, ast.Expr):
+        if id(statement.value) not in docstrings:
+            unread.append((statement.lineno, f"the statement {ast.unparse(statement)}"))
+        return set()
+    if not isinstance(statement, ast.Assign):
+        unread.append((statement.lineno, f"the statement {ast.unparse(statement).splitlines()[0]}"))
+        return set()
+    outside = [target for target in statement.targets if not isinstance(target, ast.Name)]
+    if outside:
+        unread.append((statement.lineno,
+                       f"the assignment to {', '.join(ast.unparse(target) for target in outside)}"))
+        return set()
+    try:
+        value = group_value(statement.value)
+    except Unsupported as error:
+        unread.append((statement.lineno, str(error)))
+        return set()
+    built = strings_in(value) | ({value} if isinstance(value, str) else set())
+    return {(statement.lineno, name) for name in built if GROUP_NAME.fullmatch(name) and name not in literal}
 
 
 
@@ -272,7 +838,7 @@ GO_TEST_ROOTS = ("//packages/", "//packages:", "//tools/", "//tools:")
 def go_test_rules(saved=None, *, graph=None) -> dict:
     """{label: rule as the query prints it} for each Go test target (GO_TEST_KIND), read from the
     graph the other graph checks read (bazel_patterns.RuleGraph.load, from the file `saved` names
-    where graph-checks.sh shares one), not from a query of its own:
+    where bazel/test-inventory.sh shares one), not from a query of its own:
     kind("(go|sh|service|timed_service)_test rule", //packages/... + //tools/...) except
     labels(binaries, kind("^rig_binaries rule$", //packages/...)), and except the service and test
     of each service test that leaves out, and of theirs."""
@@ -566,6 +1132,87 @@ def named(pattern: str, have: set) -> list:
              else matched(f"^(?:{alternative})$", have)) for alternative in listed]
 
 
+GO_TEST_BOOL_FLAGS = frozenset({"test.artifacts", "test.benchmem", "test.failfast", "test.fullpath", "test.fuzzworker",
+                                "test.paniconexit0", "test.short", "test.v"})
+GO_BOOLS = frozenset({"1", "t", "T", "TRUE", "true", "True", "0", "f", "F", "FALSE", "false", "False"})
+# -test.v is no plain bool: testing's chattyFlag takes these three words and refuses every other.
+GO_TEST_V = frozenset({"true", "false", "test2json"})
+GO_TEST_VALUE_FLAGS = frozenset({
+    "test.bench", "test.benchtime", "test.blockprofile", "test.blockprofilerate", "test.count", "test.coverprofile",
+    "test.cpu", "test.cpuprofile", "test.fuzz", "test.fuzzcachedir", "test.fuzzminimizetime", "test.fuzztime",
+    "test.gocoverdir", "test.list", "test.memprofile", "test.memprofilerate", "test.mutexprofile",
+    "test.mutexprofilefraction", "test.outputdir", "test.parallel", "test.run", "test.shuffle", "test.skip",
+    "test.testlogfile", "test.timeout", "test.trace"})
+READ_FLAGS = ("-test.run", "-test.skip", "-test.bench", "-test.count", "-test.cpu", "-test.fuzz")
+
+
+def go_flag(args, flag: str) -> str | None:
+    """The word Go's flag package gives `flag` (`-test.run`) in a test binary run with `args`, or
+    None, with Bazel's `$$` read as `$`: one leading dash or two, `flag=value` or the next word, the
+    last assignment kept, the word a flag of the testing package takes as its value (GO_TEST_*_FLAGS)
+    no flag of its own, and no flag read after `--` or after the first word that is no flag.
+    ValueError where Go refuses the words: a bool flag of the testing package (GO_TEST_BOOL_FLAGS)
+    whose `=value` is no bool of Go's (GO_BOOLS), or a -test.v whose value is none of GO_TEST_V,
+    the three words its own flag takes, each of which makes a test binary exit 2 before it runs,
+    or a word that is no flag at all. ValueError too where a flag of no known kind written without
+    `=` comes before a spelling of `flag`, since whether it takes the next word decides what Go
+    reads. The value of a flag that takes one is passed on unread: only a bool's is checked."""
+    want, value, words = flag.lstrip("-"), None, list(args)
+    spellings = (f"-{want}", f"--{want}")
+    at = 0
+    while at < len(words):
+        word = words[at]
+        if word == "--" or word == "-" or not word.startswith("-"):
+            break
+        name, equals, given = word.removeprefix("-").removeprefix("-").partition("=")
+        if not name or name.startswith("-"):
+            raise ValueError(f"Go refuses the flag {word}")
+        if equals:
+            if name == "test.v" and given not in GO_TEST_V:
+                raise ValueError(f'invalid boolean value "{given}" for -test.v, which takes '
+                                 f"{', '.join(sorted(GO_TEST_V))}")
+            if name in GO_TEST_BOOL_FLAGS - {"test.v"} and given not in GO_BOOLS:
+                raise ValueError(f'invalid boolean value "{given}" for -{name}')
+            value = given if name == want else value
+        elif name in GO_TEST_VALUE_FLAGS:
+            if at + 1 == len(words):
+                raise ValueError(f"{word} has no value")
+            at += 1
+            value = words[at] if name == want else value
+        elif name not in GO_TEST_BOOL_FLAGS:
+            if any(later in spellings or later.startswith(tuple(f"{s}=" for s in spellings))
+                   for later in words[at + 1:]):
+                raise ValueError(f"{word} is no flag of the testing package, so whether it takes the next word, "
+                                 f"and so what Go reads for {flag}, is unknown: write it as {word}=<value>")
+            break
+        at += 1
+    return None if value is None else value.replace("$$", "$")
+
+
+def read_args(label: str, args) -> list:
+    """The flags of READ_FLAGS `args` give a Go test binary, as args that flag_value reads: Go's
+    reading (go_flag). Where that reading fails, or differs from flag_value's plain scan of the
+    words, the target has a problem, and the scan's reading stands, so that what the scan finds
+    is still checked."""
+    read, found = [], []
+    for flag in READ_FLAGS:
+        plain = flag_value(args, flag)
+        try:
+            value = go_flag(args, flag)
+        except ValueError as error:
+            found.append(f"{label}: Go cannot read its args: {error}")
+            value = plain
+        if plain is not None and value != plain:
+            found.append(f"{label}: Go reads its {flag} as {value!r} and a scan of its words as {plain!r}: give "
+                         f"{flag} once, ahead of every word that is no flag, and write each other flag's value "
+                         "with =")
+            value = plain
+        if value is not None:
+            read += [flag, value.replace("$", "$$")]
+    problems.extend(dict.fromkeys(found))
+    return read
+
+
 def run_of(test: GoTest) -> tuple:
     """What two targets of one package must share for a test both run to run twice (rule 5): the race
     build, the rest of the build (build_of), and the run's shape: its -test.count, where 1, go
@@ -591,11 +1238,18 @@ def model_go_tests() -> list:
     return tests
 
 
-def main():
+def main() -> str | None:
+    """Run every check, leaving each problem in `problems`. Returns the path of --findings, where a
+    caller asked for the problems framed (write_findings), else None."""
     args = sys.argv[1:]
-    if args and not (len(args) == 2 and args[0] == "--rules"):
-        raise SystemExit("usage: go_name_lists.py [--rules FILE]")
-    rules = go_tests(args[1] if args else None)
+    given = {}
+    while len(args) >= 2 and args[0] in ("--rules", "--findings"):
+        given[args[0]] = args[1]
+        args = args[2:]
+    if args:
+        raise SystemExit("usage: go_name_lists.py [--rules FILE] [--findings FILE]")
+    rules = {label: test._replace(args=read_args(label, test.args))
+             for label, test in go_tests(given.get("--rules")).items()}
     group_files = sorted(Path("packages").glob(TEST_GROUPS))
     model_tests = model_go_tests()
     needed = {test[2] for test in model_tests}
@@ -633,12 +1287,15 @@ def main():
 
     for groups in group_files:
         package = groups.parent.as_posix()
-        for number, line in enumerate(groups.read_text().splitlines(), 1):
-            for name in GROUP_NAME.findall(line):
-                if name not in declared[package]:
-                    problems.append(f"{groups}:{number}: its group names {name}, which no _test.go file of {package} "
-                                    "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
-                                    "the name out of the group")
+        listed, unread = group_names(groups)
+        for number, construct in unread:
+            problems.append(f"{groups}:{number}: this check does not read {construct}, so a name it gives a group is "
+                            "unchecked: write the group as lists of names")
+        for number, name in listed:
+            if name not in declared[package]:
+                problems.append(f"{groups}:{number}: its group names {name}, which no _test.go file of {package} "
+                                "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
+                                "the name out of the group")
 
     if PLUGIN_PACK_FILE.is_file():
         whole = {name for _, name in tests_of(go_code_only(PLUGIN_PACK_FILE.read_text()))}
@@ -730,10 +1387,9 @@ def main():
                 for name in sorted(runs[first] & runs[second]):
                     problems.append(f"//{package}: {name} is in the -test.run of both {first} and {second}, which "
                                     "run it in the same build, so CI runs it twice: take it out of one of the lists")
+    return given.get("--findings")
 
 
 if __name__ == "__main__":
-    main()
-    for problem in problems:
-        print(problem)
+    emit(problems, main())
     sys.exit(1 if problems else 0)

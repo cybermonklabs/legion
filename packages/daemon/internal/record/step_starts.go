@@ -530,6 +530,19 @@ func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, gene
 	return run, found, nil
 }
 
+func (s *Postgres) TasksOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) ([]string, error) {
+	rows, err := tx.Query(ctx, `select distinct task from step_starts
+		where issue = $1 and generation = $2 and claim = $3 order by task`, issue, int64(generation), string(token))
+	if err != nil {
+		return nil, fmt.Errorf("read the tasks of %s whose runs at generation %d %s runs: %w", issue, generation, token, err)
+	}
+	tasks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the tasks of %s whose runs at generation %d %s runs: %w", issue, generation, token, err)
+	}
+	return tasks, nil
+}
+
 func (r Run) Phase() (phase.Phase, bool) { return pods.RunPhase(r.Ref.kind, r.Role) }
 
 func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase, task string) (bool, error) {
@@ -541,18 +554,6 @@ func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, gene
 }
 
 var stepStandsSQL = builtSQL(`select ` + stepStandsFence("$1", "$2", "$3", "$4", ` and ($5::text = '' or r.task = $5::text)`))
-
-func (s *Postgres) WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
-	var waits bool
-	if err := tx.QueryRow(ctx, string(waitsForSlotSQL), issue).Scan(&waits); err != nil {
-		return false, fmt.Errorf("read whether %s waits for its admission slot: %w", issue, err)
-	}
-	return waits, nil
-}
-
-var waitsForSlotSQL = builtSQL(`select exists (select 1 from outbox where issue = $1
-	and outbox.kind = '` + string(OutboxKindSupervise) + `' and ` + startWaitsForSlot + `
-	and ` + queuedStartStandsSQL("outbox") + `)`)
 
 func queryRuns(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]Run, error) {
 	rows, err := tx.Query(ctx, query, args...)

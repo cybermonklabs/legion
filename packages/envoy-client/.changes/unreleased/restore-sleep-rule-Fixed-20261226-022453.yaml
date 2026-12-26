@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Restore the package's Bazel sleep-rule check so its TypeScript tests are checked for unlisted real-clock sleeps.
+time: 2026-12-26T02:24:53Z
+custom:
+  Issue: restore-sleep-rule

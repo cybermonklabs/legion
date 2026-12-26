@@ -266,8 +266,7 @@ func noReaderRecord(t *testing.T, write func(context.Context, *testing.T, *noRea
 func pauseThroughTheService(t *testing.T) (*store.Pool, func(context.Context) error) {
 	t.Helper()
 	r := newPauseRig(t, claim.RoleArchitect)
-	capable := config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}}}
-	service, err := pause.New(pause.Options{Store: r.st, Records: record.NewStore(), Project: "LEGION", Config: capable, Log: quietLogger()})
+	service, err := pause.New(pause.Options{Store: r.st, Records: record.NewStore(), Project: "LEGION", Log: quietLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,15 +276,13 @@ func pauseThroughTheService(t *testing.T) (*store.Pool, func(context.Context) er
 	}
 }
 
-func declinedRelease(t *testing.T) (*store.Pool, func(context.Context) error) {
+func leftPodPass(t *testing.T) *ownerRig {
 	t.Helper()
-	r := newPauseRig(t, claim.RoleImplementer)
-	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, supervisor: &supervisor{}, project: "legion",
-		backstop: r.pauses.backstop, now: time.Now, log: quietLogger()}
-	check := record.IssueWorkspaceCheck{Tree: pauseIssue, Role: claim.RoleImplementer}
-	return r.pool, func(ctx context.Context) error {
-		return runner.declineRelease(ctx, pauseIssue, 0, check, true, runner.checkRead(pauseIssue, check, time.Now(), idleRigUnpushed, nil))
-	}
+	rig := newLeftPodRig(t, true)
+	return &ownerRig{db: rig.pool, run: func(*testing.T) error {
+		rig.w.closeLeftPods(context.Background())
+		return nil
+	}}
 }
 
 func followedResolution(t *testing.T) (*store.Pool, func(context.Context) error) {
@@ -328,10 +325,6 @@ var writerRows = []writerRow{
 		_, err := rig.w.waitHolds(ctx, barrierClaim, supervise.Delivery{})
 		return err
 	}),
-	onBarrierRig("timer: the backstop pass's PodBackstopDue", nil, func(ctx context.Context, rig *barrierRig) error {
-		_, err := intake.ApplyFact(ctx, rig.pool, "backstop", "barrier-backstop", intake.PodBackstopDue{})
-		return err
-	}),
 	onBarrierRig("timer: the owed-pass timer's OwedPass", nil, func(ctx context.Context, rig *barrierRig) error {
 		_, err := intake.ApplyFact(ctx, rig.pool, "owed-pass", "barrier-owed", intake.OwedPass{})
 		return err
@@ -369,12 +362,10 @@ var writerRows = []writerRow{
 	}},
 	{name: "outbox lane: the finish of a refused no-reader notice (endRefusedNoReader)", prepare: refusedNoReaderNotice},
 	onOwner("outbox lane: checkLeftPodWorkspace", leftPodCloseOwner),
-	{name: "outbox lane: declineRelease", prepare: declinedRelease},
-	onOwner("outbox lane: cancelRelease", releaseCancelOwner),
 	onBarrierRig("repository cache: refreshLive", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.refreshLive(ctx)
 	}),
-	onOwner("store: ReleaseIdleIssue, through the idle pass", idleReleaseOwner),
+	onOwner("store: ReleaseIdleIssue, through the left pod close", leftPodPass),
 	onBarrierRig("store: ReleaseIdleIssueTx in its caller's transaction", nil, func(ctx context.Context, rig *barrierRig) error {
 		return inRunnerStandIn(ctx, rig, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := rig.st.ReleaseIdleIssueTx(ctx, tx, testpg.Project, "TEST-1", func(pods.IdleView) (store.IdleReleaseMark, error) {
@@ -387,25 +378,12 @@ var writerRows = []writerRow{
 		_, err := rig.st.DeclinePodReplacement(ctx, testpg.Project, "TEST-1", store.IdleReleaseDecline{At: time.Now(), Role: claim.RoleImplementer, Reason: pods.DeclineUnpushedWork})
 		return err
 	}),
-	onBarrierRig("store: the issue release", nil, func(ctx context.Context, rig *barrierRig) error {
-		_, err := rig.st.IssueRelease(ctx, testpg.Project, store.IssueReleased{Issue: "TEST-1", Tree: "TEST-1", IssueGeneration: 1, TreeGeneration: 1, Row: 1},
-			func(string) bool { return false })
-		return err
-	}),
 	onBarrierRig("store: the suspend", nil, func(ctx context.Context, rig *barrierRig) error {
 		_, err := rig.st.IssueSuspension(ctx, testpg.Project, store.IssueClose{Issue: "TEST-1", Tree: "TEST-1", IssueGeneration: 1, TreeGeneration: 1, Row: 1},
 			func(string) bool { return false })
 		return err
 	}),
 	{name: "store: Pause, through the pause service", prepare: pauseThroughTheService},
-	onBarrierRig("store: cancelIssueRelease", nil, func(ctx context.Context, rig *barrierRig) error {
-		_, err := rig.st.CancelIssueRelease(ctx, testpg.Project, "TEST-1",
-			func(claim.Token, claim.Role, store.IssueRun, store.DroppedWake) (store.IdleReleaseRow, error) {
-				return store.IdleReleaseRow{}, nil
-			},
-			func(string) bool { return false }, store.ReleaseCancelPause{At: time.Now()})
-		return err
-	}),
 	onBarrierRig("store: ReopenTreeForRetro", func(t *testing.T, rig *barrierRig) {
 		t.Helper()
 		if _, err := rig.st.OpenTreeLifecycle(context.Background(), testpg.Project, "TEST-1", treelifecycle.AuthorityOperator); err != nil {
@@ -427,7 +405,7 @@ var writerRows = []writerRow{
 		return err
 	}),
 	onBarrierRig("store: UsePodReleaseConfirmation", nil, func(ctx context.Context, rig *barrierRig) error {
-		_, err := rig.st.UsePodReleaseConfirmation(ctx, testpg.Project, "TEST-1", "pod-1", 1, store.PodReleaseIdleRelease, time.Now())
+		_, err := rig.st.UsePodReleaseConfirmation(ctx, testpg.Project, "TEST-1", "pod-1", 1, store.PodReleaseLeftPodClose, time.Now())
 		return err
 	}),
 	onBarrierRig("store: EndNoReaderNoticeTx in its caller's transaction", nil, func(ctx context.Context, rig *barrierRig) error {
@@ -439,12 +417,6 @@ var writerRows = []writerRow{
 	onBarrierRig("store: ReopenNoReaderNoticeTx in its caller's transaction", nil, func(ctx context.Context, rig *barrierRig) error {
 		return inRunnerStandIn(ctx, rig, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := store.ReopenNoReaderNoticeTx(ctx, tx, 1)
-			return err
-		})
-	}),
-	onBarrierRig("store: NoteConfirmedIssueReleaseTx in its caller's transaction", nil, func(ctx context.Context, rig *barrierRig) error {
-		return inRunnerStandIn(ctx, rig, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := store.NoteConfirmedIssueReleaseTx(ctx, tx, testpg.Project, "TEST-1", 1, store.PauseStopFence{Pod: "pod-1"})
 			return err
 		})
 	}),

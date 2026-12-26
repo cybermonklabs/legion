@@ -39,7 +39,7 @@ func storedCopy(t *testing.T, shape admittedShape, onBuilt func(storedReading)) 
 			t.Fatalf("upload of the heaviest %s the limit admits: status %d body %.300s, want 201", shape.name, upload.status, upload.body)
 		}
 		writer.stop(t)
-		h.drainAfterSnapshotBuild(t, writer.base)
+		h.drainAfterSnapshotBuild(t, writer.base, nil)
 		onBuilt(storedReading{uploadResult: upload, peak: peak})
 		return upload.artifactID
 	})
@@ -53,10 +53,14 @@ func storedCopyForConsumer(t *testing.T, shape admittedShape) memoryTemplate[str
 	})
 }
 
-func fullMarginStoredCopy(t *testing.T, shape admittedShape) memoryTemplate[string] {
+func fullMarginStoredCopy(t *testing.T, shape admittedShape, documentIndexSlot chan struct{}) memoryTemplate[string] {
 	t.Helper()
 	requireMemoryLinux(t)
-	return memorySnapshotFromSeed(t, "full-margin stored "+shape.name, func(t *testing.T, h *memoryHarness) string {
+	seed := &seededMemory
+	if documentIndexSlot != nil {
+		seed = mediumMemorySeed(t)
+	}
+	return memorySnapshot(t, "full-margin stored "+shape.name, seed, func(t *testing.T, h *memoryHarness) string {
 		markdown := withSentinelWord(t, shape.markdown)
 		requireStoredCopyWeight(t, shape, markdown)
 		body, err := json.Marshal(map[string]any{
@@ -70,7 +74,7 @@ func fullMarginStoredCopy(t *testing.T, shape admittedShape) memoryTemplate[stri
 		var created struct {
 			Artifact struct{ ID string }
 		}
-		h.buildSnapshotFixture(t, func(ctx context.Context, handler http.Handler) error {
+		h.buildSnapshotFixture(t, documentIndexSlot, func(ctx context.Context, handler http.Handler) error {
 			answer := postMemoryFixture(ctx, handler, "/api/v1/issues/"+h.issue+"/artifacts", bytes.NewReader(body), "Authorization", "Bearer "+memoryTestToken)
 			if answer.Code != http.StatusCreated {
 				return fmt.Errorf("upload of the heaviest %s the limit admits: status %d body %.300s, want 201", shape.name, answer.Code, answer.Body.Bytes())

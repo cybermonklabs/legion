@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -47,9 +46,6 @@ func ownerFamilies() []ownerFamily {
 		{name: "refresher backfill", match: "update issues set repo =", retried: true, open: backfillLaterOwner, unknown: backfillLaterUnknown},
 		{name: "rename write", match: renameDeleteMatch, retried: true, open: renameWriteOwner, unknown: renameWriteUnknown},
 		{name: "boot holds", match: "insert into claim_sessions", retried: true, open: bootHoldsOwner},
-		{name: "idle release", match: "insert into issue_releases", retried: true, open: idleReleaseOwner},
-		{name: "unowned release", match: "insert into issue_releases", retried: true, open: unownedReleaseOwner, unknown: unownedReleaseUnknown},
-		{name: "release cancel", match: "delete from issue_releases", open: releaseCancelOwner, unknown: releaseCancelUnknown},
 		{name: "left pod close", match: "insert into outbox", open: leftPodCloseOwner, unknown: leftPodCloseUnknown},
 		{name: "news settle", match: newsSettleMatch, retried: true, open: newsSettleOwner, unknown: newsSettleUnknown},
 	}
@@ -134,10 +130,6 @@ func count(logs *syncBuffer, phrase string) int {
 func debugLog() (*syncBuffer, *slog.Logger) {
 	logs := &syncBuffer{}
 	return logs, slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-}
-
-func recordLaneWakes(w *workflowRuntime, issue string) func() int {
-	return recordWakes(w, record.LaneKey{Issue: issue, Lane: record.LaneOf(record.OutboxKindSupervise)})[0]
 }
 
 func recordWakes(w *workflowRuntime, keys ...record.LaneKey) []func() int {
@@ -234,192 +226,32 @@ func bootHoldsOwner(t *testing.T) *ownerRig {
 	}
 }
 
-func idleReleaseOwner(t *testing.T) *ownerRig {
-	rig := newIdleRig(t)
-	faulted, fault := faultedStoreOf(t, rig.st)
-	rig.w.idleStore = faulted
-	logs, log := watchedLog()
-	rig.w.log = log
-	wakes := recordLaneWakes(rig.w, rig.issue.Key)
-	return &ownerRig{
-		db:    rig.pool,
-		fault: fault,
-		run: func(*testing.T) error {
-			before := count(logs, "idle release: could not decide an issue's pod")
-			rig.w.releaseIdlePod(context.Background(), rig.issue.Key)
-			if count(logs, "idle release: could not decide an issue's pod") > before {
-				return errors.New("the idle pass could not decide the pod")
-			}
-			return nil
-		},
-		changed: func(t *testing.T) bool { return rig.marked(t) },
-		work: func(*testing.T) map[string]int {
-			return map[string]int{
-				"release journal lines": count(logs, "idle release: releasing an issue's pod,"),
-				"lifecycle lane wakes":  wakes(),
-			}
-		},
-	}
-}
-
-func unownedReleaseOwner(t *testing.T) *ownerRig {
-	rig := newIdleRig(t)
-	rig.stoppedImplementer(t, false)
-	faulted, fault := faultedStoreOf(t, rig.st)
-	rig.w.idleStore = faulted
-	logs, log := debugLog()
-	rig.w.log = log
-	wakes := recordLaneWakes(rig.w, rig.issue.Key)
-	return &ownerRig{
-		fault: fault,
-		run: func(*testing.T) error {
-			before := count(logs, "unowned release: could not decide an issue's pod")
-			rig.w.releaseUnownedPods(context.Background())
-			if count(logs, "unowned release: could not decide an issue's pod") > before {
-				return errors.New("the unowned pass could not decide the pod")
-			}
-			return nil
-		},
-		changed: func(t *testing.T) bool { return rig.marked(t) },
-		work: func(*testing.T) map[string]int {
-			return map[string]int{
-				"release journal lines":                    count(logs, "unowned release: releasing an issue's pod"),
-				"lifecycle lane wakes":                     wakes(),
-				"pass summaries with decided=1 released=1": count(logs, "decided=1 released=1"),
-			}
-		},
-	}
-}
-
-type cancelRig struct {
+type faultedIdle struct {
 	*idleRig
 	fault *testdb.CommitFault
 	logs  *syncBuffer
 	runs  int
 }
 
-func newCancelRig(t *testing.T) *cancelRig {
-	rig := newIdleRig(t)
-	rig.w.releaseIdlePod(context.Background(), rig.issue.Key)
-	if !rig.marked(t) {
-		t.Fatal("the idle pass marked no release")
-	}
-	if _, err := rig.pool.Exec(context.Background(), `update claims set last_turn_start = now() where issue = $1`,
-		rig.issue.Key); err != nil {
-		t.Fatalf("record a turn after the mark: %v", err)
-	}
-	return faultedRig(t, rig)
-}
-
-func faultedRig(t *testing.T, rig *idleRig) *cancelRig {
+func faultedRig(t *testing.T, rig *idleRig) *faultedIdle {
 	t.Helper()
 	faulted, fault := faultedStoreOf(t, rig.st)
 	rig.runner.trees, rig.runner.pool, rig.runner.supervisor.store = faulted, faulted.Pool(), faulted
 	logs, log := watchedLog()
 	rig.runner.log = log
-	return &cancelRig{idleRig: rig, fault: fault, logs: logs}
+	return &faultedIdle{idleRig: rig, fault: fault, logs: logs}
 }
 
-func (r *cancelRig) later() {
+func (r *faultedIdle) later() {
 	r.runs++
 	offset := time.Duration(r.runs) * 5 * time.Minute
 	r.runner.now = func() time.Time { return time.Now().Add(offset) }
 }
 
-func (r *cancelRig) holdRows(t *testing.T) int {
-	var holds int
-	if err := r.pool.QueryRow(context.Background(), `select count(*) from pod_holds where issue = $1 and reason = $2`,
-		r.issue.Key, workflow.IdleHoldOvertaken.String()).Scan(&holds); err != nil {
-		t.Fatalf("count the hold records: %v", err)
-	}
-	return holds
-}
-
-const cancelLine = "outbox: the idle release of an issue's pod did not finish"
-
-func releaseCancelOwner(t *testing.T) *ownerRig {
-	rig := newCancelRig(t)
-	return &ownerRig{
-		db:    rig.pool,
-		fault: rig.fault,
-		run: func(*testing.T) error {
-			return rig.runner.cancelRelease(context.Background(), rig.issue.Key, rig.issue.Tree,
-				workflow.IdleHoldOvertaken, "the pod was given work after its release was marked")
-		},
-		changed: func(t *testing.T) bool { return !rig.marked(t) },
-		work: func(t *testing.T) map[string]int {
-			return map[string]int{"cancel journal lines": count(rig.logs, cancelLine), "hold records": rig.holdRows(t)}
-		},
-	}
-}
-
-func unownedReleaseUnknown(t *testing.T) {
-	rig := newIdleRig(t)
-	rig.stoppedImplementer(t, false)
-	faulted, fault := faultedStoreOf(t, rig.st)
-	rig.w.idleStore = faulted
-	logs, log := debugLog()
-	rig.w.log = log
-	wakes := recordLaneWakes(rig.w, rig.issue.Key)
-	fired := fault.Cut("insert into issue_releases", testdb.CutAfterCommitRefusing)
-	rig.w.releaseUnownedPods(context.Background())
-	testdb.Met(t, fired)
-	if !strings.Contains(logs.String(), pg.ErrCommitOutcomeUnknown.Error()) {
-		t.Errorf("the pass's log names no unknown outcome: %q", logs.String())
-	}
-	if got := count(logs, "decided=1 released=0"); got != 1 {
-		t.Errorf("pass summaries with released=0 = %d, want 1: the pass counts only a release its transaction answered", got)
-	}
-	if got, woken := count(logs, "unowned release: releasing an issue's pod"), wakes(); got != 0 || woken != 0 {
-		t.Fatalf("before the store answers: release lines = %d, wakes = %d; want none", got, woken)
-	}
-	fault.Refuse(false)
-	testwait.WithinPolling(t, testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll,
-		"the release's line and wake once the store says it committed", func() bool {
-			return count(logs, "unowned release: releasing an issue's pod") == 1 && wakes() == 1
-		})
-	if got := count(logs, "unowned release: decided every pod of the project no claim owns"); got != 1 {
-		t.Errorf("pass summaries = %d, want the one the pass wrote", got)
-	}
-	if got := count(logs, "decided=1 released=1"); got != 0 {
-		t.Errorf("summaries with released=1 = %d, want none: no line changes what the pass counted", got)
-	}
-}
-
-func releaseCancelUnknown(t *testing.T) {
-	rig := newCancelRig(t)
-	fired := rig.fault.Cut("delete from issue_releases", testdb.CutAfterCommitRefusing)
-	rig.later()
-	if err := rig.runner.RunOnce(context.Background()); err != nil {
-		t.Fatalf("run the outbox: %v", err)
-	}
-	testdb.Met(t, fired)
-	if !strings.Contains(rig.logs.String(), pg.ErrCommitOutcomeUnknown.Error()) {
-		t.Errorf("the row's failure names no unknown outcome: %q", rig.logs.String())
-	}
-	if got := rig.holdRows(t); got != 1 {
-		t.Errorf("hold records before the store answers = %d, want the 1 that committed with the cancel", got)
-	}
-	if got := count(rig.logs, cancelLine); got != 0 {
-		t.Errorf("cancel lines before the store answers = %d, want none", got)
-	}
-	rig.fault.Refuse(false)
-	rig.later()
-	rig.drain(t)
-	if got := count(rig.logs, "outbox release workspace check finished without acting"); got != 1 {
-		t.Errorf("check rows that found the release over = %d, want 1", got)
-	}
-	testwait.WithinPolling(t, testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll,
-		"the cancel's line once the store says it committed", func() bool { return count(rig.logs, cancelLine) == 1 })
-	if got := rig.holdRows(t); got != 1 {
-		t.Errorf("hold records after the store answered = %d, want 1", got)
-	}
-}
-
 const leftCloseLine = "the close of the pod of an issue that left the workflow read its workspace and found nothing"
 
 type leftCloseRig struct {
-	*cancelRig
+	*faultedIdle
 	row     record.OutboxRow
 	payload record.IssueWorkspaceCheck
 }
@@ -428,7 +260,7 @@ func newLeftCloseRig(t *testing.T) *leftCloseRig {
 	t.Helper()
 	rig := newLeftPodRig(t, false)
 	row, check := queuedLeftPodCheck(t, rig)
-	return &leftCloseRig{cancelRig: faultedRig(t, rig), row: row, payload: check}
+	return &leftCloseRig{faultedIdle: faultedRig(t, rig), row: row, payload: check}
 }
 
 func leftPodCloseOwner(t *testing.T) *ownerRig {
@@ -471,332 +303,14 @@ func leftPodCloseUnknown(t *testing.T) {
 		t.Errorf("holds = %+v, want no %s", held, workflow.IdleHoldWorkspaceUnread)
 	}
 	for _, left := range rig.rows(t) {
-		if left == "issue_bundle" || left == "supervise:suspend" || left == "issue_suspend" {
+		if left == "issue_bundle" || left == "supervise:end_session" || left == "issue_suspend" {
 			t.Errorf("rows after the drain = %v, want the check finished with the close and its stops run", rig.rows(t))
 			break
 		}
 	}
-	if got := rig.storedClaim(t, rig.token); got.State != supervise.StateSuspended {
+	if got := rig.storedClaim(t, rig.token); got.State != supervise.StateQueued {
 		t.Errorf("the stored planner = %s, want it suspended by the close's stop", got.State)
 	}
 	testwait.WithinPolling(t, testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll,
 		"the close's line once the store says it committed", func() bool { return count(rig.logs, leftCloseLine) == 1 })
-}
-
-type podHoldRow struct {
-	reason  string
-	ended   bool
-	passes  int
-	firstAt time.Time
-	at      time.Time
-}
-
-func TestALateCancelHookLeavesANewerHoldStreak(t *testing.T) {
-	t.Parallel()
-	rig := newCancelRig(t)
-	ctx := context.Background()
-	fired := rig.fault.Cut("delete from issue_releases", testdb.CutAfterCommitRefusing)
-	rig.later()
-	if err := rig.runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the outbox: %v", err)
-	}
-	testdb.Met(t, fired)
-	atB := time.Now().UTC()
-	recordIdleHold(ctx, rig.st, "legion", rig.issue.Key, workflow.IdleHoldDelivery, "", atB, quietLogger())
-	rig.fault.Refuse(false)
-	testwait.WithinPolling(t, testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll,
-		"the cancel's hook once the store says it committed", func() bool { return count(rig.logs, cancelLine) == 1 })
-
-	want := func(when string) {
-		t.Helper()
-		rows, err := rig.pool.Query(ctx, `select reason, ended, passes, first_at, at from pod_holds where issue = $1 order by id`, rig.issue.Key)
-		if err != nil {
-			t.Fatalf("read the hold records: %v", err)
-		}
-		var got []podHoldRow
-		for rows.Next() {
-			var row podHoldRow
-			if err := rows.Scan(&row.reason, &row.ended, &row.passes, &row.firstAt, &row.at); err != nil {
-				t.Fatalf("read a hold record: %v", err)
-			}
-			got = append(got, row)
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatalf("read the hold records: %v", err)
-		}
-		if len(got) != 2 {
-			t.Fatalf("%s: hold records = %+v, want two: the cancel's, ended, and the newer pass's", when, got)
-		}
-		if first := got[0]; first.reason != workflow.IdleHoldOvertaken.String() || !first.ended || first.passes != 1 {
-			t.Errorf("%s: the first record = %+v, want %s, ended, with one pass", when, first, workflow.IdleHoldOvertaken)
-		}
-		second := got[1]
-		if second.reason != workflow.IdleHoldDelivery.String() || second.ended || second.passes != 1 {
-			t.Errorf("%s: the second record = %+v, want %s, running, with one pass", when, second, workflow.IdleHoldDelivery)
-		}
-		if !second.firstAt.Equal(atB.Truncate(time.Microsecond)) || !second.at.Equal(atB.Truncate(time.Microsecond)) {
-			t.Errorf("%s: the newer streak runs from %s to %s, want both %s", when, second.firstAt, second.at, atB)
-		}
-	}
-	want("once the late hook ran")
-	rig.later()
-	rig.drain(t)
-	want("after the check row ran again")
-}
-
-func TestAWakeWhoseTakeOutcomeIsUnknownIsResumedByItsRetry(t *testing.T) {
-	t.Parallel()
-	rig := newIdleRig(t)
-	ctx := context.Background()
-	rig.w.releaseIdlePod(ctx, rig.issue.Key)
-	rig.drain(t)
-	if got := rig.machine.Claim(); !got.Released() {
-		t.Fatalf("the claim after the release = %s by %s, want it released", got.State, got.SuspendedBy)
-	}
-	faulted, fault := faultedStoreOf(t, rig.st)
-	rig.runner.trees, rig.runner.pool = faulted, faulted.Pool()
-	logs, log := watchedLog()
-	rig.runner.log = log
-	before := len(rig.rt.CallsOf("Resume"))
-
-	fired := fault.Cut("insert into pod_resumes", testdb.CutAfterCommitRefusing)
-	err := rig.runner.wakeForDelivery(ctx, rig.token, "a notice of "+rig.issue.Key, 0)
-	testdb.Met(t, fired)
-	if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
-		t.Fatalf("the wake whose take's outcome is unknown = %v, want pg.ErrCommitOutcomeUnknown", err)
-	}
-	if got := rig.machine.Claim(); !got.Released() {
-		t.Fatalf("the claim after the failed wake = %s, want it still released", got.State)
-	}
-	fault.Refuse(false)
-	testwait.WithinPolling(t, testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll,
-		"the take's line once the store says it committed", func() bool {
-			return count(logs, "wake: a released pod is coming back for a delivery") == 1
-		})
-
-	if err := rig.runner.wakeForDelivery(ctx, rig.token, "a notice of "+rig.issue.Key, 0); !errors.Is(err, wait.ErrWaiting) {
-		t.Fatalf("the row's retry = %v; want the claim woken and the delivery waiting for its released pod", err)
-	}
-	if got := count(logs, "a released pod's resume stands open with no process behind it"); got != 1 {
-		t.Errorf("open-resume lines = %d, want 1: the retry's take is refused by the resume the first take recorded", got)
-	}
-	if got := rig.machine.Claim(); got.Released() {
-		t.Fatalf("the machine is still released after the retry, want it resumed")
-	}
-	if resumed := len(rig.rt.CallsOf("Resume")) - before; resumed != 1 {
-		t.Errorf("resumes the retry handled = %d, want 1", resumed)
-	}
-}
-
-func seedStoppedIssue(t *testing.T, rig *idleRig, key string) {
-	t.Helper()
-	ctx := context.Background()
-	issue := rig.issue
-	issue.Key, issue.Tree = key, key
-	putOutboxIssue(t, rig.pool, rig.issues, issue)
-	token := mustClaimToken(t, key, claim.RoleImplementer)
-	if err := rig.st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key,
-		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: supervise.StateFailed,
-		Session: "ses-" + key, SessionFile: "/tmp/" + key + ".jsonl", PluginContract: rig.machine.Claim().PluginContract}); err != nil {
-		t.Fatalf("seed the failed implementer of %s: %v", key, err)
-	}
-	if _, err := rig.pool.Exec(ctx, `update claims set launch_failures = $2, updated_at = now() - interval '30 minutes' where token = $1`,
-		string(token), stoppedImplementerFailures); err != nil {
-		t.Fatalf("backdate the failed implementer of %s: %v", key, err)
-	}
-}
-
-func TestAnUnownedPassCountsOnlyTheReleasesItsTransactionsAnswered(t *testing.T) {
-	t.Parallel()
-	rig := newIdleRig(t)
-	rig.stoppedImplementer(t, false)
-	seedStoppedIssue(t, rig, "LEGION-209")
-	faulted, fault := faultedStoreOf(t, rig.st)
-	rig.w.idleStore = faulted
-	logs, log := debugLog()
-	rig.w.log = log
-	gate := make(chan struct{})
-	reached := make(chan string, 4)
-	rig.rt.mu.Lock()
-	rig.rt.sandboxGate = map[string]chan struct{}{"LEGION-209": gate}
-	rig.rt.sandboxReached = reached
-	rig.rt.mu.Unlock()
-
-	fired := fault.Cut("insert into issue_releases", testdb.CutAfterCommitRefusing)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		rig.w.releaseUnownedPods(context.Background())
-	}()
-	testdb.Met(t, fired)
-	bound := time.After(testwait.Bounded(t, 30*time.Second, time.Second))
-	for waiting := true; waiting; {
-		select {
-		case issue := <-reached:
-			waiting = issue != "LEGION-209"
-		case <-bound:
-			close(gate)
-			t.Fatal("the pass never reached LEGION-209")
-		}
-	}
-	fault.Refuse(false)
-	testwait.WithinPolling(t, testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll,
-		"LEGION-208's release line while the pass is live", func() bool {
-			return strings.Contains(logs.String(), `msg="unowned release: releasing an issue's pod, which no claim of it can use" issue=LEGION-208`)
-		})
-	close(gate)
-	select {
-	case <-done:
-	case <-time.After(testwait.Bounded(t, 30*time.Second, time.Second)):
-		t.Fatal("the pass did not return once its gate opened")
-	}
-	if got := count(logs, "unowned release: decided every pod of the project no claim owns"); got != 1 {
-		t.Errorf("pass summaries = %d, want 1", got)
-	}
-	if got := count(logs, "decided=2 released=1"); got != 1 {
-		t.Errorf("summaries with decided=2 released=1 = %d, want 1: the pass counts only the release its transaction answered; log=%q", got, logs.String())
-	}
-	if got := count(logs, "unowned release: releasing an issue's pod"); got != 2 {
-		t.Errorf("release lines = %d, want one per issue", got)
-	}
-	var marks int
-	if err := rig.pool.QueryRow(context.Background(), `select count(*) from issue_releases where kind = 'unowned'`).Scan(&marks); err != nil {
-		t.Fatalf("count the marks: %v", err)
-	}
-	if marks != 2 {
-		t.Errorf("unowned marks = %d, want 2", marks)
-	}
-}
-
-type pauseStopRig struct {
-	*pauseRig
-	fault     *testdb.CommitFault
-	held      store.Pause
-	wakes     func() int
-	published func() int
-}
-
-func newPauseStopRig(t *testing.T) *pauseStopRig {
-	t.Helper()
-	r := newPauseRig(t, claim.RoleArchitect)
-	held := r.pauseLegion()
-	r.resume()
-	faulted, fault := faultedStoreOf(t, r.st)
-	faulted.PublishRoleHolders(r.pauses.workflow.wakeRoleHolders)
-	r.pauses.store = faulted
-	landed := recordWakes(r.pauses.workflow,
-		record.LaneKey{Issue: pauseIssue, Lane: record.LaneOf(record.OutboxKindSupervise)},
-		record.LaneKey{Issue: pauseIssue, Lane: record.LaneOf(record.OutboxKindRoleHoldersPublish)})
-	return &pauseStopRig{pauseRig: r, fault: fault, held: held, wakes: landed[0], published: landed[1]}
-}
-
-func (r *pauseStopRig) stop() error {
-	return r.pauses.stopped(r.ctx, r.claim(claim.RoleArchitect, supervise.StateSuspended), supervise.PauseStop{Pause: r.held.ID})
-}
-
-func (r *pauseStopRig) recorded() bool {
-	stops := r.stops(r.held.ID, claim.RoleArchitect)
-	return len(stops) == 1 && stops[0] == (pauseStopRecord{end: store.PauseStopStopped, owed: true})
-}
-
-func (r *pauseStopRig) work() map[string]int {
-	return map[string]int{"released-row lines": len(r.releasedLines()), "lifecycle lane wakes": r.wakes()}
-}
-
-func (r *pauseStopRig) wantWork(t *testing.T, want int, when string) {
-	t.Helper()
-	counts := r.work()
-	for _, name := range slices.Sorted(maps.Keys(counts)) {
-		if counts[name] != want {
-			t.Errorf("%s %s = %d, want %d", when, name, counts[name], want)
-		}
-	}
-	if woken := r.published(); woken != 0 {
-		t.Errorf("%s role-holder publication wakes = %d, want none: the pause's stop keeps the architect's role", when, woken)
-	}
-}
-
-const pauseStopMatch = "update project_pause_stops"
-
-func TestAPauseStopWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
-	t.Parallel()
-	replyLost := func(t *testing.T, r *pauseStopRig) {
-		t.Helper()
-		fired := r.fault.Cut(pauseStopMatch, testdb.CutAfterCommit)
-		err := r.stop()
-		testdb.Met(t, fired)
-		if err != nil {
-			t.Errorf("the stop whose commit landed and whose reply was lost = %v, want nil", err)
-		}
-		if !r.recorded() {
-			t.Fatalf("the stop whose reply was lost is not on record: the cut came before the commit")
-		}
-		r.wantWork(t, 1, "committed with its reply lost, but")
-	}
-	t.Run("committed", func(t *testing.T) {
-		r := newPauseStopRig(t)
-		if err := r.stop(); err != nil {
-			t.Fatalf("the stop with no fault = %v, want nil", err)
-		}
-		if !r.recorded() {
-			t.Fatal("the stop with no fault is not on record")
-		}
-		r.wantWork(t, 1, "committed with its reply, but")
-	})
-	t.Run("reply_lost", func(t *testing.T) {
-		replyLost(t, newPauseStopRig(t))
-	})
-	t.Run("rollback", func(t *testing.T) {
-		r := newPauseStopRig(t)
-		fired := r.fault.Cut(pauseStopMatch, testdb.CutBeforeCommit)
-		err := r.stop()
-		testdb.Met(t, fired)
-		if err == nil {
-			t.Error("the stop whose commit never landed = nil, want its failure")
-		}
-		if r.recorded() {
-			t.Fatal("the stop of a commit that never landed is on record")
-		}
-		r.wantWork(t, 0, "after a commit that never landed")
-		if err := r.stop(); err != nil {
-			t.Fatalf("the stop made again with no fault = %v, want nil", err)
-		}
-		if !r.recorded() {
-			t.Fatal("the stop made again with no fault is not on record")
-		}
-		r.wantWork(t, 1, "after the stop made again")
-	})
-	t.Run("duplicate_retry", func(t *testing.T) {
-		r := newPauseStopRig(t)
-		replyLost(t, r)
-		if err := r.stop(); err != nil {
-			t.Errorf("the stop made again after a committed one = %v, want nil", err)
-		}
-		if !r.recorded() {
-			t.Fatal("the stop is no longer on record as made")
-		}
-		r.wantWork(t, 1, "committed and made again, but")
-	})
-	t.Run("unknown", func(t *testing.T) {
-		r := newPauseStopRig(t)
-		fired := r.fault.Cut(pauseStopMatch, testdb.CutAfterCommitRefusing)
-		err := r.stop()
-		testdb.Met(t, fired)
-		if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
-			t.Fatalf("the stop whose outcome the store cannot say = %v, want ErrCommitOutcomeUnknown", err)
-		}
-		if !r.recorded() {
-			t.Fatal("the direct store holds no record of the stop: the cut came before the commit")
-		}
-		r.wantWork(t, 0, "before the store answers")
-		r.fault.Refuse(false)
-		testwait.WithinPolling(t, testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll,
-			"the stop's line and wake once the store says it committed", func() bool {
-				return len(r.releasedLines()) == 1 && r.wakes() == 1
-			})
-		if err := r.stop(); err != nil {
-			t.Fatalf("the stop the machine makes again = %v, want nil", err)
-		}
-		r.wantWork(t, 1, "after the stop made again")
-	})
 }

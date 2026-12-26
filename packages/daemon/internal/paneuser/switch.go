@@ -186,7 +186,9 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	var once sync.Once
 	closeInput := func() { once.Do(func() { _ = input.Close() }) }
 	defer closeInput()
+	var toldToStop atomic.Int64
 	stopWatching := context.AfterFunc(ctx, func() {
+		toldToStop.Store(time.Now().UnixNano())
 		_ = answers.SetReadDeadline(time.Now().Add(grace + delay))
 		closeInput()
 	})
@@ -239,7 +241,11 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 		case <-ctx.Done():
 		}
 	}
-	ended := s.finish(op, cmd, exited, reap, said, grace, delay)
+	wait := delay
+	if at := toldToStop.Load(); at != 0 {
+		wait = min(delay, max(0, time.Until(time.Unix(0, at).Add(grace+delay))))
+	}
+	ended := s.finish(op, cmd, exited, reap, said, grace, delay, wait)
 	var cause error
 	switch {
 	case ended == nil && answerErr == nil:
@@ -282,8 +288,8 @@ func Unanswered(err error) bool {
 	return false
 }
 
-func (s *commandSwitch) finish(op string, cmd *exec.Cmd, exited <-chan struct{}, reap func() error, said *head, grace, delay time.Duration) error {
-	if within(exited, delay) {
+func (s *commandSwitch) finish(op string, cmd *exec.Cmd, exited <-chan struct{}, reap func() error, said *head, grace, delay, wait time.Duration) error {
+	if within(exited, wait) {
 		err := reap()
 		if err == nil || errors.Is(err, exec.ErrWaitDelay) {
 			return nil

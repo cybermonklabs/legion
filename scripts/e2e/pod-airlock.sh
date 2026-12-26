@@ -130,7 +130,7 @@ call_lines() {
   local n
   for n in 1 2; do
     jq -Rc --arg path "$1" --argjson broker "$n" \
-      'fromjson? | select(.message == "airlock proxy: a call to a bound host" and .path == $path) | {broker: $broker, time, host, path, secret, status, upstream_status, cache}' \
+      'fromjson? | objects | select(.message == "airlock proxy: a call to a bound host" and .path == $path) | {broker: $broker, time, host, path, secret, status, upstream_status, cache}' \
       "${brokers[n - 1]}"
   done
 }
@@ -138,7 +138,7 @@ mint_lines() {
   local n
   for n in 1 2; do
     jq -Rc --arg secret "$AIRLOCK_POD_GITHUB_PROFILE" --argjson broker "$n" \
-      'fromjson? | select(.message == "broker: a token was minted for a call" and .secret == $secret) | {broker: $broker, time, reason, sha256, grant}' \
+      'fromjson? | objects | select(.message == "broker: a token was minted for a call" and .secret == $secret) | {broker: $broker, time, reason, sha256, grant}' \
       "${brokers[n - 1]}"
   done
 }
