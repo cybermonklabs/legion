@@ -135,8 +135,8 @@ func (w *waitThatFails) Fatalf(format string, args ...any) {
 	runtime.Goexit()
 }
 
-func awaitWithAMinuteLeft(t testing.TB, js *scriptedCopies) (info *natsgo.StreamInfo, failure string) {
-	wait := &waitThatFails{TB: t, deadline: time.Now().Add(time.Minute)}
+func awaitCopies(t testing.TB, wait *waitThatFails, js *scriptedCopies) (info *natsgo.StreamInfo, failure string) {
+	t.Helper()
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
@@ -151,14 +151,35 @@ func awaitWithAMinuteLeft(t testing.TB, js *scriptedCopies) (info *natsgo.Stream
 
 func TestACopiesWaitTakesASlowAnswerToAReadSentAtItsGiveUp(t *testing.T) {
 	testwait.Bubble(t, func(t testing.TB) {
-		js := &scriptedCopies{began: time.Now(), answer: func(_ int, at time.Duration) copiesAnswer {
-			if at < 29*time.Second {
+		began := time.Now()
+		margin := testwait.Margin()
+		wait := &waitThatFails{TB: t, deadline: began.Add(2 * margin)}
+		giveUp, bounded := testwait.GiveUpAt(wait)
+		if !bounded {
+			t.Fatalf("the wait with deadline %s was not bounded", wait.deadline.UTC().Format(time.RFC3339Nano))
+		}
+		js := &scriptedCopies{began: began, answer: func(_ int, at time.Duration) copiesAnswer {
+			if began.Add(at).Before(giveUp) {
 				return copiesAnswer{}
 			}
 			return copiesAnswer{after: 4 * time.Second, info: threeCopies("n1", true)}
 		}}
-		if info, failure := awaitWithAMinuteLeft(t, js); info == nil {
-			t.Errorf("the wait failed with %q, want the answer that shows three settled copies", failure)
+		info, failure := awaitCopies(t, wait, js)
+		returned := time.Now()
+		t.Logf("began=%s margin=%s deadline=%s giveUp=%s returned=%s reads=%d",
+			began.UTC().Format(time.RFC3339Nano), margin,
+			wait.deadline.UTC().Format(time.RFC3339Nano), giveUp.UTC().Format(time.RFC3339Nano),
+			returned.UTC().Format(time.RFC3339Nano), js.sent.Load())
+		if failure != "" {
+			t.Errorf("the wait failed with %q, want no failure", failure)
+		}
+		if info == nil || info.Config.Replicas != 3 || info.Cluster == nil || info.Cluster.Leader != "n1" ||
+			len(info.Cluster.Replicas) != 2 || !info.Cluster.Replicas[0].Current || !info.Cluster.Replicas[1].Current {
+			t.Errorf("the wait returned %+v, want the answer that shows three settled copies", info)
+		}
+		if !returned.After(giveUp) {
+			t.Errorf("the wait returned at %s, not after its give-up %s",
+				returned.UTC().Format(time.RFC3339Nano), giveUp.UTC().Format(time.RFC3339Nano))
 		}
 	})
 }
@@ -171,7 +192,8 @@ func TestACopiesWaitThatGivesUpNamesTheLastCopiesItRead(t *testing.T) {
 			}
 			return copiesAnswer{}
 		}}
-		_, failure := awaitWithAMinuteLeft(t, js)
+		wait := &waitThatFails{TB: t, deadline: time.Now().Add(time.Minute)}
+		_, failure := awaitCopies(t, wait, js)
 		for _, want := range []string{"3 copies configured", context.DeadlineExceeded.Error()} {
 			if !strings.Contains(failure, want) {
 				t.Errorf("the wait failed with %q, want it to hold %q", failure, want)
