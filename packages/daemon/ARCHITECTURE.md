@@ -223,7 +223,7 @@ A fact passes through one pipeline:
   A next change's implementer on the issue's branch can get `legion working-copy --branch <branch> --base <base> --merged-head <commit>`.
   The commit is the merged pull request's final head, not the merge or squash commit.
   The command resets an existing branch only if its tip is the merged head or one of its ancestors.
-  It refuses to move a working copy that reaches work at risk, as `leftBehindRevset` in `internal/workspace/work.go` counts it (`leftBehind` in `internal/workspace/start_at_branch.go`).
+  It refuses to move a working copy that reaches work at risk, as `leftBehindRevset` counts it (`leftBehind` in `internal/workspace/start_at_branch.go`).
   The command reports branch creation and reset failures to the agent.
   The issue record and `legion state` show no branch refusal.
   One task's checkout does not hold the clone's lock while it writes files.
