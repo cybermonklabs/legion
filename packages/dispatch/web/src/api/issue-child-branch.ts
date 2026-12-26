@@ -70,8 +70,7 @@ export function refreshChildIssuePages(event: DispatchEvent): RefreshTarget[] {
   }
   // A move names the chain the issue now sits in, so the branch it left is in no list here. It is
   // the one whose pages still hold the issue, which its own cache says without naming any parent.
-  const changed = event.payload.changed;
-  const moved = Array.isArray(changed) && changed.includes("parent");
+  const moved = event.type === "issue.updated" && event.payload.changed?.includes("parent") === true;
   const ancestors = event.payload.ancestors;
   if (!Array.isArray(ancestors)) return [{ queryKey: childBranchKey }];
   const parents = new Set([
