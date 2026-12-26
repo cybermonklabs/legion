@@ -338,6 +338,41 @@ func groupWithout(group map[string]string, name string) map[string]string {
 	return rest
 }
 
+var configCheckFreeText = strings.Fields(`
+ENVOY_ALLOW_REMOTE_NATS
+DISPATCH_NATS_DISABLED ENVOY_TOKEN DISPATCH_NEW_ISSUE_LABEL DISPATCH_NEW_ISSUE_SESSION
+DISPATCH_APP_CLIENT_ID DISPATCH_REVIEWER_APP_ID DISPATCH_APP_SLUG DISPATCH_APP_NAME
+DISPATCH_INSECURE_COOKIE DISPATCH_WEB_DIST DISPATCH_TEST_HOOKS
+DISPATCH_RUM_APPLICATION_ID DISPATCH_RUM_CLIENT_TOKEN DISPATCH_RUM_SITE DISPATCH_RUM_ENV
+DISPATCH_DECISION_MODEL
+DISPATCH_GITHUB_LINK_CLIENT_SECRET DISPATCH_LEGION_STATE_TOKEN_DIR DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD
+DISPATCH_CLICKHOUSE_READ_PASSWORD
+DISPATCH_SIGNIN_WORKSPACE_DOMAINS DISPATCH_NATIVE_REMOVAL_STEP DISPATCH_PUSH_VAPID_KEY
+DISPATCH_AGENT_ENDPOINT DISPATCH_AGENT_TLS_SERVER_NAME DISPATCH_AGENT_TLS_CA_FILE DISPATCH_AGENT_PROJECTED_TOKEN_FILE
+DISPATCH_AGENT_CHAT_ENDPOINT DISPATCH_AGENT_CHAT_ADDRESS DISPATCH_AGENT_CHAT_MODEL DISPATCH_AGENT_CHAT_TOKENS_PER_MINUTE
+DISPATCH_AGENT_PLAN_CONFIDENCE DISPATCH_AGENT_SLOTS DISPATCH_AGENT_SOCKET XDG_RUNTIME_DIR DISPATCH_TEST_AGENT_HOOKS DISPATCH_TEST_AGENT_WATCHDOG
+`)
+
+func TestEverySettingRowHasAConfigCheckCase(t *testing.T) {
+	t.Parallel()
+	rows := make(map[string]int)
+	for name := range configCheckCases {
+		rows[name]++
+	}
+	for _, name := range configCheckFreeText {
+		rows[name]++
+	}
+	for _, s := range settings() {
+		if rows[s.Name] != 1 {
+			t.Errorf("%s: %d config check cases or free-text marks, want exactly one", s.Name, rows[s.Name])
+		}
+		delete(rows, s.Name)
+	}
+	for name := range rows {
+		t.Errorf("%s: config check case names no settings row", name)
+	}
+}
+
 func TestConfigCheckNamesEachInvalidSettingWithoutItsValue(t *testing.T) {
 	t.Parallel()
 	for name, tc := range configCheckCases {

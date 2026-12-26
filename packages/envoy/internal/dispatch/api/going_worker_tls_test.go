@@ -657,6 +657,120 @@ func TestS7PrivateWorkerTLSApprovedWriteRequiresProjectAccess(t *testing.T) {
 
 func TestS7PrivateWorkerTLSRevokedPublication(t *testing.T) {
 	t.Parallel()
+	t.Run("clarification_composes", func(t *testing.T) {
+		mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+		const marker = "Private boarding procedure"
+		issue := createInteractionIssue(t, mux, "VAULT", marker, "").Key
+		s7Exec(t, db, `update projects set visibility = 'private', owner = 'bob' where key = 'VAULT'`)
+		s7Exec(t, db, `insert into project_access (project_key, principal_kind, principal, added_by)
+			values ('VAULT', 'person', 'alice', '{"kind":"user","id":"bob"}')`)
+		id, _ := s7SignedInQueue(t, mux, db, served, e4PlanWords)
+		listener, roots, tokenFile, _, _ := newWorkerTLSFixture(t, served, nil)
+		client := newWorkerTLSClient(t, listener.Addr().String(), workerTLSName, tokenFile, roots)
+		run := s7Claim(t, client, id, "clarification-source-confirmation")
+		publish := func(step int, words string) error {
+			_, err := client.Step(t.Context(), agentwire.StepRequest{
+				Run: id, LeaseToken: run.LeaseToken, Step: step, Kind: agentwire.StepModel,
+				Body: json.RawMessage(`{"clarification":true}`), Note: words,
+				Frames: []agentwire.Frame{{Name: "reply", Data: commandJSON(t, map[string]string{"text": words})}},
+			})
+			return err
+		}
+		const original = "Which ferry do you mean?"
+		if err := publish(1, original); err != nil || s7Replies(t, db, id) != original {
+			t.Fatalf("the signed-in planner could not publish its initial clarification: %v", err)
+		}
+		answer, err := client.Call(t.Context(), agentwire.CallRequest{
+			Run: id, LeaseToken: run.LeaseToken, Step: 2, Call: 1, Kind: agentwire.KindRoute,
+			Tool: agentwire.ReadProgress, Arguments: commandJSON(t, map[string]string{"issue": issue}),
+		})
+		if err != nil || answer.Status != http.StatusOK || answer.Cut || !bytes.Contains(answer.Body, []byte(marker)) {
+			t.Fatalf("read the private clarification source: status=%d cut=%t err=%v", answer.Status, answer.Cut, err)
+		}
+		tag, err := db.Pool.Exec(t.Context(), `delete from project_access where project_key = 'VAULT' and principal_kind = 'person' and principal = 'alice'`)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("remove the clarification source's access: %s %v", tag, err)
+		}
+		err = publish(2, marker)
+		if got := s7Replies(t, db, id); got != original {
+			t.Errorf("clarification after loss of access changed stored replies to %q", got)
+		}
+		workerTLSRequireCode(t, err, agentwire.CodeCallRefused)
+	})
+	t.Run("candidate_read_source", func(t *testing.T) {
+		t.Run("child", func(t *testing.T) {
+			mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+			const marker = "Private candidate child"
+			child := createInteractionIssue(t, mux, "VAULT", marker, "").Key
+			parent := createInteractionIssue(t, mux, "OPEN", "Public candidate parent", "").Key
+			requireCommandStatus(t, "attach the cross-project child", dispatchRequest(t, mux, http.MethodPatch,
+				"/api/v2/issues/"+child, map[string]string{"parent": parent}, "alice"), http.StatusOK)
+			s7Exec(t, db, `update projects set visibility = 'private', owner = 'bob' where key = 'VAULT'`)
+			s7Exec(t, db, `insert into project_access (project_key, principal_kind, principal, added_by)
+				values ('VAULT', 'person', 'alice', '{"kind":"user","id":"bob"}')`)
+			id, _ := s7SignedInQueue(t, mux, db, served, e4PlanWords)
+			listener, roots, tokenFile, _, _ := newWorkerTLSFixture(t, served, nil)
+			client := newWorkerTLSClient(t, listener.Addr().String(), workerTLSName, tokenFile, roots)
+			run := s7Claim(t, client, id, "candidate-child-source")
+			request := agentwire.CallRequest{
+				Run: id, LeaseToken: run.LeaseToken, Step: 1, Call: 1, Kind: agentwire.KindIssueCandidates,
+				Tool: "dispatch_read", Arguments: commandJSON(t, map[string]string{"issue": parent}),
+			}
+			if answer, err := client.Call(t.Context(), request); err != nil || answer.Status != http.StatusOK || answer.Cut || bytes.Contains(answer.Body, []byte(marker)) {
+				t.Fatalf("candidate detail should return the public parent without the private child: %+v, %v", answer, err)
+			}
+			request.Call++
+			request.Arguments = commandJSON(t, map[string]string{"ref": "dispatch://" + parent + "/children"})
+			if answer, err := client.Call(t.Context(), request); err != nil || answer.Status != http.StatusOK || !answer.CompleteChildren || !bytes.Contains(answer.Body, []byte(marker)) {
+				t.Fatalf("the child projection did not return the private child: %+v, %v", answer, err)
+			}
+			tag, err := db.Pool.Exec(t.Context(), `delete from project_access where project_key = 'VAULT' and principal_kind = 'person' and principal = 'alice'`)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("remove the child's project access: %s %v", tag, err)
+			}
+			request.Call++
+			if answer, err := client.Call(t.Context(), request); err != nil || answer.Status != http.StatusOK || answer.CompleteChildren || bytes.Contains(answer.Body, []byte(marker)) {
+				t.Fatalf("public parent should remain visible with the private child omitted: %+v, %v", answer, err)
+			}
+			_, err = client.Frames(t.Context(), agentwire.FramesRequest{Run: id, LeaseToken: run.LeaseToken,
+				Frames: []agentwire.Frame{{Name: "reply", Data: commandJSON(t, map[string]string{"text": marker})}},
+			})
+			if got := s7Replies(t, db, id); strings.Contains(got, marker) {
+				t.Errorf("reply exposed the revoked child: %q", got)
+			}
+			workerTLSRequireCode(t, err, agentwire.CodeCallRefused)
+		})
+		t.Run("people", func(t *testing.T) {
+			mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+			const first, second = "first-fixture@example.com", "second-fixture@example.com"
+			seedPeople(t, db, first, second)
+			id, _ := s7SignedInQueue(t, mux, db, served, e4PlanWords)
+			listener, roots, tokenFile, _, _ := newWorkerTLSFixture(t, served, nil)
+			client := newWorkerTLSClient(t, listener.Addr().String(), workerTLSName, tokenFile, roots)
+			run := s7Claim(t, client, id, "candidate-people-source")
+			for index, email := range []string{first, second} {
+				answer, err := client.Call(t.Context(), agentwire.CallRequest{
+					Run: id, LeaseToken: run.LeaseToken, Step: 1, Call: index + 1, Kind: agentwire.KindPeopleCandidates,
+					Arguments: commandJSON(t, map[string]any{"query": " " + strings.ToUpper(email) + " ", "limit": 1}),
+				})
+				var people []directoryPerson
+				if err != nil || answer.Status != http.StatusOK || answer.Cut || json.Unmarshal(answer.Body, &people) != nil || len(people) != 1 || people[0].Email != email {
+					t.Fatalf("one directory match for %q: %+v, %v", email, answer, err)
+				}
+			}
+			tag, err := db.Pool.Exec(t.Context(), `delete from people where email = $1`, second)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("remove the second directory match: %s %v", tag, err)
+			}
+			_, err = client.Frames(t.Context(), agentwire.FramesRequest{Run: id, LeaseToken: run.LeaseToken,
+				Frames: []agentwire.Frame{{Name: "reply", Data: commandJSON(t, map[string]string{"text": second})}},
+			})
+			if got := s7Replies(t, db, id); strings.Contains(got, second) {
+				t.Errorf("reply exposed the removed second match: %q", got)
+			}
+			workerTLSRequireCode(t, err, agentwire.CodeCallRefused)
+		})
+	})
 	t.Run("transaction_local_source", func(t *testing.T) {
 		one := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
 			config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
