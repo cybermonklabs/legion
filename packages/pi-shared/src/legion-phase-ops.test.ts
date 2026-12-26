@@ -482,7 +482,75 @@ test("a bound report can be corrected after Dispatch rejects its input", async (
   expect(routes).toEqual([]);
 });
 
-test("a generic Dispatch 400 preserves the first bound report bytes", async () => {
+test.each([
+  ["RUN_REPORT_INPUT", "reviewer", "reviewing"],
+  ["DECISION_BLOCK_IN_BODY", "tester", "testing"],
+  ["CAP_EXCEEDED", "tester", "testing"],
+] as const)("a bound report can be corrected after %s", async (code, role, phase) => {
+  const { ops, routes } = runtime({ ...implementer, role });
+  const run = "00000000-0000-4000-8000-000000000145";
+  const binding = "00000000-0000-4000-8000-000000000146";
+  const rejectCommit = role === "reviewer";
+  const wrongCommit = "f".repeat(40);
+  const wrongBody = JSON.stringify({ note: "Report rejected by Dispatch." });
+  let reviewedCommit = rejectCommit ? wrongCommit : REPORT.commit;
+  const input = {
+    op: "handoff_complete",
+    summary: "Checks passed.",
+    verdict: "pass",
+    report: rejectCommit ? IMPLEMENTED : wrongBody,
+    task_report: { run, launch: 2, binding_id: binding, phase },
+  };
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000147",
+    issue: ops.claim.issue,
+    run,
+    launch: 2,
+    session: ops.claim.sessionID,
+    summary: input.summary,
+    commit: REPORT.commit,
+    body: IMPLEMENTED,
+    status: "accepted",
+  };
+  const sent: unknown[] = [];
+  const fetchReport = (async (_input, init) => {
+    const submission = JSON.parse(String(init?.body));
+    sent.push(submission);
+    return submission.commit === REPORT.commit && submission.body === IMPLEMENTED
+      ? Response.json(receipt)
+      : Response.json({ code, error: "Correct the report input" }, { status: 400 });
+  }) as typeof fetch;
+  const bound = {
+    ...ops,
+    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
+    handoffReport: async (_issue, _role, body) => ({ commit: reviewedCommit, report: body ?? "" }),
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+  } satisfies PhaseOpRuntime;
+
+  await expect(executePhaseOp(bound, input)).rejects.toThrow(code);
+  reviewedCommit = REPORT.commit;
+  await expect(executePhaseOp(bound, { ...input, report: IMPLEMENTED })).resolves.toEqual(receipt);
+  const corrected = {
+    launch: 2,
+    binding_id: binding,
+    summary: input.summary,
+    verdict: "pass",
+    commit: REPORT.commit,
+    body: IMPLEMENTED,
+  };
+  expect(sent).toEqual([
+    { ...corrected, commit: rejectCommit ? wrongCommit : REPORT.commit, body: input.report },
+    corrected,
+  ]);
+  expect(routes).toEqual([]);
+});
+
+test.each([
+  ["BAD_REQUEST", 400],
+  ["RUN_REPORT_FORBIDDEN", 403],
+  ["RUN_REPORT_CONFLICT", 409],
+] as const)("%s preserves the first bound report bytes", async (code, status) => {
   const { ops } = runtime({ ...implementer, role: "tester" });
   const run = "00000000-0000-4000-8000-000000000151";
   const binding = "00000000-0000-4000-8000-000000000152";
@@ -500,10 +568,7 @@ test("a generic Dispatch 400 preserves the first bound report bytes", async () =
   const fetchReport = (async (_input, init) => {
     sent.push(String(init?.body));
     if (sent.length === 1) {
-      return Response.json(
-        { code: "BAD_REQUEST", error: "RUN_REPORT_INPUT is not the code of this refusal" },
-        { status: 400 }
-      );
+      return Response.json({ code, error: "RUN_REPORT_INPUT is only text here." }, { status });
     }
     return Response.json(receipt);
   }) as typeof fetch;
@@ -520,7 +585,7 @@ test("a generic Dispatch 400 preserves the first bound report bytes", async () =
     report: IMPLEMENTED,
     task_report: { run, launch: 3, binding_id: binding, phase: "testing" },
   };
-  await expect(executePhaseOp(bound, input)).rejects.toThrow("BAD_REQUEST");
+  await expect(executePhaseOp(bound, input)).rejects.toThrow(code);
   await expect(
     executePhaseOp(bound, { ...input, summary: "Changed after the generic refusal." })
   ).resolves.toEqual(receipt);

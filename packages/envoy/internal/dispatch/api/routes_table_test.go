@@ -299,14 +299,14 @@ var bearerOwnCookieRefusals = map[string]apicode.Code{
 	"/issues/{key}/tasks/{task}/take":                        apicode.RunReportForbidden,
 }
 
-func refusedWithItsOwnCode(route apiRoute, response *httptest.ResponseRecorder) bool {
+func ownCookieRefusalCode(route apiRoute) (string, bool) {
 	pattern, _ := strings.CutPrefix(route.Pattern, versionPrefix(route.Version))
 	code, own := bearerOwnCookieRefusals[pattern]
-	if !own || response.Code != http.StatusForbidden {
-		return false
+	if !own {
+		return "", false
 	}
 	want, _, _ := codePair(route.Version, code)
-	return refusalCode(response.Body.Bytes()) == want
+	return want, true
 }
 
 func personalTokenHolding(t *testing.T, database *store.Store, scopes ...string) string {
@@ -381,14 +381,21 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		if refused, why := authRefusal(response); refused {
 			t.Fatalf("%s %s is %q but refuses a %s caller with %s: %s", route.Method, route.Pattern, route.Auth, credential, why, response.Body.String())
 		}
-		if credential == "cookie" && refusedWithItsOwnCode(route, response) {
+		if want, own := ownCookieRefusalCode(route); credential == "cookie" && own &&
+			response.Code == http.StatusForbidden && refusalCode(response.Body.Bytes()) == want {
 			t.Fatalf("%s %s is %q but refuses a cookie caller: %d %s", route.Method, route.Pattern, route.Auth, response.Code, response.Body.String())
 		}
 	}
 	expectRefused := func(t *testing.T, route apiRoute, credential string) {
 		t.Helper()
 		response := probe(t, route, credential)
-		if refused, _ := authRefusal(response); !refused && (credential != "cookie" || !refusedWithItsOwnCode(route, response)) {
+		if want, own := ownCookieRefusalCode(route); credential == "cookie" && own {
+			if response.Code != http.StatusForbidden || refusalCode(response.Body.Bytes()) != want {
+				t.Fatalf("%s %s refused the cookie with %d %s, want HTTP 403 %s", route.Method, route.Pattern, response.Code, response.Body.String(), want)
+			}
+			return
+		}
+		if refused, _ := authRefusal(response); !refused {
 			t.Fatalf("%s %s is %q but admits a %s caller: %d %s", route.Method, route.Pattern, route.Auth, credential, response.Code, response.Body.String())
 		}
 	}
