@@ -16,14 +16,16 @@ class ParentWaitsReportTest(unittest.TestCase):
         self.reports.mkdir()
         self.ledger = self.reports / "cases.txt"
 
-    def record(self, name, outcome=None):
+    def record(self, name, outcome=None, subcase=None):
         with self.ledger.open("a", encoding="utf-8") as stream:
             stream.write(name + "\n")
         root = ET.Element("testsuites")
-        suite = ET.SubElement(root, "testsuite", name=f"daemon.{name}", tests="1")
+        suite = ET.SubElement(root, "testsuite", name=f"daemon.{name}", tests="2" if subcase else "1")
         case = ET.SubElement(suite, "testcase", name=name, classname="daemon", time="0.1")
         if outcome:
             ET.SubElement(case, outcome, message="fixture outcome")
+        if subcase:
+            ET.SubElement(suite, "testcase", name=f"{name}/{subcase}", classname="daemon", time="0.05")
         ET.ElementTree(root).write(self.reports / f"{name}.xml")
 
     def publish(self, status=0):
@@ -42,6 +44,13 @@ class ParentWaitsReportTest(unittest.TestCase):
         root = ET.parse(self.output).getroot()
         self.assertEqual(root.tag, "testsuites")
         self.assertEqual([case.get("name") for case in root.iter("testcase")], ["TestZebra", "TestAnt"])
+
+    def test_keeps_native_subcase_names(self):
+        self.record("TestParent", subcase="child")
+        result = self.publish()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        cases = list(ET.parse(self.output).iter("testcase"))
+        self.assertEqual([case.get("name") for case in cases], ["TestParent", "TestParent/child"])
 
     def test_does_not_publish_an_apparently_successful_partial_report(self):
         self.record("TestZebra")

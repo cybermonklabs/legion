@@ -1,20 +1,36 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-parts=(
-  released-and-closed
-  testing-echoes
-  reopen-before-close-echo
-  restart-late-testing-echo
-  restart-histories
-  restart-caught-up-listing
-  held-boot
-  held-boot-listing
-  held-retry
-  retry-person
-  retry-echo
-  mirror-reads
+case_matrix=(
+  'released-and-closed|released-child|released child|parent-waits|TestParentWaitsLive'
+  'released-and-closed|close-before-echo|close before echo|parent-waits-close|TestParentWaitsCloseEchoLive'
+  'testing-echoes|testing-echo-before-close|testing echo before close|parent-waits-testing-echo|TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive'
+  'testing-echoes|late-testing-echo|late testing echo|parent-waits-late-echo|TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive'
+  'reopen-before-close-echo|reopen-before-close-echo|reopen before close echo|parent-waits-reopen|TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive'
+  'released-and-closed|closed-root-child|closed root child|parent-waits-root-child|TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive'
+  'restart-late-testing-echo|restart-late-testing-echo|restart late testing echo|parent-waits-restart-echo|TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive'
+  'restart-caught-up-listing|restart-caught-up-listing|restart caught up listing|parent-waits-restart-listing|TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive'
+  'restart-histories|restart-person-move|restart person move|parent-waits-restart-person|TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive'
+  'restart-histories|restart-person-roundtrip|restart person round trip|parent-waits-restart-person-roundtrip|TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive'
+  'held-boot|equal-sequence-todo|equal sequence todo|parent-waits-equal-todo|TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive|5m'
+  'held-boot-listing|held-boot-listing|held boot listing|parent-waits-held-boot|TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive'
+  'held-retry|held-retry-listing|held retry listing|parent-waits-held-retry|TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive'
+  'held-boot|held-listing-person|held listing person move|parent-waits-held-person|TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive'
+  'retry-person|retry-after-close-person|retry after close person move|parent-waits-retry-close-person|TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive'
+  'retry-echo|retry-after-close-echo|retry after close echo|parent-waits-retry-close-echo|TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive'
+  'mirror-reads|stale-marked-todo|stale marked todo|parent-waits-marked-todo|TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive'
+  'mirror-reads|unmarked-mirror-todo|unmarked mirror todo|parent-waits-unmarked-todo|TestANewerUnmarkedTodoReadingHoldsTheParentBeforeItsEventLive'
+  'mirror-reads|rerun-before-apply|rerun before apply|parent-waits-rerun-todo|TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive'
 )
+parts=()
+declare -A seen_parts=()
+for row in "${case_matrix[@]}"; do
+  group=${row%%|*}
+  if [[ ! ${seen_parts[$group]+set} ]]; then
+    seen_parts[$group]=1
+    parts+=("$group")
+  fi
+done
 part=${1:-}
 if [[ $# -eq 1 && $part == --list-parts ]]; then
   printf '%s\n' "${parts[@]}"
@@ -34,6 +50,18 @@ if [[ -n ${PARENT_WAITS_DECLARED_PARTS+set} && $PARENT_WAITS_DECLARED_PARTS != "
   printf 'parent-waits.sh: Bazel declares the parts "%s" (PARENT_WAITS_PARTS in scripts/e2e/lib/proofs.bzl) and this script runs "%s": make the two lists the same\n' "$PARENT_WAITS_DECLARED_PARTS" "${parts[*]}" >&2
   exit 2
 fi
+
+for_selected_case() {
+  local visit=$1 row group step title slug test timeout
+  for row in "${case_matrix[@]}"; do
+    IFS='|' read -r group step title slug test timeout <<<"$row"
+    if [[ -z $part || $part == "$group" ]]; then
+      "$visit" "$step" "$title" "$slug" "$test" "$timeout"
+    fi
+  done
+}
+
+case_name() { printf '%s\n' "$4"; }
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
@@ -89,6 +117,8 @@ if [[ -z ${LEGION_E2E_PARENT_WAITS_SCRIPT:-} ]]; then
       *)
         reports=$(cd "$work" && pwd -P)/reports
         mkdir "$reports"
+        # A child that never starts must still be required in the report.
+        for_selected_case case_name >"$reports/cases.txt"
         ;;
     esac
   fi
@@ -135,13 +165,11 @@ else
 fi
 
 parent_case() {
-  local group=$1 step=$2 title=$3 slug=$4 test=$5 timeout=${6:-}
-  [[ -z $part || $part == "$group" ]] || return 0
+  local step=$1 title=$2 slug=$3 test=$4 timeout=$5
   begin "$step"
   (
     unset TEST_TOTAL_SHARDS TEST_SHARD_INDEX TEST_SHARD_STATUS_FILE
     if [[ -n ${LEGION_E2E_PARENT_WAITS_REPORTS:-} ]]; then
-      printf '%s\n' "$test" >>"$LEGION_E2E_PARENT_WAITS_REPORTS/cases.txt"
       export XML_OUTPUT_FILE="$LEGION_E2E_PARENT_WAITS_REPORTS/$test.xml"
     fi
     live_daemon_proof "parent waits $title" "$slug" "$test" \
@@ -150,22 +178,4 @@ parent_case() {
   pass
 }
 
-parent_case released-and-closed released-child 'released child' parent-waits TestParentWaitsLive
-parent_case released-and-closed close-before-echo 'close before echo' parent-waits-close TestParentWaitsCloseEchoLive
-parent_case testing-echoes testing-echo-before-close 'testing echo before close' parent-waits-testing-echo TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive
-parent_case testing-echoes late-testing-echo 'late testing echo' parent-waits-late-echo TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive
-parent_case reopen-before-close-echo reopen-before-close-echo 'reopen before close echo' parent-waits-reopen TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive
-parent_case released-and-closed closed-root-child 'closed root child' parent-waits-root-child TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive
-parent_case restart-late-testing-echo restart-late-testing-echo 'restart late testing echo' parent-waits-restart-echo TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive
-parent_case restart-caught-up-listing restart-caught-up-listing 'restart caught up listing' parent-waits-restart-listing TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive
-parent_case restart-histories restart-person-move 'restart person move' parent-waits-restart-person TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive
-parent_case restart-histories restart-person-roundtrip 'restart person round trip' parent-waits-restart-person-roundtrip TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive
-parent_case held-boot equal-sequence-todo 'equal sequence todo' parent-waits-equal-todo TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive 5m
-parent_case held-boot-listing held-boot-listing 'held boot listing' parent-waits-held-boot TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive
-parent_case held-retry held-retry-listing 'held retry listing' parent-waits-held-retry TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive
-parent_case held-boot held-listing-person 'held listing person move' parent-waits-held-person TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive
-parent_case retry-person retry-after-close-person 'retry after close person move' parent-waits-retry-close-person TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive
-parent_case retry-echo retry-after-close-echo 'retry after close echo' parent-waits-retry-close-echo TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive
-parent_case mirror-reads stale-marked-todo 'stale marked todo' parent-waits-marked-todo TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive
-parent_case mirror-reads unmarked-mirror-todo 'unmarked mirror todo' parent-waits-unmarked-todo TestANewerUnmarkedTodoReadingHoldsTheParentBeforeItsEventLive
-parent_case mirror-reads rerun-before-apply 'rerun before apply' parent-waits-rerun-todo TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive
+for_selected_case parent_case
