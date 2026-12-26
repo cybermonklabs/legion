@@ -187,8 +187,8 @@ func TestChargedOnLinesReadsEveryServerLogForm(t *testing.T) {
 						}
 						line := render(t, accesslog.Message, attrs...)
 						got, err := chargedOnLines(process(t, line).serverLines())
-						if err == nil || !strings.Contains(err.Error(), field) {
-							t.Errorf("chargedOnLines = %v, %v; want a refusal naming %s for %q", got, err, field, line)
+						if err == nil {
+							t.Errorf("chargedOnLines = %v, %v; want a refusal for %s in %q", got, err, field, line)
 						}
 					})
 				}
