@@ -101,6 +101,33 @@ else
   fail=1
 fi
 
+# A missing variable in the OTHER file. Every case above injects into ci.yaml, so until this one a
+# check that stopped reading main-cache.yaml would have kept all of them green.
+rm -rf -- "${WORK:?}/maincache"
+copy "$WORK/maincache" "$ROOT/.github/workflows"
+sed -i '0,/^          set -euo pipefail$/s//          set -euo pipefail\n          : "$PR_REVIEW_MISSING"/' \
+  "$WORK/maincache/.github/workflows/main-cache.yaml"
+if cmp -s "$WORK/maincache/.github/workflows/main-cache.yaml" "$ROOT/.github/workflows/main-cache.yaml"; then
+  printf 'BROKEN %-51s its sed program changed nothing, so it tested nothing\n' maincache
+  fail=1
+else
+  check "a missing variable in main-cache.yaml's copy" 1 "$WORK/maincache"
+fi
+
+# An input the check cannot read must not look like a finding. Exit 2 is "could not read", exit 1
+# is "found something", and a case expecting 1 must not be satisfied by a missing file.
+mkdir -p "$WORK/nofixture/.github/workflows"
+cp "$ROOT/.github/workflows/ci.yaml" "$WORK/nofixture/.github/workflows/ci.yaml"
+check "a workflow file that is missing" 2 "$WORK/nofixture"
+
+# The KNOWN LIMITS the script's header names. Each asserts the miss, so if ShellCheck or this
+# check changes and the limit stops being true, this fails and the header has to be corrected
+# rather than going on saying something false.
+add limitdisplay '          : "$DISPLAY"'
+check "known limit: a name ShellCheck assumes, unlisted" 0 "$WORK/limitdisplay"
+add limittmpdir '          : "$((TMPDIR + 0))"'
+check "known limit: TMPDIR read in arithmetic" 0 "$WORK/limittmpdir"
+
 # The false positives that must stay quiet. `"'$X'"` expands X and `'$X'` does not, so these two
 # lines differ by exactly the thing the third case above tests.
 add genuine '          PR_REVIEW_PRESENT=fixture\n          : "$PR_REVIEW_PRESENT"\n          : '"'"'$PR_REVIEW_LITERAL'"'"''

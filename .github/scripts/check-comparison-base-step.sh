@@ -32,20 +32,25 @@
 #
 # It catches an honest mistake: a name a writer forgot to put in `env:`, which is what #13945
 # was. It is not a defence against an author who wants to hide an unbound read, and three review
-# rounds settled that it should not try to become one. The limits below were each checked by
-# running them, after a reviewer found that two limits an earlier revision claimed did not
-# exist: ShellCheck reports `${!NAME}` and `$((NAME + 0))` as SC2154, so neither is a way past.
+# rounds settled that it should not try to become one.
 #
-#   - `: "$DISPLAY"` and other names ShellCheck treats as a shell's own environment but
-#     SHELL_ASSUMED does not list. The list closes the ones a step might plausibly reach for.
-#   - `$((TMPDIR + 0))`, and the same for any other SHELL_ASSUMED name: ASSUMED_READ looks for
-#     `$NAME` and `${NAME}`, and arithmetic needs neither.
+# EVERY limit named below has a case in check-comparison-base-step.probe.sh, and nothing is
+# claimed here that the probe does not test. An earlier revision stated two limits that did not
+# exist - ShellCheck reports `${!NAME}` and `$((NAME + 0))`, so neither was a way past - and then
+# stated a third that was wrong in detail: `$((TMPDIR + 0))` does get past, while
+# `$((EDITOR + 0))` and `$((PAGER + 0))` are reported. Three wrong claims in three revisions is
+# why a claim here now needs a test rather than a reading.
+#
+#   - A name ShellCheck treats as a shell's own environment that SHELL_ASSUMED does not list,
+#     such as `$DISPLAY`.
+#   - `$((TMPDIR + 0))`: ASSUMED_READ looks for `$NAME` and `${NAME}`, and arithmetic needs
+#     neither. Only the SHELL_ASSUMED names ShellCheck itself ignores get past this way.
 #   - An `env:` on the job or the workflow rather than the step. This check reads the step's own
 #     `env:` only, so a name set there and read here is reported as missing. That is a false
 #     report rather than a miss, and neither copy of the step relies on one today.
 #
-# Each of the first two costs the writer a deliberate act with no reason behind it. The fault
-# this exists to stop costs a writer nothing and happened once already.
+# The first two cost the writer a deliberate act with no reason behind it. The fault this exists
+# to stop costs a writer nothing and happened once already.
 set -euo pipefail
 
 SHELLCHECK=${SHELLCHECK:-$(command -v shellcheck)}
@@ -104,12 +109,24 @@ ASSUMED_READ = re.compile(r"\$\{?#?(" + "|".join(SHELL_ASSUMED) + r")\b")
 shellcheck = os.environ["SHELLCHECK"]
 problems = []
 read_steps = {}
+# Exit 2 means this check could not read what it was asked to read, and exit 1 means it read it
+# and found something. They were both 1 until a reviewer deleted a fixture and watched every
+# probe case stay green: a missing file raised FileNotFoundError, the shell saw exit 1, and the
+# case that expects a refusal accepted it. A check whose failure to see looks like a finding
+# cannot be tested.
+UNREADABLE = 2
 for name in FILES:
     path = root / name
     try:
-        doc = yaml.safe_load(path.read_text())
+        text = path.read_text()
+    except OSError as error:
+        print(f"::error::{name}: cannot be read: {error}")
+        sys.exit(UNREADABLE)
+    try:
+        doc = yaml.safe_load(text)
     except yaml.YAMLError as error:
-        sys.exit(f"::error::{name}: cannot read: {error!r}")
+        print(f"::error::{name}: is not readable YAML: {error}")
+        sys.exit(UNREADABLE)
     read_steps[name] = 0
     for job_name, job in (doc.get("jobs") or {}).items():
         for step in job.get("steps") or ():
