@@ -2,6 +2,7 @@ package telemetry_test
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -76,6 +77,19 @@ func TestTimelineCheckAttempts(t *testing.T) {
 	// the other fixtures have read their rows but before adding a feed for history repair.
 	t.Run("TestACheckResultIsItsRecordingIssuesOwn", func(t *testing.T) { checkResultIsItsRecordingIssuesOwn(t, store) })
 	t.Run("TestCheckResultsKeepTheRowIssueFactsKeeps", func(t *testing.T) { checkResultsKeepTheRowIssueFactsKeeps(t, store) })
+}
+
+func TestACheckAttemptCarriesItsRequestAttemptAndRan(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
+		{Project: "TL", EventID: 1, Visibility: model.ProjectPublic}}); err != nil {
+		t.Fatal(err)
+	}
+	f, merger := checkAttemptFixture(t)
+	f.send(store)
+	refreshTimeline(t, store)
+	checkAttemptCarriesItsRequestAttemptAndRan(t, store, merger)
 }
 
 func TestEveryCheckRunHasItsStageRecord(t *testing.T) {
@@ -209,7 +223,7 @@ func everyCheckRunHasItsStageRecord(t *testing.T, store *telemetrytest.Store) {
 		replacements []string
 	}{
 		{"reads no result", []string{"type = 'result.recorded') AS recorded", "type = 'result.recorded' AND 0) AS recorded"}},
-		{"joins no result to a visit", []string{"arrayMap(c -> arrayLastIndex(x -> x.started_at IS NOT NULL", "arrayMap(c -> 0 * arrayLastIndex(x -> x.started_at IS NOT NULL"}},
+		{"joins no result to a visit", []string{"arrayMap(c -> arrayLastIndex((started_at", "arrayMap(c -> 0 * arrayLastIndex((started_at"}},
 	} {
 		restore := changedView(t, store, "stage_visits", control.replacements...)
 		if got := visits(); got == wantVisits {
@@ -593,6 +607,70 @@ func checkResultsKeepTheRowIssueFactsKeeps(t *testing.T, store *telemetrytest.St
 	}
 }
 
+// checkAttemptFixture is TL-61's records for checkAttemptCarriesItsRequestAttemptAndRan: a
+// tester's step run, the tester's failed and passed results of one check, and the merger's run of
+// it. It answers the merger's result id.
+func checkAttemptFixture(t *testing.T) (*timelineFixture, string) {
+	t.Helper()
+	f := newTimelineFixture(t)
+	f.event = 72000
+	d := func(hm string) string { return "2026-12-20T" + hm + ":00Z" }
+	f.issue("TL-61", "issue.created", d("09:00"), d("09:00"), "todo", []string{"type:spec-change"}, []string{}, "ann@example.com")
+	f.record("TL-61", d("10:30"), map[string]any{"id": "step-61t", "kind": "step", "role": "tester", "started_at": d("10:00"),
+		"ended_at": d("10:30"), "result": "passed", "session": "ses_t61", "attempt": 1})
+	result := func(when, worker, role, verdict string, fields map[string]any) string {
+		t.Helper()
+		id := uuid.NewString()
+		payload := f.payload(model.CheckResultEventPayload{ResultID: id, Issue: "TL-61", CheckIssue: "TL-61",
+			CheckArtifactID: uuid.NewString(), CheckBlockID: "unit", CheckVersion: 1, When: "before_merge",
+			Verdict: verdict, Role: role, CommitSHA: "h1"})
+		for key, value := range fields {
+			payload[key] = value
+		}
+		f.dispatch("TL-61", "result.recorded", d(when), session(worker), payload)
+		return id
+	}
+	result("10:10", "ses_t61", "tester", "fail",
+		map[string]any{"request_id": "step/step-61t", "attempt_id": "step/step-61t/TL-61/unit/1", "ran": false})
+	result("10:20", "ses_t61", "tester", "pass", nil)
+	merger := result("11:00", "ses_m61", "merger", "pass",
+		map[string]any{"request_id": "delivery/outbox:7", "attempt_id": "delivery/outbox:7/TL-61/unit/1", "ran": true})
+	return f, merger
+}
+
+// TL-61's check results carry their request, attempt and whether the check ran, and the tester's
+// visit links the merger's run of the same check by its attempt. Controls: the view that reads none
+// of the three fields, and one that links by result id alone.
+func checkAttemptCarriesItsRequestAttemptAndRan(t *testing.T, store *telemetrytest.Store, merger string) {
+	const query = "SELECT stage, vid LIKE 'check/%', next_check.state, next_check.id, " +
+		"arrayMap(c -> (formatDateTime(c.at, '%H:%i'), c.verdict, c.request_id, c.attempt_id, c.ran), checks) " +
+		"FROM events.%s WHERE project = 'TL' AND issue_key = 'TL-61' ORDER BY stage"
+	trusted := strings.Replace(query, "events.%s", "events.stage_visits", 1)
+	publicQuery := strings.Replace(query, "events.%s", "events.stage_visits_public", 1)
+	want := strings.Join([]string{
+		"merger\t1\tnone\t\t[('11:00','pass','delivery/outbox:7','delivery/outbox:7/TL-61/unit/1',true)]",
+		"tester\t0\tlinked\tdelivery/outbox:7/TL-61/unit/1\t" +
+			"[('10:10','fail','step/step-61t','step/step-61t/TL-61/unit/1',false),('10:20','pass','','',NULL)]",
+	}, "\n")
+	if got := timelineRows(t, store, trusted); got != want {
+		t.Errorf("TL-61's visits as Dispatch's login reads them:\n got %s\nwant %s", got, want)
+	}
+	if got := store.Query(t, telemetrytest.Reader, publicQuery); got != want {
+		t.Errorf("TL-61's stored public visits as legion_reader reads them:\n got %s\nwant %s", got, want)
+	}
+	restore := changedView(t, store, "stage_visits", "toString(verdict), request_id, attempt_id, ran)",
+		"toString(verdict), '', '', CAST(NULL, 'Nullable(Bool)'))")
+	if got := timelineRows(t, store, trusted); strings.Contains(got, "step/step-61t") || !strings.Contains(got, "('10:10','fail','','',NULL)") {
+		t.Errorf("control: events.stage_visits that reads none of the three still gives TL-61's request, attempt or ran:\n%s", got)
+	}
+	restore()
+	restore = changedView(t, store, "stage_visits", "if(cs[1].attempt_id != '', cs[1].attempt_id, cs[1].id)", "cs[1].id")
+	if got := timelineRows(t, store, trusted); !strings.Contains(got, "linked\t"+merger) {
+		t.Errorf("control: events.stage_visits that links by result id alone does not link the merger's result %s:\n%s", merger, got)
+	}
+	restore()
+}
+
 // Each finished visit links to the next comparable check attempt: the first result recorded after
 // the visit ended that answers a check the visit holds a result of, at the same revision (the
 // same pull request's same head). On TL-51: tester A's unit and live checks at H1 are next run by
@@ -647,11 +725,12 @@ func nextComparableCheckFixture(t *testing.T, store *telemetrytest.Store) (*time
 	result("TL-51", "16:20", "ses_g", "tester", "unit", "h3")
 	private := result("NEXTPRIV-9", "17:00", "ses_h", "tester", "private", "h3")
 	public := result("TL-51", "17:30", "ses_h", "tester", "unit", "h3")
-	return f, nextComparableCheckIDs{b: b, c: c, tied: min(d1, d2), private: private, public: public}
+	return f, nextComparableCheckIDs{b: b, c: c, tied: [2]string{min(d1, d2), max(d1, d2)}, private: private, public: public}
 }
 
 type nextComparableCheckIDs struct {
-	b, c, tied      string
+	b, c            string
+	tied            [2]string
 	private, public string
 }
 
@@ -700,16 +779,19 @@ func visitLinksTheNextComparableCheck(t *testing.T, store *telemetrytest.Store, 
 		exec("GRANT SELECT ON " + controlView + " TO " + login.User)
 		return store.Query(t, login, strings.Replace(query, "%s", controlView, 1))
 	}
+	// Without the ambiguity rule B links one of its two tied successors; which one is the order the
+	// view sorts equal times in, so either passes.
 	for _, control := range []struct {
-		name, what, from, to, want string
+		name, what, from, to string
+		want                 []string
 	}{
-		{"any_head", "takes any head as comparable", "has(ks, (c.check_issue, c.check, c.commit))",
-			"has(arrayMap(k -> (k.1, k.2), ks), (c.check_issue, c.check))", rows("linked\t"+ids.c+"\t12:10", ambiguous, privateLink)},
+		{"any_head", "takes any head as comparable", "(c.check_issue, c.check, c.commit",
+			"(c.check_issue, c.check, ''", []string{rows("linked\t"+ids.c+"\t12:10", ambiguous, privateLink)}},
 		{"no_ambiguity", "has no ambiguity", "length(cs) > 1 AND cs[2].at = cs[1].at", "0",
-			rows("linked\t"+ids.tied+"\t13:00", none, privateLink)},
+			[]string{rows("linked\t"+ids.tied[0]+"\t13:00", none, privateLink), rows("linked\t"+ids.tied[1]+"\t13:00", none, privateLink)}},
 	} {
-		if got := readControl("stage_visits", control.name, control.from, control.to, telemetrytest.DispatchReader); got != control.want {
-			t.Errorf("control: events.stage_visits that %s gives:\n got %s\nwant %s", control.what, got, control.want)
+		if got := readControl("stage_visits", control.name, control.from, control.to, telemetrytest.DispatchReader); !slices.Contains(control.want, got) {
+			t.Errorf("control: events.stage_visits that %s gives:\n got %s\nwant one of %s", control.what, got, strings.Join(control.want, "\nor\n"))
 		}
 	}
 	got := readControl("stage_visits_public", "private_successor", "has(public_keys, splitByChar('-', c.check_issue)[1])", "1", telemetrytest.Reader)
