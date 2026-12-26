@@ -1,7 +1,7 @@
 import type { PageOfIssueSummary } from "@legion/contracts/dispatch-api-v2";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { isPages } from "../../api/corrected-post";
-import { inboxQuery, projectDefaultAssigneesQuery } from "../../api/queries";
+import { heldIssueQuery, inboxQuery, projectDefaultAssigneesQuery } from "../../api/queries";
 import type {
   InboxRow,
   Issue,
@@ -169,9 +169,11 @@ export function cachedLook(
   client: QueryClient,
   { field, issueKey }: IssueFieldPick
 ): Look | undefined {
+  // The shape the page holds, by the same rule the hover card uses: taking the narrow entry first
+  // would save and restore an answer the issue has moved past, so a refused edit would put an older
+  // field back on a page that holds a newer one.
   const issue =
-    client.getQueryData<IssueDetails>(["issue", issueKey]) ??
-    client.getQueryData<IssueDetails>(["issue", issueKey, "full"]) ??
+    client.getQueryData<IssueDetails>(heldIssueQuery(client, issueKey).queryKey) ??
     listedIssue(client, issueKey);
   return lookOf(
     field,
