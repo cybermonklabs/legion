@@ -144,14 +144,15 @@ func TestViewRowEffectsUsePhysicalRowsAndKeepRelationLocks(t *testing.T) {
 }
 
 func TestAFillThroughAViewPassesUnderHoldersOnTheViewAndItsTable(t *testing.T) {
-	t.Parallel()
-	result, _, _, _ := judgeAdded(t, "20261207235900_view_rows.up.sql", `set local lock_timeout = '500ms';
+	judging := startAdded(t, "20261207235900_view_rows.up.sql", `set local lock_timeout = '500ms';
 update view_rows set note = 'filled';
 select * from view_rows for update;
 `, `create table view_base (id int primary key, note text);
 insert into view_base values (1, 'original');
 create view view_rows as select id, note from view_base;
 `)
+	t.Parallel()
+	result, _, _, _ := judging.finish(t)
 	if !result.Report.passed() {
 		t.Errorf("the fill through a view of one table failed: %+v", result.Report)
 	}

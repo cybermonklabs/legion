@@ -324,6 +324,8 @@ Each migration gets five verdicts for the four rules, since the read bound has t
   The job reads `pg_locks` every 10 ms and brackets a grant between the latest earlier observation, or a later send of the migration's SQL, and the first granted observation or commit audit.
   With no earlier observation, the bracket starts at the SQL's send or the transaction's start.
   The hold's upper bound runs from that bracket's start to the observed transaction end.
+  A timed hold above 500 ms also logs its original grant/end evidence and raw observations from its last second, plus the preceding sample.
+  The record identifies a truncated window and preserves the child, backend, transaction and observed-end identities; serialization stays inside the timed run.
 
 - `write-bound`: no request that blocks writers runs under a lock bound that is unknown, zero or above 500 ms, and no writer waits past 500 ms.
 

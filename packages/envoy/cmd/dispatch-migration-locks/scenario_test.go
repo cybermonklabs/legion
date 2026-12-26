@@ -12,7 +12,6 @@ import (
 )
 
 func TestConcurrentDropUsesTheExactQualifiedTarget(t *testing.T) {
-	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		absent bool
@@ -21,8 +20,6 @@ func TestConcurrentDropUsesTheExactQualifiedTarget(t *testing.T) {
 		{"existing_quoted_target", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := judgingContext(t)
 			const index = `"Drop.Schema"."1.index""part"`
 			const namesake = `"1.index""part"`
 			const table = `"Drop.Schema"."Table.Name"`
@@ -33,7 +30,10 @@ func TestConcurrentDropUsesTheExactQualifiedTarget(t *testing.T) {
 				setup += `create index ` + namesake + ` on ` + table + `(id);`
 			}
 			sql := "-- pgmigrate:non-transactional\n" + "drop index concurrently if exists " + index + ";\n"
-			result, c, applied, added := judgeAdded(t, "20261207170000_drop_qualified_index.up.sql", sql, setup)
+			judging := startAdded(t, "20261207170000_drop_qualified_index.up.sql", sql, setup)
+			t.Parallel()
+			ctx := judgingContext(t)
+			result, c, applied, added := judging.finish(t)
 			if !result.Report.passed() {
 				t.Fatalf("the qualified concurrent drop does not pass: %+v", result.Report)
 			}
@@ -69,6 +69,7 @@ func TestConcurrentDropUsesTheExactQualifiedTarget(t *testing.T) {
 			}
 		})
 	}
+	t.Parallel()
 }
 
 func TestConcurrentDropLogUsesItsInvocationBound(t *testing.T) {
@@ -99,8 +100,6 @@ func TestConcurrentDropLogUsesItsInvocationBound(t *testing.T) {
 }
 
 func TestAbsentConcurrentDropStillRunsItsEventTriggerEffects(t *testing.T) {
-	t.Parallel()
-	ctx := judgingContext(t)
 	const target = "missing_trigger_target"
 	setup := `create function absent_drop_effect() returns event_trigger language plpgsql as $effect$
 		begin
@@ -110,7 +109,10 @@ func TestAbsentConcurrentDropStillRunsItsEventTriggerEffects(t *testing.T) {
 		create event trigger absent_drop_effect on ddl_command_start when tag in ('DROP INDEX')
 			execute function absent_drop_effect();`
 	sql := "-- pgmigrate:non-transactional\ndrop index concurrently if exists " + target + ";\n"
-	result, c, applied, added := judgeAdded(t, "20261207190000_absent_drop_effect.up.sql", sql, setup)
+	judging := startAdded(t, "20261207190000_absent_drop_effect.up.sql", sql, setup)
+	t.Parallel()
+	ctx := judgingContext(t)
+	result, c, applied, added := judging.finish(t)
 	if !result.Report.passed() {
 		t.Fatalf("the absent-target statement's effects do not pass: %+v", result.Report)
 	}

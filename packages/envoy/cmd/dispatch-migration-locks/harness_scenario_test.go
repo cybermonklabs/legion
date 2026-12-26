@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -599,9 +600,75 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 	}
 	result.Audit = audit
 	result.Polls = len(polls)
-	result.Transactions = nameTransactions(label, reduceTimeline(polls, audit, t.Migration.SQL), t.Catalog, auditOIDs, t.VersionModes, t.Dropped.OID)
+	reduced := reduceTimeline(polls, audit, t.Migration.SQL)
+	result.Transactions = nameTransactions(label, reduced, t.Catalog, auditOIDs, t.VersionModes, t.Dropped.OID)
+	if !o.ExpectRetries {
+		result.retainLongHoldObservations(t.Migration.Name, polls, reduced)
+	}
 	stage("verification and reduction")
 	return result
+}
+
+func (r *runResult) retainLongHoldObservations(migration string, polls []observation, reduced []reducedTransaction) {
+	for _, tx := range r.Transactions {
+		var from time.Time
+		for _, lock := range tx.Locks {
+			if lock.Granted && shareOrStronger(lock.Mode) && lock.Hold > holdBound &&
+				(from.IsZero() || lock.GrantAfter.Before(from)) {
+				from = lock.GrantAfter
+			}
+		}
+		if from.IsZero() {
+			continue
+		}
+		grantAfter := from
+		if tail := tx.End.Add(-time.Second); from.Before(tail) {
+			from = tail
+		}
+		first := slices.IndexFunc(polls, func(p observation) bool { return !p.End.Before(from) })
+		if first < 0 {
+			continue
+		}
+		first = max(0, first-1)
+		endObserved := false
+		for _, original := range reduced {
+			if original.PID == tx.PID && original.Transaction == tx.Transaction {
+				endObserved = original.EndObserved
+				break
+			}
+		}
+		var children []string
+		for _, child := range r.Children {
+			if slices.Contains(child.Backends, tx.PID) {
+				children = append(children, child.Application)
+			}
+		}
+		last := first
+		for last < len(polls) && !polls[last].Start.After(tx.End) {
+			last++
+		}
+		raw, err := json.Marshal(struct {
+			Migration    string              `json:"migration"`
+			Database     string              `json:"database"`
+			Run          string              `json:"run"`
+			Children     []string            `json:"applying_children"`
+			Transaction  observedTransaction `json:"transaction"`
+			EndObserved  bool                `json:"end_observed"`
+			WindowStart  time.Time           `json:"window_start"`
+			WindowEnd    time.Time           `json:"window_end"`
+			Truncated    bool                `json:"truncated"`
+			Observations []observation       `json:"observations"`
+		}{
+			Migration: migration, Database: r.Database, Run: r.Options.label(), Children: children,
+			Transaction: tx, EndObserved: endObserved, WindowStart: polls[first].Start,
+			WindowEnd: polls[last-1].End, Truncated: from.After(grantAfter), Observations: polls[first:last],
+		})
+		if err != nil {
+			r.Notes = append(r.Notes, fmt.Sprintf("%s: encode hold observations: %v", r.Options.label(), err))
+			continue
+		}
+		r.Notes = append(r.Notes, "raw hold observations: "+string(raw))
+	}
 }
 
 type retryEvidence struct {
