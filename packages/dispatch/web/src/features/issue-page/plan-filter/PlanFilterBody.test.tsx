@@ -2,7 +2,7 @@ import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:te
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode, RefObject } from "react";
+import { type ReactNode, type RefObject, Suspense } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
@@ -258,6 +258,7 @@ function renderBody(
     reads = ANSWERED,
     reveal,
     sizes,
+    wrap,
     written,
     ...beside
   }: BodyGiven & {
@@ -269,6 +270,8 @@ function renderBody(
     reads?: PlanReads;
     reveal?: readonly TreeNode[];
     sizes?: Readonly<Record<string, number>>;
+    /** What the body is drawn inside, for a case that needs a Suspense boundary over it. */
+    wrap?: (drawn: ReactNode) => ReactNode;
     written?: readonly string[];
   } = {}
 ): DrawnBody {
@@ -343,14 +346,23 @@ function renderBody(
       </MemoryRouter>
     </ReferenceNamesProvider>
   );
+  const drawn = (
+    shown: TreeNode,
+    held: PlanReads,
+    names: PublishedReferences,
+    given: BodyGiven
+  ): ReactNode => {
+    const body = draw(shown, held, names, given);
+    return wrap === undefined ? body : wrap(body);
+  };
   const view = render(
-    draw(root, reads, published ?? publishedFor(root), beside),
+    drawn(root, reads, published ?? publishedFor(root), beside),
     container === undefined ? {} : { container }
   );
   return {
     ...view,
     redraw: (shown, held, names, given) =>
-      view.rerender(draw(shown, held, names ?? publishedFor(shown), given ?? beside)),
+      view.rerender(drawn(shown, held, names ?? publishedFor(shown), given ?? beside)),
   };
 }
 
@@ -716,6 +728,59 @@ test("an address naming a step puts the focus on its bar's row", async () => {
   const view = renderBody(root, { reveal: [root, named] });
   try {
     await waitFor(() => expect(focusedRow()).toBe(D("t2")));
+  } finally {
+    view.unmount();
+  }
+});
+
+// The shell draws one Suspense fallback while a route's code loads (`app.tsx`), which hides this
+// page instead of taking it away. A Back drawn before that code arrives draws the same chart
+// again, with the state it already held: the browser dropped the focus of the row while the page
+// was hidden, and the chart lands the address's step again. The browser row that meets this is
+// "the Plan chart drawn again after the shell's fallback lands the address's step" in
+// `e2e/issue-page-k.e2e.ts`.
+test("the chart drawn again after the shell's fallback lands the address's step again", async () => {
+  setViewport(1440);
+  const named = task("t2", { needs: ["t1"] });
+  const root = issue([task("t1"), named]);
+  const code = Promise.withResolvers<void>();
+  const held: { loading?: Promise<void> } = {};
+  const Hold = (): null => {
+    if (held.loading !== undefined) throw held.loading;
+    return null;
+  };
+  const view = renderBody(root, {
+    reveal: [root, named],
+    wrap: (drawn) => (
+      <Suspense fallback={<p>A page is loading</p>}>
+        <Hold />
+        {drawn}
+      </Suspense>
+    ),
+  });
+  try {
+    await waitFor(() => expect(focusedRow()).toBe(D("t2")));
+
+    held.loading = code.promise;
+    await act(async () => {
+      view.redraw(root, ANSWERED);
+    });
+    expect(
+      view.queryByText("A page is loading"),
+      "the page was taken away instead of hidden under the fallback"
+    ).not.toBeNull();
+    // The browser drops the focus of an element it no longer draws.
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+
+    held.loading = undefined;
+    await act(async () => {
+      code.resolve();
+      view.redraw(root, ANSWERED);
+    });
+    await waitFor(
+      () => expect(focusedRow(), "the chart drawn again landed on no step").toBe(D("t2")),
+      { timeout: 5_000 }
+    );
   } finally {
     view.unmount();
   }

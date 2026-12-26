@@ -20,10 +20,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-const pagedListSeed = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+const pagedListSeed = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+	values ('LEGION-2500', 'LEGION-2500', 'legion', 'finished issue 2500', 'done', 0, 'done', 'z', 0);
+insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 select format('legion-legion-legion-%s-implementer', 1000 + n), 'legion', 'LEGION-' || (1000 + n), 'LEGION-' || (1000 + n),
-	'implementer', 0, '', '', case n when 1500 then 'retired' when 1600 then 'failed' else 'idle' end, 0, 0, 0, 0
+	'implementer', 0, '', '', case n when 1500 then 'queued' when 1600 then 'failed' else 'idle' end, 0, 0, 0, 0
 from generate_series(1, 2498) as n;
 insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
@@ -147,7 +149,7 @@ func TestTheOperatorClaimsRouteAnswersAPage(t *testing.T) {
 	}
 	if slices.Contains(whole, "legion-legion-legion-2500-implementer") ||
 		!slices.Contains(whole, "legion-legion-legion-2600-implementer") {
-		t.Fatal("unpaged list must omit the retired claim and show the failed claim")
+		t.Fatal("unpaged list must omit the over claim and show the failed claim")
 	}
 	reads.taken()
 
@@ -267,8 +269,8 @@ func TestTheOperatorClaimsRouteAnswersOneTokenOrOneIssue(t *testing.T) {
 		t.Errorf("issue=LEGION-2000 answered %v, want %v", got, wantIssue)
 	}
 	for _, c := range issue.Claims {
-		if c.Issue != "LEGION-2000" || c.State != string(supervise.StateRetired) {
-			t.Errorf("issue=LEGION-2000 answered %s in issue %s, state %s; want issue LEGION-2000 and state retired",
+		if c.Issue != "LEGION-2000" || c.State != string(ClaimQueued) {
+			t.Errorf("issue=LEGION-2000 answered %s in issue %s, state %s; want issue LEGION-2000 and state queued",
 				c.Token, c.Issue, c.State)
 		}
 	}
@@ -333,8 +335,8 @@ func TestTheOperatorsCloseReadsOnlyItsTreesLiveClaims(t *testing.T) {
 	seedClaims(t, h, pgplan.ClaimsFixture, pgplan.PoisonClaims)
 	for _, spawn := range []SpawnRequest{
 		spawnBody(),
-		{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, Prompt: "Reply ready and wait."},
-		{Tree: "LEGION-300", Issue: "LEGION-300", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."},
+		{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, OldPrompt: "Reply ready and wait."},
+		{Tree: "LEGION-300", Issue: "LEGION-300", Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."},
 	} {
 		if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawn); recorder.Code != http.StatusCreated {
 			t.Fatalf("spawn %s %s = %d; body %s", spawn.Issue, spawn.Role, recorder.Code, recorder.Body)
@@ -348,11 +350,11 @@ func TestTheOperatorsCloseReadsOnlyItsTreesLiveClaims(t *testing.T) {
 		t.Errorf("the close made the claims reads %q, want the tree's live claims twice and nothing else", got)
 	}
 	for _, token := range []claim.Token{architectToken, "legion-legion-legion-209-implementer"} {
-		if got := h.stored(token).State; got != supervise.StateRetired {
-			t.Errorf("close left %s in state %s, want retired", token, got)
+		if got := h.stored(token).State; got != supervise.StateQueued {
+			t.Errorf("close left %s in state %s, want queued", token, got)
 		}
 	}
-	if other := h.stored("legion-legion-legion-300-architect"); other.State == supervise.StateRetired {
-		t.Error("the close of LEGION-208 retired LEGION-300's architect")
+	if other := h.stored("legion-legion-legion-300-architect"); other.State == supervise.StateQueued {
+		t.Error("the close of LEGION-208 ended LEGION-300's architect's session")
 	}
 }
