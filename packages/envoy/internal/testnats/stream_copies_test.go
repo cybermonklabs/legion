@@ -162,7 +162,7 @@ func TestACopiesWaitTakesASlowAnswerToAReadSentAtItsGiveUp(t *testing.T) {
 			if began.Add(at).Before(giveUp) {
 				return copiesAnswer{}
 			}
-			return copiesAnswer{after: 4 * time.Second, info: threeCopies("n1", true)}
+			return copiesAnswer{after: 8 * time.Second, info: threeCopies("n1", true)}
 		}}
 		info, failure := awaitCopies(t, wait, js)
 		returned := time.Now()
