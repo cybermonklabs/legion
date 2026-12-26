@@ -100,40 +100,72 @@ function MergedRow({ row }: { row: CheckinMerged }) {
   );
 }
 
+/** The titles of a merge, the newest first; the ones after the third wait behind a summary. */
+const foldedTitles = 3;
+const hours = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 1 });
+
+/**
+ * One issue row: its key and title, its own merges and their newest time, its own open pull
+ * requests by reason, the agent time of its tree, and the titles of its merges, newest first,
+ * folded after the third. Every number is the row's own; the cards keep the totals.
+ */
 function DoneIssueRow({ issue }: { issue: CheckinDoneIssue }) {
+  const rest = issue.pulls.slice(foldedTitles);
   return (
-    <li className="overview-item" data-done-issue={issue.key}>
-      <details>
-        <summary>
-          <span className="overview-item-title">
-            <a className="text-link" href={issue.href}>
-              {issue.key}
-            </a>
-            {issue.title && ` · ${issue.title}`}
-          </span>{" "}
-          <span className="overview-meta">
-            {[
-              issue.done ? "done" : null,
-              issue.merges === null
-                ? null
-                : `${formatCount(issue.merges)} merged pull request${issue.merges === 1 ? "" : "s"}`,
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-            {issue.newestMerge && (
-              <>
-                {" "}
-                · newest <Timestamp at={issue.newestMerge} />
-              </>
-            )}
-          </span>
-        </summary>
+    <li className="overview-item overview-issue-row" data-done-issue={issue.key}>
+      <p className="overview-item-title">
+        <a className="text-link" href={issue.href}>
+          {issue.key}
+        </a>
+        {issue.title && ` · ${issue.title}`}
+      </p>
+      <p className="overview-meta">
+        {[
+          issue.done ? "done" : null,
+          issue.merges === null
+            ? null
+            : `${formatCount(issue.merges)} merged pull request${issue.merges === 1 ? "" : "s"}`,
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+        {issue.newestMerge && (
+          <>
+            {" "}
+            · newest <Timestamp at={issue.newestMerge} />
+          </>
+        )}
+        {" · "}
+        <span data-row-hours={issue.agentMs === null ? "unknown" : issue.agentMs}>
+          {issue.agentMs === null
+            ? "agent hours not known"
+            : `${hours.format(issue.agentMs / 3_600_000)} agent hours`}
+        </span>
+      </p>
+      {issue.openByReason.length > 0 && (
+        <p className="overview-meta" data-row-open={issue.key}>
+          Open:{" "}
+          {issue.openByReason
+            .map(({ label, count }) => `${label} ${formatCount(count)}`)
+            .join(" · ")}
+        </p>
+      )}
+      {issue.pulls.length > 0 && (
         <ul className="overview-list">
-          {issue.pulls.map((pull) => (
+          {issue.pulls.slice(0, foldedTitles).map((pull) => (
             <MergedRow key={`${pull.repository}#${pull.number}`} row={pull} />
           ))}
         </ul>
-      </details>
+      )}
+      {rest.length > 0 && (
+        <details data-row-more={issue.key}>
+          <summary>{`Show all ${formatCount(issue.pulls.length)} merged pull requests`}</summary>
+          <ul className="overview-list">
+            {rest.map((pull) => (
+              <MergedRow key={`${pull.repository}#${pull.number}`} row={pull} />
+            ))}
+          </ul>
+        </details>
+      )}
     </li>
   );
 }
@@ -466,22 +498,6 @@ export function CheckinColumns({
         <CheckpointLine checkin={checkin} />
         <ReadThrough figure="doneThrough" claim={claims.doneThrough} />
         {hosts}
-        <Claimed
-          block
-          quiet
-          figure="doneThrough"
-          claim={claims.doneThrough}
-          value={checkin.doneByIssue}
-        >
-          {(done) => (
-            <PagedRows
-              {...rows("doneByIssue", { rows: done.rows, next: done.next }, claims.doneThrough)}
-              empty="No merge or issue done recorded after this checkpoint"
-              more={`Show all ${formatCount(done.total)} issues`}
-              render={(issue) => <DoneIssueRow key={issue.key} issue={issue} />}
-            />
-          )}
-        </Claimed>
       </Card>
       <Card id="not-merged" title="Not merged">
         <ReadThrough figure="notMergedThrough" claim={claims.notMergedThrough} />
@@ -525,6 +541,54 @@ export function CheckinColumns({
         </Claimed>
       </Card>
     </div>
+  );
+}
+
+/**
+ * The second section of the page: one row for each issue tree that moved since the checkpoint,
+ * the most merges first, then the most agent time. It answers where the time went, so the row
+ * names the work: the titles of its merges, newest first. Each row holds its own numbers only;
+ * the cards above keep the totals. The section states once the period the hours cover, and a
+ * row whose hours the prepared data does not reach says that they are not known.
+ */
+export function IssueRows({
+  checkin,
+  receipt,
+  since,
+  observedAt,
+  reload,
+}: Omit<ColumnProps, "selection" | "error" | "apply">) {
+  if (!checkin || receipt.scope.kind === "experiments") return null;
+  const { claims } = checkin;
+  const { rows } = listReader(receipt, since, observedAt, reload);
+  return (
+    <Card id="issue-rows" title="What the agents worked on since the checkpoint">
+      <p className="overview-muted">
+        <Claimed figure="agentHours" claim={claims.agentHours} value={checkin.checkpoint.at}>
+          {(at) => (
+            <>
+              Agent hours of each tree, <Period from={at} to={checkin.asOf} />.
+            </>
+          )}
+        </Claimed>
+      </p>
+      <Claimed
+        block
+        quiet
+        figure="issueRows"
+        claim={claims.doneThrough}
+        value={checkin.doneByIssue}
+      >
+        {(done) => (
+          <PagedRows
+            {...rows("doneByIssue", { rows: done.rows, next: done.next }, claims.doneThrough)}
+            empty="No merge or issue done recorded after this checkpoint"
+            more={`Show all ${formatCount(done.total)} issues`}
+            render={(issue) => <DoneIssueRow key={issue.key} issue={issue} />}
+          />
+        )}
+      </Claimed>
+    </Card>
   );
 }
 

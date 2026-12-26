@@ -167,6 +167,7 @@ test("S3+S4 behind: every check-in and work figure is partial with the older dat
       sessions: "complete",
       hosts: "complete",
       merged: "complete",
+      agentHours: "complete",
     });
     expect(behind.values).toEqual({
       ...baseline,
@@ -182,6 +183,7 @@ test("S3+S4 behind: every check-in and work figure is partial with the older dat
       issues: iso(to),
       sessions: iso(to),
       hosts: iso(to),
+      agentHours: iso(to),
       merged: iso(to),
       openPulls: iso(to),
       doneThrough: iso(to),
@@ -226,6 +228,7 @@ test("S3+S4 never prepared, with its earlier rows left in its tables: no check-i
       sessions: "complete",
       hosts: "complete",
       merged: "complete",
+      agentHours: "complete",
       openPulls: "partial",
       doneThrough: "partial",
       notMergedThrough: "partial",
@@ -310,6 +313,7 @@ test("S3+S4 still loading earlier days: every check-in and work figure is partia
       sessions: "complete",
       hosts: "complete",
       merged: "complete",
+      agentHours: "complete",
     });
     expect(loading.values).toEqual({ ...baseline, merged: [[11, null]], open: [[12, null]] });
     restore();

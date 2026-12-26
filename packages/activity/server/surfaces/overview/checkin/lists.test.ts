@@ -377,7 +377,7 @@ test("Show all reads the rest of one Not merged group, and its cursor binds the 
   }
 });
 
-test("Done by issue gives each issue its merges, issues that reached done first, then by merges, newest merge and key, and Show all reads the rest", async () => {
+test("the issue rows give each issue its merges, order by merges then newest merge and key, and Show all reads the rest", async () => {
   const keys = ["VLX-5012", "VLX-5013", "VLX-5014", "VLX-5015", "VLX-5016", "VLX-5017"];
   const merge = (number: number, at: number, issueKey: string) => ({
     repo: "example/one",
@@ -405,7 +405,7 @@ test("Done by issue gives each issue its merges, issues that reached done first,
       done("2", 41, "VLX-5012"),
       done("3", 42, "VLX-5012", "todo"),
       done("4", 44, "VLX-5012"),
-      ...["VLX-5016", "VLX-5017", "VLX-5018", "VLX-5019"].map((key, i) =>
+      ...["VLX-5016", "VLX-5017", "VLX-5018", "VLX-5019", "VLX-5020", "VLX-5021"].map((key, i) =>
         done(String(5 + i), 45 + i, key)
       ),
     ],
@@ -417,25 +417,27 @@ test("Done by issue gives each issue its merges, issues that reached done first,
     })
   );
   try {
-    for (const key of [...keys, "VLX-5018", "VLX-5019"])
+    for (const key of [...keys, "VLX-5018", "VLX-5019", "VLX-5020", "VLX-5021"])
       f.db.run(
         "INSERT INTO issues (issue_key, project, title, status) VALUES (?, 'VLX', ?, 'todo')",
         [key, `Issue ${key}`]
       );
-    const roots = ["VLX-5003", "VLX-5011", ...keys, "VLX-5018", "VLX-5019"];
+    const roots = ["VLX-5003", "VLX-5011", ...keys, "VLX-5018", "VLX-5019", "VLX-5020", "VLX-5021"];
     const chosen: Selection = { ...selection, scope: { kind: "roots", roots } };
     const checkin = checkinSchema.parse(f.read({ since: iso(30) }, chosen));
     const order = [
+      ["VLX-5013", false, 2, iso(80), [14, 13]],
+      ["VLX-5011", false, 2, iso(75), [12, 11]],
+      ["VLX-5014", false, 1, iso(90), [16]],
+      ["VLX-5015", false, 1, iso(90), [17]],
       ["VLX-5003", true, 1, iso(60), [10]],
       ["VLX-5012", true, 0, null, []],
       ["VLX-5016", true, 0, null, []],
       ["VLX-5017", true, 0, null, []],
       ["VLX-5018", true, 0, null, []],
       ["VLX-5019", true, 0, null, []],
-      ["VLX-5013", false, 2, iso(80), [14, 13]],
-      ["VLX-5011", false, 2, iso(75), [12, 11]],
-      ["VLX-5014", false, 1, iso(90), [16]],
-      ["VLX-5015", false, 1, iso(90), [17]],
+      ["VLX-5020", true, 0, null, []],
+      ["VLX-5021", true, 0, null, []],
     ];
     const rows = (list: NonNullable<Checkin["doneByIssue"]>["rows"]) =>
       list.map(({ key, done, merges, newestMerge, pulls }) => [
@@ -449,10 +451,12 @@ test("Done by issue gives each issue its merges, issues that reached done first,
     expect(first.total).toBe(order.length);
     expect(rows(first.rows)).toEqual(order.slice(0, doneRows));
     expect(first.rows[0]).toMatchObject({
-      title: "Root A",
-      href: dispatchLink(origin, "VLX-5003"),
+      title: "Issue VLX-5013",
+      href: dispatchLink(origin, "VLX-5013"),
+      agentMs: 0,
+      openByReason: [],
     });
-    expect(checkin.counts?.finished).toBe(6);
+    expect(checkin.counts?.finished).toBe(8);
 
     const base = {
       root: "VLX-5003",

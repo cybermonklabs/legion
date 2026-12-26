@@ -194,7 +194,7 @@ test("Done shows its first issues and then Show all N issues; a Not merged group
       },
     },
   });
-  const done = container.querySelector<HTMLElement>("#done") ?? expect.unreachable();
+  const done = container.querySelector<HTMLElement>("#issue-rows") ?? expect.unreachable();
   expect(within(done).getByRole("button", { name: /^Show all/ }).textContent).toBe(
     "Show all 12 issues"
   );
@@ -255,7 +255,9 @@ test("each number states the time or period it covers", () => {
 
 test("finished work carries no attention colour: no done issue or merged pull request row has a hold mark", () => {
   const container = show(pages.ready);
-  const finished = container.querySelectorAll("#done [data-done-issue], #done [data-merged-pull]");
+  const finished = container.querySelectorAll(
+    "#issue-rows [data-done-issue], #issue-rows [data-merged-pull]"
+  );
   expect(finished.length).toBeGreaterThan(1);
   for (const row of finished) expect(row.querySelector(".overview-hold, [data-hold]")).toBeNull();
 });

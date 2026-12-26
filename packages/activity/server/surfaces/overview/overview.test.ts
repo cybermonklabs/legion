@@ -4,6 +4,7 @@ import { openModel } from "../../model";
 import { createSources } from "../../sources";
 import type { StoreReader } from "../../sources/store";
 import { migrations as pullsMigrations } from "../pulls";
+import { migrations as timelineMigrations } from "../timeline/storage";
 import { checkinSchema } from "./checkin/contract";
 import { overviewSchema } from "./contract";
 import { migrations, routes } from "./index";
@@ -15,7 +16,7 @@ const store: StoreReader = () => {
 };
 
 test("Overview requires identity, binds event and receipt time independently, and marks an unprepared source's figures unknown", async () => {
-  const model = openModel(":memory:", [...pullsMigrations, ...migrations]);
+  const model = openModel(":memory:", [...pullsMigrations, ...timelineMigrations, ...migrations]);
   try {
     const from = Date.parse(window.from);
     const to = Date.parse(window.to);
