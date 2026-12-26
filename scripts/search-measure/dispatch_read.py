@@ -293,10 +293,12 @@ def _cli_warnings(stream):
 def _spoken_status(stderr):
     """The status `dispatch api` stated for an answer it could not use, else None.
 
-    The command writes `dispatch: status: <n>` on standard error. A reader takes the number from
-    there, so a code word the server answers with several statuses, FILE_STORE_UNAVAILABLE (502 and
-    503) and DOC_SCHEMA (409 and 500) among them, needs no guess. An older command states nothing,
-    and then the code word below decides.
+    No `dispatch` writes this line today: its `api` command keeps standard error empty on a
+    refusal, and adding the line broke four cases that pin that, in two of its three host modes
+    (run 20261226T165952Z-24ea554ed549-bacc), so the change belongs to that command's own lane.
+    This reader takes the number where a command states it, because the word alone cannot always
+    decide - FILE_STORE_UNAVAILABLE is 502 and 503, DOC_SCHEMA 409 and 500 - and falls back to the
+    word, which is what every command on this box does now.
     """
     found = re.findall(r"^dispatch: status: ([1-5][0-9][0-9])\s*$", stderr, re.M)
     return int(found[-1]) if found else None

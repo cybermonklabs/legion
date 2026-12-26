@@ -449,43 +449,6 @@ describe("a request", () => {
     expect(ran.stdout).not.toStartWith("UPSTREAM_DOWN");
   });
 
-  test("states no status for a refusal that reached no server", async () => {
-    // `/api/v1/no-such-route` is refused from the route list, before any request: there is no
-    // answer, so there is no number to state, and the reader falls back to the code word.
-    const broker = stubBroker(300);
-    const server = stubDispatch();
-    const ran = await dispatch(
-      ["api", "--path", "/api/v1/no-such-route"],
-      jobEnvironment(broker.url, server.url, tempDir())
-    );
-    expect(ran.code).toBe(1);
-    expect(ran.stdout).toStartWith("NOT_FOUND: no route for GET /api/v1/no-such-route");
-    expect(ran.stderr).not.toContain("dispatch: status:");
-  });
-
-  test("states the status of an answer it could not use on standard error", async () => {
-    // A refusal's code word does not always name one status: the server answers
-    // FILE_STORE_UNAVAILABLE with 502 and with 503, DOC_SCHEMA with 409 and with 500. A reader
-    // that must decide whether to ask again takes the number from this line instead of the word.
-    for (const [path, status] of [
-      ["/api/v1/signed-out", 401],
-      ["/api/v1/foreign", 503],
-    ] as const) {
-      const broker = stubBroker(300);
-      const server = stubDispatch();
-      const ran = await dispatch(
-        ["api", "--path", path],
-        jobEnvironment(broker.url, server.url, tempDir())
-      );
-      expect(ran.code, ran.stdout).toBe(1);
-      expect({ path, stderr: ran.stderr, said: ran.stdout.slice(0, 160) }).toEqual({
-        path,
-        stderr: expect.stringContaining(`dispatch: status: ${status}\n`),
-        said: expect.not.stringContaining("dispatch: status:"),
-      });
-    }
-  });
-
   test("/api/v1 itself is sent", async () => {
     const broker = stubBroker(300);
     const server = stubDispatch();

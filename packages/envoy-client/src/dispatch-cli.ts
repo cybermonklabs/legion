@@ -71,7 +71,7 @@ import {
   writePicture,
 } from "./dispatch-session-state";
 import { followedAsk, followNoticeText } from "./dispatch-subscribe";
-import { DISPATCH_STATUS_PREFIX, DISPATCH_WARNING_PREFIX } from "./dispatch-warning";
+import { DISPATCH_WARNING_PREFIX } from "./dispatch-warning";
 import { messageFor } from "./errors";
 import { nearestAncestorNamed } from "./process-ancestry";
 import { printable } from "./runner-log";
@@ -293,30 +293,6 @@ async function runProxyCommand(
     userAgent: io.userAgent,
     stderr: (text) => io.stderr(text),
   });
-}
-
-/** The HTTP status an error carries, else undefined.
- *
- * It reads the number rather than the class, because more than one class carries one: a refusal of
- * Dispatch's own (`DispatchServiceError`), and a listener's (`EnvoyApiError`, which holds it under
- * `details`). A reader of `dispatch api` needs the number, and a class list here would be one more
- * thing to keep up to date with the transport.
- */
-function answeredStatus(error: unknown): number | undefined {
-  const held = (value: unknown): unknown =>
-    typeof value === "object" && value !== null ? (value as { status?: unknown }).status : undefined;
-  const nested =
-    typeof error === "object" && error !== null
-      ? (error as { details?: unknown }).details
-      : undefined;
-  for (const found of [held(error), held(nested)]) {
-    // only an answer the command could not use: a 2xx or 3xx on an error of another kind, such as
-    // a body that did not parse, is not the number a reader of a refusal needs
-    if (typeof found === "number" && Number.isInteger(found) && found >= 400 && found <= 599) {
-      return found;
-    }
-  }
-  return undefined;
 }
 
 export async function runDispatchCli(
@@ -665,9 +641,6 @@ export async function runDispatchCli(
   const problems: string[] = [];
   let entry: ResultInput;
   let code: number;
-  // The HTTP status of an answer `dispatch api` could not use. It goes to standard error as
-  // `dispatch: status: <n>`, so a reader never has to guess it from a refusal's code word.
-  let apiStatus: number | undefined;
   try {
     const result = await executeDispatchTool({
       ...callFields(),
@@ -716,11 +689,6 @@ export async function runDispatchCli(
     code = result.refused === true ? REFUSED : OK;
   } catch (error) {
     text = (parentStatusConflictLines(error, tool, args) ?? [messageFor(error)]).join("\n");
-    // A refusal's code word does not always name one status: the server answers
-    // FILE_STORE_UNAVAILABLE with 502 and with 503, and DOC_SCHEMA with 409 and with 500. A
-    // reader that must decide whether to ask again reads the number from here instead of guessing
-    // it from the word.
-    if (tool === "dispatch_api") apiStatus = answeredStatus(error);
     if (error instanceof DispatchWriteLandedError) {
       entry = { tool, details: { landed_without_answer: error.code } };
       code = OK;
@@ -736,11 +704,7 @@ export async function runDispatchCli(
       problems.push(messageFor(error));
     }
   }
-  const kept = [
-    ...(apiStatus === undefined ? [] : [`${DISPATCH_STATUS_PREFIX}${apiStatus}`]),
-    ...notes,
-    ...problems.map(stateWriteFailed),
-  ];
+  const kept = [...notes, ...problems.map(stateWriteFailed)];
   if (body !== undefined) {
     writeBody(body, kept);
     return code;
