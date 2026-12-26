@@ -1093,16 +1093,23 @@ func TestAHeldHeadThatSettlesBehindABacklogIsAnsweredWithinTenMinutes(t *testing
 		if retryAt.IsZero() || s.clock.Now().Before(retryAt) {
 			return
 		}
-		before := 0
+		before, atPassEnd := 0, 0
 		for _, other := range waiting {
-			if _, answered := s.answers.at(s.answers.verified, other.head); !answered && other.written.Before(heldAt) {
+			if !other.written.Before(heldAt) {
+				continue
+			}
+			answeredAt, answered := s.answers.at(s.answers.verified, other.head)
+			if !answered || answeredAt.After(retryAt) {
 				before++
 			}
+			if !answered {
+				atPassEnd++
+			}
 		}
+		t.Logf("at the held-answer + %v checkpoint, %d older non-held requests waited; at the pass-end observation %v later, %d waited", verifyRetry, before, s.clock.Now().Sub(retryAt), atPassEnd)
 		if before < ahead {
-			t.Fatalf("when the held head's retry fell due, %v after its held answer, %d requests that are not held and were written before that answer waited; the state needs at least %d", verifyRetry, before, ahead)
+			t.Fatalf("at the held-answer + %v checkpoint, %d older non-held requests waited; the state needs at least %d", verifyRetry, before, ahead)
 		}
-		t.Logf("when the held head's retry fell due, %d requests that are not held and were written before its held answer waited", before)
 		retryAt = time.Time{}
 	}
 	s.untilAnswered(settling, between)

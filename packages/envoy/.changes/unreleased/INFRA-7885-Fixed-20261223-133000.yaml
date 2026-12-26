@@ -14,6 +14,8 @@ body: |-
   verify claim keep their failure state. A timed-out
   pass releases its lease and is due again without another cooldown; starts remain at least
   five seconds apart. Older read requests no longer wait behind a backlog.
+  The held-backlog control reconstructs pending work at its held-answer checkpoint from recorded
+  answer times, rather than counting only the work left after a complete pass.
 time: 2026-12-23T13:30:00Z
 custom:
     Issue: INFRA-7885
