@@ -1,0 +1,13 @@
+diff --git a/infra7302_trace_test.go b/infra7302_trace_test.go
+--- a/infra7302_trace_test.go
++++ b/infra7302_trace_test.go
+@@ -284,6 +284,9 @@ func (tr *infra7302Trace) settingsBefore(target *infra7302Event) ([]*infra7302Event, error) {
+ 		}
+ 		for j := len(statements) - 1; j >= 0; j-- {
+ 			statement := statements[j]
++			if statements[0].boundary() {
++				statement = statements[0]
++			}
+ 			if statement.boundary() {
+ 				slices.Reverse(settings)
+ 				return settings, nil

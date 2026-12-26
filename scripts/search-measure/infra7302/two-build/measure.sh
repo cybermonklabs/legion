@@ -55,11 +55,11 @@ base_check() {
 
 place() {
   local dispatch=$head/packages/envoy/cmd/dispatch api=$head/packages/envoy/internal/dispatch/api
-  cp "$harness/two-build/infra7302_twobuild_measure_test.go" \
-    "$harness/cb-index-swap/infra7302_index_swap_measure_test.go" \
-    "$harness/cb-hidden-rows/infra7302_release_before_measure_test.go" \
-    "$harness/cb-keyword-upkeep/infra7302_keyword_triggers_measure_test.go" "$dispatch/" &&
-    cp "$harness/cb-keyword-upkeep/infra7302_keyword_readers_measure_test.go" "$api/" &&
+  cp "$harness/two-build/testdata/infra7302_twobuild_measure_test.go" \
+    "$harness/cb-index-swap/testdata/infra7302_index_swap_measure_test.go" \
+    "$harness/cb-hidden-rows/testdata/infra7302_release_before_measure_test.go" \
+    "$harness/cb-keyword-upkeep/testdata/infra7302_keyword_triggers_measure_test.go" "$dispatch/" &&
+    cp "$harness/cb-keyword-upkeep/testdata/infra7302_keyword_readers_measure_test.go" "$api/" &&
     (cd "$head" && sha256sum packages/envoy/cmd/dispatch/infra7302_*_test.go packages/envoy/internal/dispatch/api/infra7302_*_test.go) &&
     git -C "$head" status --short
 }

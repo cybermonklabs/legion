@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# Scratch run S2 of INFRA-7302's cb-degraded at the search head, in a Job: TestInfra7302S2PassPlans
-# (infra7302_s2_test.go beside this script, with the statement trace of infra7302_trace_test.go)
-# runs in the head's dispatch api package against the runner's PostgreSQL sidecar, then runs again
-# under control (l), the head with controls/pass-drops-project.patch applied, whose reading must
-# fail its rule that the pass's index read binds project_key. Each run leaves its report, records
-# and log under /work/out (the control's under /work/out/control-l). The Job's --ref is a commit of
-# legion/INFRA-7302-measure whose tree is eb7fdeac's, whose CI image manifest gives the runner its
-# sidecar, plus these files; its --second-ref is the head, at RT_SECOND_ROOT.
-# INFRA7302_S2_SCALE: 1x (default) or smoke, for the reading and the control alike.
-# Exit: the reading's go test exit; else 3 where the control was not caught; 2 where a step fails.
 set -uo pipefail
 export LC_ALL=C
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -21,7 +11,7 @@ case $INFRA7302_S2_SCALE in
 smoke) timeout=40m ;;
 *) echo "INFRA7302_S2_SCALE=$INFRA7302_S2_SCALE names no scale" >&2; exit 2 ;;
 esac
-harness=(infra7302_trace_test.go infra7302_s2_test.go)
+harness=(testdata/infra7302_trace_test.go testdata/infra7302_s2_test.go)
 api=$head/packages/envoy/internal/dispatch/api
 out=/work/out/s2
 mkdir -p "$out" || exit 2
@@ -38,8 +28,9 @@ mkdir -p "$out" || exit 2
 } >"$out/identity.txt" 2>&1 || { cat "$out/identity.txt"; exit 2; }
 cat "$out/identity.txt"
 for file in "${harness[@]}"; do
-	[[ ! -e $api/$file ]] || { echo "the head already holds $api/$file" >&2; exit 2; }
-	cp "$here/$file" "$api/$file" || exit 2
+	base=$(basename "$file")
+	[[ ! -e $api/$base ]] || { echo "the head already holds $api/$base" >&2; exit 2; }
+	cp "$here/$file" "$api/$base" || exit 2
 done
 cp "$here/s1-citation.md" "$out/" || exit 2
 

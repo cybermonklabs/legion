@@ -5,6 +5,8 @@ umask 077
 here=$(realpath "$(dirname "${BASH_SOURCE[0]}")") || exit 2
 mode=${1:-run}
 refuse() { printf 'REFUSED|input|%s\n' "$1"; exit 3; }
+source_files=("$here/meaning-recall-check.md" "$here/meaning-recall-check.sh"
+	"$here/testdata/api__meaning_recall_check_test.go" "$here/meaning_recall_contract_test.go.txt")
 
 case "$mode" in
 stage)
@@ -21,11 +23,13 @@ stage)
 	status=(${PIPESTATUS[@]})
 	((status[0] == 0 && status[1] == 0)) || exit 2
 	api=$stage/packages/envoy/internal/dispatch/api
-	cp "$here/api__meaning_recall_check_test.go" "$api/meaning_recall_check_test.go" &&
+	cp "$here/testdata/api__meaning_recall_check_test.go" "$api/meaning_recall_check_test.go" &&
 		cp "$here/meaning_recall_contract_test.go.txt" "$api/meaning_recall_contract_test.go" || exit 2
+	mkdir -m 700 "$stage/recall-files" &&
+		cp "${source_files[@]}" "$stage/recall-files/" || exit 2
 	printf '%s\n' "$CB_RECALL_HEAD_SHA" >"$stage/recall-head.txt"
 	printf '%s\n' "$CB_RECALL_MAIN_SHA" >"$stage/recall-main.txt"
-	cat "$here/meaning-recall-check.md" "$here/meaning-recall-check.sh" "$here/api__meaning_recall_check_test.go" "$here/meaning_recall_contract_test.go.txt" | sha256sum >"$stage/recall-version.txt"
+	cat "${source_files[@]}" | sha256sum >"$stage/recall-version.txt"
 	exit 0
 	;;
 build)
@@ -52,12 +56,19 @@ contract|run)
 	fi
 	[[ ${CB_RECALL_HEAD_SHA:-} == "$(cat "$stage/recall-head.txt")" ]] || refuse CB_RECALL_HEAD_SHA
 	[[ ${CB_RECALL_MAIN_SHA:-} == "$(cat "$stage/recall-main.txt")" ]] || refuse CB_RECALL_MAIN_SHA
-	version=$(cat "$here/meaning-recall-check.md" "$here/meaning-recall-check.sh" "$here/api__meaning_recall_check_test.go" "$here/meaning_recall_contract_test.go.txt" | sha256sum)
+	version=$(cat "${source_files[@]}" | sha256sum)
 	[[ $version == "$(cat "$stage/recall-version.txt")" ]] || { printf 'ERROR|stale_staged_version\n' >&2; exit 2; }
+	for file in "${source_files[@]}"; do
+		cmp -s "$file" "$stage/recall-files/$(basename "$file")" ||
+			{ printf 'ERROR|stale_staged_sources\n' >&2; exit 2; }
+	done
+	cmp -s "$stage/recall-files/api__meaning_recall_check_test.go" "$api/meaning_recall_check_test.go" &&
+		cmp -s "$stage/recall-files/meaning_recall_contract_test.go.txt" "$api/meaning_recall_contract_test.go" ||
+		{ printf 'ERROR|stale_staged_sources\n' >&2; exit 2; }
 	[[ -n ${CB_RECALL_OUT:-} && $CB_RECALL_OUT == /* ]] || refuse CB_RECALL_OUT
 	mkdir -p -m 700 "$CB_RECALL_OUT" || exit 2
 	(cd "$api" && env -u DISPATCH_TEST_DATABASE_URL -u DISPATCH_TEST_DATABASE_URL_FROM -u LEGION_TEST_PG_DSN \
-		CB_RECALL_FILES="$here" CB_RECALL_BINARY_SHA256="$binary_sha" \
+		CB_RECALL_FILES="$stage/recall-files" CB_RECALL_BINARY_SHA256="$binary_sha" \
 		"$stage/meaning-recall.test" -test.run '^TestMeaningRecallOnMarkedCopy$' -test.count=1 -test.parallel=1 -test.timeout=0)
 	exit $?
 	;;

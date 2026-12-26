@@ -32,23 +32,23 @@ define() {
 	order+=("$name")
 }
 define cb-degraded/request-line internal/dispatch/api "" \
-	cb-degraded/request-line/infra7302_request_line_test.go cb-degraded/s2/infra7302_trace_test.go
+	cb-degraded/request-line/testdata/infra7302_request_line_test.go cb-degraded/s2/testdata/infra7302_trace_test.go
 define cb-degraded/s2 internal/dispatch/api "" \
-	cb-degraded/s2/infra7302_s2_test.go cb-degraded/s2/infra7302_trace_test.go
+	cb-degraded/s2/testdata/infra7302_s2_test.go cb-degraded/s2/testdata/infra7302_trace_test.go
 define cb-hidden-rows/plans internal/dispatch/api "" \
-	cb-hidden-rows/plans/infra7302_hidden_rows_plans_test.go cb-degraded/s2/infra7302_trace_test.go
+	cb-hidden-rows/plans/testdata/infra7302_hidden_rows_plans_test.go cb-degraded/s2/testdata/infra7302_trace_test.go
 define cb-word-index internal/dispatch/api measure \
-	cb-word-index/api__search_present_index_measure_test.go
+	cb-word-index/testdata/api__search_present_index_measure_test.go
 define cb-create-steps internal/dispatch/api measure \
-	cb-create-steps/api__related_terms_timing_test.go cb-create-steps/api__search_word_counts_measure_test.go \
-	cb-create-steps/api__search_write_stamps_measure_test.go
+	cb-create-steps/testdata/api__related_terms_timing_test.go cb-create-steps/testdata/api__search_word_counts_measure_test.go \
+	cb-create-steps/testdata/api__search_write_stamps_measure_test.go
 define cb-graph-build internal/dispatch/store measure \
-	cb-graph-build/store__graph_build_measure_test.go
+	cb-graph-build/testdata/store__graph_build_measure_test.go
 define two-build cmd/dispatch twobuild \
-	two-build/infra7302_twobuild_measure_test.go cb-index-swap/infra7302_index_swap_measure_test.go \
-	cb-hidden-rows/infra7302_release_before_measure_test.go cb-keyword-upkeep/infra7302_keyword_triggers_measure_test.go
+	two-build/testdata/infra7302_twobuild_measure_test.go cb-index-swap/testdata/infra7302_index_swap_measure_test.go \
+	cb-hidden-rows/testdata/infra7302_release_before_measure_test.go cb-keyword-upkeep/testdata/infra7302_keyword_triggers_measure_test.go
 define cb-keyword-upkeep/readers internal/dispatch/api "" \
-	cb-keyword-upkeep/infra7302_keyword_readers_measure_test.go
+	cb-keyword-upkeep/testdata/infra7302_keyword_readers_measure_test.go
 # The controls: each patch and the set its control runs with.
 for control in control-l:cb-degraded/s2/controls/pass-drops-project.patch:cb-degraded/s2 \
 	control-m:cb-degraded/request-line/controls/m-line-drops-cause.patch:cb-degraded/request-line \

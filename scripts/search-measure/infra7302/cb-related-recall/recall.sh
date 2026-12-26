@@ -4,7 +4,7 @@ umask 077
 export LC_ALL=C GOWORK=off GOFLAGS=-p=4
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-harness=$here/api__related_recall_measure_test.go
+harness=$here/testdata/api__related_recall_measure_test.go
 package_dir=packages/envoy/internal/dispatch/api
 test_name=TestRelatedRecallOnDuplicates
 
@@ -130,7 +130,7 @@ identity() {
 	else
 		printf 'measurement commit: %s is in no git checkout\n' "$here"
 	fi
-	(cd "$here" && sha256sum -- *)
+	(cd "$here" && sha256sum -- census.sql control-recency.patch control-title-first.patch parent-sequence.sh recall.sh README.md store-export.sh summary.py summary_test.py testdata/*)
 	go version
 	if [[ $mode == run || $mode == load ]]; then
 		printf 'corpus %s: %s bytes, sha256 %s\n' "$DISPATCH_RECALL_CORPUS" \

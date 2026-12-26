@@ -16,7 +16,7 @@ runner=${LEGION_REMOTE_TEST:-/opt/legion-remote-test/legion-remote-test.sh}
 repo=${LEGION_REPO:-/legion/repos/github.com/cybermonklabs/legion}
 base=eb7fdeac8157439aba0825586d178b18c4ef5c58
 check=scripts/search-measure/infra7302/cb-degraded
-files=(request-line/job.sh request-line/infra7302_request_line_test.go request-line/controls/m-line-drops-cause.patch s2/infra7302_trace_test.go)
+files=(request-line/job.sh request-line/testdata/infra7302_request_line_test.go request-line/controls/m-line-drops-cause.patch s2/testdata/infra7302_trace_test.go)
 : "${MEASURE_REF:?Set the legion/INFRA-7302-measure commit that holds $check}"
 : "${HEAD_REF:?Set the pushed search head}"
 [[ $MEASURE_REF =~ ^[0-9a-f]{40}$ && $HEAD_REF =~ ^[0-9a-f]{40}$ ]] || { echo 'malformed refs' >&2; exit 64; }

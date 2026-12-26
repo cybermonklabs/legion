@@ -13,7 +13,7 @@ Keep exported corpus files, database dumps, and raw pair logs out of the reposit
 
 ## Files
 
-- `api__related_recall_measure_test.go`: the retained `//go:build measure` harness adapted to `cec62c7d`, with production owner exclusions in both compared paths, historical text staging, unchanged scoring formulas and corpus predicates, exact restoration assertions, and `TestLoadRelatedRecallCorpus`.
+- `testdata/api__related_recall_measure_test.go`: the retained `//go:build measure` harness adapted to `cec62c7d`, with production owner exclusions in both compared paths, historical text staging, unchanged scoring formulas and corpus predicates, exact restoration assertions, and `TestLoadRelatedRecallCorpus`.
 
 - `census.sql`: records and checks `recall_load.census` on the kept template database.
 

@@ -27,9 +27,9 @@ base=$(git -C "$repo" merge-base "$HEAD_SHA" "$main") || { printf 'no merge base
 extra=$(git -C "$repo" diff --name-only "$measure_tree" "$MEASURE_REF" | grep -v '^scripts/search-measure/')
 [[ -z $extra ]] || { printf 'the measurement commit changes files outside scripts/search-measure/:\n%s\n' "$extra" >&2; exit 2; }
 for path in two-build/launch.sh two-build/measure.sh two-build/release-before-k.sh two-build/release-before-verdict.py \
-  two-build/infra7302_twobuild_measure_test.go cb-index-swap/infra7302_index_swap_measure_test.go \
-  cb-hidden-rows/infra7302_release_before_measure_test.go cb-hidden-rows/k-counts-in-head-code.patch \
-  cb-keyword-upkeep/infra7302_keyword_triggers_measure_test.go cb-keyword-upkeep/infra7302_keyword_readers_measure_test.go \
+  two-build/testdata/infra7302_twobuild_measure_test.go cb-index-swap/testdata/infra7302_index_swap_measure_test.go \
+  cb-hidden-rows/testdata/infra7302_release_before_measure_test.go cb-hidden-rows/k-counts-in-head-code.patch \
+  cb-keyword-upkeep/testdata/infra7302_keyword_triggers_measure_test.go cb-keyword-upkeep/testdata/infra7302_keyword_readers_measure_test.go \
   cb-keyword-upkeep/code-facts/main.go; do
   committed=$(git -C "$repo" rev-parse --verify --quiet "$MEASURE_REF:scripts/search-measure/infra7302/$path") ||
     { printf 'the measurement commit holds no scripts/search-measure/infra7302/%s\n' "$path" >&2; exit 2; }

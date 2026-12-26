@@ -16,11 +16,11 @@ runner=${LEGION_REMOTE_TEST:-/opt/legion-remote-test/legion-remote-test.sh}
 repo=${LEGION_REPO:-/legion/repos/github.com/cybermonklabs/legion}
 base=eb7fdeac8157439aba0825586d178b18c4ef5c58
 root=scripts/search-measure/infra7302
-files=(cb-hidden-rows/plans/launch.sh cb-hidden-rows/plans/job.sh cb-hidden-rows/plans/infra7302_hidden_rows_plans_test.go
+files=(cb-hidden-rows/plans/launch.sh cb-hidden-rows/plans/job.sh cb-hidden-rows/plans/testdata/infra7302_hidden_rows_plans_test.go
 	cb-hidden-rows/e-{issue,ask,message,document,comment}.patch
 	cb-hidden-rows/plans/controls/e-inline-{issue,ask,message,other-project}.patch
 	cb-hidden-rows/plans/controls/e-walk-reads-every-project.patch
-	cb-degraded/s2/infra7302_trace_test.go cb-degraded/s2/controls/pass-drops-project.patch)
+	cb-degraded/s2/testdata/infra7302_trace_test.go cb-degraded/s2/controls/pass-drops-project.patch)
 : "${MEASURE_REF:?Set the legion/INFRA-7302-measure commit that holds $root/cb-hidden-rows/plans}"
 : "${HEAD_REF:?Set the pushed search head}"
 [[ $MEASURE_REF =~ ^[0-9a-f]{40}$ && $HEAD_REF =~ ^[0-9a-f]{40}$ ]] || { echo 'malformed refs' >&2; exit 64; }

@@ -1,17 +1,4 @@
 #!/usr/bin/env bash
-# The plan reading of INFRA-7302's cb-hidden-rows, part (1), at the search head, in a Job:
-# TestInfra7302HiddenRowsPlans (infra7302_hidden_rows_plans_test.go beside this script) runs in the
-# head's dispatch api package with the statement trace of cb-degraded's S2
-# (../../cb-degraded/s2/infra7302_trace_test.go), against the runner's PostgreSQL sidecar. Then
-# two controls run the reading again on a mutated head, each of whose readings must fail:
-# (e), controls/e-walk-reads-every-project.patch, over the walked parts (present, cut, related),
-# where a walk then reads every project's partition, the hidden one's among them; and (w),
-# ../../cb-degraded/s2/controls/pass-drops-project.patch, over the filtered part, where a slice
-# then takes another path on the fixture than on the twin. Each run leaves its report, records and
-# log under /work/out (each control's under /work/out/control-<name>). The Job's --ref is a commit
-# of legion/INFRA-7302-measure whose tree is eb7fdeac's, whose CI image manifest gives the runner
-# its sidecar, plus these files; its --second-ref is the head, at RT_SECOND_ROOT.
-# Exit: the reading's go test exit; else 3 where a control was not caught; 2 where a step fails.
 set -uo pipefail
 export LC_ALL=C
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -19,7 +6,7 @@ head=${RT_SECOND_ROOT:?the runner names the head checkout (--second-ref)}
 measure=${RT_ROOT:-$(git -C "$here" rev-parse --show-toplevel)}
 test=TestInfra7302HiddenRowsPlans
 timeout=150m
-harness=("$here/infra7302_hidden_rows_plans_test.go" "$here/../../cb-degraded/s2/infra7302_trace_test.go")
+harness=("$here/testdata/infra7302_hidden_rows_plans_test.go" "$here/../../cb-degraded/s2/testdata/infra7302_trace_test.go")
 walk_patches=("$here"/../e-{issue,ask,message,document,comment}.patch "$here"/controls/e-inline-{issue,ask,message,other-project}.patch "$here/controls/e-walk-reads-every-project.patch")
 pass_patch=$here/../../cb-degraded/s2/controls/pass-drops-project.patch
 api=$head/packages/envoy/internal/dispatch/api

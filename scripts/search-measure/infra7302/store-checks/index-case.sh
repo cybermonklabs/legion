@@ -25,7 +25,7 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 for pair in \
-  "$here/../two-build/infra7302_twobuild_measure_test.go:infra7302_twobuild_measure_test.go" \
+  "$here/../two-build/testdata/infra7302_twobuild_measure_test.go:infra7302_twobuild_measure_test.go" \
   "$here/index_measure_test.go.txt:infra7302_store_checks_index_measure_test.go"; do
   source_file=${pair%:*} destination=$tree/packages/envoy/cmd/dispatch/${pair##*:}
   [[ ! -e $destination ]] || { printf 'measurement destination already exists: %s\n' "$destination" >&2; exit 2; }

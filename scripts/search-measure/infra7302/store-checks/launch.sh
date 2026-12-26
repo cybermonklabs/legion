@@ -38,7 +38,7 @@ else
   [[ $MAIN_REF =~ ^[0-9a-f]{40}$ && $BASE_REF =~ ^[0-9a-f]{40}$ ]] || exit 64
   found=$(git -C "$repo" merge-base "$HEAD_REF" "$MAIN_REF") || exit 2
   [[ $found == "$BASE_REF" ]] || { printf 'BASE_REF is not the selected head/main merge base\n' >&2; exit 2; }
-  path=scripts/search-measure/infra7302/two-build/infra7302_twobuild_measure_test.go
+  path=scripts/search-measure/infra7302/two-build/testdata/infra7302_twobuild_measure_test.go
   [[ $(git -C "$repo" rev-parse "$MEASURE_REF:$path") == "$(git -C "$repo" hash-object "$repo/$path")" ]] || exit 2
   script=scripts/search-measure/infra7302/store-checks/index-two-build.sh
   out=/work/out/store-checks-index-two-build

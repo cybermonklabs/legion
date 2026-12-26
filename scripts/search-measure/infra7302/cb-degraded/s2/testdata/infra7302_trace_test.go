@@ -17,18 +17,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
+	pganalyze "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/wasilibs/go-pgquery"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The statement trace of INFRA-7302's plan readings (cb-degraded's S2 and cb-hidden-rows' plans):
-// a pgx tracer on the server's own pool records each statement the head's server sends, with its
-// arguments, in the order each connection sends it; the reading then explains each statement it
-// reads, as traced, on the same database, after the settings its connection set in the same
-// transaction before it. No statement text here is written by hand: each comes from the trace.
-
-// infra7302Trace records the statements of the pools it is the tracer of, each under the label the
-// reading set before the request that sent it.
 type infra7302Trace struct {
 	mu     sync.Mutex
 	label  string
@@ -36,8 +30,6 @@ type infra7302Trace struct {
 	events []*infra7302Event
 }
 
-// infra7302Event is one statement as a connection sent it: in a batch or alone, with its
-// arguments and the error it ended with, if any.
 type infra7302Event struct {
 	Label string
 	Conn  int
@@ -53,8 +45,6 @@ func newInfra7302Trace() *infra7302Trace {
 	return &infra7302Trace{conns: map[*pgx.Conn]int{}}
 }
 
-// tracerOver is the tracer a test server's pool takes (testServerOptions.tracer): this trace
-// beside the tracers database's pool already has, so the server's pool behaves as without it.
 func (tr *infra7302Trace) tracerOver(database *store.Store) pgx.QueryTracer {
 	if own := database.Pool.Config().ConnConfig.Tracer; own != nil {
 		return multitracer.New(tr, own)
@@ -62,7 +52,6 @@ func (tr *infra7302Trace) tracerOver(database *store.Store) pgx.QueryTracer {
 	return tr
 }
 
-// setLabel names the statements sent from now on.
 func (tr *infra7302Trace) setLabel(label string) {
 	tr.mu.Lock()
 	tr.label = label
@@ -107,7 +96,6 @@ func (tr *infra7302Trace) TraceBatchQuery(_ context.Context, conn *pgx.Conn, dat
 
 func (tr *infra7302Trace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// labelled is every statement sent under label, in the order the trace took them.
 func (tr *infra7302Trace) labelled(label string) []*infra7302Event {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
@@ -120,28 +108,136 @@ func (tr *infra7302Trace) labelled(label string) []*infra7302Event {
 	return out
 }
 
-// The statements that open or end a transaction, and those that set a setting, as the reading
-// tells them apart: a setting statement is a SET other than SET TRANSACTION (whose snapshot the
-// reading cannot import again), or a call of set_config.
-var (
-	infra7302Bounds   = regexp.MustCompile(`(?is)^\s*(begin|start\s+transaction|commit|end|rollback\s*$|rollback\s+and\b)`)
-	infra7302SetLine  = regexp.MustCompile(`(?is)^\s*set\s+(?:local\s+|session\s+)?(?:transaction|session\s+characteristics)\b`)
-	infra7302Set      = regexp.MustCompile(`(?is)^\s*set\s`)
-	infra7302SetCall  = regexp.MustCompile(`(?i)\bset_config\s*\(`)
-	infra7302ItemHead = regexp.MustCompile(`^/\* meaning ([a-z]+) ([a-z_]+)(?: cut)? \*/`)
-)
+var infra7302ItemHead = regexp.MustCompile(`^/\* meaning ([a-z]+) ([a-z_]+)(?: cut)? \*/`)
 
-func infra7302Sets(sql string) bool {
-	return (infra7302Set.MatchString(sql) && !infra7302SetLine.MatchString(sql)) || infra7302SetCall.MatchString(sql)
+type infra7302Statement struct {
+	sql    string
+	offset int
+	tokens []*pganalyze.ScanToken
 }
 
-// infra7302ItemProject finds the project parameter of a meaning queue item of one slice (a walk,
-// an exact or short read, a code read) in its own text.
+func infra7302Statements(sql string) ([]infra7302Statement, error) {
+	scan, err := pgquery.Scan(sql)
+	if err != nil {
+		return nil, err
+	}
+	tokens := scan.GetTokens()[:0]
+	for _, token := range scan.GetTokens() {
+		if token.GetToken() != pganalyze.Token_SQL_COMMENT && token.GetToken() != pganalyze.Token_C_COMMENT {
+			tokens = append(tokens, token)
+		}
+	}
+	var statements []infra7302Statement
+	from, first := 0, 0
+	for i, token := range tokens {
+		if token.GetToken() == pganalyze.Token_ASCII_59 {
+			if i > first {
+				statements = append(statements, infra7302Statement{sql[from:token.GetStart()], from, tokens[first:i]})
+			}
+			from, first = int(token.GetEnd()), i+1
+		}
+	}
+	if first < len(tokens) {
+		statements = append(statements, infra7302Statement{sql[from:], from, tokens[first:]})
+	}
+	return statements, nil
+}
+
+func (statement infra7302Statement) boundary() bool {
+	switch statement.tokens[0].GetToken() {
+	case pganalyze.Token_BEGIN_P, pganalyze.Token_COMMIT, pganalyze.Token_END_P, pganalyze.Token_ABORT_P:
+		return true
+	case pganalyze.Token_START:
+		return len(statement.tokens) > 1 && statement.tokens[1].GetToken() == pganalyze.Token_TRANSACTION
+	case pganalyze.Token_ROLLBACK:
+		i := 1
+		if len(statement.tokens) > i && (statement.tokens[i].GetToken() == pganalyze.Token_WORK || statement.tokens[i].GetToken() == pganalyze.Token_TRANSACTION) {
+			i++
+		}
+		return len(statement.tokens) <= i || statement.tokens[i].GetToken() != pganalyze.Token_TO
+	}
+	return false
+}
+
+func (statement infra7302Statement) savepoint() bool {
+	switch statement.tokens[0].GetToken() {
+	case pganalyze.Token_SAVEPOINT, pganalyze.Token_RELEASE:
+		return true
+	case pganalyze.Token_ROLLBACK:
+		return !statement.boundary()
+	}
+	return false
+}
+
+func (statement infra7302Statement) setting() bool {
+	if statement.tokens[0].GetToken() == pganalyze.Token_SET {
+		i := 1
+		if len(statement.tokens) > i && (statement.tokens[i].GetToken() == pganalyze.Token_LOCAL || statement.tokens[i].GetToken() == pganalyze.Token_SESSION) {
+			i++
+		}
+		return len(statement.tokens) > i && statement.tokens[i].GetToken() != pganalyze.Token_TRANSACTION && statement.tokens[i].GetToken() != pganalyze.Token_CHARACTERISTICS
+	}
+	for i, token := range statement.tokens[:len(statement.tokens)-1] {
+		if token.GetToken() == pganalyze.Token_IDENT && statement.tokens[i+1].GetToken() == pganalyze.Token_ASCII_40 {
+			name := statement.sql[int(token.GetStart())-statement.offset : int(token.GetEnd())-statement.offset]
+			if strings.EqualFold(name, "set_config") || name == `"set_config"` {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (statement infra7302Statement) replay(event *infra7302Event) (*infra7302Event, error) {
+	replay := *event
+	replay.SQL = statement.sql
+	if len(event.Args) == 0 {
+		return &replay, nil
+	}
+	options := 0
+arguments:
+	for options < len(event.Args) {
+		switch event.Args[options].(type) {
+		case pgx.QueryExecMode, pgx.QueryResultFormats, pgx.QueryResultFormatsByOID:
+			options++
+		case pgx.QueryRewriter:
+			return nil, fmt.Errorf("cannot split a traced query rewriter")
+		default:
+			break arguments
+		}
+	}
+	replay.Args = slices.Clone(event.Args[:options])
+	parameters := map[int]int{}
+	var sql strings.Builder
+	from := 0
+	for _, token := range statement.tokens {
+		if token.GetToken() != pganalyze.Token_PARAM {
+			continue
+		}
+		start, end := int(token.GetStart())-statement.offset, int(token.GetEnd())-statement.offset
+		n, err := strconv.Atoi(statement.sql[start+1 : end])
+		if err != nil || n < 1 || n > len(event.Args)-options {
+			return nil, fmt.Errorf("invalid traced parameter %q", statement.sql[start:end])
+		}
+		parameter, seen := parameters[n]
+		if !seen {
+			parameter = len(parameters) + 1
+			parameters[n] = parameter
+			replay.Args = append(replay.Args, event.Args[options+n-1])
+		}
+		sql.WriteString(statement.sql[from:start])
+		fmt.Fprintf(&sql, "$%d", parameter)
+		from = end
+	}
+	if from != 0 {
+		sql.WriteString(statement.sql[from:])
+		replay.SQL = sql.String()
+	}
+	return &replay, nil
+}
+
 var infra7302ItemProject = regexp.MustCompile(`v\.project_key = \$(\d+) and v\.kind = '`)
 
-// infra7302Arg is the traced argument of the parameter pattern's first group names in sql. A
-// trace holds the arguments as the caller passed them, so the options pgx reads ahead of the
-// parameters (a query exec mode, result formats or a rewriter) come first and are skipped.
 func infra7302Arg(sql string, pattern *regexp.Regexp, args []any) (any, bool) {
 	m := pattern.FindStringSubmatch(sql)
 	if m == nil {
@@ -163,9 +259,7 @@ options:
 	return args[n-1], true
 }
 
-// settingsBefore is each setting statement target's connection ran in target's transaction before
-// it, without an error, in order: what the reading replays before target.
-func (tr *infra7302Trace) settingsBefore(target *infra7302Event) []*infra7302Event {
+func (tr *infra7302Trace) settingsBefore(target *infra7302Event) ([]*infra7302Event, error) {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
 	at := slices.Index(tr.events, target)
@@ -175,19 +269,42 @@ func (tr *infra7302Trace) settingsBefore(target *infra7302Event) []*infra7302Eve
 		if event.Conn != target.Conn {
 			continue
 		}
-		if infra7302Bounds.MatchString(event.SQL) {
-			break
+		statements, err := infra7302Statements(event.SQL)
+		if err != nil {
+			if event.Err != "" {
+				continue
+			}
+			return nil, fmt.Errorf("scan traced SQL %q: %w", event.SQL, err)
 		}
-		if event.Err == "" && infra7302Sets(event.SQL) {
-			settings = append(settings, event)
+		if event.Err != "" {
+			if len(statements) > 1 {
+				return nil, fmt.Errorf("ambiguous failed traced event %q: %s", event.SQL, event.Err)
+			}
+			continue
+		}
+		for j := len(statements) - 1; j >= 0; j-- {
+			statement := statements[j]
+			if statement.boundary() {
+				slices.Reverse(settings)
+				return settings, nil
+			}
+			if !statement.savepoint() && !statement.setting() {
+				continue
+			}
+			setting := event
+			if len(statements) > 1 {
+				setting, err = statement.replay(event)
+				if err != nil {
+					return nil, err
+				}
+			}
+			settings = append(settings, setting)
 		}
 	}
 	slices.Reverse(settings)
-	return settings
+	return settings, nil
 }
 
-// infra7302Item is the item kind and graph kind a meaning queue statement names in the comment
-// that opens it (meaningItemMarker), or "" for any other statement.
 func infra7302Item(sql string) (kind, graph string) {
 	if m := infra7302ItemHead.FindStringSubmatch(sql); m != nil {
 		return m[1], m[2]
@@ -195,8 +312,6 @@ func infra7302Item(sql string) (kind, graph string) {
 	return "", ""
 }
 
-// infra7302Reading keeps the replayed settings, analyzed plan and requested rows.
-// Pass plans include VERBOSE so unnest aliases retain their function arguments.
 type infra7302Reading struct {
 	Settings []infra7302Shown `json:"settings"`
 	Plan     json.RawMessage  `json:"plan,omitempty"`
@@ -204,7 +319,6 @@ type infra7302Reading struct {
 	Error    string           `json:"error,omitempty"`
 }
 
-// infra7302Shown is a statement as a post shows it: its text and each argument as JSON.
 type infra7302Shown struct {
 	SQL  string            `json:"sql"`
 	Args []json.RawMessage `json:"args"`
@@ -222,18 +336,15 @@ func infra7302Show(sql string, args []any) infra7302Shown {
 	return shown
 }
 
-// infra7302StatementTimeout is the one setting the reading changes after the replay: the item's
-// own statement_timeout, which its share of the search's time set, would cut the instrumented run
-// short; no plan reads it.
 const infra7302StatementTimeout = "set local statement_timeout = 0"
 
-// explain reads target's plan on pool: in a REPEATABLE READ, READ ONLY transaction, as a search's
-// own is (presentSearchTx), rolled back at the end, it replays the settings target's connection set
-// before it, lifts statement_timeout, explains target with its traced arguments, and where rows is
-// set runs target once more and keeps its rows as text.
 func (tr *infra7302Trace) explain(ctx context.Context, pool *store.Pool, target *infra7302Event, rows bool) infra7302Reading {
 	var reading infra7302Reading
-	settings := tr.settingsBefore(target)
+	settings, err := tr.settingsBefore(target)
+	if err != nil {
+		reading.Error = "trace settings: " + err.Error()
+		return reading
+	}
 	for _, setting := range settings {
 		reading.Settings = append(reading.Settings, infra7302Show(setting.SQL, setting.Args))
 	}
@@ -290,7 +401,6 @@ func (tr *infra7302Trace) explain(ctx context.Context, pool *store.Pool, target 
 	return reading
 }
 
-// infra7302PlanNode is the part of a JSON plan node the readings test.
 type infra7302PlanNode struct {
 	NodeType     string              `json:"Node Type"`
 	Relation     string              `json:"Relation Name"`
@@ -310,9 +420,6 @@ type infra7302PlanNode struct {
 	Plans        []infra7302PlanNode `json:"Plans"`
 }
 
-// infra7302Nodes is every node of plan, a document of EXPLAIN (FORMAT JSON), depth first, each
-// with the CTE it sits in ("CTE <name>", "" outside every CTE): an InitPlan or SubPlan inside a CTE
-// stays in it.
 func infra7302Nodes(plan json.RawMessage) ([]infra7302PlacedNode, error) {
 	var documents []struct {
 		Plan infra7302PlanNode `json:"Plan"`
@@ -346,11 +453,8 @@ type infra7302PlacedNode struct {
 	relation string
 }
 
-// executed reports whether the node ran: EXPLAIN ANALYZE gives a node that never ran no loop.
 func (n infra7302PlacedNode) executed() bool { return n.node.ActualLoops > 0 }
 
-// infra7302Out is the directory a reading writes its records to (INFRA7302_OUT), made where
-// missing.
 func infra7302Out(t *testing.T, part string) string {
 	t.Helper()
 	root := os.Getenv("INFRA7302_OUT")
@@ -364,7 +468,6 @@ func infra7302Out(t *testing.T, part string) string {
 	return dir
 }
 
-// infra7302Write writes value as JSON to name under dir, and answers the file's SHA-256.
 func infra7302Write(t *testing.T, dir, name string, value any) string {
 	t.Helper()
 	encoded, err := json.Marshal(value)
@@ -378,8 +481,6 @@ func infra7302Write(t *testing.T, dir, name string, value any) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// infra7302Report writes report.md under dir: a title, the lines before the table, and one table
-// row of cells for each row.
 func infra7302Report(t *testing.T, dir, title string, before, header []string, rows [][]string) {
 	t.Helper()
 	var b strings.Builder
@@ -401,7 +502,6 @@ func infra7302Report(t *testing.T, dir, title string, before, header []string, r
 	}
 }
 
-// infra7302Verdict is a row's verdict cell: pass, or its problems.
 func infra7302Verdict(problems []string) string {
 	if len(problems) == 0 {
 		return "pass"
@@ -409,13 +509,11 @@ func infra7302Verdict(problems []string) string {
 	return "FAIL: " + strings.Join(problems, "; ")
 }
 
-// infra7302Hash is the SHA-256 of text, as a post names a statement's text.
 func infra7302Hash(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])
 }
 
-// infra7302Post prints one line a job script reads: marker, then value as JSON.
 func infra7302Post(t *testing.T, marker string, value any) {
 	t.Helper()
 	encoded, err := json.Marshal(value)
@@ -425,7 +523,6 @@ func infra7302Post(t *testing.T, marker string, value any) {
 	fmt.Printf("%s %s\n", marker, encoded)
 }
 
-// infra7302Contains reports whether any of names appears in text.
 func infra7302Contains(text string, names ...string) bool {
 	return slices.ContainsFunc(names, func(name string) bool { return strings.Contains(text, name) })
 }

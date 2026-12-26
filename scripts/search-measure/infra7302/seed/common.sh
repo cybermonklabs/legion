@@ -240,7 +240,7 @@ SQL
 # internal/dispatch/<package>/<file>. Each is built under the measure tag alone.
 place_measurement() {
 	local tree=$1 file base package
-	for file in "$here"/*__*_test.go; do
+	for file in "$here"/testdata/*__*_test.go; do
 		base=$(basename "$file")
 		package=${base%%__*}
 		cp "$file" "$tree/packages/envoy/internal/dispatch/$package/${base#*__}" || return 1

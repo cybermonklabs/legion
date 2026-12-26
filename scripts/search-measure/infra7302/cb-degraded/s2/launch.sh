@@ -16,7 +16,7 @@ runner=${LEGION_REMOTE_TEST:-/opt/legion-remote-test/legion-remote-test.sh}
 repo=${LEGION_REPO:-/legion/repos/github.com/cybermonklabs/legion}
 base=eb7fdeac8157439aba0825586d178b18c4ef5c58
 part=scripts/search-measure/infra7302/cb-degraded/s2
-files=(job.sh infra7302_trace_test.go infra7302_s2_test.go s1-citation.md controls/pass-drops-project.patch)
+files=(job.sh testdata/infra7302_trace_test.go testdata/infra7302_s2_test.go s1-citation.md controls/pass-drops-project.patch)
 scale=${INFRA7302_S2_SCALE:-1x}
 : "${MEASURE_REF:?Set the legion/INFRA-7302-measure commit that holds $part}"
 : "${HEAD_REF:?Set the pushed search head}"

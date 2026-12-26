@@ -17,24 +17,27 @@ The active check consists of four files in this exact order:
 
 1. `meaning-recall-check.md`
 2. `meaning-recall-check.sh`
-3. `api__meaning_recall_check_test.go` (staged to `packages/envoy/internal/dispatch/api/meaning_recall_check_test.go`)
+3. `testdata/api__meaning_recall_check_test.go` (staged to `packages/envoy/internal/dispatch/api/meaning_recall_check_test.go`)
 4. `meaning_recall_contract_test.go.txt` (staged to `packages/envoy/internal/dispatch/api/meaning_recall_contract_test.go`)
 
 The check version is the SHA-256 of the raw bytes of those four files concatenated in that order:
 
 ```sh
-cat meaning-recall-check.md meaning-recall-check.sh api__meaning_recall_check_test.go meaning_recall_contract_test.go.txt | sha256sum
+cat meaning-recall-check.md meaning-recall-check.sh testdata/api__meaning_recall_check_test.go meaning_recall_contract_test.go.txt | sha256sum
 ```
 
 Never hash a Dispatch JSON response envelope.
-The launcher verifies the four-file digest and compiled binary SHA-256 before execution; the Go command verifies that the staged files match the four-file source bytes and records all per-file digests and the executable SHA-256 in `evidence.jsonl`.
+The launcher verifies the four-file digest, each staged source file, both API copies and the compiled binary SHA-256 before execution; the Go command verifies that the API copies match the four-file source bytes and records all per-file digests and the executable SHA-256 in `evidence.jsonl`.
 The historical v2 files `meaning-recall-check.sql` and `meaning-recall-worker.sql` are not invoked by `meaning-recall-check.sh` and are excluded from the active version digest.
+
+The stage holds a mode-0700 `recall-files/` bundle with those four flat basenames because the byte-preserved Go input reads its version files by basename.
+The repository keeps the Go input only under `testdata/`; the disposable bundle is not another repository source.
 
 ## 3. Staging, building, and running
 
 The launcher provides four explicit operations:
 
-- `meaning-recall-check.sh stage <source-checkout> <new-stage-directory>`: verifies `CB_RECALL_HEAD_SHA` matches `HEAD` and `CB_RECALL_MAIN_SHA` is an ancestor of `CB_RECALL_HEAD_SHA`, archives `packages/envoy` from `<source-checkout>` into `<new-stage-directory>`, copies the two measure-tagged Go files into `internal/dispatch/api`, and records the head SHA, main SHA, and four-file version digest.
+- `meaning-recall-check.sh stage <source-checkout> <new-stage-directory>`: verifies `CB_RECALL_HEAD_SHA` matches `HEAD` and `CB_RECALL_MAIN_SHA` is an ancestor of `CB_RECALL_HEAD_SHA`, archives `packages/envoy` from `<source-checkout>` into `<new-stage-directory>`, copies the two measure-tagged Go files into `internal/dispatch/api`, creates the flat `recall-files/` bundle, and records the head SHA, main SHA, and four-file version digest.
 - `meaning-recall-check.sh build <stage-directory>`: compiles `<stage-directory>/meaning-recall.test` with `-tags measure` and records its SHA-256 in `<stage-directory>/recall-binary.sha256`.
 - `meaning-recall-check.sh contract <stage-directory>`: runs the non-database contract cases inside `<stage-directory>/meaning-recall.test` with `DISPATCH_TEST_DATABASE_URL`, `DISPATCH_TEST_DATABASE_URL_FROM`, and `LEGION_TEST_PG_DSN` unset so `storetest.RunEager` opens no database.
 - `meaning-recall-check.sh run <stage-directory>`: verifies the staged head, main, version digest, and binary SHA-256, then executes `TestMeaningRecallOnMarkedCopy` with test database variables unset.
@@ -59,7 +62,7 @@ Every missing or malformed required input (or present-but-empty optional input) 
 | `CB_RECALL_DOCUMENT_T`, `_CAP`, `_R` | Exact base-10 integer match to compiled document filtered constants |
 | `CB_RECALL_COMMENT_T`, `_CAP`, `_R` | Exact base-10 integer match to compiled comment filtered constants |
 | `CB_RECALL_OUT` | Absolute path to a mode-0700 output directory for `evidence.jsonl` (created exclusively mode 0600) |
-| `CB_RECALL_FILES` | Absolute path to the four check files (supplied by the launcher) |
+| `CB_RECALL_FILES` | Absolute path to the stage's flat `recall-files/` bundle (supplied by the launcher) |
 | `CB_RECALL_SESSIONS` | Optional; base-10 integer `1..16` (default `16`); parallel exact reference sessions only |
 | `CB_RECALL_WORKERS` | Optional; base-10 integer `0..8` (default `8`); `max_parallel_workers_per_gather` for exact reference scans |
 | `CB_RECALL_FILTER_SHARE` | Optional; float in `(0, 1)` (default `0.05`) |

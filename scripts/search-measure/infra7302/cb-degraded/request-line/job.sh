@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# The request-line reading of INFRA-7302's cb-degraded at the search head, in a Job:
-# TestInfra7302RequestLines (infra7302_request_line_test.go beside this script, with
-# ../s2/infra7302_trace_test.go for its post and report) runs in the head's dispatch api package
-# against the runner's PostgreSQL sidecar, then runs again under control (m), the head with
-# controls/m-line-drops-cause.patch applied, whose reading must show a line whose cause differs
-# from its record's. Each run leaves its report and log under /work/out (the control's under
-# /work/out/control-m). The Job's --ref is a commit of legion/INFRA-7302-measure whose tree is
-# eb7fdeac's, whose CI image manifest gives the runner its sidecar, plus these files; its
-# --second-ref is the head, at RT_SECOND_ROOT.
-# Exit: the reading's go test exit; else 3 where the control was not caught; 2 where a step fails.
 set -uo pipefail
 export LC_ALL=C
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -16,7 +6,7 @@ head=${RT_SECOND_ROOT:?the runner names the head checkout (--second-ref)}
 measure=${RT_ROOT:-$(git -C "$here" rev-parse --show-toplevel)}
 test=TestInfra7302RequestLines
 timeout=60m
-harness=("$here/infra7302_request_line_test.go" "$here/../s2/infra7302_trace_test.go")
+harness=("$here/testdata/infra7302_request_line_test.go" "$here/../s2/testdata/infra7302_trace_test.go")
 api=$head/packages/envoy/internal/dispatch/api
 out=/work/out/request-line
 mkdir -p "$out" || exit 2
