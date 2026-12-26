@@ -7,10 +7,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime/pprof"
 	"slices"
 	"strings"
 	"sync"
@@ -25,26 +21,31 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func profileChurn(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "cpu.pprof")
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
+func logGitStats(t *testing.T, worker http.Handler, when string) {
+	stats, ok := conflicts.Stats(worker, mergewindowtest.Repo)
+	if !ok {
+		t.Logf("GITSTATS %s: no repository", when)
+		return
 	}
-	if err := pprof.StartCPUProfile(f); err != nil {
-		t.Fatal(err)
+	type row struct {
+		name string
+		s    conflicts.GitCommandStats
 	}
-	t.Cleanup(func() {
-		pprof.StopCPUProfile()
-		_ = f.Close()
-		for _, args := range [][]string{
-			{"-top", "-nodecount=45", os.Args[0], path},
-			{"-top", "-cum", "-nodecount=45", os.Args[0], path},
-		} {
-			out, err := exec.Command("go", append([]string{"tool", "pprof"}, args...)...).CombinedOutput()
-			t.Logf("PROFILE %v err=%v\n%s", args[:len(args)-2], err, out)
-		}
-	})
+	var rows []row
+	var calls int64
+	var seconds float64
+	for name, s := range stats.Git {
+		rows = append(rows, row{name, s})
+		calls += s.Calls
+		seconds += s.Seconds
+	}
+	slices.SortFunc(rows, func(a, b row) int { return int(b.s.Seconds*1000) - int(a.s.Seconds*1000) })
+	var b strings.Builder
+	fmt.Fprintf(&b, "GITSTATS %s: %d calls, %.1f s of git in all\n", when, calls, seconds)
+	for _, r := range rows {
+		fmt.Fprintf(&b, "  %-24s calls=%-8d seconds=%.2f\n", r.name, r.s.Calls, r.s.Seconds)
+	}
+	t.Log(b.String())
 }
 
 // A pass sends each request to the conflict worker with its own deadline, the moment it stops
@@ -198,7 +199,7 @@ func TestAPassSendsNoRequestTheWorkerCannotWorkOn(t *testing.T) {
 func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
-	profileChurn(t)
+	tTest := time.Now()
 	const (
 		inFlight = 2
 		holders  = 14
@@ -435,6 +436,7 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		held := origin.Held() - heldBefore
 		took := time.Since(started)
 		t.Logf("PHASE pass %d: total %v, bothBefore %v, move %v, rest-of-pass-after-release %v", pass, took, dBoth, dMove, time.Since(tRest))
+		logGitStats(t, worker, fmt.Sprintf("after pass %d", pass))
 		mu.Lock()
 		pausing = nil
 		admitted := numbers(admissions)
@@ -488,6 +490,8 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	if moved != len(bases)-1 {
 		t.Fatalf("%d of the %d base moves were installed in the conflict worker while a conflict request of the pass at the older base waited there with answers still to work out, want every one", moved, len(bases)-1)
 	}
+	logGitStats(t, worker, "end of test")
+	t.Logf("PHASE whole test body: %v", time.Since(tTest))
 	if heldAdmitting == 0 {
 		t.Fatal("no pass admitted while the origin held one of its fetches: no pass's question shared a stalled merge")
 	}
