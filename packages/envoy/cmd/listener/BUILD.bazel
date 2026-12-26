@@ -590,6 +590,7 @@ go_test(
         "daemon_outbox_key_test.go",
         "delegation_rig_test.go",
         "delegation_test.go",
+        "delivery_order_full_test.go",
         "delivery_order_model_test.go",
         "delivery_order_test.go",
         "delivery_outcomes_live_test.go",

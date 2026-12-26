@@ -87,6 +87,10 @@ body: |-
   The listener's ten mode-dependent answer-order tests select their cuts at the top-level test
   and gain full plain-build Bazel routes alongside their unchanged race routes, without reducing
   their checked orders or raising their deadlines.
+  Their harness reuses drained metric registrations within a batch while keeping each order's
+  relay state isolated, real counter observations local to that order, and gauges absolute.
+  Four larger full walks run in disjoint top-level parts that retain their original scope unions
+  and aggregate order floors; their existing race and short cuts still run whole.
 time: 2026-12-24T03:45:00Z
 custom:
   Issue: INFRA-8516
