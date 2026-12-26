@@ -6,7 +6,10 @@
 | A change to a role prompt, a skill or a task agent | `skill://writing-skills` |
 
 - **CI lanes.**
-  `CONTRIBUTING.md` says what the pull request's run tests.
+  A pull request's run builds affected targets without the `manual` tag and runs only their `small` tests.
+  A green run gives no result for `medium` or larger tests.
+  Pull request labels do not change these filters.
+  See `CONTRIBUTING.md` for how CI selects targets.
   Find a test's result by its Bazel label in the run's Build Event Protocol report.
   A `before_merge` `ci_check` names no test job or leg, nor `ci-ok`: for a test result, run `bazel test` on its label at the head or use `"$LEGION_REMOTE_TEST"` when the pod cannot run it.
   A change that puts a slow suite on the pull request is a smaller finding.

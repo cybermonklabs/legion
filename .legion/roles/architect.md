@@ -21,7 +21,10 @@
 - **A change to the daemon API** (`packages/daemon/internal/api`) needs a contract entry: the spec names it, and the plan gives it a task.
 
 - **A check that CI proves** names a check run of the pull request's run, other than `ci-ok`.
-  `CONTRIBUTING.md` says what the pull request's run tests.
+  A pull request's run builds affected targets without the `manual` tag and runs only their `small` tests.
+  A green run gives no result for `medium` or larger tests.
+  Pull request labels do not change these filters.
+  See `CONTRIBUTING.md` for how CI selects targets.
   Find a test's result by its Bazel label in the run's Build Event Protocol report.
   A `before_merge` `ci_check` names no test job or leg, nor `ci-ok`: for a test result, run `bazel test` on its label at the head with the configuration in `CONTRIBUTING.md`, or use `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` when the pod cannot run it.
 

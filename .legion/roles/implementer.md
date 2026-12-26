@@ -39,7 +39,10 @@
   Keep `Replaces #N` on a replacing pull request, `Superseded by #N` on a replaced one, and `Control:` on a control pull request.
 
 - **CI lanes.**
-  `CONTRIBUTING.md` says what the pull request's run tests.
+  A pull request's run builds affected targets without the `manual` tag and runs only their `small` tests.
+  A green run gives no result for `medium` or larger tests.
+  Pull request labels do not change these filters.
+  See `CONTRIBUTING.md` for how CI selects targets.
   Find a test's result by its Bazel label in the run's Build Event Protocol report.
   A `before_merge` `ci_check` names a check that runs on the pull request, not a Bazel test or `ci-ok`.
   For a test result, run `bazel test` on its label at the head or use `"$LEGION_REMOTE_TEST"` when the pod cannot run it, without starting a whole `ci.yaml` run by hand.
