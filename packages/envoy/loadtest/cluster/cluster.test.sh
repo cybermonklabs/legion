@@ -2104,9 +2104,31 @@ stop_watchdog_end() {
 }
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-unreach
-FAKE_SLEEP_GATE=$fake/root-unreach.gate run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 150Gi
-((RC == 0)) || fail "up exited $RC: $(cat "$tmp/out")"
-unreach_run=$(jq -r .data.run "$fake/lock.json")
+unreach_run=lt-20261122t000000-beef
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  NS=$ns
+  set_run "$unreach_run"
+  mkdir -p "$RUN_DIR/logs" "$RUN_DIR/tmp" "$RUN_DIR/steps"
+  jq -n --arg ns "$NS" --arg run "$RUN" --arg pid_ns "$(pid_ns)" --arg commit "$commit_ok" \
+    --argjson tier "$(pg_tier 16 60)" --arg image "example.io/x@sha256:$(printf '%064d' 1)" \
+    --rawfile pgpw <(random_hex 24) --rawfile dt <(random_hex 32) --rawfile lt <(random_hex 32) '{
+      namespace: $ns, run: $run, pid_ns: $pid_ns, dispatch_commit: $commit, pg_major: "18",
+      production_repo: "example/deploy", storage_class: "premium-rwo", dispatch_memory: "32Gi",
+      images: (["dispatch", "listener", "postgres", "socat", "runner", "nats", "nats_reloader", "nats_box"]
+        | map({key: ., value: $image}) | from_entries),
+      postgres: ($tier + {volume: "150Gi"}), stored_order: null, browsertype: null,
+      secrets: {pg_password: $pgpw, dispatch_token: $dt, listener_token: $lt}
+    }' >"$STATE"
+  chmod 600 "$STATE"
+  printf '%s\n' '{"projects": ["LGA"]}' >"$RUN_DIR/seed.json"
+  go build -o "$LOADGEN" ./loadtest
+  go build -o "$FIXTUREBUCKETS" ./internal/testnats/cmd/fixturebuckets
+  HOLDER_POD=$(hostname)
+  kube_lock_take
+)
+: >"$fake/seeded"
 unreach_dir=$LOADTEST_CLUSTER_ROOT/$unreach_run/steps/pgterm
 unreach_read_dir=$LOADTEST_CLUSTER_ROOT/$unreach_run/steps/pgread
 unreach_fail=$fake/runner-exec-fail
@@ -2280,11 +2302,6 @@ kill_tries() { grep -c -- 'kill -KILL' "$fake/kubectl.log" || true; }
   unset FAKE_PG_DF_DELAY
 )
 rm -f -- "$unreach_fail"
-run_cluster seed --namespace "$ns"
-((RC == 0)) || fail "seed exited $RC: $(cat "$tmp/out")"
-unreach_hb=$(<"$LOADTEST_CLUSTER_ROOT/$unreach_run/heartbeat.pid")
-kill -TERM -- "-$unreach_hb" 2>/dev/null || true
-until ! kill -0 "$unreach_hb" 2>/dev/null; do sleep 0.05; done
 cat >"$tmp/step-bounded.sh" <<EOF
 source "$cluster"
 RUNNER_RUN_SLACK_SECONDS=9
