@@ -57,6 +57,7 @@ func TestAChildsArchitectIsSuspendedByTheOwnersBacklogAndItsRerunResumesItsSessi
 
 	called := len(rig.rt.Calls())
 	rig.written("rerun", childAt("todo", 4))
+	rig.written("rerun-redelivered", childAt("todo", 4))
 	rig.drain()
 	child := readIssue(t, rig.pool, doorChild)
 	if child.Phase != phase.Planning || child.Generation <= started.Generation {
@@ -76,6 +77,11 @@ func TestAChildsArchitectIsSuspendedByTheOwnersBacklogAndItsRerunResumesItsSessi
 
 	rig.boot(doorChild, claim.RoleArchitect, before.Session)
 	rig.drain()
+	rig.written("rerun-replayed-after-launch", childAt("todo", 4))
+	rig.drain()
+	if got := launchesSince(rig.rt, token, called); len(got) != 1 {
+		t.Fatalf("the duplicate resume delivery launched the child's architect %d times, want one launch total", len(got))
+	}
 	told := rig.noticesTo(doorChild)
 	if len(told) < 2 || told[len(told)-1].Kind != "catch-up" || told[len(told)-1].CatchUp.Generation != child.Generation {
 		t.Fatalf("the child's architect was published %+v, want its resumed launch's catch-up at generation %d last", told, child.Generation)

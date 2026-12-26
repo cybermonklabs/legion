@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch issue events can use `status_role: managing_parent` for an authorized parent park
+  and `status_role: person` for a person's stop. A `status_rights: false` value distinguishes
+  an update that did not stop a parked child from an older update with no status intent recorded.
+time: 2026-12-26T10:43:49Z
+custom:
+  Issue: INFRA-3570
