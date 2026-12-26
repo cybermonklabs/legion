@@ -135,18 +135,7 @@ func seedHiddenReportReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
 	issue := createdIssue(t, "file HIDDEN's work for a bound worker", f.rig.asPerson(t, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": sightHidden, "title": "HIDDEN's work for a bound worker"}))
-	rig := taskWorkflowRig{routeTour: tour, issue: tourIssue{Key: issue.Key},
-		daemon: outageByItsDaemon(t, tour, sightHidden, nil).As}
-	rig.setPlan(t, map[string]any{"id": "launch", "role": "implementer"},
-		map[string]any{"id": "report", "role": "implementer"})
-	worker := rig.worker(t, "session-of-HIDDEN-reports")
-	team := uuid.NewString()
-	launch := rig.take(t, "launch", team)
-	rig.confirm(t, launch, team, worker)
-	reported := rig.take(t, "report", team)
-	binding := rig.confirm(t, reported, team, worker)
-	receipt := decodeBody[report.Receipt](t, wantStatus(t, "record the bound worker's report",
-		rig.submit(t, reported, binding, worker, report.Facts{Summary: "HIDDEN's report", Commit: taskWorkflowHead, Body: "{}"}), http.StatusOK))
+	worker, launch, reported, receipt := seedBoundReportReads(t, tour, issue.Key, "session-of-HIDDEN-reports")
 	f.walkMarkers = append(f.walkMarkers, issue.Key, receipt.ID)
 	const prefix = "GET /api/v2/issues/{key}/runs/{run}"
 	f.walkReadAs = map[string]tourCaller{
@@ -162,6 +151,23 @@ func seedHiddenReportReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	f.walkValues[prefix+"/launches/{number} {key}"] = issue.Key
 	f.walkValues[prefix+"/launches/{number} {run}"] = launch
 	f.walkValues[prefix+"/launches/{number} ?"] = "task=launch"
+}
+
+func seedBoundReportReads(t *testing.T, tour *routeTour, issue, session string) (worker tourCaller, launch, reported string, receipt report.Receipt) {
+	t.Helper()
+	rig := taskWorkflowRig{routeTour: tour, issue: tourIssue{Key: issue},
+		daemon: outageByItsDaemon(t, tour, legionProjectOf(issue), nil).As}
+	rig.setPlan(t, map[string]any{"id": "launch", "role": "implementer"},
+		map[string]any{"id": "report", "role": "implementer"})
+	worker = rig.worker(t, session)
+	team := uuid.NewString()
+	launch = rig.take(t, "launch", team)
+	rig.confirm(t, launch, team, worker)
+	reported = rig.take(t, "report", team)
+	binding := rig.confirm(t, reported, team, worker)
+	receipt = decodeBody[report.Receipt](t, wantStatus(t, "record the bound worker's report",
+		rig.submit(t, reported, binding, worker, report.Facts{Summary: "The worker's report", Commit: taskWorkflowHead, Body: "{}"}), http.StatusOK))
+	return worker, launch, reported, receipt
 }
 
 var sightWalkSeeds []func(t *testing.T, tour *routeTour, f *sightFixture)
