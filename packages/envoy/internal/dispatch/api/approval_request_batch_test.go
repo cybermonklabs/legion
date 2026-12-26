@@ -12,11 +12,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -223,11 +228,68 @@ func TestApprovalRequestsCostAtMostTwentyThreeRoundTrips(t *testing.T) {
 	if response.Code != http.StatusCreated {
 		t.Fatalf("request approval: status=%d body=%s", response.Code, response.Body.String())
 	}
+	legacy := createInteractionIssue(t, handler, "APPRP", "Compare with a positional plan", "A spec")
+	ctx := t.Context()
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if err := store.LockOwner(ctx, tx, store.IssueOwner(legacy.Key)); err != nil {
+			return err
+		}
+		_, _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
+			ID: uuid.NewString(), Issue: legacy.Key, Project: new("APPRP"),
+			Source: new("default"), Generation: new(int64(1)),
+			Tasks: []workflowstore.PlanTask{{ID: "default", Steps: defaultStepLine}},
+		}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, time.Now())
+		return err
+	}); err != nil {
+		t.Fatalf("attach the positional control plan: %v", err)
+	}
+	control := countedApprovalRequest(t, handler, legacy.PrimaryArtifactID)
+	served.detached.Wait()
+	withPlan := normalizedCountedApprovalRequest(t, control, legacy.Key, legacy.PrimaryArtifactID)
+	withoutPlan := normalizedCountedApprovalRequest(t, response, issue.Key, issue.PrimaryArtifactID)
+	if withoutPlan != withPlan {
+		t.Errorf("the no-plan approval response differs from the positional-plan response:\nwithout plan: %s\nwith plan: %s", withoutPlan, withPlan)
+	}
+	t.Logf("no-plan approval request: HTTP %d, %d round trips, normalized response %s", response.Code, len(counted), withoutPlan)
 	const ceiling = 23
 	if len(counted) > ceiling {
 		t.Fatalf("the approval request made %d round trips, want at most %d:\n%s",
 			len(counted), ceiling, strings.Join(roundTripLines(counted), "\n"))
 	}
+}
+
+func normalizedCountedApprovalRequest(t *testing.T, response *httptest.ResponseRecorder, issue, artifact string) string {
+	t.Helper()
+	if response.Code != http.StatusCreated {
+		t.Fatalf("request approval of %s: HTTP %d %s, want 201", issue, response.Code, response.Body.String())
+	}
+	reply := decodeBody[approvalRequestResponse](t, response)
+	if reply.ArtifactID != artifact || reply.Version != 1 || reply.Ask == nil || reply.Ask.ID == "" ||
+		reply.Ask.IssueKey == nil || *reply.Ask.IssueKey != issue || reply.Ask.Kind != "approval" || reply.Ask.State != "open" ||
+		reply.Ask.Approval == nil || len(reply.Ask.Approval.Documents) != 1 ||
+		reply.Ask.Approval.Documents[0].ArtifactID != artifact || reply.Ask.Approval.Documents[0].RequestedVersion != 1 ||
+		reply.Approval.State != "awaiting" || reply.Approval.AskID == nil || *reply.Approval.AskID != reply.Ask.ID {
+		t.Fatalf("created response must record the exact issue's v1 approval request: %s", response.Body.String())
+	}
+	body := decodeBody[map[string]any](t, response)
+	ask := body["ask"].(map[string]any)
+	for _, field := range []string{"opened_event_id", "created_at", "edited_at", "asked_of_at"} {
+		if value := ask[field]; value != nil {
+			ask[field] = "<" + field + ">"
+		}
+	}
+	if recipients, ok := body["write_recipients"].(map[string]any); ok {
+		if ids, ok := recipients["event_ids"].([]any); ok {
+			for i := range ids {
+				ids[i] = "<event id " + strconv.Itoa(i+1) + ">"
+			}
+		}
+	}
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.NewReplacer(reply.Ask.ID, "<ask>", artifact, "<spec>", issue, "<issue>", legionProjectOf(issue), "<project>").Replace(string(encoded))
 }
 
 func roundTripLines(counted []string) []string {

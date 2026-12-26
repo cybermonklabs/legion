@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -72,7 +73,15 @@ func TestTaskScopeRequestInvalidatesReadiness(t *testing.T) {
 	supersededByEdit(t, rig.handler, rig.issue.Document, "The proposed replacement scope now includes a second deliverable.", approved)
 	beforeRequestTake := rig.revision(t, "take")
 	beforeRequestConfirm := rig.launchRevision(t, grant)
-	openApprovalAsk(t, rig.handler, rig.issue.Document)
+	askID := openApprovalAsk(t, rig.handler, rig.issue.Document)
+	ask := readBlockAsk(t, rig.handler, askID)
+	answer := wantStatus(t, "an agent cannot answer the plan-bearing issue's approval request",
+		sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer",
+			map[string]any{"actor": sessionActor(), "selected": []string{"Approve"}, "expected_edited_at": ask.EditedAt}),
+		http.StatusForbidden)
+	if code, _ := refusalOf(t, answer); code != apicode.OAuthScopeRequired.V1Name() {
+		t.Fatalf("the answer failed with %s, want the approval scope refusal", code)
+	}
 	if got := rig.revision(t, "take"); got <= beforeRequestTake {
 		t.Fatalf("the explicit scope request did not advance the take revision: got %d after %d", got, beforeRequestTake)
 	}

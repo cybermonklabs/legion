@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type owner struct {
@@ -125,6 +126,30 @@ func (s *server) requireOpenOwner(ctx context.Context, tx pgx.Tx, owner owner) e
 
 func (s *server) requireOpenOwnerStatus(ctx context.Context, tx pgx.Tx, owner owner) (*string, error) {
 	return s.lockOwnerForWrite(ctx, tx, owner, refusedWhenClosed)
+}
+
+func (s *server) lockApprovalRequestOwner(ctx context.Context, tx pgx.Tx, owner owner, artifact string) (bool, error) {
+	if owner.IssueKey == nil {
+		return false, s.requireOpenOwner(ctx, tx, owner)
+	}
+	var noAttachedPlan bool
+	read := func(ctx context.Context, owner store.Owner, _ string, args []any, dest ...any) error {
+		return store.LockOwnerAndRead(ctx, tx, owner, `
+			select i.status, i.closed_at is null,
+				exists (select 1 from artifacts a where a.id = $2 and a.issue_key = i.key)
+				and not exists (
+					select 1 from workflow_tuples t
+					where t.to_kind = '`+workflowstore.KindIssue+`' and t.to_id = i.key
+						and t.kind = '`+workflowstore.RelationPartOf+`' and t.from_kind = '`+workflowstore.KindPlan+`'
+						and t.asserted
+				)
+			from issues i where i.key = $1`, append(args, artifact), append(dest, &noAttachedPlan)...)
+	}
+	_, open, err := ownerStatus(ctx, owner, read, refusesDeleted)
+	if err != nil {
+		return false, err
+	}
+	return noAttachedPlan, refuseClosed(open, refusedWhenClosed)
 }
 
 func (s *server) lockOwnerForWrite(
