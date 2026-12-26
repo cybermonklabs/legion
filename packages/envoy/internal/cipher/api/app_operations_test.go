@@ -722,13 +722,14 @@ func TestAppOperationsHoldAScopedAccountToItsRepositories(t *testing.T) {
 // runs as, and the same token is admitted as that service on a route that takes services, so it
 // is a service here and not a workload named one. The listed App caller is the positive control.
 //
-// What each instrument shows. The count of requests the GitHub stand saw is what catches an
-// unintended admission, since an admitted caller's operation is sent. The Cloud KMS count shows
-// only that no extra mint happened: the broker reuses the App token the binding check already
-// signed (secrets/githubapp_kms.go, kmsJWT holds it for eight minutes), so an admitted caller
-// moves that count by nothing, and the check that it is not zero is what says the counter counts.
-// The one request's bearer carries the App's id as its iss, which is what shows the admitted
-// operation went out as the App. No failure here prints a token or a header that carries one.
+// What each check shows. The status and code of a refused answer are what catch an unintended
+// admission, since an admitted caller gets GitHub's answer. The count of requests the GitHub
+// stand saw catches work sent to GitHub behind a 403. The Cloud KMS count shows only that no
+// extra mint happened: the broker reuses the App token the binding check already signed
+// (secrets/githubapp_kms.go, kmsJWT holds it for eight minutes), so an admitted caller moves that
+// count by nothing, and the check that it is not zero is what says the counter counts. The one
+// request's bearer carries the App's id as its iss, which is what shows the admitted operation
+// went out as the App. No failure here prints a token or a header that carries one.
 //
 // This route has one admission path and no converted one in this change: appOperation reads no
 // policy snapshot, so these denials under a converted policy are not driven here and that half
