@@ -1,0 +1,5 @@
+kind: Fixed
+body: An issue patch refuses a new GitHub issue or pull request link when another Dispatch issue already holds the same link with different capitalization in its address.
+time: 2026-12-26T19:54:49Z
+custom:
+  Issue: INFRA-3570
