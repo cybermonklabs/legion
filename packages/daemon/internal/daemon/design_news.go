@@ -465,7 +465,7 @@ func (r *outbox) owedToClaim(ctx context.Context, tx pgx.Tx, facts record.NewsFa
 		return nil, nil, nil
 	}
 	root := facts.Members[rootAt]
-	claims := record.NewNewsClaims(root, &facts).WithLiveView(r.holdsItsRole)
+	claims := record.NewNewsClaims(root, &facts).WithOwnerRuns(r.liveOwnerRuns)
 	if holder, held := claims.RootArchitect(); held && holder.Token == token && owed.ArchitectOwed() {
 		tell(record.ToldKey{Issue: root.Key, Audience: record.AudienceArchitect}, owed.Architect)
 	}

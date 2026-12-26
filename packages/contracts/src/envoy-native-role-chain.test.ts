@@ -8,7 +8,9 @@ import {
   decodeRoleChainRequest,
   encodeRoleChainAnswer,
   encodeRoleChainRequest,
+  ROLE_CHAIN_ANSWER_MAX_BYTES,
   ROLE_CHAIN_PAGE_METADATA_MAX_BYTES,
+  ROLE_CHAIN_REQUEST_MAX_BYTES,
   type RoleChainAnswer,
   type RoleChainRequest,
   RoleChainRequestError,
@@ -128,12 +130,16 @@ function expectBytes(vector: { encoded: string; bytes?: number }): void {
   if (vector.bytes !== undefined) expect(utf8Bytes(vector.encoded)).toBe(vector.bytes);
 }
 
+function expectWritableRequest(request: RoleChainRequest | null): void {
+  if (request !== null) expect(() => encodeRoleChainRequest(request)).not.toThrow();
+}
+
 test("the shared chain fixture holds its rows", () => {
   expect(vectors.requests.length).toBeGreaterThanOrEqual(10);
   expect(vectors.request_refusals.length).toBeGreaterThanOrEqual(48);
-  expect(vectors.answers.length).toBeGreaterThanOrEqual(32);
+  expect(vectors.answers.length).toBeGreaterThanOrEqual(33);
   expect(vectors.decode_only.length).toBeGreaterThanOrEqual(1);
-  expect(vectors.answer_refusals.length).toBeGreaterThanOrEqual(57);
+  expect(vectors.answer_refusals.length).toBeGreaterThanOrEqual(58);
   expect(vectors.encoder_refusals.length).toBeGreaterThanOrEqual(18);
   expect(vectors.page_take.length).toBeGreaterThanOrEqual(15);
 });
@@ -151,7 +157,8 @@ describe("TestRoleChainRequestVectors", () => {
   for (const vector of vectors.request_refusals) {
     test(`${vector.name} is refused ${vector.refusal}`, () => {
       expectBytes(vector);
-      expect(refusalOf(vectorBody(vector.encoded, vector.splice))).toBe(vector.refusal);
+      const body = vectorBody(vector.encoded, vector.splice);
+      expect(refusalOf(body)).toBe(vector.refusal);
     });
   }
   for (const vector of vectors.encoder_refusals) {
@@ -185,31 +192,75 @@ describe("TestRoleChainAnswerVectors", () => {
   for (const vector of vectors.answer_refusals) {
     test(`${vector.name} is refused`, () => {
       expectBytes(vector);
-      expect(() =>
-        decodeRoleChainAnswer(vectorBody(vector.encoded, vector.splice), vector.request)
-      ).toThrow();
+      expectWritableRequest(vector.request);
+      const body = vectorBody(vector.encoded, vector.splice);
+      expect(() => decodeRoleChainAnswer(body, vector.request)).toThrow();
     });
   }
   for (const vector of vectors.encoder_refusals) {
     const value = vector.answer;
     if (value === undefined) continue;
     test(`${vector.name} is not written`, () => {
-      expect(() => encodeRoleChainAnswer(answerOf(value), vector.request)).toThrow();
+      expectWritableRequest(vector.request);
+      const answer = answerOf(value);
+      expect(() => encodeRoleChainAnswer(answer, vector.request)).toThrow();
     });
   }
 });
 
+describe("an answer codec takes no request the request encoder refuses", () => {
+  const restart = '{"protocol":1,"outcome":"restart"}';
+  const unavailable = '{"protocol":1,"outcome":"unavailable","retry_after_ms":1000}';
+  const restartAnswer: RoleChainAnswer = { outcome: "restart" };
+  const requests: [string, RoleChainRequest][] = [
+    [
+      "an empty session beside a continuation",
+      { kind: "chain", session: "", continuation: "Q2hhaW4tcGFnZS0y" },
+    ],
+    ["an empty session and no continuation", { kind: "chain", session: "", continuation: null }],
+    ["an empty-string continuation", { kind: "chain", session: "ses_d", continuation: "" }],
+    [
+      "a session id with a dot",
+      { kind: "chain", session: "ses.d", continuation: "Q2hhaW4tcGFnZS0y" },
+    ],
+    [
+      "a kind this version does not know",
+      {
+        kind: "sweep_watermark" as RoleChainRequest["kind"],
+        session: "ses_d",
+        continuation: "Q2hhaW4tcGFnZS0y",
+      },
+    ],
+    [
+      "a continuation outside the base64url alphabet",
+      { kind: "chain", session: "ses_d", continuation: "Q2hh+W4" },
+    ],
+  ];
+  for (const [name, request] of requests) {
+    test(`${name} is refused before the answer is read`, () => {
+      expect(() => encodeRoleChainRequest(request)).toThrow();
+      expect(() => decodeRoleChainAnswer(restart, request)).toThrow();
+      expect(() => decodeRoleChainAnswer(unavailable, request)).toThrow();
+      expect(() => encodeRoleChainAnswer(restartAnswer, request)).toThrow();
+    });
+  }
+});
+
+function takeRows(vector: Vectors["page_take"][number]): RoleChainRow[] {
+  return vector.sessions.slice(1).map((predecessor, i) =>
+    row({
+      successor: vector.sessions[i] as string,
+      predecessor,
+      effective_end: vector.effective_end,
+      state: vector.state,
+    })
+  );
+}
+
 describe("TestRoleChainPageTakeVectors", () => {
   for (const vector of vectors.page_take) {
     test(`${vector.name}: ${vector.take} taken in ${vector.page_bytes} bytes`, () => {
-      const rows = vector.sessions.slice(1).map((predecessor, i) =>
-        row({
-          successor: vector.sessions[i] as string,
-          predecessor,
-          effective_end: vector.effective_end,
-          state: vector.state,
-        })
-      );
+      const rows = takeRows(vector);
       const rowBytes = rows.map(roleChainRowBytes);
       const take = roleChainPageTake(rowBytes);
       expect(take).toBe(vector.take);
@@ -224,4 +275,124 @@ describe("TestRoleChainPageTakeVectors", () => {
       expect(utf8Bytes(page)).toBe(vector.page_bytes);
     });
   }
+});
+
+const GO_JSON_MAX_DEPTH = 10000;
+
+function protocolOfItsForm(encoded: string): bigint | undefined {
+  const tokens = [...encoded.matchAll(/"protocol":(-?[0-9][0-9.eE+-]*)/gu)].map(
+    (match) => match[1]
+  );
+  const token = tokens.length === 1 ? (tokens[0] ?? "") : "";
+  if (!/^(0|[1-9][0-9]*)$/u.test(token)) return undefined;
+  return BigInt(token) <= BigInt(Number.MAX_SAFE_INTEGER) ? BigInt(token) : undefined;
+}
+
+function isJsonArray(text: string): boolean {
+  try {
+    return Array.isArray(JSON.parse(text));
+  } catch {
+    return false;
+  }
+}
+
+function nesting(text: string): { depth: number; trailing: boolean } {
+  let depth = 0;
+  let deepest = 0;
+  let closedAt = -1;
+  let inString = false;
+  for (let at = 0; at < text.length; at++) {
+    const character = text[at];
+    if (inString) {
+      if (character === "\\") at++;
+      else if (character === '"') inString = false;
+    } else if (character === '"') {
+      inString = true;
+    } else if (character === "{" || character === "[") {
+      depth += 1;
+      deepest = Math.max(deepest, depth);
+    } else if (character === "}" || character === "]") {
+      depth -= 1;
+      if (depth === 0 && closedAt < 0) closedAt = at;
+    }
+  }
+  return { depth: deepest, trailing: closedAt >= 0 && text.slice(closedAt + 1).trim() !== "" };
+}
+
+function holdsLoneSurrogate(text: string): boolean {
+  const unit = (at: number) =>
+    /^\\u[0-9a-fA-F]{4}/u.test(text.slice(at, at + 6))
+      ? Number.parseInt(text.slice(at + 2, at + 6), 16)
+      : -1;
+  for (let at = 0; at < text.length; at++) {
+    if (text[at] !== "\\") continue;
+    const first = unit(at);
+    if (first >= 0xd800 && first <= 0xdbff) {
+      const second = unit(at + 6);
+      if (second < 0xdc00 || second > 0xdfff) return true;
+      at += 11;
+    } else if (first >= 0xdc00 && first <= 0xdfff) {
+      return true;
+    } else {
+      at += first < 0 ? 1 : 5;
+    }
+  }
+  return false;
+}
+
+function isUtf8(body: string | Uint8Array): boolean {
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(
+      typeof body === "string" ? textBytes(body) : body
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe("TestRoleChainVectorClasses", () => {
+  test("a body fault refuses a request malformed whose protocol is of its form and not 1, for each fault", () => {
+    const faults: Record<string, (vector: Vectors["request_refusals"][number]) => boolean> = {
+      "bytes after the object": (vector) => nesting(vector.encoded).trailing,
+      "bytes that are not UTF-8": (vector) => !isUtf8(vectorBody(vector.encoded, vector.splice)),
+      "a lone surrogate": (vector) => holdsLoneSurrogate(vector.encoded),
+      "a JSON list": (vector) => isJsonArray(vector.encoded),
+      "a body opening 10,001 levels": (vector) => nesting(vector.encoded).depth > GO_JSON_MAX_DEPTH,
+      "a body past the request bound": (vector) =>
+        utf8Bytes(vector.encoded) > ROLE_CHAIN_REQUEST_MAX_BYTES,
+    };
+    const ofTheClass = vectors.request_refusals.filter((vector) => {
+      const protocol = protocolOfItsForm(vector.encoded);
+      return vector.refusal === "malformed" && protocol !== undefined && protocol !== 1n;
+    });
+    expect(
+      Object.entries(faults).flatMap(([fault, holds]) => (ofTheClass.some(holds) ? [] : [fault]))
+    ).toEqual([]);
+  });
+
+  test("the take cases at the page byte bound give ends of each length from 0 to 9 fraction digits", () => {
+    const lengths = new Set(
+      vectors.page_take
+        .filter((vector) => vector.page_bytes === ROLE_CHAIN_ANSWER_MAX_BYTES)
+        .map((vector) => /\.([0-9]+)Z$/u.exec(vector.effective_end)?.[1]?.length ?? 0)
+    );
+    expect([...lengths].sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  });
+
+  test("a take case stops at the first row that does not fit while a later row fits what is left", () => {
+    const lateFits = vectors.page_take.filter((vector) => {
+      const rowBytes = takeRows(vector).map(roleChainRowBytes);
+      const take = roleChainPageTake(rowBytes);
+      const used =
+        ROLE_CHAIN_PAGE_METADATA_MAX_BYTES +
+        rowBytes.slice(0, take).reduce((sum, bytes) => sum + bytes, 0) +
+        take -
+        1;
+      return rowBytes
+        .slice(take + 1)
+        .some((bytes) => used + 1 + bytes <= ROLE_CHAIN_ANSWER_MAX_BYTES);
+    });
+    expect(lateFits.map((vector) => vector.name)).not.toEqual([]);
+  });
 });

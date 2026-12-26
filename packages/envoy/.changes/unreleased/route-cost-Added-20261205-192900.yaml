@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `loadgen route-cost --step <directory> --out <report.json>` reports the server elapsed-ms p95, request count, 304 count and other non-2xx count of issue events, Inbox, references-to, search and comment-list reads, and of warm conditional issue-events and comment-list reads, from a load step's access log.
+  Requests count by their start within the measured window, including completions after it.
+  A route mix may now hold `GET-IF` routes: a conditional read that sends its reader's last ETag for the rendered URL as `If-None-Match`, with `User-Agent: dispatch-loadgen-conditional`, and whose 304 counts as an answer; a plain `GET` route never sends the header.
+  `loadtest/routes-conditional.txt` is the default mix plus a `GET-IF` issue-events route and a `GET-IF` comment-list route.
+  Before the load's clock starts, `loadgen run` primes every reader and URL its `GET-IF` routes will read, twice and never more, and records it in `conditional-prime.json`; a read that carried no ETag is counted apart from the warm reads.
+  The driver tags references-to and references-from requests in their user agents so the report can separate them without changing the route mix or server logging.
+  Missing rows, missing metadata and cut or unparseable lines fail the command rather than produce an empty report.
+  This command measures latency and adds no latency gate.
+time: 2026-12-05T19:29:00.000000000Z
+custom:
+  Issue: route-cost

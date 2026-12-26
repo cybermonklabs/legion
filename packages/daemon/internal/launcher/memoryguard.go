@@ -17,17 +17,37 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-var newMemoryGuard = memoryguard.New
-
-var newGuest = memoryguard.NewGuest
-
-var newCensus = memoryguard.NewCensus
-
 const guestSessionDrain = roleNamespaceDrain + time.Second
 
 func controllerSessionDrain(stopGrace time.Duration) time.Duration { return stopGrace + time.Second }
 
-var containerInit = func() bool { return os.Getpid() == 1 }
+func (c Config) firstProcess() bool {
+	if c.containerInit != nil {
+		return c.containerInit()
+	}
+	return os.Getpid() == 1
+}
+
+func (c Config) buildMemoryGuard(guard memoryguard.Config) *memoryguard.Guard {
+	if c.newMemoryGuard != nil {
+		return c.newMemoryGuard(guard)
+	}
+	return memoryguard.New(guard)
+}
+
+func (c Config) buildGuest(guest memoryguard.GuestConfig) *memoryguard.Guest {
+	if c.newGuest != nil {
+		return c.newGuest(guest)
+	}
+	return memoryguard.NewGuest(guest)
+}
+
+func (c Config) buildCensus(census memoryguard.CensusConfig) *memoryguard.Census {
+	if c.newCensus != nil {
+		return c.newCensus(census)
+	}
+	return memoryguard.NewCensus(census)
+}
 
 const maxWaitingMemoryKills = 32
 
@@ -39,7 +59,7 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 	if !singleRole {
 		logf = managers[0].log.linef
 	}
-	if !containerInit() {
+	if !cfg.firstProcess() {
 		logf("launcher: memory guard: off reason=the launcher is pid %d, not the container's first process, so it neither sees nor owns every process of the container",
 			os.Getpid())
 		close(done)
@@ -74,15 +94,15 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 	var watch, census func(context.Context)
 	if cfg.runsGuest() {
 		logf("launcher: memory guard: off reason=the pod runs in a microVM, whose own kernel stops one process")
-		watch = newGuest(memoryguard.GuestConfig{Classify: classify, Sink: sink, Logf: logf, SessionDrain: drain}).Run
+		watch = cfg.buildGuest(memoryguard.GuestConfig{Classify: classify, Sink: sink, Logf: logf, SessionDrain: drain}).Run
 	} else {
-		guard := newMemoryGuard(memoryguard.Config{Classify: classify, Sink: sink, Logf: logf, Start: start, IssuePod: !controllerPod})
+		guard := cfg.buildMemoryGuard(memoryguard.Config{Classify: classify, Sink: sink, Logf: logf, Start: start, IssuePod: !controllerPod})
 		for _, m := range managers {
 			m.memoryGuard = guard
 		}
 		watch = guard.Run
 		if !controllerPod {
-			census = newCensus(memoryguard.CensusConfig{Classify: classify, Logf: logf}).Run
+			census = cfg.buildCensus(memoryguard.CensusConfig{Classify: classify, Logf: logf}).Run
 		}
 	}
 	var running sync.WaitGroup

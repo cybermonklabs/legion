@@ -155,8 +155,11 @@ _CODEX_SHARED_TESTS = [
     "tests/codex-shared.test.ts",
 ]
 
+_CODEX_NO_PROC_TEST = "tests/codex-no-proc.test.ts"
+
 _SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_SHARED_TESTS + [
     _BUILD_INPUTS_TEST,
+    _CODEX_NO_PROC_TEST,
     "tests/codex-shared-real.test.ts",
     "tests/envoy-channel-stall.test.ts",
 ]
@@ -244,6 +247,16 @@ bun_test(
     name = "bun_test_codex_shared",
     size = "small",
     srcs = _CODEX_SHARED_TESTS,
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_codex_no_proc",
+    size = "small",
+    srcs = [_CODEX_NO_PROC_TEST],
     data = _TEST_DATA,
     script = "test:main",
     tags = ["cpu:4"],

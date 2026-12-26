@@ -532,7 +532,7 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	read := askV2Read{order: "a.created_at, a.id", markOf: include.markOf}
+	read := askV2Read{order: "a.created_at, a.id", markOf: include.markOf, scopeFor: &who}
 	read.where("a.artifact_id = " + read.argument(artifact.ID))
 	if condition := askStateCondition(query.State, false); condition != "" {
 		read.where(condition)
@@ -607,15 +607,17 @@ type artifactCommentsV2Query struct {
 
 const artifactCommentsV2Route = http.MethodGet + " /api/v2/artifacts/{id}/comments"
 
-func (s *server) artifactCommentsV2ETag(artifactID string, basis commentListBasis, query pageQuery, trees bool) string {
+func (s *server) artifactCommentsV2ETag(who model.Actor, artifactID string, basis commentListBasis, query pageQuery, trees bool) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\nartifact=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
 		artifactID, basis.watermark, basis.raisedBy, basis.epoch, basis.storage, basis.lastSeq, query.Limit, query.Offset)
+	writeReader(hash, who)
 	return s.listETag(hash, trees)
 }
 
 func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, ok := s.actingReader(w, r)
+	if !ok {
 		return
 	}
 	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, readsDeleted)
@@ -630,7 +632,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	etag := s.artifactCommentsV2ETag(artifact.ID, basis, query, trees)
+	etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, trees)
 	if answerNotModified(w, r, etag) {
 		return
 	}
@@ -638,7 +640,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	if s.listAnswers.answer(w, kept) {
 		return
 	}
-	listed, err := s.commentPageV2(r.Context(), everyReader, owner, "", query)
+	listed, err := s.commentPageV2(r.Context(), everyReader, who, owner, "", query)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

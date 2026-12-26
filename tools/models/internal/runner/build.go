@@ -41,7 +41,7 @@ func (r Runner) BuildGo(ctx context.Context, models []manifest.Model) error {
 			if err != nil {
 				return err
 			}
-			out, built, binary, _, err := s.leanBuild(ctx, m, filepath.Join(tree, m.Dir))
+			out, built, binary, _, err := s.leanBuild(ctx, m, filepath.Join(tree, m.Dir), manifest.LeanBuildBound)
 			if err != nil {
 				return err
 			}

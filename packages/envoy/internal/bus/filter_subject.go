@@ -30,6 +30,8 @@ func SubjectContains(pattern, subject string) bool {
 	return TokensContain(strings.Split(pattern, "."), strings.Split(subject, "."))
 }
 
+// TokensContain is SubjectContains on subjects already split on their dots, for a caller that
+// compares one subject with many.
 func TokensContain(patternTokens, subjectTokens []string) bool {
 	for index, patternToken := range patternTokens {
 		if patternToken == ">" {

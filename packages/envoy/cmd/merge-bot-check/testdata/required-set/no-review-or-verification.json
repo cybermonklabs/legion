@@ -2,7 +2,13 @@
   "repo": "acme/widgets",
   "ruleset": {
     "id": 12331919,
-    "bypass_actors": [],
+    "bypass_actors": [
+      {
+        "actor_id": 5,
+        "actor_type": "RepositoryRole",
+        "bypass_mode": "always"
+      }
+    ],
     "rules": [
       {
         "type": "required_status_checks",

@@ -10,7 +10,7 @@ body: |-
   pods its agents registered in, and nothing takes a pod out, so a role that registered in the pod
   and lost its session since is named, with no session or with a new one. The pod's disk holds
   work from before the pod only on a kept volume an earlier pod of the same issue mounted.
-  An idle release leaves no saved workspace. At each role start on a kept volume, the store
+  At each role start on a kept volume, the store
   records the pod and volume in `issue_pod_disks` (migration `20261124182040_issue_pod_disks`)
   and marks the pod if the store already recorded an earlier pod on the same volume. The first
   pod of a volume stays unmarked. No role starts in a pod of a kept

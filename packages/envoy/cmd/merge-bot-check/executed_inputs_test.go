@@ -1,0 +1,302 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func writeCheckout(t *testing.T, files map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	for name, text := range files {
+		full := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func linkOut(t *testing.T, root, name string, dir bool) {
+	t.Helper()
+	outside := t.TempDir()
+	script := filepath.Join(outside, "outside.sh")
+	if dir {
+		script = filepath.Join(outside, "x.sh")
+	}
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nbash scripts/outside-only.sh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	target := script
+	if dir {
+		target = outside
+	}
+	if err := os.Symlink(target, filepath.Join(root, filepath.FromSlash(name))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func runExecuted(t *testing.T, args ...string) (int, string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), append([]string{"executed-inputs"}, args...), &stdout, &stderr)
+	return code, stdout.String() + stderr.String()
+}
+
+func TestExecutedInputsFollowsWhatThePartCommandRuns(t *testing.T) {
+	root := writeCheckout(t, map[string]string{
+		"bazel/stage.py": `import json
+import helper
+import subprocess
+from . import rel
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+subprocess.run(f"{ROOT}/scripts/fstring.sh")
+subprocess.run("bash scripts/spaced.sh", shell=True)
+subprocess.run(["bazel", "run", "//tools/py:tool"])
+# A comment that quotes "bazel/commented.sh" runs nothing.
+args = ["bash", HERE / "change-base.sh", "--list-blobs"]
+table = ".github/data/table.json"
+missing = HERE / "gone.sh"
+`,
+		"bazel/helper.py": "def helper():\n    return 1\n",
+		"bazel/change-base.sh": `#!/usr/bin/env bash
+here=$(dirname "$0")
+echo "bazel/message-only.sh is not run"
+bazel run //tools/digest:digest -- "$1"
+bash "$here/change-base-archive.sh" "$2"
+bash ./dot-sibling.sh
+bash /elsewhere/bazel/outside.sh
+bash scripts/root-helper.sh
+"$(dirname "$0")/subst.sh"
+"$BAZEL" run @tools_repo//pkg:tool
+bash bazel/link.sh
+bash bazel/linkdir/x.sh
+# bash bazel/shell-commented.sh
+true  # bash bazel/inline-commented.sh
+bash bazel/thing.test.sh
+cat .github/workflows/ci.yaml .github/data/rows.test.json
+`,
+		"bazel/change-base-archive.sh": "#!/usr/bin/env bash\ntar -cf \"$1.tar\" \"$1\"\n",
+		"bazel/commented.sh":           "#!/bin/sh\n",
+		"bazel/message-only.sh":        "#!/bin/sh\n",
+		"bazel/unrelated.sh":           "#!/bin/sh\n",
+		"dot-sibling.sh":               "#!/bin/sh\n",
+		"bazel/outside.sh":             "#!/bin/sh\n",
+		"bazel/subst.sh":               "#!/bin/sh\n",
+		"scripts/root-helper.sh":       "#!/bin/sh\n",
+		"scripts/fstring.sh":           "#!/bin/sh\n",
+		"scripts/spaced.sh":            "#!/bin/sh\n",
+		"scripts/outside-only.sh":      "#!/bin/sh\n",
+		"bazel/rel.py":                 "X = 1\n",
+		"bazel/shell-commented.sh":     "#!/bin/sh\n",
+		"bazel/inline-commented.sh":    "#!/bin/sh\n",
+		"bazel/thing.test.sh":          "#!/bin/sh\n",
+		".github/workflows/ci.yaml":    "on: push\n",
+		".github/data/rows.test.json":  "{}\n",
+		".github/data/table.json":      "{}\n",
+	})
+	linkOut(t, root, "bazel/link.sh", false)
+	linkOut(t, root, "bazel/linkdir", true)
+	out := filepath.Join(t.TempDir(), "ci-executed.json")
+	code, text := runExecuted(t, "--workspace", root, "--entry", "bazel/stage.py", "--out", out)
+	if code != 0 {
+		t.Fatalf("executed-inputs exit %d, want 0: %s", code, text)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct{ Files, Data, Tools []string }
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("ci-executed.json is not JSON: %v\n%s", err, b)
+	}
+	want := struct{ Files, Data, Tools []string }{
+		Files: []string{
+			"bazel/change-base-archive.sh", "bazel/change-base.sh", "bazel/helper.py",
+			"bazel/link.sh", "bazel/linkdir/x.sh", "bazel/rel.py", "bazel/stage.py", "bazel/subst.sh",
+			"dot-sibling.sh", "scripts/fstring.sh", "scripts/root-helper.sh", "scripts/spaced.sh",
+		},
+		Data:  []string{".github/data/table.json"},
+		Tools: []string{"//tools/digest:digest", "//tools/py:tool", "@tools_repo//pkg:tool"},
+	}
+	if !slices.Equal(got.Files, want.Files) || !slices.Equal(got.Data, want.Data) || !slices.Equal(got.Tools, want.Tools) {
+		t.Fatalf("ci-executed.json = %+v, want %+v", got, want)
+	}
+
+	if _, err := executedInputs(out, ""); err == nil || !strings.Contains(err.Error(), "lists tools, and no query names their inputs") {
+		t.Fatalf("failed-targets read a file that lists tools with no tools query: err %v", err)
+	}
+	tools := filepath.Join(t.TempDir(), "tools.txt")
+	if err := os.WriteFile(tools, []byte("//tools/digest:main.go\n//tools/digest:BUILD.bazel\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shared, err := executedInputs(out, tools)
+	if err != nil {
+		t.Fatalf("failed-targets cannot read the file executed-inputs wrote: %v", err)
+	}
+	for _, name := range append(slices.Clone(want.Files), ".github/data/table.json", "tools/digest/main.go", "tools/digest/BUILD.bazel") {
+		if !slices.Contains(shared, name) {
+			t.Errorf("failed-targets' shared inputs %v lack %s", shared, name)
+		}
+	}
+
+	code, text = runExecuted(t, "--workspace", root, "--entry", "bazel/change-base-archive.sh", "--out", out)
+	if b, err := os.ReadFile(out); code != 0 || err != nil || string(b) != `{"Files":["bazel/change-base-archive.sh"],"Data":[],"Tools":[]}`+"\n" {
+		t.Fatalf("an entry that runs nothing else: exit %d, %s, file %q (err %v)", code, text, b, err)
+	}
+}
+
+func TestExecutedInputsRefusesWhatItCannotInventory(t *testing.T) {
+	root := writeCheckout(t, map[string]string{"bazel/stage.py": "print(1)\n"})
+	linkOut(t, root, "bazel/link.sh", false)
+	linkOut(t, root, "bazel/linkdir", true)
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+	}{
+		{"no_entry", []string{"--workspace", root}, 2},
+		{"parent_entry", []string{"--workspace", root, "--entry", "../stage.py"}, 2},
+		{"absolute_entry", []string{"--workspace", root, "--entry", filepath.Join(root, "bazel/stage.py")}, 2},
+		{"unclean_entry", []string{"--workspace", root, "--entry", "bazel/../bazel/stage.py"}, 2},
+		{"missing_entry", []string{"--workspace", root, "--entry", "bazel/gone.py"}, 1},
+		{"directory_entry", []string{"--workspace", root, "--entry", "bazel"}, 1},
+		{"entry_links_out", []string{"--workspace", root, "--entry", "bazel/link.sh"}, 1},
+		{"entry_under_a_directory_that_links_out", []string{"--workspace", root, "--entry", "bazel/linkdir/x.sh"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "ci-executed.json")
+			code, text := runExecuted(t, append(tc.args, "--out", out)...)
+			if code != tc.code {
+				t.Fatalf("exit %d, want %d: %s", code, tc.code, text)
+			}
+			if _, err := os.Stat(out); !os.IsNotExist(err) {
+				t.Fatalf("a refused run wrote %s (stat err %v)", out, err)
+			}
+		})
+	}
+}
+
+type inventoryFile struct{ Files, Data, Tools []string }
+
+func inventory(t *testing.T, root string, entries ...string) inventoryFile {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "ci-executed.json")
+	args := []string{"--workspace", root, "--out", out}
+	for _, entry := range entries {
+		args = append(args, "--entry", entry)
+	}
+	if code, text := runExecuted(t, args...); code != 0 {
+		t.Fatalf("executed-inputs exit %d, want 0: %s", code, text)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got inventoryFile
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("ci-executed.json is not JSON: %v\n%s", err, b)
+	}
+	return got
+}
+
+func TestExecutedInputsFollowsTheScriptALinkRuns(t *testing.T) {
+	root := writeCheckout(t, map[string]string{
+		"scripts/moved/stage.py": `from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+args = ["bash", HERE / "change-base.sh"]
+archive = ["bash", HERE / "change-base-archive.sh"]
+`,
+		"scripts/moved/change-base.sh":         "#!/bin/sh\n",
+		"scripts/moved/change-base-archive.sh": "#!/bin/sh\n",
+	})
+	if err := os.MkdirAll(filepath.Join(root, "bazel"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../scripts/moved/stage.py", filepath.Join(root, "bazel", "stage.py")); err != nil {
+		t.Fatal(err)
+	}
+	got := inventory(t, root, "bazel/stage.py")
+	for _, name := range []string{"bazel/stage.py", "scripts/moved/stage.py", "scripts/moved/change-base.sh", "scripts/moved/change-base-archive.sh"} {
+		if !slices.Contains(got.Files, name) {
+			t.Errorf("Files %v lack %s, which the linked script runs", got.Files, name)
+		}
+	}
+}
+
+func TestExecutedInputsResolvesShellPathsFromTheWorkingDirectory(t *testing.T) {
+	root := writeCheckout(t, map[string]string{
+		"bazel/steps.sh": `#!/usr/bin/env bash
+bash ./root-sibling.sh
+bash ./nested/step.sh
+bash "$(dirname "$0")/../scripts/moved/sub.sh"
+bazel version
+run //does-not-exist:phantom
+`,
+		"root-sibling.sh":       "#!/bin/sh\n",
+		"bazel/root-sibling.sh": "#!/bin/sh\nbazel run //does-not-exist:decoy\n",
+		"nested/step.sh":        "#!/bin/sh\n",
+		"scripts/moved/sub.sh":  "#!/bin/sh\n",
+	})
+	got := inventory(t, root, "bazel/steps.sh")
+	for _, name := range []string{"bazel/steps.sh", "root-sibling.sh", "nested/step.sh", "scripts/moved/sub.sh"} {
+		if !slices.Contains(got.Files, name) {
+			t.Errorf("Files %v lack %s, which the script runs from the checkout's root", got.Files, name)
+		}
+	}
+	if slices.Contains(got.Files, "bazel/root-sibling.sh") {
+		t.Errorf("Files %v hold bazel/root-sibling.sh: ./root-sibling.sh runs from the checkout's root", got.Files)
+	}
+	if len(got.Tools) != 0 {
+		t.Errorf("Tools = %v: a shell function call run //x:y on a line after bazel version is no bazel run, and the unrun bazel/root-sibling.sh adds none", got.Tools)
+	}
+}
+
+func TestExecutedInputsResolvesALinkBeforeItsParentStep(t *testing.T) {
+	root := writeCheckout(t, map[string]string{
+		"scripts/stage-change-base.py": `from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+args = ["bash", HERE / "change-base.sh"]
+archive = ["bash", HERE / "change-base-archive.sh"]
+`,
+		"scripts/change-base.sh":         "#!/bin/sh\n",
+		"scripts/change-base-archive.sh": "#!/bin/sh\n",
+		"scripts/nested/keep":            "",
+		"links/stage-change-base.py":     "print('a decoy at the path a lexical .. would reach')\n",
+	})
+	for name, target := range map[string]string{
+		"links/alias":                "../scripts/nested",
+		"bazel/stage-change-base.py": "../links/alias/../stage-change-base.py",
+	} {
+		full := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, full); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := inventory(t, root, "bazel/stage-change-base.py")
+	for _, name := range []string{"bazel/stage-change-base.py", "scripts/stage-change-base.py", "scripts/change-base.sh", "scripts/change-base-archive.sh"} {
+		if !slices.Contains(got.Files, name) {
+			t.Errorf("Files %v lack %s, which the command runs through links/alias", got.Files, name)
+		}
+	}
+	if slices.Contains(got.Files, "links/stage-change-base.py") {
+		t.Errorf("Files %v hold links/stage-change-base.py, which no link names once links/alias resolves", got.Files)
+	}
+}

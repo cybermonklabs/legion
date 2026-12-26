@@ -29,7 +29,7 @@ type editNoticeRow struct {
 	from, to   int
 	editors    []string
 	lastEditor model.Actor
-	dueAt, now time.Time
+	dueAt      time.Time
 }
 
 func readEditNotice(t *testing.T, service *Service, artifactID string) (editNoticeRow, bool) {
@@ -37,9 +37,9 @@ func readEditNotice(t *testing.T, service *Service, artifactID string) (editNoti
 	var row editNoticeRow
 	var editors, lastEditor []byte
 	err := service.store.Pool.QueryRow(context.Background(), `
-		select from_version, to_version, editors, last_editor, due_at, now()
+		select from_version, to_version, editors, last_editor, due_at
 		from document_edit_notices where artifact_id = $1 and last_editor is not null
-	`, artifactID).Scan(&row.from, &row.to, &editors, &lastEditor, &row.dueAt, &row.now)
+	`, artifactID).Scan(&row.from, &row.to, &editors, &lastEditor, &row.dueAt)
 	if err != nil {
 		var none int
 		if countErr := service.store.Pool.QueryRow(context.Background(),
@@ -58,10 +58,19 @@ func readEditNotice(t *testing.T, service *Service, artifactID string) (editNoti
 	return row, true
 }
 
-func requireDueWithin(t *testing.T, row editNoticeRow, quiet, slack time.Duration) {
+func databaseClock(t *testing.T, service *Service) time.Time {
 	t.Helper()
-	if gap := row.dueAt.Sub(row.now); gap > quiet || gap < quiet-slack {
-		t.Fatalf("the notice is due %v after the read, want within %v of %v", gap, slack, quiet)
+	var now time.Time
+	if err := service.store.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
+	}
+	return now
+}
+
+func requireDueQuietAfterTheWrite(t *testing.T, row editNoticeRow, quiet time.Duration, before, after time.Time) {
+	t.Helper()
+	if earliest, latest := before.Add(quiet), after.Add(quiet); row.dueAt.Before(earliest) || row.dueAt.After(latest) {
+		t.Fatalf("the notice is due at %v, want between %v and %v: %v after the database's clock right before and right after the settlement that wrote it", row.dueAt, earliest, latest, quiet)
 	}
 }
 
@@ -80,7 +89,9 @@ func TestEditNoticeAPersonsSettledEditOpensAndExtendsTheWindow(t *testing.T) {
 
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
 	editAsConnectedPeer(t, service, artifactID, 1, alice, replaceRun("First.", "First, edited."))
+	aliceSettling := databaseClock(t, service)
 	settleCurrentGeneration(t, service, artifactID)
+	aliceSettled := databaseClock(t, service)
 	first := latestVersionNumber(t, service, artifactID)
 	if first != before+1 {
 		t.Fatalf("alice's settlement wrote version %d, want %d", first, before+1)
@@ -92,11 +103,13 @@ func TestEditNoticeAPersonsSettledEditOpensAndExtendsTheWindow(t *testing.T) {
 	if row.from != first-1 || row.to != first || !slices.Equal(row.editors, []string{alice.ID}) || row.lastEditor != alice {
 		t.Fatalf("notice after alice = from %d to %d editors %v last %+v, want from %d to %d naming alice", row.from, row.to, row.editors, row.lastEditor, first-1, first)
 	}
-	requireDueWithin(t, row, 30*time.Second, 2*time.Second)
+	requireDueQuietAfterTheWrite(t, row, 30*time.Second, aliceSettling, aliceSettled)
 
 	bob := model.Actor{Kind: "user", ID: "bob@example.com"}
 	editAsConnectedPeer(t, service, artifactID, 2, bob, replaceRun("Second.", "Second, edited."))
+	bobSettling := databaseClock(t, service)
 	settleCurrentGeneration(t, service, artifactID)
+	bobSettled := databaseClock(t, service)
 	second := latestVersionNumber(t, service, artifactID)
 	if second != first+1 {
 		t.Fatalf("bob's settlement wrote version %d, want %d", second, first+1)
@@ -108,7 +121,7 @@ func TestEditNoticeAPersonsSettledEditOpensAndExtendsTheWindow(t *testing.T) {
 	if extended.from != first-1 || extended.to != second || !slices.Equal(extended.editors, []string{alice.ID, bob.ID}) || extended.lastEditor != bob {
 		t.Fatalf("notice after bob = from %d to %d editors %v last %+v, want from %d to %d naming alice and bob, bob last", extended.from, extended.to, extended.editors, extended.lastEditor, first-1, second)
 	}
-	requireDueWithin(t, extended, 30*time.Second, 2*time.Second)
+	requireDueQuietAfterTheWrite(t, extended, 30*time.Second, bobSettling, bobSettled)
 	if !extended.dueAt.After(row.dueAt) {
 		t.Fatalf("bob's edit left the notice due at %v, want after alice's %v", extended.dueAt, row.dueAt)
 	}

@@ -1,5 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef } from "react";
+import {
+  type ComponentProps,
+  lazy,
+  type ReactNode,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+} from "react";
 import { prioritiesQuery } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { focusLost, landWhole } from "../../components/focus-place";
@@ -16,13 +25,19 @@ import {
   usePageAddress,
 } from "../../lib/page-address";
 import { textPrimaryOnCanvas } from "../../theme/shell-classes";
-import { IssuesTable } from "../project/IssuesTable";
-import type { IssueListing } from "../project/issues-table-data";
+import { type IssueListing, useListingRead } from "../project/issues-table-data";
 import { runningIssueStatuses } from "../project/issues-table-model";
+import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymapScope } from "../shell/keymap";
 import { NewPriority, newPriorityActionIn } from "./NewPriority";
-import { PrioritiesTable } from "./PrioritiesTable";
+import { PriorityIssuesTable, preloadPriorityIssuesTable } from "./PriorityIssuesTable";
 import { BACKLOG_STATUSES, usePriorityTitles } from "./priorities-model";
+
+const PrioritiesTable = lazy(() =>
+  importWhenOnline(() => import("./PrioritiesTable")).then((module) => ({
+    default: module.PrioritiesTable,
+  }))
+);
 
 type PrioritiesTab = "order" | "none" | "backlog";
 const TAB_PARAM = "tab";
@@ -78,6 +93,17 @@ const TAB_LABELS: Record<PrioritiesTab, string> = {
 
 const isTab = (value: string): value is PrioritiesTab => Object.hasOwn(TAB_LABELS, value);
 
+function FaultTable(
+  props: Omit<ComponentProps<typeof PriorityIssuesTable>, "openRead">
+): ReactNode {
+  const openRead = useListingRead(props.listing, true);
+  return (
+    <Suspense fallback={<LoadingSkeleton label="Loading issues" />}>
+      <PriorityIssuesTable {...props} openRead={openRead} />
+    </Suspense>
+  );
+}
+
 export function PrioritiesPage(): ReactNode {
   const priorities = useQuery(prioritiesQuery());
   const params = useAddressParams();
@@ -94,25 +120,43 @@ export function PrioritiesPage(): ReactNode {
         return changed;
       });
   }, [unknownTab, update]);
+  useEffect(() => {
+    if (tab !== "order" && priorities.isPending) preloadPriorityIssuesTable();
+  }, [tab, priorities.isPending]);
   useKeymapScope("project");
   const titles = usePriorityTitles(priorities.data?.priorities);
   const canWrite = useIsHuman();
   const owedLandings = useRef(0);
   const landingDrops = useRef(0);
-  const emptyHeldFocus = useRef(false);
-  const orderPanel = useRef<HTMLDivElement>(null);
-  const written = (priorities.data?.priorities?.length ?? 0) > 0;
-  const writtenNow = useRef(written);
-  writtenNow.current = written;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `written` is the trigger, not a read; a change to false finds no share owed, since the change to true ended them all and the table's New priority adds none
-  useEffect(() => {
-    if (owedLandings.current === 0) return;
-    owedLandings.current = 0;
-    landingDrops.current += 1;
-    if (!emptyHeldFocus.current || !focusLost()) return;
-    const opener = newPriorityActionIn(orderPanel.current);
-    if (opener !== null && landWhole(opener)) armBarFor(opener);
-  }, [written]);
+  const hasPriorities = (priorities.data?.priorities?.length ?? 0) > 0;
+  const pendingLanding = useRef<AbortController | null>(null);
+  const cancelLanding = useCallback(() => {
+    pendingLanding.current?.abort();
+    pendingLanding.current = null;
+  }, []);
+  useLayoutEffect(() => {
+    if (tab !== "order" || !priorities.isSuccess || !hasPriorities || !canWrite) {
+      cancelLanding();
+      return;
+    }
+    const landing = pendingLanding.current;
+    if (landing === null) return;
+    const options = { capture: true, signal: landing.signal };
+    document.addEventListener("focusin", cancelLanding, options);
+    document.addEventListener("keydown", cancelLanding, options);
+    document.addEventListener("pointerdown", cancelLanding, options);
+    return cancelLanding;
+  }, [tab, priorities.isSuccess, hasPriorities, canWrite, cancelLanding]);
+  const onOrderReady = useCallback(
+    (table: HTMLElement) => {
+      if (pendingLanding.current === null) return;
+      cancelLanding();
+      if (!focusLost()) return;
+      const opener = newPriorityActionIn(table);
+      if (opener !== null && landWhole(opener)) armBarFor(opener);
+    },
+    [cancelLanding]
+  );
   if (priorities.isPending) return <LoadingSkeleton label="Loading priorities" />;
   if (priorities.isError)
     return (
@@ -131,7 +175,6 @@ export function PrioritiesPage(): ReactNode {
       className="mt-3"
       hidden={tab !== id}
       id={`${TABS_ID}-${id}-panel`}
-      ref={id === "order" ? orderPanel : undefined}
       role="tabpanel"
     >
       {tab === id ? content : null}
@@ -177,8 +220,9 @@ export function PrioritiesPage(): ReactNode {
                       });
                     }}
                     onGone={(heldFocus) => {
-                      emptyHeldFocus.current = heldFocus;
-                      if (writtenNow.current) return;
+                      if (heldFocus && owedLandings.current > 0) {
+                        pendingLanding.current = new AbortController();
+                      }
                       owedLandings.current = 0;
                       landingDrops.current += 1;
                     }}
@@ -190,12 +234,14 @@ export function PrioritiesPage(): ReactNode {
             message={body.empty ?? "No priority has been written yet."}
           />
         ) : (
-          <PrioritiesTable rows={rows} />
+          <Suspense fallback={<LoadingSkeleton label="Loading priorities" />}>
+            <PrioritiesTable onReady={onOrderReady} rows={rows} />
+          </Suspense>
         )
       )}
       {panel(
         "none",
-        <IssuesTable
+        <FaultTable
           empty="No issue is in flight under no priority."
           label={TAB_LABELS.none}
           layout={NO_PRIORITY_LAYOUT}
@@ -205,7 +251,7 @@ export function PrioritiesPage(): ReactNode {
       )}
       {panel(
         "backlog",
-        <IssuesTable
+        <FaultTable
           empty="No priority work is in backlog or icebox."
           label={TAB_LABELS.backlog}
           layout={BACKLOG_LAYOUT}

@@ -17,6 +17,7 @@ import { hasErrnoCode, messageFor } from "./errors";
 import { jsonErrorPosition } from "./json-position";
 import { spawnWatched, type WatchedCommand } from "./process-group";
 import { sendable } from "./secret-file";
+import { shellQuote } from "./shell-quote";
 
 export type EnvoyHarness = "omp" | "claude" | "codex" | "command";
 
@@ -567,7 +568,7 @@ export async function readEnvoyConfig(
           await moveNotice(
             oldCheckout,
             checkoutPath,
-            `mkdir -p ${path.dirname(checkoutPath)} && mv ${oldCheckout} ${checkoutPath}`,
+            `mkdir -p ${shellQuote(path.dirname(checkoutPath))} && mv ${shellQuote(oldCheckout)} ${shellQuote(checkoutPath)}`,
             deviceOf
           ),
         ]

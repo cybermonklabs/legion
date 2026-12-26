@@ -217,6 +217,11 @@ def _ci_tools_archive_impl(rctx):
         _fetch_row(rctx, row, name, held, not archive, ci_tools_registry(text))
     if archive:
         rctx.extract(archive = held, output = _expand(rctx.attr.output, version), strip_prefix = _expand(rctx.attr.strip_prefix, version))
+        if rctx.attr.read_only_executable:
+            path = _expand(rctx.attr.read_only_executable, version)
+            result = rctx.execute(["chmod", "0555", rctx.path(path)])
+            if result.return_code:
+                fail("ci_tools_archive: cannot set the mode of %s: %s" % (path, result.stderr))
     _finish(rctx, "%s %s %s" % (name, version, digest), version)
 
 ci_tools_archive = repository_rule(
@@ -228,6 +233,7 @@ ci_tools_archive = repository_rule(
         "output": attr.string(doc = "For an archive: the directory of the repository it is extracted into, the root by default; each {version} is the row's version."),
         "pin_file": attr.label(allow_single_file = True, doc = "A file of this repository that also names the row's release, which must hold pin_prefix and the row's version and nothing else."),
         "pin_prefix": attr.string(doc = "What pin_file holds before the version."),
+        "read_only_executable": attr.string(doc = "An extracted member to give Bazel's read-only output mode (0555) before exposing it through a symlink; each {version} is the row's version."),
         "row": attr.string(mandatory = True, doc = "The name of that row."),
         "strip_prefix": attr.string(doc = "For an archive: the directory of it whose contents are extracted, none by default; each {version} is the row's version."),
     },
