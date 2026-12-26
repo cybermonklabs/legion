@@ -163,7 +163,7 @@ func fillStore(ctx context.Context, admin *telemetry.Client, path string) error 
 }
 
 func settle(ctx context.Context, admin *telemetry.Client, ended <-chan error) error {
-	if err := await(ended, "taken DDL in the events database after its restart", func(ctx context.Context) (bool, error) {
+	if err := await(ctx, ended, "the events database to take DDL after its restart", func(ctx context.Context) (bool, error) {
 		return telemetrytest.PrebuiltStoreReady(ctx, admin)
 	}); err != nil {
 		return err
@@ -218,42 +218,57 @@ func serve(launcher string, env []string, log *os.File, url string, work func(en
 
 func awaitServer(url string, ended <-chan error) error {
 	client := http.Client{Timeout: time.Second}
-	return await(ended, "answered /ping", func(ctx context.Context) (bool, error) {
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/ping", nil)
+	request, err := http.NewRequest(http.MethodGet, url+"/ping", nil)
+	if err != nil {
+		return fmt.Errorf("prepare ClickHouse /ping: %w", err)
+	}
+	var lastPing error
+	err = await(context.Background(), ended, "ClickHouse to answer /ping", func(ctx context.Context) (bool, error) {
+		response, err := client.Do(request.WithContext(ctx))
 		if err != nil {
-			return false, err
+			lastPing = err
+			return false, nil
 		}
-		response, err := client.Do(request)
-		if err != nil {
-			return false, err
+		_ = response.Body.Close()
+		if response.StatusCode == http.StatusOK {
+			return true, nil
 		}
-		return response.StatusCode == http.StatusOK, response.Body.Close()
+		lastPing = fmt.Errorf("HTTP %s", response.Status)
+		return false, nil
 	})
+	if errors.Is(err, context.DeadlineExceeded) && lastPing != nil {
+		return fmt.Errorf("%w; last /ping: %v", err, lastPing)
+	}
+	return err
 }
 
-func await(ended <-chan error, fact string, read func(context.Context) (bool, error)) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+func await(parent context.Context, ended <-chan error, fact string, read func(context.Context) (bool, error)) error {
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
-	pace := time.NewTicker(100 * time.Millisecond)
-	defer pace.Stop()
 	for {
-		held, err := read(ctx)
-		if held {
-			return nil
-		}
-		if err == nil {
-			err = errors.New("not yet")
-		}
-		var refused *telemetry.Error
-		if errors.As(err, &refused) {
-			return err
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("wait for %s: %w", fact, err)
 		}
 		select {
-		case end := <-ended:
-			return fmt.Errorf("ClickHouse ended before it had %s: %v", fact, end)
+		case err := <-ended:
+			return fmt.Errorf("ClickHouse ended while waiting for %s: %v", fact, err)
+		default:
+		}
+		ready, err := read(ctx)
+		if err != nil {
+			return err
+		}
+		if ready {
+			return nil
+		}
+		retry := time.NewTimer(100 * time.Millisecond)
+		select {
+		case err := <-ended:
+			retry.Stop()
+			return fmt.Errorf("ClickHouse ended while waiting for %s: %v", fact, err)
 		case <-ctx.Done():
-			return fmt.Errorf("ClickHouse had not %s within 2 minutes; the last read: %v", fact, err)
-		case <-pace.C:
+			retry.Stop()
+		case <-retry.C:
 		}
 	}
 }
