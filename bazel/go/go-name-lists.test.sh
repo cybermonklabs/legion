@@ -777,11 +777,11 @@ others_stand = sorted(read) == ['good.json']
 
 commands = sorted(command[0][0] for command in manifest_commands({**kept_head, **kept_base}))
 print(sorted(kept_base), shaped, named, missing_costs_nothing, bytes_reason, others_stand,
-      commands, sorted(workspace_exports(kept_head)), sep='|')
+      commands, workspace_exports({'package.json': '{"workspaces": ["good"]}', **kept_head}), sep='|')
 INNER
 ) || status=$?
 check "each unreadable base file is a reason naming it, and the head's command and exports stand" \
-  "$(is "$status:$out" "0:['exportkey/package.json', 'good/package.json', 'notes.txt']|4|True|True|True|True|['good/package.json']|['good']")"
+  "$(is "$status:$out" "0:['exportkey/package.json', 'good/package.json', 'notes.txt']|4|True|True|True|True|['good/package.json']|{'good': 'good/index.ts'}")"
 
 echo "case: a null is no shape: every field the rule constrains refuses one, on the head and in the base"
 status=0
@@ -853,19 +853,20 @@ honoured_files = {f'blocked/package.json': honoured['a blocked subpath']}
 kept_honoured = shaped_manifests(honoured_files, honoured_problems, 'deadbeef:')
 blocked_reports = (sorted(command[0][0] for command in manifest_commands(kept_honoured))
                    == ['blocked/package.json']
-                   and sorted(workspace_exports(kept_honoured)) == ['blocked']
+                   and workspace_exports({'package.json': '{"workspaces": ["blocked"]}', **kept_honoured})
+                   == {'blocked': 'blocked/i.ts', 'blocked/x': None}
                    and not honoured_problems)
 
 print(sorted(head_reasons) == sorted(fields), head_taken,
       base_reasons == sorted(fields), named, null_manifest, words_raised,
       sorted(command[0][0] for command in manifest_commands(kept)),
-      sorted(workspace_exports(kept)),
+      workspace_exports({'package.json': '{"workspaces": ["good"]}', **kept}),
       all(taken.values()), sorted(which for which, read in taken.items() if not read),
       blocked_reports, sep='|')
 INNER
 ) || status=$?
 check "a null is refused where Bun refuses it and read where Bun reads it, with the findings of both" \
-  "$(is "$status:$out" "0:True|[]|True|True|True|a reason|['good/package.json']|['good']|True|[]|True")"
+  "$(is "$status:$out" "0:True|[]|True|True|True|a reason|['good/package.json']|{'good': 'good/index.ts'}|True|[]|True")"
 
 echo "case: exports of any shape never refuse the manifest or raise, and its other findings report"
 status=0
@@ -962,7 +963,7 @@ for exports in exports_values:
         problems = []
         kept = shaped_manifests({'pkg/package.json': text}, problems, 'deadbeef:')
         commands = list(manifest_commands(kept))
-        workspace_exports(kept)
+        workspace_exports({'package.json': '{"workspaces": ["pkg"]}', **kept})
         export_target(exports)
     except Exception:  # noqa: BLE001
         raised += 1
