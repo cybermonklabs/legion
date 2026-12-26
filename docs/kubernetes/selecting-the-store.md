@@ -283,7 +283,7 @@ every other generation gets `false`, whatever the container's environment says, 
 A record that is empty or not one RFC 3339 instant, which an init container killed mid-write can leave, decides only that notice:
 the launcher logs it, takes the workspace as not recreated, and resumes.
 At session start a Legion session's plugin reads the variable and saves one message to the session, ahead of the next turn whatever starts it (a task, an Envoy event):
-`Compare this workspace with the work you remember before continuing. Legion recreated it after your last turn. …`
+`Your workspace was recreated since your last turn. …`
 (`packages/pi-shared/src/workspace-recreated.ts`, a steer that starts no turn), with an id of its own process in the message's `details`.
 A prompt, the daemon's next task or a person's direct message that pi-envoy delivers as a user turn, first recovers a failed last turn, and Oh My Pi recovers an empty `length` stop by moving the branch back to that turn's parent, which takes the saved message off the branch with it.
 The plugin's `before_agent_start`, which runs after that recovery on either path, sends the message again when the branch no longer holds this process's copy, a notice an earlier recreation saved not counting, and the turn saves it after the prompt.
@@ -329,8 +329,7 @@ On a fresh session the launcher writes `<transcript>.legion-saved` beside the tr
 A transcript the daemon has recorded is then always in the table: otherwise the next pod's resume finds no session, and the claim starts a fresh agent that has lost the conversation.
 After Claude Code exits, the launcher makes one last save before the generation's proxy closes.
 Its deadline is the stop's grace less the proxy's 1 s drain.
-This save is best effort: at the 9 s floor of `worker_stop_timeout_seconds`, a worker that spends its whole 5 s agent grace can leave it no time.
-The release of an issue's role gives its stop at most 3 s, which leaves this save at most 2 s.
+This save is best effort: at the 6 s floor of `worker_stop_timeout_seconds`, a worker that spends its whole 5 s agent grace can leave it no time.
 A hard kill (a node lost, a SIGKILL) makes no last save.
 The table then holds what the last committed save left: the transcript up to a newline.
 Data written after that save can be lost.

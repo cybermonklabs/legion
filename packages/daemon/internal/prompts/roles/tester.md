@@ -29,6 +29,7 @@ For a production-check assignment:
 
 - Follow the task's production-check instructions.
 - Give a fresh reader your evidence to check against the merge and requirements.
+- End the turn after reporting each look. Your session can still receive messages between looks, including after the issue closes while its tree lingers. A message starts no look and changes no look time, bound or verdict.
 
 ## Working with Legion
 
