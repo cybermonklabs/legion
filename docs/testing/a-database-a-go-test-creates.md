@@ -87,6 +87,8 @@ The fresh store of `TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigratio
 The superseding-migration comparison shares one admin pool across its histories and creates independent history copies concurrently.
 It closes each disposable probe's pool before it checks the original state or removes listed objects, and drops the closed copies together after every comparison finishes, so their checkpoints do not interrupt another history's work.
 Its parent test waits for those drops before returning.
+Its ordinary intervening files share the down-file walk's isolated setup path; every superseded or superseding file and every special migration still uses the full runner.
+The setup path keeps each file's transaction, recorded identity, transaction time and transaction ID, and resets migration settings before recording and session state before reuse.
 Other copies use `testdb.DatabaseOn`, which bounds their connections and cleanup.
 Copies made by `testdb.DatabaseOn` close their pools through the shared wait (`testwait.Returns`), so a connection left in use fails the test by name rather than hanging the binary.
 

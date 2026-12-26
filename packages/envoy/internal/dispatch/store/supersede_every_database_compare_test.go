@@ -482,7 +482,11 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, copies *supersedeCop
 				}
 			}
 		}
-		if err := store.applyMigration(ctx, set, m); err != nil {
+		apply := (*Store).applyMigration
+		if li < 0 && ni < 0 && m.Supersedes == nil {
+			apply = applyForTemplate
+		}
+		if err := apply(store, ctx, set, m); err != nil {
 			if preN != nil {
 				supersedeDiscard(t, preN)
 			}

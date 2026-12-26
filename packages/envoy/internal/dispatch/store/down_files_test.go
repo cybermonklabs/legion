@@ -129,7 +129,7 @@ func newDownFileLadder(t *testing.T, migrations []pgmigrate.Migration) *template
 }
 
 func applyForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
-	if migration.NonTransactional || migration.Baseline != nil || migration.StatementTimeout > 0 || migration.Name == documentBlockPositionMigration {
+	if migration.NonTransactional || migration.Baseline != nil || migration.Supersedes != nil || migration.StatementTimeout > 0 || migration.Name == documentBlockPositionMigration {
 		return store.applyMigration(ctx, migrations, migration)
 	}
 	conn, err := store.Pool.Acquire(ctx)
@@ -138,8 +138,17 @@ func applyForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.
 	}
 	defer conn.Release()
 	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if err := store.locking.Pin(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 			return fmt.Errorf("execute migration %s: %w", migration.Name, err)
+		}
+		if err := store.locking.Pin(ctx, tx); err != nil {
+			return err
 		}
 		return pgmigrate.Record(ctx, tx, versionTable, migration)
 	}); err != nil {
