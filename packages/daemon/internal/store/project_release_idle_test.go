@@ -59,7 +59,7 @@ func TestAPodCloseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T) {
 	})
 
 	t.Run("the boot that ends the project release lets the close start", func(t *testing.T) {
-		if _, err := st.EndProjectReleasesAtBoot(ctx, "legion", releaseBound.Add(time.Hour)); err != nil {
+		if _, err := st.EndProjectReleasesAtBoot(ctx, "legion", releaseBound.Add(time.Hour), "held"); err != nil {
 			t.Fatalf("end the project release at the boot: %v", err)
 		}
 		marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {

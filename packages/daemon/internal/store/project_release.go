@@ -211,12 +211,22 @@ func (s *Store) FinishProjectRelease(ctx context.Context, id int64, result json.
 	return nil
 }
 
-func (s *Store) EndProjectReleasesAtBoot(ctx context.Context, project string, at time.Time) (int64, error) {
+// EndProjectReleasesAtBoot ends the project's releases and makes due each outbox row whose last
+// error holds held, the sentence the release left on a row it put off.
+func (s *Store) EndProjectReleasesAtBoot(ctx context.Context, project string, at time.Time, held string) (int64, error) {
 	var ended int64
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `update project_releases set ended_at = $2, ended_by = $3
 			where project = $1 and ended_at is null`, project, at, ProjectReleaseEndedByBoot)
+		if err != nil {
+			return err
+		}
 		ended = tag.RowsAffected()
+		if ended == 0 {
+			return nil
+		}
+		_, err = tx.Exec(ctx, `update outbox set next_at = $2
+			where lower(project) = $1 and next_at > $2 and strpos(last_error, $3) > 0`, project, at, held)
 		return err
 	})
 	if err != nil {

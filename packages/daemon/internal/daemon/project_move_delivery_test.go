@@ -30,6 +30,14 @@ func (m *projectMove) awaitHeldStart(t *testing.T, rd *moveRelease) {
 	})
 }
 
+func (m *projectMove) awaitHeldRetry(t *testing.T) {
+	t.Helper()
+	moveEventually(t, "the outbox holding the operator's retry, whose launch the release cut short", func() bool {
+		rows := m.rig.outboxRowsOf(m.restarting.key, record.OutboxKindSupervise)
+		return len(rows) == 1 && strings.Contains(rows[0].lastError, api.ProjectReleaseHeldSentence)
+	})
+}
+
 func (m *projectMove) awaitHeldMessage(t *testing.T) {
 	t.Helper()
 	r := m.rig

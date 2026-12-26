@@ -2,6 +2,7 @@ kind: Fixed
 body: |-
   Older strict operator clients receive stored claim states without inTurn unless they state a claim-words contract. The current legion CLI declares its contract, retaining public claim words and explicit inTurn values.
   Current daemon fixtures distinguish stored ready, idle and working states without changing operator reader compatibility or observation bounds.
+  After a project release, the next boot runs at once the starts, notices and messages the release held. They waited up to 30 seconds before.
 time: 2026-12-26T17:20:00Z
 custom:
   Issue: INFRA-7352

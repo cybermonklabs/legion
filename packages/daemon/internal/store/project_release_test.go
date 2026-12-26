@@ -321,9 +321,34 @@ func TestAProjectReleasesRecordGrowsFinishesAndEndsAtTheBoot(t *testing.T) {
 	}
 
 	bootAt := releaseStart.Add(time.Hour)
-	ended, err := st.EndProjectReleasesAtBoot(ctx, "legion", bootAt)
+	later := bootAt.Add(30 * time.Second)
+	const held = "the release holds this row"
+	rows := []struct {
+		name, issue, lastError string
+		due, want              time.Time
+		id                     int64
+	}{
+		{name: "a row the release put off", issue: "LEGION-1", lastError: "outbox row 1: " + held, due: later, want: bootAt},
+		{name: "a held row that is due already", issue: "LEGION-2", lastError: "outbox row 2: " + held, due: releaseStart, want: releaseStart},
+		{name: "a row that waits for another reason", issue: "LEGION-3", lastError: "GitHub answered 502", due: later, want: later},
+		{name: "another project's held row", issue: "OTHER-1", lastError: "outbox row 4: " + held, due: later, want: later},
+	}
+	for i, row := range rows {
+		if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ('supervise', $1, '{"op":"start","tree":"LEGION-1","role":"architect","generation":1}', 0, $2, $3) returning id`,
+			row.issue, row.due, row.lastError).Scan(&rows[i].id); err != nil {
+			t.Fatalf("queue %s: %v", row.name, err)
+		}
+	}
+	ended, err := st.EndProjectReleasesAtBoot(ctx, "legion", bootAt, held)
 	if err != nil || ended != 2 {
 		t.Fatalf("EndProjectReleasesAtBoot = %d, %v; want both of the project's releases ended", ended, err)
+	}
+	for _, row := range rows {
+		var due time.Time
+		if err := st.Pool().QueryRow(ctx, `select next_at from outbox where id = $1`, row.id).Scan(&due); err != nil || !due.Equal(row.want) {
+			t.Errorf("%s is due at %s (%v) after the boot, want %s", row.name, due, err, row.want)
+		}
 	}
 	read, _, err = st.ReadProjectRelease(ctx, "legion")
 	if err != nil || read.ID != release.ID || !read.EndedAt.Equal(bootAt) || read.EndedBy != ProjectReleaseEndedByBoot || !sameJSON(t, read.Result, last) {
@@ -333,7 +358,7 @@ func TestAProjectReleasesRecordGrowsFinishesAndEndsAtTheBoot(t *testing.T) {
 	if err := st.Pool().QueryRow(ctx, `select coalesce(ended_by, '') from project_releases where id = $1`, earlier.ID).Scan(&earlierEnded); err != nil || earlierEnded != ProjectReleaseEndedByBoot {
 		t.Fatalf("the earlier release, which never finished, reads ended by %q (%v), want the boot", earlierEnded, err)
 	}
-	if ended, err := st.EndProjectReleasesAtBoot(ctx, "legion", bootAt.Add(time.Hour)); err != nil || ended != 0 {
+	if ended, err := st.EndProjectReleasesAtBoot(ctx, "legion", bootAt.Add(time.Hour), held); err != nil || ended != 0 {
 		t.Fatalf("a second boot ended %d, %v; want none, since the first boot ended both", ended, err)
 	}
 	read, _, err = st.ReadProjectRelease(ctx, "legion")
@@ -409,7 +434,7 @@ func TestAPauseIsRefusedWhileAProjectReleaseRuns(t *testing.T) {
 			return st.FinishProjectRelease(ctx, id, json.RawMessage(`{"sandboxes":[],"claims":[]}`), releaseStart.Add(time.Minute))
 		}},
 		{"ended by a boot", func(st *Store, _ int64) error {
-			_, err := st.EndProjectReleasesAtBoot(ctx, "legion", releaseStart.Add(time.Minute))
+			_, err := st.EndProjectReleasesAtBoot(ctx, "legion", releaseStart.Add(time.Minute), "held")
 			return err
 		}},
 	} {

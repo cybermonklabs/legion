@@ -292,13 +292,3 @@ func (r *idleWakeRig) outboxRowsOf(issue string, kind record.OutboxKind) []idleR
 	}
 	return rows
 }
-
-func (r *idleWakeRig) dueNow(issue string, kind record.OutboxKind) int64 {
-	r.t.Helper()
-	moved, err := r.pool.Exec(context.Background(),
-		`update outbox set next_at = now() where issue = $1 and kind = $2`, issue, string(kind))
-	if err != nil {
-		r.t.Fatalf("make the %s rows of %s due: %v", kind, issue, err)
-	}
-	return moved.RowsAffected()
-}

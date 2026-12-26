@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -251,7 +252,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.Close()
 		return err
 	}
-	ended, err := st.EndProjectReleasesAtBoot(boot, plan.project, time.Now().UTC())
+	ended, err := st.EndProjectReleasesAtBoot(boot, plan.project, time.Now().UTC(), api.ProjectReleaseHeldSentence)
 	if err != nil {
 		st.Close()
 		return err

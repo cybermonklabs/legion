@@ -415,6 +415,8 @@ type moveRelease struct {
 	entryTask   string
 	heldThrough int64
 	retried     map[claim.Token]idleRigStart
+
+	unstartedStands bool
 }
 
 func (m *projectMove) beginRelease(t *testing.T, name string) *moveRelease {
