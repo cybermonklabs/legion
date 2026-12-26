@@ -258,22 +258,32 @@ func (l *PG) CheckSchema(ctx context.Context) error {
 // Create records a new session. Its id is a version 7 UUID, so ids grow with time and new rows
 // land at the end of the primary key's index.
 func (l *PG) Create(ctx context.Context, creator event.Actor, s SessionSpec) (uuid.UUID, error) {
-	return l.create(ctx, creator, s, nil, "")
+	return l.CreateWithOpts(ctx, creator, s, CreateOpts{})
+}
+
+func (l *PG) CreateWithOpts(ctx context.Context, creator event.Actor, s SessionSpec, opts CreateOpts) (uuid.UUID, error) {
+	return l.create(ctx, creator, s, opts, "")
 }
 
 func (l *PG) CreateTaskChild(ctx context.Context, s SessionSpec, parentEpoch int64, task string) (uuid.UUID, error) {
 	if s.Parent == nil || s.Key == "" || task == "" {
 		return uuid.Nil, fmt.Errorf("sessionlog: create task child: parent, task key and text are required")
 	}
-	return l.create(ctx, event.SessionActor(*s.Parent), s, &parentEpoch, task)
+	return l.create(ctx, event.SessionActor(*s.Parent), s, CreateOpts{ParentEpoch: &parentEpoch}, task)
 }
 
-func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, parentEpoch *int64, task string) (uuid.UUID, error) {
+func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, opts CreateOpts, task string) (uuid.UUID, error) {
 	if !creator.CanAct() {
 		return uuid.Nil, fmt.Errorf("sessionlog: create: invalid actor %q (via %q): %w", creator, creator.Via, ErrWriter)
 	}
 	if s.Depth < 0 {
 		return uuid.Nil, fmt.Errorf("sessionlog: create: depth %d is negative", s.Depth)
+	}
+	if s.Parent != nil && opts.ParentEpoch == nil {
+		return uuid.Nil, fmt.Errorf("sessionlog: create child: parent epoch is required: %w", ErrFenced)
+	}
+	if s.Parent != nil && opts.ToolUser != "" {
+		return uuid.Nil, fmt.Errorf("sessionlog: create child: tool user is inherited: %w", ErrWriter)
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -315,6 +325,7 @@ func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, par
 	err = l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 		created = id
 		owner := creator
+		toolUser := opts.ToolUser
 		ancestors := []uuid.UUID{}
 		root := s.Root
 		if root == uuid.Nil {
@@ -322,13 +333,38 @@ func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, par
 		}
 		inheritedWorkspace := false
 		if s.Parent != nil {
+			// Ancestors are immutable. Read the path first, then acquire its locks root-first;
+			// a task input changes activity, so this path holds update locks until it is saved.
+			err := tx.QueryRow(ctx, pg.Read(`select ancestors from sessions where id = $1`, *s.Parent)).Scan(&ancestors)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNoSession
+			}
+			if err != nil {
+				return err
+			}
+			lock := " for share"
+			if task != "" {
+				lock = " for no key update"
+			}
+			for _, ancestor := range ancestors {
+				var blocked bool
+				if err := tx.QueryRow(ctx, pg.Write(`select cardinality(stop_pending) > 0 or cardinality(held_by) > 0
+					from sessions where id = $1`+lock, ancestor)).Scan(&blocked); err != nil {
+					return err
+				}
+				if blocked {
+					return ErrStopping
+				}
+			}
 			var parentRoot uuid.UUID
 			var parentOwner, parentExecutor, parentDir string
-			var parentOpen, closePending, parentHoldsWorkspace bool
-			err := tx.QueryRow(ctx, pg.Write(`select root_id, owner, ancestors, state = 'open',
-				close_pending, workspace is not null, coalesce(workspace ->> 'executor_id', ''),
-				coalesce(workspace ->> 'dir', '') from sessions where id = $1 for share`, *s.Parent)).
-				Scan(&parentRoot, &parentOwner, &ancestors, &parentOpen, &closePending, &parentHoldsWorkspace, &parentExecutor, &parentDir)
+			var parentHoldsWorkspace, parentBlocked bool
+			var parentToolUser *string
+			err = tx.QueryRow(ctx, pg.Write(`select root_id, owner, ancestors,
+				cardinality(stop_pending) > 0 or cardinality(held_by) > 0,
+				workspace is not null, coalesce(workspace ->> 'executor_id', ''),
+				coalesce(workspace ->> 'dir', ''), tool_user from sessions where id = $1`+lock, *s.Parent)).
+				Scan(&parentRoot, &parentOwner, &ancestors, &parentBlocked, &parentHoldsWorkspace, &parentExecutor, &parentDir, &parentToolUser)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNoSession
 			}
@@ -343,8 +379,12 @@ func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, par
 			if !access.Permits(relation, access.StartChild) {
 				return forbidden(*s.Parent, creator, relation, access.StartChild)
 			}
-			if !parentOpen || parentEpoch != nil && closePending {
-				return ErrEnded
+			if parentBlocked {
+				return ErrStopping
+			}
+			toolUser = ""
+			if parentToolUser != nil {
+				toolUser = *parentToolUser
 			}
 			if s.Root != uuid.Nil && s.Root != parentRoot {
 				return fmt.Errorf("a child must use its parent's root %s: %w", parentRoot, ErrForbidden)
@@ -353,10 +393,10 @@ func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, par
 			if _, err := tx.Exec(ctx, pg.Lock(pg.KeyAgentSessionDescendants, root.String())); err != nil {
 				return err
 			}
-			if parentEpoch != nil {
+			if opts.ParentEpoch != nil {
 				var live bool
 				if err := tx.QueryRow(ctx, pg.Read(`select coalesce(`+fence("$2", "clock_timestamp()")+`, false) from sessions where id = $1`,
-					*s.Parent, *parentEpoch)).Scan(&live); err != nil {
+					*s.Parent, *opts.ParentEpoch)).Scan(&live); err != nil {
 					return err
 				}
 				if !live {
@@ -387,12 +427,12 @@ func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, par
 		}
 		ownerText := owner.String()
 		err := tx.QueryRow(ctx, pg.Write(`
-			insert into sessions (id, parent_id, root_id, depth, detached, agent, agent_digest, workspace, tools, env, create_key, owner, ancestors,
-				definition_origin, definition_digest)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, case when $14 = '' then '' else $7 end)
+			insert into sessions (id, parent_id, root_id, depth, agent, agent_digest, workspace, tools, env, create_key, owner, ancestors,
+				definition_origin, definition_digest, workspace_inherited, tool_user)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, case when $13 = '' then '' else $6 end, $14, nullif($15, ''))
 			on conflict do nothing
 			returning id`,
-			id, s.Parent, root, s.Depth, s.Detached, s.Agent, s.AgentDigest, workspace, tools, string(envJSON), key, ownerText, ancestors, s.AgentOrigin)).Scan(&created)
+			id, s.Parent, root, s.Depth, s.Agent, s.AgentDigest, workspace, tools, string(envJSON), key, ownerText, ancestors, s.AgentOrigin, inheritedWorkspace, toolUser)).Scan(&created)
 		if errors.Is(err, pgx.ErrNoRows) {
 			if s.Parent == nil {
 				return tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id is null and owner = $1 and create_key = $2`,
@@ -401,7 +441,7 @@ func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, par
 			err = tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id = $1 and create_key = $2`,
 				*s.Parent, key)).Scan(&created)
 		}
-		if err != nil || parentEpoch == nil {
+		if err != nil || task == "" {
 			return err
 		}
 		in, err := event.New(event.KindInput, event.AuthorDriver, event.Input{
@@ -411,8 +451,23 @@ func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, par
 		if err != nil {
 			return err
 		}
-		_, _, err = appendEvents(ctx, tx, created, nil, gatewayDoor, creator, l.operators, AppendOpts{}, []event.Event{in})
-		return err
+		_, duplicate, err := appendEvents(ctx, tx, created, nil, gatewayDoor, creator, l.operators, AppendOpts{}, []event.Event{in})
+		if err != nil || duplicate[0] {
+			return err
+		}
+		child := created
+		for i := len(ancestors) - 1; i >= 0; i-- {
+			tag, err := tx.Exec(ctx, pg.Write(`update sessions set active_children = array_append(active_children, $2)
+				where id = $1 and not ($2 = any(active_children))`, ancestors[i], child))
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				break
+			}
+			child = ancestors[i]
+		}
+		return nil
 	})
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("sessionlog: create: %w", err)
@@ -604,34 +659,17 @@ func missingOr(ctx context.Context, tx pg.Tx, sid uuid.UUID, refused error) erro
 }
 
 func (l *PG) admitWake(ctx context.Context, tx pg.Tx, root, sid uuid.UUID, actor event.Actor, source event.Source, delivery string) (bool, error) {
-	ending := uuid.Nil
-	if child, err := uuid.Parse(actor.ID); err == nil && source == event.SourceChildEnd && actor.Kind == event.ActorSession &&
-		delivery == event.ChildEndDeliveryID(child) {
-		var holds bool
-		if err := tx.QueryRow(ctx, pg.Read(`select exists (select 1 from sessions where id = $1 and parent_id = $2
-			and state = 'ended' and not child_end_published)`, child, sid)).Scan(&holds); err != nil {
-			return false, err
-		}
-		if holds {
-			ending = child
-		}
-	}
 	if _, err := tx.Exec(ctx, pg.Lock(pg.KeyAgentSessionDescendants, root.String())); err != nil {
 		return false, err
 	}
 	var working int
-	if err := tx.QueryRow(ctx, pg.Read(`select count(*) from sessions where root_id = $1 and parent_id is not null and unfinished
-		and id <> $2`, root, ending)).Scan(&working); err != nil {
+	if err := tx.QueryRow(ctx, pg.Read(`select count(*) from sessions where root_id = $1 and parent_id is not null and unfinished`, root)).Scan(&working); err != nil {
 		return false, err
 	}
-	switch {
-	case working < l.maxActiveDescendants:
+	if working < l.maxActiveDescendants {
 		return false, nil
-	case ending != uuid.Nil:
-		return true, nil
-	default:
-		return false, l.descendantLimit(working)
 	}
+	return false, l.descendantLimit(working)
 }
 
 func (l *PG) descendantLimit(working int) error {

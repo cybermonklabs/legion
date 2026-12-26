@@ -351,6 +351,7 @@ type lockedHead struct {
 	stopAwaiting     int
 	heldBy           []uuid.UUID
 	activeChildren   []uuid.UUID
+	awaitingEvidence bool
 	evidenceRound    int64
 	compactSeq       int64
 	stoppedSeq       *int64
@@ -369,19 +370,19 @@ func lockHead(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64) (*lock
 	err := tx.QueryRow(ctx, pg.Write(`with locked as materialized (
 			select head_seq, pending_inputs, pending_wake, open_turn, open_calls, checkpoint_seq,
 				compact_pending, stop_pending, stop_cut, stop_last, stop_awaiting, held_by,
-				active_children, evidence_round, compact_seq, stopped_seq, kept_inputs, owner, ancestors, root_id,
+				active_children, awaiting_evidence, evidence_round, compact_seq, stopped_seq, kept_inputs, owner, ancestors, root_id,
 				lease_epoch, lease_owner, lease_expires_at, quarantined, fault_reason
 			from sessions where id = $1 for no key update
 		)
 		select head_seq, pending_inputs, pending_wake, open_turn, open_calls, checkpoint_seq,
 			compact_pending, stop_pending, stop_cut, stop_last, stop_awaiting, held_by,
-			active_children, evidence_round, compact_seq, stopped_seq, kept_inputs, owner, ancestors, root_id,
+			active_children, awaiting_evidence, evidence_round, compact_seq, stopped_seq, kept_inputs, owner, ancestors, root_id,
 			case when lease_expires_at > clock_timestamp() then coalesce(lease_owner, '') else '' end,
 			case when quarantined then fault_reason else '' end
 		from locked where $2::bigint is null or (`+fence("$2", "clock_timestamp()")+`)`, sid, epoch)).Scan(
 		&h.seq, &h.pendingInputs, &h.pendingWake, &h.openTurn, &h.openCalls, &h.checkpointSeq,
 		&h.compactPending, &h.stopPending, &h.stopCut, &h.stopLast, &h.stopAwaiting, &h.heldBy,
-		&h.activeChildren, &h.evidenceRound, &h.compactSeq, &h.stoppedSeq, &h.keptInputs,
+		&h.activeChildren, &h.awaitingEvidence, &h.evidenceRound, &h.compactSeq, &h.stoppedSeq, &h.keptInputs,
 		&owner, &h.ancestors, &h.root, &h.holder, &h.quarantineReason)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if epoch == nil {
@@ -426,7 +427,7 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor ev
 	switch ev.Kind {
 	case event.KindOutputChunk:
 		return 0, false, h.insertChunk(ctx, tx, ev)
-	case event.KindInput, event.KindCancelRequested, event.KindCompactRequested, event.KindCloseRequested,
+	case event.KindInput, event.KindCancelRequested, event.KindCompactRequested, event.KindStopRequested,
 		event.KindWorkspaceSet:
 		return h.applyGateway(ctx, tx, actor, operators, opts, ev)
 	case event.KindToolPlanned, event.KindToolStarted, event.KindToolResult:
@@ -461,6 +462,7 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor ev
 	case event.KindCheckpoint:
 		var b struct {
 			CoversToSeq int64 `json:"covers_to_seq"`
+			RequestSeq  int64 `json:"request_seq"`
 		}
 		if err := json.Unmarshal(ev.Body, &b); err != nil {
 			return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
@@ -468,9 +470,12 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor ev
 		if b.CoversToSeq < 0 || b.CoversToSeq > h.seq {
 			return 0, false, fmt.Errorf("%w: checkpoint covers seq %d of a log at seq %d", ErrWriter, b.CoversToSeq, h.seq)
 		}
+		if err := h.answerCompact(b.RequestSeq); err != nil {
+			return 0, false, err
+		}
 		seq, err := h.insert(ctx, tx, ev)
 		if err == nil {
-			h.checkpointSeq, h.compactPending = seq, false
+			h.checkpointSeq = seq
 		}
 		return seq, false, err
 	case event.KindCancelApplied:
@@ -495,22 +500,16 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor ev
 		seq, err := h.insert(ctx, tx, ev)
 		return seq, false, err
 	case event.KindCompactionFailed:
-		seq, err := h.insert(ctx, tx, ev)
-		if err == nil {
-			h.compactPending = false
+		var b struct {
+			RequestSeq int64 `json:"request_seq"`
 		}
-		return seq, false, err
-	case event.KindSessionEnded:
-		seq, err := h.insert(ctx, tx, ev)
-		if err == nil {
-			h.state = StateEnded
+		if err := json.Unmarshal(ev.Body, &b); err != nil {
+			return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
 		}
-		return seq, false, err
-	case event.KindChildEndPublished:
-		seq, err := h.insert(ctx, tx, ev)
-		if err == nil {
-			h.childEndPublished = true
+		if err := h.answerCompact(b.RequestSeq); err != nil {
+			return 0, false, err
 		}
+		seq, err := h.insert(ctx, tx, ev)
 		return seq, false, err
 	default:
 		seq, err := h.insert(ctx, tx, ev)
@@ -518,10 +517,23 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor ev
 	}
 }
 
+// answerCompact keeps an automatic outcome separate from a pending manual request.
+func (h *lockedHead) answerCompact(requestSeq int64) error {
+	if requestSeq == 0 {
+		return nil
+	}
+	if requestSeq < 0 || !h.compactPending || requestSeq != h.compactSeq {
+		return fmt.Errorf("%w: compaction result for %d does not match pending request %d", ErrWriter, requestSeq, h.compactSeq)
+	}
+	h.compactPending = false
+	h.compactSeq = 0
+	return nil
+}
+
 func (h *lockedHead) working() bool {
-	return h.openTurn > 0 || len(h.openCalls) > 0 ||
-		(h.state == StateOpen && (len(h.pendingWake) > 0 || h.compactPending || h.closePending)) ||
-		(h.state == StateEnded && len(h.ancestors) > 0 && !h.childEndPublished)
+	return h.openTurn > 0 || len(h.openCalls) > 0 || h.compactPending ||
+		(len(h.stopPending) == 0 && len(h.heldBy) == 0 && len(h.pendingWake) > 0) ||
+		(len(h.stopPending) > 0 && h.stopAwaiting == 0 && (!h.awaitingEvidence || h.evidenceRound < h.stopLast))
 }
 
 func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Actor, operators []string, opts AppendOpts, ev event.Event) (int64, bool, error) {
@@ -561,8 +573,8 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 	if opts.RequireRunnable && h.quarantineReason != "" {
 		return 0, false, &Quarantined{Reason: h.quarantineReason}
 	}
-	if h.state == StateEnded {
-		return 0, false, ErrEnded
+	if ev.Kind == event.KindCompactRequested && h.compactPending {
+		return 0, false, ErrCompactionBusy
 	}
 	busy := h.openTurn > 0 || len(h.pendingWake) > 0
 	if opts.IfIdle && busy {
@@ -646,8 +658,7 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 		}
 	case event.KindCompactRequested:
 		h.compactPending = true
-	case event.KindCloseRequested:
-		h.closePending = true
+		h.compactSeq = seq
 	case event.KindWorkspaceSet:
 		h.workspace, h.workspaceSet = b.Workspace, true
 	}
