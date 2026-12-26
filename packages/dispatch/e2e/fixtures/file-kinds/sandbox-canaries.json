@@ -1,0 +1,10 @@
+{
+  "cookieName": "probe-canary",
+  "cookieValue": "1",
+  "storageKey": "probe-canary",
+  "storageValue": "synthetic",
+  "parentMarkerId": "synthetic-parent-canary",
+  "parentMarkerText": "synthetic marker",
+  "applicationMarkerText": "synthetic parent",
+  "formMarkerValue": "synthetic"
+}

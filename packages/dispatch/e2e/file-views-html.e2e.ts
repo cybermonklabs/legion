@@ -23,6 +23,21 @@ import { withAlice } from "./users";
 
 const runFile = promisify(execFile);
 
+interface SyntheticCanaries {
+  cookieName: string;
+  cookieValue: string;
+  storageKey: string;
+  storageValue: string;
+  parentMarkerId: string;
+  parentMarkerText: string;
+  applicationMarkerText: string;
+  formMarkerValue: string;
+}
+
+function syntheticCanaries(): SyntheticCanaries {
+  return JSON.parse(fixtureText("sandbox-canaries.json"));
+}
+
 // Each engine has its own sandbox and fullscreen behavior.
 // SLOW(>=2s): starts a browser and enters and leaves fullscreen.
 test("an HTML file runs its script without reading its parent and can enter fullscreen @firefox @webkit", async ({
@@ -31,15 +46,16 @@ test("an HTML file runs its script without reading its parent and can enter full
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Synthetic HTML viewer" });
   const file = await uploadFixture(issue.key, "dashboard.html");
+  const canaries = syntheticCanaries();
   await withAlice(browser, async (page) => {
-    await page.addInitScript(() => {
+    await page.addInitScript((values) => {
       document.addEventListener("DOMContentLoaded", () => {
         const marker = document.createElement("div");
-        marker.id = "synthetic-parent-canary";
-        marker.textContent = "synthetic marker";
+        marker.id = values.parentMarkerId;
+        marker.textContent = values.parentMarkerText;
         document.body.append(marker);
       });
-    });
+    }, canaries);
     await page.goto(filePage(issue.key, file.slug));
     const frame = page.frameLocator('iframe[title="dashboard.html"]');
     await expect(frame.locator("#ready")).toHaveText("Dashboard ready");
@@ -69,7 +85,7 @@ test("an HTML file runs its script without reading its parent and can enter full
     }, fixtureText("dashboard.html"));
     const control = page.frameLocator('iframe[title="sandbox control"]');
     await expect(control.locator("#ready")).toHaveText("Dashboard ready");
-    await expect(control.locator("#parent-access")).toHaveText("synthetic marker");
+    await expect(control.locator("#parent-access")).toHaveText(canaries.parentMarkerText);
   });
 });
 
@@ -77,9 +93,11 @@ test("an HTML file runs its script without reading its parent and can enter full
 // SLOW(>=2s): observes blocked actions for 2 s and the attachment control for 5 s.
 test("an HTML dashboard runs its scripts but cannot open a tab or export @firefox @webkit", async ({
   browser,
-}) => {
+}, testInfo) => {
+  const stage = (name: string) => console.log(`dashboard-control[${testInfo.project.name}]: ${name}`);
   test.setTimeout(60_000);
   const recorder = await startRecordingServer();
+  const canaries = syntheticCanaries();
   try {
     await createProject({ key: "CORE", name: "Core" });
     const issue = await createIssue({ project: "CORE", title: "Dashboard interactions" });
@@ -89,6 +107,7 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       { __RECORDER__: recorder.origin },
       "dashboard.html"
     );
+    stage("fixture uploaded");
     await withAlice(browser, async (page) => {
       await page.goto(filePage(issue.key, file.slug));
       const frame = page.frameLocator('iframe[title="dashboard.html"]');
@@ -101,65 +120,81 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       await expect
         .poll(() => page.frames().find((entry) => entry.url().includes(file.id))?.url() ?? "")
         .toContain("#tab=two");
+      stage("frame ready and tab switched");
 
       await page.getByRole("button", { name: "Full screen" }).click();
       await expect.poll(() => page.evaluate(() => document.fullscreenElement !== null)).toBe(true);
       await page.keyboard.press("Escape");
       await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true);
+      stage("fullscreen exited");
 
       const opened: Page[] = [];
       const downloads: string[] = [];
       page.context().on("page", (created) => opened.push(created));
       page.on("download", (download) => downloads.push(download.suggestedFilename()));
       await frame.getByRole("button", { name: "Submit form" }).click();
+      stage("sandbox form attempted");
       await frame.getByRole("link", { name: "Open link" }).click({ noWaitAfter: true });
+      stage("sandbox popup attempted");
       await frame.getByRole("button", { name: "Export CSV" }).click();
+      stage("sandbox CSV attempted");
       await sleep(2_000);
       expect(opened).toEqual([]);
       expect(downloads).toEqual([]);
       expect(recorder.requests().filter((request) => request.path === "/form")).toEqual([]);
+      expect(recorder.requests().filter((request) => request.path === "/link")).toEqual([]);
+      stage("blocked actions checked");
 
       // An identical synthetic POST from a parent-page form reaches the recorder.
-      await page.evaluate((origin) => {
+      await page.evaluate(({ origin, marker }) => {
         const target = document.createElement("iframe");
         target.name = "synthetic-form-control";
         target.hidden = true;
         document.body.append(target);
         const form = document.createElement("form");
-        form.action = `${origin}/form-control`;
+        form.action = `${origin}/form`;
         form.method = "post";
         form.target = target.name;
         const input = document.createElement("input");
         input.name = "marker";
-        input.value = "synthetic";
+        input.value = marker;
         form.append(input);
         const submit = document.createElement("button");
         submit.type = "submit";
         submit.textContent = "Submit form control";
         form.append(submit);
         document.body.append(form);
-      }, recorder.origin);
+      }, { origin: recorder.origin, marker: canaries.formMarkerValue });
       await page.getByRole("button", { name: "Submit form control" }).click();
       await expect
-        .poll(() => recorder.requests().filter((request) => request.path === "/form-control").length)
+        .poll(() => recorder.requests().filter((request) => request.path === "/form").length)
         .toBe(1);
       expect(recorder.requests()).toEqual(
-        expect.arrayContaining([expect.objectContaining({ method: "POST", path: "/form-control" })])
+        expect.arrayContaining([expect.objectContaining({ method: "POST", path: "/form" })])
       );
+      stage("parent form control observed");
 
       // A user click on the same kind of link in the parent must emit the event.
-      await page.evaluate(() => {
+      await page.evaluate((href) => {
         const control = document.createElement("a");
-        control.href = "about:blank";
+        control.href = href;
         control.target = "_blank";
         control.rel = "noopener";
         control.textContent = "Open control";
         document.body.append(control);
-      });
+      }, `${recorder.origin}/link`);
       const newPage = page.context().waitForEvent("page");
       await page.getByRole("link", { name: "Open control" }).click();
       const pageControl = await newPage;
       expect(opened).toEqual([pageControl]);
+      await expect(pageControl.getByText("Link opened", { exact: true })).toBeVisible();
+      await expect
+        .poll(() => recorder.requests().filter((request) => request.path === "/link").length)
+        .toBe(1);
+      expect(recorder.requests()).toEqual(
+        expect.arrayContaining([expect.objectContaining({ method: "GET", path: "/link" })])
+      );
+      stage("parent popup control observed");
       await pageControl.close();
 
       // The ordinary Download link must save this same uploaded fixture.
@@ -173,14 +208,16 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
         fixtureText("dashboard-interactions.html").replaceAll("__RECORDER__", recorder.origin)
       );
       expect(downloads).toEqual(["dashboard.html"]);
+      stage("ordinary download observed");
 
       // The same Blob-and-anchor action under a parent-page user click must save a file.
-      await page.evaluate(() => {
+      const csvText = fixtureText("dashboard-control.csv");
+      await page.evaluate((content) => {
         const control = document.createElement("button");
         control.type = "button";
         control.textContent = "Export CSV control";
         control.addEventListener("click", () => {
-          const url = URL.createObjectURL(new Blob(["run,score\none,1\n"], { type: "text/csv" }));
+          const url = URL.createObjectURL(new Blob([content], { type: "text/csv" }));
           const link = document.createElement("a");
           link.href = url;
           link.download = "rows.csv";
@@ -188,17 +225,24 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
           setTimeout(() => URL.revokeObjectURL(url), 1_000);
         });
         document.body.append(control);
-      });
+      }, csvText);
       const csvControl = page.waitForEvent("download");
       await page.getByRole("button", { name: "Export CSV control" }).click();
       const csv = await csvControl;
       expect(csv.suggestedFilename()).toBe("rows.csv");
       const csvPath = await csv.path();
       if (csvPath === null) throw new Error("parent CSV control has no local file");
-      expect(await readFile(csvPath, "utf8")).toBe("run,score\none,1\n");
+      expect(await readFile(csvPath, "utf8")).toBe(csvText);
       expect(downloads).toEqual(["dashboard.html", "rows.csv"]);
+      stage("parent CSV control observed");
 
       // The version endpoint is an attachment, so an equally sandboxed frame cannot draw it.
+      const attachment = await page.request.get(versionPath(file));
+      expect(attachment.status()).toBe(200);
+      expect(attachment.headers()["content-disposition"]).toMatch(/^attachment;/);
+      expect(await attachment.text()).toBe(
+        fixtureText("dashboard-interactions.html").replaceAll("__RECORDER__", recorder.origin)
+      );
       await page.evaluate((src) => {
         const control = document.createElement("iframe");
         control.title = "attachment control";
@@ -209,9 +253,12 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       await sleep(5_000);
       await expect(page.frameLocator('iframe[title="attachment control"]').locator("#ready")).toHaveCount(0);
       expect(downloads).toEqual(["dashboard.html", "rows.csv"]);
+      stage("attachment frame control observed");
     });
   } finally {
+    stage("stopping recorder");
     await recorder.stop();
+    stage("recorder stopped");
   }
 });
 
@@ -222,29 +269,32 @@ test("a sandboxed page cannot see the parent's synthetic canaries @firefox @webk
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Sandbox canaries" });
+  const canaries = syntheticCanaries();
   const uploaded = await uploadIssueFile(issue.key, {
     bytes: new TextEncoder().encode(fixtureText("sandbox-canary.html")),
     contentType: "text/html",
     name: "sandbox-canary.html",
   });
   await withAlice(browser, async (page) => {
-    await page.addInitScript(() => {
+    await page.context().addCookies([
+      { name: canaries.cookieName, value: canaries.cookieValue, url: baseUrl, sameSite: "Strict" },
+    ]);
+    await page.addInitScript((values) => {
       if (window.self !== window.top) return;
-      document.cookie = "probe-canary=1; path=/; SameSite=Strict";
-      localStorage.setItem("probe-canary", "synthetic");
+      localStorage.setItem(values.storageKey, values.storageValue);
       document.addEventListener("DOMContentLoaded", () => {
         const marker = document.createElement("div");
-        marker.id = "synthetic-parent-canary";
+        marker.id = values.parentMarkerId;
         document.body.append(marker);
       });
-    });
+    }, canaries);
     await page.goto(filePage(issue.key, uploaded.artifact.slug));
-    const parentControl = await page.evaluate(() => ({
-      cookie: document.cookie.split("; ").includes("probe-canary=1"),
-      storage: localStorage.getItem("probe-canary"),
-      marker: document.getElementById("synthetic-parent-canary") !== null,
-    }));
-    expect(parentControl).toEqual({ cookie: true, storage: "synthetic", marker: true });
+    const parentControl = await page.evaluate((values) => ({
+      cookie: document.cookie.split("; ").includes(`${values.cookieName}=${values.cookieValue}`),
+      storage: localStorage.getItem(values.storageKey),
+      marker: document.getElementById(values.parentMarkerId) !== null,
+    }), canaries);
+    expect(parentControl).toEqual({ cookie: true, storage: canaries.storageValue, marker: true });
     await expect(page.locator('iframe[title="sandbox-canary.html"]')).toHaveAttribute(
       "sandbox",
       "allow-scripts"
@@ -353,6 +403,7 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "HTML download" });
   const file = await uploadFixture(issue.key, "dashboard.html");
+  const canaries = syntheticCanaries();
   await withAlice(browser, async (page) => {
     const address = `/api/v2/artifacts/${encodeURIComponent(file.id)}/versions/1/page`;
     const artifactPath = `/artifacts/${encodeURIComponent(file.id)}/versions/1`;
@@ -454,15 +505,15 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
     expect(
       await page.frameLocator('iframe[title="dashboard.html"]').locator("body").evaluate(() => window.origin)
     ).toBe("null");
-    const applicationControl = await page.evaluate(() => {
+    const applicationControl = await page.evaluate((values) => {
       const marker = document.createElement("div");
-      marker.id = "synthetic-parent-canary";
-      marker.textContent = "synthetic parent";
+      marker.id = values.parentMarkerId;
+      marker.textContent = values.applicationMarkerText;
       document.body.append(marker);
       return { origin: window.origin, marker: marker.textContent };
-    });
+    }, canaries);
     expect(applicationControl.origin).toBe(new URL(page.url()).origin);
-    expect(applicationControl.marker).toBe("synthetic parent");
+    expect(applicationControl.marker).toBe(canaries.applicationMarkerText);
 
     // This existing user-facing download is the control for browser download capture and bytes.
     const ordinaryDownload = page.waitForEvent("download");

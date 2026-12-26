@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 
 export interface RecordedRequest {
@@ -14,6 +15,7 @@ export async function startRecordingServer(): Promise<{
   stop(): Promise<void>;
 }> {
   const seen: RecordedRequest[] = [];
+  const linkBody = readFileSync(new URL("./fixtures/file-kinds/link-control.html", import.meta.url));
   const server = createServer((request, response) => {
     const path = request.url ?? "/";
     seen.push({ method: request.method ?? "", path, time: Date.now() });
@@ -21,6 +23,11 @@ export async function startRecordingServer(): Promise<{
     if (path === "/lib.js") {
       response.writeHead(200, { "Content-Type": "text/javascript" });
       response.end('document.getElementById("library").textContent = "Library loaded";');
+      return;
+    }
+    if (path === "/link") {
+      response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      response.end(linkBody);
       return;
     }
     response.writeHead(204);

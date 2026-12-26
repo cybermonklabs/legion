@@ -25,6 +25,7 @@ E2E_READS = {
         "web/src/features/issue-page/IssueComposer.tsx",
     ],
     "e2e/layout-check.ts": ["e2e/fonts/**"],
+    "e2e/recording-server.ts": ["e2e/fixtures/file-kinds/link-control.html"],
     "e2e/served-addresses.e2e.ts": ["e2e/run-signin-issuer.sh"],
     "e2e/shard-reporter.ts": ["e2e/shard-weights.json"],
     "e2e/task-drawing/paint-probes.ts": [
