@@ -1572,6 +1572,117 @@ test("a saved project quote links to the saved block without anchoring to its li
   await expect(paragraph).toHaveClass(/dispatch-mark-pulse/);
 });
 
+for (const mode of ["live", "saved"] as const) {
+  test(`a ${mode} project quote from an editor child boundary links to its first selected block @phone`, async ({
+    page,
+  }) => {
+    await seedProject();
+    const preceding = "This preceding paragraph is outside the quote.";
+    const { artifact } = await createProjectDocument(PROJECT, {
+      content: `${preceding}\n\nThe **ledger** moves first.\n\nThe *mirror* follows tomorrow.`,
+      name: "Project quote boundary.md",
+    });
+    const path = `/projects/${PROJECT}/documents/${artifact.slug}${mode === "saved" ? "?version=1" : ""}`;
+    await page.goto(path);
+    const editor = page.locator(".ProseMirror:visible", { hasText: preceding });
+    const first = editor.getByText("The ledger moves first.", { exact: true });
+    await expect(first).toBeVisible();
+    const block = await first.getAttribute("data-block-id");
+    if (block === null) throw new Error("Expected the first selected block ID");
+    const selected = await editor.evaluate(
+      (root, block) => {
+        const start = root.querySelector(`[data-block-id="${block}"]`);
+        const end = start?.nextElementSibling?.lastChild;
+        if (start === null || end == null || end.nodeType !== Node.TEXT_NODE) {
+          throw new Error("Expected adjacent source paragraphs with selectable text");
+        }
+        const boundary = Array.from(root.childNodes).indexOf(start);
+        const endWord = end.textContent?.indexOf("follows") ?? -1;
+        if (boundary <= 0 || endWord < 0) throw new Error("Expected a preceding unselected block");
+        const document = root.ownerDocument;
+        const selection = document.getSelection();
+        if (selection === null) throw new Error("Expected a browser selection");
+        const atBoundary = (range: Range) =>
+          range.startContainer === root && range.startOffset === boundary;
+        const select = () => {
+          const range = document.createRange();
+          range.setStart(root, boundary);
+          range.setEnd(end, endWord + "follows".length);
+          selection.removeAllRanges();
+          selection.addRange(range);
+          const actual = selection.getRangeAt(0);
+          return { atChildBoundary: atBoundary(actual), text: actual.toString() };
+        };
+        const initial = select();
+        const beforeQuote = (event: MouseEvent) => {
+          if (
+            !(event.target instanceof Element) ||
+            event.target.closest('.dispatch-action-bar button[aria-keyshortcuts="q"]') === null
+          ) {
+            return;
+          }
+          document.removeEventListener("click", beforeQuote, true);
+          const wasAtChildBoundary =
+            selection.rangeCount === 1 && atBoundary(selection.getRangeAt(0));
+          // Preserve the editor-root representation of the same selected words through the click.
+          console.log(`editor-root-quote:${JSON.stringify({ ...select(), wasAtChildBoundary })}`);
+        };
+        document.addEventListener("click", beforeQuote, true);
+        return initial;
+      },
+      block
+    );
+    expect(selected.atChildBoundary).toBe(true);
+    expect(selected.text).toMatch(/^The ledger moves first\.\s*The mirror follows$/);
+    const boundaryAtClick = page.waitForEvent("console", {
+      predicate: (message) => message.text().startsWith("editor-root-quote:"),
+    });
+    await page
+      .locator(".dispatch-action-bar:visible")
+      .getByRole("button", { name: "Quote reply" })
+      .click();
+    const actionSelection = JSON.parse(
+      (await boundaryAtClick).text().slice("editor-root-quote:".length)
+    );
+    expect(actionSelection).toMatchObject(selected);
+    const form = page.locator("[data-margin-composer]");
+    const field = form.getByRole("textbox", { name: "Comment", exact: true });
+    await expect(field).toBeFocused();
+    const draft = await field.inputValue();
+    expect(draft).toMatch(/^> The \*\*ledger\*\* moves first\.\n>\n> The \*mirror\* follows\n/);
+    expect(draft).not.toContain(preceding);
+    const reply = "What determines the order?";
+    await page.keyboard.insertText(reply);
+    const sent = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname.endsWith(`/artifacts/${artifact.id}/comments`)
+    );
+    await form.getByRole("button", { name: "Send", exact: true }).click();
+    const response = await sent;
+    expect(response.status()).toBe(201);
+    expect(await response.json()).toMatchObject({ anchor: null, body: draft + reply });
+    const link = page.getByRole("link", { name: "Source document", exact: true });
+    const href = await link.getAttribute("href");
+    if (href === null) throw new Error("Expected the returned source link");
+    console.log(
+      JSON.stringify({ boundaryQuote: mode, block, href, status: response.status(), actionSelection })
+    );
+    await link.click();
+    await editArtifact(artifact.id, {
+      ops: [{ find: "moves first", op: "replace", with: "waits for the mirror" }],
+    });
+    await page.goto(href);
+    await expect(page).toHaveURL(`${path}#b-${block}`);
+    const landed = editor.locator(`[data-block-id="${block}"]`);
+    await expect(landed).toHaveClass(/dispatch-mark-pulse/);
+    await expect(landed).toHaveText(
+      mode === "live" ? "The ledger waits for the mirror." : "The ledger moves first."
+    );
+    await expect(editor.getByText(preceding)).toBeVisible();
+  });
+}
+
 for (const change of ["shifted", "replaced", "edited"] as const) {
   test(`a live project quote verifies its block on Send after the text ${change}`, async ({
     page,

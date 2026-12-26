@@ -114,6 +114,8 @@ interface Context {
 
 class Writer {
   readonly blocks: string[] = [];
+  firstContentNode: Node | undefined;
+  private source: Node | undefined;
   private text = "";
   private prefix = "";
   private first = "";
@@ -133,7 +135,7 @@ class Writer {
     return this.text === "" || this.text.endsWith("\n");
   }
 
-  append(markdown: string, ctx: Context): void {
+  append(markdown: string, ctx: Context, source?: Node): void {
     let next = markdown;
     if (this.atLineStart) next = next.trimStart();
     if (next === "") return;
@@ -143,6 +145,7 @@ class Writer {
       this.pending = undefined;
     }
     if (this.text.endsWith(" ") && next.startsWith(" ")) next = next.slice(1);
+    if (source !== undefined && next.trim() !== "") this.source ??= source;
     this.text += next;
   }
 
@@ -156,8 +159,9 @@ class Writer {
     this.text = `${this.text.slice(0, start.length)}${lead}${open}${core}${close}${trail}`;
   }
 
-  replaceSince(start: { length: number; blocks: number }, markdown: string): void {
+  replaceSince(start: { length: number; blocks: number }, markdown: string, source: Node): void {
     if (this.blocks.length !== start.blocks) return;
+    this.source ??= source;
     this.text = this.text.slice(0, start.length) + markdown;
   }
 
@@ -165,8 +169,9 @@ class Writer {
     return { blocks: this.blocks.length, length: this.text.length };
   }
 
-  block(lines: string, ctx: Context): void {
+  block(lines: string, ctx: Context, source: Node): void {
     this.flush();
+    this.firstContentNode ??= source;
     const prefix = this.pending?.prefix ?? ctx.prefix;
     const first = this.pending?.first ?? "";
     this.pending = undefined;
@@ -181,7 +186,10 @@ class Writer {
   flush(): void {
     const body = this.text.replace(/(\\\n|\s)+$/, "");
     this.text = "";
+    const source = this.source;
+    this.source = undefined;
     if (body === "") return;
+    this.firstContentNode ??= source;
     const indent = " ".repeat(this.first.length);
     this.blocks.push(
       body
@@ -193,6 +201,10 @@ class Writer {
 }
 
 export function selectionMarkdown(range: Range, root: Node): string[] {
+  return readSelectionMarkdown(range, root).blocks;
+}
+
+export function readSelectionMarkdown(range: Range, root: Node) {
   const writer = new Writer();
 
   const selectedText = (node: Node): string => {
@@ -244,16 +256,16 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
     if (ctx.keepsLines) {
       raw.split("\n").forEach((line, index) => {
         if (index > 0) writer.flush();
-        appendText(line.replace(/[\t ]+/g, " "), ctx);
+        appendText(line.replace(/[\t ]+/g, " "), ctx, node);
       });
       return;
     }
-    appendText(raw.replace(/[\t\n\r\f ]+/g, " ").replace(/\u00a0/g, " "), ctx);
+    appendText(raw.replace(/[\t\n\r\f ]+/g, " ").replace(/\u00a0/g, " "), ctx, node);
   };
 
-  const appendText = (value: string, ctx: Context): void => {
+  const appendText = (value: string, ctx: Context, node: Text): void => {
     const escaped = escapeMarkdownText(value);
-    writer.append(writer.atLineStart ? escapeLineStart(escaped.trimStart()) : escaped, ctx);
+    writer.append(writer.atLineStart ? escapeLineStart(escaped.trimStart()) : escaped, ctx, node);
   };
 
   const listItem = (item: Element, ctx: Context): void => {
@@ -288,13 +300,13 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
       "";
     const longest = Math.max(0, ...[...code.matchAll(/`{3,}/g)].map((run) => run[0].length));
     const fence = "`".repeat(Math.max(3, longest + 1));
-    writer.block(`${fence}${language}\n${code}\n${fence}`, ctx);
+    writer.block(`${fence}${language}\n${code}\n${fence}`, ctx, pre);
   };
 
   const link = (anchor: Element, ctx: Context): void => {
     const reference = anchor.getAttribute("data-dispatch-ref");
     if (reference !== null) {
-      writer.append(reference, ctx);
+      writer.append(reference, ctx, anchor);
       return;
     }
     const href = anchor.getAttribute("data-dispatch-href") ?? anchor.getAttribute("href") ?? "";
@@ -302,7 +314,8 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
     if (picture !== null && href !== "") {
       writer.append(
         `![${escapeMarkdownText(picture.getAttribute("alt") ?? "")}](${destination(href)})`,
-        ctx
+        ctx,
+        anchor
       );
       return;
     }
@@ -311,7 +324,7 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
     if (href === "") return;
     const plain = selectedText(anchor).trim();
     if (plain === href && /^(https?:|mailto:|dispatch:)/.test(href)) {
-      writer.replaceSince(start, href);
+      writer.replaceSince(start, href, anchor);
       return;
     }
     writer.wrapSince(start, "[", `](${destination(href)})`);
@@ -324,14 +337,14 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
     }
     if (CODE_TAGS[tag] === true) {
       const code = selectedText(node).replace(/\s*\n\s*/g, " ");
-      if (code !== "") writer.append(codeSpan(code), ctx);
+      if (code !== "") writer.append(codeSpan(code), ctx, node);
       return true;
     }
     if (tag === "IMG") {
       const src = node.getAttribute("src") ?? "";
       if (src !== "") {
         const alt = escapeMarkdownText(node.getAttribute("alt") ?? "");
-        writer.append(`![${alt}](${destination(src)})`, ctx);
+        writer.append(`![${alt}](${destination(src)})`, ctx, node);
       }
       return true;
     }
@@ -344,7 +357,7 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
       return true;
     }
     if (tag === "HR") {
-      writer.block("---", ctx);
+      writer.block("---", ctx, node);
       return true;
     }
     if (tag === "BLOCKQUOTE") {
@@ -411,5 +424,5 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
     prefix: "",
   });
   writer.flush();
-  return writer.blocks;
+  return { blocks: writer.blocks, firstContentNode: writer.firstContentNode };
 }

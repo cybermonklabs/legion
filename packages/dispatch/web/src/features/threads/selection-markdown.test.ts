@@ -1,6 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 
-import { escapeLineStart, escapeMarkdownText, selectionMarkdown } from "./selection-markdown";
+import {
+  escapeLineStart,
+  escapeMarkdownText,
+  readSelectionMarkdown,
+  selectionMarkdown,
+} from "./selection-markdown";
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -36,6 +41,24 @@ function between(root: HTMLElement, from: string, to: string): Range {
   }
   throw new Error(`no "${from}" … "${to}" in the text`);
 }
+
+test("the first source belongs to the first block that contributes quoted Markdown", () => {
+  const root = document.createElement("div");
+  root.className = "dispatch-markdown";
+  root.innerHTML =
+    '<p data-block-id="before">Unselected.</p><p data-block-id="empty"> </p>' +
+    '<p data-block-id="first"><strong>Ledger</strong> moves.</p><p>Mirror follows.</p>';
+  document.body.append(root);
+  const selection = document.createRange();
+  selection.setStart(root, 1);
+  selection.setEnd(root, root.childNodes.length);
+
+  const read = readSelectionMarkdown(selection, root);
+  expect(read.blocks).toEqual(["**Ledger** moves.", "Mirror follows."]);
+  expect(read.firstContentNode?.parentElement?.closest("[data-block-id]")).toBe(
+    root.querySelector('[data-block-id="first"]')
+  );
+});
 
 test("each paragraph is a block of its own, its line breaks and runs of space one space", () => {
   expect(markdownOf("<p>The audit\n   is done.</p>\n<p>Flip.</p>")).toEqual([

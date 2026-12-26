@@ -15,7 +15,7 @@ import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
 import { type KeyBinding, takesText } from "../shell/keymap";
 import { quoteInto, quoteReplyKey } from "../threads/quote-reply";
-import { selectionMarkdown } from "../threads/selection-markdown";
+import { readSelectionMarkdown } from "../threads/selection-markdown";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import type { EditorHandle, EditorOptions } from "./editor";
 
@@ -35,7 +35,7 @@ export function useDocumentQuoteReply(
   return useCallback((view, selection) => {
     const { artifact, choice, margin, navigate, page, refuse, version } = current.current;
     if (artifact === undefined) return;
-    const blocks = selectionMarkdown(selection, view.dom);
+    const { blocks, firstContentNode } = readSelectionMarkdown(selection, view.dom);
     if (blocks.length === 0) return;
     const route = documentRoute(artifact, version);
     refuse(undefined);
@@ -48,7 +48,7 @@ export function useDocumentQuoteReply(
             view.posAtDOM(selection.endContainer, selection.endOffset)
           )
         : undefined;
-    const start = selection.startContainer;
+    const start = firstContentNode ?? selection.startContainer;
     const element = start instanceof Element ? start : start.parentElement;
     const host = element?.closest(`[data-proof-block-type]${BLOCK_ID_SELECTOR}`);
     const id =
