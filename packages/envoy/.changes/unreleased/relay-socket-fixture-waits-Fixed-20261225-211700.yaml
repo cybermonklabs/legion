@@ -1,5 +1,5 @@
 kind: Fixed
-body: Relay socket tests use stopped verifier time, held check and expiry timers, and explicit per-caller heartbeat, flush, broker-check, close, owner-receipt and delivery acknowledgement waits, including the tagged in-process scope fixture. Positive frame and first-claim record waits use the test give-up, while measured product deadlines and production defaults stay unchanged.
+body: Relay socket tests use stopped verifier time, held check and expiry timers, and explicit per-caller heartbeat, flush, broker-check, close, owner-receipt and delivery acknowledgement waits. Ordinary forwarding keeps its owner receipt live until the test gives up; tagged scope fixtures also keep server acknowledgement waits past the run. Positive frame and first-claim record waits use the test give-up, while measured product deadlines and production defaults stay unchanged.
 time: 2026-12-25T21:17:00Z
 custom:
     Issue: INFRA-8446

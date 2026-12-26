@@ -51,6 +51,8 @@ func newScopeRigSocketReader(t *testing.T, cold bool) (*scopeRig, *edgeRepositor
 		t.Fatalf("the edge's grant: %v", err)
 	}
 	rig := newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant)
+	rig.relays.receiptWait = testwait.PastTheRun
+	rig.relays.delivery.consumers.SetAckWait(testwait.PastTheRun)
 	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
 	withPublishRoute(t, rig.deps)
 	stand := newRepositoryStandIn(t, []string{scopeProject}, edgeRepositoryFixture())
@@ -185,6 +187,9 @@ func registerScopeSession(t *testing.T, rig *scopeRig, session string, topics ..
 	token := rig.personToken(session, scopeProject)
 	client := rig.openSocket(t, session, token)
 	requireStatus(t, rig.subscribe(t, token, session, topics...), http.StatusOK, "the registration of "+session)
+	if wait := rig.sessionConsumer(t, session).Config.AckWait; wait != testwait.PastTheRun {
+		t.Fatalf("the delivery consumer's AckWait is %s, want %s", wait, testwait.PastTheRun)
+	}
 	return client, token
 }
 

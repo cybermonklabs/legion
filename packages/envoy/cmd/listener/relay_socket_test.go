@@ -44,7 +44,7 @@ import (
 
 func TestARelaySocketForwardsAFrameAndPublishesItsReceipt(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withFlushWait(testwait.PastTheRun))
+	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withFlushWait(testwait.PastTheRun), withOwnerReceiptWait(testwait.PastTheRun))
 	const session = "ses_edge_forward"
 	rig.owner.subscribe(t, consumerRegistration(session, "epoch-1"))
 	client, _ := rig.open(t, session)
