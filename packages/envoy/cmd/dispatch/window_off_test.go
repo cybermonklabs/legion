@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -33,6 +34,7 @@ const (
 	windowOffBase                      = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	windowOffDeliveryReconcileInterval = 5 * time.Second
 	windowOffQueueRead                 = "POST /graphql (merge queue)"
+	windowOffMetadataRead              = "GET " + windowOffRepoPath
 )
 
 func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
@@ -42,7 +44,7 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 	t.Parallel()
 	t.Run("repository_named", func(t *testing.T) {
 		t.Parallel()
-		process, github := startWindowOffRun(t, true)
+		process, github, _ := startWindowOffRun(t, true)
 		rules := "GET " + windowOffRepoPath + "/rules/branches/main"
 		post := "POST " + windowOffRepoPath + "/check-runs (" + checknames.MergeWindowCheck + ")"
 		testwait.Until(t, "the named repository's queue read, rules read and posted check", func() (withOutput[[]string], bool) {
@@ -55,15 +57,24 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 	})
 	t.Run("no_repository_named", func(t *testing.T) {
 		t.Parallel()
-		process, github := startWindowOffRun(t, false)
-		if evaluator, reconcile := windowLoops(t, process); evaluator || reconcile {
-			t.Fatalf("with no repository named, merge-window evaluator running = %t, reconcile running = %t; want neither", evaluator, reconcile)
+		process, github, database := startWindowOffRun(t, false)
+		if evaluator, _ := windowLoops(t, process); evaluator {
+			t.Fatal("the merge-window evaluator ran with no repository named")
 		}
+		testwait.Until(t, "the metadata read to record the default branch", func() (withOutput[string], bool) {
+			var branch string
+			err := database.Pool.QueryRow(t.Context(), `select coalesce((
+				select default_branch from repository_default_branches where repo = $1), '')`, windowOffRepo).Scan(&branch)
+			requests := github.requests(false)
+			return readWith(fmt.Sprintf("branch=%q requests=%q err=%v", branch, requests, err), process.Output),
+				err == nil && branch == "main" && slices.Contains(requests, windowOffMetadataRead)
+		})
 		process.Terminate(t)
 		process.WaitExit(t, "the server to finish processing with no repository configured")
 		if got := github.requests(true); len(got) != 0 {
-			t.Errorf("GitHub saw window requests with no repository named: %q", got)
+			t.Fatalf("GitHub saw window requests with no repository named: %q", got)
 		}
+		t.Log("Dispatch recorded the repository metadata and made no merge-window requests")
 	})
 }
 
@@ -90,7 +101,7 @@ func windowLoops(t *testing.T, process *dispatchProcess) (evaluator, reconcile b
 	return strings.Contains(stacks, "/mergewindow.Run("), strings.Contains(stacks, "/delivery.(*WindowReconcile).Run(")
 }
 
-func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOffGitHub) {
+func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOffGitHub, *store.Store) {
 	t.Helper()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(t.Context(), `
@@ -121,10 +132,8 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 		"DISPATCH_GITHUB_API_BASE":                  base,
 		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": windowOffDeliveryReconcileInterval.String(),
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL":       "1h",
-		// The delivery reconcile's first pass, with its CI-results repair, runs as the process
-		// starts, so each run checks that the repair sends no merge-window request.
-		"DISPATCH_TEST_RECONCILE_AT_START": "1",
-		"DISPATCH_PPROF_PORT":              "0",
+		"DISPATCH_TEST_RECONCILE_AT_START":          "1",
+		"DISPATCH_PPROF_PORT":                       "0",
 	}
 	if enabled {
 		env["DISPATCH_MERGE_WINDOW_REPOS"] = windowOffRepo
@@ -153,7 +162,7 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 		t.Fatalf("intake did not store the open pull request at %s: state=%q head=%q err=%v\n%s", windowOffHead, state, head, err, process.Output.String())
 	}
 	close(handled)
-	return process, github
+	return process, github, database
 }
 
 func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client) uint64 {
@@ -215,15 +224,13 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		window, answer = false, `[]`
 	case "GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results-push.yaml/runs",
 		"GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results.yaml/runs":
-		// The CI-results repair lists these runs whether or not the merge window runs.
 		window, answer = false, `{"total_count":0,"workflow_runs":[]}`
 	case "GET /app":
 		window, answer = false, `{"id":1,"slug":"window-off"}`
 	case "GET " + windowOffRepoPath + "/installation", "GET /app/installations/1":
-		// Every installation token starts with this lookup, the CI-results repair's too.
 		window, answer = false, installation
-	case "GET " + windowOffRepoPath:
-		answer = `{"id":1,"full_name":"` + windowOffRepo + `"}`
+	case windowOffMetadataRead:
+		window, answer = false, `{"id":1,"full_name":"`+windowOffRepo+`","default_branch":"main"}`
 	case "POST /app/installations/1/access_tokens":
 		var grant struct {
 			Permissions   map[string]string `json:"permissions"`
@@ -234,8 +241,6 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		token := "ghs_window_read"
 		repositories := []map[string]any{}
-		// A token for the whole installation also serves the CI-results repair. A token scoped
-		// to the repository, such as the merge window's Checks write token, still counts.
 		window = len(grant.RepositoryIDs) != 0
 		if window {
 			token = "ghs_window_" + grant.Permissions["checks"] + grant.Permissions["contents"]

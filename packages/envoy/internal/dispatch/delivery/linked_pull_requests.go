@@ -2,7 +2,10 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -10,20 +13,30 @@ import (
 
 func linkedPullRequestTerms() string {
 	return `subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `,
-	linked_pulls as materialized (
+	` + linkedPullsTerm(storedIssueLinkURLs,
+		"join issues i on i.key = $1 "+refs.IssueRepoJoin,
+		"not "+attributionHeld("link.repo"))
+}
+
+func linkedPullsTerm(urls, repoJoin, otherRepo string) string {
+	return `linked_pulls as materialized (
 		select link.repo as repo, link.number, link.url
-		from (` + pullRequestLinksQuery + `) link
-		join issues i on i.key = $1
-		` + refs.IssueRepoJoin + `
-		where not ` + attributionHeld("link.repo") + `
+		from (` + pullRequestLinksBegin + urls + pullRequestLinksEnd + `) link
+		` + repoJoin + `
+		where ` + otherRepo + `
 	)`
 }
 
-const pullRequestLinksQuery = `
+const storedIssueLinkURLs = `select url from issue_external_links where issue_key = $1`
+
+const pullRequestLinksQuery = pullRequestLinksBegin + storedIssueLinkURLs + pullRequestLinksEnd
+
+const pullRequestLinksBegin = `
 	select parsed.url, lower(parsed.part[1] || '/' || parsed.part[2]) as repo, parsed.part[3]::int as number
 	from (
 		select l.url, regexp_match(l.url, '` + pullRequestURLPattern + `') as part
-		from issue_external_links l where l.issue_key = $1
+		from (`
+const pullRequestLinksEnd = `) l
 	) parsed
 	where parsed.part is not null and parsed.part[2] not in ('.', '..')`
 
@@ -65,6 +78,32 @@ func (a *Attributor) LinkedPullRequests(ctx context.Context, q store.Queryer, is
 	return linked, nil
 }
 
+var sharedPullRequestHeadRepoQuery = `
+	with attributed as (` + headsAttributedWriterRead + `)
+	select repo from attributed h
+	where (h.head_sha = $2 or exists (
+		select from pull_request_former_heads f
+		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
+		  and f.number = h.number and f.head_sha = $2
+	)) and (h.head_sha = $3 or exists (
+		select from pull_request_former_heads f
+		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
+		  and f.number = h.number and f.head_sha = $3
+	))
+	order by repo, number
+	limit 1`
+
+// SharedPullRequestHeadRepo reads the repository of a stored open or merged issue pull request
+// that has held both commits as heads. An empty repository means no such pull request is stored.
+func SharedPullRequestHeadRepo(ctx context.Context, q store.Queryer, issue, from, to string) (string, error) {
+	var repo string
+	err := q.QueryRow(ctx, sharedPullRequestHeadRepoQuery, issue, from, to).Scan(&repo)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return repo, err
+}
+
 func headAttributedQuery() string {
 	return `with recursive ` + linkedPullRequestTerms() + `
 	select exists (
@@ -92,13 +131,10 @@ func (a *Attributor) HeadAttributedTo(ctx context.Context, pool *store.Pool, iss
 	return found, nil
 }
 
-func mergeInRead() headsStatement {
-	return newHeadsStatement(linkedPullRequestTerms(), mergeInQuery, 2, "")
-}
-
 var mergeInQuery = `
 	select distinct ` + mergedColumns + `
 	from linked_pulls l
 	` + linkedHeadJoin + `
+	` + store.PullRequestMergeTargetJoin + `
 	where lower(l.repo) = lower($2) and h.state = 'merged'
 	order by ` + NewestMergeFirst

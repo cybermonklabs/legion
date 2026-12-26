@@ -583,7 +583,11 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"github_repository_visibility.visibility": {meets: "github_repository_visibility_visibility_check", literal: "'PUBLIC'"},
 	"going_plan_rows.state":                   {meets: "going_plan_rows_state_check", literal: "'waiting'"},
-	"going_plans.state":                       {meets: "going_plans_state_check", literal: "'waiting'"},
+	"going_plans": {
+		meets: "going_plans_approver_check, a sign-in approver with the generation and expiry the seed writes, and a plan with no approver",
+		rows:  []map[string]string{{"approver_kind": "'sign_in'"}, {}},
+	},
+	"going_plans.state": {meets: "going_plans_state_check", literal: "'waiting'"},
 	"going_request_posts": {
 		meets: "going_request_posts_one_post, a comment's post and a message's",
 		rows: []map[string]string{
@@ -788,6 +792,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"source": "'define'"},
 		},
 	},
+	"workflow_nodes.kind": {meets: "the fixed plan kind of workflow_plan_cancellation_answers_plan_kind_plan_id_fkey", literal: "'plan'"},
 	"workflow_run_reports": {
 		meets: "workflow_run_reports_state_check and the return reason check",
 		rows:  []map[string]string{{"state": "'accepted'", "reason": "''"}, {"state": "'returned'", "reason": "'seed refusal'"}},

@@ -1493,7 +1493,7 @@ func parityStateOf(t *testing.T, stack *parityStack) parityState {
 }
 
 func parityInProcess(stack *parityStack) string {
-	return fmt.Sprintf("%+v\n%+v", &stack.rig.served.commitPulls, &stack.rig.served.branches)
+	return stack.rig.served.commitPulls.CacheState() + "\n" + stack.rig.served.branches.CacheState()
 }
 
 func parityStored(t *testing.T, database *store.Store) string {

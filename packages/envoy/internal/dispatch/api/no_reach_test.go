@@ -20,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -246,9 +247,11 @@ func readRepositoryFile(t *testing.T, root, path string) string {
 }
 
 func threeBadRequests(t *testing.T) {
+	broker := ciphertokentest.NewStubBroker(t)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		dashboardAssets: holdingSourceMap(storedSourceMapName),
 		ciStamps:        stampedCIStamps{},
+		brokerTokens:    stubBrokerTokens(t, broker),
 	})
 	rows := routesBeforeThisChild(t, false)
 
@@ -343,10 +346,22 @@ func threeBadRequests(t *testing.T) {
 	}
 	t.Logf("%d routes were probed with another project's identifier: %s", len(probed), strings.Join(probed, ", "))
 
+	reportIssue := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "TEST", "title": "Work of a bound caller", "spec": "A spec.\n"}, "alice")).Key
+	tour := &routeTour{handler: handler, brokerTokens: broker}
+	worker, launch, reported, receipt := seedBoundReportReads(t, tour, reportIssue, "session-no-reach-report")
+	const runRead = "GET /api/v2/issues/{key}/runs/{run}"
+	reportPaths := map[string]string{
+		runRead + "/launches/{number}": "/api/v2/issues/" + reportIssue + "/runs/" + launch + "/launches/1",
+		runRead + "/report":            "/api/v2/issues/" + reportIssue + "/runs/" + reported + "/report",
+		runRead + "/reports/{receipt}": "/api/v2/issues/" + reportIssue + "/runs/" + reported + "/reports/" + receipt.ID,
+	}
+
 	if _, err := served.horizon().Await(t.Context()); err != nil {
 		t.Fatalf("await an event horizon above the seeded events: %v", err)
 	}
 	queries := routeProbeQueries(owned)
+	queries[runRead+"/launches/{number}"] = "task=launch"
 	answered := 0
 	for _, route := range rows {
 		if route.Method != http.MethodGet {
@@ -354,10 +369,19 @@ func threeBadRequests(t *testing.T) {
 		}
 		name := route.Method + " " + route.Pattern
 		target := seededProbePath(route.Pattern, owned)
+		send := func(path string) *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, route.Method, path, nil, "alice")
+		}
+		if path, bound := reportPaths[name]; bound {
+			target = path
+			send = func(path string) *httptest.ResponseRecorder {
+				return tour.serve(worker.Broker.presenting(t, route.Method, path, worker.Token, nil))
+			}
+		}
 		if query, held := queries[name]; held {
 			target += "?" + query
 		}
-		plain := dispatchRequest(t, handler, route.Method, target, nil, "alice")
+		plain := send(target)
 		walk := undeclaredTraversal(route)
 		if bound, grows := growingReads[name]; grows && plain.Code < 400 {
 			held, readRows := bound(plain.Body.Bytes())
@@ -372,7 +396,7 @@ func threeBadRequests(t *testing.T) {
 		if _, held := queries[name]; held {
 			walkedTarget = target + "&" + walk
 		}
-		walked := dispatchRequest(t, handler, route.Method, walkedTarget, nil, "alice")
+		walked := send(walkedTarget)
 		if reason, exempt := routesNoSeedAnswers[name]; exempt {
 			if plain.Code < 400 {
 				t.Errorf("%s answers %d at %s, and routesNoSeedAnswers holds it as a route no seed answers (%s): take it off that list",
@@ -424,7 +448,6 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/agents/states":                                          "an Envoy listener (ENVOY_URL)",
 	"GET /api/v1/issues/{key}/handoffs/{phase}/latest":                   "a handoff",
 	"GET /api/v1/handoffs/{id}":                                          "a handoff",
-	"GET /api/v1/going/requests/{id}/stream":                             "a going request's answer run",
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}":                   "a session's own document",
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": "a session's own document",
 	"GET /api/v1/agents/{session_id}/stream/history":                     "a live session that answers its cursor through the agent stream relay (NATS)",

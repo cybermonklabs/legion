@@ -5,6 +5,7 @@ go_library(
     srcs = ["gitfs.go"],
     importpath = "github.com/sjawhar/envoy/internal/pgmigrate/gitfs",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/gitblob"],
 )
 
 go_test(

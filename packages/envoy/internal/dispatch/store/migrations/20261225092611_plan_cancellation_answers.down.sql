@@ -1,0 +1,1 @@
+drop table workflow_plan_cancellation_answers;

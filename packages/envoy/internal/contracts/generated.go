@@ -296,7 +296,7 @@ const GoingEventError = "error"
 // Dispatch too busy to finish its answer: its window ended so, or the quota's pacer, or a 429 the
 // model service answered that agentloop did not or could not wait out, left the call no time.
 // Generated from GOING_ERROR_ANSWER_DID_NOT_ARRIVE, GOING_ERROR_NO_MODEL_CONFIGURED,
-// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN and GOING_ERROR_SERVER_BUSY in
+// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN, GOING_ERROR_SERVER_BUSY and GOING_ERROR_SERVER_RESTARTED in
 // packages/contracts so the code the server writes and the wording the page keys on it cannot
 // drift apart.
 const GoingErrorAnswerDidNotArrive = "ANSWER_DID_NOT_ARRIVE"
@@ -304,6 +304,7 @@ const GoingErrorNoModelConfigured = "NO_MODEL_CONFIGURED"
 const GoingErrorAnswerFailed = "ANSWER_FAILED"
 const GoingErrorAnswerWithdrawn = "ANSWER_WITHDRAWN"
 const GoingErrorServerBusy = "SERVER_BUSY"
+const GoingErrorServerRestarted = "SERVER_RESTARTED"
 
 // GoingAnswerWordMax is the most words an answer carries, past which the stream cuts it and says
 // so. Generated from GOING_ANSWER_WORD_MAX in packages/contracts so the server's cut and the
@@ -336,7 +337,7 @@ const GoingWordsMax = 2000
 // none does: the run waits on the pacer, a read runs out of time, or the window is spent before
 // the next model call. Generated from GOING_RUN_MS in packages/contracts so the server's window
 // and the page's account of it cannot drift apart.
-const GoingRunWindow = 30000 * time.Millisecond
+const GoingRunWindow = 1200000 * time.Millisecond
 
 // GoingRequestTTL is how long a run is readable, from its POST, by its going_requests row's
 // created_at: then the sweep states the run's node gone and removes its rows, and the node, its
@@ -429,6 +430,9 @@ const PostHistoryPageLimit = 200
 // server's refusal and the dashboard's title fields cannot drift apart.
 const IssueTitleMax = 1000
 
+// ResultCarryReasonMax is the maximum number of Unicode characters in the reason for carrying a pass.
+const ResultCarryReasonMax = 300
+
 // PriorityIDMax is the longest priority id, in characters, that POST /api/v1/priorities writes:
 // the bound of an id the caller names and the length the id it derives from a title is cut to.
 // Generated from PRIORITY_ID_MAX in packages/contracts so the server's refusal and the server's
@@ -492,6 +496,7 @@ var DispatchEventTypes = []string{
 	"comment.edited",
 	"comment.reopened",
 	"comment.resolved",
+	"controller.feed",
 	"decision.kept",
 	"deploy.recorded",
 	"deploy.written",
@@ -541,6 +546,29 @@ var DispatchEventTypes = []string{
 	"user_agent_state.updated",
 	"user_state.updated",
 	"user_thread_state.updated",
+}
+
+// DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword
+// search keeps versions of: an issue's title or primary document, or the body of a comment, a
+// message or an ask. Generated from the text effect each type declares in EVENT_TYPE_MEMBERS in
+// packages/contracts. The keyword fill (internal/dispatch/textversions) has a rule for each of these
+// types and for no other.
+var DispatchTextEventTypes = []string{
+	"artifact.version",
+	"ask.answered",
+	"ask.edited",
+	"ask.opened",
+	"comment.answered",
+	"comment.created",
+	"comment.deleted",
+	"comment.edited",
+	"issue.closed",
+	"issue.created",
+	"issue.updated",
+	"message.answered",
+	"message.created",
+	"message.deleted",
+	"message.edited",
 }
 
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
@@ -844,6 +872,9 @@ const LiveSocketWebBuildParam = "web_build"
 const DispatchWebCapabilitiesHeader = "Dispatch-Web-Capabilities"
 const WebCapabilitiesParam = "web_capabilities"
 const WebCapabilityDocumentDelete = "document-delete"
+
+// WebCapabilitySendAtCommit opts a direct browser Send in to the pending attempt at commit.
+const WebCapabilitySendAtCommit = "send-at-commit"
 
 // DispatchTimingHeader opts a dashboard request in to browser timing. DispatchTimingIDHeader
 // returns the fresh ID the request's access-log line names as request_id.

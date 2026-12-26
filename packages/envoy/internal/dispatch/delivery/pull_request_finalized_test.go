@@ -212,6 +212,71 @@ func TestAPullRequestFinalizedEventNamesOnlyTheJoinedPullRequestAsProtected(t *t
 	}
 }
 
+func TestAPullRequestFinalizedEventStaysProtectedAtTheHeadOfAReleasePullRequest(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDefaultBranch(t, ctx, pool)
+	issue := seedHeadIssue(t, ctx, pool, 85)
+	broker := events.NewBroker()
+
+	promotion := attributedHeadRow(185, nil, sourceNone)
+	promotion.HeadSHA, promotion.HeadRef, promotion.BaseRef = finalizedMerge, "main", "release/1"
+	if err := UpsertPullRequestHead(ctx, pool, broker, promotion); err != nil {
+		t.Fatalf("record the open release pull request: %v", err)
+	}
+	merged := attributedHeadRow(184, &issue, sourceBranch)
+	merged.State, merged.MergeCommitSHA = "merged", finalizedMerge
+	if err := UpsertPullRequestHead(ctx, pool, broker, merged); err != nil {
+		t.Fatalf("record the merge into main: %v", err)
+	}
+
+	want := PullRequestFinalizedEventPayload{Repository: merged.Repo, Number: merged.Number,
+		Head: merged.HeadSHA, Merge: finalizedMerge, State: "merged", Base: "main", Protected: true}
+	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 1 || found[0] != want {
+		t.Fatalf("finalized events with an open release pull request at the merge commit = %+v, want one %+v", found, want)
+	}
+}
+
+func TestAPullRequestFinalizedEventStaysProtectedWithAMatchingHead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		ownHead bool
+	}{
+		{name: "own head", ownHead: true},
+		{name: "another repository"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedDefaultBranch(t, ctx, pool)
+			issue := seedHeadIssue(t, ctx, pool, 86)
+			broker := events.NewBroker()
+
+			merged := attributedHeadRow(186, &issue, sourceBranch)
+			merged.State, merged.MergeCommitSHA = "merged", finalizedMerge
+			if tc.ownHead {
+				merged.MergeCommitSHA = merged.HeadSHA
+			} else {
+				mirror := attributedHeadRow(187, nil, sourceNone)
+				mirror.Repo, mirror.HeadSHA = "acme/tools", merged.MergeCommitSHA
+				if err := UpsertPullRequestHead(ctx, pool, broker, mirror); err != nil {
+					t.Fatalf("record the matching pull request in another repository: %v", err)
+				}
+			}
+			if err := UpsertPullRequestHead(ctx, pool, broker, merged); err != nil {
+				t.Fatalf("record the merge into main: %v", err)
+			}
+
+			want := PullRequestFinalizedEventPayload{Repository: merged.Repo, Number: merged.Number,
+				Head: merged.HeadSHA, Merge: merged.MergeCommitSHA, State: "merged", Base: "main", Protected: true}
+			if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 1 || found[0] != want {
+				t.Fatalf("finalized events with a matching head = %+v, want one %+v", found, want)
+			}
+		})
+	}
+}
+
 func TestAPullRequestFinalizedEventReachesTheIssueAStoredPassMovesAMergedRowTo(t *testing.T) {
 	t.Parallel()
 	m := newEveryMove(t)

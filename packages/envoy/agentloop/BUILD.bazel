@@ -1,17 +1,23 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags harnesslive
+# gazelle:build_tags modellive
+
 go_library(
     name = "agentloop",
     srcs = [
         "agentloop.go",
+        "call.go",
         "convert.go",
         "decide.go",
         "doc.go",
         "partial.go",
         "refusal.go",
+        "requestprefix.go",
         "run.go",
         "sdks.go",
         "strict.go",
+        "toolchange.go",
         "tools.go",
         "transport.go",
     ],
@@ -35,17 +41,26 @@ go_test(
     size = "small",
     srcs = [
         "cache_test.go",
+        "call_test.go",
         "convert_test.go",
         "decide_test.go",
+        "gateway_live_test.go",
+        "gateway_test.go",
         "kinds_test.go",
         "partial_test.go",
+        "requestprefix_test.go",
         "run_test.go",
         "sdks_test.go",
         "standin_test.go",
         "strict_test.go",
+        "toolchange_test.go",
         "transport_test.go",
     ],
-    data = ["testdata/gateway-claude-opus-5-5-messages.sse"],
+    data = [
+        "testdata/gateway-claude-opus-5-5-messages.sse",
+        "testdata/gateway-claude-sonnet-5-5-tool-calls.sse",
+        "testdata/gateway-gpt-6-1-sol-tool-call.sse",
+    ],
     embed = [":agentloop"],
     deps = [
         "//packages/envoy/agentloop/anthropicsdk",

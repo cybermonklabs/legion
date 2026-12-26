@@ -1,0 +1,288 @@
+package delivery
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestRepositoryBranchRefreshWaitsForTheHeadFinalization(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	broker := events.NewBroker()
+	issue := seedHeadIssue(t, ctx, pool, 90)
+	head := attributedHeadRow(190, &issue, sourceBranch)
+	head.Repo = "Acme/Widgets"
+	head.State, head.MergeCommitSHA = "merged", finalizedMerge
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if _, err := upsertPullRequestHeadInTx(ctx, tx, broker, head); err != nil {
+		t.Fatal(err)
+	}
+	pid := int(tx.Conn().PgConn().PID())
+	observed := time.Now()
+	done := make(chan error, 1)
+	go func() {
+		done <- recordRepositoryBranch(ctx, pool, broker, "acme/widgets", "main", observed)
+	}()
+	testwait.Until(t, "the branch refresh to wait for the head writer's repository lock", func() (bool, bool) {
+		select {
+		case err := <-done:
+			t.Fatalf("the branch refresh finished before the head writer committed: %v", err)
+		default:
+		}
+		var blocked bool
+		if err := pool.QueryRow(ctx, `select exists (
+			select 1 from pg_locks l where l.locktype = 'advisory' and not l.granted
+				and $1::integer = any(pg_blocking_pids(l.pid)))`, pid).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		return blocked, blocked
+	})
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the branch refresh that waited for the head transaction", done); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordRepositoryBranch(ctx, pool, broker, head.Repo, "old-default", observed.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	var branch string
+	if err := pool.QueryRow(ctx, `select default_branch from repository_default_branches where repo = 'acme/widgets'`).Scan(&branch); err != nil {
+		t.Fatal(err)
+	}
+	if branch != "main" {
+		t.Fatalf("the older observation left branch %q, want main", branch)
+	}
+	found := finalizedPayloads(t, ctx, pool, issue)
+	if len(found) != 2 || found[0].Protected || !found[1].Protected || found[1].Repository != head.Repo {
+		t.Fatalf("the concurrent writes left %+v, want an unprotected event and one correction for %s", found, head.Repo)
+	}
+	t.Logf("the refresh waited behind the mixed-case head and appended one protected correction")
+}
+
+func TestRepositoryBranchRefreshCorrectsTwoLegacySpellingsOnce(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	broker := events.NewBroker()
+	issue := seedHeadIssue(t, ctx, pool, 91)
+	head := attributedHeadRow(191, &issue, sourceBranch)
+	head.State, head.MergeCommitSHA = "merged", finalizedMerge
+	if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
+		t.Fatal(err)
+	}
+	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 1 || found[0].Protected {
+		t.Fatalf("the initial merge left %+v, want one unprotected event", found)
+	}
+	tag, err := pool.Exec(ctx, `insert into pull_request_heads
+		(repo, number, head_sha, head_ref, base_ref, state, merge_commit_sha, issue_key, attribution_complete, attribution_source)
+		select 'Acme/Widgets', number, head_sha, head_ref, base_ref, state, merge_commit_sha, issue_key, attribution_complete, attribution_source
+		from pull_request_heads where repo = $1 and number = $2`, head.Repo, head.Number)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("add the second spelling of the attributed head: %v, %v", tag, err)
+	}
+	if err := recordRepositoryBranch(ctx, pool, broker, head.Repo, "main", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 2 || found[0].Protected || !found[1].Protected {
+		t.Fatalf("the refresh left %+v, want one correction for the pull request stored twice", found)
+	}
+}
+
+func TestRepositoryBranchRefreshSkipsFreshReadsAndRetriesStaleOnes(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo = "acme/widgets"
+	seedProjectRepository(t, ctx, pool, "BRANCH", "Branch metadata", repo)
+	fake := newFakeGitHub(t)
+	var reads atomic.Int32
+	fake.handle("GET /repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
+		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, repo)
+	})
+	client, broker := fake.newTestClient(), events.NewBroker()
+	pass := func(want int32) {
+		t.Helper()
+		if err := RefreshRepositoryBranches(ctx, pool, broker, client); err != nil {
+			t.Fatal(err)
+		}
+		if got := reads.Load(); got != want {
+			t.Errorf("repository metadata reads = %d, want %d", got, want)
+		}
+	}
+	pass(1)
+	if _, err := pool.Exec(ctx, `update repository_default_branches set read_at = now() - interval '59 minutes' where repo = $1`, repo); err != nil {
+		t.Fatal(err)
+	}
+	pass(1)
+	if _, err := pool.Exec(ctx, `update repository_default_branches set read_at = now() - interval '61 minutes' where repo = $1`, repo); err != nil {
+		t.Fatal(err)
+	}
+	pass(2)
+}
+
+func TestRepositoryBranchRefreshBacksOffARefusedRepository(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			const repo = "acme/widgets"
+			seedProjectRepository(t, ctx, pool, "BRANCH", "Branch metadata", repo)
+			fake := newFakeGitHub(t)
+			var reads atomic.Int32
+			var recovered atomic.Bool
+			fake.handle("GET /repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
+				reads.Add(1)
+				if recovered.Load() {
+					fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, repo)
+					return
+				}
+				w.WriteHeader(status)
+				fmt.Fprintf(w, `{"message":%q}`, http.StatusText(status))
+			})
+			client, broker := fake.newTestClient(), events.NewBroker()
+			for range 2 {
+				if err := RefreshRepositoryBranches(ctx, pool, broker, client); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := reads.Load(); got != 1 {
+				t.Errorf("repository metadata reads after HTTP %d = %d, want 1", status, got)
+			}
+			var recorded bool
+			if err := pool.QueryRow(ctx, `select exists (select from repository_default_branches where repo = $1)`, repo).Scan(&recorded); err != nil {
+				t.Fatal(err)
+			}
+			if recorded {
+				t.Errorf("GitHub HTTP %d left a default branch record for %s", status, repo)
+			}
+			recovered.Store(true)
+			if _, err := pool.Exec(ctx, `update repository_default_branch_read_retries
+				set retry_at = now() - interval '1 minute' where repo = $1`, repo); err != nil {
+				t.Fatal(err)
+			}
+			if err := RefreshRepositoryBranches(ctx, pool, broker, client); err != nil {
+				t.Fatal(err)
+			}
+			var branch string
+			if err := pool.QueryRow(ctx, `select default_branch from repository_default_branches where repo = $1`, repo).Scan(&branch); err != nil || branch != "main" || reads.Load() != 2 {
+				t.Fatalf("after retry expiry: branch=%q, reads=%d, err=%v, want main after exactly two reads", branch, reads.Load(), err)
+			}
+		})
+	}
+}
+
+func TestAMergeWindowDefaultBranchChangeCorrectsFinalization(t *testing.T) {
+	t.Parallel()
+	reconcile, _ := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx, pool := t.Context(), reconcile.pool
+	issue := seedHeadIssue(t, ctx, pool, 192)
+	broker := events.NewBroker()
+	reconcile.WithHeads(reconcile.attributor, broker)
+	const repo = "acme/widgets"
+	if _, err := pool.Exec(ctx, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'trunk', 'base', '{}', now() - interval '2 minutes')`, repo); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordRepositoryBranch(ctx, pool, broker, repo, "trunk", time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	head := attributedHeadRow(192, &issue, sourceBranch)
+	head.State, head.MergeCommitSHA = "merged", finalizedMerge
+	if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
+		t.Fatal(err)
+	}
+	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 1 || found[0].Protected {
+		t.Fatalf("before the window read the issue holds %+v, want one unprotected event", found)
+	}
+	if err := reconcile.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var branch string
+	if err := pool.QueryRow(ctx, `select default_branch from merge_window_repositories where repo = $1`, repo).Scan(&branch); err != nil || branch != "main" {
+		t.Fatalf("the window recorded branch %q, error %v, want main", branch, err)
+	}
+	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 2 || found[0].Protected || !found[1].Protected {
+		t.Fatalf("after the window read the issue holds %+v, want one unprotected event and one protected correction", found)
+	}
+}
+
+func TestFinalizationPrefersANewerWindowDefaultBranch(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 193)
+	broker := events.NewBroker()
+	const repo = "acme/widgets"
+	if err := recordRepositoryBranch(ctx, pool, broker, repo, "trunk", time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	seedDefaultBranch(t, ctx, pool)
+	head := attributedHeadRow(193, &issue, sourceBranch)
+	head.State, head.MergeCommitSHA = "merged", finalizedMerge
+	if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
+		t.Fatal(err)
+	}
+	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 1 || !found[0].Protected {
+		t.Fatalf("the newer window branch left %+v, want one protected event", found)
+	}
+	if err := recordRepositoryBranch(ctx, pool, broker, repo, "trunk", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 2 || !found[0].Protected || found[1].Protected {
+		t.Fatalf("refreshing the same stored branch left %+v, want the newer observation to add an unprotected correction", found)
+	}
+}
+
+func TestAResultsBranchReadRetriesAfterItsCorrectionRollsBack(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 194)
+	broker := events.NewBroker()
+	head := attributedHeadRow(194, &issue, sourceBranch)
+	head.State, head.MergeCommitSHA = "merged", finalizedMerge
+	if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeGitHub(t)
+	var reads atomic.Int32
+	fake.handle("GET /repos/"+head.Repo, func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
+		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, head.Repo)
+	})
+	client, branches := fake.newTestClient(), NewBranches(pool, broker)
+	refused := store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error {
+		return errors.New("refuse the correction's commit")
+	})
+	now := time.Now()
+	if branch, read := branches.DefaultBranchOf(refused, client, head.Repo, now); branch != "main" || read != RepositoryReadable {
+		t.Fatalf("GitHub answered %q, %v, want main and readable", branch, read)
+	}
+	var recorded bool
+	if err := pool.QueryRow(ctx, `select exists (select from repository_default_branches where repo = $1)`, head.Repo).Scan(&recorded); err != nil || recorded {
+		t.Fatalf("the failed correction left repository record=%t, err=%v", recorded, err)
+	}
+	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 1 || found[0].Protected {
+		t.Fatalf("the failed correction left %+v, want the original unprotected event", found)
+	}
+	if branch, read := branches.DefaultBranchOf(ctx, client, head.Repo, now); branch != "main" || read != RepositoryReadable || reads.Load() != 2 {
+		t.Fatalf("the next writer read answered %q, %v after %d GitHub reads, want main from a second read", branch, read, reads.Load())
+	}
+	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 2 || found[0].Protected || !found[1].Protected {
+		t.Fatalf("the retry left %+v, want one protected correction after the original event", found)
+	}
+}

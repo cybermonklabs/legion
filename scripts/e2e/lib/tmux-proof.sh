@@ -439,7 +439,7 @@ task_pull() {
 
 plan_refusal() {
   claim_session_text "$1" architect 2>/dev/null |
-    jq -R -c 'fromjson? | select(.type == "message" and .message.role == "toolResult") | .message.content[]? | .text? // empty | select(test("PLAN_REFUSED"))' 2>/dev/null |
+    jq -R -c 'fromjson? | objects | select(.type == "message" and .message.role == "toolResult") | .message.content[]? | .text? // empty | select(test("PLAN_REFUSED"))' 2>/dev/null |
     sort -u || true
 }
 
@@ -549,7 +549,7 @@ issue_done() { dispatch_get "issues/$1" | jq -e '.status == "done"' >/dev/null |
 
 
 every_launch_endpoint_checked() {
-  [ -n "$(jq -R -r 'fromjson? | select(.msg == "supervise: launched") | .incarnation' "$evidence/logs/daemon.log")" ] ||
+  [ -n "$(jq -R -r 'fromjson? | objects | select(.msg == "supervise: launched") | .incarnation' "$evidence/logs/daemon.log")" ] ||
     fail "the daemon's log names no launch, so the watcher's record proves nothing"
   timeout_hook=report_unchecked_launches
   until_true 60 "every launched pane to be endpoint-checked" no_unchecked_launches
