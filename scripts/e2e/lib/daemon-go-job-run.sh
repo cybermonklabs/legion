@@ -406,10 +406,10 @@ daemon_go_script_step() {
     receipts=$scratch/script-receipts/step-$n.txt
     { mkdir -p "$step_tmp" "${receipts%/*}" && : >"$receipts"; } || return 3
     set +e
-    env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL -u BROKER_TEST_DATABASE_URL -u DISPATCH_PG_STAT_DATABASE_URL \
+    DATABASE_URL="${database_server%/*}/$database?sslmode=disable" \
+      env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL -u BROKER_TEST_DATABASE_URL -u DISPATCH_PG_STAT_DATABASE_URL \
       -u LEGION_TEST_PG_DSN -u LEGION_E2E_PG_DSN -u LEGION_TEST_NATS_URL -u LEGION_TEST_NATS_MONITOR_URL -u JOB_NATS_SERVER \
-      PATH="$path" TMPDIR="$step_tmp" GOTOOLCHAIN=local LEGION_E2E_CASE_RECEIPTS="$receipts" \
-      DATABASE_URL="${database_server%/*}/$database?sslmode=disable" "$@" \
+      PATH="$path" TMPDIR="$step_tmp" GOTOOLCHAIN=local LEGION_E2E_CASE_RECEIPTS="$receipts" "$@" \
       bash "$script" </dev/null 2>&1 | tee -a "$logged"
     statuses=("${PIPESTATUS[@]}")
     set -e

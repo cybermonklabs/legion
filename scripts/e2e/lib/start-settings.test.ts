@@ -332,6 +332,19 @@ const nodes = (node: ShellNode | undefined, key: string): ShellNode[] =>
 const child = (node: ShellNode | undefined, key: string): ShellNode | undefined =>
   node?.[key] as ShellNode | undefined;
 const value = (node: ShellNode | undefined): string => (node?.Value as string | undefined) ?? "";
+/** What `read` answers for a syntax node, kept with the node: no reader changes a tree, and
+ *  readWrites asks for the same readings of every word again in each of its rounds. */
+function once<T>(read: (node: ShellNode) => T): (node: ShellNode) => T {
+  const known = new WeakMap<ShellNode, { answer: T }>();
+  return (node) => {
+    let kept = known.get(node);
+    if (kept === undefined) {
+      kept = { answer: read(node) };
+      known.set(node, kept);
+    }
+    return kept.answer;
+  };
+}
 const lineOf = (node: ShellNode): number => (child(node, "Pos")?.Line as number | undefined) ?? 0;
 const sourceOf = (text: Buffer, node: ShellNode): string =>
   text
@@ -536,8 +549,13 @@ function ansiC(text: string): string {
 }
 
 /** The tokens of `word` before expansion. */
-function tokens(word: ShellNode, quoted = false): Token[] {
-  return nodes(word, "Parts").flatMap((part): Token[] => {
+function tokens(word: ShellNode, quoted = false): readonly Token[] {
+  return quoted ? quotedTokens(word) : plainTokens(word);
+}
+const plainTokens = once((word) => readTokens(word, false));
+const quotedTokens = once((word) => readTokens(word, true));
+function readTokens(word: ShellNode, quoted: boolean): readonly Token[] {
+  return nodes(word, "Parts").flatMap((part): readonly Token[] => {
     if (part.Type === "Lit") {
       const raw = value(part);
       const found: Token[] = [];
@@ -632,11 +650,19 @@ function holdsEquals(word: ShellNode): boolean {
 /** The texts a word can make, as bash makes them: each `${x…word}` as the variable or as its
  *  word, and each brace expansion expanded. Undefined past mostTexts. A word that holds no `=`
  *  (holdsEquals) is its one unexpanded text, as it gives no setting in any text. */
-function texts(word: ShellNode, quoted = false): Token[][] | undefined {
+function texts(word: ShellNode, quoted = false): readonly (readonly Token[])[] | undefined {
+  return quoted ? quotedTexts(word) : plainTexts(word);
+}
+const plainTexts = once((word) => readTexts(word, false));
+const quotedTexts = once((word) => readTexts(word, true));
+function readTexts(
+  word: ShellNode,
+  quoted: boolean
+): readonly (readonly Token[])[] | undefined {
   if (!holdsEquals(word)) return [tokens(word, quoted)];
   let made: Token[][] = [[]];
   for (const token of tokens(word, quoted)) {
-    let options: Token[][] = [[token]];
+    let options: (readonly Token[])[] = [[token]];
     const alternate =
       "expansion" in token ? child(child(token.expansion, "Exp"), "Word") : undefined;
     if (alternate !== undefined) {
@@ -657,12 +683,14 @@ function texts(word: ShellNode, quoted = false): Token[][] | undefined {
 
 /** The literal text of a word that holds no expansion, or undefined. */
 function literalWord(word: ShellNode | undefined): string | undefined {
-  if (word === undefined) return undefined;
+  return word === undefined ? undefined : literalText(word);
+}
+const literalText = once((word): string | undefined => {
   const found = tokens(word);
   return found.every((token) => "char" in token)
     ? found.map((token) => ("char" in token ? token.char : "")).join("")
     : undefined;
-}
+});
 
 const identifierChar = (token: Token | undefined): boolean =>
   token !== undefined && "char" in token && /[A-Za-z0-9_]/.test(token.char);
@@ -841,6 +869,8 @@ interface Reading {
    *  command: a function named there may run with arguments the reader does not see. */
   mentioned: Set<string>;
   refused: Map<string, string[]>;
+  /** The cleared writes (clearedWrites) whose word the reader met and would else have carried. */
+  cleared: Set<string>;
 }
 
 /** The shapes of `array` as `scope` reads it (Reading.shapes); none for an array the reader sees
@@ -1151,28 +1181,39 @@ function readWord(
   return result;
 }
 
-/** A word as a value: what readWord finds, as one taint. */
+/** A word as a value: what readWord finds, as one taint. A word the doc's list of cleared writes
+ *  names gives no setting of its own text, whether its name is written or built from a variable;
+ *  what a variable or a substitution brings it stays. */
 function taintOfWord(reading: Reading, unit: Unit, word: ShellNode, scope: string): Taint {
   const read = readWord(reading, unit, word, scope, true);
+  let { found, unread } = read;
+  if (found.some(({ through }) => through === undefined) || unread.some(({ whole }) => whole)) {
+    const site = `${unit.file}: ${sourceOf(unit.text, word)}`;
+    if (clearedWrites().has(site)) {
+      reading.cleared.add(site);
+      found = found.filter(({ through }) => through !== undefined);
+      unread = unread.filter(({ whole }) => !whole);
+    }
+  }
   return {
-    names: new Set(read.found.map(({ name }) => name)),
+    names: new Set(found.map(({ name }) => name)),
     cased: new Set(read.cased),
     tails: new Set(read.tails),
-    unread: new Set(read.unread.flatMap(({ text, from }) => from ?? [text])),
+    unread: new Set(unread.flatMap(({ text, from }) => from ?? [text])),
     runs: read.runs,
   };
 }
 
 /** Each expansion of a word, those in quotes and in a `${x…word}`'s word included, but not those
  *  in the commands of a substitution, which are words of their own. */
-function expansionsIn(word: ShellNode): ShellNode[] {
-  return nodes(word, "Parts").flatMap((part): ShellNode[] => {
+const expansionsIn = once((word): readonly ShellNode[] =>
+  nodes(word, "Parts").flatMap((part): readonly ShellNode[] => {
     if (part.Type === "Lit" || part.Type === "SglQuoted") return [];
     if (part.Type === "DblQuoted") return expansionsIn(part);
     const alternate = child(child(part, "Exp"), "Word");
     return [part, ...(alternate === undefined ? [] : expansionsIn(alternate))];
-  });
-}
+  })
+);
 
 /** Every word of the simple commands and assignments under `node`. */
 function wordsOf(node: ShellNode): ShellNode[] {
@@ -1812,6 +1853,7 @@ function readWrites(units: readonly Unit[]): Reading {
     moved: new Set(),
     mentioned: new Set(),
     refused: new Map(),
+    cleared: new Set(),
   };
   for (const unit of units) {
     const commandWords = new Set<ShellNode>();
@@ -2004,6 +2046,7 @@ function unreadable(tree: string = repoRoot): string[] {
 /** The reading of every simple command of every scanned file, and of every command string one
  *  runs, at its file and line, with the writes the reader refuses; kept per tree. */
 const commandReadings = new Map<string, { at: string; reading: CommandReading }[]>();
+const clearedIn = new Map<string, ReadonlySet<string>>();
 function scannedCommands(tree: string): { at: string; reading: CommandReading }[] {
   const known = commandReadings.get(tree);
   if (known !== undefined) return known;
@@ -2027,6 +2070,7 @@ function scannedCommands(tree: string): { at: string; reading: CommandReading }[
       });
     });
   commandReadings.set(tree, found);
+  clearedIn.set(tree, reading.cleared);
   return found;
 }
 
@@ -2063,16 +2107,40 @@ function secretSettingsFound(tree: string = repoRoot): string[] {
  *  credential, each a table row `| \`file:line\` | \`FINDING\` | reason |`. */
 const noCredentialHeading = "Secret-named settings whose value is no credential";
 
-/** The doc's no-credential list, as `file:line: FINDING`. */
-function noCredentialSettings(): string[] {
+/** The section of the doc under `heading`. */
+function docSection(heading: string): string {
   const doc = readFileSync(
     join(repoRoot, "scripts", "e2e", "docs", "lib", "source-scan.md"),
     "utf8"
   );
-  const section = doc.split(/^### /m).find((part) => part.startsWith(noCredentialHeading)) ?? "";
+  return doc.split(/^### /m).find((part) => part.startsWith(heading)) ?? "";
+}
+
+/** The doc's no-credential list, as `file:line: FINDING`. */
+function noCredentialSettings(): string[] {
   return [
-    ...section.matchAll(/^\| `([^`]+:\d+)` \| `([A-Z_][A-Z0-9_]*(?: \(through [^`]+\))?)` \| \S/gm),
+    ...docSection(noCredentialHeading).matchAll(/^\| `([^`]+:\d+)` \| `([A-Z_][A-Z0-9_]*(?: \(through [^`]+\))?)` \| \S/gm),
   ].map(([, at, finding]) => `${at}: ${finding}`);
+}
+
+/** The heading of the doc's list of written words whose setting holds no credential. */
+const clearedHeading = "Written settings that hold no credential";
+
+/** The doc's cleared writes, as `file: WORD`: one word of one file, as the script writes it. */
+let cleared: ReadonlySet<string> | undefined;
+function clearedWrites(): ReadonlySet<string> {
+  cleared ??= new Set(
+    [...docSection(clearedHeading).matchAll(/^\| `([^`]+):\d+` \| `([^`]+)` \| \S/gm)].map(
+      ([, file, word]) => `${file}: ${word}`
+    )
+  );
+  return cleared;
+}
+
+/** Each cleared write that `tree` does not hold where the doc says it stands. */
+function clearedWritesNotMet(tree: string = repoRoot): string[] {
+  scannedCommands(tree);
+  return [...clearedWrites()].filter((site) => !clearedIn.get(tree)?.has(site));
 }
 
 /** Each of `entries` without its line, sorted: `file:line: rest` becomes `file:: rest`, every
@@ -2200,6 +2268,45 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     const listed = noCredentialSettings();
     expect(listed.length).toBeGreaterThan(0);
     expect(withoutLines(secretSettingsFound())).toEqual(withoutLines(listed));
+  });
+
+  test("every cleared write of the doc stands where the doc says", () => {
+    expect(clearedWrites().size).toBeGreaterThan(0);
+    expect(clearedWritesNotMet()).toEqual([]);
+  });
+
+  test("control: a cleared write clears its own word in its own file, and nothing else", () => {
+    const file = "scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh";
+    const elsewhere = "scripts/e2e/lib/elsewhere.sh";
+    const listed = '"DATABASE_URL=$base"';
+    const read = (path: string, word: string, ...before: string[]) => {
+      let answer: { found: string[]; met: boolean } | undefined;
+      const text = [...before, 'take() { env "$@"; }', `take ${word}`].join("\n");
+      inTree([{ path, text }], (tree) => {
+        answer = {
+          found: secretSettingsFound(tree).sort(),
+          met: !clearedWritesNotMet(tree).includes(`${file}: ${listed}`),
+        };
+      });
+      return answer;
+    };
+    expect(read(file, listed)).toEqual({ found: [`${file}:3: DATABASE_URL`], met: true });
+    expect(read(elsewhere, listed)).toEqual({
+      found: [`${elsewhere}:2: DATABASE_URL (through $@)`, `${elsewhere}:3: DATABASE_URL`],
+      met: false,
+    });
+    expect(read(file, '"DATABASE_URL=$database_url"')).toEqual({
+      found: [`${file}:2: DATABASE_URL (through $@)`, `${file}:3: DATABASE_URL`],
+      met: false,
+    });
+    expect(read(file, listed, 'base="TOKEN=$t"')).toEqual({
+      found: [
+        `${file}:3: TOKEN (through $@)`,
+        `${file}:4: DATABASE_URL`,
+        `${file}:4: TOKEN (through $base)`,
+      ],
+      met: true,
+    });
   });
 
   // Each refusal is a named exception with a checked reason: either no secret-named setting

@@ -23,7 +23,7 @@ The header of `lib/source-scan.ts` lists each rule.
 The scan uses that executable without fetching from the network.
 An invalid path fails the scan.
 
-Without `LEGION_TEST_SHFMT`, the scan fetches `shfmt` through `.github/scripts/fetch-ci-tool.sh`.
+Without `LEGION_TEST_SHFMT`, the scan fetches `shfmt` through `scripts/fetch-ci-tool.sh`.
 The `shfmt` row of `.github/ci-tools.yaml` (`shfmt-aarch64` on arm64) pins the release and its SHA-256 digest.
 The fetch needs `curl`, `python3`, and the GitHub release or its registry mirror.
 A failed fetch fails the scan.
@@ -162,10 +162,26 @@ The row that asks for no finding matches this table by file and finding, not by 
 | Site | Name | Why the value is no credential |
 | --- | --- | --- |
 | `scripts/e2e/lib/tmux-deployment.sh:209` | `GH_TOKEN (through $run_gh)` | The word is wrapper-script text (`GH_TOKEN="$<var>" exec gh "$@"`), not a token: `run_gh` (`:207`) holds that text, which `single_quoted` quotes for `:209`'s bare `printf`. |
+| `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh:36` | `DATABASE_URL` | The value is `$base`, a fixed commit id (`:11`), in `--build-dispatch NAME=COMMIT`; the test expects the client to refuse that name. |
 | `scripts/e2e/pack-memory-probe.sh:476` | `JJ_RANDOMNESS_SEED (through $label)` | `measure` shifts its arguments, so the reader reads them together and `label` carries the seed too; callers give `measure` fixed test randomness seeds, not credentials. |
 | `scripts/e2e/pack-memory-probe.sh:476` | `JJ_RANDOMNESS_SEED (through $@)` | `measure` gives its arguments to `python3 "$peak"`; its callers supply fixed test randomness seeds. |
 | `scripts/e2e/pack-memory-probe.sh:1512` | `JJ_RANDOMNESS_SEED` | `$((300 + n))`, where `n` counts the provision steps from `0` (`:1481`, `:1503`). |
 | `scripts/e2e/lib/pane-user-box.sh:276` | `LEGION_E2E_PG_DSN` | The value is `postgres://<daemon user>@127.0.0.1:5432/<daemon user>`, the loopback address of the cluster that `pane_user_box_provision` makes in its throwaway container, with a user and a database and no password; the daemon's password is only in that user's `~/.pgpass` (`:234`), and `pane_user_box_become_the_daemon_user` passes the URL through `sudo … env`, whose arguments carry a name across sudo's environment reset. |
+
+### Written settings that hold no credential
+
+All scanned files share one variable namespace, so a setting that one call gives a common helper would reach every script that uses the same argument names.
+Each word below names a secret, or builds a name that could be one, and holds no credential, so the reader carries no setting of its text.
+An entry clears that whole word in that file, as the script writes it, and nothing that a variable or a substitution brings to it.
+The row fails when a listed word no longer stands in its file.
+The line helps a reader find the word, and the row does not check it.
+
+| Site | Word | Why the word holds no credential |
+| --- | --- | --- |
+| `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh:36` | `"DATABASE_URL=$base"` | `base` is a fixed commit id (`:11`), the value of `--build-dispatch NAME=COMMIT`; the test expects the client to refuse that name. |
+| `scripts/e2e/lib/daemon-go-job-run.sh:583` | `"$build_name=$scratch/build-dispatch/bin/$build_name"` | The path of a program the Job built, under the name that `--build-dispatch` gave it; the client refuses the names the runner sets, `DATABASE_URL` among them. |
+| `scripts/e2e/lib/daemon-go-job-script-runner-steps.test.sh:75` | `"$name=x"` | The value is `x`; the test expects the client to refuse each name. |
+| `scripts/e2e/lib/daemon-go-job-script-step.test.sh:174` | `'^DATABASE_URL='` | A search pattern that `named` gives `grep` to read a step's log. |
 
 ## The line reader
 
