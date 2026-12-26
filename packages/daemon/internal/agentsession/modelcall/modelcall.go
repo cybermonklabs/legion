@@ -12,8 +12,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/agentloop"
-	// A definition's providers speak anthropic-messages and openai-responses, whose SDKs this
-	// registers (agentloop/doc.go).
 	_ "github.com/sjawhar/envoy/agentloop/protocols"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -44,14 +42,9 @@ type Request struct {
 	// MaxOutputTokens caps the combined answer and thinking allowance when the caller
 	// must leave room in a fixed-size context (for example a compaction summary).
 	MaxOutputTokens int
-	// Time bounds each attempt, its one retry included.
-	Time time.Duration
-	// OnText is given the reply's prose as it streams, for the co-located mode's clients. An
-	// attempt that fails after streaming text is recorded with no items.
-	OnText func(delta string) error
-	// OnWait is given each wait the call makes itself on a rate limit, until the time it calls
-	// again.
-	OnWait func(until time.Time)
+	Time            time.Duration
+	OnText          func(delta string) error
+	OnWait          func(until time.Time)
 }
 
 // Route is one model a call may try: the route the definition resolved to, the agentloop model
@@ -191,10 +184,8 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
 		if window > 0 {
 			switch {
 			case imagesChanged && size > window:
-				// Omitting images can make an otherwise oversized request sendable.
 				size = RequestTokens(req, route.Model.Endpoint.Kind)
 			case i > 0 && images > 0:
-				// The fallback's image cost can raise the estimate, but not erase measured usage.
 				size = max(size, RequestTokens(req, route.Model.Endpoint.Kind))
 			}
 		}
@@ -340,11 +331,8 @@ func outputBudget(route Route, req Request) int {
 	return output
 }
 
-// overflowWords are the ways providers phrase a context-window overflow in a 400, as the model
-// SDK's own fallback decider reads them (ai-sdk fallback.contextLengthSignal).
 var overflowWords = regexp.MustCompile(`(?i)context (length|window)|maximum context|too many tokens|prompt is too long`)
 
-// code maps an attempt that brought no reply to its turn code.
 func code(ctx context.Context, a Attempt) event.TurnCode {
 	if ctx.Err() != nil || errors.Is(a.Err, context.Canceled) {
 		return event.CodeCancelled

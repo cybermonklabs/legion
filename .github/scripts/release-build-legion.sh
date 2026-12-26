@@ -1,39 +1,28 @@
 #!/usr/bin/env bash
-# One archive per target in .github/go-release-targets.json, holding legion, legiond,
-# legion-harness, legion-toolwrap and their THIRD_PARTY_NOTICES in assets/legion-<os>-<arch>.tar.gz.
 #
-# The inspection modes use the build's environment. The build reads its targets from
-# release-push.sh legion-targets, beside this script:
 #
 #   .github/scripts/release-build-legion.sh
 #   .github/scripts/release-build-legion.sh list <os>/<arch> <go list flag>...
-#   .github/scripts/release-build-legion.sh listd <os>/<arch> <go list flag>...
 #   .github/scripts/release-build-legion.sh env <os>/<arch> <go env argument>...
 #   .github/scripts/release-build-legion.sh modules <os>/<arch>
 #   .github/scripts/release-build-legion.sh link <os>/<arch>
-#   .github/scripts/release-build-legion.sh linkd <os>/<arch>
 #
 # No argument: the build. It reads six variables of the step's environment: $VERSION, the
 # version this run releases, $PI_LEGION_VERSION and $PI_ENVOY_VERSION, the plugin pair this
 # binary links, and $LEGION_CONTRACT_ORDER, the stamp of this commit's contract entries in main's
 # merge order (scripts/daemon-contract-order.sh --stamp), which the step's `env:` carries from the
 # version, plugin_versions and contract_order steps, and $GITHUB_SHA and $GITHUB_WORKSPACE, which
-# the runner sets. It reads the targets and writes out/ and assets/ of the checkout.
 #
 # The stamp is linked in as api.contractOrder, from which the daemon numbers each entry by its
 # rank, so a released daemon gives each entry the number every older build of main gave it. The
 # build refuses to start without one, before it reads the targets: an unstamped binary numbers its
 # entries by id instead, and the stamp of a commit of no entry is `v1:`, never an empty value.
 #
-# list and listd: `go list <go list flag>...` for legion and its companions, or for legiond,
-# respectively, in packages/daemon with the selected target's build environment.
-# link and linkd: build legion or legiond, respectively, into /dev/null with placeholder -X values.
 # env: `go env <go env argument>...` in packages/daemon with that environment, such as GOWORK, the
 # go.work that target's build reads.
 # modules: `go list -m` in packages/daemon with that environment, the go.mod of each main module:
 # in workspace mode each module the go.work uses, whose require lines all feed the one version
 # selection the binary is built with, whether or not a package of it is linked.
-# The modes read none of the build's six variables, $LEGION_CONTRACT_ORDER among them.
 #
 # Run from the repository root.
 # CI runs the build in release.yaml's legion_build job, at the step "Build legion".

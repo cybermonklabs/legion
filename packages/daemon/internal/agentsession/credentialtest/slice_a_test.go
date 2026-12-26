@@ -18,8 +18,6 @@ func TestToolUserCannotReadRunCredentials(t *testing.T) {
 const credentialFixtureOverride = "LEGION_HARNESS_CREDENTIAL_FIXTURES"
 
 func credentialFixtureSource() string {
-	// The service runner appends its declared environment after the audit
-	// control exports its override. Keep the clean runfile on a separate key.
 	return cmp.Or(os.Getenv(credentialFixtureOverride), os.Getenv("LEGION_HARNESS_E2E_DEFAULT_CREDENTIAL_FIXTURES"))
 }
 

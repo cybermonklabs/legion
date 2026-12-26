@@ -64,7 +64,6 @@ func Run(t *testing.T, guest string, files []File, env ...string) {
 			Files: dst,
 			HostConfigModifier: func(cfg *container.HostConfig) {
 				cfg.NetworkMode = "host"
-				// The end-to-end scenario runs both deployment modes at once.
 				cfg.Resources.NanoCPUs = 2_000_000_000
 				cfg.Resources.Memory = 2 << 30
 			},
@@ -89,7 +88,6 @@ func Run(t *testing.T, guest string, files []File, env ...string) {
 	args := append([]string{"env", "-i", "PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=/root", "LEGION_TEST_TOOL_USER=" + toolUser}, env...)
 	args = append(args, executable, "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.v", "-test.count=1", "-test.timeout=5m", "-test.paniconexit0")
 	code, out = run(t, ctx, ctr, args, tcexec.WithWorkingDir(GuestDir))
-	// The audit control runner checks the guest's original failure message.
 	if _, err := os.Stdout.Write(out); err != nil {
 		t.Fatalf("print the credential scenario output: %v", err)
 	}
@@ -106,8 +104,6 @@ func containerFile(t *testing.T, source, guestPath string, mode int64) testconta
 	if !filepath.IsAbs(source) {
 		source = filepath.Join(os.Getenv("TEST_SRCDIR"), source)
 	}
-	// Bazel's runfiles are symlinks. Send the underlying bytes, not a link to
-	// a path that exists only on the runner.
 	path, err := filepath.EvalSymlinks(source)
 	if err != nil {
 		t.Fatalf("resolve input for %s: %v", guestPath, err)

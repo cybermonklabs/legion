@@ -86,7 +86,6 @@ const KillBound = 5 * time.Second
 // is how the executor's Kill reaches it. It writes nothing to out after the release: toolwrap
 // outlives the executor that reads it. The answer is toolwrap's exit status.
 func Main(in io.Reader, out io.Writer) int {
-	// Catch and discard these signals rather than ignoring them across the child's exec.
 	caught := make(chan os.Signal, 1)
 	signal.Notify(caught, syscall.SIGPIPE, syscall.SIGHUP, syscall.SIGINT)
 	defer func() {
@@ -152,7 +151,6 @@ func readSpec(lines *bufio.Reader) (*Spec, error) {
 	return &spec, nil
 }
 
-// wrapped is one tool process under toolwrap.
 type wrapped struct {
 	spec       *Spec
 	cmd        *exec.Cmd
@@ -164,7 +162,6 @@ type wrapped struct {
 	directoryFallback bool
 }
 
-// startHeld starts the held child and writes the starting record that names its process group.
 func startHeld(spec *Spec) (*wrapped, error) {
 	if err := adoptToolChildren(); err != nil {
 		return nil, fmt.Errorf("toolwrap: become the tool group's reaper: %w", err)
@@ -336,9 +333,6 @@ func startWithDirectoryHandshake(dir string, fork func(string, *os.File) (*exec.
 	return cmd, nil
 }
 
-// abort ends a tool that never got the go line: closing the gate makes its read fail.
-// The record stays, exited as not started, so a call some driver was told is live gets the
-// outcome that its tool never ran; an executor whose own fenced write failed removes the record.
 func (w *wrapped) abort() {
 	_ = w.gate.Close()
 	_ = w.cmd.Wait()
@@ -349,8 +343,6 @@ func (w *wrapped) abort() {
 	}
 }
 
-// release makes the record running, then opens the gate. In that order, a record still starting
-// always means a tool that has not run; a record that cannot be written leaves the gate closed.
 func (w *wrapped) release() error {
 	w.rec.State = StateRunning
 	if w.spec.Deadline > 0 {

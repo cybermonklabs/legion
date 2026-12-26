@@ -21,18 +21,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
 
-// conn is the ACP agent of one client connection: the sessions it streams, each with the stream
-// that carries the session's events to the client.
 type conn struct {
-	g *Gateway
-	// id names the connection in the delivery id a request that names none gets (deliveryReader).
-	id      uuid.UUID
-	callers []tokenCaller
-	// side is the connection's client side; ready closes once it is set.
-	side  *acp.AgentSideConnection
-	ready chan struct{}
-	// ctx ends when the connection does. A prompt waits for its turn on it rather than on its own
-	// request's context, which session/cancel ends before the turn has ended.
+	g         *Gateway
+	id        uuid.UUID
+	callers   []tokenCaller
+	side      *acp.AgentSideConnection
+	ready     chan struct{}
 	ctx       context.Context
 	cancel    context.CancelCauseFunc
 	liveBytes atomic.Int64 // live update charges across all this client's sessions
@@ -42,29 +36,20 @@ type conn struct {
 	// ended is each session whose stream sent its end and retired: the end the stream sent was
 	// the last, so a prompt that waits on the session reads the log for its answer (waitTurn)
 	// rather than stream the session's events to the client again.
-	ended map[uuid.UUID]bool
-	// mine holds the delivery ids of the inputs this connection sent, oldest first: the client
-	// shows those itself, so its streams do not send them back.
-	mine []string
-	// actor is set at most once: by stdio configuration or the first successful authenticate.
-	actor  event.Actor
-	legion bool
-	// arrivals counts the prompt and cancel lines the connection read, in the order it read them;
-	// uncommitted holds, by session id, the prompts read whose input has not committed yet, by
-	// arrival (ordered); promptIDs finds one of them by its JSON-RPC id (responseWatch).
+	ended       map[uuid.UUID]bool
+	mine        []string
+	actor       event.Actor
+	legion      bool
 	arrivals    int64
 	uncommitted map[string]map[int64]*pendingPrompt
 	promptIDs   map[string]promptRef
 }
 
-// pendingPrompt is a prompt read whose input has not committed: done closes when it has, or when
-// it never will.
 type pendingPrompt struct {
 	done chan struct{}
 	id   string
 }
 
-// promptRef names a pending prompt: its session and its arrival.
 type promptRef struct {
 	sid     string
 	arrival int64
@@ -84,13 +69,11 @@ func newConn(ctx context.Context, g *Gateway, callers []tokenCaller, actor event
 	}
 }
 
-// client is the connection's client side, once ServeStdio has made it.
 func (c *conn) client() *acp.AgentSideConnection {
 	<-c.ready
 	return c.side
 }
 
-// ownDeliveries is how many of its own delivery ids a connection remembers.
 const ownDeliveries = 256
 
 func (c *conn) own(deliveryID string) {
@@ -117,24 +100,10 @@ func (c *conn) optedIn() bool {
 	return c.legion
 }
 
-// arrivalKey is the _meta key under which deliveryReader hands a prompt or cancel its arrival on
-// the connection. It never leaves the process: the reader sets it on every such line, over any
-// value the client sent.
 const arrivalKey = "dev.theorem.legion.gateway/arrival"
 
-// promptCommitWait bounds how long a cancel waits for the inputs of the prompts that arrived before
-// it to commit. Every prompt the SDK answers is cleared at once (responded), so the bound holds
-// only for a prompt that gets no answer at all.
 const promptCommitWait = 10 * time.Second
 
-// arrive records a prompt or cancel line for session sid as the reader reads it, and answers its
-// arrival. A prompt, of JSON-RPC id id, stays uncommitted until its handler calls committed or the
-// SDK answers it (responded).
-//
-// The SDK runs each request on a goroutine of its own and notifications on another queue, so a
-// session/cancel sent right after a session/prompt can reach the log before the prompt's input,
-// and cancel no turn. A prompt is the one input whose answer does not tell the client that it
-// committed, so a client cannot wait for that; the cancel waits instead (awaitPrompts).
 func (c *conn) arrive(method, sid, id string) int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -151,16 +120,12 @@ func (c *conn) arrive(method, sid, id string) int64 {
 	return c.arrivals
 }
 
-// committed says the prompt of arrival for sid has committed its input, or never will.
 func (c *conn) committed(sid string, arrival int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.clearLocked(sid, arrival)
 }
 
-// responded says the SDK answered the request of JSON-RPC id id. The answer to a prompt comes
-// after its handler returned, or instead of the handler, when the SDK refused the request before
-// it, so either way the prompt commits nothing more.
 func (c *conn) responded(id string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -169,7 +134,6 @@ func (c *conn) responded(id string) {
 	}
 }
 
-// pendingPrompts says whether any prompt read has not committed.
 func (c *conn) pendingPrompts() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -191,8 +155,6 @@ func (c *conn) clearLocked(sid string, arrival int64) {
 	}
 }
 
-// awaitPrompts waits until each prompt for sid that arrived before arrival has committed its input,
-// for at most promptCommitWait.
 func (c *conn) awaitPrompts(ctx context.Context, sid string, arrival int64) {
 	c.mu.Lock()
 	var earlier []chan struct{}
@@ -219,7 +181,6 @@ func (c *conn) awaitPrompts(ctx context.Context, sid string, arrival int64) {
 	}
 }
 
-// arrivalOf reads the arrival deliveryReader gave a line, 0 for none.
 func arrivalOf(meta acp.Meta) int64 {
 	var arrival int64
 	if raw, ok := meta[arrivalKey]; ok {
@@ -283,8 +244,6 @@ func (c *conn) reserveLive(bytes int64) bool {
 
 func (c *conn) releaseLive(bytes int64) { c.liveBytes.Add(-bytes) }
 
-// The stream sends live events for sid without another authorization check. Open it only after
-// creating sid or obtaining read permission for the request's actor.
 func (c *conn) stream(sid uuid.UUID, next int64) *stream {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -504,7 +463,6 @@ func (c *conn) LoadSession(ctx context.Context, params acp.LoadSessionRequest) (
 	return resp, nil
 }
 
-// replay is what session/load sends: a checkpoint to open with, or none, then events.
 type replay struct {
 	checkpoint *event.Event
 	events     []event.Event
@@ -627,8 +585,6 @@ func (c *conn) waitTurn(sid uuid.UUID, seq int64, dup bool) (turnEnd, error) {
 	return s.waitTurn(c.ctx, seq)
 }
 
-// scanEnd reads sid's events after seq to the log's head for the end that answers input seq. It
-// answers that end, or the seq after the last event it read.
 func (c *conn) scanEnd(sid uuid.UUID, seq int64) (turnEnd, bool, int64, error) {
 	next := seq + 1
 	for {
@@ -648,8 +604,6 @@ func (c *conn) scanEnd(sid uuid.UUID, seq int64) (turnEnd, bool, int64, error) {
 	}
 }
 
-// answers says whether ev ends the wait of input seq: a turn_ended that lists it, or a
-// session_ended.
 func answers(ev event.Event, seq int64) (turnEnd, bool) {
 	switch ev.Kind {
 	case event.KindSessionEnded:
@@ -663,9 +617,6 @@ func answers(ev event.Event, seq int64) (turnEnd, bool) {
 	return turnEnd{}, false
 }
 
-// appendRequest commits a gateway input of kind with body to sid's log under opts. Each body names
-// its delivery id: the log keeps one entry per delivery id and answers a repeat with its seq. The
-// log refuses every gateway input to an ended session.
 func (c *conn) appendRequest(ctx context.Context, sid uuid.UUID, actor event.Actor, kind event.Kind, body any, opts sessionlog.AppendOpts) (int64, bool, error) {
 	ev, err := event.New(kind, event.AuthorGateway, body)
 	if err != nil {
@@ -750,7 +701,6 @@ func (c *conn) SetSessionMode(context.Context, acp.SetSessionModeRequest) (acp.S
 	return acp.SetSessionModeResponse{}, methodNotFound(acp.AgentMethodSessionSetMode)
 }
 
-// sessionID reads an ACP session id, which this gateway gives out as the log's session UUID.
 func sessionID(id acp.SessionId) (uuid.UUID, error) {
 	sid, err := uuid.Parse(string(id))
 	if err != nil {

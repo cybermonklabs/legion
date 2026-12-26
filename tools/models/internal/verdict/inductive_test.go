@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 )
 
-// The holds of the agent session model's inductive stage, which inductive-ok, inductive-step and
-// inductive-implies list in --invariants.
 var agentsessionHolds = []string{"NoLostInput", "OneResultPerCall", "NoSecondStart", "FencedWrites", "CheckpointKeepsPairs",
 	"MayHaveRunOnlyWithoutRecord", "NoStartAfterNewerReconcile", "NoStartAfterCancel", "NotStartedOnlyWithoutStart"}
 

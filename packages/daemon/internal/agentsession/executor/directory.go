@@ -58,7 +58,6 @@ func (d *Directory) resolve(ctx context.Context, id string, current bool) (Comma
 		d.mu.Lock()
 		if d.clients[id] != before {
 			d.mu.Unlock()
-			// Another lookup or command changed the entry while this lookup was in flight.
 			continue
 		}
 		if err != nil {

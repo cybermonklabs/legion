@@ -30,8 +30,6 @@ import (
 
 func init() { registerHarnessCommand(newHarnessClientCommand) }
 
-// clientFlags name the agent `legion-harness client` talks to: a gateway's listener and the token
-// it takes, or a command whose stdin and stdout carry ACP.
 type clientFlags struct {
 	connect   string
 	tokenFile string
@@ -39,8 +37,6 @@ type clientFlags struct {
 	legion    bool
 }
 
-// newHarnessClientCommand is `legion-harness client`: one ACP connection driven from the command
-// line, for the methods no stock client sends and for scripts.
 func newHarnessClientCommand(stdout, stderr io.Writer) *cobra.Command {
 	var (
 		flags    clientFlags
@@ -79,8 +75,6 @@ result, 1 at the first error, and 2 for bad arguments.`,
 	return cmd
 }
 
-// requests reads args as the requests to send, refusing flags that name no agent or two, and any
-// request that is not METHOD JSON or names a request that does not come before it.
 func (f clientFlags) requests(args []string) ([]clientRequest, error) {
 	switch {
 	case f.connect != "" && f.agent != "":
@@ -110,29 +104,23 @@ func (f clientFlags) requests(args []string) ([]clientRequest, error) {
 	return requests, nil
 }
 
-// clientRequest is one REQUEST: its method, and its params as written, cut at each reference.
 type clientRequest struct {
 	method string
 	params []paramPart
 }
 
-// paramPart is text of a request's JSON as written, or a reference to an earlier result.
 type paramPart struct {
-	text string
-	ref  *resultRef
-	// inString says the reference stands inside a longer JSON string, which takes the value's text.
+	text     string
+	ref      *resultRef
 	inString bool
 }
 
-// resultRef is $N.path: the value at path of request N's result.
 type resultRef struct {
 	written string
 	request int
 	path    []string
 }
 
-// referenceExpr is a reference: `$`, the request's number, then the steps of its path. A step holds
-// no dot, so `$1.sessionId.` in a sentence ends before the full stop.
 const referenceExpr = `\$([0-9]+)((?:\.[A-Za-z0-9_/-]+)*)`
 
 var (
@@ -141,8 +129,6 @@ var (
 	referenceWhole = regexp.MustCompile(`^` + referenceExpr + `$`)
 )
 
-// parseClientRequest reads arg, request n, as METHOD JSON. Each reference names a request before
-// n, and the JSON parses once each reference stands for a value.
 func parseClientRequest(n int, arg string) (clientRequest, error) {
 	arg = strings.TrimSpace(arg)
 	split := strings.IndexFunc(arg, unicode.IsSpace)
@@ -166,8 +152,6 @@ func parseClientRequest(n int, arg string) (clientRequest, error) {
 	return r, nil
 }
 
-// cutReferences cuts js at each reference: one that is a whole JSON string or stands outside any
-// string becomes the value, and one inside a longer string becomes the value's text there.
 func cutReferences(js string) []paramPart {
 	var parts []paramPart
 	from := 0
@@ -207,7 +191,6 @@ func cutReferences(js string) []paramPart {
 	return append(parts, paramPart{text: js[from:]})
 }
 
-// stringEnd is the index after the JSON string that opens at js[open], and whether it closes.
 func stringEnd(js string, open int) (int, bool) {
 	for i := open + 1; i < len(js); i++ {
 		switch js[i] {
@@ -220,7 +203,6 @@ func stringEnd(js string, open int) (int, bool) {
 	return len(js), false
 }
 
-// newResultRef is the reference loc, a match of referenceExpr in s, locates.
 func newResultRef(s string, loc []int) *resultRef {
 	r := &resultRef{written: s[loc[0]:loc[1]]}
 	if n, err := strconv.Atoi(s[loc[2]:loc[3]]); err == nil {
@@ -232,7 +214,6 @@ func newResultRef(s string, loc []int) *resultRef {
 	return r
 }
 
-// expand is the request's params, each reference replaced by what value answers for it.
 func (r clientRequest) expand(value func(*resultRef) (json.RawMessage, error)) (json.RawMessage, error) {
 	var b bytes.Buffer
 	for _, p := range r.params {
@@ -262,7 +243,6 @@ func (r clientRequest) expand(value func(*resultRef) (json.RawMessage, error)) (
 	return b.Bytes(), nil
 }
 
-// in is the value r names among results, those of the requests before r's.
 func (r *resultRef) in(results []json.RawMessage) (json.RawMessage, error) {
 	if v, ok := atPath(results[r.request-1], r.path); ok {
 		return v, nil
@@ -270,8 +250,6 @@ func (r *resultRef) in(results []json.RawMessage) (json.RawMessage, error) {
 	return nil, fmt.Errorf("%s names nothing in the result of request %d", r.written, r.request)
 }
 
-// atPath is the value at path in v: an object's key, the longest that some steps joined by dots
-// make, or an array's index, step by step.
 func atPath(v json.RawMessage, path []string) (json.RawMessage, bool) {
 	if len(path) == 0 {
 		return v, true
@@ -298,9 +276,6 @@ func atPath(v json.RawMessage, path []string) (json.RawMessage, bool) {
 	return atPath(array[i], path[1:])
 }
 
-// peerEndBound is how long the client waits, once it sent its last request and closed its side,
-// for the agent to end its side of the connection and for an agent it started to exit:
-// `legion-harness run --stdio` releases its leases first. An agent still running then is stopped.
 const peerEndBound = 10 * time.Second
 
 func runHarnessClient(ctx context.Context, flags clientFlags, requests []clientRequest, stdout, stderr io.Writer) int {
@@ -335,13 +310,10 @@ func runHarnessClient(ctx context.Context, flags clientFlags, requests []clientR
 	if err := link.Close(); err != nil {
 		fmt.Fprintf(stderr, "legion-harness client: %v\n", err)
 	}
-	// The link is closed, so the reader stops: nothing reaches stdout after this run.
 	<-conn.Done()
 	return code
 }
 
-// drive initializes the connection, authenticates over --connect, then sends each request once the
-// one before it has its result.
 func (f clientFlags) drive(ctx context.Context, conn *acp.Connection, token string, requests []clientRequest, fail func(string, ...any) int) int {
 	init := acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}
 	if f.legion {
@@ -379,18 +351,13 @@ func (f clientFlags) drive(ctx context.Context, conn *acp.Connection, token stri
 	return 0
 }
 
-// answerNoMethod answers every request of the agent: the client serves none.
 func answerNoMethod(_ context.Context, method string, _ json.RawMessage) (any, *acp.RequestError) {
 	return nil, acp.NewMethodNotFound(method)
 }
 
-// clientLink is the client's connection to its agent.
 type clientLink interface {
 	io.ReadWriter
-	// CloseWrite tells the agent that no message follows, so it ends its side once it has answered.
 	CloseWrite() error
-	// Close ends the link, and an agent the client started with it, and says how such an agent
-	// ended when it failed.
 	Close() error
 }
 
@@ -406,8 +373,6 @@ func (f clientFlags) dial(ctx context.Context, stderr io.Writer) (clientLink, er
 	return nc.(*net.TCPConn), nil
 }
 
-// agentProcess is an agent the client started: /bin/sh running its command in a process group of
-// its own, whose stdin and stdout carry ACP and whose stderr is the client's.
 type agentProcess struct {
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
@@ -466,13 +431,8 @@ func (a *agentProcess) Close() error {
 	return nil
 }
 
-// clientMaxLine is the longest message the SDK reads (its own maxBufSize); a longer line ends the
-// connection, as the SDK would end it.
 const clientMaxLine = 10 << 20
 
-// printingReader is the agent's messages as the SDK reads them, each first printed on out as one
-// compact JSON object a line, in the order they arrived. A line that is no JSON is reported on
-// diag and not passed on.
 type printingReader struct {
 	lines   *bufio.Scanner
 	out     io.Writer
@@ -516,8 +476,6 @@ func (r *printingReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// lockedWriter is w for the writers of several goroutines: the client's, the SDK's logger and the
-// copy of an agent's stderr.
 type lockedWriter struct {
 	mu sync.Mutex
 	w  io.Writer

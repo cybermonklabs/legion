@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 )
 
-// Convert every block before committing so an unsupported attachment cannot enter model history.
 func promptInput(blocks []acp.ContentBlock, deliveryID string, wake *bool, source string) (event.Input, error) {
 	in := event.Input{DeliveryID: deliveryID, Source: event.SourceACP, Wake: wake == nil || *wake}
 	switch event.Source(source) {
@@ -76,7 +75,6 @@ func promptPart(b acp.ContentBlock) (event.Part, error) {
 	return event.Part{}, fmt.Errorf("unknown content block")
 }
 
-// inputUpdates shows an input's items as the user's message.
 func inputUpdates(items []event.Item) []acp.SessionUpdate {
 	var out []acp.SessionUpdate
 	for _, item := range items {
@@ -92,9 +90,6 @@ func inputUpdates(items []event.Item) []acp.SessionUpdate {
 	return out
 }
 
-// replyUpdates shows a model reply's message and reasoning. Its function calls show when the
-// driver plans them (callUpdate), since a call the reply holds may never be planned. A reply whose
-// token deltas the client already showed shows nothing more.
 func replyUpdates(items []event.Item, shown bool) []acp.SessionUpdate {
 	if shown {
 		return nil
@@ -119,8 +114,6 @@ func replyUpdates(items []event.Item, shown bool) []acp.SessionUpdate {
 	return out
 }
 
-// windowUpdates shows a checkpoint's window items, which stand for the conversation the
-// checkpoint covers.
 func windowUpdates(items []event.Item) []acp.SessionUpdate {
 	var out []acp.SessionUpdate
 	for _, item := range items {
@@ -147,7 +140,6 @@ func windowUpdates(items []event.Item) []acp.SessionUpdate {
 	return out
 }
 
-// callUpdate shows a tool call's planning, start and result.
 func callUpdate(ev event.Event) (acp.SessionUpdate, bool) {
 	switch ev.Kind {
 	case event.KindToolPlanned:
@@ -233,7 +225,6 @@ func resultBlock(c event.Content) (acp.ContentBlock, bool) {
 	return acp.ContentBlock{}, false
 }
 
-// dataURL splits a base64 data URL into its media type and data.
 func dataURL(url string) (mime, data string, ok bool) {
 	rest, found := strings.CutPrefix(url, "data:")
 	if !found {
@@ -250,7 +241,6 @@ func rawArgs(arguments string) json.RawMessage {
 	return nil
 }
 
-// toolKind is the ACP kind a client draws a built-in tool's call as.
 func toolKind(name string) acp.ToolKind {
 	switch name {
 	case "bash":
@@ -263,7 +253,6 @@ func toolKind(name string) acp.ToolKind {
 	return acp.ToolKindOther
 }
 
-// usage is a turn's usage as ACP reads it, nil for a turn that called no model.
 func usage(u event.Usage) *acp.Usage {
 	if u == (event.Usage{}) {
 		return nil
@@ -285,8 +274,6 @@ func usage(u event.Usage) *acp.Usage {
 	return out
 }
 
-// updateMeta is the Legion _meta of a session/update: the committed event it shows, or, for a
-// token delta, where the delta falls.
 type updateMeta struct {
 	seq        int64
 	delta      *legionacp.Delta
@@ -324,7 +311,6 @@ func (m updateMeta) meta() (acp.Meta, error) {
 	return meta, nil
 }
 
-// sendUpdate sends the client update about sid with m as its Legion _meta.
 func (c *conn) sendUpdate(ctx context.Context, sid uuid.UUID, update acp.SessionUpdate, m updateMeta) error {
 	meta, err := m.meta()
 	if err != nil {
@@ -333,8 +319,6 @@ func (c *conn) sendUpdate(ctx context.Context, sid uuid.UUID, update acp.Session
 	return c.client().SessionUpdate(ctx, acp.SessionNotification{Meta: meta, SessionId: acp.SessionId(sid.String()), Update: update})
 }
 
-// replayer sends a session/load's replay: what the log holds, with no turn's end notified again
-// and every input shown, the client's own included.
 type replayer struct {
 	c   *conn
 	sid uuid.UUID

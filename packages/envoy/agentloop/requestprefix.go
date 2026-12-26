@@ -271,8 +271,6 @@ func (m *callStreamModel) trim(prompt []provider.Message) []provider.Message {
 func (p *RequestPrefix) shares(i, start, end int, messages []provider.Message) bool {
 	return i < len(p.groups) && p.groups[i].end == end &&
 		slices.EqualFunc(p.messages[start:end], messages[start:end], func(a, b provider.Message) bool {
-			// Anthropic marks the message. Responses marks the part, which gets a
-			// new slice before it is changed. Both changes force encoding again.
 			return sameParts(a.Content, b.Content) && len(a.ProviderOptions) == len(b.ProviderOptions)
 		})
 }
@@ -292,8 +290,6 @@ func (p *RequestPrefix) prepare(field string, shape promptShape, messages []prov
 	if len(messages) == 0 || shape == shapeTurns && marked+cacheMarks(messages) > maxCacheMarks {
 		return nil, 0
 	}
-	// At least one suffix message must encode to an item. An unsupported last
-	// message can disappear entirely (Anthropic drops empty unsigned thinking).
 	if _, ok := independentItems(messages[len(messages)-1], shape); !ok {
 		return nil, 0
 	}
@@ -383,12 +379,10 @@ func independentItems(m provider.Message, shape promptShape) (int, bool) {
 			results++
 		case provider.ContentPartTypeReasoning:
 			if shape == shapeTurns {
-				// agentloop provides only a signature, redacted payload or thinking text.
 				if b.Text == "" && len(b.ProviderOptions) == 0 {
 					return 0, false
 				}
 			} else if reasoning && shape == shapeItems {
-				// Responses may join reasoning parts with the same item ID.
 				return 0, false
 			}
 			reasoning = true
@@ -461,8 +455,6 @@ func (w *wirePrompt) apply(body []byte) (wireBody, error) {
 				w.groups[i].json = bytes.Clone(w.groups[i].json)
 			}
 		}
-		// There must be a suffix after the last learned group. A change in the
-		// SDK's item expansion must not warm the cache using a final message.
 		if !tail.more() {
 			w.groups = w.groups[:w.shared]
 		}
@@ -479,7 +471,7 @@ func (w *wirePrompt) apply(body []byte) (wireBody, error) {
 	w.cache.reused += w.shared
 	b := wireBody{body: body}
 	if w.shared > 0 {
-		if body[at] == ',' { // Responses' system/developer item precedes the history.
+		if body[at] == ',' {
 			at++
 		}
 		b.insertAt, b.groups = at, w.groups[:w.shared]
@@ -768,8 +760,6 @@ func promptArray(body []byte, field string, leadingSystem bool) (int, arrayTail,
 		}
 		at := int(d.InputOffset())
 		if leadingSystem && d.PeekKind() == '{' {
-			// Peek only at the first item in a second decoder. The primary decoder
-			// must still be at the first history item if there is no system item.
 			probe := jsontext.NewDecoder(bytes.NewReader(body[at:]))
 			if systemItem(probe) {
 				if err := d.SkipValue(); err != nil {

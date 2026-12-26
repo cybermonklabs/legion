@@ -280,7 +280,6 @@ func (l *wakeTestLog) Wake(ctx context.Context) (<-chan sessionlog.Notice, error
 	return l.Log.Wake(ctx)
 }
 
-// immediateResults models tools that finish before the driver's Run receives its reply.
 type immediateResults struct {
 	executor.Commander
 	log  sessionlog.Log
@@ -342,8 +341,6 @@ func TestTheDriverReadsNoEmptyRangeForItsOwnCommits(t *testing.T) {
 	stepTen := make(chan int64, 1)
 	d, _ := r.start("driver", func(c *Config) {
 		c.Log = l
-		// Before step ten the driver's Run read-back sees the result. At step ten only the
-		// joined input can advance the log until the test releases the tool.
 		ex := &immediateResults{Commander: r.exec, log: r.log, left: 9, from: 1}
 		c.Executor = func(context.Context, string) (executor.Commander, error) { return ex, nil }
 		c.Stepped = func(_ uuid.UUID, _ core.State, e core.Event) {
@@ -426,8 +423,6 @@ func TestACancelDuringAModelFallbackStopsTheCall(t *testing.T) {
 			return agentloop.CallResult{}, fmt.Errorf("unexpected model %s", req.model)
 		}
 	}
-	// The first reply has surpassed the cancel's sequence by the time its notice
-	// arrives, but the loop has not fed either record.
 	r.start("driver", func(c *Config) { c.Log = &wakeTestLog{Log: r.log, wakes: wakes} })
 	wakes <- sessionlog.Notice{Session: sid, Seq: r.send(sid, "start", "think")}
 	commit := testwait.Receive(t, "the cancel to commit", committed)
@@ -713,7 +708,6 @@ func startCallAcrossRenewals(t *testing.T, r *rig, hideRegistration bool, endpoi
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 	r.send(sid, "start", "go")
 	started := r.await(sid, "the tool to start", kind(event.KindToolStarted))
-	// The running record can reach disk before toolwrap acknowledges release to Run.
 	if err := testwait.Receive(t, "the executor's Run reply", runReply); err != nil {
 		t.Fatalf("the call must start before testing renewal recovery: %v", err)
 	}
@@ -756,7 +750,6 @@ func restartWithoutRecord(t *testing.T, r *rig, sid uuid.UUID, started event.Eve
 	if err := json.Unmarshal(data, &rec); err != nil {
 		t.Fatal(err)
 	}
-	// A dead supervisor cannot recreate the record while Reconcile looks for it.
 	if err := syscall.Kill(rec.Supervisor, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
@@ -870,8 +863,6 @@ type failOpenReconcile struct {
 }
 
 func (c *failOpenReconcile) Reconcile(ctx context.Context, req executor.Reconcile) (executor.Reconciliation, error) {
-	// Resume also fences the workspace executor with an empty call list, even after
-	// the original call settled. That command is not a retry of the call.
 	if len(req.Calls) > 0 {
 		n := c.attempts.Add(1)
 		if n <= int32(len(c.renewedAt)) {
@@ -1186,7 +1177,6 @@ func TestATurnRunsAToolAndTheDriverLetsTheSessionGo(t *testing.T) {
 }
 
 func TestADriverDecodesOnlyNewEventsBetweenModelCalls(t *testing.T) {
-	// The counter includes every window in the process.
 	const toolSteps = 10
 	counts := make(chan int64, toolSteps+1)
 	r := newRig(t, rigOptions{lease: 10 * time.Second})
@@ -1221,7 +1211,6 @@ func TestADriverDecodesOnlyNewEventsBetweenModelCalls(t *testing.T) {
 	}
 }
 
-// holdTool returns a shell fragment that waits for the test to release the tool in dir.
 func holdTool(t *testing.T, dir string) (string, func()) {
 	t.Helper()
 	const gate = ".test-release"
@@ -1237,7 +1226,6 @@ func holdTool(t *testing.T, dir string) (string, func()) {
 	}
 }
 
-// expireLease changes only the expiry, leaving the owner and epoch for the real Acquire to fence.
 func (r *rig) expireLease(sid uuid.UUID, epoch int64) {
 	r.t.Helper()
 	ctx := testwait.Context(r.t)
@@ -1311,8 +1299,6 @@ func TestAPausedDriverWritesNothingAndTheNextDriverAttachesItsTool(t *testing.T)
 				default:
 				}
 			case core.ToolResult:
-				// Hold the next driver's reply so the old driver's write hits the lease
-				// fence, not a turn the next driver has already ended.
 				<-continueNext
 			}
 		}
@@ -1382,8 +1368,6 @@ func TestNoModelCallStartsBetweenTheCostLimitAndItsCancel(t *testing.T) {
 		if req.system == "You code." {
 			return say("the model should not have been called"), nil
 		}
-		// The summary of the compaction run for turn 2's model call, which costs more than the
-		// turn's limit on its own.
 		res := say("SUMMARY")
 		res.Step.Usage = agentloop.Usage{Input: 10, Output: 10, CostUSD: 2, Metered: true}
 		return res, nil
@@ -1394,8 +1378,6 @@ func TestNoModelCallStartsBetweenTheCostLimitAndItsCancel(t *testing.T) {
 	r.await(sid, "turn 1 to end", turnEnded(1))
 	stop()
 	asked.Store(0)
-	// The second driver compacts before every model call, and $2 of compaction passes its $1.50
-	// limit before turn 2's own call is made.
 	r.start("second", func(c *Config) { c.CompactAt = 1; c.CostLimit = 1.5 })
 	r.send(sid, "d2", "second")
 	end := r.await(sid, "turn 2 to end", turnEnded(2))
@@ -1423,11 +1405,8 @@ func TestNoModelCallStartsBetweenTheCostLimitAndItsCancel(t *testing.T) {
 	}
 }
 
-// notStarting is an executor whose every call never runs: Run answers as an executor that killed
-// the call while it was starting does, with a not_started result in the log.
 type notStarting struct{ log *sessionlog.PG }
 
-// notStartedNote is the line an executor writes for a call whose tool never ran.
 const notStartedNote = "the tool did not run: its executor ended before it released the tool"
 
 func (n notStarting) Run(ctx context.Context, run executor.Run) error {
@@ -1520,8 +1499,6 @@ func TestAReconcileRacingTheResultFeedsTheRealResult(t *testing.T) {
 		c.Stepped = func(_ uuid.UUID, _ core.State, e core.Event) {
 			switch e := e.(type) {
 			case core.ToolStarted:
-				// Hold b's replay until the result is in and its record deleted, so the
-				// Reconcile that follows finds no record of a call that finished.
 				once.Do(func() { close(held); <-release })
 			case core.Recovered:
 				mu.Lock()
@@ -1592,11 +1569,9 @@ func TestALostRecordShowsTheCallAsMayHaveRun(t *testing.T) {
 		data, err := os.ReadFile(path)
 		return rec, err == nil && json.Unmarshal(data, &rec) == nil && rec.State == toolwrap.StateRunning
 	})
-	// The executor stops before the record disappears; only a new executor can report it missing.
 	if err := r.exec.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// Stop toolwrap before killing its tool, so it cannot publish an exit record.
 	if err := syscall.Kill(rec.Supervisor, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
@@ -1730,8 +1705,6 @@ func TestAFailedTurnStaysEndedWhenAnotherDriverResumes(t *testing.T) {
 	}
 }
 
-// failingReadBack is a log whose first Range after the driver wrote a turn_ended fails, as a read
-// that drops does: the turn_ended is committed, and the loop cannot read it back.
 type failingReadBack struct {
 	*sessionlog.PG
 	armed, failed atomic.Bool
@@ -2131,8 +2104,6 @@ func TestACancelReadWithAResultStartsNoModelCall(t *testing.T) {
 	r.start("driver", func(c *Config) {
 		c.Stepped = func(_ uuid.UUID, _ core.State, e core.Event) {
 			if _, ok := e.(core.ToolStarted); ok {
-				// Hold the loop until the result and the cancel are both in the log, so one
-				// catch-up reads them together.
 				once.Do(func() { close(held); <-release })
 			}
 		}
@@ -2220,7 +2191,6 @@ func TestACancelReadBeforeAQueuedRunStartsNoTool(t *testing.T) {
 	r.start("driver", func(c *Config) {
 		c.Stepped = func(_ uuid.UUID, _ core.State, e core.Event) {
 			if _, ok := e.(core.ToolPlanned); ok {
-				// Hold the loop after the first plan, so the cancel is read before any Run.
 				once.Do(func() { close(held); <-release })
 			}
 		}
@@ -2331,7 +2301,6 @@ func testTurnResumesWithCheckpoint(t *testing.T, cancelAfterResume bool) {
 			res.Step.Usage = agentloop.Usage{Input: 11, Output: 7, CostUSD: 1, Metered: true}
 			return res, nil
 		case 2:
-			// Stop the first driver after compaction, before the call can record another reply.
 			close(interrupted)
 			<-ctx.Done()
 			return agentloop.CallResult{}, ctx.Err()
@@ -2342,7 +2311,6 @@ func testTurnResumesWithCheckpoint(t *testing.T, cancelAfterResume bool) {
 				close(cancelled)
 				return agentloop.CallResult{}, ctx.Err()
 			}
-			// A tool call keeps the turn open so its new spend can reach the cost limit.
 			res := calls(toolCall{"over-budget", "write", `{"path":"over-budget.txt","content":"ran past the limit"}`})
 			res.Step.Usage = agentloop.Usage{Input: 13, Output: 2, CostUSD: 1, Metered: true}
 			return res, nil
@@ -2518,7 +2486,6 @@ func TestACheckpointRecordsTheMethodsThatFellThrough(t *testing.T) {
 	}
 }
 
-// sizedRig is a rig whose agent calls fake/big, then fake/small; withWindows sets their windows.
 func sizedRig(t *testing.T) *rig {
 	r := newRig(t, rigOptions{lease: 2 * time.Second})
 	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/big, fake/small]\ncompaction: [shake]\n---\nYou code.\n")
@@ -2621,8 +2588,6 @@ func TestARouteTooSmallForTheRequestIsSkippedAndTheStepCompacts(t *testing.T) {
 	}
 }
 
-// noisePNG is a size×size PNG of noise, which does not compress: a large data URL for a small
-// image.
 func noisePNG(t *testing.T, size int) string {
 	img := image.NewRGBA(image.Rect(0, 0, size, size))
 	for i := range img.Pix {
@@ -2758,8 +2723,6 @@ func TestASessionNearItsContextWindowCompactsByItself(t *testing.T) {
 	r.start("driver", func(c *Config) {
 		c.CompactAt = CompactAtWindow
 		fake := c.Deployment.Providers["fake"]
-		// The notes declaration fits on turn 1. With turn 2's long input it crosses
-		// 85% of the 500-token window, while the compacted request still fits.
 		fake.Models = map[string]agentdef.ModelEntry{"m1": {ContextWindow: 500}}
 		c.Deployment.Providers["fake"] = fake
 	})
@@ -2803,9 +2766,6 @@ func TestAnInputACostLimitLeftUnseenStartsOneNextTurn(t *testing.T) {
 	joinedIn := filepath.Join(t.TempDir(), "joined")
 	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
 		if req.system != "You code." {
-			// The compaction run for the call the joined input joins. The turn's first call has
-			// nothing to compact yet, so this is the session's one summary, and it passes the
-			// limit on its own.
 			res := say("SUMMARY")
 			res.Step.Usage.CostUSD = 2
 			return res, nil
@@ -2820,8 +2780,6 @@ func TestAnInputACostLimitLeftUnseenStartsOneNextTurn(t *testing.T) {
 	first := r.send(sid, "d1", "go")
 	r.await(sid, "the tool to start", kind(event.KindToolStarted))
 	joined := r.send(sid, "d2", "and this too")
-	// The tool ends only now, so the joined input is in the log before the result that asks for
-	// the model call it joins.
 	if err := os.WriteFile(joinedIn, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -2842,8 +2800,6 @@ func TestAnInputACostLimitLeftUnseenStartsOneNextTurn(t *testing.T) {
 	}
 }
 
-// fenceDriverWrite takes the lease just before a matching write. The actual write still goes
-// to Postgres, which must refuse it under the old epoch.
 type fenceDriverWrite struct {
 	sessionlog.Log
 	t     *testing.T
@@ -2941,7 +2897,6 @@ func TestAResumedDriverStopsATurnLeftOverItsCostLimit(t *testing.T) {
 			taken := make(chan int64, 1)
 			_, stop := r.start("first", func(c *Config) {
 				c.CompactAt, c.CostLimit = 1, limit
-				// The fenced write, not lease renewal, must discover the loss of the lease.
 				pausedClock(c)
 				fenced := event.KindCancelApplied
 				if loss == "after_cancel" {
@@ -3210,7 +3165,6 @@ func TestARepeatedModelCallIDRunsEachCall(t *testing.T) {
 	}
 }
 
-// startedSubagent is the child id in a task call's result.
 var startedSubagent = regexp.MustCompile(`Started the subagent ([0-9a-f-]{36})`)
 
 // A task call gives the child only tools the parent holds, and the recursion limit one below the
@@ -3438,7 +3392,6 @@ func TestInputUsedOnlyAfterCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(context.Background())
-	// The deferred trigger holds COMMIT, not the insert, and only for the child's task input.
 	for _, stmt := range []string{
 		`create function hold_task_input_commit() returns trigger language plpgsql as $$
 		begin
@@ -3692,8 +3645,6 @@ func testRefusedLoopTakeover(t *testing.T, checkpoint bool) {
 	t.Helper()
 	r := newRig(t, rigOptions{lease: time.Minute})
 	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [shake]\n---\nYou code.\n")
-	// A large refusal leaves output for shake to remove even when a driver checks
-	// whether the resulting request is smaller.
 	args := fmt.Sprintf(`{"agent":"coder","task":"inspect files","tools":[%q]}`, strings.Repeat("unavailable", 200))
 	interrupted := int32(3)
 	if checkpoint {
@@ -3707,7 +3658,6 @@ func testRefusedLoopTakeover(t *testing.T, checkpoint bool) {
 		case n <= 2 || n == interrupted+1:
 			return calls(toolCall{"child", "task", args}), nil
 		case checkpoint && n == 3:
-			// The real context-window backstop writes a checkpoint before retrying this step.
 			return agentloop.CallResult{Fault: agentloop.FaultLength, FinishRaw: "model_context_window_exceeded"}, nil
 		case n == interrupted:
 			close(beforeThird)
@@ -3989,8 +3939,6 @@ func TestClosingAParentEndsItsRunningChildren(t *testing.T) {
 	testwait.Eventually(t, "the driver to let every session go", func() bool { return d.Held() == 0 })
 	stop()
 
-	// A fresh Wake runs its first sweep before delivering the next commit notice. Leave
-	// one unrelated session unfinished to prove the sweep can find work in this database.
 	pending := r.session(sessionlog.SessionSpec{Agent: "lead"})
 	r.send(pending, "probe", "leave this turn pending")
 	marker := r.session(sessionlog.SessionSpec{Agent: "lead"})
@@ -4013,7 +3961,6 @@ func TestClosingAParentEndsItsRunningChildren(t *testing.T) {
 		case n.Session == pending && n.Seq == 0:
 			sawPending = true
 		case n.Session == marker && n.Seq == 0:
-			// The marker append may commit while the initial sweep is running.
 		case n.Session == marker && n.Seq == seq:
 			if !sawPending {
 				t.Fatalf("the initial sweep did not find the pending session %s", pending)
@@ -4121,8 +4068,6 @@ func TestTheNotesSurviveASoftCompaction(t *testing.T) {
 	}
 }
 
-// stalledRenewals is a log whose renewals of epoch fail as an unreachable database does, once
-// failing is set.
 type stalledRenewals struct {
 	*sessionlog.PG
 	epoch   int64

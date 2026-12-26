@@ -43,7 +43,6 @@ func TestToolUserCannotReadRunCredentials(t *testing.T) {
 		if os.Getenv(omitToolUser) != "1" {
 			r.toolUser = unprivileged.Username
 		}
-		// The scripts need a traversable path in both the protected run and its readable control.
 		for _, dir := range []string{filepath.Dir(r.dir), r.dir} {
 			if err := os.Chmod(dir, 0o711); err != nil {
 				t.Fatal(err)
@@ -92,7 +91,6 @@ func TestCredentialFilesUnreadableOnOneHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Neither owner probe may bypass Unix file permissions as root.
 	executor := credfixture.Identity{UID: 21001, GID: 21001}
 	driver := credfixture.Identity{UID: 21002, GID: 21002}
 	forEachMode(t, func(t *testing.T, m mode) {

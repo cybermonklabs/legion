@@ -23,8 +23,6 @@ go_test(
     embed = [":agentsession"],
 )
 
-# TestSimulation's control result-after-cancel (internal/agentsession/sim/controls), applied to a
-# copy of this package and the copy compiled (bazel/controls.bzl).
 # keep
 go_control_test(
     name = "control_simulation_result_after_cancel",

@@ -29,8 +29,6 @@ type TableProvider struct {
 	Models     map[string]TableModel `yaml:"models"`
 }
 
-// callableAPIs are the API kinds agentloop.Call makes a call on (agentloop's languageModel); the
-// harness calls models only through it.
 var callableAPIs = []agentloop.Kind{agentloop.AnthropicMessages, agentloop.OpenAIResponses, agentloop.OpenAIChat,
 	agentloop.AzureAnthropic}
 

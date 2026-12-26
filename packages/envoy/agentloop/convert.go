@@ -12,14 +12,6 @@ import (
 	"github.com/grafana/ai-sdk/provider"
 )
 
-// toProvider is a run's messages as the SDK's provider messages for the endpoint's protocol,
-// each block as the caller handed it over: Anthropic thinking with its signature and its
-// redacted payload as they came, an OpenAI reasoning item with its id and encrypted content byte
-// for byte, text, tool calls, tool results and images. A message that converts to no part at all
-// is left out, as is a block the protocol cannot be given back. Where place is set, at is where
-// each message went among the provider messages, -1 for one left out; else it is nil. An error
-// names the message by its one-based position and what it could not convert, and is a run the
-// caller cannot make.
 func toProvider(messages []Message, kind Kind, place bool) (out []provider.Message, at []int, err error) {
 	out = make([]provider.Message, 0, len(messages))
 	if place {
@@ -353,7 +345,6 @@ func dataChars(d *provider.DataContent) int {
 	return len(d.Bytes) + len(d.Base64) + len(d.URL) + len(d.Reference) + len(d.Text)
 }
 
-// markOpenAIHistory places a cache breakpoint on the last eligible part in history.
 func markOpenAIHistory(messages []provider.Message, history int, shared bool) {
 	breakpoint := responsesSDK().Breakpoint()
 	for i := history - 1; i >= 0; i-- {

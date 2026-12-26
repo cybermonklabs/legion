@@ -9,17 +9,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy"
 )
 
-// inputAudit is what one run's inputs did.
 type inputAudit struct {
-	faults []string
-	// admitted counts the wake inputs the session took, listed those an EndTurn listed.
+	faults           []string
 	admitted, listed int
 }
 
-// auditInputs feeds a run's events to step and follows each committed wake input: the turn_ended
-// record of its turn must list it exactly once, or the state must still hold it. The record is the
-// Inputs of the EndTurn the driver wrote, where one came first; a turn_ended that arrives with no
-// EndTurn before it (an earlier holder's) is read by the rule its code sets.
 func auditInputs(step stepFn, name string, r run) inputAudit {
 	var (
 		out      inputAudit
@@ -41,7 +35,6 @@ func auditInputs(step stepFn, name string, r run) inputAudit {
 			if !s.Lost && e.Seq > s.Seq && s.Phase != agentsession.Idle && e.Turn == s.Turn {
 				record, ok := written[e.Turn]
 				if !ok {
-					// No EndTurn came first: an earlier holder's record, by the code's rule.
 					record = append(slices.Clone(s.Started), s.Taken...)
 					if e.Code != agentsession.CodeCostLimit && e.Code != agentsession.CodeStepLimit && s.Session != agentsession.SessionClosing {
 						record = append(record, s.Joined...)
@@ -77,7 +70,6 @@ func auditInputs(step stepFn, name string, r run) inputAudit {
 			if !ok {
 				continue
 			}
-			// The driver writes turn_ended from this list; a later event must not change it.
 			if ending[next.Turn] && !slices.Equal(written[next.Turn], end.Inputs) {
 				out.faults = append(out.faults, fmt.Sprintf(
 					"%s, events[%d] %s: the turn's end is re-emitted as %v, and it was written as %v",
@@ -104,9 +96,6 @@ func auditInputs(step stepFn, name string, r run) inputAudit {
 	return out
 }
 
-// stepCancelReturnsInputs plants the rule the design refuses: a cancelled turn returns the inputs
-// of its aborted model call to the waiting list instead of listing them, so the next turn sends
-// the cancelled request again.
 func stepCancelReturnsInputs(s agentsession.State, e agentsession.Event) (agentsession.State, []agentsession.Effect) {
 	next, effects := agentsession.Step(s, e)
 	out := make([]agentsession.Effect, len(effects))
@@ -123,9 +112,6 @@ func stepCancelReturnsInputs(s agentsession.State, e agentsession.Event) (agents
 	return next, out
 }
 
-// stepRecomputesAtRecord plants the race the design refuses: the split of a turn's inputs is
-// computed again at its turn_ended, from the session state by then. A close that commits between
-// the end and its record then returns an input the record lists to the waiting list.
 func stepRecomputesAtRecord(s agentsession.State, e agentsession.Event) (agentsession.State, []agentsession.Effect) {
 	next, effects := agentsession.Step(s, e)
 	te, ok := e.(agentsession.TurnEnded)
@@ -133,7 +119,6 @@ func stepRecomputesAtRecord(s agentsession.State, e agentsession.Event) (agentse
 		return next, effects
 	}
 	if te.Code == agentsession.CodeCostLimit || te.Code == agentsession.CodeStepLimit || s.Session == agentsession.SessionClosing {
-		// The inputs the end listed are returned to the waiting list.
 		next.Waiting = append(slices.Clone(s.Taken), next.Waiting...)
 	}
 	return next, effects

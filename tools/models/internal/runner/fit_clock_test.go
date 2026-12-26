@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
-// fitMeter counts the --jobs slots and the JVM heaps in use at once over a run, and their peaks.
 type fitMeter struct {
 	mu                sync.Mutex
 	commands          int
@@ -42,8 +41,6 @@ func (fm *fitMeter) add(slots int, gib float64) {
 	fm.peakSlots, fm.peakHeap = max(fm.peakSlots, fm.slots), max(fm.peakHeap, fm.heapGiB)
 }
 
-// meteredServer is a fake Apalache server whose heap, its JVM_ARGS' -Xmx, counts from its start to
-// its stop.
 type meteredServer struct {
 	Server
 	meter *fitMeter
@@ -56,7 +53,6 @@ func (s *meteredServer) Stop() *time.Duration {
 	return s.Server.Stop()
 }
 
-// xmxGiB reads the -Xmx size of a JVM command line or JVM_ARGS.
 func xmxGiB(t *testing.T, args []string) float64 {
 	t.Helper()
 	for _, arg := range args {
@@ -74,8 +70,6 @@ func xmxGiB(t *testing.T, args []string) float64 {
 
 const fitRunNumber = 7
 
-// fitTree provides only the sources and side effects the runner itself reads.
-// Checker processes are fake. The ordinary TLC witness applies its patches with real Git.
 func fitTree(t *testing.T, root string, m manifest.Model) []fitFamily {
 	t.Helper()
 	var patchTarget, before, after string
@@ -225,7 +219,6 @@ func fitModels(t *testing.T) []manifest.Model {
 	return models
 }
 
-// Keep the ordinary and isolated TLC checks independent of retired catalog entries.
 func fitFixture(t *testing.T) manifest.Model {
 	t.Helper()
 	fixture, err := manifest.ModelOf([]byte(`{
@@ -303,8 +296,6 @@ func fitRun(t *testing.T, root string, model selection.Model, families []fitFami
 	})
 	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
 		if family, _ := fitFamilyCommand(t, c, families); family != nil {
-			// Generation, translation and TLC share one context deadline. Give each phase
-			// part of that budget so the fake generator cannot hide the other two commands.
 			bound := family.limit / 4
 			if c.Timeout == 0 || c.Timeout > bound {
 				c.Timeout = bound
@@ -452,7 +443,6 @@ func catalogFitReply(t *testing.T, c checker.Command, model selection.Model, fam
 		for _, p := range model.Properties {
 			if p.Kind == "witness" && check == "q_noObservation0 == ~"+p.Name &&
 				slices.ContainsFunc(model.Faults, func(f manifest.Fault) bool { return f.Violates == p.Name }) {
-				// A planted witness fault can run only after the baseline observes it.
 				return checker.Output{Text: tlcWitness, Code: 12}
 			}
 		}
@@ -493,7 +483,7 @@ func catalogFitReply(t *testing.T, c checker.Command, model selection.Model, fam
 					for i, name := range names {
 						events := goEvents(name, "pass")
 						if i != 0 {
-							_, events, _ = strings.Cut(events, "\n") // Start the package once.
+							_, events, _ = strings.Cut(events, "\n")
 						}
 						if i != len(names)-1 {
 							events = events[:strings.LastIndexByte(strings.TrimSuffix(events, "\n"), '\n')+1]
@@ -590,12 +580,10 @@ func fitClockCapture(t *testing.T, meter *fitMeter, jobs int, respond func(check
 	}
 }
 
-// fitSyntheticPatch replays the single-line fixture patch that fitTree declares.
-// Arithmetic comparisons still charge the Git command's full fake-clock bound.
 func fitSyntheticPatch(t *testing.T, c checker.Command) checker.Output {
 	t.Helper()
 	if slices.Contains(c.Args, "--summary") {
-		return checker.Output{} // fitTree makes no file removals.
+		return checker.Output{}
 	}
 	lines := strings.Split(contents(t, c.Args[len(c.Args)-1]), "\n")
 	if len(lines) < 4 || !strings.HasPrefix(lines[1], "+++ b/") {
@@ -811,8 +799,6 @@ func TestFitDurationAnomalies(t *testing.T) {
 								}
 								return bound
 							}
-							// Retain the original 200 samples. Later samples include multiple
-							// near-cap exits as well as wider single- and multi-command draws.
 							if (i < 200 && i%2 == 1 || i >= 200 && i%4 == 0) && index != (i/2)%baseline.commands {
 								return bound
 							}

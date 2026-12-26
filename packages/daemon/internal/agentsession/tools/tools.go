@@ -28,11 +28,8 @@ type Tool struct {
 	// none. A compiled-in tool's call answers timeout at its deadline, DefaultCompiledDeadline when
 	// the tool sets none.
 	Deadline time.Duration
-	// EndsTurn marks a tool whose result ends the turn once every result of its step is in.
 	EndsTurn bool
-	// Run does a compiled-in tool's work in the driver; a built-in tool has none. A refusal the
-	// model should read is a result with isError, and an error is the session's failure.
-	Run func(ctx context.Context, args json.RawMessage) (event.CallToolResult, error)
+	Run      func(ctx context.Context, args json.RawMessage) (event.CallToolResult, error)
 }
 
 // The built-in tools' names.
@@ -51,8 +48,6 @@ const (
 // session's loop while it runs, so it is bounded as Codex bounds an MCP tool call by default.
 const DefaultCompiledDeadline = 60 * time.Second
 
-// builtin is every built-in tool, in the order a request offers them: the order is fixed so a
-// window's tool list, which a provider caches with the prompt, does not change between requests.
 var builtin = []Tool{
 	{Name: Bash, Placement: event.PlacementExecutor, Deadline: 300 * time.Second,
 		Description: "Runs a bash command in the workspace and returns its output (standard output and standard error together) and exit status. " +
@@ -168,7 +163,6 @@ func (r *Registry) Allowed(defined []string, bounds ...[]string) []string {
 	return out
 }
 
-// sessionOwn reports whether name is a tool of the session's own log, which every session holds.
 func sessionOwn(name string) bool { return name == History || name == Notes }
 
 // Narrow is a child's tools: those it asks for, each of which its parent holds, or the parent's
@@ -234,16 +228,12 @@ func (r *Registry) Plan(callID, name string, args json.RawMessage, allowed []str
 	return planned, nil
 }
 
-// check decodes args into a built-in tool's argument type, refusing a key the tool does not take
-// or a required one missing, and returns the call's deadline. A compiled-in tool's arguments need
-// only be a JSON object: its Run reads them.
 func check(t Tool, args json.RawMessage) (time.Duration, error) {
 	if t.Run != nil {
 		var object map[string]json.RawMessage
 		if err := json.Unmarshal(args, &object); err != nil {
 			return 0, fmt.Errorf("the arguments are no JSON object: %w", err)
 		}
-		// null decodes into a map with no error and leaves it nil.
 		if object == nil {
 			return 0, fmt.Errorf("the arguments are null, not a JSON object")
 		}

@@ -160,12 +160,6 @@ func (r *Reader) Done() error {
 	return nil
 }
 
-// The marks of Cores/Codec.lean's Mark, which a Lean copy's round trip applies to the value it
-// decoded, at place 1: a struct at place p marks its field j (the first is 1) at p+j, a list at place
-// p its element k (the first is 0) at p+k. Go marks the value it sent the same way and compares it
-// with what came back, so a Go writer and reader that agree with each other but swap two fields,
-// reverse a list or reverse a number's bytes still fail the round trip.
-
 func MarkString(place int64, s string) string { return s + "#" + strconv.FormatInt(place, 10) }
 
 func MarkInt64(place, v int64) int64 { return v + place }

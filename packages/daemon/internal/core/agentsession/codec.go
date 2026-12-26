@@ -145,8 +145,6 @@ func (w *writer) ints(xs []int64) {
 	}
 }
 
-// reader reads from the front of buf; the first read that fails sets err, and every later read
-// answers a zero value.
 type reader struct {
 	buf []byte
 	err error
@@ -189,8 +187,6 @@ func (r *reader) varint() uint64 {
 	return n
 }
 
-// count reads a length; every element takes a byte at least, so a length above the bytes that
-// remain is refused before anything is allocated for it.
 func (r *reader) count() int {
 	n := r.varint()
 	if n > uint64(len(r.buf)) {

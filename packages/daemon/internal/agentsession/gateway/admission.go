@@ -26,8 +26,6 @@ func (c *conn) appendPrompt(ctx context.Context, sid uuid.UUID, actor event.Acto
 	return c.appendRequest(ctx, sid, actor, event.KindInput, in, opts)
 }
 
-// promptSize compares the irreducible text with an empty window, not with the current history:
-// compaction and fallback can make room for an input that does not fit the current request.
 func (g *Gateway) promptSize(ctx context.Context, sid uuid.UUID, in event.Input) error {
 	spec, body, policy, err := g.log.InputAgent(ctx, sid)
 	if err != nil {

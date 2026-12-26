@@ -56,9 +56,6 @@ func stepLongWindow(t *testing.T, m mode, start, stop int) {
 		sid, last := seedStepPrefix(t, r, prompt+": step until the scenario ends.", depth, 0.1)
 		r.startAll()
 		s := r.measure(fmt.Sprintf("steps %d through %d", start+1, stop), 0.8)
-		// Verify the model saw the preceding exchanges, not just a counter
-		// restored in the driver. The mock chooses the command suffix from
-		// the count of assistant messages in the actual request.
 		var first event.ModelReply
 		r.waitStepEvent(t, sid, last, event.KindModelReply, &first)
 		read := r.dbRead.Load()
@@ -89,8 +86,6 @@ func stepLongWindow(t *testing.T, m mode, start, stop int) {
 	t.Logf("STEP SAMPLES %s", trace)
 }
 
-// Check the actual model request, not the input fixture or the driver's
-// step counter. Each earlier command and its own result must survive replay.
 func checkStepPrefix(t *testing.T, request json.RawMessage, count int) {
 	t.Helper()
 	var body struct {
@@ -237,8 +232,6 @@ func seedHistoricalExecutor(t *testing.T, r *rig, tx pgx.Tx, id, incarnation str
 	}
 }
 
-// Read only the selected event: polling the entire open turn would compete
-// with the driver whose latency is being measured.
 func (r *rig) waitStepEvent(t *testing.T, sid uuid.UUID, after int64, kind event.Kind, dst any) {
 	t.Helper()
 	conn, err := pgxConnect(r.ctx, r.dsn)

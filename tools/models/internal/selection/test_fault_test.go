@@ -16,7 +16,7 @@ func TestTestFaultRunsInTheLegThatDecidesItsProperty(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		legs []manifest.Leg
-		want []string // the legs that run the fault
+		want []string
 	}{
 		{"test in the deciding leg", []manifest.Leg{
 			{Name: "quint", Stages: []string{"typecheck", "test", "simulate", "exhaustive"}},

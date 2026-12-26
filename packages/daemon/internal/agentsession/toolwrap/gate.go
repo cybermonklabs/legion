@@ -149,7 +149,6 @@ func lookPath(name string) (string, error) {
 		return "", exec.ErrNotFound
 	}
 	path, err := exec.LookPath(name)
-	// A relative PATH entry here was supplied by the session, not the supervisor.
 	if errors.Is(err, exec.ErrDot) {
 		return path, nil
 	}

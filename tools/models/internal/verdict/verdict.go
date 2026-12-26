@@ -35,10 +35,9 @@ func Unavailable(out checker.Output, detail string) Verdict {
 }
 
 var (
-	fetch       = regexp.MustCompile(`(?m)^\s*(?:Fetching (Rust evaluator)|Downloading (Apalache))\b`)
-	quintFailed = regexp.MustCompile(`(?m)^\s*[1-9][0-9]* failed\s*$`)
-	quintPassed = regexp.MustCompile(`(?m)^\s*[1-9][0-9]* passing \([0-9]+ms\)`)
-	// quintTestFailure is a failed run's line in quint test's summary: `1) name failed after ...`.
+	fetch            = regexp.MustCompile(`(?m)^\s*(?:Fetching (Rust evaluator)|Downloading (Apalache))\b`)
+	quintFailed      = regexp.MustCompile(`(?m)^\s*[1-9][0-9]* failed\s*$`)
+	quintPassed      = regexp.MustCompile(`(?m)^\s*[1-9][0-9]* passing \([0-9]+ms\)`)
 	quintTestFailure = regexp.MustCompile(`(?m)^\s*[1-9][0-9]*\) (` + manifest.Ident + `) failed after `)
 )
 

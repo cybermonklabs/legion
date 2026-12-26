@@ -124,11 +124,9 @@ go_test(
         "-test.skip",
         anchored(PART_TESTS + MEMORY_TESTS + TOOLUSER_TESTS),
     ],  # keep
-    # The binaries the tests start, each named to them by its runfile path (rig_test.go's binaries).
     data = E2E_DATA,  # keep
     deadline = 60,  # keep
     env = E2E_ENV,  # keep
-    # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
     services = ["postgres"],
     shared_inner = True,  # keep
     tags = ["x86_64"],  # keep
@@ -152,8 +150,6 @@ go_test(
     ],
 )
 
-# The launcher takes this executable as a file to copy, not as a second inner
-# test to run on the host.
 # keep
 filegroup(
     name = "e2e_credential_guest",
@@ -161,10 +157,6 @@ filegroup(
     srcs = [":e2e_test_inner"],
 )
 
-# Only the launcher links Testcontainers; it copies the guest test binary and its declared inputs.
-# It needs Docker for the guest's separate tool user, not external network access.
-# The Docker wrapper adds Bazel's requires-network for shared loopback to the
-# test's Postgres. CI's Docker route blocks external egress.
 # keep
 go_test(
     name = "e2e_tooluser_test",
@@ -188,7 +180,6 @@ go_test(
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
 
-# Each credential launcher target starts one container.
 # keep
 go_test_part(
     name = "e2e_tooluser_files_test",
@@ -203,8 +194,6 @@ go_test_part(
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
 
-# The parts select exact names from the same compiled binary. A long turn and
-# a history fixture never share the same deadline.
 # keep
 [
     go_test_part(
@@ -225,8 +214,6 @@ go_test_part(
     for name, tests in E2E_PARTS.items()
 ]
 
-# Each turns and checkpoint-history test runs one mode alone. The a10 workload
-# is short enough to run both modes in one test.
 # keep
 [
     go_test_part(
@@ -238,7 +225,6 @@ go_test_part(
             anchored([test]),
         ],
         deadline = 60,
-        # Memory readings must not compete with other test binaries.
         tags = [
             "cpu:16",
             "exclusive-if-local",
@@ -522,7 +508,6 @@ _A18_CONTROLS = [
     ("ignore-fallback-image-tokens", "modelcall", "fallback_uses_its_own_image_token_cost", "^fallback_uses_its_own_image_token_cost$", "provider rejected an oversized request on image-window"),
 ]
 
-# Rebuild each end-to-end mutant only in the nightly job. The compile checks above stay in ordinary CI.
 # keep
 [
     go_control_run_test(
@@ -549,7 +534,6 @@ _A18_CONTROLS = [
     for patch, library, witness, cases, message in _A18_CONTROLS
 ]
 
-# This package test does not rebuild the end-to-end binary.
 # keep
 go_control_run_test(
     name = "control_e2e_measure_tail_by_index_run",

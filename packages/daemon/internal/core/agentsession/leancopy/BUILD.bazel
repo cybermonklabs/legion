@@ -37,7 +37,6 @@ go_test(
         "schedule_test.go",
         "step_lean_test.go",
     ],
-    # copy_test.go reads the copy's .lean files and its entry.
     data = glob(["testdata/**"]) + ["//packages/daemon/internal/core/agentsession/lean:all_files"],  # keep
     visibility = [
         "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",

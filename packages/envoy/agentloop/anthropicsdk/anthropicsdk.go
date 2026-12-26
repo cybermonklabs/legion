@@ -86,8 +86,6 @@ func (SDK) Content() interface {
 	return &content{}
 }
 
-// content is one stream's content blocks: message is the message its events built so far, and
-// blocks the blocks Blocks last read off it, read again once an event has come since (read).
 type content struct {
 	message      anthropicapi.BetaMessage
 	blocks       []json.RawMessage

@@ -11,8 +11,6 @@ import (
 
 const inductiveSource = "module fixture {\n  invariant mutex = true\n  val bothEntered = false\n  val proved = true\n  val strong = true\n  run refusedTest = true\n}\n"
 
-// inductiveFixture gives the fixture a hold, proved, that the inductive stage decides by the
-// invariant strong at both depths, and a fault of proved that the search stages search.
 func inductiveFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t)
@@ -86,7 +84,6 @@ func TestInductiveModuleDeclares(t *testing.T) {
 		f.depth("ci")["inductive"].(fields)["module"] = "ind"
 		f.refused("depths.ci.inductive.invariant", "strong is temporal, but an inductive invariant is a state predicate")
 	})
-	// The witness run checks proved again, and the searches of its fault run, in the trace module.
 	t.Run("the trace module", func(t *testing.T) {
 		f := inductiveFixture(t)
 		f.write(fixtureMain, inductiveSource+"module traces {\n  val bothEntered = false\n}\n")
@@ -98,7 +95,6 @@ func TestInductiveModuleDeclares(t *testing.T) {
 		f.write(fixtureMain, inductiveSource+"module tlc {\n  invariant mutex = true\n  val bothEntered = false\n}\n")
 		f.depth("ci")["exhaustive"].(fields)["module"] = "tlc"
 		f.refused("depths.ci.exhaustive.module", "missing definitions: proved")
-		// Only the searched faults' holds: with the fault in simulate alone, TLC does not read proved.
 		f.model["faults"].([]fields)[1]["stage"] = "simulate"
 		f.valid(1)
 	})
@@ -178,7 +174,7 @@ func TestInductiveStage(t *testing.T) {
 func TestWorstCaseCountsInductiveFaults(t *testing.T) {
 	f := inductiveFixture(t)
 	f.model["quint"].(fields)["tests"] = []any{"fixture.qnt"}
-	f.prop(1)["depths"] = []string{"ci"} // bothEntered: no witness run at deep.
+	f.prop(1)["depths"] = []string{"ci"}
 	scripted := fields{"name": "proved-scripted", "patch": fixturePatch, "violates": "proved", "tests": []any{"refusedTest"}}
 	f.model["faults"] = []fields{
 		{"name": "proved-first", "patch": fixturePatch, "violates": "proved"},
@@ -192,8 +188,6 @@ func TestWorstCaseCountsInductiveFaults(t *testing.T) {
 		t.Helper()
 		return WorstCase(f.load().Models()[0], "deep", []string{"exhaustive"}, 1)
 	}
-	// The combined hold run, three searched faults with patches, the transpiles of all
-	// four trees, and the inductive baseline.
 	if got, want := worst(), time.Minute+3*(10*time.Minute+5*time.Second)+4*100*time.Second+1000*time.Second; got != want {
 		t.Fatalf("WorstCase = %v, want %v", got, want)
 	}

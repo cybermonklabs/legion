@@ -244,7 +244,6 @@ func effectiveDepths(depths object) object {
 	return result
 }
 
-// effectiveInductive fills an inductive stage's omitted timeout, heap and faults with their defaults.
 func effectiveInductive(inductive object) object {
 	bounds := clone(inductive)
 	if !bounds.has("timeout") {

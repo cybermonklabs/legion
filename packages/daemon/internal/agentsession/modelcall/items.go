@@ -20,8 +20,6 @@ const (
 	ItemAnthropicRedactedThinking event.ItemType = "anthropic:redacted_thinking"
 )
 
-// A function call's output has no error flag in Open Responses; an output the tool refused carries
-// the status incomplete, one it answered completed.
 const (
 	outputCompleted  = "completed"
 	outputIncomplete = "incomplete"
@@ -145,8 +143,6 @@ func AppendMessages(out []agentloop.Message, items []event.Item) ([]agentloop.Me
 			}
 			msg := agentloop.Message{Role: agentloop.User}
 			for _, part := range item.Content {
-				// Keep blank text in the log, not on the wire: Anthropic rejects blank text blocks.
-				// https://github.com/anthropics/claude-code/issues/23440
 				if part.Type == "input_text" && strings.TrimSpace(part.Text) == "" {
 					continue
 				}

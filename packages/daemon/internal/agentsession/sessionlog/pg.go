@@ -105,9 +105,6 @@ type migration struct {
 	sql     string
 }
 
-// loadMigrations reads every migrations/<UTC YYYYMMDDHHMMSS>_<slug>.up.sql of fsys in version
-// order. A file named otherwise, or two files of one version, is refused by name rather than
-// applied in an order nobody chose.
 func loadMigrations(fsys fs.FS) ([]migration, error) {
 	names, err := fs.Glob(fsys, "migrations/*.up.sql")
 	if err != nil {
@@ -150,8 +147,6 @@ func (l *PG) Migrate(ctx context.Context) (int, error) {
 	return l.migrate(ctx, all)
 }
 
-// migrate is Migrate over a given set, so a test can take a database through a set it crafts. It
-// reads the recorded versions read-only and opens a write only for a migration not among them.
 func (l *PG) migrate(ctx context.Context, all []migration) (int, error) {
 	recorded, err := l.recordedVersions(ctx)
 	if err != nil {
@@ -173,12 +168,8 @@ func (l *PG) migrate(ctx context.Context, all []migration) (int, error) {
 	return applied, nil
 }
 
-// errRecorded rolls back a migration's write when another process recorded its version after the
-// read, so the write ends without committing a transaction that wrote nothing.
 var errRecorded = errors.New("sessionlog: migration already recorded")
 
-// apply runs one migration and its schema_version row in one transaction under the migration
-// advisory lock, and reports whether it ran.
 func (l *PG) apply(ctx context.Context, m migration) (bool, error) {
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 		if _, err := tx.Exec(ctx, pg.Lock(pg.KeyMigrate)); err != nil {
@@ -211,7 +202,6 @@ func (l *PG) apply(ctx context.Context, m migration) (bool, error) {
 	return err == nil, err
 }
 
-// recordedVersions reads schema_version read-only: none when the table does not exist yet.
 func (l *PG) recordedVersions(ctx context.Context) (map[int64]bool, error) {
 	var recorded map[int64]bool
 	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
@@ -334,8 +324,6 @@ func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, par
 			var parentRoot uuid.UUID
 			var parentOwner, parentExecutor, parentDir string
 			var parentOpen, closePending, parentHoldsWorkspace bool
-			// Keep the parent's claim in place until the child is visible, even if
-			// the parent is closing or changing workspaces in another transaction.
 			err := tx.QueryRow(ctx, pg.Write(`select root_id, owner, ancestors, state = 'open',
 				close_pending, workspace is not null, coalesce(workspace ->> 'executor_id', ''),
 				coalesce(workspace ->> 'dir', '') from sessions where id = $1 for share`, *s.Parent)).
@@ -437,10 +425,6 @@ func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, par
 	return created, nil
 }
 
-// fence is the fenced-write predicate over a sessions row: epoch is the row's live lease epoch
-// and the lease has not expired at now. Write, Renew and Release take it with the database's
-// clock_timestamp(); the differential test takes it with generated clocks and checks it against
-// the core's Accept.
 func fence(epoch, now string) string {
 	return "lease_epoch = " + epoch + " and lease_expires_at > " + now
 }
@@ -617,7 +601,6 @@ func (l *PG) fencedUpdate(ctx context.Context, what string, sid uuid.UUID, epoch
 	return nil
 }
 
-// missingOr is ErrNoSession when the log holds no session sid, else refused.
 func missingOr(ctx context.Context, tx pg.Tx, sid uuid.UUID, refused error) error {
 	var exists bool
 	if err := tx.QueryRow(ctx, pg.Read(`select exists (select 1 from sessions where id = $1)`, sid)).Scan(&exists); err != nil {

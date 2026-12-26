@@ -104,7 +104,6 @@ go_test(
             BURST_TEST,
         ] + RECOVERY_TESTS),
     ],
-    # The tools of every test run under the legion-toolwrap binary the executor starts.
     data = [TOOLWRAP],  # keep
     deadline = 60,
     embed = [":executor"],
@@ -125,8 +124,6 @@ go_test(
     ],
 )
 
-# The heap measurement already runs serially. Give its 64 MiB write its own
-# deadline so it does not spend the context budget of the remaining tests.
 # keep
 go_test_part(
     name = "executor_output_test",
@@ -154,8 +151,6 @@ go_test_part(
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
 
-# TestSimulation's control start-without-fenced-write (internal/agentsession/sim/controls), applied
-# to a copy of this package and the copy compiled (bazel/controls.bzl).
 # keep
 go_control_test(
     name = "control_simulation_start_without_fenced_write",

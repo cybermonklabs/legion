@@ -14,7 +14,6 @@ go_library(
         "wake.go",
         "workspace.go",
     ],
-    # The migrations by the package's own //go:embed pattern, so a new migration needs no line here.
     embedsrcs = glob(["migrations/*.up.sql"]),  # keep
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -49,7 +48,6 @@ go_test(
     ],  # keep
     deadline = 60,  # keep
     embed = [":sessionlog"],
-    # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
     services = ["postgres"],
     shared_inner = True,  # keep
     tags = ["x86_64"],  # keep
@@ -70,8 +68,6 @@ go_test(
     ],
 )
 
-# The large checkpoint fixture writes more than 200 MiB before measuring the read.
-# Keep that setup out of the context budget of the other log tests.
 # keep
 go_test_part(
     name = "sessionlog_checkpoint_test",
@@ -85,8 +81,6 @@ go_test_part(
     shared = True,
 )
 
-# TestSimulation's control fence-without-epoch (internal/agentsession/sim/controls), applied to a
-# copy of this package and the copy compiled (bazel/controls.bzl).
 # keep
 go_control_test(
     name = "control_simulation_fence_without_epoch",

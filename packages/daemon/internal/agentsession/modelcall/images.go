@@ -10,8 +10,6 @@ import (
 )
 
 const (
-	// Anthropic counts all images in the request, including tool results and earlier turns.
-	// https://platform.claude.com/docs/en/build-with-claude/vision#request-limits
 	manyImageThreshold = 20
 	manyImageMaxSide   = 3000
 	imageMarkerPrefix  = "Image not sent: image "
@@ -27,8 +25,6 @@ type imagePolicy struct {
 	sentBytes                 int
 }
 
-// routeImages walks the wire order, keeping the same decision for each image when a turn appends
-// to the window. Copy only a slice whose contents change; another route may reuse the originals.
 func routeImages(req Request, route Route) (Request, int, bool) {
 	count, bytes := providerImageLimits(route)
 	p := imagePolicy{route: route, providerCount: count, byteBudget: bytes}
@@ -111,13 +107,9 @@ func (p *imagePolicy) omission(data string) string {
 
 func providerImageLimits(route Route) (count, bytes int) {
 	kind := route.Model.Endpoint.Kind
-	// Keep a quarter of the documented body size for text, tools and JSON framing.
-	// A fixed budget keeps decisions about earlier images stable as text is appended.
 	const mb = 1_000_000
 	switch {
 	case anthropicImages(kind):
-		// https://platform.claude.com/docs/en/build-with-claude/vision#request-limits
-		// https://platform.claude.com/docs/en/api/overview#request-size-limits
 		count = 100
 		if route.Entry.ContextWindow > 200_000 {
 			count = 600
@@ -127,7 +119,6 @@ func providerImageLimits(route Route) (count, bytes int) {
 			bytes = 24 * mb
 		}
 	case kind == agentloop.OpenAIResponses || kind == agentloop.OpenAIChat:
-		// https://developers.openai.com/api/docs/guides/images-vision#image-input-requirements
 		count, bytes = 1500, 384*mb
 	}
 	return count, bytes

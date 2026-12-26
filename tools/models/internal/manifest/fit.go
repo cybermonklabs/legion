@@ -41,7 +41,7 @@ func (s *Search) NeedsIsolatedTLC() bool {
 }
 
 func checkerHeapLimit(r Runner) float64 {
-	return float64(r.MemoryGiB - 2) // Reserve one GiB each for the OS and for simulators and Go.
+	return float64(r.MemoryGiB - 2)
 }
 
 // FitResult is the fit rule's reading of one leg on one runner.
@@ -160,8 +160,6 @@ func WorstCase(m Model, depth string, stages []string, jobs int) time.Duration {
 
 func figure(x float64) string { return strconv.FormatFloat(math.Round(x*100)/100, 'f', -1, 64) }
 
-// fits refuses a model whose deep leg, each leg of depths.deep.legs on its own, fits HostedRunner at
-// no --jobs, so a change that grows a leg fails its own pull request.
 func (v validator) fits(m object) error {
 	model := Manifest{models: []any{m}, root: v.root}.Models()[0]
 	legs := model.Depths["deep"].Legs
@@ -179,8 +177,6 @@ func (v validator) fits(m object) error {
 	return nil
 }
 
-// selected gives the stages a leg runs, nil for every stage of the depth, and the properties it
-// decides, as the selection package selects them.
 func selected(m Model, depth, leg string) ([]string, []Property, error) {
 	d, ok := m.Depths[depth]
 	if !ok {
@@ -204,8 +200,6 @@ func selected(m Model, depth, leg string) ([]string, []Property, error) {
 	return split.Stages, split.Select(m).Properties, nil
 }
 
-// legSpan runs the leg's schedule at --jobs jobs in every start order (spanOf), with the run's
-// transpile server at transpileHeap GiB.
 func legSpan(m Model, depth, leg string, jobs int, transpileHeap float64) span {
 	stages, props, _ := selected(m, depth, leg)
 	return spanOf(m, depth, stages, props, jobs, transpileHeap)
@@ -217,12 +211,8 @@ func PeakSlots(m Model, depth, leg string, jobs int) int {
 	return legSpan(m, depth, leg, jobs, TranspileHeapGiB).peakSlots
 }
 
-// quintLanes are the stages of a Quint run that start together once typecheck ends: test,
-// inductive, simulate, exhaustive and go-tests. Which of them asks for its first slots first is a
-// race between their goroutines, decided by the scratch trees each copies first.
 const quintLanes = 5
 
-// A span is the latest end and largest peaks of heap and slots across the simulated queue orders.
 type span struct {
 	high         time.Duration
 	peakHeap     float64
@@ -238,8 +228,6 @@ func spanWithTranspiler(m Model, depth string, stages []string, props []Property
 	s := newSchedule(jobs, transpileHeap)
 	s.isolateJava = isolateJava
 	s.run(m, depth, stages, props)
-	// A family deadline covers commands with different slot weights and their queues.
-	// Do not rely on an individual grant order for a deadline that covers several grants.
 	hasFamilies := (stages == nil || slices.Contains(stages, "exhaustive")) && runsFamilies(m, depth, props)
 	reason := "the leg includes a family deadline shared by several commands"
 	if !hasFamilies {
@@ -248,8 +236,6 @@ func spanWithTranspiler(m Model, depth string, stages []string, props []Property
 		}
 		reason = "the order search did not finish"
 	}
-	// A truncated search supplies no maximum. The sum of command caps is an upper
-	// bound in this model because time advances only while a command is running.
 	serial := s.plan.bounds(s.jobs, isolateJava)
 	serial.serialReason = reason
 	return serial
@@ -257,8 +243,6 @@ func spanWithTranspiler(m Model, depth string, stages []string, props []Property
 
 const orderStateLimit = 500_000
 
-// A schedule translates the chosen stages into command chains, worker pools and prerequisites.
-// No work is dispatched here: the order search runs this graph without the builder's order.
 type schedule struct {
 	jobs          int
 	plan          orderPlan
@@ -285,7 +269,6 @@ func (s *schedule) check(n int, bound time.Duration, gib float64, done func()) {
 	s.plan.command(s.jobs, n, gib != 0 && s.isolateJava, gib, bound, done)
 }
 
-// series adds checks that run one after another, each on one slot.
 func (s *schedule) series(bounds []time.Duration, done func()) {
 	if len(bounds) == 0 {
 		done()
@@ -294,8 +277,6 @@ func (s *schedule) series(bounds []time.Duration, done func()) {
 	s.check(1, bounds[0], 0, func() { s.series(bounds[1:], done) })
 }
 
-// The first worker to ask for a tree's entry enables its one transpile. Every worker
-// waits both for its own prerequisites and that shared command.
 func (s *schedule) transpile(key string, bound time.Duration, done func()) {
 	p := &s.plan
 	id, ok := s.transpiles[key]
@@ -332,8 +313,6 @@ func (s *schedule) open(l *latch) {
 	}
 }
 
-// A stage's end decides every row it did not publish earlier, including rows
-// that another lane first names when it builds its prerequisites later.
 func (s *schedule) openAll(prefix string) {
 	s.finished[prefix] = s.plan.after
 	for name, l := range s.latches {
@@ -375,8 +354,6 @@ func (s *schedule) newPool(workers, tasks int) *pool {
 	return s.plan.makePool(width(s.jobs, workers, tasks))
 }
 
-// width is the runner's pool width for tasks on --jobs jobs, each wanting workers slots at once
-// (runner/fault.go, faultConcurrency).
 func width(jobs, workers, tasks int) int { return min(tasks, max(1, jobs/max(1, workers))) }
 
 func (s *schedule) run(m Model, depth string, stages []string, props []Property) {
@@ -390,11 +367,10 @@ func (s *schedule) run(m Model, depth string, stages []string, props []Property)
 }
 
 func parseBound(text string) time.Duration {
-	d, _ := time.ParseDuration(text) // The manifest validates every bound it holds.
+	d, _ := time.ParseDuration(text)
 	return d
 }
 
-// gib reads a JVM heap size such as 4G.
 func gib(size string) float64 {
 	n, _ := strconv.ParseFloat(size[:len(size)-1], 64)
 	switch strings.ToLower(size[len(size)-1:]) {
@@ -406,9 +382,6 @@ func gib(size string) float64 {
 	return n
 }
 
-// goChecks are the commands of one Go check, each on a slot of its own for its bound
-// (runner/go.go, goInTree): go list, go test -list unless the pattern names the tests, go env
-// GOCACHE before a fuzz run, and go test.
 func goChecks(test GoTest, fuzz string) []time.Duration {
 	bounds := []time.Duration{GoMetadataBound}
 	pattern := test.Run
@@ -424,7 +397,6 @@ func goChecks(test GoTest, fuzz string) []time.Duration {
 	return append(bounds, GoMetadataBound, checker.Timeout+parseBound(fuzz))
 }
 
-// A patched Go tree applies the patch and asks git for its removal summary before checking it.
 func goFaultChecks(test GoTest, build []time.Duration) []time.Duration {
 	return append(append([]time.Duration{FaultPatchBound, FaultPatchBound}, build...), goChecks(test, "")...)
 }
@@ -436,9 +408,6 @@ func searchKindOf(p Property) string {
 	return p.Kind
 }
 
-// quint schedules a Quint model's run (runner/run.go, quintChecks): typecheck first and alone, then
-// test, inductive, simulate, exhaustive with its families, go-tests and the planted faults side by
-// side on the one pool.
 func (s *schedule) quint(m Model, depth string, d Depth, runs func(string) bool, props []Property) {
 	m.Properties = props
 	var searched []Property
@@ -461,7 +430,6 @@ func (s *schedule) quint(m Model, depth string, d Depth, runs func(string) bool,
 			proved = append(proved, p)
 		}
 	}
-	// A run of --stage exhaustive also runs the inductive baseline, the base of its TLC searches.
 	indOn := d.Inductive != nil && len(proved) != 0 && (runs("inductive") || runs("exhaustive"))
 	goOn := runs("go-tests") && slices.ContainsFunc(props, func(p Property) bool { return p.GoTest != "" })
 
@@ -568,8 +536,6 @@ func faultsMain(f *FaultModule) string {
 	return f.Main
 }
 
-// testLane runs each test file once on the pool, then each test-stage fault, which reruns its runs
-// in every test file: a file that declares none of them runs nothing, so this is the bound.
 func (s *schedule) testLane(m Model, depth string, runs func(string) bool) {
 	if !runs("test") {
 		return
@@ -611,8 +577,6 @@ func (s *schedule) testLane(m Model, depth string, runs func(string) bool) {
 	}
 }
 
-// inductiveLane runs the inductive checks one at a time, each with a server of its own: the
-// baseline, then, where rows is set, one row for each fault of an inductive hold in manifest order.
 func (s *schedule) inductiveLane(m Model, d Depth, rows bool, proved []Property) {
 	bound, serverHeap := parseBound(d.Inductive.Timeout), gib(d.Inductive.Heap)
 	var faultRows []time.Duration
@@ -642,9 +606,6 @@ func (s *schedule) inductiveLane(m Model, d Depth, rows bool, proved []Property)
 	})
 }
 
-// simulateLane runs the simulate stage's calls on the pool (runner/search_batch.go, baseline): the
-// fault module's first, then one for the holds together, one for the witnesses together, and one
-// for each other property.
 func (s *schedule) simulateLane(m Model, d Depth, searched []Property, bound time.Duration, ended *latch) {
 	var calls [][]string
 	if d.Faults != nil && slices.ContainsFunc(m.Faults, func(f Fault) bool {
@@ -693,9 +654,6 @@ func (s *schedule) simulateLane(m Model, d Depth, searched []Property, bound tim
 	}
 }
 
-// exhaustiveLane runs the TLC checks on the pool, each after its entry's one transpile: one run for
-// the holds together, and one for each other property; a check that a simulated trace in the same
-// entry can decide enters once its simulated row is in, and, every search missing, still runs.
 func (s *schedule) exhaustiveLane(m Model, d Depth, stageList []string, searched []Property, simOn bool, workers int, tlcHeap float64, bound func(kind, own string) time.Duration, ended *latch) {
 	type tlcCheck struct {
 		entry, kind, own string
@@ -763,8 +721,6 @@ func runsFamilies(m Model, depth string, props []Property) bool {
 		slices.ContainsFunc(props, func(p Property) bool { return p.ChecksStage("exhaustive") && p.Kind == "hold" && !p.Temporal })
 }
 
-// families runs each family after the exhaustive checks, one at a time (runner/family.go). One
-// bound covers a shard's generator, its transpile and its TLC run, so the run takes it all.
 func (s *schedule) families(m Model, workers int, tlcHeap float64) {
 	var inputs []Input
 	for _, in := range m.Inputs {
@@ -784,7 +740,6 @@ func (s *schedule) families(m Model, workers int, tlcHeap float64) {
 	next(inputs)
 }
 
-// goLane runs each selected Go test on the pool, its commands one after another.
 func (s *schedule) goLane(m Model, props []Property, ended *latch) {
 	var tests []GoTest
 	for _, test := range m.GoTests {
@@ -804,8 +759,6 @@ func (s *schedule) goLane(m Model, props []Property, ended *latch) {
 	}
 }
 
-// faults are what the fault lane reads of the other stages: which run, the TLC workers and heap,
-// and the search bounds.
 type faults struct {
 	sim, tlc, ind, goTests bool
 	workers                int
@@ -814,10 +767,6 @@ type faults struct {
 	tlcBound               func(kind, own string) time.Duration
 }
 
-// faultLane runs each planted fault once the rows it reads are in, on a pool as wide as --jobs holds
-// TLC runs (runner/fault.go): a search fault's simulate search, then its own tree's transpile and
-// its TLC search, holding its worker throughout; a Go fault's test once the Go stage ends. With one
-// slot, the faults start once both search stages have ended, the Go faults last.
 func (s *schedule) faultLane(m Model, d Depth, runs func(string) bool, o faults) {
 	type shape struct {
 		simulate, exhaustive bool
@@ -909,10 +858,6 @@ func (s *schedule) faultLane(m Model, d Depth, runs func(string) bool, o faults)
 		})
 		return
 	}
-	// Search faults wait on distinct goroutines, even when they read the same
-	// rows. Distinct command chains can therefore enter their worker pool in
-	// either order. Identical chains with the same prerequisites publish
-	// nothing that another task reads, so they are interchangeable.
 	type notification struct {
 		ready []*latch
 		shape shape
@@ -931,8 +876,6 @@ func (s *schedule) faultLane(m Model, d Depth, runs func(string) bool, o faults)
 		}
 		s.plan.then([]int{notifications[i].node}, func() { p.add(t.run) })
 	}
-	// Go faults share goTested, but it can close part way through a pool scan.
-	// Give each fault a separate notification so the search can admit either first.
 	for _, t := range later {
 		s.await(t.ready, func() {
 			gate := s.plan.add(orderNode{})
@@ -941,8 +884,6 @@ func (s *schedule) faultLane(m Model, d Depth, runs func(string) bool, o faults)
 	}
 }
 
-// lean schedules a Lean model's run (runner/run.go, leanChecks): the build and its axioms, then the
-// Go tests on the pool, then the fuzz targets one at a time, then the faults on the pool.
 func (s *schedule) lean(m Model, depth string, d Depth, runs func(string) bool, props []Property) {
 	goSelected := slices.ContainsFunc(props, func(p Property) bool { return p.GoTest != "" })
 	goTests := goSelected && runs("go-tests")
@@ -954,7 +895,6 @@ func (s *schedule) lean(m Model, depth string, d Depth, runs func(string) bool, 
 	named := func(test GoTest) bool {
 		return slices.ContainsFunc(props, func(p Property) bool { return p.GoTest == test.Name })
 	}
-	// A Cgo model's Go check first reads go env CGO_ENABLED (runner/tree.go, linkLeanBuild).
 	leanGoChecks := func(test GoTest, fuzz string) []time.Duration {
 		if m.Lean.Cgo {
 			return append([]time.Duration{checker.Timeout}, goChecks(test, fuzz)...)
@@ -1030,10 +970,6 @@ func (s *schedule) lean(m Model, depth string, d Depth, runs func(string) bool, 
 	s.series(build, testing)
 }
 
-// patchTouches reports whether a fault's patch changes a path under the model's directory or a
-// lean-source input of depth, or its link target, so its Go check rebuilds the Lean executable in a
-// copy of its own, which takes one more patch (runner/fault.go, goFault); a patch it cannot read
-// counts as one that does.
 func patchTouches(m Model, patch, depth string) bool {
 	if m.root == "" {
 		return true

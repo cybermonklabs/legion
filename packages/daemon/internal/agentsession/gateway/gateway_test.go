@@ -86,8 +86,6 @@ func TestPromptAnswersAtTheEndOfTheTurnThatTookIt(t *testing.T) {
 	if _, end := unnamed.wait(t); end.Turn != 2 {
 		t.Fatalf("the unnamed prompt answered turn %d, want 2", end.Turn)
 	}
-	// The pump sends any turn-end notification before the answer, and the SDK
-	// handles all preceding notifications before returning the prompt response.
 	if n := len(plain.turnEnds()); n != 0 {
 		t.Fatalf("a client that did not opt in got %d Legion notifications", n)
 	}
@@ -599,8 +597,6 @@ func TestACancelRightAfterAPromptCommitsAfterItsInput(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// The cancel handler must have run as far as it can while the input is blocked.
-		// If it skips the wait, its database append completes before Wait returns.
 		synctest.Wait()
 		select {
 		case <-inputBlocked:
@@ -646,8 +642,6 @@ func TestTurnEndedComesBeforeThePromptsAnswer(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// next reads messages until the response to id, and answers whether a turn_ended for turn
-	// came before it.
 	next := func(id, turn int) bool {
 		t.Helper()
 		notified := false

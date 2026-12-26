@@ -94,7 +94,7 @@ type TurnCode uint8
 const (
 	CodeDone TurnCode = iota
 	CodeCancelled
-	reservedTurnCode // Checkpoints already store the numbers that follow.
+	reservedTurnCode
 	CodeCostLimit
 	CodeContextOverflow
 	CodeModelRefused
@@ -113,7 +113,7 @@ type Fault uint8
 
 const (
 	FaultNone Fault = iota
-	_               // The Lean wire codec uses the numbers that follow.
+	_
 	FaultCostLimit
 	FaultContextOverflow
 	FaultModelRefused
@@ -146,7 +146,6 @@ func (f Fault) Code() TurnCode {
 	return CodeProviderError
 }
 
-// The words the log's event bodies use for each value.
 var (
 	placementWords = [...]string{"executor", "driver"}
 	resultWords    = [...]string{"ok", "error", "cancelled", "timeout", "may_have_run", "not_started"}
@@ -174,11 +173,8 @@ type Call struct {
 	Placement Placement
 	Turn      int64
 	Status    CallStatus
-	// Opened is the seq of the model_reply that holds the call, or of the event that first named
-	// a call no reply of the state holds.
-	Opened int64
-	// Closed is the seq of its tool_result or of the cancel_applied that closed it; 0 while open.
-	Closed int64
+	Opened    int64
+	Closed    int64
 	// EndsTurn is cleared when the call finishes unsuccessfully.
 	EndsTurn bool
 }
@@ -192,48 +188,27 @@ type ToolCall struct {
 // State is everything Step decides from. It holds ids and seqs only, so it stays small while the
 // log grows; the calls of a window are dropped at the checkpoint that covers them.
 type State struct {
-	// Seq is the seq of the newest log event applied.
-	Seq int64
-	// Parent is the parent session of a child, "" for a root.
-	Parent string
-	// Turn is the current turn, or the last one; 0 before the first.
-	Turn  int64
-	Phase Phase
-	// Code is the code the turn ends with: its EndTurn's while Phase is Ending, and under a cancel
-	// or a limit the one it ends with once it waits on nothing.
-	Code TurnCode
-	// EndedBy is the call whose result ended the turn, "" for any other end.
-	EndedBy CallID
-	// Step is the step of the turn's newest CallModel.
-	Step int64
-	// Calling is true from a CallModel until its Reply.
-	Calling bool
-	Cancel  CancelState
-	// Started is every input that started the turn: its StartTurn lists them, and so does its end,
-	// whatever the code.
-	Started []int64
-	// Taken is every input of the turn that a recorded model reply's request held: the turn's end
-	// lists these too.
-	Taken []int64
-	// Joined is each input a later model call took whose reply never came. The turn's end lists
-	// them, unless it ends on its cost limit or the session is closing: then they wait again.
-	Joined []int64
-	// Waiting is each wake input no model call has taken yet: it joins the running turn at its
-	// next model call, or starts the next turn.
-	Waiting []int64
-	Calls   []Call
-	// Floor is the CoversTo of the newest checkpoint.
-	Floor int64
-	// Compacting is true from a Compact until its checkpoint, whose method and boundary are Method
-	// and CoversTo.
+	Seq        int64
+	Parent     string
+	Turn       int64
+	Phase      Phase
+	Code       TurnCode
+	EndedBy    CallID
+	Step       int64
+	Calling    bool
+	Cancel     CancelState
+	Started    []int64
+	Taken      []int64
+	Joined     []int64
+	Waiting    []int64
+	Calls      []Call
+	Floor      int64
 	Compacting bool
 	Method     string
 	CoversTo   int64
 	Session    SessionState
-	// EndCode is the code of the session's end.
-	EndCode TurnCode
-	// Lost is true once the lease is lost: Step emits nothing more.
-	Lost bool
+	EndCode    TurnCode
+	Lost       bool
 	// Shown is the newest request seq of an answered model reply: the model has read the log up to
 	// it, and no further. A compaction covers nothing above it.
 	Shown int64

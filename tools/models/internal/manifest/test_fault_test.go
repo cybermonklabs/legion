@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// testFault gives the fixture's fault the tests named, which the fixture's main file declares.
 func testFault(f *fixture, tests ...any) fields {
 	f.model["quint"].(fields)["tests"] = []any{"fixture.qnt"}
 	f.write(fixtureMain, "module fixture {\n  invariant mutex = true\n  val bothEntered = false\n  run refusedTest = true\n}\n")

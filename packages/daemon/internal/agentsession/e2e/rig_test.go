@@ -29,8 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The binaries a run starts. A Bazel test names each by its runfile path in the variable;
-// a run outside Bazel builds each once with go build. A control run can name a mutant.
 var binaries = map[string]struct{ env, pkg string }{
 	"legion-harness":  {"LEGION_HARNESS_E2E_HARNESS", "github.com/sjawhar/legion/daemon/cmd/legion-harness"},
 	"legion-toolwrap": {"LEGION_HARNESS_E2E_TOOLWRAP", "github.com/sjawhar/legion/daemon/cmd/legion-toolwrap"},
@@ -55,7 +53,6 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// binary is the path of the named binary.
 func binary(t *testing.T, name string) string {
 	t.Helper()
 	b := binaries[name]
@@ -80,7 +77,6 @@ func binary(t *testing.T, name string) string {
 	return path
 }
 
-// initBuildDir runs with builds.mu held.
 func initBuildDir(t *testing.T) {
 	t.Helper()
 	if builds.dir == "" {
@@ -92,8 +88,6 @@ func initBuildDir(t *testing.T) {
 	}
 }
 
-// mode is how the harness runs: every part in one `legion-harness run`, or the gateway, the driver
-// and the executor each in a process of its own.
 type mode string
 
 const (
@@ -103,8 +97,6 @@ const (
 
 var modes = []mode{together, apart}
 
-// forEachMode runs test once in each mode, the two at once: each has its own database, ports and
-// processes.
 func forEachMode(t *testing.T, test func(t *testing.T, m mode)) {
 	for _, m := range modes {
 		t.Run(string(m), func(t *testing.T) {
@@ -114,22 +106,16 @@ func forEachMode(t *testing.T, test func(t *testing.T, m mode)) {
 	}
 }
 
-// Short lease timing, so a driver killed mid-turn hands its sessions on within seconds.
 const (
 	lease = 3 * time.Second
 	renew = 500 * time.Millisecond
 	stop  = 2 * time.Second
 )
 
-// executorID names the rig's one executor, whose work directory a session's cwd is.
 const executorID = "e2e"
 
 const rigOwnerActor = "person:e2e-owner@example.com"
 
-// rig is one harness under test: a database of its own, the mock model, and the harness's
-// processes, which a test kills and starts again. The driver reaches Postgres through a proxy that
-// counts the bytes Postgres sends it (testdb.Counted); in the together mode that is the whole
-// harness.
 type rig struct {
 	t    *testing.T
 	ctx  context.Context
@@ -188,7 +174,6 @@ func newConfiguredRig(t *testing.T, m mode, opts rigOptions) *rig {
 	t.Helper()
 	var ctx context.Context
 	if opts.memoryTest || opts.stepTest {
-		// The 60-second Bazel wrapper already leaves time for teardown.
 		span := opts.memorySpan
 		if span == 0 {
 			span = 5 * time.Minute
@@ -205,7 +190,6 @@ func newConfiguredRig(t *testing.T, m mode, opts rigOptions) *rig {
 	proxyDSN, dbRead := testdb.Counted(t, r.dsn)
 	r.dbRead = dbRead
 	r.proxyDSNFile = r.file("proxy-dsn", proxyDSN+"\n")
-	// The schema comes from the binary under test, as a deployment brings it forward.
 	if out, err := exec.CommandContext(r.ctx, binary(t, "legion-harness"), "migrate", "--postgres-dsn-file", r.dsnFile).CombinedOutput(); err != nil {
 		t.Fatalf("legion-harness migrate: %v\n%s", err, out)
 	}
@@ -271,7 +255,6 @@ roles:
 	const operator = "e2e-operator@example.com"
 	r.gatewayArgs = []string{"--listen", r.gatewayAddr}
 	r.callerTokens = make(map[string]string)
-	// The first-caller control depends on the owner being first.
 	for _, caller := range []struct{ name, actor string }{
 		{"owner", rigOwnerActor},
 		{"peer", "person:e2e-peer@example.com"},
@@ -437,7 +420,6 @@ func (r *rig) file(name, content string) string {
 	return path
 }
 
-// freeAddr is a loopback address with a port nothing listens on now.
 func freeAddr(t *testing.T) string {
 	t.Helper()
 	ln, err := testport.ListenLoopback()
@@ -451,7 +433,6 @@ func freeAddr(t *testing.T) string {
 	return addr
 }
 
-// roles is the processes of the rig's mode.
 func (r *rig) roles() []string {
 	if r.mode == together {
 		return []string{"run"}
@@ -459,7 +440,6 @@ func (r *rig) roles() []string {
 	return []string{"executor", "driver", "gateway"}
 }
 
-// driverRole is the process that drives sessions: all of the harness together, the driver apart.
 func (r *rig) driverRole() string {
 	if r.mode == together {
 		return "run"
@@ -467,7 +447,6 @@ func (r *rig) driverRole() string {
 	return "driver"
 }
 
-// startAll starts the harness's processes and waits until clients can reach it.
 func (r *rig) startAll() {
 	r.t.Helper()
 	for _, role := range r.roles() {
@@ -510,7 +489,6 @@ func (r *rig) executorArgs(id, addr, records, output string) []string {
 }
 
 func (r *rig) toolArgs(records, output string) []string {
-	// The test's toolwrap can live apart from the harness (for example under Bazel).
 	args := []string{"--record-dir", records, "--output-dir", output, "--toolwrap", binary(r.t, "legion-toolwrap")}
 	if r.toolUser != "" {
 		args = append(args, "--tool-user", r.toolUser)
@@ -518,7 +496,6 @@ func (r *rig) toolArgs(records, output string) []string {
 	return args
 }
 
-// start starts role's process, and waits for the port it serves on.
 func (r *rig) start(role string) *proc {
 	r.t.Helper()
 	p := r.spawn(role)
@@ -587,7 +564,6 @@ func (r *rig) waitListening(p *proc, addr string) {
 	})
 }
 
-// proc is one harness process the rig started.
 type proc struct {
 	role   string
 	cmd    *exec.Cmd
@@ -598,7 +574,6 @@ type proc struct {
 
 func (p *proc) pid() int { return p.cmd.Process.Pid }
 
-// kill9 kills role's process with SIGKILL, as a crash does, and waits for it to go.
 func (r *rig) kill9(role string) {
 	r.t.Helper()
 	r.mu.Lock()
@@ -611,15 +586,12 @@ func (r *rig) kill9(role string) {
 	<-p.exited
 }
 
-// proc is role's newest process.
 func (r *rig) proc(role string) *proc {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.procs[role]
 }
 
-// stopAll ends every process the rig started and every tool process its executor records
-// name, and logs each process's output when the test failed.
 func (r *rig) stopAll() {
 	r.mu.Lock()
 	procs := make([]*proc, 0, len(r.procs))
@@ -655,7 +627,6 @@ func (r *rig) stopAll() {
 	}
 }
 
-// dumpLog logs each event of sid's log, its body cut to 400 bytes, for a failed test's reader.
 func (r *rig) dumpLog(sid uuid.UUID) {
 	evs, err := r.log.Range(context.WithoutCancel(r.ctx), sid, 1, math.MaxInt64)
 	if err != nil {
@@ -673,7 +644,6 @@ func (r *rig) dumpLog(sid uuid.UUID) {
 	r.t.Logf("the log of %s:\n%s", sid, b.String())
 }
 
-// killGroup kills a call's toolwrap and its tool's process group.
 func killGroup(rec toolwrap.Record) {
 	if rec.Supervisor > 0 {
 		_ = syscall.Kill(rec.Supervisor, syscall.SIGKILL)
@@ -683,7 +653,6 @@ func killGroup(rec toolwrap.Record) {
 	}
 }
 
-// records is every executor record of the rig's executor directory.
 func (r *rig) records() []toolwrap.Record {
 	paths, _ := filepath.Glob(filepath.Join(r.recordDir, "*", "*.json"))
 	var out []toolwrap.Record
@@ -704,7 +673,6 @@ func (r *rig) recordPath(sid uuid.UUID, call string) string {
 	return filepath.Join(r.recordDir, sid.String(), call+".json")
 }
 
-// record reads a call's executor record.
 func (r *rig) record(sid uuid.UUID, call string) (toolwrap.Record, bool) {
 	data, err := os.ReadFile(r.recordPath(sid, call))
 	if err != nil {
@@ -714,7 +682,6 @@ func (r *rig) record(sid uuid.UUID, call string) (toolwrap.Record, bool) {
 	return rec, json.Unmarshal(data, &rec) == nil
 }
 
-// tail is the last 64 KiB of a log file.
 func tail(path string) string {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -726,7 +693,6 @@ func tail(path string) string {
 	return string(data)
 }
 
-// events is every event of sid's log.
 func (r *rig) events(sid uuid.UUID) []event.Event {
 	r.t.Helper()
 	evs, err := r.log.Range(r.ctx, sid, 1, math.MaxInt64)
@@ -736,7 +702,6 @@ func (r *rig) events(sid uuid.UUID) []event.Event {
 	return evs
 }
 
-// waitEvent waits until sid's log holds an event of kind that match accepts, and answers it.
 func (r *rig) waitEvent(sid uuid.UUID, what string, kind event.Kind, match func(event.Event) bool) event.Event {
 	r.t.Helper()
 	return testwait.Until(r.t, what, func() (event.Event, bool) {
@@ -749,7 +714,6 @@ func (r *rig) waitEvent(sid uuid.UUID, what string, kind event.Kind, match func(
 	})
 }
 
-// waitTurnEnd waits for sid's turn_ended of turn and answers it.
 func (r *rig) waitTurnEnd(sid uuid.UUID, turn int) event.TurnEnded {
 	r.t.Helper()
 	ev := r.waitEvent(sid, fmt.Sprintf("turn %d of %s to end", turn, sid), event.KindTurnEnded, func(ev event.Event) bool {
@@ -767,7 +731,6 @@ func decode[T any](t *testing.T, ev event.Event) T {
 	return v
 }
 
-// ofKind is the events of kind among evs.
 func ofKind(evs []event.Event, kind event.Kind) []event.Event {
 	var out []event.Event
 	for _, ev := range evs {
@@ -778,7 +741,6 @@ func ofKind(evs []event.Event, kind event.Kind) []event.Event {
 	return out
 }
 
-// resultOf is the tool_result of call among evs.
 func resultOf(t *testing.T, evs []event.Event, call string) (event.Event, event.ToolResult, bool) {
 	t.Helper()
 	for _, ev := range ofKind(evs, event.KindToolResult) {
@@ -789,7 +751,6 @@ func resultOf(t *testing.T, evs []event.Event, call string) (event.Event, event.
 	return event.Event{}, event.ToolResult{}, false
 }
 
-// resultText is the text of a tool result's content.
 func resultText(res event.ToolResult) string {
 	var parts []string
 	for _, c := range res.Result.Content {
@@ -798,8 +759,6 @@ func resultText(res event.ToolResult) string {
 	return strings.Join(parts, "\n")
 }
 
-// heldLeases is the number of the rig's sessions whose lease a holder has not released or let
-// expire, by the database's clock.
 func (r *rig) heldLeases() int {
 	r.t.Helper()
 	conn, err := pgxConnect(r.ctx, r.dsn)
@@ -814,8 +773,6 @@ func (r *rig) heldLeases() int {
 	return n
 }
 
-// anonMemory is the anonymous memory a process holds resident, RssAnon of /proc/<pid>/status, in
-// bytes.
 func anonMemory(t *testing.T, pid int) int64 {
 	t.Helper()
 	f, err := os.Open(fmt.Sprintf("/proc/%d/status", pid))

@@ -22,7 +22,6 @@ import (
 	"path/filepath"
 )
 
-// errFailed is a check that failed and has already said why.
 var errFailed = errors.New("failed")
 
 func main() {

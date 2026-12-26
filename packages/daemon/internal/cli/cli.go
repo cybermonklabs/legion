@@ -69,8 +69,6 @@ func Runs(do Action) func(*cobra.Command, []string) error {
 // these handlers Cobra can print help and exit 0 instead.
 func Group(cmd *cobra.Command, children ...*cobra.Command) *cobra.Command {
 	WordFirst(cmd)
-	// Cobra sets this default when it looks up a name itself, not when
-	// commandNamed calls SuggestionsFor directly.
 	cmd.SuggestionsMinimumDistance = 2
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 		fmt.Fprint(cmd.ErrOrStderr(), cmd.UsageString())
@@ -95,8 +93,6 @@ func WordFirst(cmd *cobra.Command) {
 	})
 }
 
-// commandNamed refuses a word that names none of cmd's commands, suggesting the ones it may have
-// meant as Cobra does: "Did you mean this?", then one name a line.
 func commandNamed(cmd *cobra.Command, args []string) error {
 	if len(args) == 0 {
 		return nil

@@ -21,13 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/cli"
 )
 
-// harnessCommands are the constructors of `legion-harness`'s commands, in the order they were
-// registered.
 var harnessCommands []func(stdout, stderr io.Writer) *cobra.Command
 
-// registerHarnessCommand adds a command under `legion-harness`. A file of this package that
-// declares one calls it from its own init function, so adding a command edits no other file.
-// stderr is the URL rule's writer (redact.Writer), as every command's own is.
 func registerHarnessCommand(newCommand func(stdout, stderr io.Writer) *cobra.Command) {
 	harnessCommands = append(harnessCommands, newCommand)
 }
@@ -36,8 +31,6 @@ func init() {
 	registerHarnessCommand(newHarnessGatewayCommand)
 }
 
-// newHarnessRoot is `legion-harness`, the agent harness: sessions that are ordered event logs
-// in a Postgres database of their own, served to clients over ACP.
 func newHarnessRoot(stdout, stderr io.Writer) *cobra.Command {
 	cmd := cli.Group(&cobra.Command{
 		Use:           "legion-harness",
@@ -55,7 +48,6 @@ func newHarnessRoot(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-// harnessFlags are the flags of every harness command that serves clients over ACP.
 type harnessFlags struct {
 	dsnFile     string
 	stdio       bool
@@ -85,8 +77,6 @@ type gatewayEndpoint struct {
 	callers    []access.Caller
 }
 
-// check validates the transport and its callers before opening the log: stdio needs its own
-// actor, and a loopback listener needs a token file for each caller.
 func (f harnessFlags) check() (gatewayEndpoint, error) {
 	hasCallers := len(f.callerFlags) != 0 || len(f.callers) != 0
 	switch {
@@ -167,8 +157,6 @@ func (f harnessFlags) readCallers() ([]access.Caller, error) {
 	return callers, nil
 }
 
-// newHarnessGatewayCommand is `legion-harness gateway`: the ACP gateway alone, for a deployment
-// whose drivers and executors run in other processes.
 func newHarnessGatewayCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "gateway",
@@ -228,9 +216,6 @@ func runHarnessGateway(ctx context.Context, flags harnessFlags, routes routeFlag
 	return serveGateway(ctx, g, endpoint, stdin, stdout, logger)
 }
 
-// openHarnessLog opens the log in the database the DSN file names, with cfg, and refuses a
-// schema older than this binary's: bringing it forward is the operator's step,
-// `legion-harness migrate`, since a serving role need not own the schema.
 func openHarnessLog(ctx context.Context, flags harnessFlags, cfg sessionlog.Config) (*sessionlog.PG, error) {
 	log, err := dialHarnessLog(ctx, flags, cfg)
 	if err != nil {
@@ -246,7 +231,6 @@ func openHarnessLog(ctx context.Context, flags harnessFlags, cfg sessionlog.Conf
 	return log, nil
 }
 
-// dialHarnessLog opens the log in the database the DSN file names, with cfg, and checks nothing.
 func dialHarnessLog(ctx context.Context, flags harnessFlags, cfg sessionlog.Config) (*sessionlog.PG, error) {
 	raw, err := os.ReadFile(flags.dsnFile)
 	if err != nil {
@@ -259,7 +243,6 @@ func dialHarnessLog(ctx context.Context, flags harnessFlags, cfg sessionlog.Conf
 	return log, nil
 }
 
-// On stdio, stdout carries ACP alone.
 func serveGateway(ctx context.Context, g *gateway.Gateway, endpoint gatewayEndpoint, stdin io.Reader, stdout io.Writer, logger *slog.Logger) error {
 	var err error
 	if endpoint.address == "" {
@@ -283,7 +266,6 @@ func listenGateway(ctx context.Context, g *gateway.Gateway, endpoint gatewayEndp
 	return g.Serve(ctx, ln, endpoint.callers)
 }
 
-// loopbackAddr confines the listener to clients on this machine; it does not provide TLS.
 func loopbackAddr(listen string) (string, error) {
 	ap, err := netip.ParseAddrPort(listen)
 	if err != nil {

@@ -1,13 +1,7 @@
 #!/usr/bin/env bash
-# steps-agree.sh <protocol.qnt>: the proved step and the sampled step take the same branches.
-# stepOnce must be `any { progress, fault }`, stepWeighted only progress and faultWeighted, and
-# faultWeighted the branches of fault, a repeated branch only adding weight. Each of the four lists
-# is one line of action names. Exits 1 naming the difference, and 2 when a list cannot be read or
-# is empty, so that a list it did not read never reads as agreement.
 set -euo pipefail
 file=${1:?usage: steps-agree.sh <protocol.qnt>}
 
-# branches <action>: the disjuncts of `action <action> = any { ... }`, one per line.
 branches() {
   local line b
   line=$(grep -E "^[[:space:]]*action $1 = any \{.*\}[[:space:]]*$" "$file") || {
@@ -25,7 +19,6 @@ branches() {
   done
 }
 
-# read_list <action>: its branches, or exit 2.
 read_list() {
   local list
   list=$(branches "$1") || exit 2
@@ -36,7 +29,6 @@ read_list() {
   printf '%s\n' "$list"
 }
 
-# same_set <label> <list a> <list b>
 same_set() {
   if [ "$(sort -u <<<"$2")" != "$(sort -u <<<"$3")" ]; then
     echo "steps-agree.sh: $1 differ:" >&2
@@ -54,15 +46,11 @@ same_set "stepOnce and {progress, fault}" "$once" $'progress\nfault'
 same_set "stepWeighted and {progress, faultWeighted}" "$sampled" $'progress\nfaultWeighted'
 echo "steps-agree.sh: stepOnce and stepWeighted take the same branches"
 
-# The manifest chooses the preservation selectors. Each is a disjunction of unmodified named
-# actions in the same protocol instance; sorted lists retain duplicates, so overcoverage fails.
 if (( $# != 1 )); then
   malformed_proof() {
     printf 'steps-agree.sh: %s\n' "$1" >&2
     exit 2
   }
-  # The two driver selectors preserve the original nondeterministic scopes. Read its
-  # one-line calls and its nested choice of a call, without accepting unexamined guards.
   driver_branches() {
     local name=$1 source=$2 prefix=$3 block i line
     local -a rows

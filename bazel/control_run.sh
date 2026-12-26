@@ -10,11 +10,6 @@ trap 'rm -f "$log" "$raw" "$body"' EXIT
 status=0
 TIMEFORMAT="control $control: mutant wall=%3R s user=%3U s sys=%3S s"
 { time "$@" >"$raw" 2>&1; } || status=$?
-# A Go test binary run with -test.v=test2json, as bazel/go/wrapper.sh runs every public Go test,
-# marks its output for go tool test2json (Go's testing package, chattyPrinter and escapeWriter):
-# ^V starts each framing line (=== RUN, --- FAIL, ...), ^O and ^N enclose an error's text, and ^[
-# escapes any of those four bytes in the test's own output. Decode them, so the run line and the
-# message match the plain text they name.
 LC_ALL=C awk '
   index($0, "\033") == 0 { sub(/^\026/, ""); gsub(/[\016\017]/, ""); print; next }
   {

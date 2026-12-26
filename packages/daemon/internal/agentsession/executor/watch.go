@@ -35,21 +35,14 @@ const (
 	storedChunks = StoredOutput / ChunkSize
 	// HeadTail is how much of the start and of the end of a call's output the model sees as text
 	// when the output is longer than twice it.
-	HeadTail = 16 << 10
-	// chunkBatch is how many chunks one append carries: a follower holds at most this many
-	// chunks' bytes at once, however much the tool prints.
+	HeadTail   = 16 << 10
 	chunkBatch = 16
-	// retryFirst and retryLast bound the backoff of an append the log refused, which a follower
-	// tries again until it lands or the executor closes: a result is never dropped.
 	retryFirst = 100 * time.Millisecond
 	retryLast  = 5 * time.Second
 )
 
 var errFollowerPanic = errors.New("a panic stopped the tool output reader")
 
-// follow makes sure one goroutine of this executor follows the call: it appends the call's
-// output in chunks as it grows and, once the call has ended, its result. exited, when not nil,
-// closes when this executor's own toolwrap child of the call has been reaped.
 func (e *Executor) follow(sid uuid.UUID, call string, exited <-chan struct{}) {
 	key := callKey{sid, call}
 	e.mu.Lock()
@@ -285,8 +278,6 @@ locked:
 	return s
 }
 
-// endPastDeadline stops the group of a running call whose toolwrap is gone once its deadline has
-// passed, as toolwrap would have, and records it exited by its deadline.
 func (e *Executor) endPastDeadline(sid uuid.UUID, call string) error {
 	s := e.lockFollowerSession(sid)
 	if s == nil {
@@ -332,7 +323,6 @@ func (o *output) close() {
 	}
 }
 
-// open opens the output file; a call whose file is gone has no output to read.
 func (o *output) open() (bool, error) {
 	if o.file != nil {
 		return true, nil
@@ -428,9 +418,6 @@ func (o *output) send(chunks []event.Event, with ...event.Event) error {
 	return nil
 }
 
-// append appends evs to the log, and tries again after a backoff until the log takes them or the
-// executor closes. A refusal no retry can change (a session or call the log does not hold, an
-// event it does not take) is returned at once.
 func (e *Executor) append(sid uuid.UUID, evs ...event.Event) error {
 	return e.retryAppend(sid, len(evs), func() error {
 		_, err := e.cfg.Log.AppendResult(e.ctx, sid, evs...)
@@ -588,7 +575,6 @@ func (o *output) finish(rec *toolwrap.Record) error {
 			o.e.cfg.Logf("executor: file result %s/%s has no local receipt: %v", o.sid, o.call, err)
 		}
 	}
-	// Toolwrap writes its own failures only to its stderr log, which goes with the call's files.
 	if failures, err := os.ReadFile(logPath(o.e.cfg.Dir, o.sid, o.call)); err == nil && len(bytes.TrimSpace(failures)) > 0 {
 		o.e.cfg.Logf("executor: toolwrap of %s/%s wrote: %s", o.sid, o.call, bytes.TrimSpace(failures))
 	}
@@ -667,9 +653,6 @@ func (o *output) text(total, stored int64, chunks int) (string, error) {
 	return fmt.Sprintf("%s\n[%d bytes of output left out here; %s]\n%s", head, left, kept, tail), nil
 }
 
-// ending is the result status of an exited call and, for any status but ok, the line that tells
-// the model why. A call whose tool never ran is StatusNotStarted, which readers match on; its line
-// is for the model alone.
 func ending(rec *toolwrap.Record) (event.ResultStatus, string) {
 	if len(rec.GroupRemaining) != 0 {
 		pids := make([]int, 0, len(rec.GroupRemaining))

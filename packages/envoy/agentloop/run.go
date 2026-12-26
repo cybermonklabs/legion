@@ -151,8 +151,6 @@ func (req Request) validate() error {
 	return nil
 }
 
-// callable is whether a Run or a Call can call the model at all: it names a model, its endpoint
-// reads a token, and the SDK its protocol runs on is registered in this binary (sdkLinked).
 func callable(model Model) error {
 	if err := model.validate(); err != nil {
 		return err
@@ -163,12 +161,6 @@ func callable(model Model) error {
 	return nil
 }
 
-// languageModel is the model a Run or a Call calls and the provider options that call carries,
-// for the protocol the model's endpoint speaks: the endpoint's base URL, the caller's own HTTP
-// client, which puts the token on every request, and the vendor client's own retries off, so the
-// only retry is the transport's. anthropic-messages, azure-anthropic and openai-responses are
-// built by the SDK the binary registered (sdks.go), which callable has found. A protocol neither
-// serves is a request it cannot make.
 func languageModel(m Model, client *http.Client) (provider.LanguageModel, provider.ProviderOption, error) {
 	endpoint := m.Endpoint
 	switch endpoint.Kind {
@@ -179,15 +171,6 @@ func languageModel(m Model, client *http.Client) (provider.LanguageModel, provid
 		sdk := responsesSDK()
 		return sdk.Model(endpoint.BaseURL, m.ID, client), sdk.Options(openaiEffort(m.Effort)), nil
 	case OpenAIChat:
-		// The caller's own transport puts the token on every request and adds the
-		// endpoint's query parameters, so the client is given neither headers nor query
-		// parameters of its own: on this protocol the transport is the only thing that
-		// authorizes a call. (On azure-anthropic the provider's own credential
-		// middleware sets the first attempt's header, and the transport reads the token
-		// and sets the bearer only for the resend after a 401.)
-		// WithIncludeUsage asks the stream for its token counts, and
-		// WithStructuredOutputs lets a Final reply's schema ride as
-		// response_format.json_schema rather than being downgraded to a bare json_object.
 		model := openaicompatible.New(m.ID,
 			openaicompatible.WithBaseURL(endpoint.BaseURL), openaicompatible.WithAPIKey(placeholderKey),
 			openaicompatible.WithHTTPClient(client), openaicompatible.WithIncludeUsage(true),
@@ -209,14 +192,6 @@ func languageModel(m Model, client *http.Client) (provider.LanguageModel, provid
 	}
 }
 
-// finalOutput is a request's Final as the SDK's output: the schema is held to the strict
-// structured-output subset both providers enforce (strict.go), the last reply is validated
-// against it and read back as the object itself, and its snapshots as it streams are parsed
-// within finalPartials' bounds, each tagged with its call. A schema outside that subset, or one
-// the SDK refuses, is a request the loop cannot run: no model call is made. The check runs here,
-// before the first call, because the SDK sends a schema on as it is written and a provider that
-// cannot compile a constraint drops it silently. Each Run and each Call builds its own, since
-// finalPartials keeps the state of the reply it is reading.
 func finalOutput(final json.RawMessage) (*finalPartials, error) {
 	if err := strictFinal(final); err != nil {
 		return nil, fmt.Errorf("agentloop: the request's final schema: %w", err)
@@ -232,11 +207,6 @@ func finalOutput(final json.RawMessage) (*finalPartials, error) {
 	return &finalPartials{Output: out}, nil
 }
 
-// callSpec is what a Run and a Call each make their model calls of: the model, the conversation,
-// the schema the reply is read against, the bounds of one call, the callbacks that hear of the
-// stream, and the plumbing. A Call leaves onPartial and onStep nil, and sets blocks, which keeps
-// each Anthropic call's content blocks as its output items (Step.Native), and places where it has
-// tool changes to place (caller.at).
 type callSpec struct {
 	model          Model
 	system         string
@@ -261,54 +231,30 @@ type callSpec struct {
 	places         bool
 }
 
-// caller is what one Run or one Call holds across the stream of its model calls: what it calls
-// them through, and what it reads back off the stream.
 type caller struct {
-	kind Kind
-	// raw is whether the stream's raw provider chunks are read, and blocks whether an Anthropic
-	// call's content blocks are built from them (callSpec.blocks).
+	kind        Kind
 	raw, blocks bool
 	// nativeChat keeps the original JSON stream chunks of a Chat Call; legacy Run only needs
 	// those chunks for refusal detection.
 	nativeChat bool
-	// transport carries every model call, model is what they call, and opts are the stream
-	// options every one of them carries. messages are the request's history and input converted
-	// for the protocol, the history's cache marks placed, and history is how many of them the
-	// history converted to; afterHistory finds where they end in a step's messages, and the
-	// marks a step moves are the ones after them. at is the index in messages of each message of
-	// the history followed by the input, -1 for one that converted to no part, which is where a
-	// Call places its tool changes, and nil for a caller that places none (callSpec.places).
-	// clock is what every wait runs on.
-	transport *modelTransport
-	model     provider.LanguageModel
-	opts      []aisdk.StreamOption
-	messages  []provider.Message
-	history   int
-	at        []int
-	clock     Clock
+	transport  *modelTransport
+	model      provider.LanguageModel
+	opts       []aisdk.StreamOption
+	messages   []provider.Message
+	history    int
+	at         []int
+	clock      Clock
 	// marked is how many cache marks the request holds before its messages: the system
 	// prompt's (callSpec.cacheSystem). Tools carry none (sdkTool).
-	marked int
-	// price, replyLimit and the callbacks are the spec's.
+	marked     int
 	price      Price
 	replyLimit int
 	onText     func(delta string) error
 	onPartial  func(call int, snapshot json.RawMessage) error
 	onStep     func(Step) error
-	// calls are the raw provider chunks of each model call the stream started, in order, and
-	// hold as much of them as the protocol reads back. Only drain writes them, part by
-	// part as the stream carries them, and only what reads the stream once drain has returned
-	// reads them: the two run one after the other in the calling goroutine, so the mutex
-	// below does not cover them. A step's chunks go on the stream before that step's
-	// OnStepFinish is called, but drain need not have read them by then, which is why
-	// stepFinished reads none of this.
-	calls []rawCall
-	// cancel ends the caller's own context, which is how a callback's error stops the stream.
-	cancel context.CancelFunc
-	// final is the Final object's output, nil where the request asks for none: a Run's
-	// prepareStep tells it each model call the SDK makes (finalPartials.begin), on the goroutine
-	// the SDK parses the reply on.
-	final *finalPartials
+	calls      []rawCall
+	cancel     context.CancelFunc
+	final      *finalPartials
 
 	mu     sync.Mutex
 	steps  []Step
@@ -316,20 +262,10 @@ type caller struct {
 	reason provider.FinishReason
 	failed error
 
-	// replied is the bytes of the reply the model call in flight has built, which only drain
-	// counts; replyOverLimit is set once a call's reply passed the reply limit, which ends the
-	// stream.
 	replied        int
 	replyOverLimit atomic.Bool
 }
 
-// newCaller is what a Run or a Call makes its model calls through, for spec, whose model callable
-// has found: the conversation converted for the protocol, with the history's cache marks unless
-// spec turns them off; the transport, on spec's clock, whose end is spec's time from now; the
-// model the protocol's SDK builds over the transport's client; and the stream options every call
-// carries. A conversation the protocol cannot take, an endpoint its SDK cannot build a model
-// for, and a Final schema outside the strict subset are a request the caller cannot make: no
-// model call is made.
 func newCaller(spec callSpec) (*caller, error) {
 	kind := spec.model.Endpoint.Kind
 	var history, input []provider.Message
@@ -369,8 +305,6 @@ func newCaller(spec callSpec) (*caller, error) {
 		at = append(historyAt, inputAt...)
 	}
 
-	// Every wait is on one clock: the time bound, which the caller arms, and the transport's one
-	// retry, whose pause runs on it and which reads the time left from end on it.
 	clk := cmp.Or[Clock](spec.clock, clock.Real())
 	transport := newModelTransport(spec.model.Endpoint, spec.final, spec.log, clk, clk.Now().Add(spec.time))
 	transport.session = spec.session
@@ -386,8 +320,6 @@ func newCaller(spec callSpec) (*caller, error) {
 	if !spec.noCache {
 		switch {
 		case anthropicKind(kind):
-			// Reserve one of Anthropic's four marks for the newest message
-			// and, when requested, one for the system prompt.
 			historyMarks := 3
 			if cacheSystem {
 				historyMarks--
@@ -444,7 +376,6 @@ func newCaller(spec callSpec) (*caller, error) {
 	return c, nil
 }
 
-// run is one Run's state across its model calls, over the caller it makes them through.
 type run struct {
 	*caller
 	req Request
@@ -461,10 +392,6 @@ type run struct {
 	next      int
 }
 
-// readsRawChunks is whether a protocol's reply is read back out of the provider's own chunks,
-// which the caller then asks the stream for: openai-responses for each call's output items, and
-// openai-chat for a refusal. An Anthropic call's content blocks are read there too where the
-// caller keeps them (callSpec.blocks).
 func readsRawChunks(kind Kind) bool {
 	return kind == OpenAIResponses || kind == OpenAIChat
 }
@@ -507,14 +434,6 @@ func (c *rawCall) native() []json.RawMessage {
 	return c.items
 }
 
-// drain reads both of the caller's streams to their end, which the SDK needs for the stream to
-// finish at all: the Final object's snapshots in a goroutine, each given to OnPartial with the
-// model call whose reply it is, which it carries on that stream (finalPartials), and the stream's
-// own parts here. Each is read to the end whether or not the caller takes it, and after a
-// callback has failed. The parts a protocol reads its reply back out of are kept as they go by,
-// because the stream is the only place they are said. Each call's prose, reasoning and tool
-// arguments are counted as they go by, and a call whose reply passes the reply limit ends the
-// stream.
 func (c *caller) drain(stream *aisdk.StreamTextResult) {
 	partials := make(chan struct{})
 	go func() {
@@ -553,8 +472,6 @@ func (c *caller) drain(stream *aisdk.StreamTextResult) {
 	<-partials
 }
 
-// reply counts bytes more of the reply of the model call in flight, and ends the stream once they
-// pass the reply limit.
 func (c *caller) reply(bytes int) {
 	c.replied += bytes
 	if c.replyLimit > 0 && c.replied > c.replyLimit {
@@ -562,17 +479,12 @@ func (c *caller) reply(bytes int) {
 	}
 }
 
-// pastReplyLimit ends the stream because a call's reply passed the reply limit, once, whichever
-// of drain, a Final reply's own measure (finalPartials) or stepFinished learned it first.
 func (c *caller) pastReplyLimit() {
 	if !c.replyOverLimit.Swap(true) {
 		c.cancel()
 	}
 }
 
-// callback calls one of the caller's stream callbacks, which call wraps: an error it returns ends
-// the stream, and so does a panic, recovered here, logged with its stack and returned as an error
-// naming it. The SDK calls OnStep on a goroutine of its own, where a panic would end the process.
 func (c *caller) callback(name string, call func() error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -585,12 +497,6 @@ func (c *caller) callback(name string, call func() error) {
 	}
 }
 
-// readRaw reads one raw provider chunk of the model call the stream is in into that call's own
-// chunks: an openai-responses event that reported an output item done carries that item, an
-// Anthropic event carries the start, a delta or the end of a content block, and an openai-chat
-// chunk carries a piece of a refusal, in the choice's streamed delta or on the whole message a
-// gateway answers a stream request with. A chunk the provider could not read back as JSON arrives
-// empty, and holds nothing either way.
 func (c *caller) readRaw(raw json.RawMessage) {
 	if len(c.calls) == 0 || len(raw) == 0 {
 		return
@@ -631,7 +537,6 @@ func (c *caller) readRaw(raw json.RawMessage) {
 	}
 }
 
-// fail keeps the first error a callback returned and ends the stream; failure is that error.
 func (c *caller) fail(err error) {
 	c.mu.Lock()
 	if c.failed == nil {
@@ -702,10 +607,6 @@ func afterHistory(messages []provider.Message, history int) int {
 	return after
 }
 
-// stepFinished keeps one model call that finished and gives it to the caller's OnStep. The
-// call's own output items are read once the stream is over, so the step the callback is given
-// carries no Native. A call whose reply passed the reply limit ends the stream instead, and is
-// given to no OnStep: the SDK can finish a step before drain has counted its parts.
 func (c *caller) stepFinished(state aisdk.OnStepFinishState) {
 	step := Step{
 		Blocks: blocksOf(state.Content, c.kind),
@@ -740,7 +641,6 @@ func replyBytes(blocks []Block) int {
 	return bytes
 }
 
-// result is the steps that finished, their usage summed and the last reply's text, as they stand.
 func (c *caller) result() Result {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -751,16 +651,12 @@ func (c *caller) result() Result {
 	return result
 }
 
-// lastReason is the finish reason of the last model call that finished.
 func (c *caller) lastReason() provider.FinishReason {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.reason
 }
 
-// ending is why a stream of model calls ended short of a reply, in the words a Result and a
-// CallResult carry it: its fault, what happened, and the status and the named wait of the final
-// attempt of a call the provider refused.
 type ending struct {
 	fault      Fault
 	detail     string
@@ -768,13 +664,6 @@ type ending struct {
 	retryAfter time.Duration
 }
 
-// ended is why the stream of model calls ended, read once drain has returned and before any reply
-// is: a response or a reply past its limit, the caller's own context ending, the time bound of the
-// what, a Run or a Call, passed under callCtx, the provider's content filter or an error status
-// refusing the call, a stream that broke, and a stream on which no call finished (replied false).
-// An ending with no fault is a stream whose last reply is read next. A callback that failed ended
-// the stream whatever else did, so its error is returned, a size fault that tripped in the same
-// stream kept on the ending beside it; the caller's context ending is the other error.
 func (c *caller) ended(ctx, callCtx context.Context, stream *aisdk.StreamTextResult, replied bool, what string, bound time.Duration) (ending, error) {
 	var end ending
 	switch {
@@ -811,12 +700,6 @@ func (c *caller) ended(ctx, callCtx context.Context, stream *aisdk.StreamTextRes
 	return end, nil
 }
 
-// replyFault is the fault the last of steps model calls' reply ended on, read off its raw chunks
-// and its finish reason, and "" where it ended on none of these: a call whose chunks never came or
-// could not be read, which cannot be given its own output items, a refusal the chunks say, and a
-// reply the provider cut for length, stopped for content or ended in an error. what names the
-// Run or the Call whose output token bound, outputTokens, a length fault's detail names. It runs
-// once drain has returned, so every chunk of every call is in by now.
 func (c *caller) replyFault(steps int, what string, outputTokens int) (Fault, string) {
 	reason := c.lastReason()
 	if reason.Unified == provider.FinishReasonLength {
@@ -826,8 +709,6 @@ func (c *caller) replyFault(steps int, what string, outputTokens int) (Fault, st
 			reason.Raw, what, outputTokens)
 	}
 	if c.raw {
-		// A step whose chunks never came is a step that cannot be given its own, which is an
-		// error rather than a guess, and so is one whose chunks could not be read.
 		if len(c.calls) < steps {
 			return FaultProviderError, fmt.Sprintf("%d model calls finished but %d sent their chunks", steps, len(c.calls))
 		}
@@ -859,9 +740,6 @@ func (c *caller) replyFault(steps int, what string, outputTokens int) (Fault, st
 	return "", ""
 }
 
-// finalValue is the object the reply that ended the stream, whose prose is text, is, read against
-// the Final schema the caller asked for: FaultMalformed where the reply does not fit it or is no
-// object of it.
 func finalValue(stream *aisdk.StreamTextResult, text string) (json.RawMessage, Fault, string) {
 	if err := stream.OutputError(); err != nil {
 		return nil, FaultMalformed, fmt.Sprintf("%v: %.500q", err, text)
@@ -873,10 +751,6 @@ func finalValue(stream *aisdk.StreamTextResult, text string) (json.RawMessage, F
 	return value, "", ""
 }
 
-// finish reads the last model call into result: the refusal the call may have ended on, the
-// fault it ended on, a last call that still called a tool, and the object the reply was required
-// to be when the request asked for one. The output items the calls' chunks carry are native's,
-// which Run gives every result.
 func (r *run) finish(result *Result, stream *aisdk.StreamTextResult) {
 	if result.Fault, result.Detail = r.replyFault(len(result.Steps), "run", r.req.Bounds.OutputTokens); result.Fault != "" {
 		return
@@ -891,12 +765,6 @@ func (r *run) finish(result *Result, stream *aisdk.StreamTextResult) {
 	result.Value, result.Fault, result.Detail = finalValue(stream, result.Text)
 }
 
-// native gives each of steps, where its call's own output items were kept (openai-responses, and
-// on a Call anthropic-messages and azure-anthropic), those items, which drain kept from
-// the call's raw chunks. A step is in steps only once its call finished, so the items of that
-// call are whole; c.calls may hold one call more than the steps, the one in progress when the
-// stream ended, which no step names, and a step whose chunks never came gets none (replyFault
-// faults such a stream).
 func (c *caller) native(steps []Step) {
 	for i := range steps {
 		if i < len(c.calls) {

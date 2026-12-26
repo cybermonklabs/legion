@@ -7,22 +7,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
-// pairCheck is what compactionSplits found in one run.
 type pairCheck struct {
 	violations []string
-	// checked counts the pairs of a Compact and a call whose reply and result the run holds.
-	checked int
-	// between counts the Compacts emitted while a call stood between its reply and its tool_planned.
-	between int
+	checked    int
+	between    int
 }
 
-// compactionSplits feeds a run's events to step and checks each Compact it emits against the
-// events: no CoversTo may lie at or after the seq of the reply that made a call (the Reply at which
-// the step planned it, read from the events, not from the state's Opened) and before the seq of the
-// call's first tool_result in the run. Only a call with no result in the run ends at the event that
-// closed it in the step's state (the cancel_applied or turn_ended that closed it unstarted, or the
-// limit), so a step that closes a call too early cannot hide its result. A call planned at two
-// replies is left out, as is one the run never closes.
 func compactionSplits(step stepFn, r run) pairCheck {
 	var (
 		out      pairCheck
@@ -103,7 +93,6 @@ func compactionSplits(step stepFn, r run) pairCheck {
 	return out
 }
 
-// open says that the calls hold id and it is not done.
 func open(calls []agentsession.Call, id agentsession.CallID) bool {
 	for _, c := range calls {
 		if c.ID == id {

@@ -98,14 +98,11 @@ const Version = 1
 
 // ExtensionSet is the value of KeyExtensions in initialize's agentCapabilities._meta.
 type ExtensionSet struct {
-	Version int `json:"version"`
-	// Requests names the _meta keys read by all session requests.
-	Requests []string `json:"requests"`
-	// Prompt, NewSession and LoadSession name the _meta keys those methods read.
-	Prompt      []string `json:"prompt"`
-	NewSession  []string `json:"newSession"`
-	LoadSession []string `json:"loadSession"`
-	// Update names the _meta keys a session/update can carry.
+	Version       int      `json:"version"`
+	Requests      []string `json:"requests"`
+	Prompt        []string `json:"prompt"`
+	NewSession    []string `json:"newSession"`
+	LoadSession   []string `json:"loadSession"`
 	Update        []string `json:"update"`
 	Methods       []string `json:"methods"`
 	Notifications []string `json:"notifications"`
@@ -162,8 +159,6 @@ const (
 	ErrInternal = "internal"
 )
 
-// stopReasons maps each turn code of the harness to the ACP stop reason session/prompt answers
-// with. A provider failure ends the turn plainly; the code itself is in the answer's KeyTurnEnded.
 var stopReasons = map[string]acp.StopReason{
 	"done":             acp.StopReasonEndTurn,
 	"cancelled":        acp.StopReasonCancelled,

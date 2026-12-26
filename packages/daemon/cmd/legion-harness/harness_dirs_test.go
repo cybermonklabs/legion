@@ -468,7 +468,6 @@ func (r *harnessDirsRig) start(t *testing.T, work, command, listener string, ext
 			t.Fatalf("harness %s exited before serving: %v\n%s", command, p.err, p.stderr())
 		default:
 		}
-		// An executor has a listening socket before its registration commits.
 		if command == "executor" {
 			resp, err := hc.Get("http://" + addr)
 			if err != nil {

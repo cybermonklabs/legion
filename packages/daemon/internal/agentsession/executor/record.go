@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 )
 
-// callID is the form of a call id the executor names files after. Providers' call ids
-// (call_…, toolu_…) fit it; one that does not is refused, since it would name a path outside
-// the session's directory or another call's file.
 var callID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 func validCall(call string) error {
@@ -31,7 +28,6 @@ func sessionDir(dir string, session uuid.UUID) string {
 	return filepath.Join(dir, session.String())
 }
 
-// recordPath is the call's record (toolwrap.Record).
 func recordPath(dir string, session uuid.UUID, call string) string {
 	return filepath.Join(sessionDir(dir, session), call+".json")
 }
@@ -87,7 +83,6 @@ func lockDir(dir string) (*os.File, error) {
 		}
 		return nil, fmt.Errorf("executor: lock %s: %w", dir, err)
 	}
-	// A retirement can rename the directory after OpenFile but before Flock.
 	info, err := lock.Stat()
 	if err == nil {
 		var current os.FileInfo
@@ -105,7 +100,6 @@ func lockDir(dir string) (*os.File, error) {
 
 func closeLocks(locks []*os.File) (err error) {
 	for _, lock := range locks {
-		// A sibling's forked child may keep a descriptor for this flock until it execs.
 		conn, connErr := lock.SyscallConn()
 		var unlockErr error
 		if connErr == nil {
@@ -228,8 +222,6 @@ func RemoveRetired(recordDir, outputDir string) error {
 			return err
 		}
 	}
-	// A parent retirement already covers its child directory. Both locks were
-	// required, since an executor could have held just that child.
 	switch {
 	case record == output || record != "" && strings.HasPrefix(output, record+string(os.PathSeparator)):
 		output = ""
@@ -243,8 +235,6 @@ func retireDir(dir string) error {
 	if dir == "" {
 		return nil
 	}
-	// Move the locked directory before unlinking its lock. A new executor may
-	// create the old path at once without racing deletion of its files.
 	tmp, err := os.MkdirTemp(filepath.Dir(dir), ".retired-executor-*")
 	if err != nil {
 		return err

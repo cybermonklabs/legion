@@ -8,11 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy"
 )
 
-// coversUnanswered feeds a run's events to step and checks each Compact against the events alone:
-// no CoversTo may cover an input that the model call open at that moment took, since the reply
-// that answers it is not in the log yet. It follows the open call's inputs from the events: a
-// CallModel takes every input committed since the turn started or since its last reply, and the
-// matching Reply answers them.
 func coversUnanswered(step stepFn, name string, r run) (checked int, faults []string) {
 	var (
 		open    []int64
@@ -44,8 +39,6 @@ func coversUnanswered(step stepFn, name string, r run) (checked int, faults []st
 			open, calling = nil, false
 		}
 		if calling && !next.Calling {
-			// A stop aborts the call that is open: no reply comes, and the turn's end lists the
-			// inputs it took, so a checkpoint may cover them.
 			open, calling = nil, false
 		}
 		for _, effect := range effects {
@@ -73,8 +66,6 @@ func coversUnanswered(step stepFn, name string, r run) (checked int, faults []st
 	return checked, faults
 }
 
-// stepCoversOpenCall plants the core before this rule: the boundary is the newest seq that splits
-// no tool call, whatever the open model call took.
 func stepCoversOpenCall(s agentsession.State, e agentsession.Event) (agentsession.State, []agentsession.Effect) {
 	next, effects := agentsession.Step(s, e)
 	cf, ok := e.(agentsession.ContextFull)
@@ -83,7 +74,6 @@ func stepCoversOpenCall(s agentsession.State, e agentsession.Event) (agentsessio
 	}
 	for i, effect := range effects {
 		if _, is := effect.(agentsession.Compact); is {
-			// The old boundary ignored the open call's inputs: it covered up to the newest event.
 			effects[i] = agentsession.Compact{Method: cf.Method, CoversTo: s.Seq}
 			next.CoversTo = s.Seq
 		}
@@ -131,9 +121,6 @@ func TestCompactKeepsOpenCallsInputs(t *testing.T) {
 		checked, plantedFaults, first)
 }
 
-// stepStartedStaysUnanswered plants the rule the design refuses: the inputs that started a turn
-// count as unanswered for the whole turn, not only until its first recorded reply. A compaction
-// asked for while any later model call is open is then skipped, so a long turn never compacts.
 func stepStartedStaysUnanswered(s agentsession.State, e agentsession.Event) (agentsession.State, []agentsession.Effect) {
 	next, effects := agentsession.Step(s, e)
 	if !s.Calling {
@@ -154,8 +141,6 @@ func stepStartedStaysUnanswered(s agentsession.State, e agentsession.Event) (age
 	return next, effects
 }
 
-// compactsTo is the CoversTo of the checkpoint the run's last event asks for, and -1 where it asks
-// for none.
 func compactsTo(step stepFn, r run) int64 {
 	s := r.start
 	var covers int64 = -1

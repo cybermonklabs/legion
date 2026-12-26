@@ -38,9 +38,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// testLogger is a logger of warnings and errors into t's log. A connection or a gateway can log as
-// it closes after its test ended, when testing panics on a log call, so lines after the test's
-// cleanup are dropped.
 func testLogger(t testing.TB) *slog.Logger {
 	l := &testLog{t: t}
 	t.Cleanup(func() { l.done.Store(true) })
@@ -59,11 +56,6 @@ func (l *testLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// The executor of a world starts this package's test binary as its toolwrap, through a link named
-// executor.ToolwrapName in a directory of the machine's own: the executor gives toolwrap an empty
-// environment, so the binary knows it is toolwrap by its name, and finds the directory where the
-// test makes a toolwrap read the end of its input (toolwrapStdin) beside the link, as toolwrapEOF.
-// The supervisor starts its held child under the same name, so it also enters TestMain.
 const toolwrapEOF = "eof"
 
 func TestMain(m *testing.M) {
@@ -76,9 +68,6 @@ func TestMain(m *testing.M) {
 	os.Exit(testwait.Run(m))
 }
 
-// toolwrapStdin is a toolwrap's standard input in this test binary. It reads as os.Stdin does,
-// and ends once the test creates <dir>/<call>.eof: a toolwrap whose executor dies reads the end of
-// its input, and an executor in the test's own process cannot die while its toolwrap waits.
 type toolwrapStdin struct {
 	dir  string
 	line []byte
@@ -133,10 +122,8 @@ func (r *toolwrapStdin) Read(p []byte) (int, error) {
 	}
 }
 
-// errCrash fails a held call as the death of the process that made it would.
 var errCrash = errors.New("sim: the process that made this call died")
 
-// database is a migrated harness log and a pool for reading its rows and setting fixture state.
 type database struct {
 	dsn  string
 	log  *sessionlog.PG
@@ -163,14 +150,12 @@ func openDatabase(t *testing.T, lease time.Duration) *database {
 	return &database{dsn: dsn, log: log, pool: pool}
 }
 
-// lease is the session row's lease epoch and whether it is live by the database's clock.
 func (db *database) lease(ctx context.Context, sid uuid.UUID) (epoch int64, live bool, err error) {
 	err = db.pool.QueryRow(ctx, `select lease_epoch, coalesce(lease_expires_at > clock_timestamp(), false)
 		from sessions where id = $1`, sid).Scan(&epoch, &live)
 	return epoch, live, err
 }
 
-// expire moves only the current lease's expiry, at the step the replay model expires it.
 func (db *database) expire(ctx context.Context, sid uuid.UUID, epoch int64) error {
 	tag, err := db.pool.Exec(ctx, `update sessions set lease_expires_at = clock_timestamp()
 		where id = $1 and lease_epoch = $2 and lease_expires_at > clock_timestamp()`, sid, epoch)
@@ -183,23 +168,18 @@ func (db *database) expire(ctx context.Context, sid uuid.UUID, epoch int64) erro
 	return nil
 }
 
-// events is every event of the session's log, in order.
 func (db *database) events(ctx context.Context, sid uuid.UUID) ([]event.Event, error) {
 	return db.log.Range(ctx, sid, 1, 1<<62)
 }
 
-// gate holds calls of a part of the harness until the test lets each go on or fails it. A held
-// call is keyed by what it is, such as "commit/u1" or "result/c2"; several can wait under one key.
 type gate struct {
 	mu   sync.Mutex
 	held map[string][]chan error
-	// seen counts every call that ever reached each key.
 	seen map[string]int
 }
 
 func newGate() *gate { return &gate{held: map[string][]chan error{}, seen: map[string]int{}} }
 
-// wait holds the caller under key until let releases it, answering the error it was let go with.
 func (g *gate) wait(ctx context.Context, key string) error {
 	ch := make(chan error, 1)
 	g.mu.Lock()
@@ -217,21 +197,18 @@ func (g *gate) wait(ctx context.Context, key string) error {
 	}
 }
 
-// count is how many calls wait under key now.
 func (g *gate) count(key string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return len(g.held[key])
 }
 
-// reached is how many calls ever reached key.
 func (g *gate) reached(key string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.seen[key]
 }
 
-// let releases every call held under key with err, and answers how many it released.
 func (g *gate) let(key string, err error) int {
 	g.mu.Lock()
 	chs := g.held[key]
@@ -243,7 +220,6 @@ func (g *gate) let(key string, err error) int {
 	return len(chs)
 }
 
-// letAll releases every held call with err.
 func (g *gate) letAll(err error) {
 	g.mu.Lock()
 	keys := make([]string, 0, len(g.held))
@@ -256,9 +232,6 @@ func (g *gate) letAll(err error) {
 	}
 }
 
-// tools are the fake tools: a shell that appends its token to a journal outside the harness, so the
-// test counts real runs, then waits until the test releases it by creating a file named after the
-// token.
 type tools struct {
 	journal string
 	release string
@@ -274,14 +247,11 @@ func newTools(t *testing.T) *tools {
 	return tl
 }
 
-// toolArgs are the arguments of every fake tool call: the token the journal records, as the
-// replay's own calls name it or as a bash call's command, which the fake model writes.
 type toolArgs struct {
 	Token   string `json:"token,omitempty"`
 	Command string `json:"command,omitempty"`
 }
 
-// token is the call's token: its token argument, else its command, else its tool's name.
 func (a toolArgs) token(name string) string {
 	switch {
 	case a.Token != "":
@@ -292,7 +262,6 @@ func (a toolArgs) token(name string) string {
 	return name
 }
 
-// resolve runs every call as the fake tool, whatever its name.
 func (tl *tools) resolve(name string, args json.RawMessage) (executor.Program, error) {
 	var a toolArgs
 	if len(args) > 0 {
@@ -308,7 +277,6 @@ while [ ! -e %s/"$1" ]; do sleep 0.01; done`, shellQuote(tl.journal), shellQuote
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// starts is each token the journal holds, in the order the tools started.
 func (tl *tools) starts() ([]string, error) {
 	f, err := os.Open(tl.journal)
 	if errors.Is(err, os.ErrNotExist) {
@@ -326,7 +294,6 @@ func (tl *tools) starts() ([]string, error) {
 	return out, sc.Err()
 }
 
-// finish lets the tool of token exit 0.
 func (tl *tools) finish(token string) error {
 	return os.WriteFile(filepath.Join(tl.release, token), nil, 0o600)
 }
@@ -335,11 +302,9 @@ func (tl *tools) finish(token string) error {
 // then waits under "started/<call>" for its process to be released; a tool_result waits under
 // "result/<call>" before it commits. Output chunks pass, and FullChunks reads what the log holds.
 type execLog struct {
-	log  *sessionlog.PG
-	gate *gate
-	// hold says whether a call of key waits at the gate; nil holds every one.
-	hold func(key string) bool
-	// started, when set, is told of each tool_started as it commits, before its tool runs.
+	log     *sessionlog.PG
+	gate    *gate
+	hold    func(key string) bool
 	started func(call string, epoch, seq int64)
 }
 
@@ -419,7 +384,6 @@ func (l *execLog) CanStopToolSession(ctx context.Context, sid uuid.UUID, epoch i
 	return l.log.CanStopToolSession(ctx, sid, epoch)
 }
 
-// callOf is the call id of a tool event's body.
 func callOf(ev event.Event) string {
 	var b struct {
 		CallID string `json:"call_id"`
@@ -428,38 +392,26 @@ func callOf(ev event.Event) string {
 	return b.CallID
 }
 
-// machine is the executor's machine: its directory of records, its workspace and the executor
-// process that serves them, which a test restarts or loses with its records.
 type machine struct {
-	t    *testing.T
-	dir  string
-	work string
-	// toolwrap is the link to this test binary the executor starts as its toolwrap, and eof the
-	// directory beside it where the test makes an orphan toolwrap read the end of its input.
+	t             *testing.T
+	dir           string
+	work          string
 	toolwrap, eof string
 	tools         *tools
 	log           *execLog
 
-	// mu holds the executor in service: each driver command holds it read-locked from start to
-	// end, so stop, which takes it to write, waits for the commands in flight, and an executor
-	// never closes, nor a new one opens the directory, under a command.
 	mu sync.RWMutex
 	ex *executor.Executor
 }
 
-// errNoExecutor is a driver command while no executor serves the machine, as a dead executor's
-// client meets it.
 var errNoExecutor = errors.New("sim: no executor serves the machine")
 
-// current is the executor that serves the machine now, nil while none does.
 func (m *machine) current() *executor.Executor {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.ex
 }
 
-// serve runs a driver's command on the executor that serves the machine, holding it in service
-// until the command returns.
 func (m *machine) serve(command func(*executor.Executor) error) error {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -469,8 +421,6 @@ func (m *machine) serve(command func(*executor.Executor) error) error {
 	return command(m.ex)
 }
 
-// stop takes the machine's executor out of service once no driver command is in it: from then
-// until start, current answers nil and serve errNoExecutor.
 func (m *machine) stop() *executor.Executor {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -479,7 +429,6 @@ func (m *machine) stop() *executor.Executor {
 	return ex
 }
 
-// newest is the epoch the executor's file keeps as the session's newest, 0 for none.
 func (m *machine) newest(sid uuid.UUID) (int64, error) {
 	data, err := os.ReadFile(filepath.Join(m.dir, sid.String(), "epoch"))
 	if errors.Is(err, os.ErrNotExist) {
@@ -516,7 +465,6 @@ func newMachine(t *testing.T, log *execLog, tl *tools) *machine {
 	return m
 }
 
-// start opens an executor over the machine's directory, which resumes every call its records hold.
 func (m *machine) start() {
 	m.t.Helper()
 	const executorID = "sim-executor"
@@ -541,10 +489,8 @@ func (m *machine) start() {
 	m.mu.Unlock()
 }
 
-// restart is an executor process that dies and starts again: toolwrap and the records stay.
 func (m *machine) restart() { m.restartWith(nil) }
 
-// restartWith is restart with down run while no executor serves the machine.
 func (m *machine) restartWith(down func()) {
 	m.t.Helper()
 	if err := m.stop().Close(); err != nil {
@@ -556,7 +502,6 @@ func (m *machine) restartWith(down func()) {
 	m.start()
 }
 
-// lose is the machine dying with its processes and records, and a new one taking its place.
 func (m *machine) lose() {
 	m.t.Helper()
 	if err := m.stop().Close(); err != nil {
@@ -569,7 +514,6 @@ func (m *machine) lose() {
 	m.start()
 }
 
-// killAll kills each toolwrap and tool group the machine's records name.
 func (m *machine) killAll() {
 	for _, rec := range m.records() {
 		if rec.Supervisor > 0 {
@@ -581,7 +525,6 @@ func (m *machine) killAll() {
 	}
 }
 
-// records is every record the machine holds.
 func (m *machine) records() []toolwrap.Record {
 	var out []toolwrap.Record
 	sessions, _ := os.ReadDir(m.dir)
@@ -607,7 +550,6 @@ func (m *machine) records() []toolwrap.Record {
 	return out
 }
 
-// record is the machine's record of call, nil for none.
 func (m *machine) record(sid uuid.UUID, call string) *toolwrap.Record {
 	data, err := os.ReadFile(filepath.Join(m.dir, sid.String(), call+".json"))
 	if err != nil {
@@ -620,18 +562,12 @@ func (m *machine) record(sid uuid.UUID, call string) *toolwrap.Record {
 	return &rec
 }
 
-// gatewayLog is the log as the gateway writes it, through a gate: an input waits under
-// "commit/<delivery>" before it commits, and under "ack/<delivery>" after, before the gateway may
-// answer its client. Cancel requests pass. hold says whether an input waits; nil holds each one.
 type gatewayLog struct {
 	gateway.Log
-	gate *gate
-	hold func(key string) bool
-	// after, when set, is asked after each input commits; an error it answers is the gateway's
-	// answer to its client, as when the answer to the commit is lost.
+	gate  *gate
+	hold  func(key string) bool
 	after func(delivery string) error
-	// dup, when set, is told of each delivery the log already held, before its client's answer.
-	dup func(delivery string)
+	dup   func(delivery string)
 
 	mu        sync.Mutex
 	committed map[string]int64
@@ -677,8 +613,6 @@ func (l *gatewayLog) AppendInput(ctx context.Context, sid uuid.UUID, actor event
 	return seq, dup, nil
 }
 
-// front is the gateway and one client connected to it over a pipe, as a client that starts the
-// harness as its child does.
 type front struct {
 	t      *testing.T
 	ctx    context.Context
@@ -701,7 +635,6 @@ func newFront(t *testing.T, ctx context.Context, log *gatewayLog, executorName s
 	return f
 }
 
-// dial connects a new client, ending the connection of the one before.
 func (f *front) dial() {
 	f.t.Helper()
 	if f.cancel != nil {
@@ -728,7 +661,6 @@ func (f *front) dial() {
 	}
 }
 
-// newSession is session/new with cwd as its workspace.
 func (f *front) newSession(cwd string) uuid.UUID {
 	f.t.Helper()
 	resp, err := f.client.conn.NewSession(f.ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}})
@@ -738,7 +670,6 @@ func (f *front) newSession(cwd string) uuid.UUID {
 	return uuid.MustParse(string(resp.SessionId))
 }
 
-// submit sends a wake input of deliveryID by the Legion submit method and answers on done.
 func (f *front) submit(sid uuid.UUID, deliveryID, text string) <-chan submitted {
 	done := make(chan submitted, 1)
 	conn := f.client.conn
@@ -761,12 +692,10 @@ type submitted struct {
 	err error
 }
 
-// cancelTurn is session/cancel.
 func (f *front) cancelTurn(sid uuid.UUID) error {
 	return f.client.conn.Cancel(f.ctx, acp.CancelNotification{SessionId: acp.SessionId(sid.String())})
 }
 
-// acpClient is the client side of an ACP connection; it answers no request of the agent's.
 type acpClient struct {
 	conn *acp.ClientSideConnection
 }
@@ -817,7 +746,6 @@ func (c *acpClient) CompleteElicitation(context.Context, acp.CompleteElicitation
 	return nil
 }
 
-// mustEvent is event.New, failing the test on an error.
 func mustEvent(t *testing.T, kind event.Kind, author event.Author, body any) event.Event {
 	t.Helper()
 	ev, err := event.New(kind, author, body)

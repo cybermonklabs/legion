@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 )
 
-// script builds a session's log event by event, as the gateway, driver and executor write it.
-// built is the highest seq the newest request held, which each reply records as its request_seq.
 type script struct {
 	t      *testing.T
 	events []event.Event
@@ -44,7 +42,6 @@ func (s *script) input(text string) int64 {
 		Items: []event.Item{event.Text(event.RoleUser, text)}})
 }
 
-// reply records a reply of the target's model: a thought, some text and each call.
 func (s *script) reply(model, text string, calls ...event.Item) int64 {
 	items := []event.Item{
 		{Type: modelcall.ItemAnthropicThinking, EncryptedContent: "sig-" + text, Content: event.Parts{{Type: "reasoning_text", Text: "thinking about " + text}}},
@@ -212,7 +209,6 @@ func prefixStableScript(t *testing.T) prefixScript {
 			t.Fatal(err)
 		}
 	}
-	// current is the head a driver builds at each wake from the files as they are then.
 	current := func() event.WindowHead {
 		t.Helper()
 		loaded, err := agentdef.LoadSkills([]string{skills}, []string{"tdd"})
@@ -246,8 +242,6 @@ func prefixStableScript(t *testing.T) prefixScript {
 
 	s.input("List the files, then note what you found.")
 	build(whole())
-	// This input commits while the model call streams: its seq is below the reply's, and the reply
-	// never saw it.
 	s.input("Skip the hidden files.")
 	c1 := call("c1", "bash", map[string]string{"command": "ls"})
 	s.reply(model, "I will list them.", c1)
@@ -289,8 +283,6 @@ func prefixStableScript(t *testing.T) prefixScript {
 	build(whole())
 	inWindow := len(requests)
 
-	// A shake at the end of turn 1 opens the next window: the outputs it covers become
-	// placeholders that name their events, and what follows it stays word for word.
 	coversTo := int64(0)
 	for _, ev := range s.events {
 		if ev.Kind == event.KindTurnEnded {
@@ -336,7 +328,7 @@ func TestAnAppendedWindowBuildsWhatAWholeOneDoes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("seq %d, target %+v: %v", seq, route, err)
 			}
-			got.Prefix = nil // Compare the request content, not its optional encoding cache.
+			got.Prefix = nil
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("seq %d, target %+v: appended request differs from whole request:\ngot %s\nwant %s",
 					seq, route, render(append(got.History, got.Input...)), render(append(want.History, want.Input...)))
@@ -406,7 +398,6 @@ func TestRequestProjectionResetsAtEveryWindowBoundary(t *testing.T) {
 			s.add(event.KindCheckpoint, event.AuthorDriver, cp)
 			boundary := s.events[3]
 			if tc.method == "fork" {
-				// A fork loads its own opening checkpoint rather than rebasing its parent's driver.
 				grown, err = Resume(&boundary, s.events[2:3])
 			} else {
 				err = grown.Rebase(boundary)
@@ -524,7 +515,6 @@ func TestResumeRetainsDecodedInputWithoutOwningTheRawBody(t *testing.T) {
 func TestAWindowAtTheCompactionSizeKeepsItsBodiesOnce(t *testing.T) {
 	const count = 100
 	const textBytes = 200_000 * 85 / 100 * 4
-	// Each exchange contributes one input, one reply and one tool result.
 	sample := strings.Repeat("x", textBytes/(count*3))
 	heap := func() int64 {
 		runtime.GC()

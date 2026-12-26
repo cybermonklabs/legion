@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 )
 
-// pageSize is how many events one Range read asks for.
 const pageSize = 256
 
 // liveBuffer is the most live sink events a stream holds for a client that has not read them yet.
@@ -31,7 +30,6 @@ const (
 	liveBatchWait   = 8 * time.Millisecond
 )
 
-// live is one event of the live sink: a token delta, a failed attempt's notice, or a wait.
 type live struct {
 	turn, step int
 	thought    bool
@@ -43,9 +41,6 @@ type live struct {
 	charge     int64
 }
 
-// stream carries one session's committed events to one connection, in seq order, from the seq
-// it started at. A single goroutine (pump) reads the log and writes the client, so the client
-// reads events in the log's order and token deltas before the reply they belong to.
 type stream struct {
 	c   *conn
 	sid uuid.UUID
@@ -57,9 +52,7 @@ type stream struct {
 	unreadableAt int64 // owned by the pump
 	// lived signals the pump that queued holds live events.
 	lived chan struct{}
-	// held holds live events of steps after the reply the pump is sending (drainLive); only the
-	// pump touches it.
-	held []live
+	held  []live
 
 	mu           sync.Mutex
 	queued       []live
@@ -67,13 +60,11 @@ type stream struct {
 	liveBytes    int
 	liveCharge   int64
 	liveBoundary bool // a log update separates the next delta from the queued tail
-	// next is the seq the pump reads next.
-	next       int64
-	waiters    map[int64][]*waiter
-	quarantine string
-	// streamed holds the replies whose deltas reached the client; dropped, those it lost some of.
-	streamed map[step]bool
-	dropped  map[step]bool
+	next         int64
+	waiters      map[int64][]*waiter
+	quarantine   string
+	streamed     map[step]bool
+	dropped      map[step]bool
 	// ended is set once the pump sent the session's end; the pump then retires the stream.
 	ended bool
 }
@@ -357,7 +348,6 @@ func (s *stream) detach(ended bool) {
 	s.c.g.detach(s)
 }
 
-// drain sends every committed event from next to the log's head.
 func (s *stream) drain(ctx context.Context, before int64) error {
 	defer s.flushHeld(ctx)
 	s.mu.Lock()
@@ -393,10 +383,6 @@ func (s *stream) drain(ctx context.Context, before int64) error {
 	}
 }
 
-// drainLive sends the live events of reply's step and earlier, held or queued: a driver hands
-// over a reply's deltas before it commits the reply, so they go to the client before it. A live
-// event of a later step, queued while the pump read the log behind it, waits in held for its own
-// step's reply, so it does not show before this step's tool calls.
 func (s *stream) drainLive(ctx context.Context, reply step) {
 	later := func(l live) bool { return l.turn > reply.turn || l.turn == reply.turn && l.step > reply.step }
 	keep := s.held[:0]
@@ -418,8 +404,6 @@ func (s *stream) drainLive(ctx context.Context, reply step) {
 	}
 }
 
-// flushHeld sends the held live events once the pump has read the log to its head: their steps
-// have no committed reply yet, so they are the reply streaming now.
 func (s *stream) flushHeld(ctx context.Context) {
 	for _, l := range s.held {
 		s.sendLive(ctx, l)
@@ -427,9 +411,6 @@ func (s *stream) flushHeld(ctx context.Context) {
 	s.held = nil
 }
 
-// sendLive sends l, placed after the last committed event the stream sent. A failed attempt's
-// notice also forgets that the step streamed, so the committed reply shows whole unless the next
-// model's attempt streams its own deltas.
 func (s *stream) sendLive(ctx context.Context, l live) {
 	key := step{l.turn, l.step}
 	s.mu.Lock()
@@ -459,8 +440,6 @@ func (s *stream) sendLive(ctx context.Context, l live) {
 	s.mu.Unlock()
 }
 
-// attemptFailedText is the notice a client shows after the text of a model's attempt that
-// failed part way.
 func attemptFailedText(why string) string {
 	if why == "" {
 		return "\n[This model's reply stopped part way; the next model answers.]\n"
@@ -468,7 +447,6 @@ func attemptFailedText(why string) string {
 	return "\n[This model's reply stopped part way (" + why + "); the next model answers.]\n"
 }
 
-// waitText is the notice a client shows while the turn waits.
 func waitText(until time.Time, why string) string {
 	text := "\n[Waiting until " + until.UTC().Format(time.RFC3339)
 	if why != "" {
@@ -477,7 +455,6 @@ func waitText(until time.Time, why string) string {
 	return text + ".]\n"
 }
 
-// send shows the client ev, answers the prompts a turn's end answers, and moves next past ev.
 func (s *stream) send(ctx context.Context, ev event.Event) {
 	switch ev.Kind {
 	case event.KindInput:
@@ -534,12 +511,6 @@ func (s *stream) send(ctx context.Context, ev event.Event) {
 	s.mu.Unlock()
 }
 
-// endTurn tells a client that opted in that the turn ended, then answers each prompt waiting for
-// an input the turn took, so a prompt's answer is its turn's last message on the connection and a
-// client that closes on the answer has the notification. A prompt that registers while the
-// notification goes out still waits on the pump: next moves past the turn's end only when the
-// waiters are taken, under the same lock, and a prompt that registers after that finds the end by
-// reading the log itself (waitTurn), once the notification is out.
 func (s *stream) endTurn(ctx context.Context, seq int64, end event.TurnEnded) {
 	if s.c.optedIn() {
 		if err := s.c.client().NotifyExtension(ctx, legionacp.MethodTurnEnded, turnEndedNote(s.sid, seq, end)); err != nil && ctx.Err() == nil {
@@ -569,7 +540,6 @@ func (s *stream) endTurn(ctx context.Context, seq int64, end event.TurnEnded) {
 	}
 }
 
-// endSession answers every prompt still waiting: no turn of an ended session takes its input.
 func (s *stream) endSession(seq int64) {
 	s.mu.Lock()
 	var done []*waiter
@@ -591,8 +561,6 @@ func (s *stream) notify(ctx context.Context, update acp.SessionUpdate, meta upda
 	}
 }
 
-// turnEnd is what answers a prompt: a turn_ended event, its seq and body, or the session_ended
-// event that came first.
 type turnEnd struct {
 	seq        int64
 	body       event.TurnEnded
@@ -600,7 +568,6 @@ type turnEnd struct {
 	quarantine string
 }
 
-// waiter is a prompt waiting for the end of the turn that takes its input.
 type waiter struct {
 	once sync.Once
 	done chan struct{}
@@ -614,10 +581,6 @@ func (w *waiter) resolve(end turnEnd) {
 	})
 }
 
-// waitTurn waits for the turn_ended that lists input seq, or the session's end. It registers with
-// the pump first, so the pump answers it from every event it sends from then on, then reads itself
-// the events after seq that the pump had already sent, so an end that came before the
-// registration is found too.
 func (s *stream) waitTurn(ctx context.Context, seq int64) (turnEnd, error) {
 	w := &waiter{done: make(chan struct{})}
 	s.mu.Lock()
@@ -655,8 +618,6 @@ func (s *stream) waitTurn(ctx context.Context, seq int64) (turnEnd, error) {
 	}
 }
 
-// findEnd reads the events after seq and before until for a turn_ended that lists seq, or a
-// session_ended, and resolves w with it.
 func (s *stream) findEnd(ctx context.Context, w *waiter, seq, until int64) error {
 	for from := seq + 1; from < until; {
 		evs, err := s.c.g.log.Range(ctx, s.sid, from, min(from+pageSize, until)-1)

@@ -30,15 +30,12 @@ import (
 
 var testOwner = event.Person("test-owner@example.com")
 
-// openLog is a migrated log on a database of the test's own, with leases of lease.
 func openLog(t *testing.T, lease time.Duration) *PG {
 	t.Helper()
 	l, _ := openLogAt(t, testdb.Database(t, "legion_sessionlog"), lease)
 	return l
 }
 
-// openLogAt is a migrated log on dsn, with leases of lease and its lines in a buffer of the
-// test's, and the buffer.
 func openLogAt(t *testing.T, dsn string, lease time.Duration) (*PG, *testlog.Buffer) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -571,7 +568,6 @@ func TestAcquireRefusesALiveLease(t *testing.T) {
 	}
 }
 
-// expireAuditLease expires the row without changing its owner or epoch.
 func expireAuditLease(t *testing.T, l *PG, sid uuid.UUID) {
 	t.Helper()
 	if err := l.pool.Write(testwait.Context(t), func(ctx context.Context, tx pg.Tx) error {
@@ -1050,8 +1046,6 @@ func TestLoadReadsTheNewestCheckpointAndTheTailOnly(t *testing.T) {
 	randomReply := func() event.Event {
 		return reply(string(slice(textPool)), slice(rawPool))
 	}
-	// These replies are all before covers. Their logical body and raw lengths
-	// still count toward the read bound, but Postgres can compress their payloads.
 	prefixReply := reply(strings.Repeat("a", eventSize/2), make([]byte, eventSize/2))
 	var prefix [batch]event.Event
 	for i := range prefix {
@@ -1279,7 +1273,6 @@ func TestRangeOutlivesConnectionsTheServerClosed(t *testing.T) {
 	}
 	defer admin.Close(context.Background())
 
-	// Hold all three together so the pool cannot hand the same connection back.
 	pids := func() []int32 {
 		pids := make([]int32, 0, 3)
 		for range cap(pids) {
@@ -1422,8 +1415,6 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 		}
 		return now
 	}
-	// Another session commits every 300 ms while the lease runs out, so a sweep whose wait each
-	// notification restarted would never run.
 	stop := make(chan struct{})
 	var chatter sync.WaitGroup
 	chatter.Go(func() {
@@ -1456,8 +1447,6 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 		t.Fatal(err)
 	}
 	childEpoch := acquire(t, l, child, "driver")
-	// A wake input that arrives during the child's last turn and that its turn_ended does not take
-	// stays in pending_wake after the end; only the state gate keeps it from being unfinished work.
 	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1})); err != nil {
 		t.Fatal(err)
 	}

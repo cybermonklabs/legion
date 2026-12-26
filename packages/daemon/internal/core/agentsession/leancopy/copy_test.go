@@ -11,7 +11,6 @@ import (
 	"testing"
 )
 
-// The copy's files and its entry, from this package's directory.
 var (
 	copyDir   = filepath.Join("..", "lean", "Cores")
 	entryFile = filepath.Join("..", "lean", "entries", "step-agentsession.json")
@@ -66,14 +65,10 @@ var (
 	sorryWord   = regexp.MustCompile(`\bsorry\b`)
 	namespaceRe = regexp.MustCompile(`^namespace\s+(\S+)`)
 	endRe       = regexp.MustCompile(`^end\s+(\S+)`)
-	// A theorem line: attributes, then modifiers (group 1), then the name (group 2).
-	theoremRe = regexp.MustCompile(`^(?:@\[[^\]]*\]\s*)*((?:(?:private|protected|nonrec|noncomputable)\s+)*)theorem\s+(\S+)`)
-	// A Go test function: its name is group 1.
-	testFuncRe = regexp.MustCompile(`(?m)^func (Test\w+)\(t \*testing\.T\)`)
+	theoremRe   = regexp.MustCompile(`^(?:@\[[^\]]*\]\s*)*((?:(?:private|protected|nonrec|noncomputable)\s+)*)theorem\s+(\S+)`)
+	testFuncRe  = regexp.MustCompile(`(?m)^func (Test\w+)\(t \*testing\.T\)`)
 )
 
-// registered is each theorem name the entry registers: its theorems, and each planted fault's
-// witness and control.
 func registered(t *testing.T) []string {
 	t.Helper()
 	data, err := os.ReadFile(entryFile)
@@ -105,9 +100,6 @@ func registered(t *testing.T) []string {
 	return names
 }
 
-// namedTests is every Go test the entry names: the test of each theorem, and the witness and
-// control tests of each planted fault. `leancores verdict` passes a named test only on a pass
-// event of its own, so a name no test function carries fails the entry's gate in CI.
 func namedTests(t *testing.T) []string {
 	t.Helper()
 	data, err := os.ReadFile(entryFile)
@@ -132,7 +124,6 @@ func namedTests(t *testing.T) []string {
 		names = append(names, th.Test)
 	}
 	for _, f := range entry.Faults {
-		// A Go fault's own test refutes it; only a Lean fault has a separate control test.
 		names = append(names, f.Test)
 		if f.Kind == "lean" {
 			names = append(names, f.ValidTest)
@@ -141,7 +132,6 @@ func namedTests(t *testing.T) []string {
 	return slices.Compact(slices.Sorted(slices.Values(names)))
 }
 
-// testFuncs is every test function this package's files declare.
 func testFuncs(t *testing.T) []string {
 	t.Helper()
 	files, err := filepath.Glob("*_test.go")
@@ -177,12 +167,10 @@ func TestEntryNamesOnlyTestsThatExist(t *testing.T) {
 			t.Errorf("%s has a theorem or fault with no test name", entryFile)
 			continue
 		}
-		// A name may address a subtest; the function is the part before the first slash.
 		if fn, _, _ := strings.Cut(name, "/"); !slices.Contains(funcs, fn) {
 			t.Errorf("%s names the test %s, and this package declares no such function", entryFile, name)
 		}
 	}
-	// The control: a name nobody wrote must be caught by the same comparison.
 	if slices.Contains(funcs, "TestNoSuchFunctionExists") {
 		t.Fatal("the control name is a test function of this package, so the check cannot fail")
 	}
@@ -192,9 +180,6 @@ func TestEntryNamesOnlyTestsThatExist(t *testing.T) {
 	}
 }
 
-// declared is each theorem the copy's files declare, by its full name, and each file that holds
-// sorry. A private theorem is a lemma of its module: it is no claim of its own, and the axioms check
-// of each registered theorem that uses it covers it.
 func declared(t *testing.T) (theorems []string, sorries []string) {
 	t.Helper()
 	files := 0

@@ -363,8 +363,6 @@ func TestADuplicateDeliveryCommitsOnce(t *testing.T) {
 		}
 		r.file("work/e2e-dup-go", "")
 		one, two := first.wait(t, time.Minute), second.wait(t, time.Minute)
-		// The response barrier delivers earlier notifications before Prompt
-		// returns. A reply from history has no streamed end on this client.
 		if !c2.gotTurnEnded(sid, 1) {
 			t.Fatal("the second connection did not stream the turn's end")
 		}
@@ -398,7 +396,6 @@ func TestUnsupportedPromptContentLeavesSessionUsable(t *testing.T) {
 		r.startAll()
 		c := r.dial()
 		uri := "https://example.invalid/image.png"
-		// A 1×1 PNG.
 		const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
 		broken := base64.StdEncoding.EncodeToString(append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 1024)...))
 		large := pngFixture(t, 64, 64)
@@ -869,7 +866,6 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 		})
 		t.Run("provider request bytes across turns", func(t *testing.T) {
 			sid := session(t, "azure/claude-byte-budget")
-			// Four accepted 8.3 MB images cross the Foundry request cap, but not its image count cap.
 			data := base64.StdEncoding.EncodeToString(pngFixture(t, 2500, 2500))
 			for i := range 4 {
 				end, err := send(t, sid, acp.TextBlock(fmt.Sprintf("Read large picture %d.", i+1)), acp.ImageBlock(data, "image/png"))
@@ -946,7 +942,6 @@ func gifFixture(t *testing.T, frames int) string {
 	return base64.StdEncoding.EncodeToString(buf.Bytes())
 }
 
-// child is the one child session of parent.
 func (r *rig) child(parent uuid.UUID) uuid.UUID {
 	r.t.Helper()
 	return testwait.Until(r.t, "the parent's child session", func() (uuid.UUID, bool) {
@@ -997,7 +992,6 @@ func containsSeq(seqs []int64, seq int64) bool {
 	return false
 }
 
-// readLines is a file's lines; a missing file has none.
 func readLines(t *testing.T, path string) []string {
 	t.Helper()
 	data, err := os.ReadFile(path)

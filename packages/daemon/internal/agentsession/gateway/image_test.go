@@ -62,7 +62,6 @@ func TestPromptImageValidationHeap(t *testing.T) {
 				t.Fatalf("reading fixture dimensions: %dx%d (%v), want %d pixels", cfg.Width, cfg.Height, err, tc.pixels)
 			}
 			runtime.GC()
-			// With no GC, the heap delta includes allocations even if the decoder releases them.
 			gc, memory := debug.SetGCPercent(-1), debug.SetMemoryLimit(math.MaxInt64)
 			defer debug.SetGCPercent(gc)
 			defer debug.SetMemoryLimit(memory)
@@ -138,8 +137,6 @@ func TestPNGChecksRowsAcrossDataChunks(t *testing.T) {
 }
 
 func TestPromptImageDecoderCompatibility(t *testing.T) {
-	// A one-pixel GIF with two palette entries. Its LZW codes are clear (4), black (0),
-	// and optionally end (5), packed least-significant bit first.
 	const gifPrefix = "GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff" +
 		"\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02"
 	rawPNG, err := base64.StdEncoding.DecodeString(pngWithRows(t, 1, 1, 0, []byte{0, 0, 0, 0, 0}, 1))
@@ -191,7 +188,7 @@ func pngWithRows(t *testing.T, width, height uint32, interlace byte, row []byte,
 	var header [13]byte
 	binary.BigEndian.PutUint32(header[:4], width)
 	binary.BigEndian.PutUint32(header[4:8], height)
-	header[8], header[9], header[12] = 8, 6, interlace // 8-bit RGBA.
+	header[8], header[9], header[12] = 8, 6, interlace
 	chunk("IHDR", header[:])
 	z := zlib.NewWriter(&idat)
 	for range count {
@@ -210,10 +207,8 @@ func pngWithRows(t *testing.T, width, height uint32, interlace byte, row []byte,
 }
 
 func solidLosslessWebP4000() string {
-	// RIFF/VP8L for a single transparent color, produced by libwebp's WebPEncodeLosslessRGBA.
 	const start = "UklGRpwCAABXRUJQVlA4TJACAAAvn8/nEwcQERHGEhIk+H+7PSJSbxS0bcOUP/tdSxH9nwAgSf7/D0JEREqe//jPf//995///Pfff//5z3///ffff"
 	const cycle = "//9999///3333///ffff"
 	const end = "//957+dAw=="
-	// Repeated codes in this fixture cover the same color across the full image.
 	return start + strings.Repeat(cycle, 39) + end
 }

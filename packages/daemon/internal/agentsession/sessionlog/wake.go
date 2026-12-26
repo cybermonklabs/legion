@@ -18,17 +18,11 @@ const (
 	// with the name of the component that listens ("wake" for Wake), by which an operator, or a
 	// test that cuts one component's connection, finds it in pg_stat_activity.
 	listenApplication = "legion-harness listen"
-	// listenBuffer is how many values Wake or Follow holds for a reader that is busy.
-	listenBuffer = 256
-	// redialFirst and redialMax bound the wait between two dials of a connection that dropped:
-	// each failed dial doubles it.
-	redialFirst = 100 * time.Millisecond
-	redialMax   = 5 * time.Second
-	// sweepFloor is the shortest wait before a sweep, so a lease that is just about to expire does
-	// not make Wake read the table in a loop.
-	sweepFloor = 10 * time.Millisecond
-	// noSweep is Follow's wait between sweeps: it sweeps nothing.
-	noSweep = time.Duration(1<<63 - 1)
+	listenBuffer      = 256
+	redialFirst       = 100 * time.Millisecond
+	redialMax         = 5 * time.Second
+	sweepFloor        = 10 * time.Millisecond
+	noSweep           = time.Duration(1<<63 - 1)
 	// sweepPage is how many session ids one read of a sweep takes.
 	sweepPage = 512
 )
@@ -107,8 +101,6 @@ func (l *PG) listenLoop(ctx context.Context, subscriber string, yield func(Notic
 	return nil
 }
 
-// serve sweeps, then yields each notification conn receives, sweeping again at each deadline the
-// last sweep set, until conn fails or ctx ends.
 func (l *PG) serve(ctx context.Context, conn *pg.Conn, yield func(Notice) bool, sweep func() (time.Duration, error)) error {
 	next, err := sweep()
 	if err != nil {
@@ -216,9 +208,6 @@ func (l *PG) sweeper(ctx context.Context, out chan<- Notice) func() (time.Durati
 	}
 }
 
-// listen opens a connection and LISTENs on Channel. It is the harness's one connection outside the
-// pool, because a pooled connection goes back to others between transactions and a LISTEN must
-// stay on its session.
 func (l *PG) listen(ctx context.Context, config *pgx.ConnConfig) (*pg.Conn, error) {
 	conn, err := pg.Dial(ctx, config, pg.ClassSessions, l.pool.Counts())
 	if err != nil {

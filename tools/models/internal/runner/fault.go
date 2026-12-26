@@ -197,8 +197,6 @@ func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.P
 		case !q.tlc() && follows && q.base.Status == verdict.Deferred:
 			continue
 		case q.base.Status == verdict.NotRun && !q.base.Searched:
-			// A base that could not run, as the inductive stage without MODELS_JAVA=1, leaves the
-			// fault not run, as it left the property.
 			row = q.row(p.Name, "fault", f.Timeout, q.base)
 			row.Fault = f.Name
 		default:

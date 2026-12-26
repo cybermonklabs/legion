@@ -15,14 +15,11 @@ import (
 // So the answer depends on the request alone, and a driver that calls again after a crash or a
 // restart gets the same answer.
 type Scenario struct {
-	Rules []Rule `yaml:"rules"`
-	// ImageLimits makes the mock enforce request-wide image limits for the named models.
+	Rules          []Rule         `yaml:"rules"`
 	ImageLimits    map[string]int `yaml:"image_limits"`
 	ContextWindows map[string]int `yaml:"context_windows"`
 	RequestBytes   map[string]int `yaml:"request_bytes"`
-	// Default answers a prompt no rule matches; with none, the mock answers with one line of text
-	// that quotes the prompt.
-	Default []Step `yaml:"default"`
+	Default        []Step         `yaml:"default"`
 }
 
 // Rule answers each prompt that contains Match (every prompt when Match is empty) with Steps. A rule
@@ -57,8 +54,6 @@ type Call struct {
 	Input map[string]any `yaml:"input"`
 }
 
-// loadScenario reads a scenario file, YAML or JSON. An empty path is the empty scenario, which
-// quotes every prompt.
 func loadScenario(path string) (Scenario, error) {
 	if path == "" {
 		return Scenario{}, nil
@@ -114,7 +109,6 @@ type Answer struct {
 	Do   Step
 }
 
-// answer picks the reply to a request for model whose prompt is prompt, at step number step.
 func (s Scenario) answer(model, prompt string, step int) Answer {
 	for i, r := range s.Rules {
 		if strings.Contains(prompt, r.Match) && (r.Model == "" || r.Model == model) {
@@ -135,9 +129,6 @@ func (s Scenario) answer(model, prompt string, step int) Answer {
 	return Answer{Rule: "quote", Step: step, Do: Step{Text: "The mock model read: " + quoted}}
 }
 
-// stepAt is step n of steps with each step's repeats laid out. Past the last step, a turn whose
-// last step called tools ends with a line saying the scenario has no more steps, and one whose last
-// step ended the turn answers that step again.
 func stepAt(steps []Step, n int) Step {
 	for _, st := range steps {
 		count := max(st.Repeat, 1)

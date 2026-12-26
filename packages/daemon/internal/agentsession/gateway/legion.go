@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
 
-// metaValue decodes the value of key in meta into v, leaving v as it is when meta has none.
 func metaValue(meta acp.Meta, key string, v any) error {
 	raw, ok := meta[key]
 	if !ok {
@@ -26,7 +25,6 @@ func metaValue(meta acp.Meta, key string, v any) error {
 	return nil
 }
 
-// promptMeta is the Legion _meta of a prompt or a steering request.
 type promptMeta struct {
 	deliveryID string
 	wake       *bool
@@ -149,8 +147,6 @@ func (c *conn) submit(ctx context.Context, actor event.Actor, p legionacp.Submit
 	return legionacp.SubmitResult{Seq: seq, Dup: dup, JoinedTurn: turn}, nil
 }
 
-// closeSession asks the session's driver to end it: the driver cancels an open turn, ends the
-// session, and closes the children it did not start detached.
 func (c *conn) closeSession(ctx context.Context, actor event.Actor, p legionacp.CloseParams) (legionacp.Committed, error) {
 	sid, err := sessionID(acp.SessionId(p.SessionID))
 	if err != nil {
@@ -159,8 +155,6 @@ func (c *conn) closeSession(ctx context.Context, actor event.Actor, p legionacp.
 	return c.appendCommitted(ctx, sid, actor, event.KindCloseRequested, event.CloseRequested{DeliveryID: p.DeliveryID, Reason: p.Reason})
 }
 
-// setWorkspace commits the session's workspace from now on; the driver reads it before its next
-// tool call.
 func (c *conn) setWorkspace(ctx context.Context, actor event.Actor, p legionacp.WorkspaceParams) (legionacp.Committed, error) {
 	sid, err := sessionID(acp.SessionId(p.SessionID))
 	if err != nil {
@@ -177,9 +171,6 @@ func (c *conn) setWorkspace(ctx context.Context, actor event.Actor, p legionacp.
 	return c.appendCommitted(ctx, sid, actor, event.KindWorkspaceSet, body)
 }
 
-// steer is MethodSteering as a submit of a wake input. With idleBehavior promptRequired the log
-// commits it only while the session is busy, under the session row's lock, and nothing when it is
-// idle: then the client sends a session/prompt instead.
 func (c *conn) steer(ctx context.Context, actor event.Actor, p legionacp.SteeringParams) (legionacp.SteeringResult, error) {
 	var steering legionacp.SteeringMeta
 	if err := metaValue(p.Meta, legionacp.SteeringKey, &steering); err != nil {

@@ -32,13 +32,12 @@ type Notice struct {
 	StateChanged bool `json:"state_changed,omitempty"`
 }
 
-// door is the call an event comes through, which decides the kinds and authors it takes.
 type door uint8
 
 const (
-	gatewayDoor  door = iota + 1 // AppendInput: unfenced, idempotent by delivery id
-	executorDoor                 // AppendResult: unfenced results and chunks
-	leaseDoor                    // Write: fenced by the caller's epoch
+	gatewayDoor door = iota + 1
+	executorDoor
+	leaseDoor
 )
 
 // AppendInput appends one gateway input under opts.
@@ -90,8 +89,6 @@ func (l *PG) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event
 	return seqs, nil
 }
 
-// appendStepOrBatch gives each single reply, plan, start and result one statement between BEGIN
-// and COMMIT. Mixed batches, chunks and other kinds keep their common summary update in Go.
 func (l *PG) appendStepOrBatch(ctx context.Context, sid uuid.UUID, epoch *int64, through door, evs []event.Event) ([]int64, error) {
 	if len(evs) == 1 {
 		if ev, callID, ok := stepEvent(through, evs[0]); ok {
@@ -155,8 +152,6 @@ func (l *PG) appendReplyPlan(ctx context.Context, sid uuid.UUID, epoch, expected
 	return []int64{*seq - 1, *seq}, nil
 }
 
-// Let the batch path produce validation errors under the lock, preserving the precedence
-// of a missing session or stale lease over an invalid event.
 func stepEvent(through door, ev event.Event) (event.Event, string, bool) {
 	switch ev.Kind {
 	case event.KindModelReply, event.KindToolPlanned, event.KindToolStarted, event.KindToolResult:
@@ -183,8 +178,6 @@ func (l *PG) appendStep(ctx context.Context, sid uuid.UUID, epoch *int64, ev eve
 		ev.Epoch = *epoch
 	}
 	var seq int64
-	// Check the database clock and epoch on the version returned by the row lock, not
-	// the statement's initial snapshot. The function reads call facts after that lock.
 	stmt := pg.Write(`with locked as materialized (
 		select head_seq, lease_epoch, lease_expires_at from sessions where id = $1 for no key update
 	), appended as materialized (
@@ -241,11 +234,6 @@ func (l *PG) WriteChunks(ctx context.Context, sid uuid.UUID, epoch int64, callID
 	return nil
 }
 
-// appendEvents appends evs to session sid in tx, under the lock of the session's row, which it
-// takes first and, with epoch, only while the fence holds. Every check below reads the log under
-// that lock, so no other append of the session runs between a check and its insert. It answers
-// each event's seq (0 for a chunk) and whether it was a repeat that appended nothing. The row's
-// head seq and summary are written back, and the commit notified, once, after the last event.
 func appendEvents(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64, through door, actor event.Actor, operators []string, opts AppendOpts, evs []event.Event) ([]int64, []bool, error) {
 	h, err := lockHead(ctx, tx, sid, epoch)
 	if err != nil {
@@ -307,9 +295,6 @@ func kindAction(kind event.Kind) (access.Action, bool) {
 	}
 }
 
-// admit refuses an event its door does not take: the gateway's door takes inputs and requests,
-// the executor's results and chunks, and the lease holder's every other kind, tool_started by
-// the executor (fenced by its Run's epoch) and the rest by the driver.
 func admit(through door, ev event.Event) error {
 	if ev.Version != 0 || !ev.Kind.Valid() || !ev.Author.Valid() {
 		return ErrWriter
@@ -339,8 +324,6 @@ func admit(through door, ev event.Event) error {
 	return ErrWriter
 }
 
-// lockedHead is a session's row as an append holds it locked: the next seq and the summary the
-// appended events change.
 type lockedHead struct {
 	sid               uuid.UUID
 	root              uuid.UUID
@@ -358,7 +341,7 @@ type lockedHead struct {
 	closePending      bool
 	workspace         *event.WorkspaceRef
 	workspaceSet      bool
-	chunkPlan         string // last call verified for output in this transaction
+	chunkPlan         string
 	changed           bool
 	// holder is the owner of the session's lease while it was live when the row was locked, else
 	// empty; the commit's Notice carries it.
@@ -425,9 +408,6 @@ func (h *lockedHead) save(ctx context.Context, tx pg.Tx) error {
 	return err
 }
 
-// apply checks ev against what the log holds, inserts it under the next seq and updates the
-// summary. A repeated delivery, and a second result for a call, insert nothing and answer the
-// first entry's seq. A chunk is stored by (call, n) and answers seq 0.
 func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor event.Actor, operators []string, opts AppendOpts, ev event.Event) (int64, bool, error) {
 	switch ev.Kind {
 	case event.KindOutputChunk:
@@ -490,7 +470,6 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor ev
 			return 0, false, fmt.Errorf("%w: a turn is not stopped for %q", ErrWriter, b.Code)
 		}
 		if len(h.openCalls) > 0 {
-			// The same row lock fences tool_started, so no call removed here can still start.
 			if err := tx.QueryRow(ctx, pg.Read(`select array(
 				select calls.id from unnest($2::text[]) with ordinality as calls(id, position)
 				where exists (select 1 from events where session_id = $1 and kind = 'tool_started'
@@ -633,8 +612,6 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 	}
 	switch ev.Kind {
 	case event.KindInput:
-		// A quiet input waits for no turn: one at or before a checkpoint is in its window, and
-		// one after it is in the tail, so only a wake input is unfinished.
 		if wake {
 			h.pendingInputs = append(h.pendingInputs, seq)
 			h.pendingWake = append(h.pendingWake, seq)
@@ -649,8 +626,6 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 	return seq, false, nil
 }
 
-// appendCallID validates the call fields used by the log; the database checks the existing
-// plan, start, result and cancellation under the session lock.
 func appendCallID(through door, ev event.Event) (string, error) {
 	var b struct {
 		Turn   int                `json:"turn"`
@@ -697,7 +672,6 @@ func (h *lockedHead) applyCall(ctx context.Context, tx pg.Tx, through door, ev e
 	return seq, false, nil
 }
 
-// appendCallError translates the PostgreSQL boundary's append refusal into the log's error.
 func appendCallError(err error) error {
 	refusal := fault.Postgres(fault.SessionLogAppend, err)
 	if refusal == nil {
@@ -725,8 +699,6 @@ func appendCallError(err error) error {
 	return fmt.Errorf("%s: %w", db.Message, reason)
 }
 
-// resultStatus reports whether a result of status may come through door: not_started is the
-// executor's alone and may_have_run the driver's alone.
 func resultStatus(through door, status event.ResultStatus) bool {
 	switch status {
 	case event.StatusOK, event.StatusError, event.StatusCancelled, event.StatusTimeout:
@@ -770,8 +742,6 @@ func (h *lockedHead) insertChunk(ctx context.Context, tx pg.Tx, ev event.Event) 
 	return storeChunk(ctx, tx, ev.Session, b.CallID, b.N, ev.Raw)
 }
 
-// requireChunkPlan runs under the session lock. A plan remains in the log after the call ends;
-// late and repeated output from that call is still valid. A batch for one call needs one lookup.
 func (h *lockedHead) requireChunkPlan(ctx context.Context, tx pg.Tx, call string) error {
 	if call == "" {
 		return fmt.Errorf("%w: a chunk needs a call", ErrWriter)
@@ -791,7 +761,6 @@ func (h *lockedHead) requireChunkPlan(ctx context.Context, tx pg.Tx, call string
 	return nil
 }
 
-// storeChunk stores chunk n of call's output, keeping a chunk already stored under (call, n).
 func storeChunk(ctx context.Context, tx pg.Tx, sid uuid.UUID, call string, n int, chunk []byte) error {
 	if call == "" || n < 0 || chunk == nil {
 		return fmt.Errorf("%w: a chunk needs a call, an n >= 0 and its bytes", ErrWriter)
@@ -801,7 +770,6 @@ func storeChunk(ctx context.Context, tx pg.Tx, sid uuid.UUID, call string, n int
 	return err
 }
 
-// deliverySeq returns the first event and its actor for id, or a zero seq if id has not been used.
 func deliverySeq(ctx context.Context, tx pg.Tx, sid uuid.UUID, id string) (seq int64, actor, via string, err error) {
 	err = tx.QueryRow(ctx, pg.Read(`select seq, actor, coalesce(actor_via, '') from events
 		where session_id = $1 and delivery_id = $2`, sid, id)).Scan(&seq, &actor, &via)

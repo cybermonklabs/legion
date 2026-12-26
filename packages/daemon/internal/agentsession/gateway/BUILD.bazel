@@ -53,7 +53,6 @@ go_test(
         "testdata/progressive-cmyk-4000x2500.jpeg.gz",
         "testdata/progressive-cmyk-4000x4000.jpeg.gz",
     ],
-    # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
     services = ["postgres"],
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
     deps = [
@@ -69,8 +68,6 @@ go_test(
     ],
 )
 
-# TestSimulation's control ack-before-commit (internal/agentsession/sim/controls), applied to a copy
-# of this package and the copy compiled (bazel/controls.bzl).
 # keep
 go_control_test(
     name = "control_simulation_ack_before_commit",

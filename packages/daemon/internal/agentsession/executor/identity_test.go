@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// identityScript prints the tool's user, the session's token from its environment, and the
-// executor's credential, or why it cannot read it.
 const identityScript = `id -u; printf '%s\n' "$LEGION_SESSION_TOKEN"; cat "$CREDENTIAL" 2>&1 || true`
 
 // A tool process runs as the configured tool user: it sees the session's
@@ -45,8 +43,6 @@ func TestToolIdentity(t *testing.T) {
 		t.Fatalf("the tool user requires a non-root UID and GID, got %q and %q", account.Uid, account.Gid)
 	}
 	toolUID, toolGID := uint32(uid), uint32(gid)
-	// Straight under the temporary root, which every user may cross: the directories t.TempDir
-	// makes are 0700, and the tool user enters this one as its working directory.
 	open, err := os.MkdirTemp("", "tool-identity-")
 	if err != nil {
 		t.Fatal(err)

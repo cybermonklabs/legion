@@ -181,7 +181,6 @@ type chunk struct {
 	due  time.Time
 }
 
-// Read ahead so each chunk's delay starts when the proxy reads it, not when the previous delay ends.
 func (p *proxy) relayDelayed(client, server net.Conn, delay time.Duration) {
 	chunks := make(chan chunk, 64)
 	go func() {
@@ -200,7 +199,6 @@ func (p *proxy) relayDelayed(client, server net.Conn, delay time.Duration) {
 	for next := range chunks {
 		time.Sleep(time.Until(next.due))
 		if _, err := server.Write(next.data); err != nil {
-			// Close the connection and drain the channel so the reader can exit.
 			p.untrack(client, server)
 			for range chunks {
 			}

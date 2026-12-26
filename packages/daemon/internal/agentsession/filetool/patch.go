@@ -8,20 +8,6 @@ import (
 	"strings"
 )
 
-// The apply_patch format, as OpenAI's Codex models write it:
-//
-//	*** Begin Patch
-//	*** Add File: <path>
-//	+<line>
-//	*** Delete File: <path>
-//	*** Update File: <path>
-//	*** Move to: <new path>
-//	@@ <a line to find first>
-//	 <context>
-//	-<removed>
-//	+<added>
-//	*** End of File
-//	*** End Patch
 const (
 	patchBegin  = "*** Begin Patch"
 	patchEnd    = "*** End Patch"
@@ -33,7 +19,7 @@ const (
 )
 
 type patchOp struct {
-	kind   byte // 'A', 'D' or 'U'
+	kind   byte
 	path   string
 	moveTo string
 	added  []string
@@ -92,8 +78,6 @@ func parsePatch(text string) ([]patchOp, error) {
 	if len(ops) == 0 {
 		return nil, errors.New("the patch changes no file")
 	}
-	// One file can be named in more than one way (a/b, a/./b), and a section's checks against the
-	// others compare names, so each is cleaned; a move onto its own path is no move.
 	for i := range ops {
 		op := &ops[i]
 		if op.path == "" {

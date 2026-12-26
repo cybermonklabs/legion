@@ -34,11 +34,8 @@ var ErrUnauthorized = errors.New("executor: the request carries no valid bearer 
 // ErrUnreachable marks a transport failure; the command may already have run.
 var ErrUnreachable = errors.New("executor: no answer from the executor")
 
-// maxCommand bounds a command's body: a Run carries the call's arguments, a write's whole text
-// among them.
 const maxCommand = 64 << 20
 
-// The codes of a refused command, which a Client turns back into the error it stands for.
 const (
 	codeFenced        = "fenced"
 	codeStale         = "stale"
@@ -72,7 +69,6 @@ func Handler(c Commander, token string) (http.Handler, error) {
 	mux.HandleFunc("POST /reconcile", serve(func(ctx context.Context, r Reconcile) (any, error) { return c.Reconcile(ctx, r) }))
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		bearer, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
-		// Both sides are hashed so the comparison takes the same time whatever the bearer's length.
 		got := sha256.Sum256([]byte(bearer))
 		if !ok || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
 			reply(w, http.StatusUnauthorized, failure{Code: codeUnauthorized, Error: ErrUnauthorized.Error()})

@@ -18,8 +18,6 @@ import (
 
 var _ tools.Session = (*session)(nil)
 
-// refusal is a driver-side tool's failure the model reads as the call's error result, not the
-// session's failure.
 type refusal struct{ err error }
 
 func (r *refusal) Error() string { return r.err.Error() }
@@ -73,9 +71,6 @@ func (s *session) Chunks(ctx context.Context, callID string, from, to int) ([]by
 	return s.log().Chunks(ctx, s.id, callID, from, to)
 }
 
-// sessionEnded is the session_ended body of a session that ends with code: its last answered
-// reply's messages, and a summary of recorded facts, the session's sums since it opened, which
-// each checkpoint carries over.
 func (s *session) sessionEnded(code core.TurnCode) event.SessionEnded {
 	body := event.SessionEnded{Code: logCode(code), FinalMessage: []event.Item{}, Summary: event.Summary{
 		Model: s.facts.turn.Model, Tokens: s.facts.totals.Tokens,
@@ -107,7 +102,6 @@ func (s *session) sessionEnded(code core.TurnCode) event.SessionEnded {
 	return body
 }
 
-// changedPaths is the files a file tool's call that succeeded wrote, as its arguments name them.
 func changedPaths(p event.ToolPlanned) []string {
 	var args struct {
 		Path  string `json:"path"`
@@ -135,12 +129,6 @@ func changedPaths(p event.ToolPlanned) []string {
 	return nil
 }
 
-// publishChildEnd is the outbox of a child's end: it appends the end to the parent's log as an
-// input that wakes it, kept once by its delivery id, hands it to the deployment's publisher, then
-// marks the end published in the child's log. A driver that dies before the mark does both again
-// on its next acquire, and the parent's log keeps the first input. A parent that has ended takes
-// no input and nobody reads the end there, so the end is marked published all the same: else the
-// child keeps owing it and is picked up again every lease.
 func (s *session) publishChildEnd(e core.PublishChildEnd) error {
 	parent, err := uuid.Parse(e.Parent)
 	if err != nil {
@@ -176,9 +164,6 @@ func (s *session) publishChildEnd(e core.PublishChildEnd) error {
 	return s.write(event.KindChildEndPublished, event.ChildEndPublished{Parent: parent, DeliveryID: delivery})
 }
 
-// closeChildren asks every child of an ended session that was not started detached to end, once
-// per child by the delivery id that names this session's end. A child that has ended already is
-// skipped.
 func (s *session) closeChildren() error {
 	children, err := s.log().Children(s.ctx(), s.id)
 	if err != nil {
@@ -198,8 +183,6 @@ func (s *session) closeChildren() error {
 	return nil
 }
 
-// endOfSession is the session_ended body the window holds, or, where a checkpoint covered it, one
-// with the core's end code alone.
 func (s *session) endOfSession() event.SessionEnded {
 	if s.facts.childEnd != nil {
 		return *s.facts.childEnd

@@ -297,8 +297,7 @@ type Search struct {
 	Samples, Steps, Workers                               json.Number
 	SimulateTimeout                                       time.Duration
 	Timeouts                                              map[string]string
-	// View names the definition TLC reads as its VIEW in each non-temporal exhaustive run.
-	View string
+	View                                                  string
 }
 
 // The inductive stage's bounds where the manifest omits them.
@@ -434,7 +433,7 @@ func runnerDepth(o object) Depth {
 			if leg.Part.sharded() {
 				leg.Shard, leg.Shards = next[leg.Part], totals[leg.Part]
 				next[leg.Part]++
-				seed, samples, _ := SampleShard(base, total, leg.Shard, leg.Shards) // Checked by ciParts.
+				seed, samples, _ := SampleShard(base, total, leg.Shard, leg.Shards)
 				leg.Seed = "0x" + strconv.FormatUint(seed, 16)
 				leg.Samples = samples
 			}

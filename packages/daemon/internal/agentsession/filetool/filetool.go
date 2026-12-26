@@ -324,7 +324,6 @@ func plural(n int) string {
 	return "s"
 }
 
-// sortedKeys is m's keys in order, so a patch reports its files the same way each time.
 func sortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {

@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// rig is a gateway on a migrated log in a database of the test's own, with the test as each
-// session's driver and executor.
 type rig struct {
 	t    *testing.T
 	ctx  context.Context
@@ -60,8 +58,6 @@ func newRig(t *testing.T) *rig {
 	return newRigWith(t, Options{Agent: "default", Executor: "local", Version: "test", StdioActor: event.Person(testOwner)}, sessionlog.Config{}, nil)
 }
 
-// newRigWith is a rig whose gateway has opts and, where wrap is not nil, reaches the log through
-// wrap's answer; the test itself writes to the log directly.
 func newRigWith(t *testing.T, opts Options, cfg sessionlog.Config, wrap func(r *rig, log Log) Log) *rig {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -86,7 +82,6 @@ func newRigWith(t *testing.T, opts Options, cfg sessionlog.Config, wrap func(r *
 	return r
 }
 
-// hookedLog is a Log whose AppendInput of an input calls before first.
 type hookedLog struct {
 	Log
 	before func(sid uuid.UUID)
@@ -172,7 +167,6 @@ func (l *outsideBubbleLog) InputAgent(_ context.Context, sid uuid.UUID) (spec se
 	return
 }
 
-// errorData reads the legionacp data of a JSON-RPC error.
 func errorData(t *testing.T, err error) (int, legionacp.ErrorData) {
 	t.Helper()
 	var re *acp.RequestError
@@ -186,8 +180,6 @@ func errorData(t *testing.T, err error) (int, legionacp.ErrorData) {
 	return re.Code, data
 }
 
-// dialStdio connects a client to the gateway over a pipe, as a client that starts the harness
-// as its child does.
 func (r *rig) dialStdio() *client {
 	r.t.Helper()
 	agentEnd, clientEnd := net.Pipe()
@@ -196,11 +188,8 @@ func (r *rig) dialStdio() *client {
 	return newClient(r.t, r.ctx, clientEnd)
 }
 
-// testToken is the token of the rig's listeners.
 const testToken = "rig-token"
 
-// dialTCP connects a client to a network listener of the gateway on a loopback port; the client
-// authenticates with the listener's token when it initializes.
 func (r *rig) dialTCP() *client {
 	r.t.Helper()
 	c := r.dialListener()
@@ -208,7 +197,6 @@ func (r *rig) dialTCP() *client {
 	return c
 }
 
-// dialListener connects a client to a network listener that has not authenticated.
 func (r *rig) dialListener() *client {
 	r.t.Helper()
 	return r.dial(r.listen([]access.Caller{{Actor: event.Person(testOwner), Token: []byte(testToken)}}))
@@ -238,8 +226,6 @@ func (r *rig) dial(addr net.Addr) *client {
 	return newClient(r.t, r.ctx, nc)
 }
 
-// write commits evs as the session's driver, under a lease it takes on its first write, or, for
-// an executor's result, unfenced as the executor appends one.
 func (r *rig) write(sid uuid.UUID, evs ...event.Event) []int64 {
 	r.t.Helper()
 	if len(evs) == 1 && evs[0].Kind == event.KindToolResult && evs[0].Author == event.AuthorExecutor {
@@ -285,7 +271,6 @@ func (r *rig) endTurn(sid uuid.UUID, turn int, code event.TurnCode, inputs ...in
 	return r.write(sid, mustEvent(r.t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: turn, Code: code, Model: "test-model", Usage: event.Usage{Input: 10, Output: 3}, InputSeqs: inputs}))[0]
 }
 
-// waitEvent waits until sid's log holds an event of kind that match accepts, and answers it.
 func (r *rig) waitEvent(sid uuid.UUID, kind event.Kind, match func(event.Event) bool) event.Event {
 	r.t.Helper()
 	var found event.Event
@@ -305,7 +290,6 @@ func (r *rig) waitEvent(sid uuid.UUID, kind event.Kind, match func(event.Event) 
 	return found
 }
 
-// waitForPromptWaiters waits for the prompts to finish appending and register for their turn's end.
 func (r *rig) waitForPromptWaiters(sid uuid.UUID, seq int64, want int) {
 	r.t.Helper()
 	testwait.WithinPolling(r.t, 10*time.Second, testwait.Poll, "all prompts to wait for their turn", func() bool {
@@ -321,7 +305,6 @@ func (r *rig) waitForPromptWaiters(sid uuid.UUID, seq int64, want int) {
 	})
 }
 
-// waitInput waits for the input of deliveryID in sid's log and answers its seq.
 func (r *rig) waitInput(sid uuid.UUID, deliveryID string) int64 {
 	r.t.Helper()
 	return r.waitEvent(sid, event.KindInput, func(ev event.Event) bool {
@@ -330,7 +313,6 @@ func (r *rig) waitInput(sid uuid.UUID, deliveryID string) int64 {
 	}).Seq
 }
 
-// inputs counts the inputs of deliveryID in sid's log.
 func (r *rig) inputs(sid uuid.UUID, deliveryID string) int {
 	r.t.Helper()
 	evs, err := r.log.Range(r.ctx, sid, 1, 1<<40)
@@ -355,13 +337,10 @@ func mustEvent(t *testing.T, kind event.Kind, author event.Author, body any) eve
 	return ev
 }
 
-// client is an ACP client on the SDK's client side, which records what the gateway sends it.
 type client struct {
-	t    *testing.T
-	ctx  context.Context
-	conn *acp.ClientSideConnection
-	// token is the listener's token the client authenticates with when it initializes; empty on
-	// stdio.
+	t     *testing.T
+	ctx   context.Context
+	conn  *acp.ClientSideConnection
 	token string
 
 	mu      sync.Mutex
@@ -376,7 +355,6 @@ func newClient(t *testing.T, ctx context.Context, nc net.Conn) *client {
 	return c
 }
 
-// initialize opts in to the Legion notification, as the daemon and Dispatch do.
 func (c *client) initialize() acp.InitializeResponse {
 	c.t.Helper()
 	req := acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}
@@ -386,7 +364,6 @@ func (c *client) initialize() acp.InitializeResponse {
 	return c.initializeWith(req)
 }
 
-// initializePlain names no Legion extension, as a stock ACP client does.
 func (c *client) initializePlain() acp.InitializeResponse {
 	c.t.Helper()
 	return c.initializeWith(acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber})
@@ -424,7 +401,6 @@ func (c *client) newSession() uuid.UUID {
 	return uuid.MustParse(string(resp.SessionId))
 }
 
-// prompt is a session/prompt that runs in the background; wait answers it.
 type prompt struct {
 	done chan struct{}
 	resp acp.PromptResponse
@@ -472,7 +448,6 @@ func (p *prompt) answered() bool {
 	}
 }
 
-// texts is the text of each update of kind the client got about sid, in order.
 func (c *client) texts(sid uuid.UUID, kind string) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -497,7 +472,6 @@ func (c *client) texts(sid uuid.UUID, kind string) []string {
 	return out
 }
 
-// waitUntil waits until ok holds of what the client got.
 func (c *client) waitUntil(what string, ok func() bool) {
 	c.t.Helper()
 	deadline := time.After(10 * time.Second)

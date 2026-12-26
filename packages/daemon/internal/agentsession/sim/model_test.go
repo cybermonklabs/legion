@@ -10,21 +10,15 @@ import (
 	"github.com/sjawhar/envoy/modelreplay"
 )
 
-// The model is module agentsession of tests/models/agentsession/agentsession.qnt, which imports
-// protocol.qnt as P and keeps the session's log beside it; its README says what each of its parts
-// stands for in the harness.
 const (
 	modelMain   = "tests/models/agentsession/agentsession.qnt"
 	modelModule = "agentsession"
 )
 
-// protocolVar prefixes the variables of protocol.qnt in a trace of modelModule.
 const protocolVar = modelModule + "::P::"
 
-// modelCalls are the model's CALLS, in CALL_ORDER.
 var modelCalls = []string{"c1", "c2"}
 
-// entry is one entry of the model's log: kind, author and the fields of its kind.
 type entry struct {
 	Kind, Author, Delivery string
 	Turn                   int64
@@ -36,7 +30,6 @@ func (e entry) String() string {
 	return fmt.Sprintf("{%s %s d=%q t=%d c=%q s=%q e=%d cov=%d}", e.Kind, e.Author, e.Delivery, e.Turn, e.Call, e.Status, e.Epoch, e.Covers)
 }
 
-// command is a command in the model's executor inbox.
 type command struct {
 	Kind, Call string
 	Calls      []string
@@ -44,7 +37,6 @@ type command struct {
 	Driver     string
 }
 
-// start is a tool process start: the call it ran and the epoch of the Run that started it.
 type start struct {
 	Call  string
 	Epoch int64
@@ -54,7 +46,6 @@ type modelDriver struct {
 	Epoch int64
 }
 
-// modelState is one state of the model, as the replay compares it.
 type modelState struct {
 	Log        []entry
 	LeaseEpoch int64
@@ -69,7 +60,6 @@ type modelState struct {
 	Starts     []start
 }
 
-// readModel reads the model's variables of one ITF state.
 func readModel(vars modelreplay.Record) (s modelState, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -105,7 +95,6 @@ func readModel(vars modelreplay.Record) (s modelState, err error) {
 	return s, nil
 }
 
-// need is the state's variable name; readModel turns its panic for a missing one into an error.
 func need(vars modelreplay.Record, name string) modelreplay.Value {
 	v, ok := vars[name]
 	if !ok {
@@ -172,8 +161,6 @@ func compareStrings(a, b string) int {
 	return 0
 }
 
-// pick is the nondeterministic pick name of a state: its value, or false when the action did not
-// pick it.
 func pick(picks modelreplay.Record, name string) (modelreplay.Value, bool) {
 	v, ok := picks[name].(modelreplay.Variant)
 	if !ok || v.Tag != "Some" {

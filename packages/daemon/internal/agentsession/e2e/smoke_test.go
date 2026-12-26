@@ -222,7 +222,6 @@ func smokeTurn(t *testing.T, r *rig, limit time.Duration) (string, event.ToolRes
 	return bashCall, bashResult
 }
 
-// text is the text of items' message parts.
 func text(items []event.Item) string {
 	var parts []string
 	for _, item := range items {
@@ -247,7 +246,6 @@ func TestOneBinaryDefaultAndSplit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Every part receives the same deployment file; each command must select its role.
 			config := r.file("topology.yaml", fmt.Sprintf(`harness:
   models:
     %s
@@ -261,8 +259,6 @@ func TestOneBinaryDefaultAndSplit(t *testing.T) {
 			driver = r.spawnCommand("driver", r.workDir, append(r.args("driver"), "--config", config))
 			gateway = r.spawnCommand("gateway", r.workDir, append(r.args("gateway"), "--config", config))
 			r.waitListening(gateway, r.gatewayAddr)
-			// A standalone driver may serve the prompt as soon as it sees the executor's
-			// registration. A gateway that mistakenly runs all parts has no registry row.
 			testwait.Eventually(t, "the standalone executor or an active in-process executor", func() bool {
 				_, err := r.log.ResolveExecutor(r.ctx, executorID)
 				return err == nil || auditProcessFiles(t, gateway.pid())[filepath.Join(r.recordDir, ".lock")]

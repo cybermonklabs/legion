@@ -16,8 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// mockModel is the mockmodel command serving testdata/scenario.yaml on a loopback port, recording
-// each request it answers.
 type mockModel struct {
 	url    string
 	record string
@@ -34,7 +32,6 @@ func startMockModel(t *testing.T, dir string, record bool) *mockModel {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The Foundry SDK permits plain HTTP only for localhost and literal 127.0.0.1.
 	args := []string{"--scenario", scenario, "--listen", "127.0.0.1:0", "--hold-dir", filepath.Join(dir, "model-holds")}
 	if record {
 		m.record = filepath.Join(dir, "model-requests.jsonl")
@@ -72,7 +69,6 @@ func startMockModel(t *testing.T, dir string, record bool) *mockModel {
 	return m
 }
 
-// modelRequest is one request the mock model recorded.
 type modelRequest struct {
 	N        int             `json:"n"`
 	Received time.Time       `json:"received"`
@@ -87,7 +83,6 @@ type modelRequest struct {
 	Request  json.RawMessage `json:"request"`
 }
 
-// requests is every request the mock model answered so far, in the order it answered them.
 func (m *mockModel) requests(t *testing.T) []modelRequest {
 	t.Helper()
 	data, err := os.ReadFile(m.record)
@@ -108,7 +103,6 @@ func (m *mockModel) requests(t *testing.T) []modelRequest {
 	return out
 }
 
-// forRule is the requests rule answered.
 func (m *mockModel) forRule(t *testing.T, rule string) []modelRequest {
 	t.Helper()
 	var out []modelRequest

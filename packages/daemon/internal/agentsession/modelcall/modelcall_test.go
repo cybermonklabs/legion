@@ -469,7 +469,6 @@ func TestVisionFallbackKeepsTheMeasuredSizeFloor(t *testing.T) {
 	}
 }
 
-// same is a build that sends every route req.
 func same(req Request) func(Route) (Request, error) {
 	return func(Route) (Request, error) { return req, nil }
 }

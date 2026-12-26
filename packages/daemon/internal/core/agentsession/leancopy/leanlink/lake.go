@@ -21,13 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The axioms a theorem of a copy may rest on: Lean's three standard axioms.
 var standardAxioms = []string{"propext", "Classical.choice", "Quot.sound"}
 
-// One line of `#print axioms` per name, which starts with the name in single quotes. The name is read up
-// to the first quote followed by " depends" or " does" on its line, so a name that ends in a prime (Lean
-// prints the prime, then the closing quote) or one Lean writes as «…» keeps its own text. The axiom list
-// may wrap onto later lines.
 var axiomsLine = regexp.MustCompile(`(?m)^'(.+?)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)`)
 
 // Theorems are the theorems of one Lean module of a copy, each with a Go test TestLean_<theorem>
@@ -35,7 +30,6 @@ var axiomsLine = regexp.MustCompile(`(?m)^'(.+?)' (?:depends on axioms: \[([^\]]
 // of all its theorems under that Check's bound. Made with NewTheorems, every Theorems of the
 // same project in the test binary shares one build and one Lean process instead.
 type Theorems struct {
-	// Project is the Lake project's directory, relative to the test's package directory.
 	Project string
 	Module  string
 	Names   []string
@@ -45,8 +39,6 @@ type Theorems struct {
 	found printed
 }
 
-// printed is what one Lean process printed: the axioms of each theorem by name, or why it printed
-// nothing.
 type printed struct {
 	err   error
 	names map[string][]string
@@ -73,8 +65,6 @@ func NewTheorems(project, module string, names ...string) *Theorems {
 	return th
 }
 
-// leanSpan covers the first Check's build and axioms query. A native run can build several
-// modules from source; a run with prebuilt modules only needs the Lean query.
 const leanSpan = testwait.Span(30 * time.Minute)
 
 // Built says that the Lake project at dir has its modules built and checked already:
@@ -91,9 +81,6 @@ func Built(dir string) bool {
 	return errA == nil && errB == nil && a == b
 }
 
-// unbuilt is the first module, among modules and every module of the project they import, whose
-// .olean the project at dir does not hold, and "" when it holds them all. A module with no source
-// in the project is the toolchain's (Init, Std, Lean), which Lean finds by itself.
 func unbuilt(dir string, modules []string) (string, error) {
 	seen := map[string]bool{}
 	queue := slices.Clone(modules)
@@ -120,8 +107,6 @@ func unbuilt(dir string, modules []string) (string, error) {
 	return "", nil
 }
 
-// headerImports are the modules a source's header imports: its `import` lines before the first
-// line that is no import, blank line or line comment.
 func headerImports(src string) []string {
 	var imports []string
 	for _, line := range strings.Split(src, "\n") {
@@ -137,10 +122,6 @@ func headerImports(src string) []string {
 	return imports
 }
 
-// printAxioms builds modules with lake build in the Lake project at project, unless Built holds
-// and the project holds the build of each module the print imports, and prints the axioms of names
-// in one Lean process that imports them all. A missing build is built, never read as missing.
-// Lean reads the project's builds from its LEAN_PATH, so the print starts no Lake.
 func printAxioms(ctx context.Context, project string, modules, names []string) printed {
 	dir, err := filepath.Abs(project)
 	if err != nil {
@@ -187,8 +168,6 @@ func printAxioms(ctx context.Context, project string, modules, names []string) p
 	return found
 }
 
-// leanCommand runs Lake or Lean in its own process group under ctx. On cancellation it kills
-// the group and limits the wait for any remaining output to one second.
 func leanCommand(ctx context.Context, dir, name string, args ...string) *exec.Cmd {
 	command := exec.CommandContext(ctx, name, args...)
 	command.Dir = dir
@@ -198,8 +177,6 @@ func leanCommand(ctx context.Context, dir, name string, args ...string) *exec.Cm
 	return command
 }
 
-// printed is what the Lean process printed for th, run under ctx by the first call that asks for
-// it; a later call waits for that run and reads what it printed.
 func (th *Theorems) printed(ctx context.Context) printed {
 	if th.batch == nil {
 		th.once.Do(func() { th.found = printAxioms(ctx, th.Project, []string{th.Module}, th.Names) })

@@ -43,8 +43,6 @@ func TestLegionDoesNotLinkTheHarness(t *testing.T) {
 		"github.com/openai/openai-go",
 		"github.com/santhosh-tekuri/jsonschema",
 	}
-	// Bazel gives each release platform its own small-test budget. Plain
-	// go test checks the entire matrix.
 	if declared := os.Getenv("LEGION_TEST_DEPENDENCY_TARGETS"); declared != "" &&
 		!slices.Equal(strings.Split(declared, ","), targets.Legion) {
 		t.Fatalf("Bazel dependency targets %s differ from %s: %v", declared, path, targets.Legion)

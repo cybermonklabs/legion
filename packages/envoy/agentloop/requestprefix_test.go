@@ -90,7 +90,6 @@ func TestRequestPrefixSendsTheSDKBody(t *testing.T) {
 						Message{Role: ToolRole, Blocks: results},
 					)
 					if i%3 == 2 {
-						// Anthropic groups adjacent tool and user messages into one wire message.
 						input := Message{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "late input"}}}
 						if variant == "images" {
 							input.Blocks = append(input.Blocks, image)
@@ -501,8 +500,6 @@ func TestRequestPrefixKeepsOnlyTheEncodedGroup(t *testing.T) {
 	if len(cache.groups) != 1 {
 		t.Fatalf("learned %d groups, want one", len(cache.groups))
 	}
-	// Keeping a subslice would retain the entire SDK body, including repeated system
-	// and tool text, for each new group in a long turn.
 	clear(body)
 	if got := string(cache.groups[0].json); got != held {
 		t.Fatal("cached group still aliases the full SDK request body")

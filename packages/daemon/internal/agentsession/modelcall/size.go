@@ -89,7 +89,7 @@ func ImageTokens(data, detail string, kind agentloop.Kind) int {
 	}
 	cfg, err := imageConfig(data)
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-		return 1600 // The dimensions are unknown; use an estimate for a large image.
+		return 1600
 	}
 	w, h := float64(cfg.Width), float64(cfg.Height)
 	if anthropicImages(kind) {

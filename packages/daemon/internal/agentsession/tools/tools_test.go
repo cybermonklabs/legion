@@ -103,7 +103,6 @@ func TestPlan(t *testing.T) {
 	}
 }
 
-// fakeSession records what the driver-side tools ask of the driver.
 type fakeSession struct {
 	children   []Child
 	notes      []string

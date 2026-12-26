@@ -344,8 +344,6 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 	}
 	b := entryBounds(bounds)
 	config := entryConfig(facts.config)
-	// The stage reads an inductive hold where it searches the hold's faults, and simulation where
-	// its witness run checks the hold again.
 	inductiveReads := make(set)
 	for _, j := range facts.inductiveFaults(depth, stage) {
 		inductiveReads[facts.faults[j].violates] = true
@@ -403,8 +401,6 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 	return nil
 }
 
-// inductive checks a depth's inductive bounds, and that the inductive module declares the
-// invariant and each hold the stage decides at the depth.
 func (v validator) inductive(value any, facts modelFacts, depth, field string) error {
 	bounds, err := v.fields(value, field, "invariant", "main module timeout heap faults")
 	if err != nil {
@@ -455,8 +451,6 @@ func (v validator) inductive(value any, facts modelFacts, depth, field string) e
 	return nil
 }
 
-// inductiveFaults are the indices of the planted faults of the inductive holds checked at depth
-// that the search stage stage searches.
 func (facts modelFacts) inductiveFaults(depth, stage string) []int {
 	var found []int
 	for j, f := range facts.faults {

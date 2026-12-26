@@ -14,7 +14,6 @@ import (
 	"github.com/grafana/ai-sdk/schema"
 )
 
-// rememberToolName checks a tool before adding it to the request's set of names.
 func rememberToolName(named map[string]bool, name, verb string) error {
 	switch {
 	case name == "":
@@ -26,8 +25,6 @@ func rememberToolName(named map[string]bool, name, verb string) error {
 	return nil
 }
 
-// sdkTool converts an offered tool's description and input schema. A Run adds its callbacks;
-// a Call leaves them unset so the SDK returns tool calls unrun.
 func sdkTool(name, description string, raw json.RawMessage) (aisdk.Tool, error) {
 	input, err := schema.SchemaFromJSON(raw)
 	if err != nil {
@@ -53,7 +50,6 @@ func (r *run) toolSet() (aisdk.ToolSet, error) {
 			}
 			return json.Marshal(output)
 		}
-		// The SDK announces calls in the model's order before it runs any of the step's tools.
 		tool.OnInputAvailable = func(_ json.RawMessage, opts aisdk.ToolExecutionOptions) {
 			r.index(opts.ToolCallID)
 			r.order.announce(opts.ToolCallID)

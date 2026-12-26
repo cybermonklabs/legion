@@ -11,7 +11,6 @@ import (
 	"unicode/utf8"
 )
 
-// request is the part of an Anthropic Messages request the mock reads.
 type request struct {
 	Model     string          `json:"model"`
 	Stream    bool            `json:"stream"`
@@ -39,7 +38,6 @@ type block struct {
 	Content json.RawMessage `json:"content"`
 }
 
-// blocks is a message's content as blocks: a plain string is one text block.
 func (m message) blocks() []block {
 	var text string
 	if json.Unmarshal(m.Content, &text) == nil {
@@ -50,7 +48,6 @@ func (m message) blocks() []block {
 	return bs
 }
 
-// text is the message's own text blocks joined, without the text inside its tool results.
 func (m message) text() string {
 	var parts []string
 	for _, b := range m.blocks() {
@@ -99,7 +96,6 @@ func imageTokens(blocks []block) int {
 	return tokens
 }
 
-// imageFault models the provider's limits on a complete Messages request, including history.
 func (r request) imageFault(limits map[string]int) string {
 	var count int
 	var wide bool
@@ -136,8 +132,6 @@ func invalidRequest(w http.ResponseWriter, detail string) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": map[string]any{"type": "invalid_request_error", "message": detail}})
 }
 
-// promptAndStep is the request's prompt, the text of its newest user message that holds text, and
-// its step, the number of assistant messages after that message.
 func (r request) promptAndStep() (string, int) {
 	at := -1
 	prompt := ""
@@ -158,7 +152,6 @@ func (r request) promptAndStep() (string, int) {
 	return prompt, step
 }
 
-// failure answers a step whose Fail names a provider status, as Anthropic's error body.
 func failure(w http.ResponseWriter, fail string) {
 	code, kind := http.StatusInternalServerError, "api_error"
 	switch fail {
@@ -176,8 +169,6 @@ func failure(w http.ResponseWriter, fail string) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": map[string]any{"type": kind, "message": "the mock model's scenario fails this step: " + fail}})
 }
 
-// content is a step's reply as Anthropic content blocks, each tool call with an id unique to its
-// step and {{step}} in its input replaced by the step number, and the reply's stop reason.
 func content(st Step, step int) ([]map[string]any, string) {
 	var out []map[string]any
 	if st.Text != "" {
@@ -206,7 +197,6 @@ func usage(inputBytes int, out []map[string]any) map[string]any {
 	return map[string]any{"input_tokens": inputBytes/4 + 1, "output_tokens": len(encoded)/4 + 1}
 }
 
-// whole answers a request that asked for no stream with the whole message.
 func whole(w http.ResponseWriter, model string, inputBytes int, st Step, step int) {
 	out, stop := content(st, step)
 	w.Header().Set("Content-Type", "application/json")
@@ -216,9 +206,6 @@ func whole(w http.ResponseWriter, model string, inputBytes int, st Step, step in
 	})
 }
 
-// stream answers with the message as Anthropic's server-sent events, a text block's text in two
-// deltas and a tool call's input in one. A step that fails with cut stops after the first delta of
-// its text and closes the connection.
 func stream(w http.ResponseWriter, model string, inputBytes int, st Step, step int) {
 	out, stop := content(st, step)
 	if st.Fail == "cut" && st.Text == "" {

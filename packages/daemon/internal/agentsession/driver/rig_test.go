@@ -31,12 +31,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// toolwrapBinEnv names the legion-toolwrap binary a run supplies: under Bazel, the runfile path of
-// //packages/daemon/cmd/legion-toolwrap (relative to TEST_SRCDIR), else an absolute path. Unset,
-// TestMain builds the binary, as the executor's tests do.
 const toolwrapBinEnv = "LEGION_TEST_TOOLWRAP"
 
-// toolwrapBin is the legion-toolwrap binary every executor of these tests starts its tools under.
 var toolwrapBin string
 
 const driverDBPrefix = "legion_driver"
@@ -69,8 +65,6 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// resolveToolwrap is the binary toolwrapBinEnv names, or one built from this checkout into a
-// directory cleanup removes.
 func resolveToolwrap() (string, func(), error) {
 	if named := os.Getenv(toolwrapBinEnv); named != "" {
 		if filepath.IsAbs(named) {
@@ -92,8 +86,6 @@ func resolveToolwrap() (string, func(), error) {
 	return path, func() { _ = os.RemoveAll(dir) }, nil
 }
 
-// rig is a real log on a database of the test's own, a real executor whose tools run under
-// toolwrap, and a scripted model, for the drivers a test starts.
 type rig struct {
 	t       *testing.T
 	log     *sessionlog.PG
@@ -103,16 +95,14 @@ type rig struct {
 	model   *model
 	dsn     string
 	agents  map[string][]byte
-	// ws is the workspace of the rig's executor, for a session whose tools run there.
-	ws *event.WorkspaceRef
+	ws      *event.WorkspaceRef
 }
 
 type rigOptions struct {
 	lease                time.Duration
 	operators            []string
 	maxActiveDescendants int
-	// poll is how often the executor reads a running call's record.
-	poll time.Duration
+	poll                 time.Duration
 	// deferRegistration lets a test register its own HTTP endpoint before the driver starts.
 	deferRegistration bool
 }
@@ -170,7 +160,6 @@ func (r *rig) registerExecutor(url, token string) {
 	r.exec.BindRegistration(incarnation)
 }
 
-// agent adds a definition file whose role prompt is prompt, calling models in order.
 func (r *rig) agent(name, prompt string, models ...string) {
 	if len(models) == 0 {
 		models = []string{"fake/m1"}
@@ -178,11 +167,8 @@ func (r *rig) agent(name, prompt string, models ...string) {
 	r.agents[name] = fmt.Appendf(nil, "---\nname: %s\nmodel: [%s]\n---\n%s\n", name, strings.Join(models, ", "), prompt)
 }
 
-// start runs a driver until stop or the test's end; tweak changes its config. stop returns once
-// the driver has let each of its sessions go.
 func (r *rig) start(owner string, tweak func(*Config), opts ...Option) (*Driver, func()) {
 	r.t.Helper()
-	// A driver started before an executor crash still holds the old endpoint.
 	ex := r.exec
 	cfg := Config{
 		Log: r.log, Model: r.model.call, Owner: owner,
@@ -284,7 +270,6 @@ func (r *rig) session(spec sessionlog.SessionSpec) uuid.UUID {
 	return sid
 }
 
-// send appends a user message that wakes the session, as the gateway does.
 func (r *rig) send(sid uuid.UUID, delivery, text string) int64 {
 	r.t.Helper()
 	return r.sendAs(sid, testOwner, delivery, text)
@@ -311,7 +296,6 @@ func (r *rig) events(sid uuid.UUID) []event.Event {
 	return evs
 }
 
-// await waits until the session's log holds an event that matches, and returns the first.
 func (r *rig) await(sid uuid.UUID, what string, match func(event.Event) bool) event.Event {
 	r.t.Helper()
 	return testwait.Until(r.t, what, func() (event.Event, bool) {
@@ -324,8 +308,6 @@ func (r *rig) await(sid uuid.UUID, what string, match func(event.Event) bool) ev
 	})
 }
 
-// awaitRelease waits for the session loop to drain its queued effects and model calls and
-// naturally release the lease. A turn_ended commit alone does not show that the loop is done.
 func (r *rig) awaitRelease(sid uuid.UUID) {
 	r.t.Helper()
 	testwait.WithinPolling(r.t, 10*time.Second, testwait.Poll, "the driver to release session "+sid.String(), func() bool {
@@ -382,14 +364,12 @@ func kinds(evs []event.Event) []event.Kind {
 	return out
 }
 
-// model is a scripted model: script answers each call from what the request holds.
 type model struct {
 	mu       sync.Mutex
 	script   func(ctx context.Context, r request) (agentloop.CallResult, error)
 	requests []request
 }
 
-// request is what one model call was sent.
 type request struct {
 	system      string
 	model       string
@@ -400,7 +380,6 @@ type request struct {
 
 func (m *model) call(ctx context.Context, req agentloop.CallRequest) (agentloop.CallResult, error) {
 	if req.OutputTokens <= 0 || req.Time <= 0 {
-		// agentloop.Call refuses such a call before any request.
 		return agentloop.CallResult{}, errors.New("agentloop: the call has no output token or time bound")
 	}
 	r := request{system: req.System, model: req.Model.ID, msgs: slices.Concat(req.History, req.Input), toolChanges: req.ToolChanges}
@@ -427,7 +406,6 @@ func (m *model) seen() []request {
 	return slices.Clone(m.requests)
 }
 
-// toolResult is a tool's answer as a request carries it.
 type toolResult struct {
 	call    string
 	text    string
@@ -451,7 +429,6 @@ func (r request) results() []toolResult {
 	return out
 }
 
-// userText is every user message's text, joined.
 func (r request) userText() string {
 	var b strings.Builder
 	for _, msg := range r.msgs {
@@ -483,7 +460,6 @@ func failed(detail string) agentloop.CallResult {
 	return agentloop.CallResult{Fault: agentloop.FaultProviderError, Detail: detail, Status: 500}
 }
 
-// lastUser is the text of the request's last user message.
 func (r request) lastUser() string {
 	for i := len(r.msgs) - 1; i >= 0; i-- {
 		if r.msgs[i].Role != agentloop.User {
@@ -498,7 +474,6 @@ func (r request) lastUser() string {
 	return ""
 }
 
-// liveRecord is a LiveSink that keeps what it is given.
 type liveRecord struct {
 	mu        sync.Mutex
 	failed    []string

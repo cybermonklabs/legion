@@ -27,13 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// replayRun is one model run replayed against the harness. The model's driver steps are played
-// from the run through the drivers' own interfaces (the log's Acquire, Load, Write and Renew, and
-// the executor's Run, Kill and Reconcile); its client, gateway and executor steps are the real
-// gateway over ACP, the real executor with toolwrap, and the fake tools; its crashes and lease
-// losses happen to those parts. After each step the log, the lease row, the executor's records and
-// held start, the commands not yet handled, the clients' acknowledgements and the tools' starts
-// must be the model's, and each write and command the model refuses must be refused.
 type replayRun struct {
 	t     *testing.T
 	ctx   context.Context
@@ -45,19 +38,12 @@ type replayRun struct {
 	m     *machine
 	sid   uuid.UUID
 
-	// run is the Run the executor is in between its fenced tool_started and its tool's start.
-	run *heldRun
-	// atCommit and atAck are the submits in flight by delivery: before their commit, and after it
-	// before their answer.
+	run             *heldRun
 	atCommit, atAck map[string][]<-chan submitted
 	acked           map[string]bool
 	starts          []start
-	// orphans are the Runs whose executor died with their toolwrap holding the tool at its gate:
-	// each Run stays blocked where it was, as a dead process's call never returns.
-	orphans map[string]*heldRun
-	// forgotten is each call the model has forgotten while a Run held the executor: the executor
-	// deletes its record under the session's lock, which the Run holds until its tool's release.
-	forgotten map[string]bool
+	orphans         map[string]*heldRun
+	forgotten       map[string]bool
 }
 
 type heldRun struct {
@@ -85,8 +71,6 @@ func newReplayRun(t *testing.T, db *database) *replayRun {
 	return r
 }
 
-// replayTrace replays one ITF trace, step by step, and answers the actions it replayed; it stops at
-// the first step the harness disagrees on.
 func replayTrace(t *testing.T, db *database, trace modelreplay.Trace) (done []string) {
 	t.Helper()
 	r := newReplayRun(t, db)
@@ -130,7 +114,6 @@ func picksOf(st modelreplay.State) string {
 	return strings.Join(parts, " ")
 }
 
-// step carries out one model action on the harness.
 func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 	added := next.Log[min(len(prev.Log), len(next.Log)):]
 	driver := func() (string, modelDriver) {
@@ -293,8 +276,6 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 				Args: toolArgsJSON(cmd.Call), Env: map[string]string{"PATH": os.Getenv("PATH")},
 			})
 		}()
-		// The Run either reaches its fenced write, with its starting record and toolwrap at the
-		// gate, or is refused before: a stale epoch, or a call it has a record of.
 		var runErr error
 		ended := false
 		if err := within(r.ctx, "the executor's Run of "+cmd.Call+" reaches its fenced write or ends", func() bool {
@@ -321,8 +302,6 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 			return nil
 		}
 		if st.Action == "exRunCrash" {
-			// The executor dies between its toolwrap's spawn and the fenced write: the Run stays
-			// where it is, toolwrap holds the tool at its gate, and a new executor serves.
 			r.orphan(&heldRun{call: cmd.Call, epoch: cmd.Epoch, done: done})
 			return r.restartDropping(st)
 		}
@@ -419,12 +398,9 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		if err := r.waitLog(len(next.Log)); err != nil {
 			return err
 		}
-		// The executor deletes the record only at the model's exForget.
 		return r.waitHeld(r.exg, "forget/"+c, 1)
 	case "exForget":
 		c := str(mustPick(st, "c"))
-		// A result the log already held, as a may_have_run, commits nothing: the executor's
-		// append of its own passes both gates.
 		if err := within(r.ctx, "the executor to collect "+c+" or wait to forget it", func() bool {
 			return r.exg.count("result/"+c) > 0 || r.exg.count("forget/"+c) > 0
 		}); err != nil {
@@ -450,8 +426,6 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		}
 		switch {
 		case r.run != nil && released && st.Action == "exCrash":
-			// The executor dies after it wrote the go line: toolwrap releases the tool and
-			// makes the record running whatever happens to the executor.
 			run := r.run
 			r.run = nil
 			r.exg.let("started/"+run.call, nil)
@@ -467,7 +441,6 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 				return err
 			}
 		case r.run != nil:
-			// The executor dies before the go line: toolwrap holds the tool at its gate.
 			r.orphan(r.run)
 			r.run = nil
 		}
@@ -478,8 +451,6 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		r.orphans = nil
 		return nil
 	case "toolwrapGateClosed":
-		// The orphan toolwrap reads the end of its input, as when its executor's process died,
-		// keeps the gate shut and records the call not_started.
 		c := str(mustPick(st, "c"))
 		delete(r.orphans, c)
 		if err := os.WriteFile(filepath.Join(r.m.eof, c+".eof"), nil, 0o600); err != nil {
@@ -503,8 +474,6 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		if err := within(r.ctx, "the orphan toolwrap of "+c+" to die", func() bool { return !procAlive(rec.Supervisor) }); err != nil {
 			return err
 		}
-		// The model's toolwrapDie is the restarted executor following the starting record: its
-		// markLost records a call whose toolwrap died before the gate opened not_started.
 		return within(r.ctx, "the executor to record "+c+" not_started", func() bool {
 			now := r.m.record(r.sid, c)
 			return now != nil && now.State == toolwrap.StateExited && now.Ended == toolwrap.EndedNotStarted
@@ -521,9 +490,6 @@ func mustPick(st modelreplay.State, name string) modelreplay.Value {
 	return v
 }
 
-// restartDropping restarts the executor after a crash. Each call of the step's dropped pick had a
-// toolwrap that died while the executor was down, so its toolwrap is killed between the old
-// executor's end and the new one's start, whose scan drops that starting record.
 func (r *replayRun) restartDropping(st modelreplay.State) error {
 	var dropped []string
 	if v, ok := pick(st.NondetPicks, "dropped"); ok {
@@ -550,8 +516,6 @@ func (r *replayRun) restartDropping(st modelreplay.State) error {
 	return fail
 }
 
-// orphan keeps a Run whose executor died: it stays blocked at its gate, and its toolwrap holds the
-// tool until it reads the end of its input or dies.
 func (r *replayRun) orphan(run *heldRun) {
 	if r.orphans == nil {
 		r.orphans = map[string]*heldRun{}
@@ -559,8 +523,6 @@ func (r *replayRun) orphan(run *heldRun) {
 	r.orphans[run.call] = run
 }
 
-// answeredEarly reports a submit in flight that its client already has an answer to: the model
-// answers a client only at gwAck, or fails it at gwCrash.
 func (r *replayRun) answeredEarly() (string, bool) {
 	for _, chs := range []map[string][]<-chan submitted{r.atCommit, r.atAck} {
 		for u, list := range chs {
@@ -574,13 +536,10 @@ func (r *replayRun) answeredEarly() (string, bool) {
 	return "", false
 }
 
-// stepBound bounds each wait of a step for a part of the harness to act; a part that has not acted
-// by then disagrees with the model.
 const stepBound = 20 * time.Second
 
 var errStepBound = fmt.Errorf("waited %s", stepBound)
 
-// within waits until cond holds, the step bound passes, or the test context ends.
 func within(ctx context.Context, what string, cond func() bool) error {
 	ctx, cancel := context.WithTimeoutCause(ctx, stepBound, errStepBound)
 	defer cancel()
@@ -616,7 +575,6 @@ func toolArgsJSON(token string) json.RawMessage {
 	return raw
 }
 
-// unfinishedStarted is each call a Load shows started with no result.
 func unfinishedStarted(snap sessionlog.Snapshot) []string {
 	started := map[string]bool{}
 	for _, ev := range slices.Concat(snap.Calls, snap.Tail) {
@@ -636,8 +594,6 @@ func unfinishedStarted(snap sessionlog.Snapshot) []string {
 	})
 }
 
-// driverEvent is the event a driver writes for the model's entry e onto the log evs: a turn's
-// inputs and a reply's step come from evs.
 func driverEvent(e entry, evs []event.Event) (event.Event, error) {
 	inputs, err := turnInputs(evs, e.Turn)
 	if err != nil {
@@ -675,8 +631,6 @@ func driverEvent(e entry, evs []event.Event) (event.Event, error) {
 	return event.New(kind, event.AuthorDriver, body)
 }
 
-// turnInputs is the inputs turn takes: for a new turn every input no turn has taken, for a running
-// one those its turn_started took.
 func turnInputs(evs []event.Event, turn int64) ([]int64, error) {
 	taken := map[int64]bool{}
 	for _, ev := range evs {
@@ -703,7 +657,6 @@ func turnInputs(evs []event.Event, turn int64) ([]int64, error) {
 	return inputs, nil
 }
 
-// project is a log event as the model's entry.
 func project(ev event.Event) (entry, error) {
 	e := entry{Kind: string(ev.Kind), Author: string(ev.Author)}
 	if ev.Author != event.AuthorGateway {
@@ -739,7 +692,6 @@ func project(ev event.Event) (entry, error) {
 	return e, nil
 }
 
-// compare holds the harness's state against the model's.
 func (r *replayRun) compare(want modelState) error {
 	evs, err := r.db.events(r.ctx, r.sid)
 	if err != nil {
@@ -756,8 +708,6 @@ func (r *replayRun) compare(want modelState) error {
 		}
 		got = append(got, e)
 	}
-	// An executor result carries its Run's epoch for the record; the model's carries the epoch of
-	// the call's tool_started, 0 for a call that never got one.
 	started := map[string]bool{}
 	for _, e := range got {
 		if e.Kind == "tool_started" {
@@ -816,8 +766,6 @@ func (r *replayRun) compare(want modelState) error {
 	return nil
 }
 
-// procAlive says whether pid names a process that has not exited: a zombie, whose exit only awaits
-// its parent's wait, counts as gone.
 func procAlive(pid int) bool {
 	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
@@ -827,8 +775,6 @@ func procAlive(pid int) bool {
 	return i >= 0 && i+2 < len(data) && data[i+2] != 'Z'
 }
 
-// recordState is the executor's record of call as the model names it: a starting record counts
-// while its Run holds the executor or its toolwrap lives, and is none once that toolwrap is gone.
 func (r *replayRun) recordState(call, busy string) string {
 	rec := r.m.record(r.sid, call)
 	switch {
@@ -850,11 +796,6 @@ func (r *replayRun) recordState(call, busy string) string {
 	return fmt.Sprintf("%s(ended %q, exit %v)", rec.State, rec.Ended, rec.ExitCode)
 }
 
-// probe tries each write the model refuses in state s and holds that the log refuses it and keeps
-// its events: a write under each epoch that is not the live lease's, an acquire of a live lease,
-// every delivery again, a second result for each finished call from the executor and from the
-// driver, and a tool_started for a call that started, finished, or belongs to a cancelled turn.
-// A lone model reply and a doc revision are fenced by different statements, so probe both.
 func (r *replayRun) probe(s modelState) error {
 	before, err := r.db.events(r.ctx, r.sid)
 	if err != nil {
@@ -1001,7 +942,6 @@ func requireActionCensus(t *testing.T, traces []modelreplay.Trace) {
 	t.Logf("Quint replay action census: %d/%d actions %v", len(actions), len(modelActions), actions)
 }
 
-// quintTraces reads Bazel's shared sample or generates it for a native Go run.
 func quintTraces(t *testing.T, opts modelreplay.RunOptions) []modelreplay.Trace {
 	t.Helper()
 	path := os.Getenv("LEGION_TEST_SIM_TRACES")
@@ -1115,9 +1055,6 @@ func readQuintTraces(t *testing.T, path string, opts modelreplay.RunOptions) []m
 	return traces
 }
 
-// readActions reads only the action of each state of a trace that another part replays: the
-// sample's action check needs no more, and decoding every trace whole costs a part more than
-// replaying its own.
 func readActions(r io.Reader) (modelreplay.Trace, error) {
 	var wire struct {
 		States []struct {
@@ -1137,7 +1074,6 @@ func readActions(r io.Reader) (modelreplay.Trace, error) {
 	return trace, nil
 }
 
-// modelActions is every action of the model's step.
 var modelActions = []string{
 	"clientSend", "gwCommit", "gwAck", "gwCancel", "gwCrash",
 	"acquire", "markMayHaveRun", "settleUnreachable", "settleLostRun", "startTurn", "reply", "applyCancel", "compact", "sendRun", "sendKill",

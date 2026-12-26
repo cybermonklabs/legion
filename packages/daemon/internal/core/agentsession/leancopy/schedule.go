@@ -39,7 +39,6 @@ import (
 //	context_full "shake"
 //	compact_failed history_refused
 
-// newSession is the core_state of a new session, which a schedule names by no start line.
 var newSession = string(agentsession.EncodeState(agentsession.State{}))
 
 // FormatSchedule writes a start state and the events after it as a saved schedule.
@@ -270,7 +269,6 @@ func faultWordsOf() []string {
 	return wordsOf(int(agentsession.FaultHistoryRefused)+1, func(i int) agentsession.Fault { return agentsession.Fault(i) })
 }
 
-// token is a word, or a Go-quoted string already unquoted.
 type token struct {
 	text   string
 	quoted bool
@@ -302,8 +300,6 @@ func tokens(line string) ([]token, error) {
 	return toks, nil
 }
 
-// parser reads the fields of one line in order; the first field that fails sets err, and every
-// later read answers a zero value.
 type parser struct {
 	toks []token
 	err  error
@@ -372,7 +368,6 @@ func (p *parser) word(w string) {
 	}
 }
 
-// ids reads quoted ids up to the word stop, or to the end of the line.
 func (p *parser) ids(stop string) []agentsession.CallID {
 	var ids []agentsession.CallID
 	for p.err == nil && p.more() && (p.toks[0].quoted || p.toks[0].text != stop) {

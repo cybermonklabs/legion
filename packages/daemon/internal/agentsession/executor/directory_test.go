@@ -102,7 +102,6 @@ func TestTheDirectoryRebuildsAClientWhenTheTokenChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	rotated.Store(true)
-	// Current must replace an old client even while it is still in the cache.
 	current, err := d.Current(ctx, "exec")
 	if err != nil {
 		t.Fatal(err)

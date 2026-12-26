@@ -56,8 +56,6 @@ def audit_control(name, library, test, filter, message, patch = None, **kwargs):
     patch = patch or name.removeprefix("control_audit_").replace("_", "-") + ".patch"
     attrs = target.attrs | kwargs
     if getattr(target, "images", []):
-        # The mutated service wrapper owns and loads the image. Resolve its
-        # labels here, where Bazel has the calling BUILD package.
         image = image_attributes(target.images)
         attrs["env_inherit"] = image.env_inherit
         attrs["tags"] = attrs["tags"] + image.tags
@@ -95,7 +93,6 @@ def audit_control(name, library, test, filter, message, patch = None, **kwargs):
     )
 
 def audit_inventory():
-    # One patch can check distinct legs. The inventory counts the patch once.
     controls = {}
     for name, target in sorted(native.existing_rules().items()):
         if name.startswith("control_audit_"):

@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
-// source draws the generator's choices: from a seeded generator, or from a fuzz input's bytes.
 type source interface {
 	intn(n int) int
 	done() bool
@@ -35,7 +34,6 @@ func (s *byteSource) intn(n int) int {
 
 func (s *byteSource) done() bool { return s.i >= len(s.b) }
 
-// The fixed seeds the comparison and the pair check run, so each run sees the same events.
 const (
 	seedBase  uint64 = 9156
 	seedCount        = 600
@@ -44,16 +42,12 @@ const (
 
 func seeded(seed uint64) source { return randSource{rand.New(rand.NewPCG(seed, 9156))} }
 
-// run is a start state and the events a driver could feed to Step after it. logged, where not nil,
-// says which events stand for a log record (a gateway's compact_requested is one, a full window's
-// ContextFull is not); where nil, isLogEvent decides by the event's type.
 type run struct {
 	start  agentsession.State
 	events []agentsession.Event
 	logged []bool
 }
 
-// isLogged says whether a replay feeds events[i] (doc.go, Acquire).
 func (r run) isLogged(i int) bool {
 	if r.logged != nil {
 		return r.logged[i]
@@ -61,17 +55,10 @@ func (r run) isLogged(i int) bool {
 	return isLogEvent(r.events[i])
 }
 
-// generate draws a run as a driver and its log would make it: mostly the log events that confirm or
-// answer the effects Step asked for, with inputs, cancels, restarts and compactions among them, and
-// now and then an event no correct log holds (a repeat, an old seq, an unknown call), since Step
-// must agree with its copy on every event.
 func generate(src source, length int) run {
 	return draw(&gen{src: src}, length)
 }
 
-// generateValid draws a run whose log the system can write: no event a correct log refuses (no
-// junk, no reused call id, no tool_started or result for a call already closed, no second result),
-// a compaction_failed only for a compaction that ran, and nothing after the lease is lost.
 func generateValid(src source, length int) run {
 	return draw(&gen{src: src, valid: true}, length)
 }
@@ -102,9 +89,6 @@ type gen struct {
 	asked map[agentsession.CallModel]int64
 }
 
-// isLogEvent says that an event of e's type stands for a log record, as a replay feeds it; the
-// others are the driver's own (doc.go, Acquire). A ContextFull counts as the driver's (a full
-// window); a generated run marks a gateway's compact_requested apart.
 func isLogEvent(e agentsession.Event) bool {
 	switch e.(type) {
 	case agentsession.Opened, agentsession.LeaseLost, agentsession.LimitReached, agentsession.ContextFull,
@@ -114,7 +98,6 @@ func isLogEvent(e agentsession.Event) bool {
 	return true
 }
 
-// closed says that the step's state holds call id as done, or does not hold it.
 func (g *gen) closed(id agentsession.CallID) bool {
 	for _, c := range g.s.Calls {
 		if c.ID == id {
@@ -131,13 +114,6 @@ func (g *gen) nextSeq() int64 {
 	return g.seq
 }
 
-// add feeds e to Step and keeps each effect a later event may answer. In a valid run the driver's
-// own writes (and the executor's tool_started, which Run waits for) are answered at once, in
-// order, as the driver carries a step's effects out before it reads a later event; only a model
-// reply, a tool's result and a compaction wait. The gateway and the executor append on their own,
-// so now and then a gateway input or a tool's result commits just before a driver write, and the
-// driver feeds it first (seq order): that is how a compact_requested comes between a reply and its
-// tool_planned, and a result between a limit and its cancel_applied.
 func (g *gen) add(e agentsession.Event) {
 	g.feed(e, isLogEvent(e))
 }
@@ -168,8 +144,6 @@ func (g *gen) feed(e agentsession.Event, logged bool) {
 	}
 }
 
-// gatewayInput adds an input the gateway commits: a wake or quiet input, a cancel, a compaction
-// request (a log record, unlike a full window's ContextFull), or now and then a close.
 func (g *gen) gatewayInput() {
 	switch g.src.intn(12) {
 	case 0, 1, 2:
@@ -183,8 +157,6 @@ func (g *gen) gatewayInput() {
 	}
 }
 
-// executorResult commits the result of a running call the driver waits on, as the executor's
-// unfenced AppendResult can at any time.
 func (g *gen) executorResult() {
 	var waiting []int
 	for i, e := range g.owed {
@@ -202,7 +174,6 @@ func (g *gen) executorResult() {
 	g.answer(e)
 }
 
-// synchronous says that the driver writes the effect's record before it reads a later event.
 func synchronous(e agentsession.Effect) bool {
 	switch e.(type) {
 	case agentsession.CallModel, agentsession.Attach, agentsession.KillTool, agentsession.Compact,
@@ -245,9 +216,6 @@ func (g *gen) next() {
 	case choice == 15:
 		g.add(agentsession.ContextFull{Method: g.pick("shake", "soft")})
 	case choice == 16 && len(g.events) > 0:
-		// A repeat of an earlier event: a log event at or below the state's seq changes nothing
-		// but a call's status. A valid log repeats only log records, as a driver feeds its own
-		// write and then reads it.
 		if e := g.events[g.src.intn(len(g.events))]; !g.valid || isLogEvent(e) {
 			g.add(e)
 		}
@@ -261,15 +229,12 @@ func (g *gen) next() {
 	}
 }
 
-// answer adds the log event that answers or confirms an effect, or another the effect allows.
 func (g *gen) answer(e agentsession.Effect) {
 	switch e := e.(type) {
 	case agentsession.StartTurn:
 		g.add(agentsession.TurnStarted{Seq: g.nextSeq(), Turn: e.Turn})
 	case agentsession.CallModel:
 		if g.valid && !(g.s.Phase == agentsession.Running && g.s.Calling && g.s.Turn == e.Turn && g.s.Step == e.Step) {
-			// A stop came first (a limit's cancel_applied): the driver aborts the call and writes no
-			// model_reply for it.
 			return
 		}
 		from, seq := g.asked[e], g.nextSeq()
@@ -291,11 +256,9 @@ func (g *gen) answer(e agentsession.Effect) {
 		g.add(agentsession.ToolPlanned{Seq: g.nextSeq(), Call: e.Call, EndsTurn: g.src.intn(6) == 0})
 	case agentsession.RunTool:
 		if g.valid && g.closed(e.Call) {
-			// The call's turn was cancelled or ended first: the log refuses its tool_started.
 			return
 		}
 		if g.src.intn(6) == 0 {
-			// A before-tool hook refused the call: it ends with a result and never starts.
 			g.add(agentsession.ToolResult{Seq: g.nextSeq(), Call: e.Call, Status: agentsession.ResultNotStarted})
 			return
 		}
@@ -335,9 +298,6 @@ func (g *gen) answer(e agentsession.Effect) {
 	}
 }
 
-// restart drops what the driver owed, as a crash does, and feeds Recovered with each open call
-// found live, exited or missing, or left out. In a valid run the executor finds a process only for
-// a call whose tool_started is in.
 func (g *gen) restart() {
 	g.owed = nil
 	var r agentsession.Recovered
@@ -357,8 +317,6 @@ func (g *gen) restart() {
 	g.add(r)
 }
 
-// junk adds an event no correct log holds at this point: an unknown call, an old turn, a seq
-// below the state's.
 func (g *gen) junk() {
 	seq := g.nextSeq()
 	if g.src.intn(3) == 0 {

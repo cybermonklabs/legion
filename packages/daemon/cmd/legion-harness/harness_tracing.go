@@ -13,14 +13,8 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
 
-// tracingShutdownBound bounds the flush of a command's spans on its exit.
 const tracingShutdownBound = 5 * time.Second
 
-// startTracing installs the global tracer provider of a serving harness command, so the spans of
-// its model calls reach a collector. It exports over OTLP only when OTEL_EXPORTER_OTLP_ENDPOINT or
-// OTEL_EXPORTER_OTLP_TRACES_ENDPOINT is set; the exporter reads the other OTEL_* variables
-// itself. The spans carry service.name legion-harness-<command>. stop flushes and shuts the
-// provider down; with no endpoint set it does nothing.
 func startTracing(ctx context.Context, command string) (stop func(), err error) {
 	if os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") == "" && os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") == "" {
 		return func() {}, nil

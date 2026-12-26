@@ -105,8 +105,6 @@ go_test(
         ] + MODEL_RUN_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:tools/models/internal/runner/runner_test.tsv",
-    # The catalog fit tests stay in the medium suite until worker timings
-    # establish an appropriate small partition.
     data = glob(["testdata/**"]) + ["//tests/models:manifest.json"],  # keep
     deadline = 120,  # keep
     embed = [":runner"],
@@ -124,7 +122,6 @@ go_test(
     ],
 )
 
-# Share the compiled fixtures without adding any case to the medium suite.
 # keep
 [
     go_test_part(

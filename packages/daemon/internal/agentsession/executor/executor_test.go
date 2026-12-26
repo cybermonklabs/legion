@@ -35,8 +35,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// rig is an executor of a test's own over a directory of its own, its tools running in a
-// workspace of their own, writing to a test log where the test plays the driver of one session.
 type rig struct {
 	t     *testing.T
 	log   *pgLog
@@ -46,9 +44,7 @@ type rig struct {
 	epoch int64
 	user  *toolwrap.Identity
 	e     *Executor
-	// logs, when set, receives the lines the executor logs, beside the test's own log, while its
-	// buffer has room.
-	logs chan string
+	logs  chan string
 	// followGiveUp is the FollowGiveUp of the executors the rig opens; 0 is the default.
 	followGiveUp time.Duration
 	// toolwrap, when set, is the supervisor binary the rig's executors run instead of toolwrapBin;
@@ -144,7 +140,6 @@ func TestAnOutputDirHasOneExecutor(t *testing.T) {
 func TestClosingAnExecutorReleasesALockAForkStillHolds(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	// A sibling between fork and exec still references this open file description.
 	inherited, err := unix.FcntlInt(r.e.locks[0].Fd(), unix.F_DUPFD_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -377,7 +372,6 @@ func newRig(t *testing.T) *rig {
 	return newRigIn(t, t.TempDir(), nil)
 }
 
-// newRigIn is a rig whose tools run in work as user, nil for the executor's own.
 func newRigIn(t *testing.T, work string, user *toolwrap.Identity) *rig {
 	t.Helper()
 	work, err := filepath.EvalSymlinks(work)
@@ -390,8 +384,6 @@ func newRigIn(t *testing.T, work string, user *toolwrap.Identity) *rig {
 	return r
 }
 
-// open opens a new executor over the rig's directory, as a restarted executor does. Its tools run
-// under the legion-toolwrap binary TestMain resolved.
 func (r *rig) open() *Executor {
 	return r.openWith(r.dir, 20*time.Millisecond)
 }
@@ -425,8 +417,6 @@ func (r *rig) openWith(outputDir string, poll time.Duration) *Executor {
 	return e
 }
 
-// shellArgs are the arguments of the tests' one tool, sh: a command, and what it reads on its
-// standard input.
 type shellArgs struct {
 	Command string `json:"command"`
 	Stdin   string `json:"stdin,omitempty"`
@@ -450,7 +440,6 @@ func shell(name string, args json.RawMessage) (Program, error) {
 	return p, nil
 }
 
-// command is a Run of the rig's session at its epoch for a planned call of sh.
 func (r *rig) command(call string, a shellArgs) Run {
 	r.log.plan(r.t, r.sid, call)
 	args, err := json.Marshal(a)
@@ -484,11 +473,8 @@ func (r *rig) record(call string) *toolwrap.Record {
 	return rec
 }
 
-// file is the path of name in the rig's workspace, where its tools run.
 func (r *rig) file(name string) string { return filepath.Join(r.work, name) }
 
-// pidIn waits for a tool to write a pid to the workspace file name, and answers it with its start
-// time.
 func (r *rig) pidIn(name string) (int, uint64) {
 	r.t.Helper()
 	pid := testwait.Until(r.t, "a pid in "+name, func() (int, bool) {
@@ -503,8 +489,6 @@ func (r *rig) pidIn(name string) (int, uint64) {
 	return pid, start
 }
 
-// waitForGo is a command that waits until the workspace holds the file go, for at most a minute,
-// and then prints done.
 const waitForGo = `for i in $(seq 1200); do [ -e go ] && break; sleep 0.05; done; echo done`
 
 func text(res event.ToolResult) string {
@@ -522,8 +506,6 @@ func TestA64MiBBurstKeepsTheCappedOutputInBoundedMemory(t *testing.T) {
 	// Not parallel: it reads the process's heap, which other tests' allocations would move.
 	work := t.TempDir()
 	const lines = 64 << 20 / 16
-	// The tool prints a file of the output, so all 64 MiB lands within about one poll of the
-	// follower rather than at the pace of the program that writes it.
 	write := exec.Command("sh", "-c", fmt.Sprintf("seq -f '%%015.0f' 0 %d > lines.txt", lines-1))
 	write.Dir = work
 	if out, err := write.CombinedOutput(); err != nil {
@@ -842,7 +824,6 @@ func TestTheResultSaysHowTheCallEnded(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
 		run := r.command("orphan", shellArgs{Command: `echo $$ > pid; sleep 30 & wait`})
-		// Long enough that the SIGKILL below lands before toolwrap's own timer could fire.
 		run.Deadline = 2 * time.Second
 		if err := r.e.Run(testwait.Context(t), run); err != nil {
 			t.Fatal(err)
@@ -1068,7 +1049,6 @@ func TestKillOfAnExitedRecordStopsItsVerifiedGroup(t *testing.T) {
 	}
 }
 
-// treeScript starts a grandchild in the call's process group and writes its pid.
 const treeScript = `sleep 300 & echo $! > grandchild.pid; wait`
 
 // Kill ends the call's whole process group, including the grandchild.
@@ -1234,7 +1214,6 @@ func TestReconcileFromRecords(t *testing.T) {
 		if r.record("held") == nil || !toolwrap.Alive(rec.Supervisor, rec.SupervisorStart) {
 			t.Fatal("Reconcile dropped the record or killed the toolwrap of a live starting call")
 		}
-		// The executor that would send go is gone: standard input ends.
 		_ = stdin.Close()
 		r.requireNotStarted("held")
 	})
@@ -1377,7 +1356,6 @@ func TestTheHeldToolIsToolwrapsOwnChild(t *testing.T) {
 }
 
 func TestTheToolRunsOnlyAfterTheGoLine(t *testing.T) {
-	// Reap the child this test orphans even when PID 1 does not reap. This test is not parallel.
 	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -1415,7 +1393,6 @@ func TestTheToolRunsOnlyAfterTheGoLine(t *testing.T) {
 	}
 }
 
-// held starts toolwrap by hand so the test controls when it gets the go line.
 func (r *rig) held(call string, argv []string, file string, input []byte) (io.WriteCloser, *toolwrap.Record) {
 	r.t.Helper()
 	if err := os.MkdirAll(sessionDir(r.dir, r.sid), 0o700); err != nil {
@@ -1466,9 +1443,6 @@ func (r *rig) held(call string, argv []string, file string, input []byte) (io.Wr
 	return stdin, rec
 }
 
-// requireNotStarted waits for call's one result and requires the result of a call whose tool never
-// ran: status not_started, an error with a note for the model (whatever its words), the tool's mark
-// absent, and the record gone once the result is in the log.
 func (r *rig) requireNotStarted(call string) {
 	r.t.Helper()
 	res := r.result(call)

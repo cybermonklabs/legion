@@ -17,10 +17,7 @@ type AnthropicSDK interface {
 	Options(effort string) provider.ProviderOption
 	CacheMark() provider.ProviderOption
 	IsCacheMark(option provider.ProviderOption) bool
-	// ToolChanges is the option of a mid-conversation system message that withdraws the tools
-	// removed and offers the tools added again, in that order.
 	ToolChanges(removed, added []string) provider.ProviderOption
-	// Content is a new reader of one Messages API stream's content blocks.
 	Content() AnthropicContent
 }
 
@@ -32,11 +29,7 @@ type AnthropicSDK interface {
 // so that agentloop/anthropicsdk, which imports no part of agentloop, can name the type its
 // Content returns.
 type AnthropicContent = interface {
-	// Add reads one event: the JSON its data line carried, as the provider sent it. An event of a
-	// type that carries no content block changes nothing. An error is an event that could not be
-	// read, or one for a block that never started.
 	Add(event json.RawMessage) error
-	// Blocks is the blocks the events read so far carry, in the order the stream started them.
 	Blocks() []json.RawMessage
 }
 

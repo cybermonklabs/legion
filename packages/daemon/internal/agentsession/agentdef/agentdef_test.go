@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 )
 
-// definitionsDir is where the agent definitions a test reads are, and how many it holds:
-// LEGION_TEST_AGENT_DEFINITIONS, else the dev box's ~/.dotfiles/omp/agents, each the dev box's 24;
-// else, as in CI, testdata/agents, a byte-for-byte copy of three of them (sol, the owner's default
-// subagent; deep, for the role form; code-reviewer, for the opus alias twelve of the 24 use).
 func definitionsDir(t *testing.T) (string, int) {
 	t.Helper()
 	if dir := os.Getenv("LEGION_TEST_AGENT_DEFINITIONS"); dir != "" {
@@ -61,8 +57,6 @@ func TestTheDevBoxDefinitionsResolve(t *testing.T) {
 		defs = append(defs, def)
 	}
 
-	// The table maps every role and alias the definitions name to a model of its own, so each
-	// resolution below goes through the table rather than past it.
 	deploy := Deployment{Roles: map[string][]string{"default": {"table/default-model"}}}
 	forms := map[string]int{}
 	for _, def := range defs {
@@ -116,8 +110,6 @@ func TestTheDevBoxDefinitionsResolve(t *testing.T) {
 	t.Logf("read %d definitions under %s; forms met: %v", len(defs), dir, forms)
 }
 
-// listedModels is every provider/model the definition names, directly or through a role of the
-// table.
 func listedModels(t *testing.T, d Deployment, def Definition) []string {
 	t.Helper()
 	sels := def.Models
@@ -415,7 +407,6 @@ func TestTheModelTokenIsReadOnceUntilItsFileChanges(t *testing.T) {
 	if err := os.Chtimes(newFile, info.ModTime(), info.ModTime()); err != nil {
 		t.Fatal(err)
 	}
-	// A projected Secret swaps the directory link and leaves the token link unchanged.
 	if err := os.Rename(link, current); err != nil {
 		t.Fatal(err)
 	}

@@ -1,35 +1,4 @@
 #!/usr/bin/env bash
-# Run the agent-session Lean comparisons under the declared Lean, Lake and Go tools.
-# LEANCORES reads the entries and verdicts. Only the explicit fuzz command uses FUZZ_BINARY,
-# the coverage-instrumented Go test binary. compare.sh supplies the test environment for bazel run.
-#
-# Binaries run from a writable copy of their runfiles, linked with the entry's Lean archive.
-# LEGION_LEAN_BUILT points theorem checks at Bazel's prebuilt Lean modules.
-# go tool test2json converts the Go test binaries' output to events for leancores verdict.
-# - entry: run the named tests with fixed seeds and require a pass for each file in the checked-in
-#   fuzz corpus, without generating new inputs. Check the packages and the entry's deadline.
-# - fixed-seed: run the Go binaries except their TestLean_ tests, comparing <count> seeds from
-#   <base> and replaying the checked-in fuzz corpus. Run <test> at <base> with LEANCOMPARE_PLANT=1;
-#   the control must report the planted difference.
-# - seeded: skip TestLean_ and compare seeds from this run's clock (or LEANCOPY_SEED) for
-#   LEANCOPY_DURATION (default 20m), or compare LEANCOPY_COUNT seeds. Save failing seeds in
-#   failures.txt (LEANCOPY_FAILURES).
-# - fuzz: the fuzz run target <core>_fuzz_compare: the entry's fuzz target for 30 minutes
-#   (LEANCOMPARE_FUZZTIME, unless given) with four workers; a failing input is kept in the outputs
-#   directory.
-# fixed-seed, seeded and fuzz report the result on the last line of stdout:
-#   leancompare: target=<name> seeds=<n> differences=<k> first_seed=<s> last_seed=<e> seconds=<t>
-# where <name> is LEANCOMPARE_TARGET, seeds the seeds compared (a fuzz run: the executions the
-# engine reports), differences the seeds at which Go and the copy differ, and first_seed and
-# last_seed the range that LEANCOPY_SEED=<s> LEANCOPY_COUNT=<n> runs again (a fuzz run: the failing
-# seed, or none). The run exits non-zero on a difference, on any other failure, and when it
-# compared no seed.
-#
-# Usage (the target's args):
-#   entry-test.sh entry <deadline seconds> <entry> <binary>...
-#   entry-test.sh fixed-seed <base> <count> <test> <entry> <binary>...
-#   entry-test.sh (seeded | fuzz) <entry> <binary>...
-# Each path is a runfile's path below the runfiles root.
 set -euo pipefail
 
 usage='usage: entry-test.sh (entry <deadline> | fixed-seed <base> <count> <test> | seeded | fuzz) <entry> <binary>...'
@@ -62,8 +31,6 @@ if [ "$mode" = entry ] && ((limit_seconds != deadline)); then
   exit 1
 fi
 
-# Copy the Lean project and any module builds, then each binary's package runfiles without
-# the binary itself. Go needs a writable package directory to save new fuzz inputs.
 root=$TEST_TMPDIR/runfiles
 mkdir -p "$root/$lean_package"
 cp -RL "$TEST_SRCDIR/$lean_package/." "$root/$lean_package/"
@@ -78,7 +45,6 @@ done
 chmod -R u+w "$root"
 
 corpus_dir=$root/_main/$fuzz_package/testdata/fuzz/$fuzz_target
-# An entry may declare corpus files here instead of adding data to the Go package's own test.
 replay_dir=$root/$lean_package/replay/$id
 shopt -s nullglob
 if [ -d "$replay_dir" ]; then
@@ -96,16 +62,14 @@ corpus=("$corpus_dir/"*)
 shopt -u nullglob
 ((${#corpus[@]})) || { echo "FAIL: no checked-in replay corpus for $fuzz_package/$fuzz_target" >&2; exit 1; }
 
-# Run the binaries in parallel, as go test does. Keep Bazel's report path for this wrapper, and
-# set LEGION_LEAN_EXPECTED=1 so tests fail rather than skip if the Lean copy did not link.
 events=$TEST_TMPDIR/events
 mkdir -p "$events"
 remaining=$((deadline - ($(date +%s) - start)))
-run() { # <index of the binary> <output name> <argument>...: the binary, from its package's directory
+run() {
   run_binary "${binaries[$1]}" "$@"
 }
-run_env=() # more VAR=value pairs for the binary run_binary starts
-run_binary() { # <binary> <index of the binary of its package> <output name> <argument>...
+run_env=()
+run_binary() {
   local binary=$1 index=$2 name=$3 status=0
   shift 3
   (
@@ -127,12 +91,7 @@ if [ -z "$fuzz_index" ]; then
   echo "FAIL: entry $id names $fuzz_target in $fuzz_package, and its target runs no binary of that package" >&2
   exit 1
 fi
-fuzz() { # <fuzz time> <workers>: the entry's fuzz target, in the binary built with coverage
-  # instrumentation (FUZZ_BINARY, cores.bzl's lean_fuzz_binary), from its package's directory.
-  # The workers are given, and GOMAXPROCS with them: by default the engine starts a worker, each a
-  # process with the Lean runtime, for every CPU Go counts, and Go counts the machine's CPUs where a
-  # cgroup grants fewer (288 workers on a box whose cpu.max grants 8, which filled its 24 GiB and
-  # stalled the 30 minutes' run at 28).
+fuzz() {
   local time=$1 workers=$2
   local run_env=("GOMAXPROCS=$workers")
   if [ -n "${LEANCOMPARE_PLANT:-}" ]; then
@@ -168,7 +127,6 @@ case $mode in
     printf '%s\n' "${run_env[@]}"
     for index in "${!binaries[@]}"; do run "$index" "$index" -test.v=test2json -test.skip '^TestLean_' & done
     ;;
-  # Each worker starts its own Lean runtime. Do not size the pool from the host CPU count.
   fuzz) fuzz "${LEANCOMPARE_FUZZTIME:-30m}" 4 ;;
 esac
 wait
@@ -228,21 +186,15 @@ if [ "$mode" = entry ]; then
   fi
 fi
 
-# seeds_of: the range the core's seed comparison reports (its `leancopy seeds: first=<s>
-# count=<n>` line, one in the run's binaries), as "<s> <n>"; nothing where no binary, or more than
-# one, reports it.
 seeds_of() {
   local lines
   lines=$(grep -h -o 'leancopy seeds: first=[0-9]* count=[0-9]*' "$events"/[0-9]*.out || true)
   [ -n "$lines" ] && [ "$(wc -l <<< "$lines")" -eq 1 ] || return 0
   sed -E 's/.*first=([0-9]+) count=([0-9]+)/\1 \2/' <<< "$lines"
 }
-# differences_in <failures file>: the seeds the file names, once each, in the order of their numbers.
 differences_in() {
   [ ! -s "$1" ] || sort -n -u "$1"
 }
-# report <seeds> <differences> <first seed> <last seed>: the run's verdict, the line the kit reads,
-# last on stdout, and the exit status, non-zero on a difference, any other failure or no seed.
 report() {
   local seeds=$1 differences=$2 first=$3 last=$4
   if ((seeds == 0)); then
@@ -253,7 +205,6 @@ report() {
     echo "FAIL: $id: Go and its Lean copy differ at $differences seed(s), kept in $outputs" >&2
     failed=1
   fi
-  # The target: compare.sh names a run target's; Bazel names a test's in TEST_TARGET, its label.
   local target=${LEANCOMPARE_TARGET:-${TEST_TARGET:-$id}}
   echo "leancompare: target=${target##*:} seeds=$seeds differences=$differences first_seed=$first last_seed=$last seconds=$(($(date +%s) - start))"
   exit "$failed"
@@ -269,9 +220,6 @@ case $mode in
         echo "FAIL: $id: the seed comparison reported $count seeds from $first, not the $fixed_count from $fixed_base this test fixes" >&2
         failed=1
       fi
-      # The control: the core's seed comparison over the first seed with one difference planted
-      # must report that seed, or this test could not fail on a difference. Its output is
-      # control-<index>.out beside the binaries'.
       control=$TEST_TMPDIR/control
       mkdir -p "$control"
       run_env=(LEANCOMPARE_PLANT=1 "LEANCOPY_SEED=$fixed_base" LEANCOPY_COUNT=1 "LEANCOPY_FAILURES=$control/failures.txt")
@@ -285,8 +233,6 @@ case $mode in
         failed=1
       fi
     fi
-    # No arithmetic on a range of no seed: its first seed is LEANCOPY_SEED as given, which may be
-    # no number at all.
     last=$first
     ((count == 0)) || printf -v last '%u' "$((first + count - 1))"
     report "$count" "$(wc -w <<< "$found")" "$first" "$last"
@@ -301,8 +247,6 @@ case $mode in
         seed=$(sed -n '/--- FAIL/,$p' "$events/fuzz.out" | grep -E -o -m 1 'seed [0-9]+' | grep -o '[0-9]*$' || true)
         seed=${seed:-none}
       fi
-      # Go does not write a corpus file for a failing f.Add input. Keep its reported
-      # value so it can be replayed alongside any corpus file the engine did write.
       if [ -n "$byte_input" ] || [ "$seed" != none ] ||
         grep -q -e 'Failing input written to ' -e 'failure while testing seed corpus entry: ' "$events/fuzz.out" 2> /dev/null; then
         differences=1

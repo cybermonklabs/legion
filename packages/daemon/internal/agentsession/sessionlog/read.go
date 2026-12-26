@@ -328,7 +328,6 @@ func (l *PG) Raw(ctx context.Context, sid uuid.UUID, seq int64) ([]byte, error) 
 	return raw, nil
 }
 
-// readHead reads session sid's row.
 func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 	var (
 		h          Head
@@ -386,7 +385,6 @@ type storeRead struct {
 	bytes, rows, minSeq int64
 }
 
-// queryEvents counts at the store boundary, before Load can discard a row.
 func queryEvents(ctx context.Context, tx pg.Tx, where string, sid uuid.UUID, args ...any) ([]event.Event, storeRead, error) {
 	rows, err := tx.Query(ctx, pg.Read(`select `+eventColumns+` from events
 		where session_id = $1 and `+where, append([]any{sid}, args...)...))

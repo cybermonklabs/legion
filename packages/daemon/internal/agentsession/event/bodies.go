@@ -52,8 +52,7 @@ type ModelReply struct {
 	Usage       Usage  `json:"usage"`
 	Finish      string `json:"finish"`
 	Fault       *Fault `json:"fault,omitempty"`
-	// RequestSeq is the highest seq the request's window held, set on a faulted reply too.
-	RequestSeq int64 `json:"request_seq"`
+	RequestSeq  int64  `json:"request_seq"`
 }
 
 // Usage is what a model call consumed, with agentloop.Usage's fields.
@@ -277,7 +276,6 @@ const (
 	CodeClosed TurnCode = "closed"
 )
 
-// turnCodes are the codes a turn_ended may carry.
 var turnCodes = []TurnCode{
 	CodeDone, CodeCancelled, CodeCostLimit, CodeContextOverflow, CodeModelRefused, CodeProviderError,
 	CodeRefusedLoop, CodeOutputLimit, CodeStepLimit, CodeHistoryRefused,
@@ -297,22 +295,17 @@ func (c TurnCode) Valid() bool { return slices.Contains(turnCodes, c) }
 // window so a definition or skill file changed mid-window leaves the prompt cache whole. Provider
 // names the provider call that wrote a remote compaction, whose item is the event's Raw.
 type Checkpoint struct {
-	Method           Method       `json:"method"`
-	CoversToSeq      int64        `json:"covers_to_seq"`
-	CoreStateVersion int          `json:"core_state_version"`
-	CoreState        []byte       `json:"core_state"`
-	WindowHead       *WindowHead  `json:"window_head,omitempty"`
-	WindowItems      []Item       `json:"window_items"`
-	Provider         *ProviderRef `json:"provider,omitempty"`
-	// Attempts records the tried methods whose result did not become this checkpoint.
-	Attempts []Attempt `json:"attempts,omitempty"`
-	// Turn is the turn open at CoversToSeq, else the last one that ended, with its served model and
-	// what it spent so far, compaction included.
-	Turn *CheckpointTurn `json:"turn,omitempty"`
-	// Totals are the session's sums up to CoversToSeq.
-	Totals CheckpointTotals `json:"totals"`
-	// Usage is what the method that wrote this checkpoint spent.
-	Usage Usage `json:"usage"`
+	Method           Method           `json:"method"`
+	CoversToSeq      int64            `json:"covers_to_seq"`
+	CoreStateVersion int              `json:"core_state_version"`
+	CoreState        []byte           `json:"core_state"`
+	WindowHead       *WindowHead      `json:"window_head,omitempty"`
+	WindowItems      []Item           `json:"window_items"`
+	Provider         *ProviderRef     `json:"provider,omitempty"`
+	Attempts         []Attempt        `json:"attempts,omitempty"`
+	Turn             *CheckpointTurn  `json:"turn,omitempty"`
+	Totals           CheckpointTotals `json:"totals"`
+	Usage            Usage            `json:"usage"`
 	// HistoryRefusalSeq identifies the refused model reply that prompted this checkpoint.
 	HistoryRefusalSeq int64 `json:"history_refusal_seq,omitempty"`
 	// ChildEnd retains a completed child's notice until it can be published to its parent.

@@ -285,7 +285,7 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 				return err
 			}
 			if st.ind == nil {
-				return st.inductiveStage(ctx, c) // Publishes that the run gives no inductive row.
+				return st.inductiveStage(ctx, c)
 			}
 			return c.stage("inductive", func() error { return st.inductiveStage(ctx, c) })
 		},
@@ -435,11 +435,11 @@ func (s *session) leanChecks(ctx context.Context, model selection.Model, depth m
 
 func (s *session) recordMissing(model selection.Model, start int, fuzz, expired string) {
 	if model.Leg.SeparateObligation() {
-		return // The separate obligation reports its own verdict.
+		return
 	}
 	switch model.Leg.Part {
 	case manifest.PartHold, manifest.PartWitness, manifest.PartFaults:
-		return // A CI part's own command accounts for every check it owns.
+		return
 	}
 	m, stages := model.Model, model.Stages
 	ran := map[[2]string]bool{}
@@ -569,8 +569,6 @@ func (s *session) lean(ctx context.Context, model selection.Model, tree string, 
 	return exe, nil
 }
 
-// leanBuild runs `lake build` in dir within bound: manifest.LeanBuildBound for the model's own tree,
-// manifest.WarmLeanBuildBound for a fault's copy of the built tree.
 func (s *session) leanBuild(ctx context.Context, m manifest.Model, dir string, bound time.Duration) (checker.Output, verdict.BuildResult, string, checker.Env, error) {
 	env := s.leanEnv
 	out := s.capture(ctx, checker.Command{Args: []string{"lake", "build"}, Dir: dir, Env: env, Timeout: bound})

@@ -11,33 +11,22 @@ import (
 	"testing"
 )
 
-// The item the live proof asks about and the two facts only its tool holds. No model knows this
-// item's stock or its aisle, so an answer carrying both is an answer the model called the tool
-// for, and an answer that did not call the tool is wrong.
 const (
 	liveItem  = "left-handed brass grommet"
 	liveStock = 1374
 	liveAisle = "C7"
 )
 
-// liveFinal is the object the live reply must be: the item asked about, what the tool said is in
-// stock and where the tool said it is.
 const liveFinal = `{"type":"object","properties":{"item":{"type":"string"},"count":{"type":"integer"},"aisle":{"type":"string"}},"required":["item","count","aisle"],"additionalProperties":false}`
 
-// liveAnswer is that object read back.
 type liveAnswer struct {
 	Item  string `json:"item"`
 	Count int    `json:"count"`
 	Aisle string `json:"aisle"`
 }
 
-// livePrice is a price of the caller's own, in USD per million tokens, so that the cost the proof
-// reports is computed rather than zero. It is no gateway's tariff and is not meant to be one.
 var livePrice = Price{Input: 3, Output: 15, CacheWrite: 3.75, CacheRead: 0.3}
 
-// liveInventory is the one tool the live run registers. It answers how many of the item are in
-// stock and where, which is the fact the model cannot hold without calling it, and records every
-// call it is given.
 type liveInventory struct {
 	mu    sync.Mutex
 	calls []ToolCall
@@ -57,15 +46,12 @@ func (l *liveInventory) register() Tool {
 	}
 }
 
-// made are the calls the tool was given, in order.
 func (l *liveInventory) made() []ToolCall {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return append([]ToolCall(nil), l.calls...)
 }
 
-// proveCallerToolRoundTrip returns an unrun tool call on the first request. Its caller runs
-// the tool, then sends the reply and result back as history for a final structured answer.
 func proveCallerToolRoundTrip(t *testing.T, req CallRequest) {
 	t.Helper()
 	inventory := &liveInventory{}
@@ -124,8 +110,6 @@ func proveCallerToolRoundTrip(t *testing.T, req CallRequest) {
 	t.Logf("the reply: %s", second.Value)
 }
 
-// proveToolChanges compares two changes with their respective controls: the same requests
-// must call the withdrawn tool without the change and stop calling it with the change.
 func proveToolChanges(t *testing.T, req CallRequest) {
 	t.Helper()
 	inventory := (&liveInventory{}).register()
@@ -213,7 +197,7 @@ func TestGatewayCallRoundTrip(t *testing.T) {
 			}
 			s := newStandIn(t, first, second)
 			req := callRequest(t, s, kind)
-			req.NoCache = true // Keep the replayed result a scalar on Responses.
+			req.NoCache = true
 			proveCallerToolRoundTrip(t, req)
 			got := s.requests()
 			if len(got) != 2 {

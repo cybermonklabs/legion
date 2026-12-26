@@ -11,9 +11,6 @@ import (
 )
 
 var (
-	// Each phase of `quint verify --inductive-invariant` prints its line before it starts: [1/N]
-	// the initial states, [2/N] the step, and, where --invariants lists properties, [3/3] the
-	// implication (quint/src/verify.ts:269-331 at v0.35.0).
 	inductivePhase = regexp.MustCompile(`(?m)^> \[([1-9])/[1-9]\] Checking whether `)
 	inductiveOK    = regexp.MustCompile(`(?m)^\[ok\] No violation found\b`)
 )

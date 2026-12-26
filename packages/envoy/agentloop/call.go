@@ -46,53 +46,25 @@ type ToolChoice struct {
 // CallRequest is one model call: what to call, what to send it, the tools it is offered and the
 // limits of the call.
 type CallRequest struct {
-	// Model is the model to call and the endpoint to call it at.
-	Model Model
-	// System is the system prompt.
-	System string
-	// History is the conversation the caller sent before, the stable part marked for caching,
-	// and Input the messages added since: the cache marks fall as on a Run's first call (doc.go,
-	// "Cache marks"), the newest message's on the last of Input, or on the history's last
-	// message where Input is empty.
-	History []Message
-	Input   []Message
-	// Prefix optionally reuses immutable messages from the preceding call in this window.
-	Prefix *RequestPrefix
-	// Tools are the tools the model is offered, each named once, and ToolChoice what it may or
-	// must do with them (doc.go, "One call").
-	Tools      []ToolSpec
-	ToolChoice ToolChoice
-	// ToolChanges limit the tools the model may call from a point in the conversation on,
-	// without changing Tools (ToolChange; doc.go, "Fewer tools").
-	ToolChanges []ToolChange
-	// Final is the JSON schema the reply must be exactly one object of, held to the strict subset
-	// as a Run's Final is, and read back as CallResult.Value where the reply calls no tool. On
-	// anthropic-messages and azure-anthropic a call that offers the model a tool carries no
-	// schema (doc.go, "The structured reply"). A nil Final asks for free text.
-	Final json.RawMessage
-	// NoCache turns this package's cache marks off, as on a Run.
-	NoCache bool
-	// OutputTokens is the most tokens the reply may hold, and Time the bound of the whole call,
-	// its one retry included. Both are required.
+	Model        Model
+	System       string
+	History      []Message
+	Input        []Message
+	Prefix       *RequestPrefix
+	Tools        []ToolSpec
+	ToolChoice   ToolChoice
+	ToolChanges  []ToolChange
+	Final        json.RawMessage
+	NoCache      bool
 	OutputTokens int
 	Time         time.Duration
-	// StreamLimit is the most bytes of the response the call reads, and ReplyLimit the most
-	// bytes of the reply it builds, as on a Run; zero sets no limit.
-	StreamLimit int64
-	ReplyLimit  int
-	// OnText is given the reply's prose as it streams, and OnWait each wait the call makes itself
-	// on a 429, as on a Run. A nil callback is not called. An error or a panic from OnText ends
-	// the call, and Call returns it.
-	OnText func(delta string) error
-	OnWait func(until time.Time)
-	// Log takes the warning for a Final schema that could not be put back in Final's order. A nil
-	// Log logs to slog.Default().
-	Log *slog.Logger
-	// Clock is the time the call's waits run on. A nil Clock is the wall clock.
-	Clock Clock
+	StreamLimit  int64
+	ReplyLimit   int
+	OnText       func(delta string) error
+	OnWait       func(until time.Time)
+	Log          *slog.Logger
+	Clock        Clock
 
-	// base is the transport the call goes out through: http.DefaultTransport where nil, as every
-	// caller outside this package leaves it.
 	base http.RoundTripper
 	// extraMarks marks more of the request's messages after this package's own cache marks, as
 	// only this package's tests do: a request that holds more marks than the adapter keeps.
@@ -105,22 +77,9 @@ type CallRequest struct {
 // answered, a response or a reply past its limit, a call past its time, Step is zero and
 // FinishRaw empty, so a caller saves nothing of a reply it does not hold whole.
 type CallResult struct {
-	// Step is the reply: its blocks in the order the model produced them, each tool call unrun,
-	// a call the SDK refused (an unknown tool, input that is no JSON or does not fit the tool's
-	// schema) with its error result after the calls; the provider's own output items (Native);
-	// its usage, priced; its finish reason; and the model that served it.
-	Step Step
-	// Value is the object the reply was required to be, where CallRequest.Final asked for one and
-	// the reply called no tool.
-	Value json.RawMessage
-	// FinishRaw is the provider's own word for why the reply ended, which tells apart what Finish
-	// reads alike: Anthropic's max_tokens from model_context_window_exceeded, its compaction stop
-	// and its pause_turn. It is empty where the provider names none, as openai-responses names
-	// none for a response it completed.
-	FinishRaw string
-	// Fault is why the call ended short of a reply, Detail what happened, Status the HTTP error
-	// status of the call's final attempt, and RetryAfter the wait the provider named before the
-	// call is made again, each as on a Run's Result. A call whose reply calls a tool has no fault.
+	Step            Step
+	Value           json.RawMessage
+	FinishRaw       string
 	Fault           Fault
 	Detail          string
 	Status          int
@@ -174,15 +133,12 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	if err != nil {
 		return CallResult{}, err
 	}
-	// The newest message takes the fourth mark, as a Run's first call gives it (run.prepareStep).
 	if c.marksNewest(req.NoCache, c.messages) {
 		markCache(c.messages, len(c.messages)-1)
 	}
 	if req.extraMarks != nil {
 		req.extraMarks(c.messages)
 	}
-	// After the marks, so that the newest message's mark falls on the user turn, never on a tool
-	// change's system message.
 	if c.messages, c.transport.tools, err = plan.place(c.messages, c.at); err != nil {
 		return CallResult{}, err
 	}
@@ -222,7 +178,6 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	return out, nil
 }
 
-// callOptions adds options for one call without writing into the caller's shared options.
 func (c *caller) callOptions(tools aisdk.ToolSet, choice *provider.ToolChoice) []aisdk.StreamOption {
 	extra := [4]aisdk.StreamOption{
 		aisdk.WithModelMessages(c.messages...),
@@ -238,12 +193,6 @@ func (c *caller) callOptions(tools aisdk.ToolSet, choice *provider.ToolChoice) [
 	return slices.Concat(c.opts, opts)
 }
 
-// callResult reads the one model call of a stream that ended on no fault of its own into a
-// CallResult: the fault its reply ended on, if any, and the object the reply is where the call
-// asked for one. A reply that ended in an error, or whose chunks could not be read, is no reply.
-// So is one the stream ended with output but no finish reason, which the SDK marks Other with no
-// raw reason, as an openai-responses stream that ends cleanly before response.completed does: the
-// reply may be cut anywhere. Anthropic's compaction stop, which is Other too, names its raw reason.
 func (c *caller) callResult(result Result, stream *aisdk.StreamTextResult, req CallRequest) CallResult {
 	c.native(result.Steps)
 	reason := c.lastReason()
@@ -261,13 +210,6 @@ func (c *caller) callResult(result Result, stream *aisdk.StreamTextResult, req C
 	return out
 }
 
-// validate is whether the request is one Call can make at all: it has its output token and time
-// bounds, a model it can call (callable), tools that are each named once, a tool choice of a
-// known type that names, for ToolChoiceTool, a tool the call offers, and finds, for
-// ToolChoiceRequired, a tool to call, and tool changes that each follow a message the call holds,
-// in order, and allow only tools the call offers. With tool changes, a forced choice must fit the
-// newest of them: ToolChoiceRequired needs a tool it keeps, and ToolChoiceTool names the one tool
-// it keeps, or it keeps every tool.
 func (req CallRequest) validate() error {
 	if req.OutputTokens <= 0 || req.Time <= 0 {
 		return errors.New("agentloop: the call has no output token or time bound")
@@ -321,11 +263,6 @@ func (req CallRequest) validate() error {
 	return nil
 }
 
-// providerChoice is choice as the SDK sends it to model: none where the choice is auto, which the
-// provider takes as its default. A model that answers a forced choice with a 400
-// (refusesForcedToolUse) is sent the default choice: for ToolChoiceRequired the model may then call
-// any tool or none, and a ToolChoiceTool reaches here only with the withdrawal of every other tool
-// that toolPlan adds, so the tools array is the same either way.
 func providerChoice(model Model, choice ToolChoice) *provider.ToolChoice {
 	forced := choice.Type == ToolChoiceRequired || choice.Type == ToolChoiceTool
 	switch {
@@ -341,9 +278,6 @@ func providerChoice(model Model, choice ToolChoice) *provider.ToolChoice {
 	return nil
 }
 
-// toolSpecs is the tools a Call offers as the SDK offers them, each with no Execute, which the
-// SDK takes as a tool whose calls go back to the caller unrun; nil where the call offers none. A
-// schema the SDK refuses is a call the caller cannot make, and is reported before the model call.
 func toolSpecs(specs []ToolSpec) (aisdk.ToolSet, error) {
 	if len(specs) == 0 {
 		return nil, nil

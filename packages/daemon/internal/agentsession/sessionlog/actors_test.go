@@ -527,7 +527,6 @@ func TestActorCheckInTheWriteTransaction(t *testing.T) {
 		t.Errorf("authorization ran outside the write transaction: reads %v, append %d", trace.reads, trace.write)
 	}
 
-	// A precheck sees the old owner until the commit; the write-side row lock must see the new one.
 	revoked := make(chan int32, 1)
 	commit := make(chan struct{})
 	release := sync.OnceFunc(func() { close(commit) })
@@ -792,7 +791,6 @@ func testConcurrentWorkspaceClaims(t *testing.T, l *PG) {
 		}
 	}
 
-	// Hold the same lock the creators must queue on. A barrier alone doesn't make their SQL overlap.
 	release := make(chan struct{})
 	unlock := sync.OnceFunc(func() { close(release) })
 	defer unlock()

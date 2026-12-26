@@ -64,8 +64,6 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
 )
 
-# The public target runs the small checks. The parts below reuse its binary,
-# which can also act as the real executor's toolwrap process.
 go_test(
     name = "sim_test",
     size = "small",  # keep
@@ -116,8 +114,6 @@ go_test(
     ],
 )
 
-# Postgres startup and testwait's shutdown reserve leave less than half the
-# deadline for a simulation. Each part owns its database and a disjoint set of cases.
 # keep
 [
     go_test_part(
@@ -141,7 +137,6 @@ go_test(
     for kind, part, count, test in SIM_PART_TESTS
 ]
 
-# TestSimulation's controls (doc.go), each a go_control_test beside the package its patch mutates.
 # keep
 exports_files(
     glob(["controls/*.patch"]) + ["controls/run.sh"],
@@ -151,8 +146,6 @@ exports_files(
     ],
 )
 
-# Every patch of controls/, for //scripts:simulation_control_patches, which holds each to one
-# go_control_test.
 filegroup(
     name = "control_patches",
     srcs = glob(["controls/*.patch"]),

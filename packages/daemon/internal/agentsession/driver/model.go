@@ -19,12 +19,10 @@ import (
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
-// modelRun is a model call running beside the session's loop.
 type modelRun struct {
 	turn, step int64
 	cancel     context.CancelFunc
-	// cancelled is set when a cancel request stopped the call.
-	cancelled atomic.Bool
+	cancelled  atomic.Bool
 }
 
 func (m *modelRun) stop() {
@@ -75,15 +73,11 @@ func (s *session) callModel(e core.CallModel) error {
 		}
 	}
 	if !s.stillCalling(e) {
-		// The compaction stopped the turn: it failed, or its spend reached the cost limit, whose
-		// cancel_applied is not written yet. No model call is made after the core read either.
 		return nil
 	}
 	if s.setupErr != nil {
 		return s.failReply(e, event.CodeProviderError, s.setupErr)
 	}
-	// Every route's request is built from the window as it stands now, so the one request_seq
-	// recorded on each attempt names what each was sent.
 	requestSeq := s.fed
 	var current event.WindowHead
 	if s.policyHead != nil {
@@ -115,14 +109,12 @@ func (s *session) callModel(e core.CallModel) error {
 	if err != nil {
 		return s.failReply(e, event.CodeProviderError, fmt.Errorf("build the request: %w", err))
 	}
-	// The active call owns projection builds until modelFinished.
 	window := s.window
 	firstReq = configure(firstReq, firstRoute)
 	ctx, cancel := context.WithCancel(s.ctx())
 	run := &modelRun{turn: e.Turn, step: e.Step, cancel: cancel}
 	s.model = run
 	client := s.client()
-	// A route whose known context window cannot hold the request is skipped with no call.
 	routes, done, size, lease := s.routes, s.modelDone, s.requestTokens(), s.lease
 	go func() {
 		var result modelResult
@@ -176,8 +168,6 @@ func (s *session) callModel(e core.CallModel) error {
 	return nil
 }
 
-// stillCalling says whether the core still wants e: an event fed after it was queued, such as a
-// cancel read in the same catch-up, or a failed compaction, may have stopped its turn.
 func (s *session) stillCalling(e core.CallModel) bool {
 	st := s.state
 	return !st.Lost && !s.stopping && st.Phase == core.Running && st.Cancel == core.CancelNone &&
@@ -229,12 +219,6 @@ func (s *session) repairRefusedHistory() error {
 	return nil
 }
 
-// modelFinished takes a model call's end: a call no route answered ends its turn at its last
-// recorded attempt, unless a cancel request stopped it. Then the log is fed again, from where it
-// stopped when the call began. A call no route answered in which a route was too small for the
-// request (cut by its context window, or skipped for a known window) is the size trigger's
-// backstop instead: the session compacts and the step is called again, once; its attempts end
-// nothing. When the step was already called again, its turn ends with its last attempt's code.
 func (s *session) modelFinished(r modelResult) error {
 	if r.compaction != nil {
 		return s.compactFinished(r)
@@ -271,7 +255,6 @@ func (s *session) modelFinished(r modelResult) error {
 	if err := s.catchUp(); err != nil {
 		return err
 	}
-	// A failed attempt the step retries is fed as no core event, so judge its spend here.
 	s.stopAtCostLimit()
 	if !retry || !s.stillCalling(e) {
 		return nil
@@ -575,7 +558,6 @@ func (s *session) compactionSizes(head *event.WindowHead, coversTo int64, sizing
 	if cp := s.window.Checkpoint; cp != nil {
 		before += sizing.itemTokens(cp.WindowItems)
 	}
-	// Metering after CoversTo describes the old request, not the new checkpoint.
 	for _, ev := range s.window.Events {
 		if ev.Seq > coversTo {
 			base += sizing.eventTokens(ev)
@@ -732,7 +714,6 @@ func (s *session) methods(at int, sizing imageEstimate, summaryRoutes []modelcal
 			var spent event.Usage
 			output := output
 			if largest > 0 {
-				// The regular reply allowance can exceed a small route's whole context.
 				output = min(output, max(1, largest/8))
 				if largest <= output {
 					return nil, spent, errors.New("no model window can fit a soft compaction request")

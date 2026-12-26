@@ -56,7 +56,6 @@ func TestExecutorReconcileStoppedCalls(t *testing.T) {
 			r, sid, call := startToolThenKillDriver(t, m, "e2e-exited", "exited")
 			r.file("work/e2e-exited-go", "")
 			if m == apart {
-				// The executor can commit the result and remove the exit record while the driver is down.
 				r.waitEvent(sid, "the executor to commit the tool result while no driver runs", event.KindToolResult, func(ev event.Event) bool {
 					return ev.Author == event.AuthorExecutor && decode[event.ToolResult](t, ev).CallID == call
 				})
@@ -202,8 +201,6 @@ func TestAnExecutorThatIsGoneEndsItsCalls(t *testing.T) {
 	}
 }
 
-// Buffer the Run reply before the crash so the driver can finish reading it after the executor
-// dies. The running record alone can appear before the executor has sent that reply.
 func (r *rig) executorWithRunReply() (start func(), replied <-chan struct{}) {
 	r.t.Helper()
 	runReply := make(chan struct{}, 1)
@@ -254,9 +251,6 @@ func (r *rig) startReplacementExecutor(id string) string {
 	return work
 }
 
-// startToolThenKillDriver starts a rig, prompts a session with prompt, waits until the tool of the
-// call the model makes has written its start mark to e2e-<rule>.marks, and kills the driver with
-// SIGKILL. It answers the rig, the session and the call.
 func startToolThenKillDriver(t *testing.T, m mode, prompt, rule string) (*rig, uuid.UUID, string) {
 	t.Helper()
 	r := newRig(t, m)
@@ -273,8 +267,6 @@ func startToolThenKillDriver(t *testing.T, m mode, prompt, rule string) (*rig, u
 	return r, sid, call
 }
 
-// checkCollected checks that the call's own result, with want in its output, ended the turn, that
-// the tool started once, and that the model read that result.
 func (r *rig) checkCollected(sid uuid.UUID, call, rule, want string) {
 	t := r.t
 	t.Helper()
@@ -298,7 +290,6 @@ func (r *rig) checkCollected(sid uuid.UUID, call, rule, want string) {
 	}
 }
 
-// shownResult is the result of call as the model read it in the request that followed it.
 func (r *rig) shownResult(t *testing.T, rule, call string) toolResultBlock {
 	t.Helper()
 	for _, req := range r.model.forRule(t, rule) {
@@ -553,7 +544,6 @@ func TestChildResumesOnAnotherDriver(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(context.WithoutCancel(r.ctx))
-	// Block new acquisitions by the parent driver, not renewals of its held lease.
 	if _, err := conn.Exec(r.ctx, fmt.Sprintf(`
 		create sequence audit_rejected_acquisitions;
 		create function audit_parent_acquisition() returns trigger language plpgsql as $$
@@ -681,8 +671,6 @@ func (r *rig) startAuditDriver(owner string) *proc {
 	return p
 }
 
-// holdAuditEvent uses a deferred trigger in this rig's database so even the real subprocess
-// stops inside COMMIT, after validating and inserting the event.
 func (r *rig) holdAuditEvent(sid uuid.UUID, kind event.Kind, step string) (wait, release func()) {
 	t := r.t
 	t.Helper()

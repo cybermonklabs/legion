@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy"
 )
 
-// schedules are the saved schedules of testdata/schedules, by file name.
 func schedules(t testing.TB) map[string]run {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join("testdata", "schedules", "*.sched"))
@@ -36,8 +35,6 @@ func schedules(t testing.TB) map[string]run {
 	return out
 }
 
-// rebuild replays the first n events of a run as doc.go's Acquire says: a new session's state,
-// Opened when the run had it (the head row's parent), then the log records only, effects discarded.
 func rebuild(step stepFn, r run, n int) agentsession.State {
 	s, err := agentsession.Init(agentsession.StateVersion, nil)
 	if err != nil {
@@ -51,15 +48,10 @@ func rebuild(step stepFn, r run, n int) agentsession.State {
 	return s
 }
 
-// acquire is a new holder after the first n events: the rebuilt state, then Recovered with empty
-// lists. It answers the state and Recovered's effects.
 func acquire(step stepFn, r run, n int) (agentsession.State, []agentsession.Effect) {
 	return step(rebuild(step, r, n), agentsession.Recovered{})
 }
 
-// resumedEnded says what a new holder after the first n events resumes of a turn whose
-// turn_ended the log holds: the turn still open, or a StartTurn, CallModel or RunTool for it. ""
-// means nothing.
 func resumedEnded(step stepFn, r run, n int) string {
 	ended := map[int64]bool{}
 	for _, e := range r.events[:n] {
@@ -94,8 +86,6 @@ func resumedEnded(step stepFn, r run, n int) string {
 	return ""
 }
 
-// stepOldTurnEnded is the core before a turn_ended was followed in any phase, kept as the replay
-// check's control: a replay that cannot see the stop that ended a turn resumes it.
 func stepOldTurnEnded(s agentsession.State, e agentsession.Event) (agentsession.State, []agentsession.Effect) {
 	if te, ok := e.(agentsession.TurnEnded); ok && !s.Lost && te.Seq > s.Seq && s.Phase != agentsession.Ending {
 		s.Seq = te.Seq
@@ -104,13 +94,6 @@ func stepOldTurnEnded(s agentsession.State, e agentsession.Event) (agentsession.
 	return agentsession.Step(s, e)
 }
 
-// (A core that follows a cancel_applied only under a standing cancel is a planted fault of the
-// Lean copy, Faults/CancelAppliedNeedsCancel: it makes the holder and a replay agree on a turn
-// neither stops, so the theorem catches it, not this comparison.)
-
-// stepOldLimit applies a limit's stop when LimitReached is fed, as the core did before the stop
-// moved to the limit's cancel_applied: a tool's result that commits between the two then applies
-// under the stop for the holder and without it for a replay.
 func stepOldLimit(s agentsession.State, e agentsession.Event) (agentsession.State, []agentsession.Effect) {
 	next, effects := agentsession.Step(s, e)
 	if lr, ok := e.(agentsession.LimitReached); ok && len(effects) > 0 && lr.Turn == s.Turn {
@@ -126,8 +109,6 @@ func stepOldLimit(s agentsession.State, e agentsession.Event) (agentsession.Stat
 	return next, effects
 }
 
-// stateDiff names the fields in which a rebuilt state differs from its holder's: what the turn is
-// doing, the inputs it took, joined and waits on, the stop and the session.
 func stateDiff(live, rebuilt agentsession.State) string {
 	if live.Turn == rebuilt.Turn && live.Phase == rebuilt.Phase && live.Step == rebuilt.Step &&
 		live.Calling == rebuilt.Calling && live.Cancel == rebuilt.Cancel && live.Code == rebuilt.Code &&
@@ -143,8 +124,6 @@ func stateDiff(live, rebuilt agentsession.State) string {
 		rebuilt.Code, rebuilt.Session, rebuilt.Started, rebuilt.Taken, rebuilt.Joined, rebuilt.Waiting)
 }
 
-// holderDiffs compares, after each log record of a run, the holder's state with the state a new
-// holder rebuilds from the log up to there.
 func holderDiffs(step stepFn, name string, r run) (cuts int, diffs []string) {
 	live := r.start
 	for i, e := range r.events {

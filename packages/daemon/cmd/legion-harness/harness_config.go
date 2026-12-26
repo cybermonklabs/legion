@@ -13,13 +13,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// harnessConfigFile wraps the settings in the top-level harness key of a --config file.
 type harnessConfigFile struct {
 	Harness harnessConfig `yaml:"harness"`
 }
 
-// harnessConfig is the `harness:` section. A field left out leaves its flag's default; a flag
-// given on the command line wins over the file for that run.
 type harnessConfig struct {
 	PostgresDSNFile string               `yaml:"postgres_dsn_file"`
 	Models          *agentdef.ModelTable `yaml:"models"`
@@ -29,7 +26,6 @@ type harnessConfig struct {
 	Renew           time.Duration        `yaml:"renew"`
 	Stop            time.Duration        `yaml:"stop"`
 	Driver          struct {
-		// Maximum time for one HTTP request to an executor, including its response (default 10s).
 		ExecutorCallTimeout time.Duration `yaml:"executor_call_timeout"`
 	} `yaml:"driver"`
 	ToolEnv              map[string]string `yaml:"tool_env"`
@@ -47,9 +43,8 @@ type harnessConfig struct {
 	StdioActor      string   `yaml:"stdio_actor"`
 	RecordDir       string   `yaml:"record_dir"`
 	OutputDir       string   `yaml:"output_dir"`
-	// Toolwrap is the legion-toolwrap binary; empty is the one beside the executable.
-	Toolwrap string `yaml:"toolwrap"`
-	Executor struct {
+	Toolwrap        string   `yaml:"toolwrap"`
+	Executor        struct {
 		ID        string `yaml:"id"`
 		Workdir   string `yaml:"workdir"`
 		ToolUser  string `yaml:"tool_user"`
@@ -63,7 +58,6 @@ type harnessConfig struct {
 		Callers    []harnessCaller `yaml:"callers"`
 		ExecutorID string          `yaml:"executor_id"`
 	} `yaml:"gateway"`
-	// Extensions preserves the YAML for commands that consume extension settings.
 	Extensions yaml.Node `yaml:"extensions"`
 }
 
@@ -72,8 +66,6 @@ type harnessCaller struct {
 	TokenFile string `yaml:"token_file"`
 }
 
-// registerHarnessConfig gives cmd --config. Before cmd runs, the file's values fill each of cmd's
-// flags the command line left unset; models, when not nil, takes the file's model table.
 func registerHarnessConfig(cmd *cobra.Command, models **agentdef.ModelTable, gateway *harnessFlags) {
 	var path string
 	cmd.Flags().StringVar(&path, "config", "", "the harness's configuration file (keys under harness:); a flag given here wins over the file")
@@ -92,7 +84,6 @@ func registerHarnessConfig(cmd *cobra.Command, models **agentdef.ModelTable, gat
 	}
 }
 
-// loadHarnessConfig reads the file at path, refusing a key it does not know.
 func loadHarnessConfig(path string) (harnessConfig, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -125,11 +116,8 @@ func loadHarnessConfig(path string) (harnessConfig, error) {
 	return file.Harness, nil
 }
 
-// applyHarnessConfig fills values left unset on the command line. The executor and run
-// commands prefer the executor's own ID when set; the gateway uses the gateway's executor ID.
 func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig, gateway *harnessFlags) error {
 	if gateway != nil && !cmd.Flags().Changed("caller") {
-		// A YAML actor and token path need no split on "=".
 		gateway.callers = cfg.Gateway.Callers
 	}
 	values := []struct {

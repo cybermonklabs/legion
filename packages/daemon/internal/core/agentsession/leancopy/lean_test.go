@@ -49,8 +49,6 @@ func TestLean_bool_get_put(t *testing.T)      { codec.Check(t, "Codec.bool_get_p
 func TestLean_string_get_put(t *testing.T)    { codec.Check(t, "Codec.string_get_put") }
 func TestLean_list_get_put(t *testing.T)      { codec.Check(t, "Codec.list_get_put") }
 
-// fault is a planted fault's module: a faulted function, the theorem that it breaks one of the
-// properties by a concrete run, and the control that the copy answers otherwise at the same point.
 func fault(module, broken string) *leanlink.Theorems {
 	prefix := "AgentSession.Faults." + module + "."
 	return leanlink.NewTheorems("../lean", "Cores.AgentSession.Faults."+module, prefix+broken, prefix+"valid")

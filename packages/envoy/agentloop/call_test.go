@@ -16,47 +16,11 @@ import (
 	aisdk "github.com/grafana/ai-sdk"
 )
 
-// The recordings the rows below serve, byte for byte, are the model gateway's own streams for one
-// call each, captured as kinds_test.go's TestAStepCarriesTheModelTheGatewayServed captures its
-// own, with the gateway's address in $GATEWAY_URL and its key in $GATEWAY_KEY:
-//
-// claudeToolCalls, claude-sonnet-5-5 on Anthropic's Messages API, its reply a thinking block with
-// its signature, prose and two calls of the read tool, from the request body
-//
-//	{"model":"claude-sonnet-5-5","max_tokens":4000,"stream":true,"thinking":{"type":"adaptive","display":"summarized"},
-//	 "output_config":{"effort":"high"},"tools":[{"name":"read","description":"Read a file.","input_schema":{"type":"object",
-//	 "properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}}],"messages":[{"role":"user",
-//	 "content":"Before you answer, think about which of note.txt and plan.txt to read first, then read both with the read
-//	 tool, one call each, in the same reply."}]}
-//
-// in $REQUEST_FILE:
-//
-//	printf "x-api-key: %s" "$GATEWAY_KEY" | curl -sS -m 180 -H @- -H "anthropic-version: 2023-06-01" \
-//	  -H "content-type: application/json" "$GATEWAY_URL/v1/messages" --data-binary @"$REQUEST_FILE" \
-//	  -o testdata/gateway-claude-sonnet-5-5-tool-calls.sse
-//
-// gptToolCall, gpt-6.1-sol on OpenAI's Responses API, its reply a reasoning item with its
-// encrypted content and one call of the read tool, from the request body
-//
-//	{"model":"gpt-6.1-sol","stream":true,"store":false,"include":["reasoning.encrypted_content"],
-//	 "reasoning":{"effort":"medium","summary":"auto"},"max_output_tokens":4000,"tools":[{"type":"function","name":"read",
-//	 "description":"Read a file.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],
-//	 "additionalProperties":false},"strict":true}],"input":[{"role":"user","content":"Think about which of note.txt and
-//	 plan.txt to read first, then read both with the read tool, one call each, in the same reply, before you answer."}]}
-//
-// in $REQUEST_FILE, with the account's safety identifier and access programs the response echoes
-// replaced, since this repository is public:
-//
-//	printf "Authorization: Bearer %s" "$GATEWAY_KEY" | curl -sS -m 180 -H @- -H "content-type: application/json" \
-//	  "$GATEWAY_URL/v1/responses" --data-binary @"$REQUEST_FILE" |
-//	  sed -e 's/"safety_identifier":"[^"]*"/"safety_identifier":"example"/g' -e 's/"access_programs":{[^}]*}/"access_programs":{}/g' \
-//	  >testdata/gateway-gpt-6-1-sol-tool-call.sse
 const (
 	claudeToolCalls = "gateway-claude-sonnet-5-5-tool-calls.sse"
 	gptToolCall     = "gateway-gpt-6-1-sol-tool-call.sse"
 )
 
-// recording is one of testdata's recorded streams.
 func recording(t *testing.T, name string) []byte {
 	t.Helper()
 	stream, err := os.ReadFile(filepath.Join("testdata", name))
@@ -66,8 +30,6 @@ func recording(t *testing.T, name string) []byte {
 	return stream
 }
 
-// callRequest is a Call of the fixture's request against s on kind's protocol: its model, system
-// prompt and question, its read tool offered as a spec, its output token bound and its time bound.
 func callRequest(t *testing.T, s *standIn, kind Kind) CallRequest {
 	t.Helper()
 	f := newFixture(t, s, kind, 1)
@@ -151,7 +113,6 @@ func TestACallReturnsTheToolCallsUnrun(t *testing.T) {
 			input: 73, out: 41,
 		},
 	}
-	// The Azure provider names the deployment it called as the model that served the call.
 	azure := rows[0]
 	azure.kind, azure.served = AzureAnthropic, "claude-standin"
 	for _, c := range append(rows, azure) {
@@ -235,8 +196,7 @@ func TestACallCutMidReplyIsAFaultWithNoPartialResult(t *testing.T) {
 	for _, c := range []struct {
 		kind      Kind
 		recording string
-		// cut is a piece of the event the stream ends after.
-		cut string
+		cut       string
 	}{
 		{kind: AnthropicMessages, recording: claudeToolCalls, cut: `"partial_json":": \"note"`},
 		{kind: OpenAIResponses, recording: gptToolCall, cut: `"delta":"path"`},
@@ -282,13 +242,10 @@ func TestACallSendsItsCallersToolChoice(t *testing.T) {
 		model       string
 		toolChanges bool
 		choice      ToolChoice
-		// sent is the request's tool_choice as JSON, offered the tools it offers, and withdrawn
-		// the tools its system messages withdraw.
-		sent      string
-		offered   []string
-		withdrawn []string
-		// refused is the error Call returns before any request.
-		refused error
+		sent        string
+		offered     []string
+		withdrawn   []string
+		refused     error
 	}{
 		{kind: AnthropicMessages, choice: ToolChoice{}, sent: `{"type":"auto"}`, offered: []string{"read", "list"}},
 		{kind: AnthropicMessages, choice: ToolChoice{Type: ToolChoiceNone}, sent: `{"type":"none"}`, offered: []string{"read", "list"}},
@@ -447,8 +404,6 @@ func TestACallItCannotMakeIsRefusedBeforeAnyRequest(t *testing.T) {
 	}
 }
 
-// deltaField is the field of the one content_block_delta of type kind in a recorded Messages API
-// stream.
 func deltaField(t *testing.T, stream []byte, kind, field string) string {
 	t.Helper()
 	var found []string
@@ -470,8 +425,6 @@ func deltaField(t *testing.T, stream []byte, kind, field string) string {
 	return found[0]
 }
 
-// doneItems are the items a recorded Responses API stream reported done, each as the event's own
-// bytes hold it.
 func doneItems(t *testing.T, stream []byte) []json.RawMessage {
 	t.Helper()
 	var items []json.RawMessage
@@ -485,7 +438,6 @@ func doneItems(t *testing.T, stream []byte) []json.RawMessage {
 	return items
 }
 
-// memberBytes is the bytes of a JSON object's member name, as the object holds them.
 func memberBytes(t *testing.T, object []byte, name string) []byte {
 	t.Helper()
 	var members map[string]json.RawMessage
@@ -495,8 +447,6 @@ func memberBytes(t *testing.T, object []byte, name string) []byte {
 	return members[name]
 }
 
-// cutAfter is a recorded stream up to and including the event that holds piece, the stream cut
-// there in the middle of the reply.
 func cutAfter(t *testing.T, stream []byte, piece string) []byte {
 	t.Helper()
 	at := bytes.Index(stream, []byte(piece))

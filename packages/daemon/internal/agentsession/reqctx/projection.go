@@ -9,18 +9,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 )
 
-// projection holds the fold through the last successful reply, including any earlier
-// inputs that reply did not see. Only events after that reply may move when a later reply
-// arrives. Keep its open calls and deferred inputs unresolved until the next reply.
 type projection struct {
 	through  int
 	fold     itemFold
 	messages []agentloop.Message
 	split    int
 	prefix   agentloop.RequestPrefix
-	// Preview can extend the last message. Save its committed value before lending the buffer.
-	last   agentloop.Message
-	target Target
+	last     agentloop.Message
+	target   Target
 }
 
 // Build projects the newly committed events in an append-only window. The message slices
@@ -47,8 +43,6 @@ func (w *Window) Build(current event.WindowHead, target Target) (modelcall.Reque
 	}
 	msgs, split, ok := p.build(*w, replayTarget)
 	if !ok {
-		// Preserve the full builder's error and item index. A malformed provisional
-		// tail may also be reordered by the next reply, so do not keep a partial fold.
 		delete(w.projections, target)
 		return Build(current, *w, target)
 	}
@@ -92,8 +86,6 @@ func (p *projection) build(w Window, target Target) ([]agentloop.Message, int, b
 		msgs[stable-1].Blocks = slices.Clip(p.last.Blocks)
 	}
 
-	// Without a later reply, the remaining events stay in sequence order. Preview
-	// the request without treating its synthetic missing results as committed facts.
 	preview := itemFold{pending: slices.Clone(p.fold.pending), deferred: slices.Clone(p.fold.deferred)}
 	for i := p.through; i < len(w.Events); i++ {
 		if err := preview.event(w.Events[i], w.body(i), target); err != nil {
@@ -109,8 +101,6 @@ func (p *projection) build(w Window, target Target) ([]agentloop.Message, int, b
 	return msgs, lastAssistant(msgs, stable, p.split), true
 }
 
-// foldReply orders the one segment whose inputs this reply can move. The older
-// prefix already has a successful reply to decide where every earlier input goes.
 func (p *projection) foldReply(w Window, end int, requestSeq int64, target Target) bool {
 	var held []int
 	for i := p.through; i <= end; i++ {

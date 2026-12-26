@@ -242,10 +242,6 @@ _mutant_transition = transition(
 
 _TestInvocationInfo = provider(fields = ["args", "env", "services", "tags"])
 
-# Every public Go test runs its inner through //bazel/go:wrapper.sh (bazel/go/test_pipeline.bzl,
-# public_tests), which adds the go-case-cap tag and the case cap environment below. A control runs
-# the mutant through the same command and is no case-capped test of its own, so it does not repeat
-# them; it refuses a wrapper whose options change which tests run or what decides the verdict.
 _GO_WRAPPER = "bazel/go/wrapper.sh"
 _CASE_CAP_TAG = "go-case-cap"
 _CASE_CAP_ENV_PREFIXES = ("LEGION_CASE_CAP", "LEGION_GO_RIG_CASE_CAP")
@@ -254,7 +250,6 @@ _REFUSED_WRAPPER_OPTIONS = ("--tagged", "--check", "--native")
 def _wrapper_args(label, args):
     """args without a leading --shard; fail on a wrapper option a control cannot keep."""
     if args[:1] == ["--shard"]:
-        # A mutation runs its named witness regardless of which public shard owns it.
         args = args[3:]
     if args[:1] and args[0] in _REFUSED_WRAPPER_OPTIONS:
         fail("%s: control runner cannot invoke a tagged, checked or tools wrapper" % label)
@@ -275,7 +270,6 @@ def _test_invocation_impl(_target, ctx):
             services = inner.services,
             tags = tags,
         )]
-    # Both rules run svcinit with the same service and inner-test runfiles and environment.
     service_invocation = kind in ("service_test", "service_test_binary")
     if not service_invocation and kind not in ("go_test", "sh_test"):
         fail("%s: control runner cannot invoke a %s" % (ctx.label, kind))
@@ -284,7 +278,6 @@ def _test_invocation_impl(_target, ctx):
         for arg in attr.args
     ]
     if service_invocation:
-        # The service runner runs the test's wrapper with these args.
         args = _wrapper_args(ctx.label, args)
     if kind == "sh_test":
         paths = [file.short_path for src in attr.srcs for file in src[DefaultInfo].files.to_list()]
@@ -317,7 +310,6 @@ def _compare(ctx, test, field, declared, actual):
         fail("%s: %s differs from %s (repeat the test's %s)" % (ctx.label, field, test.label, field))
 
 def _placement_tags(tags):
-    # A filtered control has its own time budget; compare the execution environment only.
     return sorted([tag for tag in tags if tag not in ("manual", "nightly-harness-control", _CASE_CAP_TAG) and not tag.startswith("deadline:")])
 
 def _declared_env(env):
@@ -382,8 +374,6 @@ _go_control_run_test = rule(
     test = True,
 )
 
-# CI selects test targets by label, including manual ones. The verdict fixtures must run only
-# through the outer checks that expect their failures.
 _go_control_run = rule(
     implementation = _control_run_impl,
     attrs = _CONTROL_RUN_ATTRS | {

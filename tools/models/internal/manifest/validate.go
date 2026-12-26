@@ -715,7 +715,7 @@ func (v validator) faults(ctx context.Context, m object, props []property, dir s
 				bound = "exhaustive"
 			}
 			if bound == "inductive" {
-				bound = "" // The search stages search an inductive hold's faults.
+				bound = ""
 			}
 			if bound != "" && bound != stage {
 				return nil, v.error(field+".stage", name+" is checked only in the "+bound+" stage, and a fault runs only in a stage that checks its property")
@@ -753,9 +753,6 @@ func (v validator) faults(ctx context.Context, m object, props []property, dir s
 	return faults, nil
 }
 
-// faultTests checks a test-stage fault's tests: Quint runs declared in the model's quint.tests,
-// which the test stage runs on the patched model. Such a fault has no search, so no stage or
-// timeout.
 func (v validator) faultTests(m object, f object, field, dir string, p property) ([]string, error) {
 	if m.text("kind") != "quint" || p.goTest {
 		return nil, v.error(field+".tests", "a fault with tests runs the Quint tests of a Quint property")

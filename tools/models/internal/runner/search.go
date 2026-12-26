@@ -328,8 +328,6 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 	if err != nil {
 		return nil, err
 	}
-	// A sampled catch ends an inductive hold's fault, as it ends a fault of a hold the simulator and
-	// TLC check in the same entry: TLC searches the fault only after a sampled miss.
 	backed := func(p manifest.Property) bool {
 		return p.Stage == "inductive" || manifest.SimulationBacked(m.Quint, d, m.Stages, p)
 	}
@@ -435,7 +433,6 @@ func (st *searchStages) faults(s *session, tasks faultTasks, ready map[string]<-
 			simulated, exhaustive := st.base.row("simulate", p.Name), st.base.row("exhaustive", p.Name)
 			switch {
 			case inductive:
-				// With --jobs 1 the faults start once the search stages end, not once this row is in.
 				<-st.base.done[[2]string{"inductive", p.Name}]
 				simulated = st.base.row("inductive", p.Name)
 				exhaustive = simulated

@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// clientToken is the token of the gateway listener TestHarnessClient serves.
 const clientToken = "harness-client-token"
 
 // `legion-harness client` against a gateway served on a loopback listener over a database of the
@@ -279,7 +278,6 @@ exec sleep 600`
 	}
 }
 
-// clientMessage is one JSON-RPC message, a request, a notification or an answer.
 type clientMessage struct {
 	ID     json.RawMessage `json:"id"`
 	Method string          `json:"method"`
@@ -291,7 +289,6 @@ type clientMessage struct {
 	} `json:"error"`
 }
 
-// clientMessages reads text as one JSON object a line, failing the test on any other line.
 func clientMessages(t *testing.T, text string) []clientMessage {
 	t.Helper()
 	var messages []clientMessage
@@ -310,7 +307,6 @@ func clientMessages(t *testing.T, text string) []clientMessage {
 	return messages
 }
 
-// sentRequest is the request of method among sent, which holds one.
 func sentRequest(t *testing.T, sent []clientMessage, method string) clientMessage {
 	t.Helper()
 	for _, m := range sent {
@@ -322,7 +318,6 @@ func sentRequest(t *testing.T, sent []clientMessage, method string) clientMessag
 	return clientMessage{}
 }
 
-// answerTo is the answer among got to sent's request of method.
 func answerTo(t *testing.T, sent, got []clientMessage, method string) clientMessage {
 	t.Helper()
 	id := string(sentRequest(t, sent, method).ID)
@@ -355,8 +350,6 @@ func decodeInto(t *testing.T, raw []byte, v any) {
 	}
 }
 
-// clientProxy passes each connection it accepts on a loopback port to the gateway's listener, and
-// keeps what the client sent.
 type clientProxy struct {
 	addr string
 

@@ -30,25 +30,16 @@ import (
 // Definition is one agent definition, as its file states it.
 type Definition struct {
 	Name, Description string
-	// Models are the model selectors in the order they are tried: the model field's, then
-	// fallback_models'. A definition names at least one.
-	Models []string
-	// Skills are the skill names whose index the session's requests carry.
-	Skills []string
-	// Tools are the tool names the agent may call, lower-cased. Nil means the definition sets no
-	// tools key and bounds nothing.
-	Tools []string
-	// Prompt is the body after the front matter: the role prompt.
-	Prompt string
-	// Compaction is the order in which compaction methods are tried, DefaultCompaction where the
-	// definition names none.
-	Compaction []event.Method
+	Models            []string
+	Skills            []string
+	Tools             []string
+	Prompt            string
+	Compaction        []event.Method
 }
 
 // DefaultCompaction is the order of compaction methods a definition that names none takes.
 var DefaultCompaction = []event.Method{event.MethodShake, event.MethodRemote, event.MethodSnapcompact, event.MethodHandoff, event.MethodSoft}
 
-// compactionMethods are the methods a definition may name: every method but the first window's.
 var compactionMethods = []event.Method{event.MethodShake, event.MethodRemote, event.MethodSnapcompact, event.MethodHandoff,
 	event.MethodSoft, event.MethodNewWindow}
 
@@ -74,8 +65,6 @@ func Load(path string) (Definition, error) {
 	return def, nil
 }
 
-// frontMatter is the part of a definition's front matter the harness reads; other keys, such as
-// color, are left alone.
 type frontMatter struct {
 	Name           string `yaml:"name"`
 	Description    string `yaml:"description"`
@@ -87,7 +76,6 @@ type frontMatter struct {
 	Compaction     names  `yaml:"compaction"`
 }
 
-// names is a list written as a YAML sequence of strings or as one comma-separated string.
 type names []string
 
 func (n *names) UnmarshalYAML(node *yaml.Node) error {
@@ -120,7 +108,6 @@ func splitList(s string) []string {
 	return out
 }
 
-// readFrontMatter splits a Markdown file with YAML front matter into its front matter and body.
 func readFrontMatter(data []byte) (frontMatter, []byte, error) {
 	var fm frontMatter
 	text := bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
@@ -205,8 +192,6 @@ func skillName(name string) bool {
 	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\\\x00")
 }
 
-// efforts are the effort words a selector's suffix may carry, Oh My Pi's thinking levels. A colon
-// followed by anything else belongs to the model id.
 var efforts = map[string]bool{"off": true, "minimal": true, "low": true, "medium": true, "high": true, "xhigh": true, "max": true}
 
 // Selector is one model selector, parsed: a role (Role set) or a provider's model, and the effort
@@ -262,27 +247,19 @@ func (r Route) String() string {
 
 // Deployment is a deployment's model table.
 type Deployment struct {
-	// Roles maps a role, such as plan, to its selectors in order; a bare alias such as opus is a
-	// role too. Each entry is `provider/model[:effort]`, or a comma list of them.
-	Roles map[string][]string
-	// Providers maps a provider's name, the part of a selector before its slash, to where and how
-	// its models are called.
+	Roles     map[string][]string
 	Providers map[string]Provider
 }
 
 // Provider is where a provider's models are called, and as whom.
 type Provider struct {
-	API     agentloop.Kind
-	BaseURL string
-	// TokenFile holds the credential, read on each HTTP attempt so a rotated key takes effect.
+	API       agentloop.Kind
+	BaseURL   string
 	TokenFile string
-	// Account names who the calls are billed to, for the span of each model call.
-	Account string
+	Account   string
 	// APIVersion records the provider API version and helps identify the route for replay.
 	APIVersion string
-	// Models holds what the deployment knows of each of the provider's models, by model id; a
-	// model it does not list calls at no price, with no image, remote compaction or tool changes.
-	Models map[string]ModelEntry
+	Models     map[string]ModelEntry
 }
 
 // ModelEntry is what a deployment knows of one model: what it charges, whether it reads images and

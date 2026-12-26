@@ -19,11 +19,6 @@ import (
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
-// Each window opens with one checkpoint: the session's open checkpoint, or a compaction's. It holds
-// the window's head, built then and only then, the window items that open the window, and the
-// core's state at the seq it covers. The events a compaction covers stay in the log, which the
-// history tool reads by range.
-
 // Checkpoint is the checkpoint event a compaction by method writes: the window items that cover the
 // log up to coversTo, coreState, the core's state there as core.EncodeState writes it (the checkpoint
 // records that layout, core.StateVersion), and head, the head the new window's requests carry
@@ -43,7 +38,6 @@ func Open(head event.WindowHead, coreState []byte) (event.Event, error) {
 	return Checkpoint(event.MethodOpen, 0, nil, coreState, head)
 }
 
-// covered is the part of w the compaction at coversTo replaces.
 func covered(w Window, coversTo int64) Window {
 	out := Window{Checkpoint: w.Checkpoint}
 	for i, ev := range w.Events {
@@ -281,7 +275,6 @@ const (
 // Summarizer asks a compaction model for a summary; its request offers no tools.
 type Summarizer func(ctx context.Context, req modelcall.Request) (string, error)
 
-// summaryInstructions is the compaction model's system prompt.
 const summaryInstructions = `You write the summary that replaces the earlier part of an agent's conversation. ` +
 	`The agent continues from your summary alone, with its role and tools unchanged. ` +
 	`Update the previous summary, if one is given, with what the conversation after it adds. ` +

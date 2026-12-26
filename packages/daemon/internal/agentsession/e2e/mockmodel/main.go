@@ -158,7 +158,6 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// Mark the exact request as held until the test releases its phase.
 func holdReply(ctx context.Context, dir, prompt string) error {
 	id, ok := strings.CutPrefix(prompt, "e2e-busy-model: ")
 	phase, session, split := strings.Cut(id, "/")
@@ -205,7 +204,6 @@ func callNames(st Step) []string {
 	return names
 }
 
-// entry is one recorded request.
 type entry struct {
 	N        int             `json:"n"`
 	Received time.Time       `json:"received"`
@@ -222,7 +220,6 @@ type entry struct {
 	Request  json.RawMessage `json:"request"`
 }
 
-// recorder appends entries to its file, one JSON line each, in the order their answers ended.
 type recorder struct {
 	mu  sync.Mutex
 	n   int

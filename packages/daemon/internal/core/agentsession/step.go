@@ -34,8 +34,6 @@ func step(s State, e Event, reuseCalls bool) (State, []Effect) {
 	case CompactFailed:
 		return compactFailed(s, e)
 	case ToolStarted:
-		// A fact about a call moves it forward whatever its seq, so a call the log shows started
-		// or finished is never run again; only the seq ignores an event at or below it.
 		return toolStarted(advance(s, e.Seq), e, reuseCalls), nil
 	case ToolResult:
 		return toolResult(advance(s, e.Seq), e, reuseCalls)
@@ -136,9 +134,6 @@ func input(s State, e Input) (State, []Effect) {
 	return startTurn(s, waiting)
 }
 
-// startTurn starts a turn with inputs, and with every input the state still holds, so a turn
-// stopped before its model reply loses none of them. In a run from a new session a turn starts
-// idle, where Started, Taken and Joined are empty.
 func startTurn(s State, inputs []int64) (State, []Effect) {
 	held := concatInts(s.Started, concatInts(s.Taken, concatInts(s.Joined, inputs)))
 	s.Turn++
@@ -178,10 +173,6 @@ func endWaits(s State, code TurnCode) bool {
 	return code == CodeCostLimit || code == CodeStepLimit || s.Session == SessionClosing
 }
 
-// settleInputs decides, at the turn's end, which of its inputs its turn_ended lists: the inputs
-// that started it and those a model reply's request held are always listed, and those a later
-// model call took unless they wait again. Taken then holds every listed input but the starting
-// ones, and Joined only those that wait again, so nothing recomputes the split later.
 func settleInputs(s State, code TurnCode) State {
 	if !endWaits(s, code) {
 		s.Taken = concatInts(s.Taken, s.Joined)
@@ -194,9 +185,6 @@ func endTurn(s State, code TurnCode) (State, []Effect) {
 	return endTurnBy(s, code, "")
 }
 
-// endTurnBy ends the turn with code, by the result of call by, or by nothing where by is "". The
-// turn's inputs stay in the state until its turn_ended, so a recovery re-emits the same EndTurn,
-// and a close that commits in between changes neither the record nor the state.
 func endTurnBy(s State, code TurnCode, by CallID) (State, []Effect) {
 	s = settleInputs(s, code)
 	s.Phase = Ending
@@ -310,13 +298,10 @@ func toolResult(s State, e ToolResult, reuseCalls bool) (State, []Effect) {
 	return afterClose(s)
 }
 
-// tombstone remembers a call the state holds no reply of, as done, so no later reply runs it.
 func tombstone(s State, id CallID, seq int64) Call {
 	return Call{ID: id, Turn: s.Turn, Status: Done, Opened: seq, Closed: seq}
 }
 
-// afterClose moves the running turn on once it waits on nothing: its end under a cancel or a
-// limit, its end by a call that ends the turn, or else its next model call.
 func afterClose(s State) (State, []Effect) {
 	if s.Phase != Running || s.Calling || anyOpen(s.Calls) {
 		return s, nil
@@ -330,7 +315,6 @@ func afterClose(s State) (State, []Effect) {
 	return callModel(s)
 }
 
-// endsBy is the first call of the turn whose result is in and ends the turn.
 func endsBy(calls []Call, turn int64) (CallID, bool) {
 	for _, c := range calls {
 		if c.Turn == turn && c.EndsTurn && c.Status == Done {
@@ -340,10 +324,6 @@ func endsBy(calls []Call, turn int64) (CallID, bool) {
 	return "", false
 }
 
-// stopTurn stops the starting or running turn with code: it writes cancel_applied with the code,
-// kills each call that may have a process, runs no call after it, and ends the turn with the code
-// once no call is open (at once when none is). A cancel, a cost limit and a failed compaction stop
-// a turn this way, so the log records each and refuses a later tool_started of the turn.
 func stopTurn(s State, code TurnCode) (State, []Effect) {
 	if (s.Phase != Starting && s.Phase != Running) || s.Cancel != CancelNone {
 		return s, nil
@@ -368,9 +348,6 @@ func cancelRequested(s State) (State, []Effect) {
 	return stopTurn(s, CodeCancelled)
 }
 
-// cancelApplied follows a cancel_applied of the current turn, with or without a standing cancel: a
-// replay reads the cancel_applied of a limit or a failed compaction without the driver event that
-// led to it. It closes each call of the turn that never started.
 func cancelApplied(s State, e CancelApplied) (State, []Effect) {
 	if s.Phase == Idle || s.Cancel == Cancelled || e.Turn != s.Turn {
 		return s, nil
@@ -382,8 +359,6 @@ func cancelApplied(s State, e CancelApplied) (State, []Effect) {
 	return afterClose(s)
 }
 
-// closeRequested cancels an open turn as a cancel does and ends the session when the turn ends,
-// at once when no turn is open.
 func closeRequested(s State) (State, []Effect) {
 	if s.Session != SessionOpen {
 		return s, nil
@@ -402,14 +377,9 @@ func closeRequested(s State) (State, []Effect) {
 func endSessionClosed(s State) (State, []Effect) {
 	s.Session = SessionEnding
 	s.EndCode = CodeClosed
-	// The session takes no more turns, so a pending input starts none; the log keeps it.
 	return s, []Effect{EndSession{Code: CodeClosed}}
 }
 
-// limitReached asks to stop the starting or running turn that reached its cost limit: it emits the
-// stop's records (ApplyCancel with cost_limit, and KillTool for each call that may have a process)
-// and changes no state. The stop applies at its cancel_applied, as a replay applies it, so an
-// executor result that commits between the two applies alike for the holder and a replay.
 func limitReached(s State, turn int64) (State, []Effect) {
 	if turn != s.Turn || (s.Phase != Starting && s.Phase != Running) || s.Cancel != CancelNone {
 		return s, nil
@@ -422,7 +392,6 @@ func limitReached(s State, turn int64) (State, []Effect) {
 	return s, effects
 }
 
-// closeUnstarted closes each call that never started, at seq.
 func closeUnstarted(calls []Call, seq int64) []Call {
 	return mapCalls(calls, false, func(c Call) Call {
 		if c.Status == Planning || c.Status == Planned {
@@ -433,15 +402,10 @@ func closeUnstarted(calls []Call, seq int64) []Call {
 	})
 }
 
-// turnEnded follows a fenced turn_ended of the current turn whatever the turn's phase: it is an
-// earlier holder's decision, which a replay reads without the driver events that led to it (a
-// limit, a failed compaction). It closes each call of the turn that never started.
 func turnEnded(s State, e TurnEnded) (State, []Effect) {
 	if s.Phase == Idle || e.Turn != s.Turn {
 		return s, nil
 	}
-	// An EndTurn settled the split already; a record that arrives in another phase is an earlier
-	// holder's, and the same rule settles it here.
 	if s.Phase != Ending {
 		s = settleInputs(s, e.Code)
 	}
@@ -459,7 +423,6 @@ func turnEnded(s State, e TurnEnded) (State, []Effect) {
 	if s.Parent != "" && s.Session == SessionOpen {
 		s.Session = SessionEnding
 		s.EndCode = e.Code
-		// A pending input starts no turn of an ending session; the log keeps it.
 		return s, []Effect{EndSession{Code: e.Code}}
 	}
 	if len(s.Waiting) > 0 {
@@ -525,8 +488,6 @@ func contextFull(s State, method string) (State, []Effect) {
 	return s, []Effect{Compact{Method: method, CoversTo: b}}
 }
 
-// splits says whether a checkpoint covering up to b would cover the call's reply and not its
-// result.
 func splits(c Call, b int64) bool {
 	return c.Opened <= b && (c.Status != Done || b < c.Closed)
 }
@@ -540,10 +501,6 @@ func validBoundary(calls []Call, b int64) bool {
 	return true
 }
 
-// unanswered is the oldest input of the model call that is open whose reply is not in the log, 0
-// where none is: a checkpoint that covered such an input would leave the next window with an input
-// the reply after it answers. The inputs that started the turn count only until its first recorded
-// reply, which held them; after that they stay in Started for the turn's end alone.
 func unanswered(s State) int64 {
 	if !s.Calling {
 		return 0
@@ -651,7 +608,6 @@ func recovered(s State, e Recovered) (State, []Effect) {
 	return s, effects
 }
 
-// killList is each call a cancel kills: those that may have a process.
 func killList(calls []Call) []CallID {
 	var kill []CallID
 	for _, c := range calls {
@@ -698,7 +654,6 @@ func anyOpen(calls []Call) bool {
 	return false
 }
 
-// mayRun says that the state knows the call and holds no sign that it started or finished.
 func mayRun(calls []Call, id CallID) bool {
 	for _, c := range calls {
 		if c.ID == id && c.Status != Planning && c.Status != Planned {

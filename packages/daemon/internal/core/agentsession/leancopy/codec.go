@@ -19,8 +19,6 @@ const (
 	KindAdmit
 )
 
-// The constructor numbers of an Event and an Effect, each written as an int64 in front of its
-// fields, as an enum's value is (Cores/AgentSession/Wire.lean).
 const (
 	tagOpened = iota
 	tagInput

@@ -91,8 +91,6 @@ const directoryClaimsSQL = `with claims as (
 	  and (owner <> $3 or (owner = 'service:unrecorded' and root_id <> $4))`
 
 func claimDirectory(ctx context.Context, tx pg.Tx, ws event.WorkspaceRef, owner event.Actor, root uuid.UUID, operator bool, except uuid.UUID) error {
-	// Take the lock in a separate statement so ReadCommitted sees commits made while waiting.
-	// The scan takes no row locks; FK key-share locks are compatible with the append's no-key-update lock.
 	if _, err := tx.Exec(ctx, pg.Lock(pg.KeyAgentSessionWorkspace, ws.ExecutorID)); err != nil {
 		return err
 	}
@@ -161,7 +159,6 @@ type directoryAuthority struct {
 func directoryOwner(ctx context.Context, tx pg.Tx, owner string, root uuid.UUID) (directoryAuthority, error) {
 	result := directoryAuthority{actor: owner, legacyRoot: root}
 	if strings.HasPrefix(owner, "session:") {
-		// A session-owned root keeps its creator for authorization, but nested forks share the originating owner's directory.
 		err := tx.QueryRow(ctx, pg.Read(`with recursive owners (actor, root_id) as (
 			values ($1::text, null::uuid)
 			union
@@ -176,7 +173,6 @@ func directoryOwner(ctx context.Context, tx pg.Tx, owner string, root uuid.UUID)
 			return directoryAuthority{}, err
 		}
 	}
-	// Legacy sessions have no known common owner outside their own root tree.
 	if result.actor != "service:unrecorded" {
 		result.legacyRoot = uuid.Nil
 	}

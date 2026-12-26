@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leanlink"
 )
 
-// requireLean stops a comparison where no copy is linked. This file builds only with the tag
-// leancopy; where the run expects the copy (leanlink.Expected) and none is linked, the binary was
-// built without cgo or without the entry's archive, and the test fails rather than report a
-// comparison it never ran.
 func requireLean(tb testing.TB) {
 	tb.Helper()
 	if leanlink.Available {
@@ -37,14 +33,8 @@ func requireLean(tb testing.TB) {
 
 type stepFunc func(agentsession.State, agentsession.Event) (agentsession.State, []agentsession.Effect)
 
-// firstDifference runs the events from start through step and through the Lean copy, and answers
-// the index of the first event after which their encodings of the next state and the effects
-// differ, -1 where none does, and there the first field that differs. seen, where not nil, counts
-// each event and effect type of the events both agree on.
 func firstDifference(t testing.TB, step stepFunc, r run, seen map[string]int) (int, string) {
 	t.Helper()
-	// Keep one trace on the Lean thread instead of handing off every event.
-	// Testing failures must run on the caller, not exit the locked Lean goroutine.
 	at := -1
 	var want, got []byte
 	var err error
@@ -114,7 +104,6 @@ func effectList(effects []agentsession.Effect) string {
 	return "[" + strings.Join(words, " ") + "]"
 }
 
-// fieldDifference names the first field of two decoded states that differs.
 func fieldDifference(path string, g, l reflect.Value) string {
 	if g.Kind() == reflect.Struct {
 		for i := range g.NumField() {
@@ -126,8 +115,6 @@ func fieldDifference(path string, g, l reflect.Value) string {
 	return fmt.Sprintf("%s is %+v in Go and %+v in the copy", path, g.Interface(), l.Interface())
 }
 
-// runs are the fixed seeds' runs, each also from the state halfway through it, so the copy loads
-// states with open turns, calls and compactions as a checkpoint's core_state holds them.
 func runs() []run {
 	out := make([]run, 0, 2*seedCount)
 	for seed := seedBase; seed < seedBase+seedCount; seed++ {
@@ -147,8 +134,6 @@ func runsForSeed(seed uint64) [2]run {
 	return [2]run{r, {start: s, events: r.events[half:]}}
 }
 
-// Each event and effect type, which the comparison must have seen answered alike at least once: a
-// comparison that never reached a branch of Step says nothing of it.
 var stepTypes = []any{
 	agentsession.Opened{}, agentsession.Input{}, agentsession.TurnStarted{}, agentsession.Reply{},
 	agentsession.ToolPlanned{}, agentsession.ToolStarted{}, agentsession.ToolResult{}, agentsession.CancelRequested{},
@@ -329,8 +314,6 @@ func plantedFaults() []plantedFault {
 	}
 }
 
-// firstChange is the first run and event of the fixed runs at which step answers otherwise than
-// agentsession.Step, given the same state.
 func firstChange(t *testing.T, all []run, step stepFunc) (run, int) {
 	t.Helper()
 	for _, r := range all {
@@ -471,7 +454,6 @@ func TestLeanRefusesInvalidUTF8(t *testing.T) {
 	}
 }
 
-// residentBytes reads the resident set after Go returns memory it no longer holds.
 func residentBytes(t *testing.T) int64 {
 	t.Helper()
 	debug.FreeOSMemory()

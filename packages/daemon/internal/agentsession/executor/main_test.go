@@ -11,11 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// toolwrapBinEnv names the legion-toolwrap binary: a Bazel runfile path relative to TEST_SRCDIR,
-// or an absolute path inside the credential container. Unset, TestMain builds the binary.
 const toolwrapBinEnv = "LEGION_TEST_TOOLWRAP"
 
-// toolwrapBin is the legion-toolwrap binary every executor of these tests starts its tools under.
 var toolwrapBin string
 
 func TestMain(m *testing.M) {
@@ -30,8 +27,6 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// resolveToolwrap is the binary toolwrapBinEnv names, or one built from this checkout into a
-// directory cleanup removes.
 func resolveToolwrap() (string, func(), error) {
 	if named := os.Getenv(toolwrapBinEnv); named != "" {
 		if filepath.IsAbs(named) {

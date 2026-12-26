@@ -44,7 +44,6 @@ func (s *session) translate(ev replayEvent, previous event.RefusalStreak) (core.
 			return nil, err
 		}
 		if b.Reason == event.ReasonNothingToCompact {
-			// The core skipped it itself (CompactSkipped): it owes nothing.
 			return nil, nil
 		}
 		// A failed repair of a refused history names the refused reply: its turn ends history_refused.
@@ -145,9 +144,6 @@ func (s *session) translate(ev replayEvent, previous event.RefusalStreak) (core.
 	return nil, nil
 }
 
-// replyToolCalls is the calls of a reply the driver plans: each function call the reply does not
-// answer itself, placed where its tool_planned placed it, or, before it is planned, where
-// tools.Plan places it, as PlanTool will record it.
 func (s *session) replyToolCalls(items []event.Item) []core.ToolCall {
 	var calls []core.ToolCall
 	for item := range unansweredCalls(items) {
@@ -223,8 +219,6 @@ func terminalReplies(tail []event.Event) map[int64]core.Fault {
 	return out
 }
 
-// callIDChars is what the executor takes in a call id (executor.validCall), and Anthropic in a
-// tool_use id.
 var callIDChars = regexp.MustCompile(`[^A-Za-z0-9_-]`)
 
 // maxWireCallID is shared across routes so switching providers never changes the association.
@@ -304,8 +298,6 @@ func corePlacement(p event.Placement) core.Placement {
 	return core.PlaceExecutor
 }
 
-// resultStatus is the core's status for a tool_result's; a status the driver does not know is an
-// error, not an ok result.
 func resultStatus(s event.ResultStatus) (core.ResultStatus, error) {
 	switch s {
 	case event.StatusOK:
@@ -359,7 +351,6 @@ func logCode(c core.TurnCode) event.TurnCode {
 	return event.CodeProviderError
 }
 
-// faultOf is the core's fault for the code a failed model call ends its turn with.
 func faultOf(c event.TurnCode) core.Fault {
 	switch c {
 	case event.CodeCostLimit:
@@ -378,7 +369,6 @@ func faultOf(c event.TurnCode) core.Fault {
 	return core.FaultProviderError
 }
 
-// text is the prose of items' assistant messages.
 func text(items []event.Item) string {
 	var b strings.Builder
 	for _, item := range items {

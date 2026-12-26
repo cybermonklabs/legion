@@ -10,19 +10,14 @@ import (
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
-// facts are the sums the driver reports from recorded events: the current turn's served model and
-// spend, and the session's totals. A checkpoint carries them as of its covers_to_seq, so they
-// outlive the events it covers.
 type facts struct {
-	turn event.CheckpointTurn
-	// open is true from the turn's turn_started to its turn_ended.
+	turn     event.CheckpointTurn
 	open     bool
 	totals   event.CheckpointTotals
 	child    bool
 	childEnd *event.SessionEnded
 }
 
-// factsOf is the facts a checkpoint carries, its turn open when the core state it carries has one.
 func factsOf(cp event.Checkpoint, state core.State) facts {
 	f := facts{totals: cp.Totals, child: state.Parent != "", childEnd: cp.ChildEnd}
 	if cp.Turn != nil {
@@ -33,8 +28,6 @@ func factsOf(cp event.Checkpoint, state core.State) facts {
 	return f
 }
 
-// add folds one event in: each model reply, faulted ones too, each compaction's spend, which also
-// counts toward an open turn, and each file a successful write, edit or apply_patch changed.
 func (f facts) add(ev replayEvent, planned map[core.CallID]event.ToolPlanned) facts {
 	switch ev.Kind {
 	case event.KindTurnStarted:
@@ -184,7 +177,6 @@ func refusalFingerprint(plan event.ToolPlanned) (sum [32]byte) {
 	return sum
 }
 
-// spend adds u to the totals and, for a compaction during an open turn, to the turn.
 func (f facts) spend(u event.Usage, compaction bool) facts {
 	f.totals.Tokens += int64(u.Input + u.Output)
 	f.totals.CostUSD += u.CostUSD

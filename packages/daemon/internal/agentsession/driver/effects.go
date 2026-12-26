@@ -21,7 +21,6 @@ import (
 const mayHaveRunText = "This call may have run: the executor could not account for it, so whether it ran to its end, " +
 	"and what it did, is unknown. Check its effects before you run it again."
 
-// do carries out one effect.
 func (s *session) do(eff core.Effect) error {
 	switch e := eff.(type) {
 	case core.StartTurn:
@@ -44,8 +43,6 @@ func (s *session) do(eff core.Effect) error {
 		return s.write(event.KindToolResult, event.ToolResult{CallID: string(e.Call), Status: event.StatusMayHaveRun,
 			Result: event.TextResult(mayHaveRunText, true)})
 	case core.Attach:
-		// The executor follows an attached call itself since it answered Reconcile, and appends its
-		// result to the log, where the driver reads it.
 		return nil
 	case core.EndTurn:
 		model, usage := s.turnFacts(int(s.state.Turn))
@@ -98,7 +95,6 @@ func (d *Driver) stopToolScopes(ctx context.Context, sid uuid.UUID, epoch int64)
 	return nil
 }
 
-// write appends one decision fenced by the lease's epoch and feeds the log up to it.
 func (s *session) write(kind event.Kind, body any) error {
 	ev, err := event.New(kind, event.AuthorDriver, body)
 	if err != nil {
@@ -142,7 +138,6 @@ func (s *session) planTool(e core.PlanTool) error {
 		}
 		return s.write(event.KindToolPlanned, s.planItem(item, int(c.Turn)))
 	}
-	// A cancellation may have closed the call since PlanTool was queued.
 	return nil
 }
 
@@ -152,12 +147,8 @@ func (s *session) planItem(item event.Item, turn int) event.ToolPlanned {
 	return plan
 }
 
-// runTool runs a planned call where it was placed: a workspace call through the executor, which
-// returns once its tool_started committed or failed, a driver-side call here.
 func (s *session) runTool(call core.CallID) error {
 	if s.callStatus(call) != core.Planned || s.state.Cancel != core.CancelNone {
-		// A cancel fed after the RunTool was queued withdrew it; its cancel_applied closes the
-		// call, which never started.
 		return nil
 	}
 	plan, ok := s.planned[call]
@@ -198,8 +189,6 @@ func (s *session) runTool(call core.CallID) error {
 	switch {
 	case runErr == nil, errors.Is(runErr, sessionlog.ErrCancelled), errors.Is(runErr, sessionlog.ErrStarted),
 		errors.Is(runErr, sessionlog.ErrResultExists), errors.Is(runErr, executor.ErrHasRecord):
-		// Started, or refused for a reason the log already shows: its turn's cancel, or the
-		// call's start or result.
 		return s.catchUp()
 	case s.isLost(runErr), s.ctx().Err() != nil:
 		return runErr
@@ -210,13 +199,6 @@ func (s *session) runTool(call core.CallID) error {
 	return s.afterFailedRun(call, runErr)
 }
 
-// afterFailedRun settles a Run whose failure says nothing of whether the call started, such as a
-// dropped connection to an executor apart, or an executor that restarted and dropped the starting
-// record of a toolwrap that died with it. A Run is sent at most once per call and epoch, since a
-// second one whose first reached toolwrap would start the tool twice, so the driver asks the
-// executor where each of the session's open calls on it stands, behind the Run in the session's
-// command slot: a call it holds runs or ran, and its result comes; one it does not hold is shown
-// to the model as one that may have run.
 func (s *session) afterFailedRun(call core.CallID, runErr error) error {
 	s.d.cfg.Logger.Warn("driver: run failed; asking the executor where the open calls stand", "session", s.id, "call", call, "error", runErr)
 	open := []string{string(call)}
@@ -228,8 +210,6 @@ func (s *session) afterFailedRun(call core.CallID, runErr error) error {
 	rec, err := s.reconcileOnce(s.workspace.ExecutorID, open)
 	if err != nil {
 		if s.ctx().Err() == nil && errors.Is(err, context.DeadlineExceeded) {
-			// A committed cancel fences a late start even when the executor has not said
-			// whether the Run reached it. Do not wait out the lease to read that cancel.
 			if catchErr := s.catchUp(); catchErr != nil {
 				return catchErr
 			}
@@ -242,7 +222,6 @@ func (s *session) afterFailedRun(call core.CallID, runErr error) error {
 	return s.settle(rec)
 }
 
-// settle reads the log before filling in missing results so a result that raced Reconcile wins.
 func (s *session) settle(rec executor.Reconciliation) error {
 	if err := s.catchUp(); err != nil {
 		return err
@@ -268,8 +247,6 @@ func (s *session) callStatus(call core.CallID) core.CallStatus {
 	return core.Done
 }
 
-// toolEnv is a tool process's whole environment: the driver's tool environment under the
-// session's own.
 func (s *session) toolEnv() map[string]string {
 	env := maps.Clone(s.d.cfg.ToolEnv)
 	if env == nil {
@@ -281,10 +258,6 @@ func (s *session) toolEnv() map[string]string {
 
 var errDriverToolCancelled = errors.New("the turn cancelled the driver tool before it started")
 
-// runDriverTool runs a call the driver holds (task, notes, history) or answers a call tools.Plan
-// refused with its reason, and writes the result. A call that runs is started first by a fenced
-// tool_started, as the executor starts its own, so a driver that dies while it runs leaves the
-// call started with no result, which the next driver shows as may-have-run rather than run again.
 func (s *session) runDriverTool(plan event.ToolPlanned) error {
 	var outcome tools.DriverResult
 	if _, problem := s.d.tools.Plan(plan.CallID, plan.Name, plan.Args, s.base); problem != nil {
@@ -355,8 +328,6 @@ func (s *session) stopRefusedLoop(result event.ToolResult) error {
 	if err != nil {
 		return err
 	}
-	// Commit the stop with the refusal, and replay it first so a refused turn-ending
-	// call cannot end the turn as done before the stop takes effect.
 	if _, err := s.log().Write(s.ctx(), s.id, s.lease.epoch, stop, refused); err != nil {
 		return err
 	}
@@ -372,8 +343,6 @@ func (s *session) stopRefusedLoop(result event.ToolResult) error {
 	return nil
 }
 
-// killTool kills a workspace call's process group, through the executor that started it, else
-// the workspace's. A driver-side call has none.
 func (s *session) killTool(call core.CallID) error {
 	if s.callStatus(call) == core.Done {
 		return nil
@@ -438,8 +407,6 @@ func (s *session) killTool(call core.CallID) error {
 		Result: event.TextResult("The harness could not confirm that the executor stopped this tool. "+mayHaveRunText, true)})
 }
 
-// turnFacts is the model that served a turn's last reply, as the provider named it, and what the
-// turn spent, its compactions included: the running sums, which a checkpoint carries over.
 func (s *session) turnFacts(turn int) (string, event.Usage) {
 	if t := s.facts.turn; t.Turn == turn {
 		return t.Model, t.Usage

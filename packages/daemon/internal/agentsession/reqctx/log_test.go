@@ -20,8 +20,6 @@ import (
 
 var testOwner = event.Person("test-owner@example.com")
 
-// driverLog writes a session's events to a real log as each writer would: inputs as the gateway,
-// everything else as the driver under its lease.
 type driverLog struct {
 	t     *testing.T
 	ctx   context.Context
@@ -62,7 +60,6 @@ func (d driverLog) reply(turn int, text string, calls ...event.Item) {
 	d.write(event.KindModelReply, event.ModelReply{Turn: turn, Provider: "anthropic", API: string(agentloop.AnthropicMessages), Model: model, Items: items})
 }
 
-// historyCall is a call the driver answers itself, with a large output.
 func (d driverLog) historyCall(turn int, id string, output string) int64 {
 	c := call(id, "history", map[string]int{"from_seq": 1, "to_seq": 2})
 	d.reply(turn, "Reading the log.", c)
@@ -170,7 +167,6 @@ func TestACompactionKeepsEveryEventItCovers(t *testing.T) {
 		t.Errorf("the placeholder names seq %d; want %d, the output's result", named, bigSeq)
 	}
 
-	// A soft compaction of both turns, from the shaken window, is the second checkpoint.
 	secondEnd := d.write(event.KindTurnEnded, event.TurnEnded{Turn: 2, Code: event.CodeDone, Model: model, InputSeqs: []int64{in2}})
 	snap, err = l.Load(ctx, sid)
 	if err != nil {

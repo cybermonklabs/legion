@@ -297,7 +297,6 @@ func earliest(a, b time.Time) time.Time {
 	return a
 }
 
-// lose marks the lease lost and ends its context.
 func (l *lease) lose() {
 	l.once.Do(func() { close(l.lost) })
 	l.stop()
