@@ -14,6 +14,7 @@ import tomllib
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
 
+from bazel_patterns import manifest_of
 from casecap.graph import EXCEPTIONS, read_rows
 
 DEFAULT_MS = 5_000
@@ -92,16 +93,30 @@ def track_words(words):
     return includes, excludes, preloads
 
 
-def manifest_object(text):
-    """The object a manifest's text holds, or None where it is no object: JSON of another shape,
-    an array among them, is no manifest, and a consumer passes it over rather than raising on it.
-    The inventory's loader (go_name_lists.Manifests) keeps such a file out of the texts it gives,
-    and this guards the texts a change base gives, which no loader read."""
-    try:
-        manifest = json.loads(text)
-    except ValueError:
-        return None
-    return manifest if isinstance(manifest, dict) else None
+def manifest_object(text, path="a manifest"):
+    """The manifest a text holds, of the shape every check reads (bazel_patterns.manifest_shape),
+    or None where it is no such manifest: JSON of another shape, an array or scripts that are a
+    list among them, and a consumer passes it over rather than raising on it. One rule judges
+    both sides, so a manifest of the change base, which no one can fix, is passed over here and
+    recorded by its reader (shaped_manifests), never the end of the run."""
+    return manifest_of(path, text)[0]
+
+
+def shaped_manifests(files, problems, where):
+    """`files` without the manifests this check cannot read, with a reason for each named against
+    its path and `where` (the head, or the change base it came from). The files that are not
+    manifests stand as they are."""
+    kept = {}
+    for path, text in files.items():
+        if PurePosixPath(path).name != "package.json":
+            kept[path] = text
+            continue
+        manifest, wrong = manifest_of(f"{where}{path}", text)
+        if manifest is None:
+            problems.append(f"{wrong}, so this comparison reads none of it, and every other finding stands")
+            continue
+        kept[path] = text
+    return kept
 
 
 def workspace_exports(files):
@@ -632,6 +647,10 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
         head = head_texts(relevant & head_files, preloaded, rejected)
         old = {path: text for path, text in head.items() if path in old_files and path not in changed}
         old.update(git_files(base, (changed | (old_files - head_files)) & relevant & old_files))
+        # The base is read to compare, not to judge: a manifest of it this check cannot read is a
+        # reason naming it, and every finding of the head still reports. No one can fix history.
+        head = shaped_manifests(head, problems, "")
+        old = shaped_manifests(old, problems, f"{base}:")
         current_commands = list(graph_commands(graph, head, problems))
         if not current_commands:
             if any(graph.values(rule, "tags") and "bun-case-cap" in graph.values(rule, "tags") for rule in graph.tests()):
@@ -660,9 +679,11 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             scope = None  # Other sources can inherit the changed command default.
             preload_sources.update(source_candidates())
         additional = preload_sources - relevant
-        head.update(head_texts(additional & head_files, preloaded, rejected))
+        head.update(shaped_manifests(head_texts(additional & head_files, preloaded, rejected), problems, ""))
         old.update({path: head[path] for path in additional & head.keys() & old_files - changed})
-        old.update(git_files(base, (changed | (old_files - head_files)) & additional & old_files))
+        old.update(shaped_manifests(
+            git_files(base, (changed | (old_files - head_files)) & additional & old_files),
+            problems, f"{base}:"))
         for read in (manifest_commands, config_values):
             current, previous = dict(read(head)), dict(read(old))
             for key in current.keys() | previous.keys():

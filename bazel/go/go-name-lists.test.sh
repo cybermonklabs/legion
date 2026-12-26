@@ -722,6 +722,39 @@ INNER
 check "each manifest opens once whatever its spelling, each bad one is its reason, and an injected open is caught" \
   "$(is "$status:$out" "0:True|True|7|['array', 'broken', 'denied', 'gone', 'scriptlist']|True|['good']|['good/package.json']|True|True")"
 
+echo "case: a manifest of the change base that cannot be read is a reason, and the head still reports"
+status=0
+out=$(cd "$root" && PYTHONPATH="bazel/go:bazel:$script_dir/.." python3 - <<'INNER'
+import sys
+
+from casecap.bun_timeouts import manifest_commands, shaped_manifests, workspace_exports
+
+# A change base nobody can fix: one manifest of it is unreadable in each way, and the head's good
+# manifest must still give its command and its exports.
+head = {'good/package.json': '{"name": "good", "exports": {".": "./index.ts"},'
+                             ' "scripts": {"test": "bun test --timeout 5000"}}'}
+base = {'good/package.json': head['good/package.json'],
+        'scriptlist/package.json': '{"name": "s", "scripts": ["bun test"]}',
+        'array/package.json': '[1, 2, 3]',
+        'broken/package.json': '{not json',
+        'notes.txt': 'not a manifest'}
+problems = []
+kept_head = shaped_manifests(head, problems, '')
+kept_base = shaped_manifests(base, problems, 'deadbeef:')
+# A manifest missing from the base is simply not in its map, and costs no reason.
+missing_costs_nothing = not any('gone/package.json' in problem for problem in problems)
+named = sorted(problem.split(':', 2)[1] + ':' + problem.split(':', 2)[2].split(':')[0]
+               for problem in problems)
+commands = sorted(command[0][0] for command in manifest_commands({**kept_head, **kept_base}))
+print(sorted(kept_base), len(problems),
+      all(problem.startswith('deadbeef:') for problem in problems),
+      missing_costs_nothing,
+      commands, sorted(workspace_exports(kept_head)), sep='|')
+INNER
+) || status=$?
+check "each unreadable base manifest is a reason naming it, and the head's command and exports stand" \
+  "$(is "$status:$out" "0:['good/package.json', 'notes.txt']|3|True|True|['good/package.json']|['good']")"
+
 echo "case: two group files read end to end, framed as the inventory reads them, with a NUL in one file's bytes"
 printf 'GROUPS = [\n    "TestGoneCarried",\n]\nX = "a\000b" + unread\n' > "$root/$dir/test_groups.bzl"
 other=packages/daemon/internal/other

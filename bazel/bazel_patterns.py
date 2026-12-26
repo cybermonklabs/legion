@@ -86,6 +86,57 @@ def path_of(label):
     return f"{package}/{name}" if package else name
 
 
+MANIFEST_FIELDS = ("dependencies", "devDependencies", "optionalDependencies", "scripts")
+
+
+def manifest_shape(path, data) -> str | None:
+    """Why the JSON `data` of the package manifest at `path` is not the shape the checks read, or
+    None.
+
+    The shape: an object; its "workspaces", where it has one, a list of strings or an object whose
+    "packages" is one, as Bun writes them; and each of its dependencies, devDependencies,
+    optionalDependencies and scripts, where it has one, an object of string to string. JSON of
+    another shape is as unread as a file of broken bytes: the check names the path and reads none
+    of it, where it raised on data.get or on a string it was given a list. The same rule judges a
+    manifest of the change base, which no one can fix, so a base that was once wrong is a reason
+    naming it rather than the end of the run."""
+    if not isinstance(data, dict):
+        return f"{path}: its JSON is {type(data).__name__}, where a manifest is an object"
+    workspaces = data.get("workspaces")
+    if isinstance(workspaces, dict):
+        workspaces = workspaces.get("packages")
+        if workspaces is None:
+            return f"{path}: its workspaces object names no packages"
+    if workspaces is not None and not (isinstance(workspaces, list)
+                                       and all(isinstance(name, str) for name in workspaces)):
+        return f"{path}: its workspaces are no list of strings"
+    for field in MANIFEST_FIELDS:
+        held = data.get(field)
+        if held is None:
+            continue
+        if not isinstance(held, dict) or not all(isinstance(name, str) and isinstance(spec, str)
+                                                 for name, spec in held.items()):
+            return f"{path}: its {field} are no object of names to strings"
+    return None
+
+
+def manifest_of(path, text) -> tuple:
+    """(the manifest the text at `path` holds, why it is no manifest or None): the JSON it parses
+    to, of the shape manifest_shape requires, with its workspaces a list of strings whichever of
+    Bun's two forms it writes."""
+    try:
+        data = json.loads(text)
+    except ValueError as error:
+        return (None, f"{path}: it is no JSON this check can read ({error})")
+    wrong = manifest_shape(path, data)
+    if wrong is not None:
+        return (None, wrong)
+    workspaces = data.get("workspaces")
+    if isinstance(workspaces, dict):
+        data = {**data, "workspaces": workspaces["packages"]}
+    return (data, None)
+
+
 def flag_value(args, flag):
     """The last scalar flag value, as two words or `flag=value`, or None when absent.
     Go test and packages/envoy/scripts/database-skips-check.sh, which reads a target's
