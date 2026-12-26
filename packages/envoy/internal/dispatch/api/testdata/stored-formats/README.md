@@ -94,7 +94,6 @@ Each line gives the fixture, the tag, the tag's commit, the (manifest, renderer)
 
 `<fixture>/answers.json` holds the answers of that fixture's base commit to its document, and `TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase` (`stored_formats_test.go`) holds this build's answers to them.
 Every fixture, `f01` to `f29`, uses main at `23f5c102ef687575fd1c98affa63cd0531ace28e`.
-The test stores the three rows over the versions a server of its own writes, reads them through each read that serves or parses a stored version, and writes each id and time the server makes as a placeholder; it compares the status, body and headers other than `Dispatch-Caller` whole.
 `Dispatch-Caller` describes the current request's credential, not the stored format; `internal/dispatch/routes/caller_header_test.go` checks it against the same credential's identity read.
 The answers are recorded at unmodified `23f5c102ef687575fd1c98affa63cd0531ace28e`, from its `packages/envoy`, with `DISPATCH_TEST_DATABASE_URL` naming a database of its own: `go test -count=1 -run '^TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase$/^f[0-9]+$' ./internal/dispatch/api/ -update-stored-formats`.
 Every `<fixture>/answers.json` from that run is then copied back here.
