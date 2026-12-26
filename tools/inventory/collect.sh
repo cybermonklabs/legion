@@ -77,6 +77,17 @@ mkdir -p "$out/testlogs" "$out/lists" "$out/shard-lists" "$out/run-lists"
 
 note() { printf '%s\n' "$*" >> "$unknown"; }
 
+# A -test.run or -test.skip given here does not narrow the target's own filter: rules_go passes
+# the last one to the binary, so the run executes tests the public target leaves out. Such a run
+# is no reference, and the reader of this evidence is told so here as well as by the
+# configuration the observations carry.
+for argument in "${test_args[@]}"; do
+  case $argument in
+    -test.run=* | -test.skip=* | --test_filter=*)
+      note "the test argument $argument replaces the target's own filter, so this run executed another set of tests than the public target does: it is no reference" ;;
+  esac
+done
+
 noted() {
   local line
   while IFS= read -r line; do

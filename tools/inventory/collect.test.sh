@@ -371,6 +371,12 @@ check "bun: the unreadable bun scan is named" \
 check "bun: the Go listings are still written" \
   "$(test -s "$work/out-bun/lists/__demo_alpha_test.txt" && echo true || echo false)"
 
+collect filtered 2 --test-arg -test.skip=^TestTwo$ //demo:alpha_test //demo:beta_test
+check "filtered: the run says its test argument replaces the target's own filter" \
+  "$(contains "$(cat "$work/out-filtered/unknown.txt")" 'replaces the target.s own filter.*no reference')"
+check "filtered: a run with no such argument says nothing of the kind" \
+  "$(is "$(grep -c 'replaces the target' "$out/unknown.txt" || true)" 0)"
+
 rm -rf "$work/out-equals" "$STUB_TESTLOGS" "$STUB_BAZEL_LOG" "$STUB_INNER_LOG" "$STUB_CLI_LOG"
 equals_status=0
 STUB_FAULT=complete PATH=$stubs:$PATH \
