@@ -71,7 +71,7 @@ import {
   writePicture,
 } from "./dispatch-session-state";
 import { followedAsk, followNoticeText } from "./dispatch-subscribe";
-import { DISPATCH_WARNING_PREFIX } from "./dispatch-warning";
+import { DISPATCH_STATUS_PREFIX, DISPATCH_WARNING_PREFIX } from "./dispatch-warning";
 import { messageFor } from "./errors";
 import { nearestAncestorNamed } from "./process-ancestry";
 import { printable } from "./runner-log";
@@ -293,6 +293,28 @@ async function runProxyCommand(
     userAgent: io.userAgent,
     stderr: (text) => io.stderr(text),
   });
+}
+
+/** The HTTP status an error carries, where an answer came, else undefined.
+ *
+ * It reads the number rather than the class, because more than one class carries one: a refusal of
+ * Dispatch's own, and a listener's, which holds it under `details`. Only 4xx and 5xx count: a 2xx
+ * on an error of another kind, such as a body that did not parse, is not what a reader of a
+ * refusal needs.
+ */
+function answeredStatus(error: unknown): number | undefined {
+  const held = (value: unknown): unknown =>
+    typeof value === "object" && value !== null ? (value as { status?: unknown }).status : undefined;
+  const nested =
+    typeof error === "object" && error !== null
+      ? (error as { details?: unknown }).details
+      : undefined;
+  for (const found of [held(error), held(nested)]) {
+    if (typeof found === "number" && Number.isInteger(found) && found >= 400 && found <= 599) {
+      return found;
+    }
+  }
+  return undefined;
 }
 
 export async function runDispatchCli(
@@ -689,6 +711,10 @@ export async function runDispatchCli(
     code = result.refused === true ? REFUSED : OK;
   } catch (error) {
     text = (parentStatusConflictLines(error, tool, args) ?? [messageFor(error)]).join("\n");
+    // Here, where the status is known, and not at a later return: a refusal leaves this command
+    // by more than one path, and a reader needs the number from every one of them.
+    const answered = tool === "dispatch_api" ? answeredStatus(error) : undefined;
+    if (answered !== undefined) io.stderr(`${DISPATCH_STATUS_PREFIX}${answered}\n`);
     if (error instanceof DispatchWriteLandedError) {
       entry = { tool, details: { landed_without_answer: error.code } };
       code = OK;
