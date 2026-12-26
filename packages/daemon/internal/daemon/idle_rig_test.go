@@ -128,6 +128,7 @@ type idleRigOptions struct {
 	launchTools              func(*sandbox.Options)
 	wrapRuntime              func(*sandbox.Runtime) legionruntime.Runtime
 	ListenerEnv              []string
+	diagnostic               *projectMoveDiagnostic
 	BeforeBoot               func(*idleWakeRig)
 	Clock                    supervise.Clock
 	Parents                  map[string]string
@@ -226,13 +227,13 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 		cfg.Runtime.Kubernetes.SessionStore.Database,
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
 			return idleRigDialer{address: idleRigHostPort(t, pool)}, nil
-		})
+		}, options.diagnostic)
 	keys := make([]string, len(seeds))
 	for i := range seeds {
 		keys[i] = cfg.Project + "-" + strconv.Itoa(i+1)
 	}
 	if options.workspaces {
-		rig.work = newIdleRigWorkspaces(t, keys)
+		rig.work = newIdleRigWorkspaces(t, keys, options.diagnostic)
 		rig.agents.setWorkspaces(func(pod string) (idleRigWorkspaceAnswer, bool) {
 			for _, seeded := range rig.issues {
 				if seeded.key == pod {
@@ -299,6 +300,13 @@ func (r *idleWakeRig) serveCluster(cluster *issueSandboxAPI) {
 	cluster.onPodReady = func(pod, uid string, roles map[string]string) { r.podReady(cluster, pod, uid, roles) }
 	cluster.onPodGone = func(pod string) { r.podGone(cluster, pod) }
 	cluster.onSecret = r.pods.project
+	if r.options.diagnostic != nil {
+		cluster.onSecret = func(pod, slot string, data map[string][]byte) {
+			id := r.options.diagnostic.begin(projectMoveScope{Cluster: cluster.prefix, Pod: pod, Slot: slot}, "secret_projection")
+			defer r.options.diagnostic.end(id)
+			r.pods.project(pod, slot, data)
+		}
+	}
 	cluster.projectSecretsOnWrite = r.options.projectSecretsOnWrite
 	cluster.run(r.t)
 }
@@ -777,7 +785,12 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	r.built.address = address
 	r.built.mu.Unlock()
 	k := *r.cfg.Runtime.Kubernetes
-	opts, err := rigSandboxOptions(r.cfg, k, r.project, lookup(nil), slog.New(slog.NewJSONHandler(r.logs, nil)))
+	logs := r.options.diagnostic.stream(projectMoveScope{Pod: "runtime", Slot: "all"}, "runtime", r.logs)
+	var logOptions *slog.HandlerOptions
+	if r.options.diagnostic != nil {
+		logOptions = &slog.HandlerOptions{ReplaceAttr: projectMoveLogAttr}
+	}
+	opts, err := rigSandboxOptions(r.cfg, k, r.project, lookup(nil), slog.New(slog.NewJSONHandler(logs, logOptions)))
 	if err != nil {
 		return nil, fmt.Errorf("sandboxOptions: %w", err)
 	}

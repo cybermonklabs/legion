@@ -21,11 +21,12 @@ import (
 )
 
 type idleRigWorkspaces struct {
-	root      string
-	remote    string
-	repo      ghrepo.Repository
-	home      string
-	leakCheck string
+	root       string
+	remote     string
+	repo       ghrepo.Repository
+	home       string
+	leakCheck  string
+	diagnostic *projectMoveDiagnostic
 
 	mu   sync.Mutex
 	live map[string]idleRigWorkspace
@@ -35,7 +36,7 @@ type idleRigWorkspace struct {
 	cluster, dir string
 }
 
-func newIdleRigWorkspaces(t *testing.T, keys []string) *idleRigWorkspaces {
+func newIdleRigWorkspaces(t *testing.T, keys []string, diagnostic *projectMoveDiagnostic) *idleRigWorkspaces {
 	t.Helper()
 	repo, err := ghrepo.Parse("--repo", liveRepo)
 	if err != nil {
@@ -49,7 +50,7 @@ func newIdleRigWorkspaces(t *testing.T, keys []string) *idleRigWorkspaces {
 	root := t.TempDir()
 	w := &idleRigWorkspaces{root: root, remote: filepath.Join(root, "remote.git"), repo: repo,
 		home: filepath.Join(root, "home"), leakCheck: leakguardtest.Write(t, root, leakguardtest.Passes),
-		live: map[string]idleRigWorkspace{}}
+		live: map[string]idleRigWorkspace{}, diagnostic: diagnostic}
 	for _, dir := range []string{w.home, filepath.Join(root, "disks")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -60,7 +61,7 @@ func newIdleRigWorkspaces(t *testing.T, keys []string) *idleRigWorkspaces {
 		t.Setenv(key, value)
 	}
 	git := fixturegit.Runner{TB: t, Env: w.env()}
-	git.Run(root, fixturegit.InitBare(w.remote, "main")...)
+	diagnostic.fixtureRun(git, projectMoveScope{Pod: "fixture", Slot: "workspace"}, "git_init_bare", root, fixturegit.InitBare(w.remote, "main")...)
 	var stream strings.Builder
 	when := time.Now().Unix()
 	commit := func(ref, message, file, content string) {
@@ -82,7 +83,7 @@ func newIdleRigWorkspaces(t *testing.T, keys []string) *idleRigWorkspaces {
 	stream.WriteString("done\n")
 	importer := exec.CommandContext(t.Context(), "git", "fast-import", "--quiet", "--done")
 	importer.Dir, importer.Env, importer.Stdin = w.remote, w.env(), strings.NewReader(stream.String())
-	if out, err := importer.CombinedOutput(); err != nil {
+	if out, err := diagnostic.command(importer, projectMoveScope{Pod: "fixture", Slot: "workspace"}, "git_fast_import"); err != nil {
 		t.Fatalf("import the move's issue branches: %v\n%s", err, out)
 	}
 	return w
@@ -103,7 +104,7 @@ func (w *idleRigWorkspaces) provision(ctx context.Context, cluster, disk, pod, k
 	if err != nil {
 		return err
 	}
-	if err := w.readyDisk(ctx, ws.Dir, ws.Bookmark); err != nil {
+	if err := w.readyDisk(ctx, ws.Dir, ws.Bookmark, projectMoveScope{Cluster: cluster, Pod: pod, Slot: "workspace"}); err != nil {
 		return fmt.Errorf("provision %s's workspace on disk %s: %w", key, disk, err)
 	}
 	w.mu.Lock()
@@ -112,16 +113,16 @@ func (w *idleRigWorkspaces) provision(ctx context.Context, cluster, disk, pod, k
 	return nil
 }
 
-func (w *idleRigWorkspaces) readyDisk(ctx context.Context, dir, bookmark string) error {
+func (w *idleRigWorkspaces) readyDisk(ctx context.Context, dir, bookmark string, scope projectMoveScope) error {
 	kept, err := idleRigPathExists(dir)
 	if err != nil {
 		return err
 	}
 	if kept {
-		if err := w.run(ctx, dir, "jj", "workspace", "update-stale"); err != nil {
+		if err := w.run(ctx, scope, "jj_workspace_update_stale", dir, "jj", "workspace", "update-stale"); err != nil {
 			return err
 		}
-		return w.run(ctx, dir, "jj", "git", "fetch")
+		return w.run(ctx, scope, "jj_git_fetch", dir, "jj", "git", "fetch")
 	}
 	parent := filepath.Dir(dir)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
@@ -132,13 +133,13 @@ func (w *idleRigWorkspaces) readyDisk(ctx context.Context, dir, bookmark string)
 		return err
 	}
 	defer os.RemoveAll(checkout)
-	if err := w.run(ctx, parent, "git", "clone", "--branch", bookmark, "--", w.remote, checkout); err != nil {
+	if err := w.run(ctx, scope, "git_clone", parent, "git", "clone", "--branch", bookmark, "--", w.remote, checkout); err != nil {
 		return err
 	}
-	if err := w.run(ctx, checkout, "jj", "git", "init", "--colocate"); err != nil {
+	if err := w.run(ctx, scope, "jj_git_init", checkout, "jj", "git", "init", "--colocate"); err != nil {
 		return err
 	}
-	if err := w.run(ctx, checkout, "jj", "bookmark", "track", bookmark, "--remote", "origin"); err != nil {
+	if err := w.run(ctx, scope, "jj_bookmark_track", checkout, "jj", "bookmark", "track", bookmark, "--remote", "origin"); err != nil {
 		return err
 	}
 	return os.Rename(checkout, dir)
@@ -152,12 +153,12 @@ func idleRigPathExists(path string) (bool, error) {
 	return err == nil, err
 }
 
-func (w *idleRigWorkspaces) run(ctx context.Context, dir string, argv ...string) error {
+func (w *idleRigWorkspaces) run(ctx context.Context, scope projectMoveScope, stage, dir string, argv ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir, cmd.Env = dir, w.env()
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := w.diagnostic.command(cmd, scope, stage); err != nil {
 		return fmt.Errorf("%s: %v\n%s", strings.Join(argv, " "), err, out)
 	}
 	return nil
@@ -189,8 +190,23 @@ func (w *idleRigWorkspaces) dir(t *testing.T, pod string) string {
 
 func (w *idleRigWorkspaces) jj(t *testing.T, pod string, args ...string) string {
 	t.Helper()
-	dir := w.dir(t, pod)
-	return fixturegit.Runner{TB: t, Env: w.env()}.Run(dir, append([]string{"jj", "-R", dir}, args...)...)
+	live, ok := w.running(pod)
+	if !ok {
+		t.Fatalf("the pod %s runs no workspace", pod)
+	}
+	dir := live.dir
+	stage := "jj_workspace_command"
+	switch args[0] {
+	case "log":
+		stage = "jj_log"
+	case "git":
+		stage = "jj_git_import"
+	case "new":
+		stage = "jj_new"
+	}
+	return w.diagnostic.fixtureRun(fixturegit.Runner{TB: t, Env: w.env()},
+		projectMoveScope{Cluster: live.cluster, Pod: pod, Slot: "workspace"}, stage,
+		dir, append([]string{"jj", "-R", dir}, args...)...)
 }
 
 func (w *idleRigWorkspaces) leaveLocalTag(t *testing.T, pod, tag, base string) {
@@ -200,7 +216,9 @@ func (w *idleRigWorkspaces) leaveLocalTag(t *testing.T, pod, tag, base string) {
 		t.Fatalf("the pod %s runs no workspace", pod)
 	}
 	head := w.jj(t, pod, "log", "-r", "@-", "--no-graph", "-T", "commit_id")
-	fixturegit.Runner{TB: t, Env: w.env()}.Run(live.dir, "git", "tag", tag, head)
+	w.diagnostic.fixtureRun(fixturegit.Runner{TB: t, Env: w.env()},
+		projectMoveScope{Cluster: live.cluster, Pod: pod, Slot: "workspace"}, "git_tag",
+		live.dir, "git", "tag", tag, head)
 	w.jj(t, pod, "git", "import")
 	w.jj(t, pod, "new", base)
 	if tagged := w.jj(t, pod, "log", "-r", "(tags() ~ ::(working_copies() | bookmarks() | remote_bookmarks() | remote_tags())) & commit_id("+head+")", "--no-graph", "-T", "commit_id"); tagged != head {
@@ -217,7 +235,7 @@ func (w *idleRigWorkspaces) work(ctx context.Context, pod string, commits []stri
 		if err := os.WriteFile(filepath.Join(live.dir, name), []byte("The work "+name+" holds.\n"), 0o644); err != nil {
 			return err
 		}
-		if err := w.run(ctx, live.dir, "jj", "commit", "-m", name); err != nil {
+		if err := w.run(ctx, projectMoveScope{Cluster: live.cluster, Pod: pod, Slot: "workspace"}, "jj_commit", live.dir, "jj", "commit", "-m", name); err != nil {
 			return err
 		}
 	}

@@ -45,7 +45,8 @@ type idleRigPods struct {
 	dirRoot string
 	dirNext int
 
-	workspace string
+	workspace  string
+	diagnostic *projectMoveDiagnostic
 }
 
 type idleRigPodProcesses struct {
@@ -64,8 +65,12 @@ func (processes *idleRigPodProcesses) run(f func(ctx context.Context)) {
 	}()
 }
 
-func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect string, microVM, ok bool), session ompsessions.Database, dial func(ctx context.Context, signer sessionproxy.Signer) (sessionproxy.Dialer, error)) *idleRigPods {
+func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect string, microVM, ok bool), session ompsessions.Database, dial func(ctx context.Context, signer sessionproxy.Signer) (sessionproxy.Dialer, error), diagnostics ...*projectMoveDiagnostic) *idleRigPods {
 	t.Helper()
+	var diagnostic *projectMoveDiagnostic
+	if len(diagnostics) > 0 {
+		diagnostic = diagnostics[0]
+	}
 	root := testtmp.Dir(t, filepath.Join("999", shimwire.GenerationDir(999), ompsessions.SocketName))
 	located, err := workspace.Location(t.TempDir(), ghrepo.MustParse("acme/widgets"), "legion-208")
 	if err != nil {
@@ -78,12 +83,12 @@ func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect strin
 	}
 	jj := fixturegit.Isolated(t, t.TempDir())
 	jj.Ctx = testwait.Context(t)
-	jj.Run(filepath.Dir(located.Clone), fixturegit.JJInit(located.Clone, false)...)
-	jj.Run(located.Clone, "jj", "workspace", "add", located.Dir, "--name", "legion-208", "-R", located.Clone)
+	diagnostic.fixtureRun(jj, projectMoveScope{Pod: "fixture", Slot: "launcher_workspace"}, "jj_git_init", filepath.Dir(located.Clone), fixturegit.JJInit(located.Clone, false)...)
+	diagnostic.fixtureRun(jj, projectMoveScope{Pod: "fixture", Slot: "launcher_workspace"}, "jj_workspace_add", located.Clone, "jj", "workspace", "add", located.Dir, "--name", "legion-208", "-R", located.Clone)
 	p := &idleRigPods{t: t, launch: launch, session: session, dial: dial,
 		running: map[string]*idleRigPodProcesses{}, stopping: map[string]bool{}, logs: &syncBuffer{}, started: map[string]int{},
 		ghDirs:  map[string]map[string]string{},
-		dirRoot: root, workspace: located.Dir}
+		dirRoot: root, workspace: located.Dir, diagnostic: diagnostic}
 	p.stopped = map[string]int{}
 	t.Cleanup(p.stopAll)
 	return p
@@ -108,11 +113,15 @@ func (p *idleRigPods) podReady(cluster, pod, podUID string, roles map[string]str
 	processes := &idleRigPodProcesses{connect: connect, ctx: ctx, cancel: cancel}
 	p.running[key] = processes
 	p.started[pod]++
+	logs := p.diagnostic.stream(projectMoveScope{Cluster: cluster, Pod: pod, Slot: "workspace", PodUID: podUID}, "fixture", p.logs)
 	processes.run(func(ctx context.Context) {
 		if prepare != nil {
-			if err := prepare(ctx); err != nil {
+			id := p.diagnostic.begin(projectMoveScope{Cluster: cluster, Pod: pod, Slot: "workspace", PodUID: podUID}, "pod_prepare")
+			err := prepare(ctx)
+			p.diagnostic.end(id)
+			if err != nil {
 				if ctx.Err() == nil {
-					fmt.Fprintf(p.logs, "pod %s: its init containers failed, so no launcher of it starts: %v\n", key, err)
+					fmt.Fprintf(logs, "pod %s: its init containers failed, so no launcher of it starts: %v\n", key, err)
 				}
 				return
 			}
@@ -130,14 +139,18 @@ func (p *idleRigPods) podReady(cluster, pod, podUID string, roles map[string]str
 			}
 			processes.dirs = append(processes.dirs, dir)
 			record(role, dir, processes)
+			scope := projectMoveScope{Cluster: cluster, Pod: pod, Slot: role, PodUID: podUID}
+			output := p.diagnostic.stream(scope, "stdout_stderr", p.logs, token)
 			cfg := launcher.Config{
 				Connect: connect, MicroVM: microVM, Token: token, Sandbox: pod, Role: role, PodUID: podUID, PrivateDir: dir,
-				Stdout: p.logs, Stderr: p.logs, StopGrace: 10 * time.Second,
+				Stdout: output, Stderr: output, StopGrace: 10 * time.Second,
 				SessionDatabase: p.session, SessionDialer: p.dial, Workspace: p.workspace, GHDir: gh,
 			}
 			processes.run(func(ctx context.Context) {
+				id := p.diagnostic.begin(scope, "launcher_run")
+				defer p.diagnostic.end(id)
 				if err := launcher.Run(ctx, cfg); err != nil && ctx.Err() == nil {
-					fmt.Fprintf(p.logs, "launcher %s/%s: %v\n", pod, role, err)
+					fmt.Fprintf(output, "launcher %s/%s: %v\n", pod, role, err)
 				}
 			})
 		}

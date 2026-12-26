@@ -72,6 +72,9 @@ func (c moveWakeClock) At(at time.Time, f func()) supervise.Cancel {
 func newProjectMove(t *testing.T) *projectMove {
 	t.Helper()
 	setupBegan := time.Now()
+	diagnostic := newProjectMoveDiagnostic(t)
+	stopDiagnostic := diagnostic.pending(t)
+	defer stopDiagnostic()
 	implementer := []claim.Role{claim.RoleImplementer}
 	boundClock := clocktest.New(time.Now())
 	var deliveryReady atomic.Pointer[claim.Token]
@@ -79,7 +82,7 @@ func newProjectMove(t *testing.T) *projectMove {
 		holdAPIPort: true, Clock: supervise.RealClock{}, workspaces: true, secondCluster: true,
 		podLoadSettle: idleRigFastPodLoadSettle, noWakeJitter: true, outboxSweep: movePoll,
 		projectSecretsOnWrite: true, seededLaunchersOnly: true,
-		unpacedKubeRequests: true,
+		unpacedKubeRequests: true, diagnostic: diagnostic,
 		releaseTiming: projectReleaseTiming{
 			boundClock: boundClock,
 			poll:       movePoll,
@@ -117,6 +120,7 @@ func newProjectMove(t *testing.T) *projectMove {
 		return issue.heldBack != nil
 	})...)
 	m.awaitController(t)
+	stopDiagnostic()
 	t.Logf("initial role readiness: %s", time.Since(setupBegan))
 
 	m.leaveWork(t, "first")
