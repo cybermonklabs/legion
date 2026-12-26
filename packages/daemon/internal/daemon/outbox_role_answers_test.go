@@ -255,6 +255,7 @@ var notRolePublishers = map[record.OutboxKind]string{
 	record.OutboxKindStateBoot:                stateEventsPublishNoRoleMessage,
 	record.OutboxKindForwardMergeRead:         "reads Dispatch's answer to a forward merge and records it as a fact; it starts no turn and publishes nothing",
 	record.OutboxKindWaitDue:                  "hands a worker the task of its declared wait's time, or wakes its released pod for it, through the workflow and the claim's machine (waitDue); it publishes nothing to the listener",
+	record.OutboxKindGoalCheckDue:             "applies the root's goal-check timer as a fact and arms its next check (goalCheckDue); the role message it queues is a notice row of its own",
 	record.OutboxKindAgentMessage:             "is a message for an agent whose claim the daemon released, and no executor publishes it (run has no case for it)",
 	record.OutboxKindCoreOutage:               "opens or closes the project's outage issue through Dispatch's outage route (coreOutage); it publishes nothing to the listener",
 	record.OutboxKindCorePoint:                "applies one point of an obligation in the workflow core's runner (corePoint); a notice the point queues is a notice or controller_notice row of its own",
