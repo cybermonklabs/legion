@@ -401,9 +401,13 @@ func (s *Store) Migrate(t testing.TB) []int {
 
 func (s *Store) MigrateSchema(t testing.TB) []int {
 	t.Helper()
+	started := time.Now()
 	applied, err := telemetry.Migrate(t.Context(), s.Client(Schema), func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
 	if err != nil {
 		t.Fatalf("apply the event store's migrations: %v", err)
+	}
+	if os.Getenv("TASK42_PHASES") == "1" {
+		fmt.Fprintf(os.Stderr, "TASK42_MIGRATIONS case=%s applied=%d elapsed=%s\n", t.Name(), len(applied), time.Since(started))
 	}
 	return applied
 }
