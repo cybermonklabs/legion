@@ -336,7 +336,11 @@ func TestAHeldReleaseWhoseCommitOutcomeIsUnknownReleasesOnceTheStoreAnswers(t *t
 	if !admission.Held() {
 		t.Fatal("Held() = false after the reconcile read a record behind Dispatch, want it held")
 	}
-	seedFixtureOrder(t, direct, "CAPTURE", "LEGION-HELD", "LEGION-NEXT")
+	if _, err := intake.ApplyFact(context.Background(), direct, "dispatch", "order:CAPTURE:1",
+		intake.RankOrder{Project: "CAPTURE", Seq: 1, Revision: 1, Keys: []string{"LEGION-HELD", "LEGION-NEXT"}},
+		engine, admission); err != nil {
+		t.Fatalf("publish the committed order the two roots wait in: %v", err)
+	}
 
 	const id = "dispatch-position:CAPTURE:test-boot:1:1000:0:true"
 	idle := intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: true}
