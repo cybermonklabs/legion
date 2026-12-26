@@ -16,7 +16,7 @@ The operator copies issues from a dev box.
 
 ## The copy scope
 
-Pass an approved JSON scope file to `serve.sh copy`.
+Pass a JSON scope file to `serve.sh copy` for synthetic fixtures.
 `public_projects` lists the projects the copy may read, and `issues` lists the exact issue keys.
 The included `scope.json` starts with empty lists.
 This example uses an invented project and issue.
@@ -27,6 +27,12 @@ This example uses an invented project and issue.
   "issues": ["EXAMPLE-1"]
 }
 ```
+
+For production data, use the [scope-aware preview recipe](dispatch://INFRA-1196/artifact/preview-recipe-md@v44).
+The designated owner must approve the exact manifest digest, source issues and categories,
+repeat limit, and any synthetic placeholder bounds in a direct Dispatch answer.
+During a copy, the recipe checks that answer before it reads issue content.
+The local JSON scope limits `serve.sh copy`, which cannot validate the owner's answer.
 
 For each issue in scope the loader copies its spec and Verification document at their newest text, asks with answers and resolutions, comments with replies and resolutions, messages, and results recorded on its checks.
 It links the parent if the scope also names that parent.
@@ -92,7 +98,7 @@ server answers only its own `Host`, `127.0.0.1:8766`, so any other local port is
   Get each value from the installation's Tailscale identity configuration.
   Client IDs may contain letters, digits, underscores and hyphens.
 
-- A signed-in `dispatch` command, `bun`, and the approved scope file for `copy`.
+- A signed-in `dispatch` command, `bun`, and the synthetic scope file for `copy`.
 
 ## Run it
 
@@ -107,7 +113,7 @@ export PREVIEW_TAILSCALE_CLIENT_IDS='{"https://worker-a.issuer.example":"example
 ./serve.sh serve build.json
 # The PREVIEW-POD line names the pod and its worker's context.
 kubectl --context <ctx> -n builds port-forward pod/<pod> 8766:8766 &
-./serve.sh copy http://127.0.0.1:8766/ /path/to/approved-scope.json
+./serve.sh copy http://127.0.0.1:8766/ /path/to/synthetic-scope.json
 ./serve.sh finish <job>
 ```
 
