@@ -109,7 +109,7 @@ func repoValueSQL(c copyRepoColumn, fold bool) (set, changed string, ok bool) {
 	case c.category != "S" && c.typ != "json" && c.typ != "jsonb" && c.typ != "bytea":
 		return "", "", false
 	case c.array:
-		set = fmt.Sprintf("array(select %s from unnest(%s) with ordinality u(x, o) order by o)::%s[]", elem("x"), col, quoteIdent(c.typ))
+		set = fmt.Sprintf("case when %[1]s is null then null else array(select %[2]s from unnest(%[1]s) with ordinality u(x, o) order by o)::%[3]s[] end", col, elem("x"), quoteIdent(c.typ))
 		held = fmt.Sprintf("exists (select 1 from unnest(%s) x where %s like any($1::text[]))", col, text("x"))
 		before, after = col+"::text", set+"::text"
 	default:
