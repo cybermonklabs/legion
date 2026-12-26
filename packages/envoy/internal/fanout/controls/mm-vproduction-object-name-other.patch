@@ -1,0 +1,15 @@
+Control mm-vproduction-object-name-other of marks-v-production (1): a report whose marks_on_object.name is not the --marks-on-object input (its gs:// scheme cut).
+It must fail TestTheTurnOnReadCommandPrintsOneReportAndExits, then TestMarksVProduction1:
+  GOWORK=off go -C packages/envoy/infra test -count=1 -parallel 1 -run '^TestTheTurnOnReadCommandPrintsOneReportAndExits$' ./fanoutcmd/
+
+--- a/packages/envoy/internal/fanout/turnon/judge.go
++++ b/packages/envoy/internal/fanout/turnon/judge.go
+@@ -89,7 +89,7 @@
+ 		AppliedCommit: r.Inputs.AppliedCommit,
+ 		Owners:        r.Inputs.Owners.Expected(),
+ 		Checks:        j.checks,
+-		MarksOnObject: ObjectReport{Name: r.Inputs.MarksOnObject, State: r.Object},
++		MarksOnObject: ObjectReport{Name: strings.TrimPrefix(r.Inputs.MarksOnObject, "gs://"), State: r.Object},
+ 	}
+ }
+ 

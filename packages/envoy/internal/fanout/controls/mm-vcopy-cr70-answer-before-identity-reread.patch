@@ -1,0 +1,20 @@
+Control mm-vcopy-cr70-answer-before-identity-reread of marks-v-copy (15), CR70: a record read that
+counts under the adapter's cached identity, with no read of envoy_session_marks' identity after it,
+so right after a repair an end is answered, and a mark decided, from the repaired bucket under the old gate.
+It must fail TestTheGateOpeningReadsTheEndsAgainAgainstARecordTheRepairLostEndRightAfter (and its MarkRightAfter sibling), then TestMarksVCopy15CR70:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestTheGateOpeningReadsTheEndsAgainAgainstARecordTheRepairLost(EndRightAfter|MarkRightAfter)$' ./internal/fanout/scan/
+--- a/packages/envoy/internal/fanout/store/marks.go
++++ b/packages/envoy/internal/fanout/store/marks.go
+@@ -248,11 +248,7 @@ func (m *Marks) Record(ctx context.Context, sid string) (Record, error) {
+ 	if hook := m.cfg.Hooks.AfterRecordRead; hook != nil {
+ 		hook(sid)
+ 	}
+-	identity, err := m.confirmOpened(ctx, client)
+-	if err != nil {
+-		return Record{}, fmt.Errorf("store: read %s: %w", key, err)
+-	}
+-	record := Record{StreamID: identity}
++	record := Record{StreamID: m.Identity().Marks}
+ 	if found && !marker(msg) {
+ 		record.Found, record.Value, record.Revision = true, msg.Data, msg.Sequence
+ 	}

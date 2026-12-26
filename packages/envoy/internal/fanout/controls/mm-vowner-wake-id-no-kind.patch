@@ -1,0 +1,18 @@
+Control mm-vowner-wake-id-no-kind of marks-v-owner (11): the re-store's Nats-Msg-Id built with the
+copy wake's id word, marked_mail, in place of marked_mail_rewake, so a re-store in interval i and a
+copy wake whose lowest unhandled record is i, of one session, lane and P, share one id, and
+ENVOY_NOTIFICATIONS' duplicate window drops the later.
+It must fail TestARestoreAndACopyWakeOfOneIndexGetDifferentIDs:
+  go -C packages/envoy test -parallel 1 -count=1 -run '^TestARestoreAndACopyWakeOfOneIndexGetDifferentIDs$' ./internal/fanout/marks/
+
+--- a/packages/envoy/internal/fanout/marks/ids.go
++++ b/packages/envoy/internal/fanout/marks/ids.go
+@@ -64,7 +64,7 @@
+ // and that interval, so a repeat within one interval collapses and each interval is fresh, under its
+ // own id word, so no copy wake whose lowest record equals the interval's index shares it.
+ func RewakeID(key []byte, sid, lane string, p uint64, interval int64) string {
+-	return native.LaneMsgID(key, native.LaneKindMarkedMailRewake, sid, lane, decimal(p), strconv.FormatInt(interval, 10))
++	return native.LaneMsgID(key, native.LaneKindMarkedMail, sid, lane, decimal(p), strconv.FormatInt(interval, 10))
+ }
+ 
+ // RestoreWakeID is the Nats-Msg-Id of the restore wake on owner's lane for bucket's new identity.

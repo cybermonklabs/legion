@@ -2,7 +2,7 @@ Control mm-vlongstop-restart-resets of marks-v-long-stop (second and ninth): an 
 frontier from its checkpoint record, so a restart or takeover during a hold sets a new, later one.
 It must fail TestTheEndsFrontierSurvivesARestartAndATakeover, then TestMarksVLongStop2 and
 TestMarksVLongStop9Restarts:
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -run '^TestTheEndsFrontierSurvivesARestartAndATakeover$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -run '^TestTheEndsFrontierSurvivesARestartAndATakeover' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_frontier.go
 +++ b/packages/envoy/internal/fanout/scan/marks_frontier.go

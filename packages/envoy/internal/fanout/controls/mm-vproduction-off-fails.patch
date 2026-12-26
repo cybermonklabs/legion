@@ -1,0 +1,18 @@
+Control mm-vproduction-off-fails of marks-v-production (1): a read that fails while the controller's state is off.
+It must fail TestJudgePassesAnOffStackWithNoOwners, then TestMarksVProduction1:
+  go -C packages/envoy test -count=1 -parallel 1 -run '^TestJudgePassesAnOffStackWithNoOwners$' ./internal/fanout/turnon/
+
+--- a/packages/envoy/internal/fanout/turnon/judge.go
++++ b/packages/envoy/internal/fanout/turnon/judge.go
+@@ -503,6 +503,11 @@
+ // gives, on the cluster its entry names.
+ func (j *judge) owners() {
+ 	key := j.r.Inputs.OwnerServesLabel
++	for _, named := range j.r.Inputs.Owners {
++		if !named.On {
++			j.check("owner."+named.Key, []string{"the owner's state is off"})
++		}
++	}
+ 	for _, owner := range j.r.Inputs.Owners.Expected() {
+ 		name := "owner." + owner.Key
+ 		i := slices.IndexFunc(j.r.Owners, func(o OwnerReading) bool { return o.Owner == owner })

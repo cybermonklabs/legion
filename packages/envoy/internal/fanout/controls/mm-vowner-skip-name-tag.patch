@@ -1,0 +1,24 @@
+Control mm-vowner-skip-name-tag of marks-v-owner (7) and (8): a CheckMoveBackSender that checks acc, user, svc and the block's keys but not name_tag, so a daemon entry's request, whose user equals its own name_tag, passes.
+It must fail TestCheckMoveBackSenderVectors and then TestMarksVOwner7:
+  go -C packages/envoy test -parallel 1 -count=1 -run '^TestCheckMoveBackSenderVectors$' ./listenerwire/
+  packages/envoy/internal/fanout/markcheck/remote-case.sh Owner7   (TestMarksVOwner7, on the remote route at a control commit)
+
+--- a/packages/envoy/listenerwire/moveback_sender.go
++++ b/packages/envoy/listenerwire/moveback_sender.go
+@@ -5,7 +5,6 @@
+ 	"errors"
+ 	"fmt"
+ 	"net/textproto"
+-	"strings"
+ )
+ 
+ // moveBackRequestInfo is the header nats-server appends to the end of a request's header block
+@@ -53,7 +52,7 @@
+ 	if err := json.Unmarshal([]byte(values[0]), &info); err != nil {
+ 		return fmt.Errorf("listenerwire: the %s of a move-back request does not decode: %w", moveBackRequestInfo, err)
+ 	}
+-	if info.Account != moveBackAccount || !strings.HasPrefix(info.NameTag, moveBackNameTagPrefix) || info.User != info.NameTag || info.Service != "" {
++	if info.Account != moveBackAccount || info.User != info.NameTag || info.Service != "" {
+ 		return errors.New("listenerwire: a move-back request's sender is not the operator entry of BROKER_NATS_SERVICES")
+ 	}
+ 	return nil

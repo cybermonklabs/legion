@@ -71,7 +71,7 @@ func TestAWrittenBackCreateEndedByItsOwnersEnd(t *testing.T) {
 		w.owned(t, sid, ctxN(1), 1)
 		first, _ := w.startOwner(t, "fanout-a", 0)
 		filler := w.fillMarks(t)
-		id, _ := w.mark(t, sid, 1, 1)
+		id, p := w.mark(t, sid, 1, 1)
 		if answer := w.awaitAnswer(t, sid, id); answer.Refused == nil || answer.Refused.Reason != native.MarkRefusalFull {
 			t.Fatalf("the create over a full bucket is answered %+v, want refused: full", answer)
 		}
@@ -79,6 +79,9 @@ func TestAWrittenBackCreateEndedByItsOwnersEnd(t *testing.T) {
 			t.Fatalf("after the refusal the copy is %+v, want the create's copy key purged", c)
 		}
 		w.freeMarks(t, filler)
+		// Past the checkpoint the next owner does not decide the refused create again, which would
+		// race the ends step for the written-back view and settle it by its own put.
+		w.awaitCheckpoint(t, 0, p)
 		first.stop()
 		retry := w.plantDeposed(t, sid, 1, 1)
 		w.putOwnerEnd(t, sid, native.MarkEndCaseA, 1, 1)

@@ -167,7 +167,7 @@ func (s *Service) retentionDue(at, accountedAt time.Time) bool {
 	if accountedAt.IsZero() {
 		return true
 	}
-	return !at.Add(s.settings.ReadBound).Before(accountedAt.Add(s.retentionTTL - 2*s.clockSkew))
+	return !at.Add(s.settings.ReadBound).Before(accountedAt.Add(s.retentionTTL - 2*s.retentionSkew))
 }
 
 // read reads for queued to a captured tail and sends each item in its view as a frame
