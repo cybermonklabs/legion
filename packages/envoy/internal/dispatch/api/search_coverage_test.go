@@ -14,18 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func fillCoverageCounts(t testing.TB, database *store.Store) {
-	t.Helper()
-	if err := embedqueue.FillCoverage(context.Background(), database); err != nil {
-		t.Fatalf("fill the search coverage counts: %v", err)
-	}
-}
 
 func searchCoverageResponse(t *testing.T, handler http.Handler) model.SearchCoverage {
 	t.Helper()
@@ -85,7 +77,6 @@ func TestSearchCoverageCountsItemsWithNoRowAsLacking(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	seedSearchCorpus(t, handler)
 	windowOwedOwners(t, deps)
-	fillCoverageCounts(t, database)
 	if _, err := database.Pool.Exec(context.Background(), "delete from embeddings where kind = 'issue'"); err != nil {
 		t.Fatalf("delete the issue's row: %v", err)
 	}
@@ -115,7 +106,6 @@ func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	corpus := seedSearchCorpus(t, handler)
 	windowOwedOwners(t, deps)
-	fillCoverageCounts(t, database)
 	processAllPending(t, database, embedder)
 
 	drained := searchCoverageResponse(t, handler)
@@ -162,10 +152,9 @@ func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 // embedded.
 func TestSearchCoverageWithNoEmbedderNamesNoIdentity(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	handler, _, deps := newTestServer(t, testServerOptions{})
 	seedSearchCorpus(t, handler)
 	windowOwedOwners(t, deps)
-	fillCoverageCounts(t, database)
 
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/search/coverage", nil, "alice")
 	if !bytes.HasPrefix(response.Body.Bytes(), []byte(`{"identity":null,"place":null,"model":null,`)) {
@@ -183,15 +172,13 @@ func TestSearchCoverageWithNoEmbedderNamesNoIdentity(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestSearchCoverageAuthentication(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
-	fillCoverageCounts(t, database)
+	handler, _, _ := newTestServer(t, testServerOptions{})
 
 	if agent := agentRequest(t, handler, http.MethodGet, "/api/v1/search/coverage", nil, "agent-token"); agent.Code != http.StatusOK {
 		t.Fatalf("agent coverage: status=%d body=%s", agent.Code, agent.Body.String())
 	}
 
 	cookieDatabase := storetest.Open(t)
-	fillCoverageCounts(t, cookieDatabase)
 	_, _, _, cookieRequest, _ := newCookieServerOn(t, cookieDatabase, 0)
 	if cookie := cookieRequest(http.MethodGet, "/api/v1/search/coverage", nil); cookie.Code != http.StatusOK {
 		t.Fatalf("cookie coverage: status=%d body=%s", cookie.Code, cookie.Body.String())
@@ -215,11 +202,11 @@ func TestSearchCoverageAuthentication(t *testing.T) {
 
 // The route answers a coverage read Postgres ended at its bound 503 SEARCH_COVERAGE_TIMEOUT,
 // naming that bound, and frees what it held: the pool's connection is back and the statement no
-// longer runs in the database. The counts are filled first, so the route reads them; the bound is
-// shortened to 100 ms (embedqueue.ShortenCoverageBoundForTest), and search_coverage_counts, the
-// base rows the read sums, is locked in another connection, so the read waits however fast it
-// would run, and the bound is what ends it: the answer's code, which the route gives a statement
-// Postgres ended at its statement_timeout alone, says so.
+// longer runs in the database. The bound is shortened to 100 ms
+// (embedqueue.ShortenCoverageBoundForTest), and search_coverage_counts, the base rows the read
+// sums, is locked in another connection, so the read waits however fast it would run, and the
+// bound is what ends it: the answer's code, which the route gives a statement Postgres ended at
+// its statement_timeout alone, says so.
 //
 // The freed state is read from pg_stat_activity: the backends of this test's database that
 // another backend blocks (pg_blocking_pids), but for the reader's own. The lock's holder, idle in
@@ -234,7 +221,6 @@ func TestSearchCoverageAuthentication(t *testing.T) {
 func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
 	ctx := context.Background()
-	fillCoverageCounts(t, database)
 	const bound = 100 * time.Millisecond
 	testcleanup.Add(t, embedqueue.ShortenCoverageBoundForTest(bound))
 	holdLock(t, database, "lock table search_coverage_counts in access exclusive mode")

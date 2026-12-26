@@ -29,14 +29,10 @@ const (
 	appendCostBusiestRate    = 5
 	appendCostBusiestSpan    = 60 * time.Second
 	appendCostSlow           = 100 * time.Millisecond
-	appendCostFills          = 5
 )
 
-// If this test fails because it is brittle, delete it.
-// If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // it times appends against each other in wall-clock time, which the parallel tests' load on the same server would stretch unevenly.
-func TestAnAppendWaitsAtMostOneFillBatchWithThePairStored(t *testing.T) {
+func TestTheStoredPairTriggerKeepsEachAppendAndPrintsItsCost(t *testing.T) {
 	if os.Getenv(appendCostEnv) != "1" {
 		t.Skipf("set %s=1 to run the append-cost measurement, minutes of wall clock", appendCostEnv)
 	}
@@ -78,38 +74,10 @@ func TestAnAppendWaitsAtMostOneFillBatchWithThePairStored(t *testing.T) {
 	concurrentArms(t, database, appends, "concurrent", appendCostRate, appendCostSpan)
 	concurrentArms(t, database, appends, "concurrent5", appendCostBusiestRate, appendCostBusiestSpan)
 
-	during := map[bool][]time.Duration{}
-	var batches []time.Duration
-	for fill := range appendCostFills {
-		for _, with := range alternateArms(fill) {
-			setPairTrigger(t, database, with)
-			took, fillBatches := appendDuringFieldsFill(t, database, appends)
-			during[with] = append(during[with], took...)
-			if with {
-				batches = append(batches, fillBatches...)
-			}
-		}
-	}
-	printAppendCostPair("during-fill", "", during)
-	var total time.Duration
-	for _, batch := range batches {
-		total += batch
-	}
-	longest := slices.Max(batches)
-	waited := slices.Max(during[true]) - slices.Max(during[false])
-	fmt.Printf("append-cost: the %d fills of the fields with the trigger ran %d batches of at most %d issues, mean %.2f ms, longest %.2f ms; "+
-		"an append's longest wait for a batch (longest during-fill-with %.2f ms less longest during-fill-without %.2f ms) %.2f ms\n",
-		appendCostFills, len(batches), store.PriorityMembersBatch, readMilliseconds(total/time.Duration(len(batches))), readMilliseconds(longest),
-		readMilliseconds(slices.Max(during[true])), readMilliseconds(slices.Max(during[false])), readMilliseconds(waited))
-	if waited > longest {
-		t.Errorf("an append waited %.2f ms for the fill of the fields, longer than its longest batch, %.2f ms: it waited for more than one batch",
-			readMilliseconds(waited), readMilliseconds(longest))
-	}
-
 	census := readCorpusCensusOf(t, database)
-	if census.storedDiffering != 0 || census.fieldsDiffering != 0 || !census.fieldsFilled {
-		t.Errorf("after the appends and the fills, %d pairs are held otherwise than the walk and %d rows store values that are not their issue's, and the fill of the fields reads done %t; want 0, 0 and true",
-			census.storedDiffering, census.fieldsDiffering, census.fieldsFilled)
+	if census.storedDiffering != 0 || census.fieldsDiffering != 0 {
+		t.Errorf("after the appends, %d pairs are held otherwise than the walk and %d rows store values that are not their issue's; want 0 and 0",
+			census.storedDiffering, census.fieldsDiffering)
 	}
 }
 
@@ -171,56 +139,6 @@ func (c *appendCostClients) atRate(t *testing.T, rate int, more func(time.Durati
 		t.Fatal("no append was made")
 	}
 	return took
-}
-
-func appendDuringFieldsFill(t *testing.T, database *store.Store, appends *appendCostClients) (took, batches []time.Duration) {
-	t.Helper()
-	ctx := context.Background()
-	resetFieldsFill(t, database)
-	var fillErr error
-	filled := make(chan struct{})
-	began := time.Now()
-	go func() {
-		_, fillErr = database.FillPriorityMembersFields(ctx)
-		close(filled)
-	}()
-	moves := make(chan []time.Time, 1)
-	go func() {
-		at := []time.Time{began}
-		last := ""
-		for {
-			select {
-			case <-filled:
-				moves <- at
-				return
-			default:
-			}
-			var cursor string
-			if err := database.Pool.QueryRow(ctx, `select cursor from priority_members_fields_fill`).Scan(&cursor); err == nil && cursor != last {
-				last = cursor
-				at = append(at, time.Now())
-			}
-			time.Sleep(time.Millisecond)
-		}
-	}()
-	took = appends.atRate(t, appendCostRate, func(time.Duration) bool {
-		select {
-		case <-filled:
-			return false
-		default:
-			return true
-		}
-	})
-	<-filled
-	ended := time.Now()
-	if fillErr != nil {
-		t.Fatalf("the fill of the fields while appends went on: %v", fillErr)
-	}
-	at := append(<-moves, ended)
-	for i := 1; i < len(at); i++ {
-		batches = append(batches, at[i].Sub(at[i-1]))
-	}
-	return took, batches
 }
 
 func concurrentArms(t *testing.T, database *store.Store, appends *appendCostClients, kind string, rate int, span time.Duration) {

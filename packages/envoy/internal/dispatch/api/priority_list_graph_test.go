@@ -260,8 +260,6 @@ func writeListGraph(ctx context.Context, t *testing.T, database *store.Store) er
 			values ('alice', 'PRD01-5', true), ('alice', 'PRD01-6', false), ('bob', 'PRD01-6', true), ('alice', 'PRD03-2', true)`,
 		`insert into issue_links (issue_key, kind, target_key) values ('PRD01-6', 'blocked_by', 'PRD01-5')`,
 		`update issues set claimed_by = '{"kind":"user","id":"bob"}'::jsonb, claimed_at = updated_at where key = 'PRD01-6'`,
-		`update priority_members_fields_fill set done = true`,
-		`update priority_members_order_fill set done = true`,
 	} {
 		if _, err := database.Pool.Exec(ctx, query); err != nil {
 			return err

@@ -204,10 +204,8 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		related("relatedKeywordExcluding", relatedKeywordExcludingQuery, "OPEN", false, true),
 		related("relatedMeaning", relatedMeaningQuery, "", true, false),
 		related("relatedMeaningScoped", relatedMeaningScopedQuery, "OPEN", true, false),
-		related("relatedMeaningJoined", relatedMeaningJoinedQuery, "OPEN", true, false),
 		related("relatedMeaningExcluding", relatedMeaningExcludingQuery, "", true, true),
 		related("relatedMeaningScopedExcluding", relatedMeaningScopedExcludingQuery, "OPEN", true, true),
-		related("relatedMeaningJoinedExcluding", relatedMeaningJoinedExcludingQuery, "OPEN", true, true),
 		planCorpusStatement{name: "relatedOtherProjects", sql: relatedOtherProjectsSQL, arguments: relatedOtherProjectsArguments(queryVector(), "OPEN", identity, viewer)},
 	)
 	for _, ranked := range []bool{false, true} {

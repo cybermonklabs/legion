@@ -24,7 +24,7 @@ func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 		`embedding = $3::vector, model = $4, embedded_at = now(),
 		 embedded_hash = encode(sha256(convert_to(issue_embedding_text($5, $6), 'UTF8')), 'hex')`,
 		embed.Literal(oneVector()), configuredIdentity, title, spec)
-	fillCounts(t, database)
+	recountCounts(t, database)
 	requireMainsAnswer(t, database, "before the writes")
 
 	requireWrite := func(what string, err error) {

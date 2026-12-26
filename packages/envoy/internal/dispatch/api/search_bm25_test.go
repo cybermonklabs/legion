@@ -124,22 +124,6 @@ func TestEachKindKeepsItsBestMatchesBesideAnotherKindsBetterOnes(t *testing.T) {
 	}
 }
 
-func TestASearchOfThePresentRefusesWhenTheFillHasNoRecord(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	createInteractionIssue(t, handler, "RGONE", "Orrery calibration", "")
-	if _, err := database.Pool.Exec(context.Background(), "delete from search_items_fill"); err != nil {
-		t.Fatal(err)
-	}
-	query := url.Values{"q": {"orrery"}, "project": {"RGONE"}, "keywords_only": {"true"}}.Encode()
-	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
-		response := searchRequestOn(t, handler, path, query)
-		if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "SEARCH_ITEMS_NOT_FILLED" {
-			t.Errorf("GET %s?%s with no fill record answered %d %s; want 503 SEARCH_ITEMS_NOT_FILLED", path, query, response.Code, response.Body)
-		}
-	}
-}
-
 func TestSearchRefusesAQueryPostgresCannotParse(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -172,42 +156,6 @@ func TestSearchRefusesAQueryPostgresCannotParse(t *testing.T) {
 		if accepted == 0 || refused == 0 {
 			t.Errorf("spelling %q: Postgres accepted %d and refused %d of the counts, so the case tests one side only", spelling("- - - "), accepted, refused)
 		}
-	}
-}
-
-func TestASearchOfThePresentWaitsForTheSearchItemsFill(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	issue := createInteractionIssue(t, handler, "RFILL", "Orrery calibration", "")
-	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, "update search_items_fill set kind = '', id = '', done = false, completed_at = null"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(ctx, "delete from search_items where kind = 'issue' and id = $1", issue.Key); err != nil {
-		t.Fatal(err)
-	}
-	query := url.Values{"q": {"orrery"}, "project": {"RFILL"}, "keywords_only": {"true"}}.Encode()
-	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
-		response := searchRequestOn(t, handler, path, query)
-		if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "SEARCH_ITEMS_NOT_FILLED" {
-			t.Fatalf("GET %s?%s with the fill unfinished answered %d %s; want 503 SEARCH_ITEMS_NOT_FILLED", path, query, response.Code, response.Body)
-		}
-	}
-	for {
-		if _, err := database.FillSearchItems(ctx); err != nil {
-			t.Fatal(err)
-		}
-		done, err := database.SearchItemsFillDone(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if done {
-			break
-		}
-	}
-	body := searchResponse(t, handler, query)
-	if len(body.Results) != 1 || body.Results[0].ID != issue.Key || body.Total != 1 {
-		t.Fatalf("after the fill finished, q=orrery answered %+v (total %d); want the issue %s alone, total 1", body.Results, body.Total, issue.Key)
 	}
 }
 

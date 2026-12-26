@@ -347,11 +347,6 @@ func equalFoldASCII(word, name string) bool {
 // machinery, which decides how a read runs. The relation inventory test of the shadows admits
 // these tables with no shadow.
 var MachineryTables = map[string]string{
-	"embeddings_project_key_backfill": "It records how far the fill of embeddings.project_key went. " +
-		"That progress selects the statement of a meaning search, at the present and at a cut " +
-		"(api/search.go, meaningStatementFor and meaningStatementAtACut), and whether the present's issue arm " +
-		"reads the issue vectors the fill has not labelled (api/search.go, searchLabelFillDone). " +
-		"It holds no Dispatch content.",
 	"issue_task_progress_rules": "It holds, for each issue, the version and the rule its present stored task count was read by. " +
 		"That stamp validates the reading rule of the present cached count, at the present and at a cut " +
 		"(docs.TaskProgressDrift, which api's tasksAtTheCutStatement reads), where the shadows of artifacts and artifact_versions " +

@@ -80,10 +80,10 @@ func rankListingTextsOf(v2 bool, arm, order string, indexed bool) rankListingTex
 		return listingShapesOf(func(pinned, paged bool) string { return build(pinned, paged, routed, source) })
 	}
 	texts := rankListingTexts{present: listingTexts{
-		walk: shapes(listingWalk, false), stored: shapes(listingStored, false), resolved: shapes(listingResolved, false),
+		walk: shapes(listingWalk, false), resolved: shapes(listingResolved, false),
 	}}
 	if indexed {
-		texts.routed = listingTexts{walk: shapes(listingWalk, true), stored: shapes(listingStored, true), resolved: shapes(listingResolved, true)}
+		texts.routed = listingTexts{walk: shapes(listingWalk, true), resolved: shapes(listingResolved, true)}
 	}
 	if !v2 {
 		texts.atCut, texts.pagedAtCut = build(false, false, false, listingAtCut), build(false, true, false, listingAtCut)

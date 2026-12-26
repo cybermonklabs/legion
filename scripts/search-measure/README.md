@@ -511,6 +511,8 @@ Set `production_model` for builds with production's model.
 These builds run first, with the `main` commit first among them.
 Other builds run in groups by embedder identity and embedded text version, in order of first appearance.
 A marked build embeds the whole database again.
+Before reading coverage, the Job waits for that server's log to report `coverage counts recounted`, or `coverage counts filled` for an older build.
+Restores and vector rewrites disable triggers and empty the counts, so a report read before that first count ends can look complete while holding too few items.
 Each `scripts` entry requires a repository-relative `path`.
 Optional fields are a string array `args`, a boolean `starts_server`, and an object `files`.
 The command checks the script in the commit of its own build.

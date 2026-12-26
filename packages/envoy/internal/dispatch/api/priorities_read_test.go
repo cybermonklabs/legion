@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -292,18 +293,20 @@ func TestPrioritiesRead(t *testing.T) {
 			summary.WorkUnderNoPriority.ByProject, summary.PriorityWorkParked.ByPriority)
 	}
 
-	targets := []string{"", "project=" + bulkFaultProject, "project=CORE", "summary=true"}
-	walked := make([][]byte, len(targets))
-	for index, query := range targets {
-		walked[index] = readPrioritiesBytes(t, handler, query)
-	}
-	fillPriorityMembers(t, database)
-	stored, _, _, storedServer := newRegisteredTestServer(t, testServerOptions{store: database})
-	requirePriorityMembersRead(t, storedServer, true, true, "the filled store")
-	for index, query := range targets {
-		if got := readPrioritiesBytes(t, stored, query); !bytes.Equal(got, walked[index]) {
+	for _, read := range []struct {
+		query    string
+		projects []string
+		summary  bool
+	}{
+		{"", []string{}, false},
+		{"project=" + bulkFaultProject, []string{bulkFaultProject}, false},
+		{"project=CORE", []string{"CORE"}, false},
+		{"summary=true", []string{}, true},
+	} {
+		walked := walkedPrioritiesBytes(t, database, read.projects, read.summary)
+		if got := readPrioritiesBytes(t, handler, read.query); !bytes.Equal(got, walked) {
 			t.Errorf("GET /api/v1/priorities?%s over the stored membership answers %d bytes, want the walk's %d byte for byte:\n%.600s\nwant\n%.600s",
-				query, len(got), len(walked[index]), got, walked[index])
+				read.query, len(got), len(walked), got, walked)
 		}
 	}
 
@@ -356,6 +359,46 @@ func readPriorities(t *testing.T, handler http.Handler, query string) displaymod
 func readPrioritiesBytes(t *testing.T, handler http.Handler, query string) []byte {
 	t.Helper()
 	return readPrioritiesResponse(t, handler, query).Body.Bytes()
+}
+
+// walkedPrioritiesBytes is the body the walking texts give over the present tables. The server
+// sends those texts only at a past time, where the same names read the tables as they stood then.
+func walkedPrioritiesBytes(t *testing.T, database *store.Store, projects []string, summary bool) []byte {
+	t.Helper()
+	ctx := context.Background()
+	nodes, err := prioritystore.List(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("list the live priorities: %v", err)
+	}
+	body := displaymodel.Priorities{
+		Priorities:          []displaymodel.PriorityRow{},
+		WorkUnderNoPriority: model.WorkUnderNoPriority{ByProject: map[string]int{}, Issues: []model.PriorityIssue{}},
+		PriorityWorkParked:  model.PriorityWorkParked{ByPriority: map[string]int{}, Issues: []model.PriorityIssue{}},
+	}
+	ids, at := make([]string, len(nodes)), make(map[string]int, len(nodes))
+	for index, node := range nodes {
+		ids[index], at[node.ID] = node.ID, index
+	}
+	if summary {
+		if err := database.Pool.QueryRow(ctx, prioritySummaryWalkQuery, ids, projects).
+			Scan(&body.WorkUnderNoPriority.Count, &body.PriorityWorkParked.Count); err != nil {
+			t.Fatalf("count the faults by the walk: %v", err)
+		}
+	} else {
+		var answer priorityReadAnswer
+		if err := database.Pool.SendBatch(ctx, priorityReadBatch(priorityReadWalkQuery, ids, projects, &answer)).Close(); err != nil {
+			t.Fatalf("read the priorities by the walk: %v", err)
+		}
+		for _, node := range nodes {
+			body.Priorities = append(body.Priorities, displaymodel.PriorityRow{
+				Priority: priorityFrom(node), Work: model.PriorityWork{ByStatus: zeroPriorityStatusCounts()},
+			})
+		}
+		answer.fill(&body, at)
+	}
+	response := httptest.NewRecorder()
+	WriteJSON(response, http.StatusOK, body)
+	return response.Body.Bytes()
 }
 
 func readPrioritiesResponse(t *testing.T, handler http.Handler, query string) *httptest.ResponseRecorder {

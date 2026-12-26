@@ -111,13 +111,7 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 			name string
 			read func(context.Context) (bool, error)
 		}{
-			{"embeddings_project_key", h.DB.EmbeddingProjectKeyFillDone},
-			{"search_items", h.DB.SearchItemsFillDone},
 			{"search_indexes", h.DB.SearchIndexesReady},
-			{"priority_members", h.DB.PriorityMembersFillDone},
-			{"priority_members_fields", h.DB.PriorityMembersFieldsFillDone},
-			{"priority_members_order", h.DB.PriorityMembersOrderFillDone},
-			{"issue_resolved", h.DB.IssueResolvedFillDone},
 			{"meaning_vector_graphs", h.DB.MeaningVectorWorkSettled},
 		} {
 			done, err := probe.read(ctx)
@@ -127,22 +121,20 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 			probes[probe.name] = done
 			ready = ready && done
 		}
-		var cursors, queues, coverage, tree bool
+		var cursors, queues, tree bool
 		if err := h.DB.Pool.QueryRow(ctx, `select
-			not exists(select from session_titles_backfill) and not exists(select from issue_sessions_fill)
-			and not exists(select from refs_one_source_seed_cursor where done_at is null),
+			not exists(select from refs_one_source_seed_cursor where done_at is null),
 			not exists(select from refs_forms_owed) and not exists(select from refs_decisions_forms_owed)
 			and not exists(select from refs_decisions_forms_seed_owed) and not exists(select from refs_store_forms_owed)
 			and not exists(select from refs_result_forms_owed)
 			and not exists(select from refs_one_source_owed) and not exists(select from refs_one_source_seed_owed)
 			and not exists(select from search_items_queue) and not exists(select from search_coverage_deltas),
-			exists(select from search_coverage_filled),
-			exists(select from text_tree_rebuild where version=$1 and done)`, pmdoc.DisplayTreeVersionNow()).Scan(&cursors, &queues, &coverage, &tree); err != nil {
+			exists(select from text_tree_rebuild where version=$1 and done)`, pmdoc.DisplayTreeVersionNow()).Scan(&cursors, &queues, &tree); err != nil {
 			return identity, err
 		}
-		probes["boot_cursors_empty"], probes["refs_and_search_queues_empty"], probes["coverage_filled"], probes["current_display_tree_done"] = cursors, queues, coverage, tree
+		probes["boot_cursors_empty"], probes["refs_and_search_queues_empty"], probes["current_display_tree_done"] = cursors, queues, tree
 		probes["display_tree_version"] = pmdoc.DisplayTreeVersionNow()
-		ready = ready && cursors && queues && coverage && tree
+		ready = ready && cursors && queues && tree
 		var documentsEmpty, blockGrammarEmpty, refsGrammarEmpty, itemBlocksEmpty, settlementsEmpty bool
 		if err := h.DB.Pool.QueryRow(ctx, `select
 			not exists(`+refs.OwedBlockIndexDebts+`),

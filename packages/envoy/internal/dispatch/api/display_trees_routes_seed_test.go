@@ -24,8 +24,6 @@ import (
 func newStoredTextWorld(t *testing.T) *driveWorld {
 	t.Helper()
 	world := newDriveRig(t)
-	fillPriorityMembers(t, world.raw)
-	fillIssueResolved(t, world.raw)
 	world.seed(t)
 	world.seedStoredTexts(t)
 	awaitSettledDocuments(t, world.raw)

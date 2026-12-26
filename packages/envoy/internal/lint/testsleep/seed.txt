@@ -210,7 +210,6 @@ packages/envoy/cmd/dispatch/attribute_removal_test.go 1
 packages/envoy/cmd/dispatch/awareness_flood_multiprocess_test.go 2
 packages/envoy/cmd/dispatch/awareness_many_sockets_multiprocess_test.go 2
 packages/envoy/cmd/dispatch/connection_budget_test.go 1
-packages/envoy/cmd/dispatch/coverage_fill_scale_test.go 1
 packages/envoy/cmd/dispatch/decision_census_test.go 3
 packages/envoy/cmd/dispatch/defect_causes_test.go 1
 packages/envoy/cmd/dispatch/document_gone_test.go 2
@@ -296,7 +295,6 @@ packages/envoy/internal/dispatch/api/check_states_ci_test.go 1
 packages/envoy/internal/dispatch/api/deleted_document_reads_test.go 1
 packages/envoy/internal/dispatch/api/delivery_live_outbox_test.go 1
 packages/envoy/internal/dispatch/api/issue_closed_at_test.go 1
-packages/envoy/internal/dispatch/api/priority_members_append_cost_test.go 1
 packages/envoy/internal/dispatch/api/projection_store_test.go 1
 packages/envoy/internal/dispatch/api/reading_approval_test.go 1
 packages/envoy/internal/dispatch/api/search_embed_beside_read_test.go 1

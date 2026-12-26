@@ -898,14 +898,14 @@ class CopyJob:
                 answered = answered_commit or ("null" if claimed is None else "an invalid commit")
                 raise JobError(f"{name} /healthz expected commit {commit}, answered {answered} (HTTP {status})")
 
-    def coverage(self, build, url, phase):
+    def coverage(self, build, url, log, phase):
         with self.stage(f"coverage-{phase}", build=build["name"]):
             try:
                 answer = copy_coverage.wait_for_coverage(
                     lambda timeout: copy_coverage.read_coverage(url, self.bearer, timeout),
                     build["identity"], self.server.poll,
                     lambda row: self.emit("coverage", build=build["name"], phase=phase, at=time.time(), **row),
-                    self.deadline, clock=RunClock(self))
+                    self.deadline, counted=lambda: copy_coverage.counts_ended(log), clock=RunClock(self))
             except copy_coverage.CoverageError as error:
                 raise JobError(str(error)) from None
             self.check()
@@ -997,7 +997,7 @@ class CopyJob:
         try:
             with self.stage("boot", build=name):
                 url = self.boot(build, directory, tree, binary, log)
-            self.coverage(build, url, "before")
+            self.coverage(build, url, log, "before")
             seconds = time.monotonic() - boot_at
 
             self.healthz(build, url)
@@ -1033,7 +1033,7 @@ class CopyJob:
         for script in build["scripts"]:
             with self.stage("script", build=name, path=script["path"]):
                 self.run_script(script, build, directory, tree, binary, url)
-        self.coverage(build, url, "after")
+        self.coverage(build, url, directory / "server.log", "after")
         if last and self.seeded and set_path is not None:
             with self.stage("seeded-items", build=name):
                 self.seeded_items(set_path, runs, url)

@@ -1,11 +1,13 @@
 """Exercise the coverage wait without waiting for real embedding work."""
 
 import json
+import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
-from copy_coverage import CoverageError, read_coverage, wait_for_coverage
+from copy_coverage import CoverageError, counts_ended, read_coverage, wait_for_coverage
 
 IDENTITY = "dev:hashed-words-v1"
 READY = {"status": 200, "identity": IDENTITY, "total": {"items": 2, "current": 2, "lacking": 0, "failed": 0}}
@@ -29,14 +31,42 @@ class CoverageTest(unittest.TestCase):
         self.clock = Clock()
         self.records = []
 
-    def wait(self, *answers, poll=lambda: None, deadline=300):
+    def wait(self, *answers, poll=lambda: None, deadline=300, counted=lambda: True):
         stream = iter(answers)
         return wait_for_coverage(lambda _: next(stream), IDENTITY, poll, self.records.append,
-                                 deadline, clock=self.clock)
+                                 deadline, counted=counted, clock=self.clock)
 
-    def test_the_wait_reads_again_after_each_of_five_not_current_answers_and_answers_after_the_sixth(self):
+    def test_nothing_is_read_until_the_servers_first_count_ends(self):
+        counted = iter([False, False, True])
+        self.assertEqual(self.wait(READY, counted=lambda: next(counted)), READY)
+        self.assertEqual(self.clock.sleeps, [1, 1])
+        self.assertEqual(self.records, [READY])
+
+    def test_a_count_that_never_ends_ends_the_wait_with_the_build_or_the_deadline(self):
+        with self.assertRaisesRegex(CoverageError, "deadline spent during the coverage wait"):
+            self.wait(counted=lambda: False, deadline=3)
+        statuses = iter([None, 17])
+        with self.assertRaisesRegex(CoverageError, "status 17"):
+            self.wait(counted=lambda: False, poll=lambda: next(statuses))
+        self.assertEqual(self.records, [])
+
+    def test_a_servers_log_says_whether_a_count_ended(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory, "server.log")
+            for line, ended in (
+                ("dispatch: listening", False),
+                ("dispatch embedqueue: coverage counts fill started", False),
+                ("dispatch embedqueue: coverage counts recount started", False),
+                ("dispatch embedqueue: coverage counts recount failed; it runs again later", False),
+                ("dispatch embedqueue: coverage counts filled", True),
+                ("dispatch embedqueue: coverage counts recounted", True),
+            ):
+                with self.subTest(line=line):
+                    log.write_text(f'time=2026-01-01T00:00:00Z level=INFO msg="{line}" elapsed_ms=9\n', encoding="ascii")
+                    self.assertIs(counts_ended(log), ended)
+
+    def test_the_wait_reads_again_after_each_of_four_not_current_answers_and_answers_after_the_fifth(self):
         answers = iter([
-            {"status": 503, "code": "SEARCH_COVERAGE_NOT_FILLED"},
             {"status": 503, "code": "SEARCH_COVERAGE_FOLD_BEHIND"},
             {"status": 503, "code": "SEARCH_COVERAGE_TIMEOUT"},
             READY | {"identity": "dev:other"},
@@ -62,14 +92,15 @@ class CoverageTest(unittest.TestCase):
             try:
                 url = f"http://127.0.0.1:{server.server_port}"
                 answer = wait_for_coverage(lambda timeout: read_coverage(url, "example-bearer", timeout),
-                                           IDENTITY, lambda: None, self.records.append, 300, clock=self.clock)
+                                           IDENTITY, lambda: None, self.records.append, 300,
+                                           counted=lambda: True, clock=self.clock)
             finally:
                 server.shutdown()
                 thread.join()
-        self.assertEqual(reads, [("/api/v1/search/coverage", "Bearer example-bearer")] * 6)
-        self.assertEqual(self.clock.sleeps, [30] * 5)
-        self.assertEqual([r.get("code") for r in self.records[:3]], [
-            "SEARCH_COVERAGE_NOT_FILLED", "SEARCH_COVERAGE_FOLD_BEHIND", "SEARCH_COVERAGE_TIMEOUT"])
+        self.assertEqual(reads, [("/api/v1/search/coverage", "Bearer example-bearer")] * 5)
+        self.assertEqual(self.clock.sleeps, [30] * 4)
+        self.assertEqual([r.get("code") for r in self.records[:2]], [
+            "SEARCH_COVERAGE_FOLD_BEHIND", "SEARCH_COVERAGE_TIMEOUT"])
         self.assertEqual(answer["total"], READY["total"])
         self.assertTrue(all("error" not in r for r in self.records))
 
@@ -107,7 +138,7 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(self.clock.sleeps, [])
 
     def test_the_runs_remaining_time_bounds_the_wait(self):
-        reply = {"status": 503, "code": "SEARCH_COVERAGE_NOT_FILLED"}
+        reply = {"status": 503, "code": "SEARCH_COVERAGE_FOLD_BEHIND"}
         with self.assertRaisesRegex(CoverageError, "deadline spent during the coverage wait"):
             self.wait(reply, reply, deadline=35)
         self.assertEqual(self.clock.sleeps, [30, 5])

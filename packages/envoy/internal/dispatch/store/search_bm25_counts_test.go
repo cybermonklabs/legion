@@ -375,18 +375,18 @@ func TestBM25CountsFillStartsNewKindWithOneLongRow(t *testing.T) {
 
 func TestNextBM25CountsFillBatchUsesActualWrites(t *testing.T) {
 	t.Parallel()
-	cheap := searchItemsFillBatchResult{held: time.Millisecond}
+	cheap := bm25CountsFillBatchResult{held: time.Millisecond}
 	if got := nextBM25CountsFillBatch(200, cheap); got != 1 {
 		t.Fatalf("no writes: next batch = %d, want 1", got)
 	}
-	if old := NextTimedBatch(200, SearchItemsFillBatch, cheap.held, SearchItemsFillBatchTarget, false); old != 200 {
+	if old := NextTimedBatch(200, BM25CountsFillBatch, cheap.held, BM25CountsFillBatchTarget, false); old != 200 {
 		t.Fatalf("control: original sizing = %d, want 200", old)
 	}
-	sparse := searchItemsFillBatchResult{written: 1, held: time.Millisecond}
+	sparse := bm25CountsFillBatchResult{written: 1, held: time.Millisecond}
 	if got := nextBM25CountsFillBatch(200, sparse); got != 2 {
 		t.Fatalf("one write: next batch = %d, want 2", got)
 	}
-	boundary := searchItemsFillBatchResult{written: 20, held: time.Millisecond, newKind: true}
+	boundary := bm25CountsFillBatchResult{written: 20, held: time.Millisecond, newKind: true}
 	if got := nextBM25CountsFillBatch(20, boundary); got != 1 {
 		t.Fatalf("new kind: next batch = %d, want 1", got)
 	}

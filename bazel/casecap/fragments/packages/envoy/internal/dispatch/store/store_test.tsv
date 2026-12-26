@@ -28,7 +28,6 @@
 ["TestAFailedBuildEndsThePartAtItsStatement"]	1800
 ["TestAFailedTryOfThePartitionKeyLeavesNoPooledConnectionHoldingIt"]	1800
 ["TestAFinalizeBesideAnEnsureEndsAtItsBoundAndTheEnsureSucceedsAfterIt"]	1800
-["TestAFinishedFillTakesNoLockOnIssueSessions"]	1800
 ["TestAFreshDatabaseRecordsTheEarlierTextOfEachEditedFile"]	1800
 ["TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke"]	1800
 ["TestAGitHubRelinkRevokesTheTokenItReplacesUnderTheAccountItWasSealedFor"]	1800
@@ -81,7 +80,6 @@
 ["TestAWriteOfTheIssueAloneOwesNoReadAndKeepsTheMark"]	1800
 ["TestAWriteOfTheReleaseBeforeNeverWaitsForTheSeed"]	1800
 ["TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder"]	1800
-["TestAWriterOfSeveralIssuesAndSessionsWaitsForAtMostOneFillBatch"]	1800
 ["TestAfterMergeStatesRollbackDropsObjectsAndReapplies"]	1800
 ["TestAfterMergeStatesRollbackGivesUpOnALockWaitAndChangesNothing"]	1800
 ["TestAfterMergeStatesRollbackIsAtomicWhenVersionDeleteFails"]	1800
@@ -121,8 +119,6 @@
 ["TestDocumentEditNotices"]	1800
 ["TestDroppingTheLegacyObjectsBreaksAnInFlightLastReleaseOwnerLockCall"]	1800
 ["TestEachBeginRefusalIsKeyedToItsCaller"]	1800
-["TestEachCursorFillLogsItsStartItsProgressAndItsFinish"]	1800
-["TestEachCursorFillWaitsForTransactionsOlderThanTheMigration"]	1800
 ["TestEachRollbackScriptOfD0sTriggersChangesNothingWhenItFailsPartway"]	1800
 ["TestEmbeddingsMigrationsLockOneTableAtATime"]	1800
 ["TestEveryCheckConstraintHasAKind"]	1800
@@ -366,9 +362,6 @@
 ["TestSearchIndexesAPathologicalBodyInBoundedTime"]	1800
 ["TestSearchMigrationsLockOneTableAtATime"]	1800
 ["TestSearchTableFillCompleteFromTheMigration"]	1800
-["TestSearchTableFillFillsEveryItem"]	1800
-["TestSearchTableFillKeepsWritesDuringTheFill"]	1800
-["TestSearchTableFillResumesFromItsKey"]	1800
 ["TestSearchTableFillShrinksAfterABatchThatHeldTheLockLong"]	1800
 ["TestSearchTableFillSizesItsBatchesByTheirTime"]	1800
 ["TestSearchTableHoldsFixedValuesOnly"]	1800
@@ -376,6 +369,7 @@
 ["TestSearchTableNormalizesNames"]	1800
 ["TestSearchTableQueuesOnlyMessagesOnAnIssue"]	1800
 ["TestSearchTableReadsTextAsTodaysVectors"]	1800
+["TestSearchTableWorkerWritesEveryItem"]	1800
 ["TestSearchTextKeepsEveryLexeme"]	1800
 ["TestSearchTextMigrationKeepsEveryRowShapesVector"]	1800
 ["TestSearchVectorRunsInAQueryPostgresWouldRunInParallel"]	1800
@@ -426,19 +420,12 @@
 ["TestTheEditCheckAcceptsTheRevertsSet"]	1800
 ["TestTheEmbeddedMigrationsPassEveryCheckLoadMakes"]	1800
 ["TestTheEmbeddedSetRecordsTheEarliestTextWithItsStatements"]	1800
-["TestTheEmbeddingProjectKeyBatchKeepsItsIndexConditionWhenPlannedWithoutTheCursor"]	1800
-["TestTheEmbeddingProjectKeyBatchReadsOneBoundedIndexScan"]	1800
-["TestTheEmbeddingProjectKeyFillLogsItsStartItsProgressAndItsFinish"]	1800
 ["TestTheEnqueueOnceMigrationEnqueuesAMultiVersionInsertOnce"]	1800
 ["TestTheEventWriteIDsDownMigrationDropsAnEmptyTable"]	1800
 ["TestTheEventWriteIDsMigrationCreatesItsTable"]	1800
 ["TestTheExpiryMigrationGivesEachTokenNinetyDaysAndAnOldMintTheDefault"]	1800
-["TestTheFillAndAConcurrentEventUpdateKeepTheUpdatedFirstTime"]	1800
-["TestTheFillNeverDeadlocksWithAWriter"]	1800
 ["TestTheFillProgressMigrationLocksOneTable"]	1800
 ["TestTheFillProgressMigrationStampsTheRowNoEarlierThanAChangeItWaitedFor"]	1800
-["TestTheFillResumesAndFinishesOnce"]	1800
-["TestTheFillStoresTheTitleTheEventsReadAnswered"]	1800
 ["TestTheFirstLockAuditAcceptsWhatTheFirstLockTakes"]	1800
 ["TestTheFirstLockAuditRefusesATableTheFirstLockMisses"]	1800
 ["TestTheFirstLockCheckRunsNoBaseline"]	1800
@@ -535,7 +522,6 @@
 ["TestTheTextsTriggerReadsTheKeysFromTheTexts"]	1800
 ["TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock"]	1800
 ["TestTheTriggerStoresTheTitleTheEventsReadAnswered"]	1800
-["TestTheTriggersWaitForAFillBatch"]	1800
 ["TestTheValidationsRollbackMakesTheCheckNotValidAgainReadingNoRow"]	1800
 ["TestTheVectorMigrationLeavesAVectorAnotherRoleOwns"]	1800
 ["TestTheVectorMigrationLeavesVectorOnAServerWithoutTheTarget"]	1800
