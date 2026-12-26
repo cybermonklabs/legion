@@ -953,19 +953,20 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		}
 	}
 	if m.rereadOwed != "" {
+		matchedEnd := false
 		if turnEndView != nil {
 			if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
 				return err
 			}
-			m.promptResultsTurnEnded(turnEndView, turnEndAt)
+			matchedEnd = m.promptResultsTurnEnded(turnEndView, turnEndAt)
 		}
-		return m.awaitRead(ctx, ev)
+		return m.awaitRead(ctx, ev, matchedEnd)
 	}
 	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
 		return err
 	}
 	if turnEndView != nil {
-		defer m.promptResultsTurnEnded(turnEndView, turnEndAt)
+		m.promptResultsTurnEnded(turnEndView, turnEndAt)
 	}
 	if timer, ok := ev.(Timer); ok && timer.Kind == TimerWindowEnd {
 		if pass, err := m.fence(ctx, ev); !pass {

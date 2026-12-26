@@ -554,6 +554,23 @@ for (const [name, change] of [
     row.decisions[0].effectiveBound = "2026-01-01T00:10:01.000Z";
   }],
   ["another post-resume turn", (row) => { row.activeTurnObservations[2].lastTurnStart = "2026-01-01T00:12:03Z"; }],
+  ...(["claim", "session", "pod", "generation", "incarnation", "round", "openedAt", "lastTurnStart"] as const)
+    .flatMap((field): [string, (row: PauseFixture) => void][] =>
+      ["before matching sample", "after matching sample"].map((order) => [
+        `contradictory ${field} ${order}`,
+        (row) => {
+          const changed = {
+            ...row.activeTurnObservations[2],
+            startedAt: "2026-01-01T00:12:30Z", at: "2026-01-01T00:12:31Z",
+          };
+          if (field === "generation") changed.generation = 2;
+          else if (field === "openedAt") changed.openedAt = row.openedAt;
+          else if (field === "lastTurnStart") changed.lastTurnStart = "2026-01-01T00:12:20Z";
+          else changed[field] = `another-${field}`;
+          row.activeTurnObservations.splice(order === "before matching sample" ? 2 : 3, 0, changed);
+        },
+      ])
+    ),
   ["idle decision state", (row) => { row.decisions[0].unanswered[0].state = "idle"; }],
   ["another decision session", (row) => { row.decisions[0].unanswered[0].session = "another-session"; }],
   ["observed turn end before decision", (row) => {
@@ -614,6 +631,26 @@ test("pause evidence permits the witnessed turn to end after a valid replacement
     `${probe}DECISION-TIMES ${JSON.stringify(row)}\n--- PASS: ${testOf("head-pause")} (1.00s)\n`)).toEqual([]);
   expect(evaluate(pauseCohort(row)).cases.find(
     (result) => result.type === "decision")?.status).toBe("pass");
+  const { directory, receipts } = evidence();
+  const file = receipts[9];
+  editReceipt(file, (receipt) => {
+    replaceArtifact(file, receipt.cases[0].artifacts.driverLog,
+      `${probe}DECISION-TIMES ${JSON.stringify(row)}\n--- PASS: ${testOf("head-pause")} (1.00s)\n`);
+    replaceArtifact(file, receipt.cases[0].artifacts.cohort, JSON.stringify(pauseCohort(row)));
+  });
+  verifyReceipts(sha, receipts);
+  rmSync(file);
+  expect(writeReceipt(directory, "head-pause", sha, { head: `synthetic@${headDigest}` }))
+    .toBe(file);
+});
+
+test("pause evidence accepts a slow active observation after an earlier timely decision", () => {
+  const row = pauseRound();
+  row.activeTurnObservations[2].at = "2026-01-01T00:14:02Z";
+  expect(evaluate(pauseCohort(row)).cases.find(
+    (result) => result.type === "decision")?.status).toBe("pass");
+  expect(validateCase({ id: "head-pause", arm: "head", test: testOf("head-pause") }, 0,
+    `${probe}DECISION-TIMES ${JSON.stringify(row)}\n--- PASS: ${testOf("head-pause")} (1.00s)\n`)).toEqual([]);
   const { directory, receipts } = evidence();
   const file = receipts[9];
   editReceipt(file, (receipt) => {

@@ -1847,10 +1847,23 @@ func (m *Machine) takeBackPendingMemory(read bool) (cleared, changed bool) {
 }
 
 func (m *Machine) takeBackConfirmation(p *Delivery) (cleared, handshakeMoved bool) {
-	if r := m.ordinaryResult; r != nil && r.receipt.delivery == p.ID {
-		if !p.ConfirmedAt.IsZero() && r.takebackAt.IsZero() && !m.promptResultConfirmationUnwritten(p.ID) {
-			r.takebackAt = p.ConfirmedAt
+	if !p.ConfirmedAt.IsZero() && !m.promptResultConfirmationUnwritten(p.ID) {
+		remember := func(r *promptResultOrigin) {
+			if r != nil && r.receipt.delivery == p.ID && r.receipt.holds(m.claim) {
+				r.takebackPending = true
+			}
 		}
+		remember(m.ordinaryResult)
+		for _, r := range m.unfinishedResults {
+			remember(r)
+		}
+		for _, r := range m.resultReceipts {
+			if r.phase != resultFinished {
+				remember(r.origin)
+			}
+		}
+	}
+	if r := m.ordinaryResult; r != nil && r.receipt.delivery == p.ID {
 		m.resultStage(resultTakeback)
 	}
 	cleared = !p.ConfirmedAt.IsZero()

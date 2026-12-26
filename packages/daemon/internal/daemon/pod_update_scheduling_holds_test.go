@@ -573,6 +573,8 @@ func schedulingPauseCase(t *testing.T) {
 		t.Fatal("setup: independent pause clearance bracket is missing or ambiguous")
 	}
 	deadline := lastHeld.Add(schedulingLimit)
+	releaseReplacement := replacement.releaseBy(r.ctx, deadline)
+	defer releaseReplacement()
 	h.row["pauseClearance"] = map[string]any{"lastHeldAt": lastHeld, "firstClearAt": firstClear, "source": "pause-gate"}
 	h.row["pauseStartedAt"], h.row["resumeStartedAt"] = start, resuming
 	h.row["holds"] = []map[string]any{{"kind": "pause", "startedAt": start, "endedAt": firstClear, "evidence": "independent reads of the atomic project pause gate; no request or response timestamp sets clearance"}}

@@ -178,11 +178,18 @@ export function pauseProofFailures(row: ObjectValue): string[] {
   for (const entry of observations) {
     const at = rfc3339Nanos(entry.at),
       end = rfc3339Nanos(entry.lastTurnEnd);
-    if (entry.claim !== witness?.claim || entry.session !== witness?.session || first === undefined)
-      continue;
+    if (first === undefined) continue;
+    if (at === undefined || (at <= first && !matches(entry)))
+      failures.push(
+        "every pre-decision observation must retain the independently witnessed active identity, opening and turn"
+      );
     if (
-      (entry.active !== true && at !== undefined && at <= first) ||
-      (turn !== undefined && end !== undefined && end >= turn && end <= first)
+      entry.claim === witness?.claim &&
+      entry.session === witness?.session &&
+      turn !== undefined &&
+      end !== undefined &&
+      end >= turn &&
+      end <= first
     )
       failures.push("the independently witnessed turn ended or lost activity before the decision");
   }

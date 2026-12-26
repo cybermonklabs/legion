@@ -495,8 +495,11 @@ func TestPodUpdateBackgroundOfAClaimTheRoundHasNotAskedHoldsTheRound(t *testing.
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("the pod was replaced %d times while the planner, which the round has not asked, reported a subagent that runs in the pod", len(calls))
 	}
-	if c := rig.claimOf(claim.RolePlanner); c.UpdateRound != "" {
-		t.Fatalf("the planner records the round %q, want it in no round: the round asks no claim with no session", c.UpdateRound)
+	if c := rig.claimOf(claim.RolePlanner); c.Session != "" || c.UpdateTaskedAt != nil {
+		t.Fatalf("the sessionless planner was marked asked: session=%q asked=%v", c.Session, c.UpdateTaskedAt)
+	}
+	if asks := rig.askedOf(claim.RolePlanner); asks != 0 {
+		t.Fatalf("the sessionless planner has %d committed asks, want none", asks)
 	}
 	lines := heldLines(t, rig)
 	if len(lines) == 0 {

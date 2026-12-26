@@ -75,6 +75,12 @@ body: |-
   after ordinary provider accounting has committed. Durable confirmation is interrupted before
   runtime stop even when live state has already taken it back. Actionable turn ends survive unread
   recovery with normal bookkeeping, and accepted daemon ends finish their own task retirement.
+  Historical results preserve a newer send's outstanding result, timers and confirmed turn.
+  No-turn answers retain their original branch and finish owed takebacks after stored answer
+  accounting. Uncertain overwritten counter increments are included in a new checkpoint without
+  counting them again or proving a superseded reset. Deleted-delivery claim-only checkpoints no
+  longer require the deleted task's terminal mark. Non-result takebacks retain durable confirmation
+  safety, and unfinished ordinary results keep matching turn ends before preliminary recovery.
   Structured enqueue, decision, completed-pass step, replacement-operation and standing-records
   finish logs distinguish the two-minute enqueue and effective-bound decision deadlines from later
   replacement completion; a replacement that ends in a keep, and a probe, log their duration too.

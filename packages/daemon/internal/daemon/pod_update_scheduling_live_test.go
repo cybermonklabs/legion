@@ -78,10 +78,12 @@ type schedulingRig struct {
 }
 
 type schedulingPlan struct {
-	Turn    string `json:"turn"`
-	Answer  string `json:"answer"`
-	Report  bool   `json:"report"`
-	Offline bool   `json:"offline"`
+	Turn             string `json:"turn"`
+	Answer           string `json:"answer"`
+	AnswerSession    string `json:"-"`
+	AnswerGeneration uint64 `json:"-"`
+	Report           bool   `json:"report"`
+	Offline          bool   `json:"offline"`
 }
 
 type schedulingTokens struct{ *workflowTokenRecorder }
@@ -336,6 +338,10 @@ func (r *schedulingRig) serveControl(w http.ResponseWriter, req *http.Request) {
 	}
 	r.mu.Lock()
 	plan := r.plans[claim.Token(req.URL.Query().Get("claim"))]
+	if req.URL.Query().Get("session") != plan.AnswerSession ||
+		req.URL.Query().Get("generation") != strconv.FormatUint(plan.AnswerGeneration, 10) {
+		plan.Answer = ""
+	}
 	plan.Offline = r.agentPostsHeld
 	r.mu.Unlock()
 	_ = json.NewEncoder(w).Encode(plan)
@@ -471,6 +477,10 @@ func (r *schedulingRig) group(issue string) []supervise.Claim {
 }
 func (r *schedulingRig) tell(token claim.Token, plan schedulingPlan) {
 	r.mu.Lock()
+	if plan.Answer != "" {
+		candidate := r.candidates[token]
+		plan.AnswerSession, plan.AnswerGeneration = candidate.Session, candidate.Generation
+	}
 	r.plans[token] = plan
 	r.mu.Unlock()
 }

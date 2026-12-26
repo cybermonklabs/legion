@@ -160,6 +160,10 @@ Pause refusals change the independent post-resume witness, decision state/sessio
 The pause report, case validator, receipt writer and verifier reject each such input; an end caused by replacement after the decision remains valid.
 The positive pause fixture uses distinct earliest-member and B-member opening times and retains matching `SCHED-10` claim and round evidence.
 A changed post-resume B opening or a member opening before the round fails the pause proof.
+The tests retain a valid post-resume sample beside each contradictory pre-decision claim, session, pod, generation, process, round, member opening or turn start.
+They place each contradictory sample both before and after the matching one.
+All report and receipt checks must reject both orders.
+The positive controls also retain an active observation that finishes after the original deadline beside an earlier timely decision, without extending that decision's window.
 Separate cohort-only mutations retain a valid driver row while removing, duplicating or contradicting the cohort round; both the writer and verifier refuse them.
 It changes the configured image independently for every report and non-report cohort, recomputes artifact hashes, and requires both verification and the writer to refuse the evidence.
 Its live CLI, writer and offline controls distinguish missing and late first enqueues from timely duplicates, including a timely first row followed by a late second row.

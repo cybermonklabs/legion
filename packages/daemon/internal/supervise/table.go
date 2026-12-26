@@ -1637,8 +1637,8 @@ func (m *Machine) noTurnResulted(ctx context.Context, r StreamPromptResult) erro
 		return nil
 	}
 	outcome := m.agentRefusalOutcome(ctx, r.Outcome)
-	if m.ordinaryResult != nil {
-		m.ordinaryResult.receipt.outcome = outcome
+	if origin := m.ordinaryResult; origin != nil {
+		origin.receipt.outcome, origin.receipt.outcomeKnown = outcome, true
 	}
 	a.failed = outcome != runtime.OutcomeAgentBusy
 	m.requireResultStages(resultSilence)
@@ -1772,6 +1772,9 @@ func (m *Machine) waitedOutOf(id string) bool {
 }
 
 func (m *Machine) waitedOutAnswer(ctx context.Context, a taskAnswer, read bool, o runtime.Outcome, why string) error {
+	if p := m.claim.Pending; !p.ConfirmedAt.IsZero() && !m.sendUnanswered() {
+		m.requireResultStages(resultTakeback)
+	}
 	m.answered(a.delivery)
 	m.waitedOut = waitedOut{}
 	m.disarm(TimerTurn)

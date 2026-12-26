@@ -11,11 +11,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const schedulingProject = "SCHED"
@@ -74,7 +76,8 @@ await post(daemon + "/legion/v1/claims/ready", {...identity,generation:registrat
 const report = () => post(daemon + "/legion/v1/claims/activity", {...identity,
   activity:{at:new Date().toISOString(),backgroundWork:{running:false,kinds:[]}}});
 while (true) {
-  const response = await fetch(control + "/plan?claim=" + identity.claimToken,
+  const response = await fetch(control + "/plan?claim=" + identity.claimToken +
+    "&session=" + encodeURIComponent(sessionId) + "&generation=" + registration.generation,
     {signal:AbortSignal.timeout(25000)});
   if (!response.ok) throw new Error("control plan: " + response.status);
   plan = await response.json();
@@ -257,5 +260,161 @@ func TestSchedulingAgentEndsItsTurnAfterAnUpdateAnswer(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSchedulingAgentDoesNotInheritItsPredecessorsUpdateAnswer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	token := claim.Token("synthetic-claim")
+	rig := &schedulingRig{
+		t: t, ctx: ctx, plans: map[claim.Token]schedulingPlan{},
+		candidates: map[claim.Token]supervise.Claim{},
+	}
+	var mu sync.Mutex
+	generation := uint64(0)
+	sessions := map[string]uint64{}
+	polls := map[string]int{}
+	ready := make(chan string, 2)
+	answered := make(chan struct{}, 16)
+	reported := make(chan string, 16)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		switch req.URL.Path {
+		case "/legion/v1/claims/register":
+			var registration struct{ SessionID string }
+			if json.NewDecoder(req.Body).Decode(&registration) != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			generation++
+			sessions[registration.SessionID] = generation
+			current := generation
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"claimToken": token, "secret": "synthetic-secret", "generation": current,
+			})
+		case "/ready":
+			var identity struct{ Session string }
+			if json.NewDecoder(req.Body).Decode(&identity) != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			current := sessions[identity.Session]
+			mu.Unlock()
+			rig.mu.Lock()
+			rig.candidates[token] = supervise.Claim{Session: identity.Session, Generation: current}
+			rig.mu.Unlock()
+			ready <- identity.Session
+			_, _ = w.Write([]byte(`{}`))
+		case "/legion/v1/claims/ready-for-update":
+			var answer struct {
+				SessionID string
+				Round     string
+			}
+			if json.NewDecoder(req.Body).Decode(&answer) != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			first := sessions[answer.SessionID] == 1
+			mu.Unlock()
+			if first && answer.Round == "synthetic-round" {
+				w.WriteHeader(http.StatusNoContent)
+			} else {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"code":"FOREIGN_UPDATE_ROUND"}`))
+			}
+		case "/answer":
+			rig.serveControl(w, req)
+			answered <- struct{}{}
+		case "/plan":
+			rig.serveControl(w, req)
+			mu.Lock()
+			polls[req.URL.Query().Get("session")]++
+			mu.Unlock()
+		case "/legion/v1/claims/activity":
+			var activity struct{ SessionID string }
+			if json.NewDecoder(req.Body).Decode(&activity) != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			count := polls[activity.SessionID]
+			if count == 0 {
+				count = polls[""]
+			}
+			mu.Unlock()
+			if count >= 2 {
+				reported <- activity.SessionID
+			}
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer server.Close()
+	boot := filepath.Join(t.TempDir(), "boot-token")
+	if err := os.WriteFile(boot, []byte("synthetic-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	start := func() (string, func()) {
+		t.Helper()
+		lifetime, stop := context.WithCancel(ctx)
+		cmd := exec.CommandContext(lifetime, "bun", "-e", schedulingAgentSource, server.URL, "1")
+		cmd.Env = append(os.Environ(), "LEGION_DAEMON_URL="+server.URL, "LEGION_BOOT_TOKEN_FILE="+boot)
+		input, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stderr syncBuffer
+		cmd.Stderr = &stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		finish := sync.OnceFunc(func() {
+			stop()
+			_ = input.Close()
+			_ = cmd.Wait()
+		})
+		t.Cleanup(finish)
+		select {
+		case session := <-ready:
+			return session, finish
+		case <-ctx.Done():
+			t.Fatalf("agent did not register its ready session: %s", stderr.String())
+			return "", finish
+		}
+	}
+	previous, stopPrevious := start()
+	rig.tell(token, schedulingPlan{Answer: "synthetic-round", Report: true})
+	select {
+	case <-answered:
+	case <-ctx.Done():
+		t.Fatal("intended session did not submit its update answer")
+	}
+	stopPrevious()
+	successor, _ := start()
+	if successor == previous {
+		t.Fatal("successor reused the predecessor's session")
+	}
+	for {
+		select {
+		case session := <-reported:
+			if session != successor {
+				continue
+			}
+			rig.mu.Lock()
+			outcomes, failures := len(rig.answerOutcomes), append([]string(nil), rig.failures...)
+			rig.mu.Unlock()
+			if outcomes != 1 || len(failures) != 0 {
+				t.Fatalf("successor inherited its predecessor's answer: outcomes=%d failures=%v", outcomes, failures)
+			}
+			return
+		case <-ctx.Done():
+			t.Fatal("successor did not keep reporting independently of the predecessor's answer")
+		}
 	}
 }

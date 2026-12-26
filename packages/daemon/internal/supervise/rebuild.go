@@ -171,7 +171,7 @@ func (m *Machine) reread(ctx context.Context, store string) {
 	m.log.Info(RereadLine, attrs...)
 }
 
-func (m *Machine) awaitRead(ctx context.Context, ev Event) error {
+func (m *Machine) awaitRead(ctx context.Context, ev Event, matchedEnd bool) error {
 	if timer, ok := ev.(Timer); ok && timer.Kind == TimerReread {
 		if pass, err := m.fence(ctx, ev); !pass {
 			return err
@@ -184,8 +184,12 @@ func (m *Machine) awaitRead(ctx context.Context, ev Event) error {
 		return nil
 	}
 	switch ev.(type) {
-	case StreamPromptResult, StreamTurnEnd:
+	case StreamPromptResult:
 		return nil
+	case StreamTurnEnd:
+		if matchedEnd {
+			return nil
+		}
 	}
 	_, request := requestName(ev)
 	if _, ending := ev.(CompactEnded); request || ending {

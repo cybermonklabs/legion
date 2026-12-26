@@ -104,6 +104,9 @@ The decision's `roundOpenedAt` and `effectiveBound` remain pinned to the earlies
 The clearance bracket comes from direct reads of the atomic pause gate, independently of the scheduler and both ends of the resume request.
 Every decision must be after the bracket's upper endpoint and within two minutes of its lower endpoint, so it meets the bound for every possible clearance instant.
 Missing or ambiguous clearance, a missing independent post-resume active-turn witness, a turn observed ended before the decision, or a decision entry that does not name the witnessed working session fails as `pause-proof`.
+Every pre-decision active-turn observation must retain the original claim, session, generation, process, pod, round, member opening and turn.
+One matching post-resume sample cannot excuse a contradictory sample before the decision, whatever their order in the array.
+A matching observation may finish after the decision or its deadline without invalidating an earlier timely decision.
 A replacement may end the witnessed turn after the valid decision.
 
 ## Captured fixture controls

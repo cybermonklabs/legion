@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -45,6 +46,16 @@ func newSchedulingBarrier() *schedulingBarrier {
 }
 
 func (b *schedulingBarrier) letGo() { b.letOnce.Do(func() { close(b.release) }) }
+
+func (b *schedulingBarrier) releaseBy(ctx context.Context, deadline time.Time) func() {
+	timer := time.AfterFunc(time.Until(deadline), b.letGo)
+	stop := context.AfterFunc(ctx, b.letGo)
+	return func() {
+		timer.Stop()
+		stop()
+		b.letGo()
+	}
+}
 
 type schedulingRuntime struct {
 	runtime.Runtime
@@ -255,3 +266,119 @@ var (
 	_ issuePods                   = (*schedulingRuntime)(nil)
 	_ runtime.IssuePodReplacer    = (*schedulingIssueRuntime)(nil)
 )
+
+type schedulingReplacementDelegate struct {
+	runtime.Runtime
+	replace func(context.Context, runtime.Known, func(context.Context) error) error
+}
+
+func (r schedulingReplacementDelegate) ReplacePod(ctx context.Context, k runtime.Known, due func(context.Context) error) error {
+	return r.replace(ctx, k, due)
+}
+
+func TestSchedulingPauseBarrierReleasesWhileObservationIsBlocked(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	barrier := newSchedulingBarrier()
+	defer barrier.letGo()
+	token := claim.Token("synthetic-claim")
+	rig := &schedulingRig{t: t, ctx: ctx, issues: map[claim.Token]string{token: "synthetic-issue"}}
+	delegateContext, cancelDelegate := context.WithCancel(context.WithValue(ctx, token, "original-call"))
+	cancelDelegate()
+	delegated := make(chan context.Context, 1)
+	sentinel := errors.New("replacement delegate result")
+	rt := &schedulingRuntime{
+		rig: rig, replacements: map[string]*schedulingBarrier{"synthetic-issue": barrier},
+		Runtime: schedulingReplacementDelegate{replace: func(call context.Context, _ runtime.Known, _ func(context.Context) error) error {
+			delegated <- call
+			return sentinel
+		}},
+	}
+	replaced := make(chan error, 1)
+	go func() { replaced <- rt.ReplacePod(delegateContext, runtime.Known{Claim: token}, nil) }()
+	select {
+	case <-barrier.entered:
+	case <-ctx.Done():
+		t.Fatal("runtime replacement did not enter its fixture barrier")
+	}
+	observing, finishObservation, observed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	defer func() {
+		close(finishObservation)
+		<-observed
+	}()
+	deadline := time.Now().Add(20 * time.Millisecond)
+	go func() {
+		rig.until(deadline, func() bool {
+			close(observing)
+			<-finishObservation
+			return true
+		})
+		close(observed)
+	}()
+	select {
+	case <-observing:
+	case <-ctx.Done():
+		t.Fatal("independent observation did not start")
+	}
+	select {
+	case <-delegated:
+		t.Fatal("replacement bypassed its fixture barrier on the original call's cancellation")
+	default:
+	}
+	releaseReplacement := barrier.releaseBy(ctx, deadline)
+	defer releaseReplacement()
+	select {
+	case call := <-delegated:
+		if ctx.Err() != nil || time.Now().Before(deadline) {
+			t.Fatal("replacement barrier did not release at its independent observation deadline")
+		}
+		if call != delegateContext || call.Err() != context.Canceled || call.Value(token) != "original-call" {
+			t.Fatalf("replacement lost its original delegate context: %v", call)
+		}
+	case <-ctx.Done():
+		t.Fatal("a slow observation held the replacement barrier past its independent deadline")
+	}
+	select {
+	case <-observed:
+		t.Fatal("replacement release depended on completing the independent observation")
+	default:
+	}
+	select {
+	case err := <-replaced:
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("replacement result=%v, want the delegate's result", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("replacement delegate did not return")
+	}
+}
+
+func TestSchedulingPauseBarrierReleasesOnEveryFixtureExit(t *testing.T) {
+	for _, scenario := range []string{"active-witness", "context-ended", "cleanup"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			barrier := newSchedulingBarrier()
+			cleanup := barrier.releaseBy(ctx, time.Now().Add(time.Hour))
+			defer cleanup()
+			select {
+			case <-barrier.release:
+				t.Fatal("replacement barrier released before its witness, deadline or fixture exit")
+			default:
+			}
+			switch scenario {
+			case "active-witness":
+				barrier.letGo()
+			case "context-ended":
+				cancel()
+			case "cleanup":
+				cleanup()
+			}
+			select {
+			case <-barrier.release:
+			case <-time.After(time.Second):
+				t.Fatalf("replacement barrier did not release after %s", scenario)
+			}
+		})
+	}
+}

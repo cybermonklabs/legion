@@ -56,6 +56,9 @@ type promptResultReceipt struct {
 	retryArmed       bool
 	notice           *providerErrorNotice
 	noticeTold       bool
+	ackedSend        string
+	turnStartedAt    time.Time
+	outcomeKnown     bool
 	origin           *promptResultOrigin
 	turnEndedAt      time.Time
 }
@@ -224,7 +227,8 @@ func (m *Machine) receivePromptResult(result StreamPromptResult, arrival promptR
 }
 
 func (m *Machine) promptResultReceipt(result StreamPromptResult, arrival promptResultArrival) promptResultReceipt {
-	r := promptResultReceipt{promptResultIdentity: arrival.id, result: result, task: arrival.view.Pending, outcome: result.Outcome}
+	r := promptResultReceipt{promptResultIdentity: arrival.id, result: result, task: arrival.view.Pending, outcome: result.Outcome,
+		ackedSend: m.prompts.acked, turnStartedAt: arrival.view.LastTurnStart}
 	r.carried, r.waited = m.carried, m.waitedOutOf(result.DeliveryID)
 	if !result.AgentInvoked {
 		switch r.outcome {
@@ -236,6 +240,17 @@ func (m *Machine) promptResultReceipt(result StreamPromptResult, arrival promptR
 	}
 	r.news, r.acknowledged = m.promptNews(result.DeliveryID)
 	return r
+}
+
+func (m *Machine) resultDeliveryAuthority(r *promptResultReceipt) bool {
+	if !r.holds(m.claim) || !r.origin.deliveryAuthority() {
+		return false
+	}
+	acked := m.prompts.acked
+	if acked != "" && acked != r.ackedSend && acked != r.send {
+		return false
+	}
+	return !m.claim.LastTurnStart.After(r.turnStartedAt) || acked == r.send
 }
 
 func (m *Machine) resultSendAt(r *promptResultReceipt) int {
@@ -414,17 +429,22 @@ func (m *Machine) applyPromptResult(ctx context.Context, r *promptResultReceipt,
 		r.phase = resultApplied
 		return
 	}
-	m.completedTask = ""
+	authority := m.resultDeliveryAuthority(r)
+	if authority {
+		m.completedTask = ""
+	}
 	if !result.AgentInvoked {
 		m.applyNoTurnResult(ctx, r, memoryOnly)
 	} else {
-		m.noteSendAnswered(taskAnswer{delivery: result.DeliveryID, request: result.SendID}, false)
+		if authority {
+			m.noteSendAnswered(taskAnswer{delivery: result.DeliveryID, request: result.SendID}, false)
+			m.forgetOutstanding()
+			m.waitedOut = waitedOut{}
+			m.recordSessionAgentMemory(p)
+		}
 		if r.origin.needsSilenceReset() {
 			m.endSilentRun()
 		}
-		m.forgetOutstanding()
-		m.waitedOut = waitedOut{}
-		m.recordSessionAgentMemory(p)
 		if result.Error != "" {
 			turn := providerErrorTurn{
 				status: result.HTTPStatus, code: result.Code, model: result.Model,
@@ -437,32 +457,42 @@ func (m *Machine) applyPromptResult(ctx context.Context, r *promptResultReceipt,
 				turn.beforeCleanTurn = true
 			}
 			class := classifyProviderError(result.HTTPStatus, result.Code)
+			if r.origin.includesUncertainCounter(resultProvider, m.claim) {
+				turn.beforeCleanTurn = true
+				m.resultStage(resultProvider)
+			}
 			notice := m.applyProviderError(turn, class)
 			m.requireResultStages(resultTakeback)
 			if notice != nil {
 				r.notice = notice
 			}
-			m.disarm(TimerTurn)
-			m.answeredBusy = ""
-			if r.origin.stored&resultTakeback == 0 && r.origin.deliveryAuthority() {
+			if authority {
+				m.disarm(TimerTurn)
+				m.answeredBusy = ""
+			}
+			if r.origin.stored&resultTakeback == 0 && authority {
 				m.takeBackPendingMemory(taskRead)
 			}
 			if class.fails == "" && (r.origin.resolved()|r.origin.applied)&resultRetry == 0 {
-				if r.origin.deliveryAuthority() {
+				if r.origin.includesUncertainCounter(resultRetry, m.claim) {
+					m.resultStage(resultRetry)
+				} else if authority {
 					m.prepareProviderRetry(class.cause)
 				} else {
 					m.recordProviderRetry()
 				}
 			}
 		} else {
-			m.ranTask = p.ID
-			if m.claim.EndedWork.SentAgain == p.ID {
-				m.claim.EndedWork.SentAgain = ""
+			if authority {
+				m.ranTask = p.ID
+				if m.claim.EndedWork.SentAgain == p.ID {
+					m.claim.EndedWork.SentAgain = ""
+				}
 			}
 			if !m.refusedTurnAfter(result.TurnSequence) && (r.origin.resolved()|r.origin.superseded|r.origin.applied)&resultProvider == 0 {
 				m.providerErrorRunOver("supervise: a turn of this task ended with no provider error; the run of provider errors is over", "delivery", result.DeliveryID)
 			}
-			if p.ConfirmedAt.IsZero() && r.origin.supersessionStored&resultConfirmation == 0 && !r.cut {
+			if authority && p.ConfirmedAt.IsZero() && r.origin.supersessionStored&resultConfirmation == 0 && !r.cut {
 				news := r.news
 				if !r.acknowledged {
 					news = m.acknowledgedNews(p)
@@ -470,16 +500,18 @@ func (m *Machine) applyPromptResult(ctx context.Context, r *promptResultReceipt,
 				m.confirmCarryingMemory(news, r.carried)
 				r.confirmed = true
 			}
-			m.invalidateResultStages(p.ID, resultTakeback)
-			p.Ran = true
-			m.resultStage(resultRan)
+			if authority {
+				m.invalidateResultStages(p.ID, resultTakeback)
+				p.Ran = true
+				m.resultStage(resultRan)
+			}
 		}
 	}
 	m.cutPromptResult(r)
 	if !r.turnEndedAt.IsZero() {
 		r.busy, r.afterTurn = false, true
 	}
-	if m.unansweredPrompt.delivery == result.DeliveryID {
+	if authority && m.unansweredPrompt.delivery == result.DeliveryID {
 		m.unansweredPrompt = unansweredSend{}
 	}
 	if i := m.resultSendAt(r); result.SendID != "" && i >= 0 {
@@ -491,7 +523,7 @@ func (m *Machine) applyPromptResult(ctx context.Context, r *promptResultReceipt,
 }
 
 func (m *Machine) rejectBusyQuestion(r *promptResultReceipt) {
-	if !r.result.AgentInvoked && r.outcome == runtime.OutcomeAgentBusy && r.holds(m.claim) &&
+	if !r.result.AgentInvoked && r.outcome == runtime.OutcomeAgentBusy && m.resultDeliveryAuthority(r) &&
 		m.claim.State != StateWorking {
 		m.askFirst = false
 	}
@@ -500,59 +532,66 @@ func (m *Machine) rejectBusyQuestion(r *promptResultReceipt) {
 func (m *Machine) applyNoTurnResult(ctx context.Context, r *promptResultReceipt, memoryOnly bool) {
 	result, p := r.result, m.claim.Pending
 	a, repeat := m.answerOf(result.DeliveryID, result.SendID)
+	if !r.outcomeKnown {
+		if !memoryOnly {
+			r.outcome = m.agentRefusalOutcome(ctx, r.outcome)
+		}
+		r.outcomeKnown = true
+	}
+	a.failed = r.outcome != runtime.OutcomeAgentBusy
+	r.answerFailed, r.answerIssued = a.failed, a.issued || repeat
+	authority := m.resultDeliveryAuthority(r)
+	if !repeat {
+		r.markedAnswer = a.issued
+		if authority {
+			r.waited = r.waited || m.waitedOutOf(result.DeliveryID)
+			m.noteSendAnswered(a, false)
+		}
+	}
+	if authority {
+		m.answered(result.DeliveryID)
+		m.disarm(TimerTurn)
+		m.answeredBusy = ""
+		if r.waited {
+			a.why = "acknowledged, and Oh My Pi ran no turn for it"
+			if result.Error != "" {
+				a.why += ": " + result.Error
+			}
+			if !p.ConfirmedAt.IsZero() && !m.sendUnanswered() {
+				m.takeBackPendingMemory(a.failed)
+				m.disownTurn()
+				r.afterTurn = m.claim.State == StateIdle
+				r.busy = !r.afterTurn && !a.failed
+			} else if !a.failed {
+				r.busy = p.ConfirmedAt.IsZero()
+				m.clearReadMark(p)
+			}
+			m.waitedOut = waitedOut{}
+		} else {
+			if !m.awaitsResult() {
+				m.takeBackPendingMemory(a.failed)
+			}
+			m.disownTurn()
+			r.busy = !a.failed
+		}
+	}
+	if !repeat && !r.waited && a.failed && r.origin.resolved()&resultFailure == 0 {
+		p.failedSend(m.deps.Clock.Now(), storetext.FarSideError(result.Error))
+		m.resultStage(resultFailure)
+	}
 	if repeat {
 		if r.origin.needsSilenceReset() {
 			m.endSilentRun()
 		}
-		r.answerFailed, r.answerIssued = r.outcome != runtime.OutcomeAgentBusy, true
 		return
-	}
-	if memoryOnly {
-		if m.claim.State == StateWorking {
-			r.outcome = runtime.OutcomeAgentBusy
-		}
-	} else {
-		r.outcome = m.agentRefusalOutcome(ctx, r.outcome)
-	}
-	a.failed = r.outcome != runtime.OutcomeAgentBusy
-	r.answerFailed, r.answerIssued, r.markedAnswer = a.failed, a.issued, a.issued
-	r.waited = r.waited || m.waitedOutOf(result.DeliveryID)
-	m.noteSendAnswered(a, false)
-	m.answered(result.DeliveryID)
-	m.disarm(TimerTurn)
-	m.answeredBusy = ""
-	if r.waited {
-		a.why = "acknowledged, and Oh My Pi ran no turn for it"
-		if result.Error != "" {
-			a.why += ": " + result.Error
-		}
-		if !p.ConfirmedAt.IsZero() && !m.sendUnanswered() {
-			m.takeBackPendingMemory(a.failed)
-			m.disownTurn()
-			r.afterTurn = m.claim.State == StateIdle
-			r.busy = !r.afterTurn && !a.failed
-		} else if !a.failed {
-			r.busy = p.ConfirmedAt.IsZero()
-			m.clearReadMark(p)
-		}
-		m.waitedOut = waitedOut{}
-	} else {
-		if a.failed && r.origin.resolved()&resultFailure == 0 {
-			p.failedSend(m.deps.Clock.Now(), storetext.FarSideError(result.Error))
-			m.resultStage(resultFailure)
-		}
-		if !m.awaitsResult() {
-			m.takeBackPendingMemory(a.failed)
-		}
-		m.disownTurn()
-		r.busy = !a.failed
 	}
 	if r.origin.resolved()&resultFailure != 0 {
 		a.why = ""
 	}
 	a.silenceStored = !r.origin.needsSilenceReset()
-	if r.origin.stored&resultAnswer != 0 {
+	if r.origin.stored&resultAnswer != 0 || r.origin.includesUncertainCounter(resultAnswer, m.claim) {
 		a.issued = false
+		m.resultStage(resultAnswer)
 	}
 	m.applyAnswer(a)
 }
@@ -601,8 +640,7 @@ func (m *Machine) continuePromptResult(ctx context.Context, r *promptResultRecei
 		}
 		return nil
 	}
-	if !r.turnEndedAt.IsZero() && m.claim.State == StateWorking && !m.claim.LastTurnStart.After(r.turnEndedAt) &&
-		table[key{m.claim.State, onTurnEnd}].act != nil {
+	if !r.turnEndedAt.IsZero() && m.claim.State == StateWorking && !m.claim.LastTurnStart.After(r.turnEndedAt) {
 		m.finishTurn(r.turnEndedAt)
 		m.claim.State = StateIdle
 		m.askFirst, m.busyTurn = false, false
@@ -631,6 +669,9 @@ func (m *Machine) continuePromptResult(ctx context.Context, r *promptResultRecei
 				return err
 			}
 		}
+		if !m.resultDeliveryAuthority(r) {
+			return nil
+		}
 		if !r.turnEndedAt.IsZero() || r.afterTurn {
 			return m.afterTurn(ctx)
 		}
@@ -642,7 +683,7 @@ func (m *Machine) continuePromptResult(ctx context.Context, r *promptResultRecei
 	}
 	if result.Error != "" {
 		class := classifyProviderError(result.HTTPStatus, result.Code)
-		if !r.origin.deliveryAuthority() {
+		if !m.resultDeliveryAuthority(r) {
 			return nil
 		}
 		if class.fails != "" {
@@ -660,6 +701,9 @@ func (m *Machine) continuePromptResult(ctx context.Context, r *promptResultRecei
 			m.log.Info("supervise: this provider error can clear; the task goes to the same session again after a wait",
 				"delivery", p.ID, "attempt", p.ProviderErrorRetries, "wait", r.retryAt.Sub(m.deps.Clock.Now()), "cause", class.cause)
 		}
+		return nil
+	}
+	if !m.resultDeliveryAuthority(r) {
 		return nil
 	}
 	m.ranTask = p.ID
@@ -753,18 +797,27 @@ func (m *Machine) deferPromptResultTimer(ev Event) {
 	m.armAt(timer.Kind, until, timer.DeliveryID)
 }
 
-func (m *Machine) promptResultsTurnEnded(view *publishedView, at time.Time) {
+func (m *Machine) promptResultsTurnEnded(view *publishedView, at time.Time) bool {
 	if view.Locator == nil || table[key{view.State, onTurnEnd}].act == nil ||
 		m.claim.Generation != view.Generation || m.claim.Session != view.Session ||
 		m.claim.Locator == nil || m.claim.Locator.Incarnation != view.Locator.Incarnation ||
 		m.claim.LastTurnStart.After(at) {
-		return
+		return false
 	}
-	for _, r := range m.resultReceipts {
+	matched := false
+	capture := func(r *promptResultReceipt) {
 		if r.phase != resultFinished && r.holds(view.Claim) && r.holds(m.claim) {
 			r.turnEndedAt, r.busy, r.afterTurn = at, false, true
+			matched = true
 		}
 	}
+	for _, r := range m.resultReceipts {
+		capture(r)
+	}
+	for _, r := range m.unfinishedResults {
+		capture(&r.receipt)
+	}
+	return matched
 }
 
 func (m *Machine) promptResultConfirmationUnwritten(delivery string) bool {

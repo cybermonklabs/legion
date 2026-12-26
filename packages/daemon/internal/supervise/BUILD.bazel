@@ -196,6 +196,7 @@ go_test(
         "restart_news_copy_test.go",
         "restored_doubt_test.go",
         "resultattempt_order_test.go",
+        "resultboundary_test.go",
         "resultlegacy_test.go",
         "resultownership_test.go",
         "resultrecovery_order_test.go",
