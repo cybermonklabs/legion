@@ -533,7 +533,6 @@ func TestHistoryRecoveryNoticesReachConnectedClients(t *testing.T) {
 	}
 }
 
-// Every turn code the harness ends a turn with has T1's ACP stop reason in legionacp's table.
 func TestEveryTurnCodeHasAStopReason(t *testing.T) {
 	t.Parallel()
 	want := map[event.TurnCode]acp.StopReason{

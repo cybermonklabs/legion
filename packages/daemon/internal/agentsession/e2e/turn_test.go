@@ -191,7 +191,6 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 	for _, name := range []string{"costly", "tiny"} {
 		r.file("agents/"+name+".md", fmt.Sprintf("---\nname: %s\nmodel: mock/%s\ncompaction: []\n---\nTest turn outcomes.\n", name, name))
 	}
-	// A second, distinguishable model shows whether a code that forbids a fallback request sent one.
 	r.file("agents/pair.md", "---\nname: pair\nmodel: mock/mock-model\nfallback_models: [mock/fallback-model]\n---\nTest turn outcomes.\n")
 	wantStop := map[event.TurnCode]acp.StopReason{
 		"done":             acp.StopReasonEndTurn,

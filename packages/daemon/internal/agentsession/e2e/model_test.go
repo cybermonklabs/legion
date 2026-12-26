@@ -119,8 +119,6 @@ func (m *mockModel) forModel(t *testing.T, model string) []modelRequest {
 	return out
 }
 
-// carriesReasoning reports whether the request's history holds the opaque reasoning blocks that
-// a history refusal's retry removes.
 func (r modelRequest) carriesReasoning() bool {
 	var req struct {
 		Messages []struct {
