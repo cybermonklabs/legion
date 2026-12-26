@@ -116,6 +116,8 @@ type Package struct {
 	Maps                     []TextMap
 	MapWrites                []string
 	CalledExported           []string
+
+	encoding *packageRecord
 }
 
 // Sentinel is a package-level error variable, Strings[Var] "<path>.<name>", and where its

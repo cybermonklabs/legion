@@ -1,7 +1,13 @@
 package program_test
 
 import (
+	"bytes"
+	"compress/zlib"
+	"encoding/gob"
+	"encoding/json"
 	"fmt"
+	"io"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -224,33 +230,381 @@ return values
 
 func TestImportedCollectionEffectsTravelWithoutForeignBodies(t *testing.T) {
 	t.Parallel()
+	summary, imported := importedCollectionEffectSummary(t, `"changed"`)
+	const root = "github.com/sjawhar/envoy/internal/effectimport"
+	wantPaths := []string{root, root + "/helper", root + "/leaf", root + "/other"}
+	paths := func(summary *program.Summary) []string {
+		var paths []string
+		for _, pkg := range summary.Packages {
+			paths = append(paths, pkg.Path)
+		}
+		return paths
+	}
+	if got := paths(summary); !slices.Equal(got, wantPaths) {
+		t.Fatalf("diamond summary packages = %v, want %v", got, wantPaths)
+	}
+	var leaf *program.Package
+	for _, pkg := range summary.Packages {
+		if len(pkg.CollectionEffects) == 0 {
+			t.Errorf("summary loses %s's own-package effects", pkg.Path)
+		}
+		if pkg.Path == root+"/leaf" {
+			leaf = pkg
+		}
+	}
+	mutate := collectionEffectNamed(t, leaf, "Mutate")
+	if !mutate.Complete || mutate.Code == "" || !slices.ContainsFunc(mutate.Actions, func(action program.StorageAction) bool {
+		return action.Kind == program.StorageWrite && action.From.Root.Kind == program.RootParameter && action.From.Root.Slot == 0
+	}) {
+		t.Fatalf("transitive import loses the leaf's source-derived write: %#v", mutate)
+	}
+	field := receiverField(t, leaf, "Box.Pool")
+	if !field.Complete || len(field.Stores) != 2 || field.Stores[0].Function.Name != "Build" || !field.Stores[0].Constructed ||
+		field.Stores[1].Function.Name != "Replace" || field.Stores[1].Constructed || field.Stores[1].Code == "" {
+		t.Fatalf("transitive import changes ordered receiver evidence: %#v", field)
+	}
+	if len(imported) != 2 {
+		t.Fatalf("read %d imported branch facts, want 2", len(imported))
+	}
+	for _, branch := range imported {
+		index := slices.IndexFunc(branch.Packages, func(pkg *program.Package) bool { return pkg.Path == leaf.Path })
+		if index < 0 || !bytes.Equal(packageEncodingEvidence(t, branch.Packages[index]), packageEncodingEvidence(t, leaf)) {
+			t.Fatal("the diamond's imported branches disagree on complete leaf evidence")
+		}
+	}
+	sourceEvidence, err := json.Marshal(summary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire bytes.Buffer
+	if err := gob.NewEncoder(&wire).Encode(summary); err != nil {
+		t.Fatal(err)
+	}
+	unchangedEvidence, err := json.Marshal(summary)
+	if err != nil || !bytes.Equal(sourceEvidence, unchangedEvidence) {
+		t.Fatalf("encoding changes source Package JSON: %v", err)
+	}
+	var decoded program.Summary
+	if err := gob.NewDecoder(&wire).Decode(&decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(paths(&decoded), wantPaths) {
+		t.Fatalf("containing Summary changes ordered transitive inventory: %v", paths(&decoded))
+	}
+	for index, pkg := range summary.Packages {
+		if !bytes.Equal(packageEncodingBaseline(t, pkg), packageEncodingEvidence(t, decoded.Packages[index])) {
+			t.Errorf("containing Summary changes %s's complete proof evidence", pkg.Path)
+		}
+	}
+}
+
+func importedCollectionEffectSummary(t *testing.T, replacement string) (*program.Summary, []*program.Summary) {
+	t.Helper()
 	const root = "github.com/sjawhar/envoy/internal/effectimport"
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
+		root + "/leaf/leaf.go": `package leaf
+type Native struct{}
+type Box struct { Pool *Native }
+func Build(pool *Native) *Box { return &Box{Pool: pool} }
+func Replace(box *Box, pool *Native) { box.Pool = pool }
+func Mutate(values []string) { values[0] = ` + replacement + ` }
+`,
 		root + "/helper/helper.go": `package helper
-import "strings"
+import (
+ "strings"
+ "` + root + `/leaf"
+)
 func Quote(values []string) string { out := make([]string, len(values)); for i, v := range values { out[i] = "'"+v+"'" }; return strings.Join(out, ",") }
-func Mutate(values []string) { values[0] = "changed" }
+func Mutate(values []string) { leaf.Mutate(values) }
+`,
+		root + "/other/other.go": `package other
+import "` + root + `/leaf"
+func Mutate(values []string) { leaf.Mutate(values) }
 `,
 		root + "/root.go": `package effectimport
-import "` + root + `/helper"
+import (
+ "` + root + `/helper"
+ "` + root + `/other"
+)
 func Read() string { values := []string{"title"}; return helper.Quote(values) }
-func Write() string { values := []string{"title"}; helper.Mutate(values); return helper.Quote(values) }
+func Write() string { values := []string{"title"}; helper.Mutate(values); other.Mutate(values); return helper.Quote(values) }
 `,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(cleanup)
-	var packages []*program.Package
-	analyzer := &analysis.Analyzer{Name: "effectimport", Doc: "reads imported collection effects", Requires: []*analysis.Analyzer{program.Analyzer}, Run: func(pass *analysis.Pass) (any, error) {
-		packages = pass.ResultOf[program.Analyzer].(*program.Result).Summary.Packages
+	var summary *program.Summary
+	var imported []*program.Summary
+	producer := *program.Analyzer
+	producer.Run = func(pass *analysis.Pass) (any, error) {
+		result, err := program.Analyzer.Run(pass)
+		if err != nil || pass.Pkg.Path() != root {
+			return result, err
+		}
+		summary = result.(*program.Result).Summary
+		for _, dependency := range pass.Pkg.Imports() {
+			var fact program.Summary
+			if !pass.ImportPackageFact(dependency, &fact) {
+				t.Errorf("no program fact for %s", dependency.Path())
+				continue
+			}
+			imported = append(imported, &fact)
+		}
+		return result, nil
+	}
+	analyzer := &analysis.Analyzer{Name: "effectimport", Doc: "reads imported collection effects", Requires: []*analysis.Analyzer{&producer}, Run: func(*analysis.Pass) (any, error) {
 		return nil, nil
 	}}
 	analysistest.Run(t, dir, analyzer, root)
-	for _, path := range []string{root, root + "/helper"} {
-		if !slices.ContainsFunc(packages, func(pkg *program.Package) bool { return pkg.Path == path && len(pkg.CollectionEffects) > 0 }) {
-			t.Errorf("summary loses %s's own-package effects", path)
+	if summary == nil {
+		t.Fatal("no imported collection summary")
+	}
+	return summary, imported
+}
+
+func packageEncodingEvidence(t *testing.T, pkg *program.Package) []byte {
+	t.Helper()
+	evidence, err := json.Marshal(pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return evidence
+}
+
+func packageEncodingBaseline(t *testing.T, pkg *program.Package) []byte {
+	t.Helper()
+	type plainPackage program.Package
+	var wire bytes.Buffer
+	if err := gob.NewEncoder(&wire).Encode((*plainPackage)(pkg)); err != nil {
+		t.Fatal(err)
+	}
+	var decoded plainPackage
+	if err := gob.NewDecoder(&wire).Decode(&decoded); err != nil {
+		t.Fatal(err)
+	}
+	return packageEncodingEvidence(t, (*program.Package)(&decoded))
+}
+
+func TestPackageEncodingConcurrentImportsKeepSourceVariants(t *testing.T) {
+	t.Parallel()
+	var payloads [][]byte
+	var evidence [][]byte
+	var codes []string
+	for _, replacement := range []string{`"first"`, `"second"`} {
+		_, imported := importedCollectionEffectSummary(t, replacement)
+		for _, branch := range imported {
+			index := slices.IndexFunc(branch.Packages, func(pkg *program.Package) bool {
+				return strings.HasSuffix(pkg.Path, "/leaf")
+			})
+			if index < 0 {
+				t.Fatal("imported branch loses its transitive leaf")
+			}
+			leaf := branch.Packages[index]
+			payload, err := leaf.GobEncode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var independent bytes.Buffer
+			independent.WriteByte(payload[0])
+			compressed, err := zlib.NewWriterLevel(&independent, zlib.NoCompression)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream, err := zlib.NewReader(bytes.NewReader(payload[1:]))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, copyErr := io.Copy(compressed, stream)
+			readErr := stream.Close()
+			closeErr := compressed.Close()
+			if copyErr != nil || readErr != nil || closeErr != nil {
+				t.Fatalf("reframe imported evidence before concurrent decode: %v; %v; %v", copyErr, readErr, closeErr)
+			}
+			payload = independent.Bytes()
+			payloads = append(payloads, payload)
+			evidence = append(evidence, packageEncodingBaseline(t, leaf))
+			codes = append(codes, collectionEffectNamed(t, leaf, "Mutate").Code)
 		}
+	}
+	if len(payloads) != 4 || codes[0] == "" || codes[0] != codes[1] || codes[2] == "" || codes[2] != codes[3] || codes[0] == codes[2] ||
+		!bytes.Equal(evidence[0], evidence[1]) || !bytes.Equal(evidence[2], evidence[3]) || bytes.Equal(evidence[0], evidence[2]) {
+		t.Fatal("source-produced imported variants lack distinct stable evidence")
+	}
+	start := make(chan struct{})
+	results := make(chan error, 16)
+	for worker := range cap(results) {
+		go func(worker int) {
+			<-start
+			for range 3 {
+				var decoded program.Package
+				for offset := range len(payloads) {
+					index := (worker + offset) % len(payloads)
+					payload := payloads[index]
+					if err := decoded.GobDecode(payload); err != nil {
+						results <- err
+						return
+					}
+					encoded, err := decoded.GobEncode()
+					if err != nil {
+						results <- err
+						return
+					}
+					var redecoded program.Package
+					if err := redecoded.GobDecode(encoded); err != nil {
+						results <- err
+						return
+					}
+					for _, pkg := range []*program.Package{&decoded, &redecoded} {
+						got, err := json.Marshal(pkg)
+						if err != nil || !bytes.Equal(got, evidence[index]) {
+							results <- fmt.Errorf("variant %d changes complete evidence during concurrent import: %v", index, err)
+							return
+						}
+					}
+				}
+			}
+			results <- nil
+		}(worker)
+	}
+	close(start)
+	for range cap(results) {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestPackageEncodingKeepsOwnFieldsAndIndependentPayloads(t *testing.T) {
+	t.Parallel()
+	own := &program.Package{Path: "m/owned", Name: "first", Files: []string{"first.go"}}
+	firstEvidence := packageEncodingBaseline(t, own)
+	first, err := own.GobEncode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	own.Name = "second"
+	own.Files[0] = "second.go"
+	secondEvidence := packageEncodingBaseline(t, own)
+	second, err := own.GobEncode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(firstEvidence, secondEvidence) {
+		t.Fatal("own-field mutation lacks distinct evidence")
+	}
+	enclosing := append([]byte("enclosing-fact"), first...)
+	var imported program.Package
+	if err := imported.GobDecode(enclosing[len("enclosing-fact"):]); err != nil {
+		t.Fatal(err)
+	}
+	clear(enclosing)
+	if !bytes.Equal(packageEncodingEvidence(t, &imported), firstEvidence) {
+		t.Fatal("input buffer reuse changes imported evidence")
+	}
+	reencoded, err := imported.GobEncode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var repeated program.Package
+	if err := repeated.GobDecode(reencoded); err != nil || !bytes.Equal(packageEncodingEvidence(t, &repeated), firstEvidence) {
+		t.Fatalf("input buffer reuse changes re-encoded imported evidence: %v", err)
+	}
+	clear(reencoded)
+	reencoded, err = imported.GobEncode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repeated.GobDecode(reencoded); err != nil || !bytes.Equal(packageEncodingEvidence(t, &repeated), firstEvidence) {
+		t.Fatalf("encoded buffer reuse changes immutable imported evidence: %v", err)
+	}
+	if err := repeated.GobDecode(second); err != nil || !bytes.Equal(packageEncodingEvidence(t, &repeated), secondEvidence) {
+		t.Fatalf("fresh own records encode stale fields or fail to replace the held package: %v", err)
+	}
+}
+
+func TestPackageEncodingRefusesDamagedEvidenceAtomically(t *testing.T) {
+	t.Parallel()
+	before := &program.Package{Path: "m/valid", Name: "valid", CollectionReceiverFields: []program.CollectionReceiverField{
+		{Field: "m/valid.Box.Pool", Complete: true, Stores: []program.CollectionReceiverStore{}},
+		{Field: "m/valid.Box.Other", Stores: []program.CollectionReceiverStore{{Code: "source", From: program.StoragePath{}, To: program.StoragePath{Steps: []program.StorageStep{}}}}},
+	}}
+	valid, err := before.GobEncode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var control program.Package
+	if err := control.GobDecode(valid); err != nil {
+		t.Fatal(err)
+	}
+	want := packageEncodingBaseline(t, before)
+	if !bytes.Equal(packageEncodingEvidence(t, &control), want) {
+		t.Fatal("valid control changes receiver nil/empty JSON proof identity")
+	}
+	unknownVersion := bytes.Clone(valid)
+	unknownVersion[0]++
+	corruptChecksum := bytes.Clone(valid)
+	corruptChecksum[len(corruptChecksum)-1] ^= 0xff
+	corruptHeader := bytes.Clone(valid)
+	corruptHeader[1] = 0
+	zipped, err := zlib.NewReader(bytes.NewReader(valid[1:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, readErr := io.ReadAll(zipped)
+	closeErr := zipped.Close()
+	if readErr != nil || closeErr != nil {
+		t.Fatalf("read valid control framing: %v; %v", readErr, closeErr)
+	}
+	compress := func(body []byte) []byte {
+		t.Helper()
+		var wire bytes.Buffer
+		wire.WriteByte(valid[0])
+		stream := zlib.NewWriter(&wire)
+		if _, err := stream.Write(body); err != nil {
+			t.Fatal(err)
+		}
+		if err := stream.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return wire.Bytes()
+	}
+	for name, damaged := range map[string][]byte{
+		"empty":               nil,
+		"version-only":        valid[:1],
+		"unknown-version":     unknownVersion,
+		"truncated-header":    valid[:2],
+		"truncated-body":      valid[:len(valid)/2],
+		"truncated-checksum":  valid[:len(valid)-1],
+		"corrupt-header":      corruptHeader,
+		"corrupt-checksum":    corruptChecksum,
+		"compressed-trailing": append(bytes.Clone(valid), 0),
+		"second-zlib-stream":  append(bytes.Clone(valid), valid[1:]...),
+		"empty-gob":           compress(nil),
+		"malformed-gob":       compress([]byte{0xff}),
+		"truncated-gob":       compress(plain[:len(plain)-1]),
+		"gob-trailing":        compress(append(bytes.Clone(plain), 0)),
+		"second-gob-value":    compress(append(bytes.Clone(plain), plain...)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			for range 2 {
+				held := control
+				if err := held.GobDecode(damaged); err == nil {
+					t.Error("damaged package evidence decodes")
+				}
+				if !reflect.DeepEqual(held, control) || !bytes.Equal(packageEncodingEvidence(t, &held), want) {
+					t.Fatal("damaged package evidence replaces the held complete package")
+				}
+				encoded, err := held.GobEncode()
+				if err != nil {
+					t.Fatal(err)
+				}
+				var decoded program.Package
+				if err := decoded.GobDecode(encoded); err != nil || !bytes.Equal(packageEncodingEvidence(t, &decoded), want) {
+					t.Fatalf("failed decode changes subsequent valid package evidence: %v", err)
+				}
+			}
+		})
 	}
 }
 

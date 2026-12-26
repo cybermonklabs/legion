@@ -50,6 +50,9 @@ body: |-
   successful dependency evidence contributes to explicit supplier pins.
   Receiver facts share repeated metadata and path prefixes without changing
   ordered evidence, proof identity or malformed-fact refusal.
+  Package facts are compressed for each package, and imports that carry the
+  same package share its decoded record, so the census no longer holds one
+  copy of the dependency closure for each direct import.
 time: 2026-12-26T00:05:00Z
 custom:
     Issue: INFRA-7640

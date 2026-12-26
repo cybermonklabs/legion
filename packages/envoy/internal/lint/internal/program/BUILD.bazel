@@ -20,6 +20,7 @@ go_library(
         "order.go",
         "origins.go",
         "outside.go",
+        "package_encoding.go",
         "program.go",
         "projection.go",
         "render.go",

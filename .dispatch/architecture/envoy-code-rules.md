@@ -9,3 +9,5 @@ Dependency pins compose collection effects and storage transfers from each modul
 Initialization proofs keep the declared and pre-store values beside every supported initialization store, with one phase-independent union for all pin consumers.
 Conditional callback evidence belongs to its consumer's immutable proof view; missing storage, result or callback provenance refuses a pin.
 Receiver-store facts share exact source metadata and path prefixes in their private encoding; decoding preserves ordered evidence and its JSON proof identity.
+A package's fact carries every module package beneath it, because the fact drivers drop the facts of imported packages.
+Each package record in it is encoded on its own, and records with equal bytes share one decoded copy in a process, so no consumer may change a decoded fact.
