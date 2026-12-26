@@ -19,8 +19,8 @@ body: |-
   their existing behavior.
   The reference reads skip the comment's node, its blocks and their texts: `GET /api/v1/references`
   and `GET /api/v2/references` answer a reference to it or to one of its blocks 404 and list no
-  edge at it, `reference-targets` answers it gone, and single and batched id-prefix lookups name no
-  such comment. No write of this build makes such a comment, so no answer changes today: a later
+  edge at it, `reference-targets` answers it gone, and an id a comment route is given short names
+  no such comment. No write of this build makes such a comment, so no answer changes today: a later
   build that writes a post to one session as such a comment can serve beside this one without this
   one giving the post's text to any reader.
 
