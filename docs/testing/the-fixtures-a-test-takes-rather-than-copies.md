@@ -179,6 +179,23 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   The check reads nothing of it: it skips a route connection from a pod IP, and counts a pod IP's refused route login only when the mesh is split (`infra/routes/log.go`, `routeConnections`).
   The route check's first row has a stray log in at each server's route port and requires the check to stay clean.
 
+- `packages/envoy/internal/testnats` and the real-hub fixture require the whole route pool and a positive round trip on every ordinary route before checking cluster readiness.
+  Under the supported default compression mode, `accept`, a route's round trip alone can precede the peer's registration.
+  Registration is proved for each account the caller actually uses: peer interest must appear on that account's dedicated route, or its pooled route at FNV-1a(account name) modulo the advertising peer's configured pool size.
+  The pair's larger configured pool size determines its required connection count, not the slot on which either peer advertises interest.
+  Route monitors list pooled connections in slot order; readers preserve that order until the account's route is selected.
+  The evaluator reads subscription counts per peer and per route, not local subscriptions or an aggregate subject map.
+  The global account's otherwise-unused route gets interest from one retained subscription per member, validated by its own connection ID, actual account and subject.
+  The real-hub fixture uses its existing static admin credential for that hold; it adds no account or credential.
+  A local hold supplies interest but does not prove peer registration.
+  Other empty pool slots still need the whole-pool and round-trip checks, not fabricated subscriptions; the system account requires its pinned route.
+  Callout configurations with one pooled connection and no short first PING retain their existing global- and system-account request probes.
+  Readiness compares route identities before and after the members' statistics and records, or the real hub's unchanged placement probe.
+  A missing subscription on a fresh hold is a configuration refusal only after a new flush succeeds on the same no-reconnect connection: supported legacy teardown removes subscriptions before unregistering the connection ID.
+  A failed flush retries within the existing absolute bound, and a lost established hold is rebuilt.
+  The real-hub hold adapts its existing context with `clock.WithShownDeadline` at both native flushes, preserving its deadline, cancellation and values.
+  With no deadline, the adapter supplies the deadline visibility nats.go requires without adding a cancellation timer.
+
 - The Bazel service runner holds Linux TCP ports with bound sockets that do not listen, so a service that sets `SO_REUSEADDR` can bind without a release in between.
   The hold covers all local addresses: ClickHouse Keeper's Raft listener binds a wildcard even when its clients dial loopback.
   The tool that builds migrated ClickHouse state keeps the same holds through both server starts.

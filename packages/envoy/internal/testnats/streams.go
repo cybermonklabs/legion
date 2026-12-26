@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -166,56 +167,182 @@ func (h *LeaderlessStream) Restart(t testing.TB) {
 	}
 }
 
-func HoldStreamWithoutLeader(t testing.TB, cluster *Cluster, stream string, readWait time.Duration) *LeaderlessStream {
+func HoldStreamWithoutLeader(t testing.TB, cluster *Cluster, stream string) *LeaderlessStream {
 	t.Helper()
-	var attempt leaderlessAttempt
-	what := fmt.Sprintf("the copy of stream %s left running, once its leader and one peer stop, to answer a read naming no leader", stream)
-	return until(t, boundOf(t), what, func() (leaderlessAttempt, bool) {
-		attempt.number++
-		read := AwaitStreamCopies(t, cluster.JetStream(t), stream, 3)
-		members := []int{cluster.Member(read.Cluster.Leader)}
-		for _, peer := range read.Cluster.Replicas {
-			members = append(members, cluster.Member(peer.Name))
+	read := AwaitStreamCopies(t, cluster.JetStream(t), stream, 3)
+	members := []int{cluster.Member(read.Cluster.Leader)}
+	for _, peer := range read.Cluster.Replicas {
+		members = append(members, cluster.Member(peer.Name))
+	}
+	if slices.Contains(members, -1) || len(slices.Compact(slices.Sorted(slices.Values(members)))) != 3 {
+		t.Fatalf("the read of %s names members %v, not three distinct members of the cluster", stream, members)
+	}
+	stopped, kept, group := members[:2], members[2], read.Cluster.RaftGroup
+	cluster.awaitLeaderNamed(t, kept, members[0], group)
+	cluster.moveMetaLead(t, stopped, kept)
+	node, err := raftNode(cluster.Servers[kept].natsServer(), group)
+	if err != nil {
+		t.Fatalf("read member %s's Raft group %s: %v", cluster.Name(kept), group, err)
+	}
+	node.SetObserver(true)
+	for _, member := range []int{stopped[1], stopped[0]} {
+		cluster.Servers[member].Stop(t)
+	}
+	node.SetObserver(false)
+	var asked time.Time
+	what := fmt.Sprintf("member %s, the copy left running, to stand for Raft group %s naming no leader", cluster.Name(kept), group)
+	until(t, boundOf(t), what, func() (string, bool) {
+		state, named := node.State(), node.GroupLeader()
+		switch {
+		case state == natsserver.Candidate && named == "":
+			return "it stands and names no leader", true
+		case state != natsserver.Leader && time.Since(asked) < campaignAgainAfter:
+			return fmt.Sprintf("its state is %s, naming leader %q", state, named), false
 		}
-		if slices.Contains(members, -1) || len(slices.Compact(slices.Sorted(slices.Values(members)))) != 3 {
-			t.Fatalf("the read of %s names members %v, not three distinct members of the cluster", stream, members)
+		if err := node.Campaign(); err != nil || state == natsserver.Leader {
+			t.Fatalf("member %s, the copy left running, leads Raft group %s once its leader and peer have stopped: %v", cluster.Name(kept), group, err)
 		}
-		stopped, kept := members[:2], members[2]
-		for _, member := range stopped {
-			cluster.Servers[member].Stop(t)
-		}
-		js := cluster.MemberJetStream(t, kept)
-		answer := awaitInfo(t, fmt.Sprintf("a read of %s on member %d, the copy left running, to be answered", stream, kept),
-			func() (*natsgo.StreamInfo, error) { return js.StreamInfo(stream, natsgo.MaxWait(readWait)) },
-			func(*natsgo.StreamInfo) bool { return true },
-			describeStream)
-		if answer.Cluster == nil {
-			t.Fatalf("the read of %s on member %d names no cluster: %+v", stream, kept, answer)
-		}
-		attempt.stopped, attempt.kept, attempt.leader = stopped, kept, answer.Cluster.Leader
-		t.Logf("%s", attempt)
-		if answer.Cluster.Leader == "" {
-			attempt.held = &LeaderlessStream{cluster: cluster, Info: answer, Stopped: stopped, Kept: kept}
-			return attempt, true
-		}
-		for _, member := range stopped {
-			cluster.Servers[member].Start(t)
-		}
-		cluster.AwaitReady(t)
-		return attempt, false
-	}).held
+		asked = time.Now()
+		return fmt.Sprintf("its state is %s, naming leader %q; asked to campaign", state, named), false
+	})
+	answer := firstStreamInfo(t, cluster.Servers[kept].URL(), stream,
+		fmt.Sprintf("a read of %s on member %s, the copy left running, to be answered", stream, cluster.Name(kept)))
+	if answer.Cluster == nil || answer.Cluster.Leader != "" {
+		t.Fatalf("member %s, the copy left running, which no running member can vote for, answered the read of %s: %s", cluster.Name(kept), stream, describeStream(answer))
+	}
+	t.Logf("stopped members %v; the copy left running, member %d, names no leader", stopped, kept)
+	return &LeaderlessStream{cluster: cluster, Info: answer, Stopped: stopped, Kept: kept}
 }
 
-type leaderlessAttempt struct {
-	number  int
-	stopped []int
-	kept    int
-	leader  string
-	held    *LeaderlessStream
+func (c *Cluster) awaitLeaderNamed(t testing.TB, kept, leader int, group string) {
+	t.Helper()
+	what := fmt.Sprintf("member %s, the copy of Raft group %s to be left running, to name member %s its leader", c.Name(kept), group, c.Name(leader))
+	until(t, boundOf(t), what, func() (string, bool) {
+		led, heard := c.raftGroup(leader, group), c.raftGroup(kept, group)
+		switch {
+		case led == nil:
+			return fmt.Sprintf("member %s lists no group %s", c.Name(leader), group), false
+		case heard == nil:
+			return fmt.Sprintf("member %s lists no group %s", c.Name(kept), group), false
+		}
+		return fmt.Sprintf("member %s names leader %q, and member %s is %q", c.Name(kept), heard.Leader, c.Name(leader), led.ID), heard.Leader == led.ID
+	})
 }
 
-func (a leaderlessAttempt) String() string {
-	return fmt.Sprintf("attempt %d: stopped members %v; the copy left running, member %d, names leader %q", a.number, a.stopped, a.kept, a.leader)
+const campaignAgainAfter = time.Second
+
+const stepDownAnswerWait = time.Second
+
+func (c *Cluster) moveMetaLead(t testing.TB, stopped []int, kept int) {
+	t.Helper()
+	leader := c.MetaLeader()
+	if !slices.Contains(stopped, leader) {
+		return
+	}
+	if c.system == nil {
+		t.Fatalf("member %s leads the JetStream meta group and is to stop, and the cluster has no system user to move that lead", c.Name(leader))
+	}
+	to := kept
+	for i, server := range c.Servers {
+		if i != kept && !slices.Contains(stopped, i) && server.natsServer() != nil {
+			to = i
+			break
+		}
+	}
+	heard, err := raftNode(c.Servers[kept].natsServer(), metaGroupName)
+	if err != nil {
+		t.Fatalf("read member %s's JetStream meta group: %v", c.Name(kept), err)
+	}
+	what := fmt.Sprintf("member %s, the copy left running, to name a member that stays its JetStream meta leader", c.Name(kept))
+	until(t, boundOf(t), what, func() (string, bool) {
+		leader := c.MetaLeader()
+		if leader < 0 {
+			return "no running member leads the meta group", false
+		}
+		if slices.Contains(stopped, leader) {
+			if err := c.stepDownMeta(t, leader, to); err != nil {
+				return fmt.Sprintf("member %s, which is to stop, leads the meta group and did not step down for member %s: %v", c.Name(leader), c.Name(to), err), false
+			}
+			return fmt.Sprintf("member %s, which is to stop, leads the meta group and stepped down for member %s", c.Name(leader), c.Name(to)), false
+		}
+		srv := c.Servers[leader].natsServer()
+		if srv == nil {
+			return fmt.Sprintf("member %s, the meta leader, stopped", c.Name(leader)), false
+		}
+		led, err := raftNode(srv, metaGroupName)
+		if err != nil {
+			return fmt.Sprintf("read member %s's JetStream meta group: %v", c.Name(leader), err), false
+		}
+		named := heard.GroupLeader()
+		return fmt.Sprintf("member %s leads the meta group as %q, and member %s names %q", c.Name(leader), led.ID(), c.Name(kept), named), named == led.ID()
+	})
+}
+
+func (c *Cluster) stepDownMeta(t testing.TB, leader, to int) error {
+	t.Helper()
+	conn := c.system.dial(t, c.Servers[leader].URL())
+	defer conn.Close()
+	type placement struct {
+		Preferred string `json:"preferred"`
+	}
+	request, err := json.Marshal(struct {
+		Placement placement `json:"placement"`
+	}{placement{Preferred: c.Name(to)}})
+	if err != nil {
+		return fmt.Errorf("encode the stepdown request: %w", err)
+	}
+	msg, err := conn.Request(natsserver.JSApiLeaderStepDown, request, stepDownAnswerWait)
+	if err != nil {
+		return err
+	}
+	var answer natsserver.JSApiLeaderStepDownResponse
+	if err := json.Unmarshal(msg.Data, &answer); err != nil {
+		return fmt.Errorf("decode the answer %q: %w", msg.Data, err)
+	}
+	if answer.Error != nil || !answer.Success {
+		return fmt.Errorf("the answer %s", msg.Data)
+	}
+	return nil
+}
+
+func firstStreamInfo(t testing.TB, url, stream, what string) *natsgo.StreamInfo {
+	t.Helper()
+	conn := dialAs(t, url, "")
+	defer conn.Close()
+	answers := make(chan *natsgo.Msg, 64)
+	inbox := conn.NewInbox()
+	sub, err := conn.ChanSubscribe(inbox, answers)
+	if err != nil {
+		t.Fatalf("listen for the answers to the reads of %s: %v", stream, err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+	subject := "$JS.API.STREAM.INFO." + stream
+	return until(t, boundOf(t), what, func() (infoRead[natsgo.StreamInfo], bool) {
+		read := infoRead[natsgo.StreamInfo]{describe: describeStream}
+		for {
+			select {
+			case msg := <-answers:
+				var answer struct {
+					natsgo.StreamInfo
+					Error *natsgo.APIError `json:"error"`
+				}
+				switch err := json.Unmarshal(msg.Data, &answer); {
+				case err != nil:
+					read.err = fmt.Errorf("decode the answer %q: %w", msg.Data, err)
+				case answer.Error != nil:
+					read.err = answer.Error
+				default:
+					read.info, read.err = &answer.StreamInfo, nil
+					return read, true
+				}
+			default:
+				if err := conn.PublishRequest(subject, inbox, nil); err != nil {
+					read.err = fmt.Errorf("send a read of %s: %w", stream, err)
+				}
+				return read, false
+			}
+		}
+	}).info
 }
 
 func UpdateStream(t testing.TB, js natsgo.JetStreamContext, config natsgo.StreamConfig) *natsgo.StreamInfo {

@@ -301,6 +301,7 @@ type Server struct {
 	jetStream bool
 	monitor   string
 	started   time.Time
+	routing   routeOptions
 }
 
 func (s *Server) URL() string { return s.url }
@@ -495,6 +496,9 @@ func (s *Server) Reload(t testing.TB, config string) error {
 	if err := s.reloadHeld(t, srv, opts, boundOf(t)); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	s.routing = routeOptionsOf(opts)
+	s.mu.Unlock()
 	if err := os.Rename(pending, s.configPath); err != nil {
 		t.Fatalf("keep the configuration the server took: %v", err)
 	}
@@ -627,6 +631,25 @@ func (s *Server) runningSince() (*natsserver.Server, time.Time) {
 	return s.srv, s.started
 }
 
+func (s *Server) routeOptions() routeOptions {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.routing
+}
+
+type routeOptions struct {
+	compression       string
+	shortFirstPingOff bool
+}
+
+func routeOptionsOf(opts *natsserver.Options) routeOptions {
+	compression := opts.Cluster.Compression.Mode
+	if compression == "" {
+		compression = natsserver.CompressionAccept
+	}
+	return routeOptions{compression: compression, shortFirstPingOff: opts.DisableShortFirstPing}
+}
+
 func (s *Server) running() bool { return s.natsServer() != nil }
 
 const hostOnlyConfig = "host: 127.0.0.1\n"
@@ -642,6 +665,13 @@ func startAuthenticated(t testing.TB, config string, serverArgs []string, authen
 }
 
 func startIn(t testing.TB, parent, config string, serverArgs []string, authentication natsserver.Authentication, options ...startSettings) *Server {
+	t.Helper()
+	server := newServerIn(t, parent, config, serverArgs, authentication, options...)
+	server.launch(t).write(t, server.id)
+	return server
+}
+
+func newServerIn(t testing.TB, parent, config string, serverArgs []string, authentication natsserver.Authentication, options ...startSettings) *Server {
 	t.Helper()
 	var settings startSettings
 	if len(options) != 0 {
@@ -696,7 +726,6 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, authentic
 	if err := os.WriteFile(server.configPath, []byte(config), 0o600); err != nil {
 		t.Fatalf("write the server's configuration: %v", err)
 	}
-	server.launch(t).write(t, server.id)
 	return server
 }
 
@@ -802,7 +831,26 @@ func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
 	t.Fatalf("%s", text)
 }
 
+type launching struct {
+	srv       *natsserver.Server
+	jetStream bool
+	routing   routeOptions
+	returned  chan struct{}
+	failed    <-chan struct{}
+	began     time.Time
+	starting  time.Time
+	started   time.Time
+	launched  bool
+}
+
 func (s *Server) launch(t testing.TB) startTimes {
+	t.Helper()
+	launch := s.begin(t)
+	defer launch.abandon(t)
+	return s.finish(t, launch)
+}
+
+func (s *Server) begin(t testing.TB) *launching {
 	t.Helper()
 	began := observeBegin()
 	opts, err := serverOptions(s.configPath, s.args, s.store, s.host, s.authentication, startSettings{
@@ -817,42 +865,55 @@ func (s *Server) launch(t testing.TB) startTimes {
 	}
 	failed := s.log.newRun()
 	srv.SetLoggerV2(s.log, opts.Debug, opts.Trace, false)
-	starting := observeBegin()
-	returned := make(chan struct{})
-	started := time.Now()
+	launch := &launching{srv: srv, jetStream: opts.JetStream, routing: routeOptionsOf(opts), returned: make(chan struct{}), failed: failed, began: began, starting: observeBegin(), started: time.Now()}
 	go func() {
-		defer close(returned)
+		defer close(launch.returned)
 		srv.Start()
 	}()
-	launched := false
-	defer func() {
-		if !launched {
-			srv.Shutdown()
-			srv.WaitForShutdown()
+	return launch
+}
+
+func (l *launching) abandon(t testing.TB) {
+	if l.launched {
+		return
+	}
+	if end := boundOf(t); end.bounded {
+		expired := time.NewTimer(end.left())
+		select {
+		case <-l.returned:
+		case <-expired.C:
 		}
-	}()
-	if err := awaitStart(t, returned, failed); err != nil {
+		expired.Stop()
+	}
+	l.srv.Shutdown()
+	l.srv.WaitForShutdown()
+}
+
+func (s *Server) finish(t testing.TB, launch *launching) startTimes {
+	t.Helper()
+	if err := awaitStart(t, launch.returned, launch.failed); err != nil {
 		t.Fatalf("NATS did not start: %v: %s", err, s.log.String())
 	}
-	if err := awaitReady(t, srv, s.log); err != nil {
+	if err := awaitReady(t, launch.srv, s.log); err != nil {
 		t.Fatalf("NATS did not accept connections: %v: %s", err, s.log.String())
 	}
-	if err := outliveResponseTimers(srv); err != nil {
+	if err := outliveResponseTimers(launch.srv); err != nil {
 		t.Fatalf("keep the NATS server's response timers from firing during the test: %v", err)
 	}
 	var timing startTimes
-	if !began.IsZero() {
-		timing.made, timing.ran = starting.Sub(began), time.Since(starting)
+	if !launch.began.IsZero() {
+		timing.made, timing.ran = launch.starting.Sub(launch.began), time.Since(launch.starting)
 		timing.jetStream, timing.jetStreamLogged = s.log.jetStreamSpan()
-		timing.withJetStream = opts.JetStream
+		timing.withJetStream = launch.jetStream
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.srv = srv
-	s.started = started
-	launched = true
-	s.jetStream = opts.JetStream
-	if addr := srv.MonitorAddr(); addr != nil {
+	s.srv = launch.srv
+	s.started = launch.started
+	launch.launched = true
+	s.jetStream = launch.jetStream
+	s.routing = launch.routing
+	if addr := launch.srv.MonitorAddr(); addr != nil {
 		s.monitor = "http://" + addr.String()
 	}
 	return timing
@@ -971,6 +1032,7 @@ func serverOptions(path string, serverArgs []string, store, host string, authent
 	}
 	if opts.AuthCallout != nil && !settings.keepShortFirstPing {
 		opts.DisableShortFirstPing = true
+		opts.Cluster.PoolSize = 1
 	}
 	slices.SortFunc(opts.Routes, func(a, b *url.URL) int {
 		return strings.Compare(a.String(), b.String())
@@ -1337,13 +1399,7 @@ func Connect(t testing.TB, uri string, opts ...natsgo.Option) *natsgo.Conn {
 
 func connectAs(t testing.TB, uri, seed string, opts ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
-	end := boundOf(t)
-	options := slices.Concat([]natsgo.Option{natsgo.NoReconnect(), endDial(end)}, seedOptions(t, seed), opts)
-	dial := until(t, end, fmt.Sprintf("a connection to the NATS server at %s", uri), func() (dialAttempt, bool) {
-		conn, err := natsgo.Connect(uri, options...)
-		return dialAttempt{conn: conn, err: err}, err == nil
-	})
-	conn := dial.conn
+	conn := dialAs(t, uri, seed, opts...)
 	returned := false
 	defer func() {
 		if !returned {
@@ -1353,6 +1409,16 @@ func connectAs(t testing.TB, uri, seed string, opts ...natsgo.Option) *natsgo.Co
 	AwaitJetStream(t, conn)
 	returned = true
 	return conn
+}
+
+func dialAs(t testing.TB, uri, seed string, opts ...natsgo.Option) *natsgo.Conn {
+	t.Helper()
+	end := boundOf(t)
+	options := slices.Concat([]natsgo.Option{natsgo.NoReconnect(), endDial(end)}, seedOptions(t, seed), opts)
+	return until(t, end, fmt.Sprintf("a connection to the NATS server at %s", uri), func() (dialAttempt, bool) {
+		conn, err := natsgo.Connect(uri, options...)
+		return dialAttempt{conn: conn, err: err}, err == nil
+	}).conn
 }
 
 func AwaitJetStream(t testing.TB, conn *natsgo.Conn) {

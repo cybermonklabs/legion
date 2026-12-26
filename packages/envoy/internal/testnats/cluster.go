@@ -3,15 +3,23 @@
 package testnats
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"math"
 	"net"
+	"reflect"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
@@ -24,6 +32,42 @@ type Cluster struct {
 	routes         []*relay
 	readySeed      string
 	fileStoreLimit FileStoreLimit
+	system         *systemUser
+	probe          *routeProbe
+	interest       map[int]*heldInterest
+}
+
+type systemUser struct{ name, password string }
+
+var ownsAuthorization = regexp.MustCompile(`(?m)^\s*(accounts|system_account|operator|resolver|trusted|trusted_keys|auth_callout)\b`)
+
+func systemUserFor(t testing.TB, config string) *systemUser {
+	t.Helper()
+	if ownsAuthorization.MatchString(config) {
+		return nil
+	}
+	return newSystemUser(t)
+}
+
+func newSystemUser(t testing.TB) *systemUser {
+	t.Helper()
+	secret := make([]byte, 16)
+	if _, err := rand.Read(secret); err != nil {
+		t.Fatalf("make the system user's password: %v", err)
+	}
+	return &systemUser{name: "testnats-system", password: hex.EncodeToString(secret)}
+}
+
+func (u *systemUser) config() string {
+	if u == nil {
+		return ""
+	}
+	return fmt.Sprintf("accounts { \"$SYS\" { users: [ { user: %q, password: %q } ] } }\n", u.name, u.password)
+}
+
+func (u *systemUser) dial(t testing.TB, url string) *natsgo.Conn {
+	t.Helper()
+	return dialAs(t, url, "", natsgo.UserInfo(u.name, u.password))
 }
 
 func StartCluster(t testing.TB, n int) *Cluster {
@@ -34,17 +78,6 @@ func StartCluster(t testing.TB, n int) *Cluster {
 func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	t.Helper()
 	cluster := noFileStoreLimit.startCluster(t, "", n, config)
-	cluster.awaitInitial(t)
-	return cluster
-}
-
-func StartClusterConfigWithSeed(t testing.TB, n int, config, seed string) *Cluster {
-	t.Helper()
-	if seed == "" {
-		t.Fatal("a readiness user seed is required")
-	}
-	cluster := noFileStoreLimit.startCluster(t, "", n, config)
-	cluster.readySeed = seed
 	cluster.awaitInitial(t)
 	return cluster
 }
@@ -89,6 +122,11 @@ func (l FileStoreLimit) require(t testing.TB) {
 
 func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config string) *Cluster {
 	t.Helper()
+	return l.startClusterAs(t, parent, n, config, systemUserFor(t, config))
+}
+
+func (l FileStoreLimit) startClusterAs(t testing.TB, parent string, n int, config string, system *systemUser) *Cluster {
+	t.Helper()
 	if n < 2 {
 		t.Fatalf("a cluster needs at least 2 servers, not %d", n)
 	}
@@ -119,13 +157,29 @@ func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config 
 		t.Cleanup(func() { routeRelay.Close(t) })
 		relays[i] = routeRelay
 	}
-	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, fileStoreLimit: l}
+	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, fileStoreLimit: l, system: system, interest: map[int]*heldInterest{}}
+	t.Cleanup(cluster.dropInterest)
 	for i := range n {
-		server := startIn(t, parent, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"}, nil)
+		server := newServerIn(t, parent, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+system.config()+config, []string{"-js"}, nil)
 		server.name = memberName(i)
-		members[i].Store(server)
 		cluster.Servers[i] = server
 	}
+	launches := make([]*launching, n)
+	defer func() {
+		for _, launch := range launches {
+			if launch != nil {
+				launch.abandon(t)
+			}
+		}
+	}()
+	for i, server := range cluster.Servers {
+		launches[i] = server.begin(t)
+	}
+	for i, server := range cluster.Servers {
+		server.finish(t, launches[i]).write(t, server.id)
+		members[i].Store(server)
+	}
+	cluster.campaignMeta(t)
 	return cluster
 }
 
@@ -300,8 +354,25 @@ func (c *Cluster) awaitMeta(t testing.TB) {
 	t.Helper()
 	listening := time.Now()
 	restarts := 0
+	var asked string
 	untilErr(t, boundOf(t), "the JetStream meta group to be ready on every running member, over settled routes", func() (error, bool) {
-		err := c.settledMeta(memberRoutes)
+		if c.probe == nil {
+			if err := c.holdInterest(t); err != nil {
+				return err, false
+			}
+		}
+		err := c.settledMeta(memberRoutes, func(routes string) error {
+			if c.system != nil && routes != asked {
+				if err := c.askStatistics(t); err != nil {
+					return err
+				}
+				asked = routes
+			}
+			if c.probe == nil {
+				return nil
+			}
+			return c.probe.prove(t, c, routes)
+		})
 		if err == nil {
 			return nil, true
 		}
@@ -318,9 +389,12 @@ func (c *Cluster) awaitMeta(t testing.TB) {
 	})
 }
 
-func (c *Cluster) settledMeta(read func(*natsserver.Server) ([]*natsserver.RouteInfo, error)) error {
+func (c *Cluster) settledMeta(read func(*natsserver.Server) ([]*natsserver.RouteInfo, error), settled func(routes string) error) error {
 	before, err := c.routeSet(read)
 	if err != nil {
+		return err
+	}
+	if err := settled(before); err != nil {
 		return err
 	}
 	if err := c.metaReady(peerRecords); err != nil {
@@ -336,7 +410,138 @@ func (c *Cluster) settledMeta(read func(*natsserver.Server) ([]*natsserver.Route
 	return nil
 }
 
-const routeSettle = 2 * time.Second
+const interestSubject = "_testnats.route.interest.held.here"
+
+type heldInterest struct {
+	srv  *natsserver.Server
+	conn *natsgo.Conn
+}
+
+func (c *Cluster) holdInterest(t testing.TB) error {
+	for i, server := range c.Servers {
+		srv := server.natsServer()
+		if srv == nil {
+			continue
+		}
+		if held := c.interest[i]; held != nil {
+			if held.srv == srv && !held.conn.IsClosed() {
+				cid, err := held.conn.GetClientID()
+				if err != nil {
+					return fmt.Errorf("read member %s's connection holding %s in account %s: %w", c.Name(i), interestSubject, natsserver.DEFAULT_GLOBAL_ACCOUNT, err)
+				}
+				account, subscribed, err := heldSubscription(srv, cid)
+				if err != nil {
+					held.conn.Close()
+					delete(c.interest, i)
+					return fmt.Errorf("read member %s's subscription to %s in account %s: %w", c.Name(i), interestSubject, natsserver.DEFAULT_GLOBAL_ACCOUNT, err)
+				}
+				if subscribed && account == natsserver.DEFAULT_GLOBAL_ACCOUNT {
+					continue
+				}
+			}
+			held.conn.Close()
+			delete(c.interest, i)
+		}
+		conn := dialAs(t, server.URL(), c.readySeed)
+		if _, err := conn.SubscribeSync(interestSubject); err != nil {
+			conn.Close()
+			return fmt.Errorf("hold member %s's interest in %s: %w", c.Name(i), interestSubject, err)
+		}
+		if err := conn.FlushWithContext(Context(t)); err != nil {
+			conn.Close()
+			return fmt.Errorf("hold member %s's interest in %s: %w", c.Name(i), interestSubject, err)
+		}
+		cid, err := conn.GetClientID()
+		if err != nil {
+			conn.Close()
+			return fmt.Errorf("read the id of member %s's connection that holds its interest in %s: %w", c.Name(i), interestSubject, err)
+		}
+		account, held, err := heldSubscription(srv, cid)
+		if err != nil {
+			conn.Close()
+			return fmt.Errorf("read member %s's subscription to %s: %w", c.Name(i), interestSubject, err)
+		}
+		switch {
+		case !held:
+			if err := conn.FlushWithContext(Context(t)); err != nil {
+				conn.Close()
+				return fmt.Errorf("member %s's connection %d stopped answering after its subscription to %s in account %s was absent: %w", c.Name(i), cid, interestSubject, account, err)
+			}
+			conn.Close()
+			t.Fatalf("member %s holds no subscription to %s from testnats' connection, which landed in account %s: the member's config refuses it, so no route can show account %s's interest", c.Name(i), interestSubject, account, natsserver.DEFAULT_GLOBAL_ACCOUNT)
+		case account != natsserver.DEFAULT_GLOBAL_ACCOUNT:
+			conn.Close()
+			t.Fatalf("testnats' connection to member %s, which holds its subscription to %s, landed in account %s, not %s, so no route can show account %s's interest", c.Name(i), interestSubject, account, natsserver.DEFAULT_GLOBAL_ACCOUNT, natsserver.DEFAULT_GLOBAL_ACCOUNT)
+		}
+		c.interest[i] = &heldInterest{srv: srv, conn: conn}
+	}
+	return nil
+}
+
+func (c *Cluster) dropInterest() {
+	for _, held := range c.interest {
+		held.conn.Close()
+	}
+}
+
+func holdsGlobalInterest(srv *natsserver.Server) (bool, error) {
+	subs, err := srv.Subsz(&natsserver.SubszOptions{Subscriptions: true, Account: natsserver.DEFAULT_GLOBAL_ACCOUNT, Test: interestSubject, Limit: math.MaxInt32})
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(subs.Subs, func(sub natsserver.SubDetail) bool { return sub.Subject == interestSubject }), nil
+}
+
+func heldSubscription(srv *natsserver.Server, cid uint64) (string, bool, error) {
+	conns, err := srv.Connz(&natsserver.ConnzOptions{CID: cid, Username: true})
+	if err != nil {
+		return "", false, err
+	}
+	if len(conns.Conns) == 0 {
+		return "", false, fmt.Errorf("the server lists no connection %d", cid)
+	}
+	account := conns.Conns[0].Account
+	if account == "" {
+		account = natsserver.DEFAULT_GLOBAL_ACCOUNT
+	}
+	subs, err := srv.Subsz(&natsserver.SubszOptions{Subscriptions: true, Account: account, Test: interestSubject, Limit: math.MaxInt32})
+	if err != nil {
+		return account, false, err
+	}
+	held := slices.ContainsFunc(subs.Subs, func(sub natsserver.SubDetail) bool {
+		return sub.Cid == cid && sub.Subject == interestSubject
+	})
+	if !held {
+		conns, err := srv.Connz(&natsserver.ConnzOptions{CID: cid})
+		if err != nil {
+			return account, false, err
+		}
+		if len(conns.Conns) == 0 {
+			return account, false, fmt.Errorf("connection %d disappeared while its subscription to %s in account %s was read", cid, interestSubject, account)
+		}
+	}
+	return account, held, nil
+}
+
+const statisticsRequest = "$SYS.REQ.SERVER.PING.STATSZ"
+
+func (c *Cluster) askStatistics(t testing.TB) error {
+	for i, server := range c.Servers {
+		if server.natsServer() == nil {
+			continue
+		}
+		conn := c.system.dial(t, server.URL())
+		defer conn.Close()
+		if err := conn.Publish(statisticsRequest, nil); err != nil {
+			return fmt.Errorf("ask the members for their statistics through member %s: %w", c.Name(i), err)
+		}
+		if err := conn.FlushWithContext(Context(t)); err != nil {
+			return fmt.Errorf("ask the members for their statistics through member %s: %w", c.Name(i), err)
+		}
+		return nil
+	}
+	return errors.New("no member is running to ask for its statistics")
+}
 
 func memberRoutes(srv *natsserver.Server) ([]*natsserver.RouteInfo, error) {
 	routes, err := srv.Routez(&natsserver.RoutezOptions{})
@@ -346,9 +551,165 @@ func memberRoutes(srv *natsserver.Server) ([]*natsserver.RouteInfo, error) {
 	return routes.Routes, nil
 }
 
+const routeProbeSubject = "testnats.route.probe."
+
+type routeProbe struct {
+	seed           string
+	proven, asking string
+	members        map[int]*probedMember
+	asked          map[string]*probeRequest
+}
+
+type probedMember struct {
+	srv          *natsserver.Server
+	user, system *natsgo.Conn
+}
+
+type probeRequest struct {
+	inbox    string
+	sub      *natsgo.Subscription
+	answers  chan *natsgo.Msg
+	answered bool
+}
+
+func newRouteProbe(t testing.TB, seed string) *routeProbe {
+	t.Helper()
+	p := &routeProbe{seed: seed, members: map[int]*probedMember{}, asked: map[string]*probeRequest{}}
+	t.Cleanup(p.close)
+	return p
+}
+
+func (p *routeProbe) close() {
+	for _, member := range p.members {
+		member.user.Close()
+		member.system.Close()
+	}
+}
+
+func (p *routeProbe) forget() {
+	for _, request := range p.asked {
+		_ = request.sub.Unsubscribe()
+	}
+	p.asked = map[string]*probeRequest{}
+}
+
+func (p *routeProbe) prove(t testing.TB, c *Cluster, routes string) error {
+	if routes == p.proven {
+		return nil
+	}
+	if routes != p.asking {
+		p.forget()
+		p.asking = routes
+	}
+	var running []int
+	for i, server := range c.Servers {
+		srv := server.natsServer()
+		if srv == nil {
+			continue
+		}
+		if err := p.dial(t, c, i, srv); err != nil {
+			return err
+		}
+		running = append(running, i)
+	}
+	var waiting []string
+	for _, i := range running {
+		for _, j := range running {
+			if i == j {
+				continue
+			}
+			peer := p.members[j].srv.ID()
+			for _, way := range []struct {
+				conn     *natsgo.Conn
+				subject  string
+				answerer func(*natsgo.Msg) string
+			}{
+				{p.members[i].user, routeProbeSubject + c.Name(j), probeAnswerer},
+				{p.members[i].system, fmt.Sprintf("$SYS.REQ.SERVER.%s.STATSZ", peer), statszAnswerer},
+			} {
+				key := c.Name(i) + " " + way.subject
+				request := p.asked[key]
+				if request == nil {
+					request = &probeRequest{inbox: way.conn.NewRespInbox(), answers: make(chan *natsgo.Msg, 8)}
+					sub, err := way.conn.ChanSubscribe(request.inbox, request.answers)
+					if err != nil {
+						return fmt.Errorf("member %s's route probe: subscribe to its answers: %w", c.Name(i), err)
+					}
+					request.sub = sub
+					p.asked[key] = request
+				}
+			drain:
+				for !request.answered {
+					select {
+					case answer := <-request.answers:
+						request.answered = way.answerer(answer) == peer
+					default:
+						break drain
+					}
+				}
+				if request.answered {
+					continue
+				}
+				if err := way.conn.PublishRequest(way.subject, request.inbox, nil); err != nil {
+					return fmt.Errorf("member %s's route probe: ask %s: %w", c.Name(i), way.subject, err)
+				}
+				waiting = append(waiting, fmt.Sprintf("%s's request on %s", c.Name(i), way.subject))
+			}
+		}
+	}
+	if len(waiting) > 0 {
+		return fmt.Errorf("the route probes are not all answered yet: no answer to %s", strings.Join(waiting, ", "))
+	}
+	p.forget()
+	p.proven = routes
+	return nil
+}
+
+func (p *routeProbe) dial(t testing.TB, c *Cluster, i int, srv *natsserver.Server) error {
+	member := p.members[i]
+	if member != nil && member.srv == srv && !member.user.IsClosed() && !member.system.IsClosed() {
+		return nil
+	}
+	if member != nil {
+		p.forget()
+		member.user.Close()
+		member.system.Close()
+		delete(p.members, i)
+	}
+	end := boundOf(t)
+	user, err := natsgo.Connect(c.Servers[i].URL(), slices.Concat([]natsgo.Option{natsgo.NoReconnect(), endDial(end)}, seedOptions(t, p.seed))...)
+	if err != nil {
+		return fmt.Errorf("member %s's route probe: connect as the probe user: %w", c.Name(i), err)
+	}
+	id := srv.ID()
+	if _, err := user.Subscribe(routeProbeSubject+c.Name(i), func(msg *natsgo.Msg) { _ = msg.Respond([]byte(id)) }); err != nil {
+		user.Close()
+		return fmt.Errorf("member %s's route probe: answer at %s: %w", c.Name(i), routeProbeSubject+c.Name(i), err)
+	}
+	system := c.system.dial(t, c.Servers[i].URL())
+	p.members[i] = &probedMember{srv: srv, user: user, system: system}
+	return nil
+}
+
+func probeAnswerer(answer *natsgo.Msg) string { return string(answer.Data) }
+
+func statszAnswerer(answer *natsgo.Msg) string {
+	var stats struct {
+		Server struct {
+			ID string `json:"id"`
+		} `json:"server"`
+	}
+	if json.Unmarshal(answer.Data, &stats) != nil {
+		return ""
+	}
+	return stats.Server.ID
+}
+
 func (c *Cluster) routeSet(read func(*natsserver.Server) ([]*natsserver.RouteInfo, error)) (string, error) {
-	var members []string
+	var members, servers, probed, timed []string
 	routes := map[string][]RouteConn{}
+	pools := map[string]int{}
+	interest := c.probe == nil
 	for i, server := range c.Servers {
 		srv := server.natsServer()
 		if srv == nil {
@@ -358,54 +719,177 @@ func (c *Cluster) routeSet(read func(*natsserver.Server) ([]*natsserver.RouteInf
 		if err != nil {
 			return "", fmt.Errorf("read member %s's routes: %w", c.Name(i), err)
 		}
+		varz, err := srv.Varz(nil)
+		if err != nil {
+			return "", fmt.Errorf("read member %s's route pool size: %w", c.Name(i), err)
+		}
+		routing := server.routeOptions()
+		if routing.compression != natsserver.CompressionAccept {
+			return "", fmt.Errorf("member %s runs its routes with compression %q, not %q, the only mode under which each route reports a round trip only from a PONG on it (SettledRoutes)", c.Name(i), routing.compression, natsserver.CompressionAccept)
+		}
+		if routing.shortFirstPingOff {
+			probed = append(probed, c.Name(i))
+		} else {
+			timed = append(timed, c.Name(i))
+		}
 		members = append(members, c.Name(i))
+		servers = append(servers, c.Name(i)+"="+srv.ID())
+		pools[c.Name(i)] = varz.Cluster.PoolSize
+		if interest {
+			held, err := holdsGlobalInterest(srv)
+			if err != nil {
+				return "", fmt.Errorf("read member %s's subscriptions in account %s: %w", c.Name(i), natsserver.DEFAULT_GLOBAL_ACCOUNT, err)
+			}
+			if !held {
+				return "", fmt.Errorf("member %s's account %s does not show testnats' subscription to %s", c.Name(i), natsserver.DEFAULT_GLOBAL_ACCOUNT, interestSubject)
+			}
+		}
 		for _, info := range infos {
-			routes[c.Name(i)] = append(routes[c.Name(i)], RouteConn{Rid: info.Rid, Peer: info.RemoteName, Account: info.Account, Start: info.Start})
+			routes[c.Name(i)] = append(routes[c.Name(i)], RouteConn{Rid: info.Rid, Peer: info.RemoteName, Account: info.Account, RTT: info.RTT, NumSubs: info.NumSubs})
 		}
 	}
-	return SettledRoutes(members, routes)
+	switch {
+	case len(probed) > 0 && len(timed) > 0:
+		return "", fmt.Errorf("members %v run with the short first PING off and members %v with it on, so neither settle check covers the cluster", probed, timed)
+	case len(probed) > 0 && c.probe == nil:
+		return "", fmt.Errorf("members %v run with the short first PING off, and the cluster holds no route probe user to prove their routes with (routeProbe): its config sets up an auth callout of its own", probed)
+	}
+	set, err := settledRoutes(members, routes, pools, []RouteAccount{
+		{Name: natsserver.DEFAULT_GLOBAL_ACCOUNT},
+		{Name: natsserver.DEFAULT_SYSTEM_ACCOUNT, Pinned: true},
+	}, len(probed) > 0)
+	if err != nil {
+		return "", err
+	}
+	return strings.Join(servers, " ") + "; " + set, nil
 }
 
-// RouteConn is one route connection a member reports, as nats-server's route monitor (Routez,
-// /routez) names its fields: rid, remote_name, account and start.
+// RouteConn is one connection from Routez, including the peer's subscription count on that route.
 type RouteConn struct {
 	Rid     uint64
 	Peer    string
 	Account string
-	Start   time.Time
+	RTT     string
+	NumSubs uint32
 }
 
-// SettledRoutes is the route connections of members, each member's from routes, as member, route
-// id and peer, sorted and joined, or an error naming the first member, in members' order, whose
-// routes are not settled: it routes to every other member over at least one pool connection, and
-// each of its route connections started at least routeSettle ago. A caller compares two of its
-// answers, read around the step that needs the settled routes, to see that nothing registered in
-// between: AwaitReady reads around the members' records, and a real hub's start around a placement
-// probe. A connection pinned to an account (Account, "$SYS" for the system account's) does not
-// count toward a peer: it stays up while every pool connection to that peer is down, and the
-// pool's next registration, the first again, clears each member's record of the other
-// (server/route.go:2371-2389).
-func SettledRoutes(members []string, routes map[string][]RouteConn) (string, error) {
+// RouteAccount names an account whose routes must be registered at every peer.
+// Pinned requires a dedicated route rather than the account's FNV-1a pool slot.
+type RouteAccount struct {
+	Name   string
+	Pinned bool
+}
+
+// SettledRoutes requires the whole pool, positive RTT on every route, and peer interest on
+// each required account's pool slot or pinned route. Callers retain local interest in those
+// accounts and compare two returned route sets around the operation that needs them.
+func SettledRoutes(members []string, routes map[string][]RouteConn, pools map[string]int, accounts []RouteAccount) (string, error) {
+	return settledRoutes(members, routes, pools, accounts, false)
+}
+
+func settledRoutes(members []string, routes map[string][]RouteConn, pools map[string]int, accounts []RouteAccount, probed bool) (string, error) {
 	var set []string
 	for _, member := range members {
-		peers := map[string]bool{}
+		held := map[string]int{}
 		for _, route := range routes[member] {
-			if age := time.Since(route.Start); age < routeSettle {
-				return "", fmt.Errorf("member %s's route %d to %s started %s ago", member, route.Rid, route.Peer, age.Round(time.Millisecond))
-			}
 			if route.Account == "" {
-				peers[route.Peer] = true
+				held[route.Peer]++
 			}
 			set = append(set, fmt.Sprintf("%s/%d/%s", member, route.Rid, route.Peer))
 		}
 		for _, other := range members {
-			if other != member && !peers[other] {
+			if other == member {
+				continue
+			}
+			pool := max(pools[member], pools[other])
+			switch {
+			case probed && pool != 1:
+				return "", fmt.Errorf("member %s and member %s run a route pool of %d, where members with no short first PING run 1 (serverOptions)", member, other, pool)
+			case !probed && pool < 2:
+				return "", fmt.Errorf("member %s and member %s run a route pool of %d, which cannot show a connection both hold", member, other, pool)
+			case held[other] == 0:
 				return "", fmt.Errorf("member %s has no pool route to member %s", member, other)
+			case held[other] < pool:
+				return "", fmt.Errorf("member %s holds %d of the %d pool connections to member %s", member, held[other], pool, other)
+			case probed:
+				for _, account := range accounts {
+					if account.Pinned && !slices.ContainsFunc(routes[member], func(route RouteConn) bool {
+						return route.Peer == other && route.Account == account.Name
+					}) {
+						return "", fmt.Errorf("member %s has no route pinned to account %s to member %s", member, account.Name, other)
+					}
+				}
+				continue
+			}
+			if err := peerInterest(member, other, routes[member], pools[other], accounts); err != nil {
+				return "", err
+			}
+			for _, route := range routes[member] {
+				if route.Peer != other {
+					continue
+				}
+				if rtt, err := time.ParseDuration(route.RTT); err != nil || rtt <= 0 {
+					pinned := ""
+					if route.Account != "" {
+						pinned = ", pinned to account " + route.Account + ","
+					}
+					return "", fmt.Errorf("member %s's route %d to member %s%s reports no measured round trip (rtt %q): its first PONG has not come", member, route.Rid, other, pinned, route.RTT)
+				}
 			}
 		}
 	}
 	slices.Sort(set)
 	return strings.Join(set, " "), nil
+}
+
+func peerInterest(member, other string, routes []RouteConn, pool int, accounts []RouteAccount) error {
+	for _, account := range accounts {
+		pinned := false
+		for _, route := range routes {
+			if route.Peer != other || route.Account != account.Name {
+				continue
+			}
+			pinned = true
+			if route.NumSubs == 0 {
+				return fmt.Errorf("member %s's route %d to member %s, pinned to account %s, holds none of member %s's interest: member %s has not registered it", member, route.Rid, other, account.Name, other, other)
+			}
+		}
+		if pinned {
+			continue
+		}
+		if account.Pinned {
+			return fmt.Errorf("member %s has no route pinned to account %s to member %s", member, account.Name, other)
+		}
+		slot := accountSlot(account.Name, pool)
+		index := 0
+		found := false
+		for _, route := range routes {
+			if route.Peer != other || route.Account != "" {
+				continue
+			}
+			if index == slot {
+				found = true
+				if route.NumSubs == 0 {
+					return fmt.Errorf("member %s's route %d to member %s, at pool slot %d, which carries account %s, holds none of member %s's interest: member %s has not registered it", member, route.Rid, other, slot, account.Name, other, other)
+				}
+				break
+			}
+			index++
+		}
+		if !found {
+			return fmt.Errorf("member %s lists %d pool connections to member %s, so none at pool slot %d, which carries account %s", member, index, other, slot, account.Name)
+		}
+	}
+	return nil
+}
+
+func accountSlot(account string, pool int) int {
+	if pool <= 1 {
+		return 0
+	}
+	hash := fnv.New32a()
+	_, _ = hash.Write([]byte(account))
+	return int(hash.Sum32() % uint32(pool))
 }
 
 func (c *Cluster) MetaLeader() int {
@@ -725,6 +1209,105 @@ func metaGroup(srv *natsserver.Server) *natsserver.RaftzGroup {
 		}
 	}
 	return nil
+}
+
+type metaVote struct {
+	id, vote string
+	term     uint64
+}
+
+type metaVotes struct {
+	leader string
+	cast   []metaVote
+	states []string
+}
+
+func (v metaVotes) String() string { return strings.Join(v.states, "; ") }
+
+func (v metaVotes) begun() bool {
+	for _, cast := range v.cast {
+		if cast.term == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func (v metaVotes) mostVoted() int {
+	var term uint64
+	for _, cast := range v.cast {
+		term = max(term, cast.term)
+	}
+	counts := map[string]int{}
+	for _, cast := range v.cast {
+		if cast.term == term && cast.vote != "" {
+			counts[cast.vote]++
+		}
+	}
+	most := 0
+	for i, cast := range v.cast {
+		if counts[cast.id] > counts[v.cast[most].id] {
+			most = i
+		}
+	}
+	return most
+}
+
+func (c *Cluster) readMetaVotes() metaVotes {
+	votes := metaVotes{cast: make([]metaVote, len(c.Servers))}
+	for i, server := range c.Servers {
+		srv := server.natsServer()
+		if srv == nil {
+			votes.states = append(votes.states, c.Name(i)+" stopped")
+			continue
+		}
+		group := metaGroup(srv)
+		if group == nil {
+			votes.states = append(votes.states, c.Name(i)+" runs no meta group yet")
+			continue
+		}
+		votes.cast[i] = metaVote{id: group.ID, vote: group.Vote, term: group.Term}
+		votes.states = append(votes.states, fmt.Sprintf("%s (%s) %s term %d voted for %q leader %q", c.Name(i), group.ID, group.State, group.Term, group.Vote, group.Leader))
+		if group.Leader != "" {
+			votes.leader = group.Leader
+		}
+	}
+	return votes
+}
+
+func (c *Cluster) campaignMeta(t testing.TB) {
+	t.Helper()
+	votes := until(t, boundOf(t), "every member's JetStream meta group to have begun its first term, or one member to know its leader", func() (metaVotes, bool) {
+		votes := c.readMetaVotes()
+		return votes, votes.leader != "" || votes.begun()
+	})
+	if votes.leader != "" {
+		return
+	}
+	i := votes.mostVoted()
+	node, err := raftNode(c.Servers[i].natsServer(), metaGroupName)
+	if err != nil {
+		t.Fatalf("make member %s campaign for the JetStream meta group: %v", c.Name(i), err)
+	}
+	if err := node.CampaignImmediately(); err != nil && node.State() != natsserver.Leader {
+		t.Fatalf("member %s's JetStream meta group did not campaign: %v (%s)", c.Name(i), err, votes)
+	}
+}
+
+func raftNode(srv *natsserver.Server, group string) (natsserver.RaftNode, error) {
+	server := reflect.ValueOf(srv).Elem()
+	lock, groups := server.FieldByName("rnMu"), server.FieldByName("raftNodes")
+	if !lock.IsValid() || lock.Type() != reflect.TypeFor[sync.RWMutex]() || !groups.IsValid() || groups.Type() != reflect.TypeFor[map[string]natsserver.RaftNode]() {
+		return nil, fmt.Errorf("nats-server %s's Server holds no rnMu sync.RWMutex and raftNodes map[string]RaftNode, the Raft groups its lookupRaftNode reads (nats-server v2.15.4 server/server.go:354-355, server/raft.go:904-912)", natsserver.VERSION)
+	}
+	mu := (*sync.RWMutex)(unsafe.Pointer(lock.UnsafeAddr()))
+	mu.RLock()
+	defer mu.RUnlock()
+	node := reflect.NewAt(groups.Type(), unsafe.Pointer(groups.UnsafeAddr())).Elem().Interface().(map[string]natsserver.RaftNode)[group]
+	if node == nil {
+		return nil, fmt.Errorf("nats-server %s runs no Raft group %s on this member", natsserver.VERSION, group)
+	}
+	return node, nil
 }
 
 func (c *Cluster) metaReady(read func(*natsserver.Server) (map[string]peerRecord, error)) error {

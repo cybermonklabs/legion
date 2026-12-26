@@ -8,24 +8,79 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func keptOnFake() ConnectOption {
+	return WithKeepClock(clocktest.New(time.Now()))
+}
+
+func toArmedPeriod(now time.Time, armed []time.Time) (time.Time, bool) {
+	if len(armed) == 0 {
+		return now, false
+	}
+	return armed[0], true
+}
+
+func movedKeepClock(keeper *Client) (*clocktest.Fake, bool) {
+	keeps, ok := keeper.keepClock.(*clocktest.Fake)
+	return keeps, ok
+}
+
 func keeperPasses(t *testing.T, keepers []*Client, n int) {
 	t.Helper()
+	moved := make([]*clocktest.Fake, len(keepers))
 	from := make([]uint64, len(keepers))
 	for i, keeper := range keepers {
+		if keeps, ok := movedKeepClock(keeper); ok {
+			keeps.AwaitArmed(t, fmt.Sprintf("the next period of keeper %d of %d, armed once its pass in flight has ended", i+1, len(keepers)), 1)
+			moved[i] = keeps
+		}
 		from[i] = keeper.keepPasses.Load()
 	}
 	testwait.Until(t, fmt.Sprintf("each of %d keepers to end %d passes begun after %v had ended", len(keepers), n, from), func() ([]uint64, bool) {
 		ended := make([]uint64, len(keepers))
 		all := true
 		for i, keeper := range keepers {
-			ended[i] = keeper.keepPasses.Load()
-			all = all && ended[i] > from[i]+uint64(n)
+			if moved[i] == nil {
+				ended[i] = keeper.keepPasses.Load()
+				all = all && ended[i] > from[i]+uint64(n)
+				continue
+			}
+			moved[i].SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+				ended[i] = keeper.keepPasses.Load()
+				if ended[i] >= from[i]+uint64(n) {
+					return now, false
+				}
+				return toArmedPeriod(now, armed)
+			})
+			all = all && ended[i] >= from[i]+uint64(n)
 		}
 		return ended, all
 	})
+}
+
+func awaitKeptBy(t *testing.T, keepers []*Client, js nats.JetStreamContext, stream, what string, kept func(*nats.StreamInfo) bool) *nats.StreamInfo {
+	t.Helper()
+	clocks := make([]*clocktest.Fake, len(keepers))
+	for i, keeper := range keepers {
+		keeps, ok := movedKeepClock(keeper)
+		if !ok {
+			t.Fatalf("keeper %d of %d keeps its period on %T, not on a clocktest.Fake the test moves (keptOnFake)", i+1, len(keepers), keeper.keepClock)
+		}
+		clocks[i] = keeps
+	}
+	return testwait.Until(t, stream+": "+what+" kept", func() (infoRead, bool) {
+		read := readOf(js, stream)
+		if read.err == nil && kept(read.info) {
+			return read, true
+		}
+		for _, keeps := range clocks {
+			keeps.SetWhen(toArmedPeriod)
+		}
+		return read, false
+	}).info
 }
 
 func heldFor(t *testing.T, keepers []*Client, js nats.JetStreamContext, stream, what string, passes int, still func(*nats.StreamInfo) bool) {

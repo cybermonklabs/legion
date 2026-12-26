@@ -359,7 +359,7 @@ func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testi
 	deployed := desired
 	deployed.Metadata = stampGeneration(map[string]string{StreamIDMetadataKey: "deployed-leaderless-stream"})
 	cluster.CreateStream(t, deployed)
-	held := testnats.HoldStreamWithoutLeader(t, cluster, Stream, RequestTimeout)
+	held := testnats.HoldStreamWithoutLeader(t, cluster, Stream)
 	if !leaderless(held.Info) {
 		t.Fatalf("the surviving copy reported a serving leader: %+v", held.Info.Cluster)
 	}
