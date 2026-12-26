@@ -465,9 +465,7 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/release-registry-image.test.sh",
     data = [
-        ".github/go-release-targets.json",
         ".github/scripts/release-publish-index.sh",
-        ".github/scripts/release-push.sh",
         ".github/scripts/release-registry-image.sh",
     ],
     tools = [
