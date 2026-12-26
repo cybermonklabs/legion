@@ -2900,7 +2900,7 @@ func TestMarksVCopy15CR71(t *testing.T) {
 // first answer's id, which ENVOY_NOTIFICATIONS' duplicate window merges.
 func TestMarksVCopy15CR72(t *testing.T) {
 	t.Parallel()
-	t.Run("envoy_fanout restored without the later answered key", func(t *testing.T) {
+	if !t.Run("envoy_fanout restored without the later answered key", func(t *testing.T) {
 		r := StartRig(t, RigOptions{})
 		keep := r.AtScale(t, 4*time.Minute)
 		f := r.StartFanout(t, 0, crcShortKeeps(r, "fanout-a", CopyHooks{}, keep, r.Settings.TombstoneKeep))
@@ -2925,7 +2925,9 @@ func TestMarksVCopy15CR72(t *testing.T) {
 		if gone.Before(again.AnsweredAt.Add(keep)) {
 			t.Fatalf("the end key went at %v, before EndKeyKeep %s after the new answer at %v", gone, keep, again.AnsweredAt)
 		}
-	})
+	}) {
+		return
+	}
 	t.Run("envoy_session_ends restored with the answered end key of an ended record", func(t *testing.T) {
 		r := StartRig(t, RigOptions{})
 		keep := r.AtScale(t, 4*time.Minute)
