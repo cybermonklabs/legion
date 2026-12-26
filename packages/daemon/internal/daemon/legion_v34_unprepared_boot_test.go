@@ -115,7 +115,16 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	}); err != nil {
 		t.Fatalf("seed the plan of %s as legion-v34.1.0 left it: %v", key, err)
 	}
-	seedWorkflowTreeIn(t, st, project, startedAgainIssue(cfg, key, key, phase.Reviewing))
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		issue := startedAgainIssue(cfg, key, key, phase.Reviewing)
+		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Reviewing}); err != nil {
+			return err
+		}
+		if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 0, AdmittedAt: time.Now()}); err != nil {
+			return err
+		}
+		return openTreeTx(ctx, tx, cfg.Project, key)
+	})
 	recordOutboxWrites(t, pool)
 
 	stepsOf := func(tasks ...string) []string {

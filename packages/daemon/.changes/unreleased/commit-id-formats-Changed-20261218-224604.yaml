@@ -24,6 +24,8 @@ body: >-
   Workflow review-head tests use independent expected classifications for both object formats.
   Defect-report tests reject malformed heads before any request without pinning refusal wording.
   The sleep census records one pod-wait rig site and fifteen live role-holder sites.
+  Rollback archives of removed task writes carry row and truncate fences. The legacy boot fixture
+  seeds its historical schema without reading current plan fields.
 time: 2026-12-18T22:46:04Z
 custom:
     Issue: commit-id-formats
