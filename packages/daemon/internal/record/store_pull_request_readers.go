@@ -851,7 +851,7 @@ func latestRunPullRequest(ctx context.Context, tx pgx.Tx, task TaskID, place Tas
 func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	var scanned pullRequestRow
 	pr := &scanned.PullRequest
-	var plan, failing, cancelled, checkRuns, statuses, pushes, moves, run, conflictRead, forwardRead, conflictNotice, reviewDecision, directReview, reviewFences []byte
+	var plan, failing, cancelled, checkRuns, statuses, pushes, moves, run, conflictRead, conflictNotice, reviewDecision, directReview, reviewFences []byte
 	var mergedAt, draftAt, draftChangedAt *time.Time
 	if err := row.Scan(&pr.Issue, &plan, &pr.Linked, &pr.Repo, &pr.Number, &pr.Branch, &pr.Base, &pr.BaseMoved, &pr.HeadSHA,
 		&pr.HeadUpdatedAt, &pr.Draft, &draftAt, &draftChangedAt, &failing, &cancelled, &checkRuns, &pr.Generation, &pr.Snapshot, &statuses,
@@ -859,7 +859,7 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 		&pr.CheckedHead, &pr.Mergeability, &pr.MergeState, &pr.ReviewsRequested, &pr.HeadChecks, &pr.NullMergeableReads,
 		&pr.NullMergeableSince, &pr.EvidenceReadAt,
 		&pr.StateReadAt, &pr.MergeReadFence, &pr.ConflictingHead, &pr.MergeSHA,
-		&conflictRead, &forwardRead, &conflictNotice, &mergedAt, &pr.MergedAsOwn, &reviewDecision,
+		&conflictRead, &conflictNotice, &mergedAt, &pr.MergedAsOwn, &reviewDecision,
 		&pr.DismissedReviewIDs, &pr.ReviewApplied.ID, &pr.ReviewApplied.SubmittedAt, &pr.ReviewAppliedHead, &directReview, &reviewFences); err != nil {
 		return nil, err
 	}
