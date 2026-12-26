@@ -14,7 +14,7 @@ set -euo pipefail
 # a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh <scan-release|add-asset|aws-provider-decision|push-pin|pin-commit|check-built|extract-built|handed|legion-targets|fold-orphans|fold-check|no-credential> ...}
+command=${1:?usage: release-push.sh <scan-release|add-asset|aws-provider-decision|pin-lock-commits|push-pin|pin-commit|check-built|extract-built|handed|legion-targets|fold-orphans|fold-check|no-credential> ...}
 
 # is_plain_version <value>: true when <value> is X.Y.Z, each field a number
 # without leading zeros (release-bump.sh does arithmetic on the fields, where a
@@ -145,8 +145,9 @@ leak_guard() {
       on_exit_remove "$dir"
       archive=$dir/gitleaks.tar.gz
       if [ -n "$cached" ] && { [ -e "$cached" ] || [ -L "$cached" ]; }; then
-        [ -f "$cached" ] && [ ! -L "$cached" ] && cp -- "$cached" "$archive" ||
+        if ! { [ -f "$cached" ] && [ ! -L "$cached" ] && cp -- "$cached" "$archive"; }; then
           fail_error "$setup the job's scanner archive could not be read"
+        fi
         reused=true
       else
         curl --fail --silent --show-error --location --retry 3 --retry-all-errors --max-time 120 \
@@ -463,37 +464,98 @@ run_commit_sha() {
 
 readonly pin_branch=release-pin
 readonly pins_file=packages/envoy/scripts/dispatch-build-pins.txt
+readonly pin_lock_file=packages/envoy/scripts/dispatch-release-go-modules.lock
 readonly pin_tag_prefix=legion-envoy-v
 
-# pin_commit_for <tag> [<run commit>]: write the commit that moves PREVIOUS_RELEASE_COMMIT of
-# $pins_file to the release commit <tag> names, on that commit, with git's plumbing alone (no
-# checkout, index or work tree of the clone is written), and set pin_commit to it. Its author is
+pin_lock_commits() {
+  local release=$1 pin_text module line number=0 start=0 commit value
+  local selector='^[[:space:]]*(pin|commit)[[:space:]]*='
+  local quoted='^[[:space:]]*(pin|commit)[[:space:]]*=[[:space:]]*"([^"]*)",[[:space:]]*(#.*)?$'
+  local -A pins=()
+  local -a commits=()
+  pin_text=$(git cat-file blob "$release:$pins_file") || fail_error "reading $pins_file at $release failed"
+  module=$(git cat-file blob "$release:MODULE.bazel") || fail_error "reading MODULE.bazel at $release failed"
+  while IFS= read -r line; do
+    case $line in
+      \#* | =*) ;;
+      *=*) pins["${line%%=*}"]=${line#*=} ;;
+    esac
+  done <<< "$pin_text"
+  pins[PREVIOUS_RELEASE_COMMIT]=$release
+  while IFS= read -r line; do
+    number=$((number + 1))
+    if [ "$start" = 0 ]; then
+      if [ "$line" = 'dispatch_release_sources.release(' ]; then
+        start=$number
+        commit=''
+      fi
+    elif [ "$line" = ')' ]; then
+      [ -n "$commit" ] || fail_error "MODULE.bazel:$start: give a pin or commit in the release block"
+      commits+=("$commit")
+      start=0
+    elif [[ $line =~ $selector ]]; then
+      [ -z "$commit" ] || fail_error "MODULE.bazel:$number: the release block gives more than one pin or commit"
+      [[ $line =~ $quoted ]] || fail_error "MODULE.bazel:$number: the release pin or commit must be a quoted string"
+      value=${BASH_REMATCH[2]}
+      if [ "${BASH_REMATCH[1]}" = pin ]; then
+        [ -n "$value" ] && [ "${pins[$value]+set}" = set ] ||
+          fail_error "MODULE.bazel:$number: unknown pin $(quote_all "$value")"
+        value=${pins[$value]}
+      fi
+      is_commit_sha "$value" || fail_error "MODULE.bazel:$number: the release commit must be 40 lower-case hex"
+      commit=$value
+    fi
+  done <<< "$module"
+  [ "$start" = 0 ] || fail_error "MODULE.bazel:$start: unclosed release block"
+  if [ "${#commits[@]}" -gt 0 ]; then
+    printf '%s\n' "${commits[@]}" | LC_ALL=C sort -u
+  fi
+}
+
+# pin_commit_for <tag> <lock blob> [<run commit>]: write the commit that moves
+# PREVIOUS_RELEASE_COMMIT of $pins_file to the release commit <tag> names and puts <lock blob> at
+# $pin_lock_file, on that commit, with git's plumbing alone (no checkout, index or work tree of the
+# clone is written), and set pin_commit to it. The lock is refused unless its digest line holds
+# and its commit lines are pin_lock_commits of the release commit. Its author is
 # github-actions[bot], both its dates are the release commit's, it is never signed, and its
-# message names the release, so one release has one pin commit wherever it is written: push-pin
-# pushes it and pin-commit prints it. With <run commit>, a tag on another commit is refused before
-# anything is written. It also sets release_commit, pinned (the commit the release's file pins)
-# and pin_message.
+# message names the release, so one release and lock have one pin commit wherever it is written:
+# push-pin pushes it and pin-commit prints it. With <run commit>, a tag on another commit is
+# refused before anything is written. It also sets release_commit, pinned (the commit the
+# release's file pins) and pin_message.
 pin_commit_for() {
-  local tag=$1 listed mode text blob scratch tree date
+  local tag=$1 lock_blob=$2 run_commit=${3:-} listed pins_mode lock_mode digest expected blob scratch tree date
   release_commit=$(git rev-parse -q --verify "refs/tags/$tag^{commit}") ||
     fail_error "this clone has no tag $(quote_all "$tag")"
-  [ -z "${2:-}" ] || [ "$release_commit" = "$2" ] ||
-    fail_error "the tag $(quote_all "$tag") names $release_commit, not the run's commit $2"
+  [ -z "$run_commit" ] || [ "$release_commit" = "$run_commit" ] ||
+    fail_error "the tag $(quote_all "$tag") names $release_commit, not the run's commit $run_commit"
   listed=$(git ls-tree "$release_commit" -- "$pins_file") || fail_error "reading $pins_file at $release_commit failed"
   [[ $listed =~ ^(100644|100755)\ blob\ [0-9a-f]{40}$'\t' ]] ||
     fail_error "$release_commit holds no regular file $pins_file"
-  mode=${listed%% *}
-  text=$(git cat-file blob "$release_commit:$pins_file") || fail_error "reading $pins_file at $release_commit failed"
-  pinned=$(printf '%s\n' "$text" | sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p')
+  pins_mode=${listed%% *}
+  pinned=$(git cat-file blob "$release_commit:$pins_file" | sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p') ||
+    fail_error "reading $pins_file at $release_commit failed"
   is_commit_sha "$pinned" ||
     fail_error "$pins_file at $release_commit gives PREVIOUS_RELEASE_COMMIT no single commit of 40 lower-case hex"
+  listed=$(git ls-tree "$release_commit" -- "$pin_lock_file") || fail_error "reading $pin_lock_file at $release_commit failed"
+  [[ $listed =~ ^(100644|100755)\ blob\ [0-9a-f]{40}$'\t' ]] ||
+    fail_error "$release_commit holds no regular file $pin_lock_file"
+  lock_mode=${listed%% *}
+  digest=$(git cat-file blob "$lock_blob" | tail -n +2 | sha256sum) ||
+    fail_error "reading the module lock blob failed"
+  git cat-file blob "$lock_blob" | sed -n '1p' | grep -aFx -- "digest ${digest%% *}" > /dev/null ||
+    fail_error "$pin_lock_file: the digest line does not match the rest of the lock"
+  expected=$(pin_lock_commits "$release_commit" | sed 's/^/commit /') || return
+  git cat-file blob "$lock_blob" | sed -nE '/^[[:space:]]*commit([[:space:]]|$)/p' |
+    cmp -s - <(printf '%s' "${expected:+$expected$'\n'}") ||
+    fail_error "$pin_lock_file: the commit lines do not match the ordered release set at $release_commit"
   pin_message="ci(dispatch): the two-build tests' previous release is $tag"
-  blob=$(printf '%s\n' "$text" | sed "s/^PREVIOUS_RELEASE_COMMIT=.*/PREVIOUS_RELEASE_COMMIT=$release_commit/" |
+  blob=$(git cat-file blob "$release_commit:$pins_file" | sed "s/^PREVIOUS_RELEASE_COMMIT=.*/PREVIOUS_RELEASE_COMMIT=$release_commit/" |
     git hash-object -w --stdin) || fail_error "writing the moved $pins_file failed"
   scratch=$(mktemp -d)
   on_exit_remove "$scratch"
   GIT_INDEX_FILE=$scratch/index git read-tree "$release_commit" || fail_error "reading the tree of $release_commit failed"
-  GIT_INDEX_FILE=$scratch/index git update-index --cacheinfo "$mode,$blob,$pins_file" || fail_error "moving $pins_file in the index failed"
+  GIT_INDEX_FILE=$scratch/index git update-index --cacheinfo "$pins_mode,$blob,$pins_file" || fail_error "moving $pins_file in the index failed"
+  GIT_INDEX_FILE=$scratch/index git update-index --cacheinfo "$lock_mode,$lock_blob,$pin_lock_file" || fail_error "updating $pin_lock_file in the index failed"
   tree=$(GIT_INDEX_FILE=$scratch/index git write-tree) || fail_error "writing the tree failed"
   # Gone before any push, so nothing of this command is on disk while it pushes.
   rm -rf -- "$scratch"
@@ -508,13 +570,15 @@ pin_commit_for() {
 }
 
 # genuine_pin <head> <held>: true when <head> is the commit pin-commit gives a $pin_tag_prefix tag
-# of this clone that names <held>, as push-pin pushed it; a head anyone else wrote is not.
+# of this clone that names <held> with <head>'s own lock, as push-pin pushed it; a head anyone else
+# wrote is not. The lock is <head>'s because the later release that wrote it covers another set.
 genuine_pin() {
-  local head=$1 held=$2 candidate expected
+  local head=$1 held=$2 candidate expected lock_blob
+  lock_blob=$(git rev-parse -q --verify "$head:$pin_lock_file" 2> /dev/null) || return 1
   while IFS= read -r candidate; do
     # An empty exit list in the subshell: pin_commit_for's on_exit_remove sets the EXIT trap over
     # the list it holds, and a copy holding push-pin's key directory would delete the key on exit.
-    expected=$( (exit_removes=(); pin_commit_for "$candidate" && printf '%s\n' "$pin_commit") 2> /dev/null) || continue
+    expected=$( (exit_removes=(); pin_commit_for "$candidate" "$lock_blob" && printf '%s\n' "$pin_commit") 2> /dev/null) || continue
     [ "$expected" = "$head" ] && return 0
   done < <(git tag --points-at "$held" --list "$pin_tag_prefix*")
   return 1
@@ -791,15 +855,21 @@ case "$command" in
     echo "The published release $tag lacks $(quote_all "${missing[@]}"): this run builds it at its tag's commit and uploads those files alone" >&2
     echo action=finish
     ;;
+  pin-lock-commits)
+    [ $# -eq 2 ] || fail_error "usage: release-push.sh pin-lock-commits <release commit>"
+    is_commit_sha "$2" || fail_error "the release commit must be 40 lower-case hex"
+    pin_lock_commits "$2"
+    ;;
   push-pin)
-    [ $# -eq 2 ] || fail_error "usage: release-push.sh push-pin <tag>"
+    [ $# -eq 3 ] || fail_error "usage: release-push.sh push-pin <tag> <lock file>"
     tag=$2
     [[ $tag == "$pin_tag_prefix"* ]] ||
       fail_error "the tag $(quote_all "$tag") is no $pin_tag_prefix* release: release-pin pins the previous Dispatch release alone"
     run_commit_sha
-    pin_commit_for "$tag" "$GITHUB_SHA"
+    lock_blob=$(git hash-object -w --no-filters -- "$3") || fail_error "writing the supplied module lock blob failed"
+    pin_commit_for "$tag" "$lock_blob" "$GITHUB_SHA"
     # Before the deploy key is written at all: the branch's name and the commit's message are what
-    # this write puts on GitHub beside the moved line.
+    # this write puts on GitHub beside the moved line and the lock.
     leak_guard 'the pin push' -- "$pin_branch" "$pin_message"
     commit=$pin_commit
     deploy_key_env
@@ -831,8 +901,7 @@ case "$command" in
       fi
     fi
     # One branch for every release, moved to each, so no release leaves a branch nobody merges:
-    # INFRA's controller opens or updates the one pull request from it (INFRA-7803's spec, "Who
-    # moves the pins").
+    # INFRA's controller opens or updates the one pull request from it.
     if ! git push --force "$remote" "$commit:refs/heads/$pin_branch"; then
       head=$(git ls-remote "$remote" "refs/heads/$pin_branch" | cut -f1)
       fail_error "pushing $pin_branch was refused; its head is $(quote_all "${head:-none}"), not this job's commit $commit"
@@ -840,11 +909,12 @@ case "$command" in
     head=$(git ls-remote "$remote" "refs/heads/$pin_branch" | cut -f1)
     [ "$head" = "$commit" ] ||
       fail_error "after the push, $pin_branch holds $(quote_all "${head:-none}"), not this job's commit $commit"
-    echo "pushed $pin_branch at $commit, which moves PREVIOUS_RELEASE_COMMIT from $pinned to $GITHUB_SHA"
+    echo "pushed $pin_branch at $commit, which moves PREVIOUS_RELEASE_COMMIT from $pinned to $GITHUB_SHA and updates $pin_lock_file"
     ;;
   pin-commit)
-    [ $# -eq 2 ] || fail_error "usage: release-push.sh pin-commit <tag>"
-    pin_commit_for "$2"
+    [ $# -eq 3 ] || fail_error "usage: release-push.sh pin-commit <tag> <lock file>"
+    lock_blob=$(git hash-object -w --no-filters -- "$3") || fail_error "writing the supplied module lock blob failed"
+    pin_commit_for "$2" "$lock_blob"
     printf '%s\n' "$pin_commit"
     ;;
   check-built)

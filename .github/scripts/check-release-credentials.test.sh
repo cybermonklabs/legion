@@ -380,7 +380,7 @@ jobs:
           TAG: legion-envoy-v1.0.0
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
         run: |
-          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "$TAG"
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "$TAG" "$RUNNER_TEMP/release-pin/dispatch-release-go-modules.lock"
 YAML
   cat > "$dir/release-envoy-infra.yaml" <<'YAML'
 name: Release envoy-infra
@@ -892,7 +892,7 @@ check "exits 1" "$(is "$status" 1)"
 check "names the key" "$(contains "$out" "job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'Advance pin' env.OTHER_KEY;")"
 
 echo "case: the pin step runs another command while it holds the deployment key"
-pin_line=$'          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "$TAG"\n'
+pin_line=$'          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "$TAG" "$RUNNER_TEMP/release-pin/dispatch-release-go-modules.lock"\n'
 root=$(fixture listener-raw-push)
 mutate "$root/$LISTENER" "$pin_line" "$pin_line"$'          git push --force "git@github.com:$GITHUB_REPOSITORY.git" "HEAD:refs/heads/some-branch"\n'
 run_check "$root"

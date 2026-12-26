@@ -2227,8 +2227,9 @@ repository fetches one pinned commit, archives its tree, installs its locked Bun
 without lifecycle scripts, and adds the cyclic bin links. The `dispatch_release_go_modules`
 repository downloads from proxy.golang.org, by sha256, each Go module file that
 `dispatch-release-go-modules.lock` names: the files of every pinned release, each once, into
-Bazel's repository cache. `dispatch-release-go-modules-lock.sh <each release commit>` writes the
-lock. The build fails and names that command when the lock's commits differ from the pins and the
+Bazel's repository cache. If you change the release set through the pins or `MODULE.bazel`,
+regenerate the lock with `bash packages/envoy/scripts/dispatch-release-go-modules-lock.sh <each release commit>`.
+The build fails and names that command when the lock's commits differ from the pins and the
 release commits of `MODULE.bazel`, or when the lock's lines differ from its digest line.
 `dispatch_release_build` takes the two archives and the files in the Go proxy as declared
 inputs, then runs `build-dispatch-build.sh` with no registry or Git access. The action cache holds
@@ -2241,9 +2242,14 @@ include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_r
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release
 N+1, this tree with shipped migrations edited, offline in one action from `dispatch_go_sources`, the
 edits written by `//packages/envoy/cmd/dispatch/nextrelease`.
-`.github/workflows/release-envoy-listener.yaml` moves `PREVIOUS_RELEASE_COMMIT` to each release it
-tags, on the branch `release-pin` (`release-push.sh push-pin`, with the deploy key, in the step that
-pushes the tag); INFRA's controller opens or updates the one pull request from that branch.
+The Envoy release workflow generates the Go module lock in a build job from the commits
+`release-push.sh pin-lock-commits` selects for the new previous-release pin.
+After publishing the release, `release-envoy-listener.yaml` passes that lock to
+`release-push.sh push-pin <tag> <lock file>`. The deploy-key step validates the lock and pushes it
+with the updated `PREVIOUS_RELEASE_COMMIT` in one commit on `release-pin`.
+The controller opens or updates the pull request from that branch.
+To reconstruct the branch's commit, pass the lock from its head to
+`release-push.sh pin-commit <tag> <lock file>`.
 
 `dispatch_build_test` (`defs.bzl`) starts the target's services and runs `dispatch-build-test.sh`.
 The script exports each build's runfiles path and runs the inner Go test binary through
