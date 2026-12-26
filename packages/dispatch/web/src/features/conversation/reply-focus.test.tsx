@@ -94,3 +94,24 @@ test("a reply nobody takes over is forgotten, and no stale release forgets a new
     unmount();
   }
 });
+
+test("closing one of two composers keeps the record for the one still open", async () => {
+  const { keeper, unmount } = keeperOf();
+  const inTheTab = Symbol("tab");
+  const inTheMargin = Symbol("margin");
+  const marginAgain = Symbol("margin again");
+  try {
+    keeper.enterReply("comment-1", inTheTab);
+    keeper.keepReply("comment-1", inTheTab);
+    keeper.enterReply("comment-1", inTheMargin);
+    keeper.keepReply("comment-1", inTheMargin);
+    keeper.leaveReply("comment-1", inTheTab);
+    await settle();
+
+    keeper.leaveReply("comment-1", inTheMargin);
+    keeper.enterReply("comment-1", marginAgain);
+    expect(keeper.onReply("comment-1", marginAgain), "the passive swap took the focus").toBe(true);
+  } finally {
+    unmount();
+  }
+});
