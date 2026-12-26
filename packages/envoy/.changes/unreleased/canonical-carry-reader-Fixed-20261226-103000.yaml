@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Carried check results read current and former pull request heads through the canonical
+  attributed-head reader, preserving their single database snapshot.
+time: 2026-12-26T10:30:00Z
+custom:
+  Issue: INFRA-7290
