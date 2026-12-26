@@ -111,6 +111,9 @@ func (l *PG) RegisterExecutor(ctx context.Context, r Registration) (uuid.UUID, e
 	}
 	var incarnation uuid.UUID
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		if err := redactBearerErrors(ctx, tx); err != nil {
+			return err
+		}
 		return tx.QueryRow(ctx, pg.Write(`select public.agentsession_register_executor($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
 			r.ID, r.Incarnation, r.URL, bearerParameter{token: r.Token}, r.HostRef, r.Evidence, reasons, recordDir, namespace, name, container)).Scan(&incarnation)
 	})
