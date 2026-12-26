@@ -228,6 +228,7 @@ func checkRunsKeepTheirStageRecordsThroughTheOneTimeFill(t *testing.T, store *te
 		t.Errorf("events.stage_visits of TL-31 to TL-33 after the one-time fill:\n got %s\nwant %s", got, wantVisits)
 	}
 
+	backdateTimelineChanges(t, store)
 	refreshUntilStored(t, store)
 	const storedQuery = "SELECT issue_key, v.stage, v.visit, v.handoff_ids, v.checks FROM events.issue_timeline_rows FINAL ARRAY JOIN visits AS v " +
 		"WHERE project = 'TL' ORDER BY issue_key, v.stage, v.vid"

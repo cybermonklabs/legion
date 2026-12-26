@@ -113,7 +113,7 @@ func failedClaim(t *testing.T, sup *supervisor, role claim.Role) {
 	t.Helper()
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role),
 		Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: role, Generation: 1, ServingGeneration: 1,
-		State: supervise.StateFailed}, ""); err != nil {
+		State: supervise.StateFailed}); err != nil {
 		t.Fatalf("create the failed %s's claim: %v", role, err)
 	}
 }
@@ -181,44 +181,56 @@ func TestAHookPromptNoSessionHeldForAnHourEndsWithAMessageOnTheIssue(t *testing.
 
 func TestAHookPromptToARoleThatIsNotComingEndsAtOnceWithAMessageOnTheIssue(t *testing.T) {
 	t.Parallel()
+	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	for _, tc := range []struct {
-		state   supervise.ClaimState
-		evicted bool
+		name  string
+		claim func(t *testing.T, runner *outbox, sup *supervisor, pool *store.Pool)
+		ended string
 	}{
-		{state: supervise.StateFailed},
-		{state: supervise.StateRetired},
-		{state: supervise.StateRetired, evicted: true},
+		{name: "failed", ended: "failed to start", claim: func(t *testing.T, _ *outbox, sup *supervisor, _ *store.Pool) {
+			failedClaim(t, sup, claim.RoleImplementer)
+		}},
+		{name: "over", ended: "is over", claim: func(t *testing.T, _ *outbox, sup *supervisor, pool *store.Pool) {
+			overClaim(t, sup, pool, token, claim.RoleImplementer, true)
+		}},
+		{name: "over, its machine evicted", ended: "is over", claim: func(t *testing.T, _ *outbox, sup *supervisor, pool *store.Pool) {
+			overClaim(t, sup, pool, token, claim.RoleImplementer, false)
+		}},
+		{name: "queued, its issue in the workflow", claim: func(t *testing.T, runner *outbox, _ *supervisor, _ *store.Pool) {
+			recordedQueuedClaim(t, runner, claim.RoleImplementer)
+		}},
 	} {
-		state := tc.state
-		name := string(state)
-		if tc.evicted {
-			name += " and evicted"
-		}
-		t.Run(name, func(t *testing.T) {
-			runner, sup, pool, _, _ := unheldHookRunner(t)
-			token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-			if tc.evicted {
-				evictedRetiredClaim(t, sup, pool, token, claim.RoleImplementer)
-			} else if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token,
-				Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 1, ServingGeneration: 1,
-				State: state}, ""); err != nil {
-				t.Fatalf("create the %s implementer's claim: %v", state, err)
-			}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			runner, sup, pool, publisher, _ := unheldHookRunner(t)
+			tc.claim(t, runner, sup, pool)
 			hookRowMadeAt(t, runner, pool, firedHook, time.Now().Add(-time.Minute))
 
 			if err := runner.RunOnce(context.Background()); err != nil {
 				t.Fatalf("drain the hook prompt: %v", err)
 			}
 
-			if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
+			attempts, _ := publisher.snapshot()
+			left := rowsOf(t, pool, record.OutboxKindHookPrompt)
+			posted := issueMessages(t, pool)
+			if tc.ended == "" {
+				if attempts != 1 || left != 1 || len(posted) != 0 {
+					t.Fatalf("publish attempts = %d, hook-prompt rows left = %d, messages on the issue %q; want one publish, the row waiting for a session to hold the role and no message",
+						attempts, left, posted)
+				}
+				return
+			}
+			if attempts != 0 {
+				t.Fatalf("publish attempts = %d, want none to a role whose claim %s", attempts, tc.ended)
+			}
+			if left != 0 {
 				t.Fatalf("hook-prompt rows left = %d, want the row finished at once", left)
 			}
-			posted := issueMessages(t, pool)
 			if len(posted) != 1 {
 				t.Fatalf("comments on the issue = %q, want one", posted)
 			}
-			requireSays(t, issueMessages(t, pool)[0], "Legion hook back-to-implementing", "LEGION-208",
-				"the implementer's claim is "+string(state)+", so no session of it will hold the role again", firedHook.Prompt)
+			requireSays(t, posted[0], "Legion hook back-to-implementing", "LEGION-208",
+				"the implementer's claim "+tc.ended+", so no session of it will hold the role again", firedHook.Prompt)
 		})
 	}
 }
@@ -262,7 +274,7 @@ func TestTheHookPromptsOfOneRoleThatEndWithinAnHourShareOneMessage(t *testing.T)
 	}
 	requireSays(t, held[0].body, "Legion hook prompts to the implementer of LEGION-208 were not delivered.",
 		firedHook.Prompt, "the hour after the hook fired passed and no session of the implementer took it",
-		loopHook.Prompt, "the implementer's claim is failed, so no session of it will hold the role again")
+		loopHook.Prompt, "the implementer's claim failed to start, so no session of it will hold the role again")
 	requireDueAt(t, held[0], opened.Add(time.Hour), "the implementer's message, with its second prompt")
 	requireSays(t, held[1].body, "Legion hook prompts to the tester of LEGION-208 were not delivered.", testerHook.Prompt)
 	if strings.Contains(held[1].body, firedHook.Prompt) || strings.Contains(held[0].body, testerHook.Prompt) {
@@ -297,7 +309,7 @@ func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testin
 	t.Parallel()
 	ctx := context.Background()
 	runner, _, pool, publisher, topic := unheldHookRunner(t)
-	machine := recordedReleasedClaim(t, runner, claim.RoleImplementer)
+	recordedQueuedClaim(t, runner, claim.RoleImplementer)
 	hookRowMadeAt(t, runner, pool, firedHook, time.Now().Add(-time.Minute))
 
 	if err := runner.RunOnce(ctx); err != nil {
@@ -305,9 +317,6 @@ func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testin
 	}
 	if attempts, _ := publisher.snapshot(); attempts != 0 {
 		t.Fatalf("the first attempt published %d times, want none: it wakes the released pod and waits", attempts)
-	}
-	if held := machine.Claim(); held.Released() {
-		t.Fatalf("the implementer is %s by %s after the first attempt, want the wake to have resumed it", held.State, held.SuspendedBy)
 	}
 	for step := 1; step <= 2; step++ {
 		drainAt(t, runner, time.Duration(step)*time.Minute, "a retry before the claim")
@@ -378,8 +387,8 @@ func TestAnUndeliveredHookPromptTellsTheIssuesArchitectOnceForEachMessage(t *tes
 			}
 		}
 	}
-	requireSays(t, byRole[claim.RoleImplementer], firedHook.Hook, "the implementer's claim is failed", "posts at")
-	requireSays(t, byRole[claim.RoleTester], testerHook.Hook, "the tester's claim is failed")
+	requireSays(t, byRole[claim.RoleImplementer], firedHook.Hook, "the implementer's claim failed to start", "posts at")
+	requireSays(t, byRole[claim.RoleTester], testerHook.Hook, "the tester's claim failed to start")
 	if strings.Contains(strings.Join(told, "\n"), loopHook.Hook) {
 		t.Fatalf("a notice names %s, whose prompt joined the implementer's open message: %q", loopHook.Hook, told)
 	}
@@ -486,4 +495,13 @@ func TestARestartedDaemonKeepsARefusedWorkBackInsideItsHour(t *testing.T) {
 			})
 		}
 	}
+}
+
+func podResumes(t *testing.T, pool *store.Pool, issue string) int {
+	t.Helper()
+	var resumes int
+	if err := pool.QueryRow(context.Background(), `select count(*) from pod_resumes where issue = $1`, issue).Scan(&resumes); err != nil {
+		t.Fatalf("read the resumes of %s: %v", issue, err)
+	}
+	return resumes
 }

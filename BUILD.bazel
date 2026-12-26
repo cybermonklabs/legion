@@ -28,13 +28,10 @@ tool_harness_test(
         ".github/workflows/aws-provider.yaml",
         ".github/workflows/dispatch-ci-inputs.yaml",
         ".github/workflows/dispatch-grant-backfill.yaml",
-        ".github/workflows/image-candidate.yaml",
-        ".github/workflows/image-candidate-build.yaml",
         ".github/workflows/release.yaml",
         ".github/workflows/release-envoy-infra.yaml",
         ".github/workflows/release-envoy-listener.yaml",
         ".github/workflows/worker-image.yaml",
-        ".github/workflows/worker-image-build.yaml",
     ],
     tools = ["pyyaml"],
 )
@@ -149,6 +146,25 @@ tool_harness_test(
         ".github/scripts/ci-selection-inputs.py",
         "//bazel/sh:test-lib.sh",
     ],
+    tags = ["block-network"],
+    tools = ["git"],
+)
+
+# keep
+tool_harness_test(
+    name = "test_target_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "test_target_test",
+    ],
+    data = [
+        ".github/scripts/test-target.py",
+        ".github/scripts/test_target_test.py",
+        "//bazel/go:test2json",
+    ],
+    env = {"TEST_TARGET_TEST2JSON": "$(rootpath //bazel/go:test2json)"},
     tags = ["block-network"],
     tools = ["git"],
 )
@@ -320,7 +336,6 @@ tool_harness_test(
         ".github/scripts/release-bump.sh",
         ".github/scripts/release-push.sh",
         ".github/scripts/workflow_conditions.py",
-        ".github/workflows/image-candidate.yaml",
         ".github/workflows/release.yaml",
         ".github/workflows/release-envoy-listener.yaml",
         "//bazel/sh:test-lib.sh",

@@ -258,6 +258,8 @@ does a computed import outside a callback Playwright runs in the browser (`page.
 `bazel test //packages/dispatch:e2e_full_suite` runs the numbered real and stub groups.
 Their assignments are in `browser-groups.bzl`; standalone targets such as
 `//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
+Only groups split across multiple targets declare `e2e/shard-weights.json` as runtime data.
+The runner stages the tracked table beside `e2e/shard-reporter.ts`, without copying it into the generated import closure.
 
 Bazel runs the browser targets side by side, and none runs alone. Each full shard keeps its
 writable files in its own test directory and holds its loopback ports until its services stop.
@@ -500,11 +502,14 @@ From the repository root, run the multiprocess suite with:
 bazel test //packages/dispatch:e2e_multiprocess
 ```
 
-The suite contains twelve same-build dashboard shards (`e2e_multiprocess_dashboard_1` through
-`e2e_multiprocess_dashboard_12`), two Define recovery targets, `e2e_multiprocess_sign_in`, and
-three previous-release web app shards (`e2e_multiprocess_two_builds_1` through
-`e2e_multiprocess_two_builds_3`). Each target uses the declared Chromium and starts its own PostgreSQL
-from Bazel's declared binaries. The dashboard targets set up the disk stall the read-mark row needs.
+To list the test targets in the suite:
+
+```bash
+bazel query 'tests(//packages/dispatch:e2e_multiprocess)'
+```
+
+Each target uses Bazel's declared Chromium and starts its own PostgreSQL from Bazel's declared binaries.
+The dashboard tests set up the disk stall that the read-mark test needs.
 
 To run the disk-stall case outside Bazel, point the harness at a local PostgreSQL installation:
 
@@ -515,7 +520,7 @@ DISPATCH_E2E_PG_BIN=/path/to/postgres/bin \
 ```
 
 The local command builds the contracts and the dashboard (`web/dist`), then runs Playwright with `DISPATCH_E2E_PROCESSES=2`.
-`bun run e2e:multiprocess:run` is that last part alone. The Bazel dashboard, Define recovery and previous-release shards use it with `//packages/dispatch:web_dist`, the dist they name in `DISPATCH_E2E_WEB_DIST`.
+`bun run e2e:multiprocess:run` runs only the Playwright step. Bazel supplies the prebuilt `//packages/dispatch:web_dist` through `DISPATCH_E2E_WEB_DIST`.
 The run is: Dispatch A on `DISPATCH_E2E_PORT_A` serving this tree's web dist (`DISPATCH_E2E_WEB_DIST`, else `web/dist`), Dispatch B on `DISPATCH_E2E_PORT_B` serving `DISPATCH_E2E_WEB_DIST_B` (A's dist where it is unset), and `e2e/round-robin-proxy.ts` on `DISPATCH_E2E_PORT`, which alternates requests and websockets between them.
 As every harness port, each is used as given when set and chosen by the OS when unset.
 The proxy starts before the servers, since both serve its origin, so A's and B's ports are held first (a `held-port.py keep` each) and each server serves on its keeper's port.

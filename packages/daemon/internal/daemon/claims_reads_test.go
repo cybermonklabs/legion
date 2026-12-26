@@ -14,11 +14,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-const stateClaimsSeed = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+const stateClaimsSeed = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+select 'LEGION-' || (20001 + k), 'LEGION-' || (20001 + k / 4 * 4), 'LEGION', 'a closed issue', 'done', 0, 'done',
+	'y' || lpad(k::text, 6, '0'), 0
+from generate_series(40, 499) as k;
+insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 select format('legion-legion-legion-%s-%s', 20001 + n / 5, r.role), 'legion',
 	'LEGION-' || (20001 + (n / 5) / 4 * 4), 'LEGION-' || (20001 + n / 5), r.role, 0, '', '',
-	case when n < 200 then 'idle' else 'retired' end, 0, 0, 0, 0
+	case when n < 200 then 'idle' else 'queued' end, 0, 0, 0, 0
 from generate_series(0, 2499) as n,
 	lateral (select (array['architect', 'planner', 'implementer', 'tester', 'reviewer'])[n % 5 + 1] as role) as r;
 insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
@@ -69,7 +73,7 @@ func TestTheStateReadsShownClaimsInOneStatement(t *testing.T) {
 					t.Errorf("%s's %s plan of\n%s\nscans claims whole", name, measured.Form, statement.SQL)
 				}
 			}
-			if strings.Contains(statement.SQL, "union all") && strings.Contains(statement.SQL, "c.retired") {
+			if strings.Contains(statement.SQL, "union all") && strings.Contains(statement.SQL, "c.over") {
 				every++
 			}
 		}

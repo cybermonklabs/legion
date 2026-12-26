@@ -20,7 +20,6 @@ const (
 	WakeRoleMessage   = "role_message"
 	WakeAgentMessage  = "agent_message"
 	WakeFollowedTopic = "followed_topic"
-	WakeBackstop      = "backstop"
 	WakePause         = "pause"
 	WakeWaitTime      = "wait_time"
 )
@@ -41,64 +40,31 @@ func RetroWakeHoldsSQL(root, now string) string {
 }
 
 type IdleClaim struct {
-	Token                  claim.Token
-	Role                   claim.Role
-	WorkTask               string
-	WorkRole               claim.Role
-	WorkPhase              phase.Phase
-	State                  supervise.ClaimState
-	PluginContract         int
-	HasProcess             bool
-	SuspendedBy            supervise.SuspendSource
-	ServingGeneration      uint64
-	ServingEntry           int64
-	RowEntry               int64
-	RowCompleted           bool
-	WaitStanding           bool
-	MergedInMerging        bool
-	LastStartRow           int64
-	LastTurnAt             time.Time
-	LastTurnStart          time.Time
-	ActivityAt             time.Time
-	ActivityBackground     bool
-	ActivityKinds          []string
-	ActivityNextReminderAt time.Time
-	UpdateRound            string
-	UpdatedAt              time.Time
-}
-
-func (c *IdleClaim) ReadServing(of supervise.Claim, generation uint64, at phase.Phase) {
-	role := c.Role
-	if c.WorkTask != "" {
-		role = c.WorkRole
-	}
-	c.ServingGeneration, c.ServingEntry = of.ServingAt(generation, at, role)
+	Token              claim.Token
+	Role               claim.Role
+	State              supervise.ClaimState
+	HasProcess         bool
+	LastStartRow       int64
+	LastTurnAt         time.Time
+	LastTurnStart      time.Time
+	ActivityAt         time.Time
+	ActivityBackground bool
+	ActivityKinds      []string
 }
 
 func (c IdleClaim) Live() bool {
 	switch c.State {
-	case supervise.StateFailed, supervise.StateRetired, supervise.StateSuspended:
+	case supervise.StateQueued, supervise.StateFailed:
 		return false
 	}
 	return true
 }
 
-func (c IdleClaim) SuspensionHolds() bool {
-	return c.State == supervise.StateSuspended && c.SuspendedBy.Holds()
-}
-
 type IdleRoot struct {
-	Phase          phase.Phase
-	Status         string
-	Generation     uint64
-	LingerUntil    *time.Time
-	AwaitingPerson bool
-	Answered       bool
-}
-
-type PodWaitingStart struct {
-	Role claim.Role
-	Slot claim.Agent
+	Phase       phase.Phase
+	Status      string
+	Generation  uint64
+	LingerUntil *time.Time
 }
 
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
@@ -132,7 +98,7 @@ func StepRoleSQL(key, generation string) string {
 	return `coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation
 		and s.task = t.task and s.position = t.position
 		where t.issue = ` + key + ` and t.generation = ` + generation + ` and t.running_kind = 'step' and s.role not in (` + string(legionStepRoles) + `)
-		and (t.state in ('running', 'held') and t.step_wait = '' or t.state = 'stopped') order by t.state = 'stopped', t.task limit 1), '')`
+		and t.state in ('running', 'held') and t.step_wait = '' order by t.task limit 1), '')`
 }
 
 type RunningRow struct {
@@ -270,55 +236,20 @@ type IdleView struct {
 	Root                 IdleRoot
 	Claims               []IdleClaim
 	Waiting              bool
-	WaitingStarts        []PodWaitingStart
-	HeldFor              string
 	RoleStopQueued       bool
 	IssueSuspendQueued   bool
 	CheckLookOpen        bool
-	Releasing            bool
 	WorkspaceCheckQueued bool
 	Declined             IdleDecline
 	PodUID               string
 	KeptVolume           bool
 	Paused               bool
-	PauseHeld            bool
-	PauseUnused          bool
-	PauseRolesOnly       []claim.Role
-	PauseStops           PauseStopPods
 	Holding              bool
 	RetroHolds           bool
 	CheckOpen            bool
 }
 
 func (v IdleView) IsRoot() bool { return v.Issue == v.Tree }
-
-func (v IdleView) PauseStopCovers() bool { return v.PauseStops.Covers(v.PodUID) }
-
-type PauseStopPods struct {
-	Pods    []string
-	Unbound bool
-}
-
-func (p PauseStopPods) With(pod string) PauseStopPods {
-	if pod == "" {
-		p.Unbound = true
-	} else if at, found := slices.BinarySearch(p.Pods, pod); !found {
-		p.Pods = slices.Insert(slices.Clip(p.Pods), at, pod)
-	}
-	return p
-}
-
-func (p PauseStopPods) Merge(other PauseStopPods) PauseStopPods {
-	for _, pod := range other.Pods {
-		p = p.With(pod)
-	}
-	p.Unbound = p.Unbound || other.Unbound
-	return p
-}
-
-func (p PauseStopPods) Covers(pod string) bool {
-	return pod != "" && (p.Unbound || slices.Contains(p.Pods, pod))
-}
 
 type Standing struct {
 	Phase      phase.Phase
@@ -347,16 +278,6 @@ func InWorkflowNotLingering(issue, root Standing, outOfWorkflow func(status stri
 
 func (s Standing) live(outOfWorkflow func(status string) bool) bool {
 	return s.InWorkflow(outOfWorkflow) && !s.Lingers
-}
-
-func (v IdleView) QuietSince() (time.Time, bool) {
-	var newest time.Time
-	for _, c := range v.Claims {
-		if c.UpdatedAt.After(newest) {
-			newest = c.UpdatedAt
-		}
-	}
-	return newest, !newest.IsZero()
 }
 
 func (v IdleView) NewestTurnStart() time.Time {
@@ -397,14 +318,13 @@ func (c ReleaseConfirmation) Holds(pod string, claims []IdleClaim) bool {
 }
 
 type IdleDecline struct {
-	At             time.Time
-	CheckedAt      time.Time
-	Reason         string
-	StartedRow     int64
-	PodUID         string
-	Work           bool
-	ControllerTold bool
-	Confirmation   ReleaseConfirmation
+	At           time.Time
+	CheckedAt    time.Time
+	Reason       string
+	StartedRow   int64
+	PodUID       string
+	Work         bool
+	Confirmation ReleaseConfirmation
 }
 
 func (d IdleDecline) Stands(v IdleView, now time.Time) bool {
