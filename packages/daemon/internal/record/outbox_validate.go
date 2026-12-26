@@ -336,9 +336,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.WakeDetail != "" && value.WakeKind == "" {
 			return fmt.Errorf("a supervise %s names a wake detail and no wake kind; only a wake's start names one", value.Op)
 		}
-		if value.TurnStart != nil && value.Op != "end_session" {
-			return fmt.Errorf("a supervise %s names a turn start; only a left pod's close's end_session names one", value.Op)
-		}
 		if at := value.StartAt; at != nil && (value.Op != "start" || at.Bookmark == "" || at.Base == "") {
 			return fmt.Errorf("a supervise %s names where the working copy starts, and only a start names it, with the bookmark and the base", value.Op)
 		}
@@ -409,6 +406,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := stateevent.Boot(value).Validate(); err != nil {
 			return err
 		}
+	case ReleaseCompleted:
 	case WorkerEvent:
 		if err := value.validate(); err != nil {
 			return err

@@ -47,8 +47,8 @@ Every end of an issue pod is therefore the end of that pod's disk, and the ends 
   issue's Sandbox and the role Secrets it owned`.
   The pod's disk went with the pod before the Sandbox did;
 
-- **the pod is closed**: the close of the pod of a child that left the workflow while its tree runs on, once no turn, delivery or background work of it is left ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
-  Idle time alone does not release a pod that a live claim holds.
+- **the pod is closed**: the pod built again for a child that left the workflow while its tree runs on goes at that child's next close fact, which queues the stops of its roles and the issue's suspension together ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
+  Idle time alone releases no pod, and no pass of the daemon reads how quiet one is.
 
 - **the tree closes**: at the linger's expiry its cleanup foreground-deletes every issue Sandbox of the tree, in any order (`CleanupTree`, `internal/runtime/sandbox/cleanup.go`), and hands none over
   — a child carried into a tree of its own gets a Sandbox of its own at its next launch, since there is no disk left to hand it;

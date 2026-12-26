@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"reflect"
 	"testing"
 	"time"
 
@@ -22,94 +21,6 @@ func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, g
 		t.Fatal(err)
 	}
 	return id
-}
-
-func TestTheIdleViewReadsEachRunningStep(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	ctx := context.Background()
-	records := record.NewStore()
-	givenAt := time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC)
-	issue := func(key string, p phase.Phase) record.Issue {
-		return record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Phase: p, Generation: 1,
-			Status: "in_progress", Rank: "A", LastDispatchSeq: 1,
-			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
-	}
-	planAt := func(tx pgx.Tx, key string, positions ...int) error {
-		project, err := claim.ProjectToken("LEGION")
-		if err != nil {
-			return err
-		}
-		owner, err := claim.NewToken(project, key, claim.RoleArchitect)
-		if err != nil {
-			return err
-		}
-		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
-			Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: givenAt}
-		var tasks []record.PlanTask
-		var steps []record.PlanStep
-		for i := range positions {
-			task := string(rune('a' + i))
-			tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task, PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting})
-			steps = append(steps,
-				record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 1, Role: "implementer", Type: "implementation", Agent: claim.Agent("implementer-" + task)},
-				record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 2, Role: "checker", Type: "testing", Agent: claim.Agent("checker-" + task)})
-		}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
-			return err
-		}
-		stored, err := records.Plan(ctx, tx, key, 1)
-		if err != nil {
-			return err
-		}
-		for i, position := range positions {
-			task, _ := stored.TaskOf(string(rune('a' + i)))
-			if err := records.MoveTask(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	held := issue("LEGION-212", phase.Held)
-	held.Hold = &record.Hold{From: phase.Step, Reason: record.HoldEscalated}
-	child := issue("LEGION-209", phase.Implementing)
-	child.Tree = "LEGION-208"
-	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-		for key, positions := range map[string][]int{"LEGION-208": {2}, "LEGION-209": {1}, "LEGION-211": {1, 2}, "LEGION-212": {2}} {
-			if err := planAt(tx, key, positions...); err != nil {
-				return err
-			}
-		}
-		for _, seeded := range []record.Issue{issue("LEGION-208", phase.Step), child,
-			issue("LEGION-210", phase.Implementing), issue("LEGION-211", phase.Implementing), held} {
-			if _, err := recordtest.SeedAt(ctx, tx, records, seeded, seeded.Phase); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("seed the issues and their plans: %v", err)
-	}
-
-	steps := map[string]int{"LEGION-208": 1, "LEGION-209": 1, "LEGION-210": 1, "LEGION-211": 2, "LEGION-212": 1}
-	for key, count := range steps {
-		view := idleViewOf(t, st, key)
-		var recorded *record.Issue
-		if err := TransactWith(ctx, st.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			recorded, err = records.Issue(ctx, tx, key)
-			return err
-		}); err != nil || recorded == nil {
-			t.Fatalf("read %s as the record does: %v", key, err)
-		}
-		viewed := record.IssueStanding(view.Issue, view.StepStanding).Running
-		if !view.Found || !reflect.DeepEqual(viewed, recorded.Running) || len(viewed) != count {
-			t.Errorf("%s: the idle view reads the running steps %+v and the issue's record %+v, want the same %d", key, viewed, recorded.Running, count)
-		}
-		if key == child.Key && (len(viewed) != 1 || viewed[0].Role != claim.RoleImplementer) {
-			t.Errorf("%s, a child of an issue at the checker's step: the idle view reads %+v, want its own step, the implementer's", key, viewed)
-		}
-	}
 }
 
 func TestOpenRunsKeepEachClaimsOwnRole(t *testing.T) {
@@ -268,9 +179,16 @@ func TestOpenRunKeepsItsClaimBesideANewerSibling(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			view := idleViewOf(t, st, key)
-			if !view.Planned || len(view.Running) != 2 || view.Running[0].Task != "a" || view.Running[0].Position != 2 {
-				t.Fatalf("the idle view's steps = %+v; want a at step 2 beside b", view.Running)
+			var recorded *record.Issue
+			if err := TransactWith(ctx, st.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				recorded, err = records.Issue(ctx, tx, key)
+				return err
+			}); err != nil || recorded == nil {
+				t.Fatalf("read %s as the record does: %v", key, err)
+			}
+			if running := recorded.Running; len(running) != 2 || running[0].Task != "a" || running[0].Place.Position != 2 {
+				t.Fatalf("the issue's running steps = %+v; want a at step 2 beside b", running)
 			}
 			if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				rows, err := records.Phases(ctx, tx, key)

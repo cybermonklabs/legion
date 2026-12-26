@@ -45,8 +45,6 @@ type SuperviseRequest struct {
 	Agent                plan.AgentID   `json:"agent,omitempty"`
 	Linger               uint64         `json:"linger,omitempty"`
 	Reason               string         `json:"reason,omitempty"`
-	TurnStart            *time.Time     `json:"turnStart,omitempty"`
-	PodUID               string         `json:"podUid,omitempty"`
 	CutsTurn             bool           `json:"cutsTurn,omitempty"`
 	CheckLook            int            `json:"checkLook,omitempty"`
 	CheckOpenedAt        time.Time      `json:"checkOpenedAt,omitzero"`

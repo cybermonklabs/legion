@@ -40,7 +40,16 @@ func withGoldenProjectRelease(state State) State {
 }
 
 func projectReleaseRefusalFixture() PauseFailure {
-	return releasePausedFailure(&store.ProjectPausedError{Project: "legion", Pause: controllerPause(false)})
+	return releasePausedRefusal(controllerPause(false))
+}
+
+func releasePausedRefusal(standing store.Pause) PauseFailure {
+	view := pauseViewOf(standing)
+	return PauseFailure{
+		Failure: Failure{Code: projectPaused, Error: "project release refused: the project is paused (" + describePause(standing) +
+			"); nothing was recorded, stopped or deleted. Resume the project first (legion project resume), then run the release again"},
+		Pause: &view,
+	}
 }
 
 func TestProjectReleaseStateContractBoundary(t *testing.T) {

@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const (
@@ -37,34 +36,6 @@ func secondsInterval(d time.Duration) string {
 func RetroWakeHoldsSQL(root, now string) string {
 	return `exists (select 1 from run_retros rw where rw.tree = ` + root + ` and rw.opened_at is not null
 		and (rw.ended_at is null or rw.ended_at >= ` + now + ` - ` + string(retroWakeInterval) + `))`
-}
-
-type IdleClaim struct {
-	Token              claim.Token
-	Role               claim.Role
-	State              supervise.ClaimState
-	HasProcess         bool
-	LastStartRow       int64
-	LastTurnAt         time.Time
-	LastTurnStart      time.Time
-	ActivityAt         time.Time
-	ActivityBackground bool
-	ActivityKinds      []string
-}
-
-func (c IdleClaim) Live() bool {
-	switch c.State {
-	case supervise.StateQueued, supervise.StateFailed:
-		return false
-	}
-	return true
-}
-
-type IdleRoot struct {
-	Phase       phase.Phase
-	Status      string
-	Generation  uint64
-	LingerUntil *time.Time
 }
 
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
@@ -224,44 +195,12 @@ type StepStanding struct {
 	Running  []RunningRow
 }
 
-type IdleView struct {
-	Issue   string
-	Project string
-	Tree    string
-	Found   bool
-	StepStanding
-	Status             string
-	Generation         uint64
-	LingerUntil        *time.Time
-	Root               IdleRoot
-	Claims             []IdleClaim
-	Waiting            bool
-	RoleStopQueued     bool
-	IssueSuspendQueued bool
-	CheckLookOpen      bool
-	PodUID             string
-	Paused             bool
-	Holding            bool
-	RetroHolds         bool
-	CheckOpen          bool
-}
-
-func (v IdleView) IsRoot() bool { return v.Issue == v.Tree }
-
 type Standing struct {
 	Phase      phase.Phase
 	Status     string
 	Lingers    bool
 	RetroHolds bool
 	CheckOpen  bool
-}
-
-func (v IdleView) Standing() Standing {
-	return Standing{Phase: v.Phase, Status: v.Status, Lingers: v.LingerUntil != nil, RetroHolds: v.RetroHolds, CheckOpen: v.CheckOpen}
-}
-
-func (v IdleView) RootStanding() Standing {
-	return Standing{Phase: v.Root.Phase, Status: v.Root.Status, Lingers: v.Root.LingerUntil != nil}
 }
 
 func (s Standing) InWorkflow(outOfWorkflow func(status string) bool) bool {
@@ -275,14 +214,4 @@ func InWorkflowNotLingering(issue, root Standing, outOfWorkflow func(status stri
 
 func (s Standing) live(outOfWorkflow func(status string) bool) bool {
 	return s.InWorkflow(outOfWorkflow) && !s.Lingers
-}
-
-func (v IdleView) NewestTurnStart() time.Time {
-	var newest time.Time
-	for _, c := range v.Claims {
-		if c.LastTurnStart.After(newest) {
-			newest = c.LastTurnStart
-		}
-	}
-	return newest
 }

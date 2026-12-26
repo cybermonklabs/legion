@@ -3,13 +3,11 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -72,7 +70,7 @@ func TestAReleasedDaemonStartsNoRoleForAFollowedTopicMessage(t *testing.T) {
 	}
 
 	runStarts(releasedMark(t), time.Now)
-	if held := queuedStarts(t, r.pool, c.Issue); len(held) != 1 || held[0].attempts != 0 || !strings.Contains(held[0].lastError, api.ProjectReleaseHeldSentence) {
+	if held := queuedStarts(t, r.pool, c.Issue); len(held) != 1 || held[0].attempts != 0 || held[0].lastError != "" {
 		t.Fatalf("the starts of %s while the release holds = %+v, want the wake waiting in the outbox on the release with no attempt counted", c.Issue, held)
 	}
 	machine, ok := r.sup.Machine(c.Token)

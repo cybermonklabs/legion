@@ -4,8 +4,8 @@
 # The kinds and their indexes
 # and bounds: token (claims_pkey, one row a token in each scan), upsert (claims_pkey as the
 # conflict arbiter), boot-hash (claims_boot_token_hash), issue (claims_issue, that issue's
-# claims), issue-probe (claims_issue, the claims of the issues it probes), issues (claims_issue,
-# the named issues' claims), issue-architects (claims_issue, that issue's claims, and
+# claims), issues (claims_issue, the named issues' claims), issue-architects (claims_issue, that
+# issue's claims, and
 # claims_architect, the live architects of its tree), session (claims_session), tree (claims_tree),
 # tree-live and live (claims_live), release-stopped (claims_release_stopped, the project's claims
 # its release stopped), shown (claims_live or claims_issue_lifecycle, claims_issue and
@@ -85,9 +85,7 @@ internal/store Store.HoldPodReplacement 1 token
 internal/store Store.IssueClaimsTx 1 issue
 internal/store Store.IssueRunsElsewhere 1 issue
 internal/store Store.IssueSuspension 1 issue
-internal/store Store.IssueSuspension 2 issue
 internal/store Store.IssuesClaimsTx 1 issues
-internal/store Store.LeftPods 1 issue-probe
 internal/store Store.LiveClaimsTx 1 live
 internal/store Store.LongClaimIssues 1 shown
 internal/store Store.PlanAgents 1 token
@@ -117,9 +115,6 @@ internal/store markClaimSignOffTx 2 token
 internal/store pendingTreeClaims 1 tree-live
 internal/store projectReleaseStopSet 1 live
 internal/store putBackARetakenConfirmation 1 token
-internal/store readIdleView 1 issue
-internal/store readIdleView 2 issue
-internal/store readIdleView 3 issue
 internal/store recordedNames 1 shown
 internal/store tellKeptDecisions 1 token
 internal/store upsertClaim 1 upsert

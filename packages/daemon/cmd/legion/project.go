@@ -205,7 +205,7 @@ func pauseActorWords(by api.PauseActorView) string {
 func newProjectReleaseCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "release",
-		Short: "release the project's pods for a move to another cluster: each pod's roles are stopped and the pod deleted once its role turns and background work end or the --bound wait runs out, whichever comes first; no role is asked to push",
+		Short: "release the project's pods: each pod's roles are stopped and the pod deleted once its role turns and background work end or the --bound wait runs out, whichever comes first; no role is asked to push. When the release ends, each eligible claim starts again unless a project pause holds it, so pause the project first to move it to another cluster",
 		Args:  clicmd.NoArguments,
 	}
 	c := newProjectCall(cmd, stdout, stderr)
@@ -222,9 +222,9 @@ var projectReleasePoll = 5 * time.Second
 
 const projectReleaseWaitBeyondBound = 30 * time.Minute
 
-const releaseGoesOn = "the release goes on in the daemon. Run this command again to read it"
+const releaseGoesOn = "the release goes on in the daemon. Read its report with legion state --json"
 
-const releaseMayNotHaveStarted = "the release may not have started. Run this command again: it starts the release, or reads the one the daemon started"
+const releaseMayNotHaveStarted = "the release may not have started. Check legion state --json before starting another release"
 
 const releaseDryRunStartsNothing = "a dry run records and starts nothing"
 
@@ -262,7 +262,7 @@ func runProjectRelease(ctx context.Context, c *operatorCall, bound, wait time.Du
 		return printProjectRelease(c, release, answer, asJSON)
 	}
 	if dryRun {
-		fmt.Fprintf(c.stderr, "%s: the daemon already ran release %d in this process, so it answered the dry run with that release; it is read as the release it is\n",
+		fmt.Fprintf(c.stderr, "%s: release %d is active, so the daemon answered the dry run with that release; it is read as the release it is\n",
 			c.name(), release.ID)
 	}
 	if wait == 0 {
@@ -381,11 +381,11 @@ func releasedClaimLine(line api.ReleasedClaim, dryRun bool) string {
 	words := []string{"claim", string(line.Token), orNone(line.Issue), string(line.Role), orNone(line.Session), orNone(string(line.Ended))}
 	switch {
 	case line.BootStarts && dryRun:
-		words = append(words, "(the next boot would start it)")
+		words = append(words, "(it would be eligible to start again)")
 	case line.BootStarts:
-		words = append(words, "(the next boot starts it)")
+		words = append(words, "(eligible to start again)")
 	case line.Ended != "":
-		words = append(words, "(the next boot does not start it)")
+		words = append(words, "(not eligible to start again)")
 	}
 	if line.Detail != "" {
 		words = append(words, "("+line.Detail+")")

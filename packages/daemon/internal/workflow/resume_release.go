@@ -154,7 +154,7 @@ func (e *Engine) startStoppedLook(ctx context.Context, tx pgx.Tx, project string
 		LookID: check.CurrentLookID(), RuleResume: true}); err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: the boot starts a claim the project release stopped on the production check look it was in",
+	e.logOnCommit(ctx, "workflow: project release recovery queues a start for an open production-check look",
 		"issue", issue.Key, "role", check.Role, "look", check.Looks)
 	return nil
 }
@@ -174,7 +174,7 @@ func (e *Engine) startStoppedRetro(ctx context.Context, tx pgx.Tx, project strin
 		Generation: issue.Generation, RetroRun: retro, RuleResume: true}); err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: the boot starts a claim the project release stopped on the retro after a close it was the agent of",
+	e.logOnCommit(ctx, "workflow: project release recovery queues a start for an open retro",
 		"issue", issue.Key, "role", role, "run", retro)
 	return nil
 }
@@ -189,7 +189,7 @@ func (e *Engine) startStoppedRetroWake(ctx context.Context, tx pgx.Tx, stopped r
 	if err := e.enqueue(ctx, tx, root.Key, wake); err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: the boot starts a closed tree's root architect the project release stopped while its tree takes a retro's wake",
+	e.logOnCommit(ctx, "workflow: project release recovery queues a closed tree's root architect for a retro wake",
 		"tree", root.Key, "architect", token)
 	return nil
 }
@@ -212,7 +212,7 @@ func (e *Engine) startStoppedClaim(ctx context.Context, tx pgx.Tx, project strin
 		return err
 	}
 	if left {
-		e.logOnCommit(ctx, "workflow: the boot leaves a claim the project release stopped to its stopped task's restart", "issue", issue.Key,
+		e.logOnCommit(ctx, "workflow: the claim waits for its stopped task's restart", "issue", issue.Key,
 			"role", role, "from", issue.Hold.From)
 		return nil
 	}
@@ -227,7 +227,7 @@ func (e *Engine) startStoppedClaim(ctx context.Context, tx pgx.Tx, project strin
 	if err := e.enqueue(ctx, tx, issue.Key, record.ReleaseStoppedStart(issue.Tree, role, named, generation)); err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: the boot starts a claim the project release stopped", "issue", issue.Key, "role", role,
+	e.logOnCommit(ctx, "workflow: project release recovery queues a stopped claim's start", "issue", issue.Key, "role", role,
 		"phase", issue.Phase)
 	return nil
 }

@@ -108,18 +108,16 @@ func (r *upgradeRun) noCheckoutRecords(s *upgradeStep) {
 	err := r.st.Pool().QueryRow(ctx, `select
 		(select count(*) from outbox where issue in ($1, $2) and kind in ('notice', 'controller_notice')
 			and payload->>'kind' in ('workspace-kept', 'workspace-taken', 'workspace-no-reader')),
-		(select count(*) from pod_holds where issue in ($1, $2)
-			and reason in ('unpushed_work', 'workspace_unread', 'workspace_no_reader',
-				'unowned_unpushed_work', 'unowned_workspace_unread', 'unowned_workspace_no_reader')),
+		(select count(*) from pod_holds where issue in ($1, $2)),
 		to_regclass('workspace_release_confirmations') is not null or to_regclass('issue_pod_disks') is not null`,
 		r.issue, r.child).Scan(&notices, &holds, &retiredTables)
 	if err != nil {
-		s.fail("could not read the actual outbox and hold records: %v", err)
+		s.fail("could not read the actual outbox and retired records: %v", err)
 	}
 	if notices != 0 || holds != 0 || retiredTables {
-		s.fail("found %d checkout notices, %d checkout holds, obsolete consent or preservation tables present: %t", notices, holds, retiredTables)
+		s.fail("found %d checkout notices, %d pod holds, obsolete consent or preservation tables present: %t", notices, holds, retiredTables)
 	}
-	s.note("no stored checkout notice, hold, consent or preservation record for %s or %s", r.issue, r.child)
+	s.note("no stored checkout notice, pod hold, consent or preservation record for %s or %s", r.issue, r.child)
 }
 
 type upgradeRun struct {
@@ -452,7 +450,7 @@ func (r *upgradeRun) boot(s *upgradeStep, image string) {
 			}
 			return &upgradeAuditRuntime{Runtime: kube, run: r}
 		},
-		workflowTokens: roleProfileTokens{&workflowTokenRecorder{}}, githubAPI: r.github, idleTick: upgradeTick, orphanSweep: upgradeTick,
+		workflowTokens: roleProfileTokens{&workflowTokenRecorder{}}, githubAPI: r.github, orphanSweep: upgradeTick,
 	}, log)
 	s.note("boot %d serves at %s on the worker image %s, its file %s and its log %s", r.boots, r.cfg.DaemonURL, image, path, filepath.Join(dir, "daemon.log"))
 }
@@ -1333,14 +1331,11 @@ func (r *upgradeRun) releaseProject(s *upgradeStep) {
 		s.fail("real project release sent no stop to the running role")
 	}
 	for _, claim := range result.Result.Claims {
-		if claim.Token == string(r.implementer) && claim.Ended != "" {
+		if claim.Token == string(r.implementer) && claim.Ended == "project_release" {
 			s.await(time.Minute, "the released root pod to disappear", func() (bool, string) {
 				return r.podGone(s, r.pod2), r.pod2.UID
 			})
 			r.requireKubeAct(s, firstOp, r.pod2)
-			if role := r.listed(r.implementer); role == nil || role["locator"] != nil || role["inTurn"] != false {
-				s.fail("the stopped claim did not stand without a process: %+v", role)
-			}
 			r.noInspection(s)
 			s.note("release %d asked the role nothing, stopped it at the bound and deleted pod %s", result.ID, r.pod2.UID)
 			return

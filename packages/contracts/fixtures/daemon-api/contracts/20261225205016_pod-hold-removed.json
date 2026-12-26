@@ -1,0 +1,27 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "removeKeyPaths": [
+        "podHold",
+        "podHold.at",
+        "podHold.detail",
+        "podHold.firstAt",
+        "podHold.reason"
+      ]
+    },
+    {
+      "answer": "state",
+      "removeKeyPaths": [
+        "issues.*.podHold",
+        "issues.*.podHold.at",
+        "issues.*.podHold.detail",
+        "issues.*.podHold.firstAt",
+        "issues.*.podHold.reason"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

@@ -10,7 +10,8 @@ import (
 )
 
 type projectRelease struct {
-	marked       atomic.Bool
+	active       atomic.Bool
+	publishMu    sync.Mutex
 	finishedActs atomic.Bool
 	unmarked     func()
 	sweepingOnce sync.Once
@@ -18,7 +19,11 @@ type projectRelease struct {
 }
 
 func (r *projectRelease) mark() bool {
-	return r.marked.CompareAndSwap(false, true)
+	if !r.active.CompareAndSwap(false, true) {
+		return false
+	}
+	r.finishedActs.Store(false)
+	return true
 }
 
 func (r *projectRelease) finish() {
@@ -30,14 +35,14 @@ func (r *projectRelease) finished() bool {
 }
 
 func (r *projectRelease) unmark() {
-	r.marked.Store(false)
+	r.active.Store(false)
 	if r.unmarked != nil {
 		r.unmarked()
 	}
 }
 
 func (r *projectRelease) held() bool {
-	return r != nil && r.marked.Load()
+	return r != nil && r.active.Load()
 }
 
 func (r *projectRelease) sweep(acts func()) {
@@ -48,7 +53,7 @@ func (r *projectRelease) sweep(acts func()) {
 	turn := r.sweepTurn()
 	turn <- struct{}{}
 	defer func() { <-turn }()
-	if !r.marked.Load() {
+	if !r.held() {
 		acts()
 	}
 }

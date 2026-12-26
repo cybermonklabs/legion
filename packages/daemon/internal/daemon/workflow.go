@@ -107,9 +107,6 @@ type workflowRuntime struct {
 	workerTicks                                                        <-chan time.Time
 	owedWorkerEvents                                                   func(context.Context)
 	keptSweepTicks                                                     <-chan time.Time
-	idleStore                                                          *store.Store
-	idleRuntime                                                        issuePods
-	idleTick                                                           time.Duration
 	releaseMark                                                        *projectRelease
 	releaseStopped                                                     *releaseStoppedClaims
 	now                                                                func() time.Time

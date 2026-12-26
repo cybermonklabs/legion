@@ -74,6 +74,7 @@ func newProjectMove(t *testing.T) *projectMove {
 	rig := newIdleRigWith(t, idleRigOptions{
 		Clock: supervise.RealClock{}, workspaces: true, secondCluster: true,
 		podLoadSettle: idleRigFastPodLoadSettle, noWakeJitter: true, outboxSweep: movePoll,
+		holdOutbox:            dropReleaseCompletion,
 		projectSecretsOnWrite: true, seededLaunchersOnly: true,
 		unpacedKubeRequests: true,
 		releaseTiming: projectReleaseTiming{

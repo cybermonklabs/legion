@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -34,7 +33,6 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 		reach func(t *testing.T)
 	}{
 		{"stopElsewhere stops every claim of a role carried to another tree", stopElsewhereReachesSecondClaim},
-		{"leftPodStopRows names the second claim of a role in its suspend row", leftPodStopRowsReachesSecondClaim},
 		{"pause.StopRow names the second claim of a role in its pause_stop row", pauseStopRowReachesSecondClaim},
 		{"retireLook names the claim that works the check's step in its retire_look row", retireLookReachesSecondClaim},
 		{"removeWorkspace waits while the second claim of a role runs", removeWorkspaceWaitsForSecondClaim},
@@ -47,53 +45,6 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 func secondAgentToken(t *testing.T, issue string, role claim.Role) claim.Token {
 	t.Helper()
 	return agentClaimToken(t, issue, claim.NumberedAgentName(role, claim.FirstAgentNumber))
-}
-
-func markReaches(t *testing.T, mark store.IdleReleaseMark, op record.SuperviseOp, issue string, want claim.Token) bool {
-	t.Helper()
-	for _, row := range mark.Rows {
-		if row.Kind != string(record.OutboxKindSupervise) {
-			continue
-		}
-		var req record.SuperviseRequest
-		if err := json.Unmarshal(row.Payload, &req); err != nil || req.Op != op {
-			continue
-		}
-		token, err := req.ClaimOf("legion", issue)
-		if err == nil && token == want {
-			return true
-		}
-	}
-	return false
-}
-
-func twoClaimView(t *testing.T, issue string, second claim.Token) (pods.IdleView, workflow.IdleDecision) {
-	t.Helper()
-	own := mustClaimToken(t, issue, claim.RoleImplementer)
-	view := pods.IdleView{Found: true, Project: "legion", Issue: issue, Tree: issue, Generation: 1,
-		StepStanding: pods.StepStanding{Phase: phase.Done},
-		Claims: []pods.IdleClaim{
-			{Token: own, Role: claim.RoleImplementer, State: supervise.StateIdle},
-			{Token: second, Role: claim.RoleImplementer, State: supervise.StateIdle},
-		}}
-	view.Root.Generation = 1
-	decision := workflow.IdleDecision{Close: true, Claims: []store.ReleasedClaim{
-		{Token: own, Role: claim.RoleImplementer}, {Token: second, Role: claim.RoleImplementer}}}
-	return view, decision
-}
-
-func leftPodStopRowsReachesSecondClaim(t *testing.T) {
-	t.Parallel()
-	const issue = "LEGION-208"
-	second := secondAgentToken(t, issue, claim.RoleImplementer)
-	view, decision := twoClaimView(t, issue, second)
-	mark, err := leftPodStopRows(view, decision, time.Now().UTC(), time.Now().UTC(), "pod-1")
-	if err != nil {
-		t.Fatalf("leftPodStopRows = %v", err)
-	}
-	if !markReaches(t, mark, "end_session", issue, second) {
-		t.Fatalf("no suspend row of %s names the second claim %s: leftPodStopRows must reach every claim of the role", issue, second)
-	}
 }
 
 func pauseStopRowReachesSecondClaim(t *testing.T) {

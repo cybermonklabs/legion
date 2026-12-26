@@ -181,7 +181,6 @@
 ["TestAFailingCloseReadBacksOffToAnHour"]	120
 ["TestAFailingLinkReadBacksOffToAnHourAndAnEventReadsAtOnce"]	120
 ["TestAFenceAFactPutsAgainOutlivesTheDropOfTheCancelledOne"]	120
-["TestAFinishedReleaseIsAnsweredWhileItsProjectIsPaused"]	120
 ["TestAFirstChildRecordingAdoptsAQueuedRootWhoseAncestryHasNotChanged"]	120
 ["TestAFirstMessageReviewersWaitEndsAtTheBound"]	120
 ["TestAFirstMessageStartRechecksTheTaskAndRole"]	120
@@ -371,9 +370,7 @@
 ["TestAPaneUserBootHoldsThePaneVariablesToThatUsersAccount"]	120
 ["TestAParallelRetroWaitsOnItsOwnRun"]	120
 ["TestAParkedChildsCatchUpEndsAfterAPersonMovesItToARunningStatus"]	120
-["TestAParkedIssuesIdleClaimIsStoppedSoItsPodIsNotHeldTreeNotLive"]	120
 ["TestAPassStartsAfterTheKeyTheLastPassStoppedOn"]	120
-["TestAPauseIsRefusedWhileAReleaseRuns"]	120
 ["TestAPauseLineOfACommittedWriteIsWrittenOnlyOnceItsTransactionCommits"]	120
 ["TestAPauseStopEndsTheStopOfTheClaimItsRowNames"]	120
 ["TestAPendingBasisOpensOnlyOnAPersonsApprovalThroughTheBus"]	120
@@ -396,17 +393,13 @@
 ["TestAPlanRolesModelAndAnExperimentArmBothReachItsLaunch"]	120
 ["TestAPlannerPhaseTaskGoesAtOnceWhileTheArchitectIsInATurn"]	120
 ["TestAPlannerPhaseTaskGoesAtOnceWhileTheArchitectSends"]	120
-["TestAPodClosedBetweenThePassReadsIsNotClosedAgain"]	120
 ["TestAPodEndThatKeepsTheVolumeLeavesTheIssueOnItsOldName"]	120
-["TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop"]	120
 ["TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot"]	120
 ["TestAPodWithNoRecordGetsNoUpdateRoundForItsOverlays"]	120
 ["TestAPodlessBootRoundOverALeftRepositoryGoesOn"]	120
 ["TestAPodlessRoundGoingOnAtTheBootIsReplacedWithTheMarkedReasons"]	120
 ["TestAPreparedTriageViewQueuesThePersonsHandoverItsOutdatedEventDoesNot"]	120
 ["TestAProjectMovesBackToTheFirstCluster"]	120
-["TestAProjectReleaseEndsTheHoldOfThePodItDeletes"]	120
-["TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject"]	120
 ["TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes"]	120
 ["TestAProjectReleaseStartTheStoreDoesNotAnswerGivesUpAtItsOwnDeadline"]	120
 ["TestAProjectServingNoRepositoryStartsServingOnceItsAppIsInstalled"]	120
@@ -477,7 +470,6 @@
 ["TestARegistrationOnAnAncestorAnotherProjectsDaemonRecordsAcceptedIsRefused"]	120
 ["TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt"]	120
 ["TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask"]	120
-["TestAReleaseIsRefusedWhileItsProjectIsPaused"]	120
 ["TestAReleaseOfAClaimWithNoProcessPrunesItsSecretFiles"]	120
 ["TestAReleasedDaemonOpensNoRoundForAClaimThatWaitsOnItsPod"]	120
 ["TestAReleasedDaemonStartsNoRoleForAFollowedTopicMessage"]	120

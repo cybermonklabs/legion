@@ -1503,12 +1503,6 @@
       "givenEntry": 2,
       "treeMovedAt": "2126-09-20T16:42:58Z",
       "quietHours": 40.586666666666666,
-      "podHold": {
-        "reason": "background_work",
-        "firstAt": "2126-09-21T22:04:00Z",
-        "at": "2126-09-22T09:17:00Z",
-        "detail": "async-job"
-      },
       "tasks": [
         {
           "id": "default",

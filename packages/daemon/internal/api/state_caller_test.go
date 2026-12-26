@@ -267,22 +267,6 @@ func withoutStateSeqKey(t *testing.T, body []byte) []byte {
 	return encoded
 }
 
-func withoutPodHoldKey(t *testing.T, body []byte) []byte {
-	t.Helper()
-	var served map[string]any
-	if err := json.Unmarshal(body, &served); err != nil {
-		t.Fatalf("decode state %s: %v", body, err)
-	}
-	for _, issue := range served["issues"].(map[string]any) {
-		delete(issue.(map[string]any), "podHold")
-	}
-	encoded, err := json.Marshal(served)
-	if err != nil {
-		t.Fatalf("encode the state %s without its pod holds: %v", body, err)
-	}
-	return encoded
-}
-
 func withoutCorrectionKeys(t *testing.T, body []byte) []byte {
 	t.Helper()
 	var served map[string]any
@@ -731,9 +715,6 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 				if !tc.priority {
 					want = withoutPriorityKeys(t, want)
 				}
-				if tc.contract < podHoldContract {
-					want = withoutPodHoldKey(t, want)
-				}
 				if !tc.release {
 					want = withoutProjectReleaseKey(t, want)
 				}
@@ -822,7 +803,6 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 				delete(issue, "architectStalls")
 				delete(issue, TreeMovedAtField)
 				delete(issue, QuietHoursField)
-				delete(issue, "podHold")
 				delete(issue, "treeRuns")
 				stripPriority(issue)
 				stripRepositoryCorrection(issue)

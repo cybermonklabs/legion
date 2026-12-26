@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -168,7 +167,9 @@ func releaseLine(t *testing.T, release api.ProjectReleaseResponse, name string) 
 
 func TestProjectReleaseTakesEachPodOfTheProject(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRig(t, map[string]idleRigPlan{
+	rig := newIdleWakeRigWith(t, idleRigOptions{
+		holdOutbox: dropReleaseCompletion,
+	}, map[string]idleRigPlan{
 		"unpushed": {TakeTurn: true, Background: []string{"subagent"}},
 	}, "clean", "unpushed", "unread")
 	clean, unpushed, unread := rig.issue("clean"), rig.issue("unpushed"), rig.issue("unread")
@@ -197,6 +198,13 @@ func TestProjectReleaseTakesEachPodOfTheProject(t *testing.T) {
 	if rig.kube.sandbox(unpushed.pod) == nil {
 		t.Fatalf("the active pod's Sandbox is gone while its role reports a running subagent")
 	}
+	t.Run("a second POST while active reports the same release", func(t *testing.T) {
+		status, body := rig.api.request(http.MethodPost, api.ProjectReleaseRoute, api.ProjectReleaseRequest{DryRun: true}, true)
+		var again api.ProjectReleaseResponse
+		if err := json.Unmarshal(body, &again); status != http.StatusOK || err != nil || again.ID != started.ID || again.DryRun {
+			t.Fatalf("a second POST = %d %s, want 200 with active release %d", status, body, started.ID)
+		}
+	})
 	rig.endBackground(unpushed, unpushed.role)
 	release, _ := rig.awaitReleaseFinished()
 	if release.ID != started.ID {
@@ -248,14 +256,6 @@ func TestProjectReleaseTakesEachPodOfTheProject(t *testing.T) {
 			}
 		}
 	})
-
-	t.Run("a second POST answers the same release and starts nothing", func(t *testing.T) {
-		status, body := rig.api.request(http.MethodPost, api.ProjectReleaseRoute, api.ProjectReleaseRequest{DryRun: true}, true)
-		var again api.ProjectReleaseResponse
-		if err := json.Unmarshal(body, &again); status != http.StatusOK || err != nil || again.ID != release.ID || again.DryRun {
-			t.Fatalf("a second POST = %d %s, want 200 with release %d", status, body, release.ID)
-		}
-	})
 }
 
 func TestProjectReleaseShowsInTheStateWithItsResult(t *testing.T) {
@@ -297,14 +297,13 @@ func TestProjectReleaseShowsInTheStateWithItsResult(t *testing.T) {
 	})
 
 	rig.restart()
-	t.Run("a later GET after a restart says a boot ended it", func(t *testing.T) {
-		ended, _ := rig.readRelease()
-		if ended.ID != release.ID || ended.EndedBy != store.ProjectReleaseEndedByBoot || ended.EndedAt == nil || ended.FinishedAt == nil {
-			t.Fatalf("the release after the restart reads %+v, want release %d ended by a boot", ended, release.ID)
+	t.Run("a restart preserves the committed completion", func(t *testing.T) {
+		got, _ := rig.readRelease()
+		if got.ID != release.ID || got.FinishedAt == nil || !got.FinishedAt.Equal(*release.FinishedAt) || got.EndedAt != nil || got.EndedBy != "" {
+			t.Fatalf("the release after restart reads %+v, want the original completion of episode %d", got, release.ID)
 		}
-		served, ok := rig.stateRelease().(map[string]any)
-		if !ok || served["endedBy"] != string(store.ProjectReleaseEndedByBoot) {
-			t.Fatalf("the state after the restart carries %v, want the release ended by a boot", served)
+		if served, ok := rig.stateRelease().(map[string]any); !ok || served["endedBy"] != nil {
+			t.Fatalf("the state after restart carries %v, want no endedBy on the completed release", served)
 		}
 	})
 }
@@ -369,6 +368,7 @@ func TestProjectReleaseCutsTheControllersTurnAtOnce(t *testing.T) {
 		},
 		controllerPlan: &idleRigPlan{StayInTurn: true},
 		releaseTiming:  timing,
+		holdOutbox:     dropReleaseCompletion,
 	}, idleRigSeed{name: "clean", roles: []claim.Role{claim.RoleImplementer}})
 	clean := rig.issue("clean")
 	rig.launchAll()
@@ -594,7 +594,7 @@ func TestProjectReleaseTakesTheSandboxesItsFirstListDidNotHold(t *testing.T) {
 
 func TestProjectReleaseDeletesAPodWhoseHoldingRoleExits(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRig(t, map[string]idleRigPlan{
+	rig := newIdleWakeRigWith(t, idleRigOptions{holdOutbox: dropReleaseCompletion}, map[string]idleRigPlan{
 		"ended": {TakeTurn: true, Background: []string{"subagent"}},
 	}, "ended")
 	ended := rig.issue("ended")

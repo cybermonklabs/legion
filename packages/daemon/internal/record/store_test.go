@@ -1626,7 +1626,7 @@ func TestClaimRowLeasesADueRowExactlyOnceUntilItsLeaseLapses(t *testing.T) {
 	})
 }
 
-func TestHoldOutboxPutsARowBackWithoutCountingAnAttempt(t *testing.T) {
+func TestReleaseOutboxLeaseKeepsTheOriginalRetry(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -1659,40 +1659,29 @@ func TestHoldOutboxPutsARowBackWithoutCountingAnAttempt(t *testing.T) {
 		must(t, records.RetryOutbox(ctx, tx, id, first.LeaseToken, now, "GitHub answered 502", nil))
 	})
 
-	const held = "the project release holds every start until the daemon's next boot"
-	for hold := 1; hold <= 3; hold++ {
-		leased := claim(now)
-		if leased.Attempts != 1 {
-			t.Fatalf("hold %d: the claimed row has %d attempts, want the one its retry counted", hold, leased.Attempts)
-		}
-		due := now.Add(30 * time.Second)
-		inTx(t, st, func(tx pgx.Tx) {
-			must(t, records.HoldOutbox(ctx, tx, id, leased.LeaseToken, due, held))
-			early, err := records.DueRows(ctx, tx, "LEGION", "", nil, due.Add(-time.Second))
-			must(t, err)
-			if len(early) != 0 {
-				t.Fatalf("hold %d: rows due before the hold's moment = %#v, want none", hold, early)
-			}
-			rows, err := records.DueRows(ctx, tx, "LEGION", "", nil, due)
-			must(t, err)
-			if len(rows) != 1 || rows[0].ID != id {
-				t.Fatalf("hold %d: rows due at the hold's moment = %#v, want the held row alone", hold, rows)
-			}
-			if got := rows[0]; got.Attempts != 1 || !got.NextAt.Equal(due) || got.LastError != held || got.LeaseToken != "" || got.LeaseUntil != nil {
-				t.Fatalf("hold %d: the row has %d attempts, is due at %s on %q, and is leased %q until %v; want its one attempt, due at %s on the hold's error, unleased",
-					hold, got.Attempts, got.NextAt.UTC().Format(time.RFC3339), got.LastError, got.LeaseToken, got.LeaseUntil, due.Format(time.RFC3339))
-			}
-		})
-		now = due
-	}
-
 	leased := claim(now)
+	if leased.Attempts != 1 {
+		t.Fatalf("the claimed row has %d attempts, want the one its retry counted", leased.Attempts)
+	}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.HoldOutbox(ctx, tx, id, "stale-lease", now.Add(24*time.Hour), "stale"))
+		must(t, records.ReleaseOutboxLease(ctx, tx, id, leased.LeaseToken))
+		rows, err := records.DueRows(ctx, tx, "LEGION", "", nil, now)
+		must(t, err)
+		if len(rows) != 1 || rows[0].ID != id {
+			t.Fatalf("rows due when the lease is released = %#v, want the original row", rows)
+		}
+		if got := rows[0]; got.Attempts != 1 || !got.NextAt.Equal(now) || got.LastError != "GitHub answered 502" || got.LeaseToken != "" || got.LeaseUntil != nil {
+			t.Fatalf("the row = %+v; want its original retry, unleased and due at %s", got, now)
+		}
+	})
+
+	leased = claim(now)
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.ReleaseOutboxLease(ctx, tx, id, "stale-lease"))
 		var token, lastError string
 		var nextAt time.Time
 		must(t, tx.QueryRow(ctx, "select lease_token, last_error, next_at from outbox where id = $1", id).Scan(&token, &lastError, &nextAt))
-		if token != leased.LeaseToken || lastError != held || !nextAt.Equal(now) {
+		if token != leased.LeaseToken || lastError != "GitHub answered 502" || !nextAt.Equal(now) {
 			t.Fatalf("after a stale lease's hold the row is leased %q with %q, due at %s; want it untouched under the lease %q",
 				token, lastError, nextAt.Format(time.RFC3339), leased.LeaseToken)
 		}
@@ -1702,15 +1691,14 @@ func TestHoldOutboxPutsARowBackWithoutCountingAnAttempt(t *testing.T) {
 		if _, err := tx.Exec(ctx, `update outbox set lease_token = lease_token || '+queued-again' where id = $1`, id); err != nil {
 			t.Fatalf("queue the row again while its run holds it: %v", err)
 		}
-		due := now.Add(30 * time.Second)
-		must(t, records.HoldOutbox(ctx, tx, id, leased.LeaseToken, due, held))
+		must(t, records.ReleaseOutboxLease(ctx, tx, id, leased.LeaseToken))
 		var token string
 		var attempts int
 		var nextAt time.Time
 		must(t, tx.QueryRow(ctx, "select lease_token, attempts, next_at from outbox where id = $1", id).Scan(&token, &attempts, &nextAt))
-		if token != "" || attempts != 1 || !nextAt.Equal(due) {
-			t.Fatalf("after the hold of a row queued again under its run's lease, the row is leased %q with %d attempts, due at %s; want it unleased with its one attempt, due at %s",
-				token, attempts, nextAt.Format(time.RFC3339), due.Format(time.RFC3339))
+		if token != "" || attempts != 1 || !nextAt.Equal(now) {
+			t.Fatalf("the row queued again is leased %q with %d attempts, due at %s; want it unleased with its one attempt, due at %s",
+				token, attempts, nextAt.Format(time.RFC3339), now.Format(time.RFC3339))
 		}
 	})
 }

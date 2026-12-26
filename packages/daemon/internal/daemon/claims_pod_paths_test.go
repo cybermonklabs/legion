@@ -9,9 +9,24 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
 const otherPodIssue = "LEGION-701"
+
+func seedHistory(t *testing.T, pool *store.Pool, poisoned bool) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, pgplan.HistoryFixture); err != nil {
+		t.Fatalf("seed the history of other issues and trees: %v", err)
+	}
+	if !poisoned {
+		return
+	}
+	if _, err := pool.Exec(ctx, pgplan.PoisonClaims); err != nil {
+		t.Fatalf("poison the history: %v", err)
+	}
+}
 
 func seedOtherIssue(t *testing.T, pool *store.Pool) {
 	t.Helper()
@@ -93,46 +108,4 @@ func TestPodPathsReadOnlyTheirIssuesClaims(t *testing.T) {
 		}
 		requireOneIssueReads(t, "the sweep's replacement", podUpdateIssue, claimsReads(t, trace.since(0)))
 	})
-}
-
-var idleCandidateReads = []string{"internal/store Store.LeftPods 1"}
-
-func TestTheIdleTickReadsOnlyItsCandidatesAndEachPodsOwnClaims(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		rig    func(t *testing.T) *idleRig
-		queued []string
-	}{
-		{name: "the close of a parked child's pod", rig: func(t *testing.T) *idleRig { return newLeftPodRig(t, true) },
-			queued: []string{"issue_suspend"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := tc.rig(t)
-			seedHistory(t, rig.pool, true)
-			trace := &claimsTrace{}
-			rig.w.idleStore = tracedStore(t, rig.pool.Config().ConnString(), trace)
-
-			if queued := rig.queuedBy(t, func() { idlePasses(rig) }); !slices.Equal(queued, tc.queued) {
-				t.Errorf("the tick queued %v, want %v", queued, tc.queued)
-			}
-
-			listed := map[string]int{}
-			var own []claimsRead
-			for _, read := range claimsReads(t, trace.since(0)) {
-				if i := slices.IndexFunc(idleCandidateReads, read.is); i >= 0 {
-					listed[idleCandidateReads[i]]++
-					continue
-				}
-				own = append(own, read)
-			}
-			for _, key := range idleCandidateReads {
-				if listed[key] != 1 {
-					t.Errorf("the tick read its candidate list %s %d times, want once", key, listed[key])
-				}
-			}
-			requireOneIssueReads(t, tc.name, rig.issue.Key, own)
-		})
-	}
 }

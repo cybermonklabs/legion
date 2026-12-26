@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,7 +16,6 @@ type IssueClose struct {
 	Issue, Tree                     string
 	IssueGeneration, TreeGeneration uint64
 	Row                             int64
-	TurnStart                       *time.Time
 }
 
 func (s *Store) IssueSuspension(ctx context.Context, project string, close IssueClose, outOfWorkflow func(status string) bool) (bool, error) {
@@ -53,17 +51,6 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 		}
 		if restarted {
 			return nil
-		}
-		if close.TurnStart != nil {
-			var turned bool
-			if err := tx.QueryRow(ctx, `select exists (
-				select 1 from claims where project = $1 and issue = $2 and last_turn_start > $3)`,
-				project, close.Issue, *close.TurnStart).Scan(&turned); err != nil {
-				return err
-			}
-			if turned {
-				return nil
-			}
 		}
 		may, err := issueStopFences(ctx, tx, project, close.Issue, close.Tree, "suspension", close.Row, close.IssueGeneration)
 		if err != nil {

@@ -37,8 +37,6 @@ type releaseRecord struct {
 	forgot       []string
 }
 
-func (*releaseRecord) PauseRefusesProjectRelease(context.Context, string) error { return nil }
-
 func (s *releaseRecord) StartProjectRelease(_ context.Context, dispatchProject string, now func() time.Time, bound time.Duration) (store.ProjectRelease, []store.ProjectReleaseClaim, error) {
 	project, err := claim.ProjectToken(dispatchProject)
 	if err != nil {
@@ -127,8 +125,6 @@ func (s *releaseRecord) claimReads() int {
 	defer s.mu.Unlock()
 	return s.reads
 }
-
-func (*releaseRecord) EndPodHoldStreaks(context.Context, string, string) error { return nil }
 
 func (s *releaseRecord) PodReplacements(context.Context, string) ([]store.PodReplacement, error) {
 	s.mu.Lock()

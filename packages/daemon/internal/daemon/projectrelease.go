@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -54,7 +55,6 @@ const reasonSeparator = "; "
 const projectReleaseErrorInFull = "project release: an error in full; the result and the lines about it keep its start"
 
 type projectReleaseStore interface {
-	PauseRefusesProjectRelease(ctx context.Context, dispatchProject string) error
 	StartProjectRelease(ctx context.Context, dispatchProject string, now func() time.Time, bound time.Duration) (store.ProjectRelease, []store.ProjectReleaseClaim, error)
 	RecordProjectRelease(ctx context.Context, id int64, result json.RawMessage) error
 	FinishProjectRelease(ctx context.Context, id int64, result json.RawMessage, at time.Time) error
@@ -63,7 +63,6 @@ type projectReleaseStore interface {
 	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
 	IssuesClaims(ctx context.Context, project string, issues []string) ([]supervise.Claim, error)
 	ClaimActivity(ctx context.Context, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error)
-	EndPodHoldStreaks(ctx context.Context, project, issue string) error
 	PodReplacements(ctx context.Context, project string) ([]store.PodReplacement, error)
 	ForgetPodReplacement(ctx context.Context, project, issue, operation string) error
 }
@@ -86,6 +85,7 @@ type projectReleaser struct {
 	boundClock         clock.Clock
 	settleOnBoundClock bool
 	log                *slog.Logger
+	notifyCompletion   func()
 
 	mu  sync.Mutex
 	run *releaseRun
@@ -116,6 +116,7 @@ func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *pr
 	}
 	if w != nil && w.outbox != nil {
 		r.bootLeaves = w.outbox.bootLeaves
+		r.notifyCompletion = func() { w.wakeOutbox(r.dispatchProject, record.OutboxKindReleaseCompleted) }
 	}
 	return r
 }
@@ -173,43 +174,70 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 		bound = r.defaultBound
 	}
 	r.mu.Lock()
-	if r.run != nil {
+	if r.run != nil && r.mark.held() {
 		r.mu.Unlock()
 		view, _, err := r.Read(ctx)
 		return view, false, err
 	}
-	if err := r.store.PauseRefusesProjectRelease(ctx, r.dispatchProject); err != nil {
-		r.mu.Unlock()
-		return api.ProjectReleaseResponse{}, false, err
-	}
 	if dryRun {
+		held := r.mark.held()
 		r.mu.Unlock()
+		if held {
+			view, found, err := r.Read(ctx)
+			if err != nil || found && view.FinishedAt == nil && view.EndedAt == nil {
+				return view, false, err
+			}
+		}
 		view, err := r.dryRun(ctx, bound)
 		return view, false, err
 	}
 	defer r.mu.Unlock()
-	if !r.mark.mark() {
-		return api.ProjectReleaseResponse{}, false, errors.New("the project release's mark is already held, with no release of this process recorded")
-	}
-	if err := r.mark.awaitSweep(ctx); err != nil {
-		r.mark.unmark()
-		return api.ProjectReleaseResponse{}, false, err
+	r.mark.publishMu.Lock()
+	defer r.mark.publishMu.Unlock()
+	newMark := r.mark.mark()
+	if newMark {
+		r.run = nil
+		if err := r.mark.awaitSweep(ctx); err != nil {
+			r.mark.unmark()
+			return api.ProjectReleaseResponse{}, false, err
+		}
 	}
 	recording, cancel := context.WithTimeout(ctx, projectReleaseStartBound(bound))
 	release, stop, err := r.store.StartProjectRelease(recording, r.dispatchProject, r.now, bound)
 	cancel()
-	if err != nil {
-		r.mark.unmark()
+	var active *store.ProjectReleasingError
+	switch {
+	case errors.As(err, &active):
+		view, err := r.continueRelease(ctx, active.Release)
+		return view, false, err
+	case err != nil:
+		if newMark && !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
+			r.mark.unmark()
+		}
 		return api.ProjectReleaseResponse{}, false, err
 	}
 	run := &releaseRun{id: release.ID, bound: release.BoundAt, stop: stop, heldRefused: newRefusals()}
 	r.run = run
-	r.log.Info("project release: recorded; the daemon starts nothing of the project until its next boot",
+	r.log.Info("project release: active; starts of this project are held",
 		"release", release.ID, "bound", bound.String(), "boundAt", release.BoundAt.Format(time.RFC3339),
 		"claims", len(stop))
 	go r.release(run)
 	view, err := api.ProjectReleaseResponseOf(release)
 	return view, true, err
+}
+
+func (r *projectReleaser) continueRelease(ctx context.Context, release store.ProjectRelease) (api.ProjectReleaseResponse, error) {
+	view, err := api.ProjectReleaseResponseOf(release)
+	if err != nil {
+		return api.ProjectReleaseResponse{}, err
+	}
+	stop, err := r.store.ProjectReleaseStopSet(ctx, r.project)
+	if err != nil {
+		return api.ProjectReleaseResponse{}, err
+	}
+	r.run = &releaseRun{id: release.ID, bound: release.BoundAt, stop: stop, result: view.Result, heldRefused: newRefusals()}
+	go r.release(r.run)
+	return view, nil
 }
 
 func (r *projectReleaser) Read(ctx context.Context) (api.ProjectReleaseResponse, bool, error) {
@@ -296,7 +324,9 @@ func (r *projectReleaser) takeUnlisted(ctx context.Context, run *releaseRun, lis
 			unlisted = append(unlisted, s)
 			names = append(names, s.Name)
 		}
+		seen[s.Name] = true
 	}
+	r.recordAbsentSandboxes(run, seen)
 	if len(unlisted) == 0 {
 		return nil, nil
 	}
@@ -419,7 +449,10 @@ func (r *projectReleaser) writeFinish(ctx context.Context, run *releaseRun, resu
 		err := r.store.FinishProjectRelease(ctx, run.id, result, at)
 		switch {
 		case err == nil:
-			r.log.Info("project release: finished; the daemon's next boot starts each claim it stopped", "release", run.id)
+			r.log.Info("project release: completed", "release", run.id)
+			if r.notifyCompletion != nil {
+				r.notifyCompletion()
+			}
 			return
 		case ctx.Err() != nil:
 			return

@@ -886,7 +886,7 @@ func (r *Runtime) SweepRepositoryCaches(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if r.cacheSweepPaused() {
+	if r.projectPaused() {
 		return nil
 	}
 	ctx = githubrate.WithCaller(ctx, runtime.OrphanSweepCaller)
@@ -916,7 +916,7 @@ func (r *Runtime) SweepRepositoryCaches(ctx context.Context) error {
 	}
 	var last string
 	for range work {
-		if ctx.Err() != nil || r.cacheSweepPaused() {
+		if ctx.Err() != nil || r.projectPaused() {
 			break
 		}
 		w := work[start]
@@ -943,7 +943,7 @@ func (r *Runtime) SweepRepositoryCaches(ctx context.Context) error {
 	return err
 }
 
-func (r *Runtime) cacheSweepPaused() bool {
+func (r *Runtime) projectPaused() bool {
 	return r.paused != nil && r.paused()
 }
 
@@ -956,7 +956,7 @@ func (r *Runtime) sweepCacheWork(ctx context.Context, w cacheSweepWork, cached [
 		return err
 	}
 	defer release()
-	if r.cacheSweepPaused() {
+	if r.projectPaused() {
 		return nil
 	}
 	if w.stored != nil {

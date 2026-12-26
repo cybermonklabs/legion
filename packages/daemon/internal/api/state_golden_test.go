@@ -405,9 +405,6 @@ func TestPauseRouteGoldens(t *testing.T) {
 	operatorRouteAnswer(t, Options{Pause: stubPauses{pauseErr: pause.ErrReasonRequired}}, pauseRoute, OperatorPauseRequest{}, http.StatusBadRequest, &blank)
 	golden(t, "project-pause-reason-required.json", blank)
 
-	since := apifixture.Pause(false).Since
-	running := store.ProjectRelease{ID: 3, Project: "legion", StartedAt: since.Add(-10 * time.Minute),
-		BoundAt: since.Add(20 * time.Minute)}
 	for name, tc := range map[string]struct {
 		opts   Options
 		target string
@@ -421,22 +418,13 @@ func TestPauseRouteGoldens(t *testing.T) {
 		"project-paused.json": {opts: Options{Pause: stubPauses{paused: 7, open: apifixture.Pause(false), openFound: true},
 			Pool: testStore(t).Pool()}, target: "/legion/v1/operator/claims",
 			body: SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer}},
-		"project-pause-releasing.json": {opts: Options{Pause: stubPauses{pauseErr: fmt.Errorf("pause LEGION: %w",
-			&store.ProjectReleasingError{Release: running})}}, target: pauseRoute, body: reason},
 	} {
 		var refused PauseFailure
 		operatorRouteAnswer(t, tc.opts, tc.target, tc.body, http.StatusConflict, &refused)
 		golden(t, name, refused)
 	}
 
-	refusing := &store.ProjectPausedError{Project: "legion", Pause: apifixture.Pause(false)}
-	release := &fakeProjectRelease{paused: fmt.Errorf("start the project release of legion: %w", refusing)}
-	var refused PauseFailure
-	operatorRouteAnswer(t, Options{ProjectRelease: release}, ProjectReleaseRoute, ProjectReleaseRequest{}, http.StatusConflict, &refused)
-	if refused.Code != "PROJECT_PAUSED" || refused.Pause == nil || refused.Pause.ID != refusing.Pause.ID {
-		t.Fatalf("POST %s answered %+v, want PROJECT_PAUSED naming pause %d", ProjectReleaseRoute, refused, refusing.Pause.ID)
-	}
-	golden(t, "project-release-paused.json", refused)
+	golden(t, "project-release-paused.json", releasePausedRefusal(apifixture.Pause(false)))
 }
 
 func golden(t *testing.T, name string, value any) {

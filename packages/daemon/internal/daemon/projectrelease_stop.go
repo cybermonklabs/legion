@@ -218,26 +218,28 @@ func pendingWords(pending map[claim.Token]string) string {
 }
 
 func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pending map[claim.Token]string) {
-	issues := make([]string, 0, len(run.stop))
-	for _, c := range run.stop {
-		if !slices.Contains(issues, c.Issue) {
-			issues = append(issues, c.Issue)
-		}
+	stop := make([]store.ProjectReleaseClaim, len(run.result.Claims))
+	issues := make([]string, 0, len(stop))
+	for i, c := range run.result.Claims {
+		stop[i] = store.ProjectReleaseClaim{Token: c.Token, Issue: c.Issue, Role: c.Role}
+		issues = append(issues, c.Issue)
 	}
+	slices.Sort(issues)
+	issues = slices.Compact(issues)
 	var claims []supervise.Claim
 	var leaves map[claim.Token]bool
-	err := r.tryBounded(ctx, r.retry, "project release: read the claims, or which of them the next boot starts, at its end; reading them again", func() error {
+	err := r.tryBounded(ctx, r.retry, "project release: read which stopped claims can start again", func() error {
 		var err error
 		if claims, err = r.store.IssuesClaims(ctx, r.project, issues); err != nil || r.bootLeaves == nil {
 			return err
 		}
-		leaves, err = r.bootLeaves(ctx, run.stop)
+		leaves, err = r.bootLeaves(ctx, stop)
 		return err
 	}, "release", run.id)
 	var unread string
 	if err != nil {
-		r.log.Error("project release: read the claims, or which of them the next boot starts, at its end", "release", run.id, "error", err)
-		unread = storetext.FarSideError("how it stands is not known: the release could not read the claims, or which of them the next boot starts, at its end: " +
+		r.log.Error("project release: could not read which stopped claims can start again", "release", run.id, "error", err)
+		unread = storetext.FarSideError("the release could not read which stopped claims can start again: " +
 			err.Error())
 	}
 	stored := map[claim.Token]supervise.Claim{}
@@ -318,7 +320,7 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 		}
 		return nil
 	}); err != nil {
-		return nil, fmt.Errorf("read which claims the project release stopped the next boot leaves stopped: %w", err)
+		return nil, fmt.Errorf("read which claims the project release leaves stopped: %w", err)
 	}
 	return leaves, nil
 }

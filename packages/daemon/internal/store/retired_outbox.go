@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -15,23 +16,7 @@ func (s *Store) RetireObsoleteWorkAtBoot(ctx context.Context, project string) er
 	}
 	err := TransactScoped(ctx, s.pool, "retire obsolete work", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var batch pgx.Batch
-		batch.Queue(`delete from outbox where project = upper($1) and kind in ('notice', 'controller_notice')
-			and payload->>'kind' in ('workspace-kept', 'workspace-taken', 'workspace-no-reader')`, project)
-		batch.Queue(`delete from outbox where project = upper($1) and kind = 'role_message'
-			and payload->>'body' like 'The daemon did not close this issue''s pod. Its workspace holds work that no branch or tag on origin holds.%'`, project)
-		batch.Queue(`delete from outbox where project = upper($1) and kind in ('notice', 'controller_notice') and payload->>'kind' = 'pod-wait-held'
-			and (payload->>'reason' like '%No path in the pod can read its workspace%'
-				or payload->>'reason' like '%The last read of its workspace%')`, project)
-		batch.Queue(queueSandboxCheckCloses, project)
-		batch.Queue(retireSandboxCheckBundles, project)
-		batch.Queue(`update pod_holds set ended = true
-			where project = lower($1) and not ended and reason in (
-				'unpushed_work', 'workspace_unread', 'workspace_no_reader',
-				'unowned_unpushed_work', 'unowned_workspace_unread', 'unowned_workspace_no_reader'
-			)`, project)
-		batch.Queue(`update pod_replacements
-			set record = record - array['at', 'role', 'head', 'changed', 'commits', 'count', 'failed', 'confirmed']
-			where project = lower($1) and record ?| array['at', 'role', 'head', 'changed', 'commits', 'count', 'failed', 'confirmed']`, project)
+		queueSandboxCheckRetirement(&batch, project)
 		batch.Queue(`with retired as (
 			delete from outbox where project = $1 and kind = 'merge_forward'
 		), cleared as (
@@ -41,12 +26,40 @@ func (s *Store) RetireObsoleteWorkAtBoot(ctx context.Context, project string) er
 		)
 		update outbox set payload = payload - 'mergeForward'
 		where project = $1 and kind = 'phase_ended' and jsonb_typeof(payload) = 'object' and payload ? 'mergeForward'`, project)
+		batch.Queue(`delete from outbox where project = $1
+			and (kind = 'issue_suspend' or kind = 'supervise' and payload->>'op' = 'end_session')
+			and (payload ? 'turnStart' or payload ? 'podUid')`, project)
+		token, err := claim.ProjectToken(project)
+		if err != nil {
+			return err
+		}
+		batch.Queue(`delete from pod_holds where project = $1`, token)
 		return tx.SendBatch(ctx, &batch).Close()
 	})
 	if err != nil {
 		return fmt.Errorf("retire %s's obsolete work at boot: %w", project, err)
 	}
 	return nil
+}
+
+func queueSandboxCheckRetirement(batch *pgx.Batch, project string) {
+	batch.Queue(`delete from outbox where project = upper($1) and kind in ('notice', 'controller_notice')
+		and payload->>'kind' in ('workspace-kept', 'workspace-taken', 'workspace-no-reader')`, project)
+	batch.Queue(`delete from outbox where project = upper($1) and kind = 'role_message'
+		and payload->>'body' like 'The daemon did not close this issue''s pod. Its workspace holds work that no branch or tag on origin holds.%'`, project)
+	batch.Queue(`delete from outbox where project = upper($1) and kind in ('notice', 'controller_notice') and payload->>'kind' = 'pod-wait-held'
+		and (payload->>'reason' like '%No path in the pod can read its workspace%'
+			or payload->>'reason' like '%The last read of its workspace%')`, project)
+	batch.Queue(queueSandboxCheckCloses, project)
+	batch.Queue(retireSandboxCheckBundles, project)
+	batch.Queue(`update pod_holds set ended = true
+		where project = lower($1) and not ended and reason in (
+			'unpushed_work', 'workspace_unread', 'workspace_no_reader',
+			'unowned_unpushed_work', 'unowned_workspace_unread', 'unowned_workspace_no_reader'
+		)`, project)
+	batch.Queue(`update pod_replacements
+		set record = record - array['at', 'role', 'head', 'changed', 'commits', 'count', 'failed', 'confirmed']
+		where project = lower($1) and record ?| array['at', 'role', 'head', 'changed', 'commits', 'count', 'failed', 'confirmed']`, project)
 }
 
 const retireSandboxCheckBundles = `delete from outbox where project = upper($1) and kind = 'issue_bundle'`

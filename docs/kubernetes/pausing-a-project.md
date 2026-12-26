@@ -172,17 +172,14 @@ The daemon logs four messages, each with the claim it is about where it has one:
   The refusal's sentence ends by naming what lifts the pause: the controller's `resume` operation, which names no issue, or the operator's `legion project resume`.
   While a project release holds every start as well ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)), each of them answers 409 `PROJECT_RELEASED` instead, because each route asks the release's refusal before the pause's (`releaseRefused` and `refusedWhilePaused`, `internal/api/server_refusals.go`).
 
-- While a project release runs ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)), a pause answers 409 `PROJECT_RELEASING`, at both doors, and writes nothing and stops no role; its sentence names the release, when it started and its bound.
-  The two operations cannot stop the same roles at the same time.
-  A release runs from its record until it has finished its acts, or until a boot ended it: its record has no `finishedAt` and no `endedAt` (`ProjectRelease.Runs`, `internal/store/project_release.go`).
-  The pause's transaction reads the release's record under the same lock as the release's own transaction, so of a pause and a release asked at the same moment one is refused.
-  A pause once the release has finished is taken, although the release's mark still holds every start until the daemon's next boot: a finished release stops and deletes nothing more, and every claim it stopped is stored queued over the session it kept, with `claims.release_stopped` set, so the pause stops no role then, and the next boot comes up paused, holding the start of each claim the release stopped as a held `start` row until the resume (the controller gets no boot start and no pause hold).
+- A pause can start during a [project release](releasing-a-projects-pods.md#releasing-a-projects-pods).
+  The pause records the hold without asking roles to stop.
+  The release keeps removing pods, and the pause holds starts when the release completes.
+  A release can also start under an existing pause without ending it.
 
 A caller whose plugin speaks a contract below the one that added the pause is served each of these refusals as the plain failure, its `code` and `error` alone, with no `pause` or `lastPause`.
 The contract the caller states in its request decides that, or, where it states none, the claims of the pod it asks from, as on the state (`placedByPod`, `internal/api/shaping.go`).
 
-While the project is paused, `legion project release` returns `409 PROJECT_PAUSED` and changes nothing, including for a dry run.
-A daemon that already ran a release returns the existing report instead.
 See [Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods).
 
 **A restart or an upgrade.**

@@ -82,6 +82,12 @@ func (w *workflowRuntime) reconcileOwed(ctx context.Context) {
 	switch {
 	case owed.all:
 		left = w.reconcileIssues(ctx, issueReconcileOnGap, nil)
+		if w.outbox != nil {
+			if err := w.outbox.reconcileRelease(ctx, nil); err != nil {
+				w.log.Warn("workflow: could not reconcile the project release after a consumer gap", "error", err)
+				left.all = true
+			}
+		}
 	case len(owed.issues) != 0:
 		keys := slices.Sorted(maps.Keys(owed.issues))
 		if owed.after != "" {

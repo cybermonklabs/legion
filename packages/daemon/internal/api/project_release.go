@@ -23,7 +23,7 @@ var ErrProjectReleaseRunsNoPod = errors.New(ProjectReleaseRunsNoPod)
 const projectReleaseNoPod = "PROJECT_RELEASE_NO_POD"
 
 const ProjectReleaseRunsNoWorkflow = "this daemon cannot release its project: it runs no workflow (legion.yaml names no dispatch_url), " +
-	"so it has no boot step that starts the claims a release stops; nothing changed"
+	"so it cannot resume the claims a release stops; nothing changed"
 
 var ErrProjectReleaseRunsNoWorkflow = errors.New(ProjectReleaseRunsNoWorkflow)
 
@@ -189,18 +189,12 @@ func (s *server) startProjectRelease(w http.ResponseWriter, r *http.Request) {
 		bound = parsed
 	}
 	view, started, err := s.projectRelease.Start(r.Context(), bound, req.DryRun)
-	var paused *store.ProjectPausedError
 	switch {
 	case errors.Is(err, ErrProjectReleaseRunsNoPod):
 		s.writeFailure(w, r, http.StatusConflict, projectReleaseNoPod, ProjectReleaseRunsNoPod)
 		return
 	case errors.Is(err, ErrProjectReleaseRunsNoWorkflow):
 		s.writeFailure(w, r, http.StatusConflict, projectReleaseNoWorkflow, ProjectReleaseRunsNoWorkflow)
-		return
-	case errors.As(err, &paused):
-		s.log.Info("api: refused a project release: the project is paused", "dry_run", req.DryRun,
-			"pause", paused.Pause.ID)
-		s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, releasePausedFailure(paused))
 		return
 	case err != nil:
 		s.logRequestFailure(r, err, "api: the project release could not start")
@@ -212,15 +206,6 @@ func (s *server) startProjectRelease(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusAccepted
 	}
 	s.writeUnparsedAnswer(w, r, status, view)
-}
-
-func releasePausedFailure(refused *store.ProjectPausedError) PauseFailure {
-	view := pauseViewOf(refused.Pause)
-	return PauseFailure{
-		Failure: Failure{Code: projectPaused, Error: "project release refused: the project is paused (" + describePause(refused.Pause) +
-			"); nothing was recorded, stopped or deleted. Resume the project first (legion project resume), then run the release again"},
-		Pause: &view,
-	}
 }
 
 func (s *server) readProjectRelease(w http.ResponseWriter, r *http.Request) {
