@@ -146,6 +146,7 @@ func (*census) AFact() {}
 type Package struct {
 	Path             string
 	Sites            []Site
+	Calls            []register.Call
 	Hidden           []Hidden
 	Unclassified     []Unclassified
 	InterfaceMethods []methodSite
@@ -161,13 +162,14 @@ type Site struct {
 	Store    string
 	// Folded is false for a site whose store folds to no constant; its Ordinal then counts among
 	// its function's calls of Call that fold to none.
-	Folded  bool
-	Ordinal int
-	Verbs   []register.Verb
-	Role    register.Role
-	At      report.Site
-	Origin  register.Origin
-	Runtime []register.Location
+	Folded    bool
+	Ordinal   int
+	Verbs     []register.Verb
+	Role      register.Role
+	NativeAPI string
+	At        report.Site
+	Origin    register.Origin
+	Runtime   []register.Location
 }
 
 // Hidden is an interface method whose calls the rule cannot follow: its implementation, Through,
@@ -203,6 +205,7 @@ func summarise(pass *analysis.Pass, list register.List) *census {
 		own.InterfaceMethods = interfaceMethods(pass, files)
 		own.Hidden = f.hidden(files, closure)
 		f.exportFacts()
+		own.Calls = f.callContexts
 	}
 	closure[own.Path] = own
 	for _, path := range slices.Sorted(maps.Keys(closure)) {
@@ -275,7 +278,7 @@ func (f *finder) sites(files []*ast.File) ([]Site, []Unclassified) {
 		source, _ := report.SiteOf(f.pass, origin)
 		positions = append(positions, at)
 		allocated = append(allocated, register.Obligation{
-			Function: found.function, Call: found.call, Store: found.store, Folded: found.folded, Verbs: found.verbs, Role: found.role,
+			Function: found.function, Call: found.call, Store: found.store, Folded: found.folded, Verbs: found.verbs, Role: found.role, NativeAPI: found.nativeAPI,
 			Origin: register.Origin{Path: source.Path, Line: source.Line, Column: source.Column}, Runtime: locations[origin],
 		})
 	}
@@ -283,7 +286,7 @@ func (f *finder) sites(files []*ast.File) ([]Site, []Unclassified) {
 	sites := make([]Site, len(allocated))
 	for i, site := range allocated {
 		sites[i] = Site{
-			Function: site.Function, Call: site.Call, Store: site.Store, Folded: site.Folded, Ordinal: site.Ordinal, Verbs: site.Verbs, Role: site.Role,
+			Function: site.Function, Call: site.Call, Store: site.Store, Folded: site.Folded, Ordinal: site.Ordinal, Verbs: site.Verbs, Role: site.Role, NativeAPI: site.NativeAPI,
 			At: positions[i], Origin: site.Origin, Runtime: site.Runtime,
 		}
 	}
@@ -299,8 +302,8 @@ func (f *finder) exportFacts() {
 		}
 		sum := f.summarize(fn)
 		invocations := f.callbackCalls(fn, nil)
-		if len(sum.returns) > 0 || len(sum.entries) > 0 || len(invocations) > 0 {
-			f.pass.ExportObjectFact(fn, &funcFact{Returns: sum.returns, Entries: sum.entries, Invocations: invocations})
+		if len(sum.returns) > 0 || len(sum.entries) > 0 || len(invocations) > 0 || len(f.callbackExits[fn]) > 0 {
+			f.pass.ExportObjectFact(fn, &funcFact{Returns: sum.returns, Entries: sum.entries, Invocations: invocations, Exits: f.callbackExits[fn]})
 		}
 	}
 }

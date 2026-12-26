@@ -365,14 +365,18 @@ func openRequest(c *connection, s *scope, subject string, wait time.Duration) *c
 }
 
 func causalFrames(current, saved []frame) []frame {
-	for i := range current {
-		for j := range saved {
-			if current[i] == saved[j] {
-				return append(current[:i], saved[j:]...)
-			}
-		}
+	i, j := len(current), len(saved)
+	for i > 0 && j > 0 && current[i-1] == saved[j-1] {
+		i--
+		j--
 	}
-	return append(current, saved...)
+	if j == 0 {
+		return current
+	}
+	if i == 0 {
+		return saved
+	}
+	return append(current[:i], saved...)
 }
 
 func supersede(id uint64) {

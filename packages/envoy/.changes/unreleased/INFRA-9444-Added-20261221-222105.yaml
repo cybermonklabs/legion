@@ -28,12 +28,17 @@ body: |-
   The store audit matches each observed request to one server-confirmed record on its source
   connection, rejects serving processes that exit early, and observes retried missing-store opens.
   Its derived source index uses the analyzer's typed call allocation and register matching.
-  Reaching method-value bindings and recorded inner invocations distinguish callbacks that ran
-  from values merely passed as arguments. Repeated object reads retain independent receiver and
-  linked-target attribution through their observed verbs and native causal frames.
+  Callable aliases, constrained callbacks and closure captures retain their reaching bindings and
+  guarded invocation paths. Attribution rejects indistinguishable competing origins without
+  crediting a replaced or unused callback, while preserving legitimate helper-level credits.
+  Repeated object reads retain independent receiver and linked-target attribution through helpers,
+  including same-bucket links, their observed verbs and native causal frames.
+  Requests sent by a caller's trace observer retain their nested caller and native object-link
+  recursion without duplicating the adopted outer caller.
   One cached Bazel action runs the generator from its staged source with the selected SDK and
   offline module proxy. The audit requires that declared input and prebuilt binaries; missing or
   mismatched inputs fail rather than accepting an external direct-Go index or syntax-only keys.
+  The real object-link fixture loads declared offline module inputs with an empty module cache.
 time: 2026-12-21T22:21:05Z
 custom:
     Issue: INFRA-9444

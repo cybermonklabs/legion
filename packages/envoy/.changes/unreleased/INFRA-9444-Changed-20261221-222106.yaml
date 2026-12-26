@@ -14,6 +14,8 @@ body: |-
   Disposing an accepted attempt also interrupts its latest reconnect socket. Repeated canceled
   reads leave at most one unfinished native request, and a terminal disconnect waits for queued
   permissions callbacks before the command decides whether to retry a refused grant.
+  A recognized permissions refusal remains in a timed-out read's error, so `--admit-wait=0`
+  stops at that refusal instead of treating the read as a reason to retry.
   With `ENVOY_STREAMS_OPERATOR_MADE=1`, both lookups of a bucket open name its maker when the bucket
   disappears between them, and so does a later read of the stream of a bucket that is lost after
   its open, unless it is a copied bucket.

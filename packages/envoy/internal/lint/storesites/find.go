@@ -35,9 +35,11 @@ const (
 type Entry struct {
 	// Subject marks a request whose Template is its subject; else Template is its store, and
 	// Verbs what it sends.
-	Subject  bool
-	Template template
-	Verbs    []register.Verb
+	Subject   bool
+	Template  template
+	Verbs     []register.Verb
+	NativeAPI string
+	Role      register.Role
 }
 
 // funcFact is the object fact of an exported function of the module whose result the rule folds
@@ -46,6 +48,7 @@ type funcFact struct {
 	Returns     []template
 	Entries     []Entry
 	Invocations []callbackInvocation
+	Exits       []callbackExit
 }
 
 func (*funcFact) AFact() {}
@@ -57,6 +60,7 @@ type found struct {
 	folded       bool
 	verbs        []register.Verb
 	role         register.Role
+	nativeAPI    string
 	unclassified string
 	pos          token.Pos
 	origin       token.Pos
@@ -73,13 +77,16 @@ type summary struct {
 
 // finder reads the sites and the helpers of one package's judged files.
 type finder struct {
-	pass      *analysis.Pass
-	methods   map[string]register.Method
-	helpers   map[string]register.Helper
-	decls     map[*types.Func]*ast.FuncDecl
-	summaries map[*types.Func]*summary
-	results   map[resultKey]*resultValues
-	callbacks map[*types.Func][]callbackInvocation
+	pass            *analysis.Pass
+	methods         map[string]register.Method
+	helpers         map[string]register.Helper
+	decls           map[*types.Func]*ast.FuncDecl
+	summaries       map[*types.Func]*summary
+	results         map[resultKey]*resultValues
+	callbacks       map[*types.Func][]callbackInvocation
+	callbacksActive map[*types.Func]bool
+	callbackExits   map[*types.Func][]callbackExit
+	callContexts    []register.Call
 }
 
 // resultKey names a field path of one result of a function of the package.
@@ -216,10 +223,11 @@ func (f *finder) summarize(fn *types.Func) *summary {
 
 // request is one request a call can send: its subject, or its store and what it sends.
 type request struct {
-	subject bool
-	t       template
-	verbs   []register.Verb
-	role    register.Role
+	subject   bool
+	t         template
+	verbs     []register.Verb
+	role      register.Role
+	nativeAPI string
 }
 
 // read is each site in body, the declaration of function, and each request among them whose
@@ -271,32 +279,39 @@ func (s *scope) read(body ast.Node, function string) ([]found, []Entry) {
 
 func (s *scope) found(function, callee string, pos token.Pos, requests []request, entries *[]Entry) []found {
 	type identity struct {
-		store string
-		role  register.Role
+		store     string
+		role      register.Role
+		nativeAPI string
+		folded    bool
 	}
 	stores := map[identity][]register.Verb{}
-	unfolded := map[register.Role][]register.Verb{}
 	var sites []found
 	for _, req := range requests {
 		for _, store := range s.classify(req, entries) {
 			if store.unclassified != "" {
 				sites = append(sites, found{function: function, call: callee, unclassified: store.unclassified, pos: pos})
-			} else if store.folded {
-				key := identity{store.name, req.role}
-				stores[key] = mergeVerbs(stores[key], req.verbsOf(store))
 			} else {
-				unfolded[req.role] = mergeVerbs(unfolded[req.role], req.verbsOf(store))
+				key := identity{store.name, req.role, req.nativeAPI, store.folded}
+				stores[key] = mergeVerbs(stores[key], req.verbsOf(store))
 			}
 		}
 	}
 	for key, verbs := range stores {
-		sites = append(sites, found{function: function, call: callee, store: key.store, role: key.role, folded: true, verbs: verbs, pos: pos})
+		sites = append(sites, found{function: function, call: callee, store: key.store, role: key.role, nativeAPI: key.nativeAPI, folded: key.folded, verbs: verbs, pos: pos})
 	}
-	for _, role := range []register.Role{"", register.RoleObjectReceiver, register.RoleObjectLink} {
-		if verbs := unfolded[role]; verbs != nil {
-			sites = append(sites, found{function: function, call: callee, role: role, verbs: verbs, pos: pos})
+	slices.SortStableFunc(sites, func(a, b found) int {
+		rank := func(role register.Role) int {
+			switch role {
+			case register.RoleObjectReceiver:
+				return 1
+			case register.RoleObjectLink:
+				return 2
+			default:
+				return 0
+			}
 		}
-	}
+		return cmp.Or(cmp.Compare(a.store, b.store), cmp.Compare(rank(a.role), rank(b.role)), cmp.Compare(a.nativeAPI, b.nativeAPI))
+	})
 	return sites
 }
 
@@ -323,16 +338,13 @@ func (s *scope) valueRequests(id *ast.Ident, selector *ast.SelectorExpr) (string
 	if helper, ok := s.f.helpers[callee]; ok {
 		return callee, s.storeRequests(unknownValue, helper.Verbs)
 	}
-	var verbs []register.Verb
+	var requests []request
 	for _, entry := range s.f.entriesOf(fn) {
 		if !entry.Subject {
-			verbs = mergeVerbs(verbs, entry.Verbs)
+			requests = append(requests, request{t: unknownValue[0], verbs: entry.Verbs, role: entry.Role, nativeAPI: entry.NativeAPI})
 		}
 	}
-	if verbs == nil {
-		return callee, nil
-	}
-	return callee, s.storeRequests(unknownValue, verbs)
+	return callee, requests
 }
 
 // classified is a store a request names, and the verb it sends where its subject named it; or, with
@@ -356,14 +368,14 @@ func (r request) verbsOf(store classified) []register.Verb {
 // to one the register knows nor comes from a parameter is unclassified.
 func (s *scope) classify(req request, entries *[]Entry) []classified {
 	if !req.subject {
-		return storeOf(req.t, req.verbs, "", entries)
+		return storeOf(req.t, req.verbs, "", req.role, req.nativeAPI, entries)
 	}
 	text, rest := req.t.leading()
 	switch {
 	case strings.HasPrefix(text, streamAPI):
 		verb, store, ok := parseSubject(text[len(streamAPI):], rest)
 		if ok {
-			return storeOf(store, []register.Verb{verb}, verb, entries)
+			return storeOf(store, []register.Verb{verb}, verb, req.role, req.nativeAPI, entries)
 		}
 		if !req.t.unknowable() && len(rest) > 0 {
 			*entries = append(*entries, Entry{Subject: true, Template: req.t})
@@ -376,14 +388,14 @@ func (s *scope) classify(req request, entries *[]Entry) []classified {
 	return nil
 }
 
-func storeOf(t template, verbs []register.Verb, verb register.Verb, entries *[]Entry) []classified {
+func storeOf(t template, verbs []register.Verb, verb register.Verb, role register.Role, nativeAPI string, entries *[]Entry) []classified {
 	if name, ok := t.constant(); ok {
 		return []classified{{name: name, folded: true, verb: verb}}
 	}
 	if t.unknowable() {
 		return []classified{{verb: verb}}
 	}
-	*entries = append(*entries, Entry{Template: t, Verbs: verbs})
+	*entries = append(*entries, Entry{Template: t, Verbs: verbs, Role: role, NativeAPI: nativeAPI})
 	return nil
 }
 
@@ -443,7 +455,7 @@ func (s *scope) requests(call *ast.CallExpr) (string, []request) {
 			var out []request
 			for _, entry := range entries {
 				for _, t := range s.instantiate(entry.Template, call, fn) {
-					out = append(out, request{subject: entry.Subject, t: t, verbs: entry.Verbs})
+					out = append(out, request{subject: entry.Subject, t: t, verbs: entry.Verbs, role: entry.Role, nativeAPI: entry.NativeAPI})
 				}
 			}
 			return callee, out
@@ -471,12 +483,16 @@ func (s *scope) methodRequests(stores []template, method register.Method) []requ
 	if method.Form == register.FormObjectGet {
 		out := make([]request, len(stores)+1)
 		for index, store := range stores {
-			out[index] = request{t: store, verbs: objectGetReceiverVerbs, role: register.RoleObjectReceiver}
+			out[index] = request{t: store, verbs: objectGetReceiverVerbs, role: register.RoleObjectReceiver, nativeAPI: method.Package}
 		}
-		out[len(stores)] = request{t: unknownValue[0], verbs: method.Verbs, role: register.RoleObjectLink}
+		out[len(stores)] = request{t: unknownValue[0], verbs: method.Verbs, role: register.RoleObjectLink, nativeAPI: method.Package}
 		return out
 	}
-	return s.storeRequests(stores, method.Verbs)
+	out := s.storeRequests(stores, method.Verbs)
+	for i := range out {
+		out[i].nativeAPI = method.Package
+	}
+	return out
 }
 
 func (s *scope) storeRequests(stores []template, verbs []register.Verb) []request {
@@ -534,7 +550,7 @@ func dedupeEntries(entries []Entry) []Entry {
 	var out []Entry
 	for _, entry := range entries {
 		index := slices.IndexFunc(out, func(e Entry) bool {
-			return e.Subject == entry.Subject && templateKey(e.Template) == templateKey(entry.Template)
+			return e.Subject == entry.Subject && e.Role == entry.Role && e.NativeAPI == entry.NativeAPI && templateKey(e.Template) == templateKey(entry.Template)
 		})
 		if index < 0 {
 			out = append(out, entry)

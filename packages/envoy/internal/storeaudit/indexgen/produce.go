@@ -77,6 +77,11 @@ func produce(root string, list register.List) (*register.Index, error) {
 					index.Sites = append(index.Sites, site)
 				}
 			}
+			for _, call := range part.Calls {
+				if call.At.Package == pkg {
+					index.Calls = append(index.Calls, call)
+				}
+			}
 		}
 	}
 	slices.Sort(index.Packages)

@@ -591,8 +591,13 @@ func authorizationRefusal(err error) bool {
 }
 
 func requestError(ctx context.Context, err error) error {
-	if errors.Is(err, context.Canceled) && !errors.Is(context.Cause(ctx), context.Canceled) {
-		return errors.Join(err, context.Cause(ctx))
+	cause := context.Cause(ctx)
+	if err == nil || cause == nil || errors.Is(err, cause) {
+		return err
+	}
+	if errors.Is(cause, nats.ErrPermissionViolation) ||
+		errors.Is(err, context.Canceled) && !errors.Is(cause, context.Canceled) {
+		return errors.Join(err, cause)
 	}
 	return err
 }
