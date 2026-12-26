@@ -26,7 +26,7 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 	err := goingrun.WithLeasedPlan(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
 		caller, refused := a.authorizeCallOn(ctx, tx, request, true)
 		if refused != nil {
-			return 0, a.markDeniedPublication(refused)
+			return 0, refused
 		}
 		login := model.CanonicalLogin(caller.actor.ID)
 		run, err := goingrun.Read(ctx, tx, request.Run, login)
@@ -51,7 +51,7 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 	}, func(tx pgx.Tx) error {
 		caller, refused := a.authorizeCallOn(ctx, tx, request, true)
 		if refused != nil {
-			return a.markDeniedPublication(refused)
+			return refused
 		}
 		// A plan carries the worker's own summary and proposed values, so a private worker's
 		// plan is held to the sources the server released to the run, as its other
@@ -76,7 +76,7 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		var invalid goingplan.Refusal
 		switch {
 		case errors.As(err, &refused):
-			return agentwire.CallAnswer{}, a.workerPublicationError(ctx, agentwire.CallCall, request.Run, request.LeaseToken, err)
+			return agentwire.CallAnswer{}, refused
 		case errors.As(err, &invalid):
 			return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallRefused, "%v", err)
 		default:

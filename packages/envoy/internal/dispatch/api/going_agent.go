@@ -424,9 +424,16 @@ func (a *AgentListener) finishRefusedClaim(ctx context.Context, run *goingrun.Cl
 	defer cancel()
 	pool := a.s.deps.Store.Pool
 	var err error
-	if end, denied := workerRefusalEnd(refusal); denied {
-		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, end, nil)
-	} else {
+	switch refusal.Code {
+	case agentwire.CodeGrantEnded:
+		reason := refusal.Reason
+		if reason == "" {
+			reason = refusal.Code
+		}
+		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateStopped, Reason: reason}, nil)
+	case agentwire.CodeCallRefused:
+		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateFailed, Reason: refusal.Code}, nil)
+	default:
 		err = goingrun.ReleaseClaim(ctx, pool, run.ID, run.LeaseToken)
 	}
 	if err != nil {
@@ -491,7 +498,7 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 		}
 	}
 	seq, err := goingrun.Step(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken, step)
-	return agentwire.StepAnswer{Sequence: seq}, a.workerPublicationError(ctx, agentwire.CallStep, req.Run, req.LeaseToken, err)
+	return agentwire.StepAnswer{Sequence: seq}, goingWorkerError(agentwire.CallStep, req.Run, err)
 }
 
 func (a *AgentListener) frames(ctx context.Context, req agentwire.FramesRequest) (agentwire.FramesAnswer, *agentwire.Error) {
@@ -512,7 +519,7 @@ func (a *AgentListener) frames(ctx context.Context, req agentwire.FramesRequest)
 	}
 	seq, err := goingrun.Append(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingFrames(req.Frames),
 		a.workerPublicationConfirm(req.Run, req.LeaseToken))
-	return agentwire.FramesAnswer{Sequence: seq}, a.workerPublicationError(ctx, agentwire.CallFrames, req.Run, req.LeaseToken, err)
+	return agentwire.FramesAnswer{Sequence: seq}, goingWorkerError(agentwire.CallFrames, req.Run, err)
 }
 
 func isWorkerDraft(frame agentwire.Frame) bool {
@@ -548,7 +555,7 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 	}
 	if req.State == agentwire.StateWaiting {
 		err := goingrun.ParkPlan(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken, a.workerPublicationConfirm(req.Run, req.LeaseToken))
-		return agentwire.EndAnswer{}, a.workerPublicationError(ctx, agentwire.CallEnd, req.Run, req.LeaseToken, err)
+		return agentwire.EndAnswer{}, goingWorkerError(agentwire.CallEnd, req.Run, err)
 	}
 	if !goingrun.Ended(req.State) {
 		return agentwire.EndAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "an end names a terminal run state")
@@ -563,54 +570,7 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 		Used: goingrun.Used{Calls: req.Used.Calls, WorkingMS: req.Used.WorkingMS, Tokens: req.Used.Tokens,
 			ModelMS: req.Used.ModelMS, PaceMS: req.Used.PaceMS, ToolMS: req.Used.ToolMS},
 	}, a.workerPublicationConfirm(req.Run, req.LeaseToken))
-	return agentwire.EndAnswer{}, a.workerPublicationError(ctx, agentwire.CallEnd, req.Run, req.LeaseToken, err)
-}
-
-type deniedWorkerPublication struct {
-	refusal *agentwire.Error
-	end     goingrun.End
-}
-
-func (d deniedWorkerPublication) Error() string { return d.refusal.Error() }
-func (d deniedWorkerPublication) Unwrap() error { return d.refusal }
-
-func workerRefusalEnd(refusal *agentwire.Error) (goingrun.End, bool) {
-	switch refusal.Code {
-	case agentwire.CodeGrantEnded:
-		reason := refusal.Reason
-		if reason == "" {
-			reason = refusal.Code
-		}
-		return goingrun.End{State: agentwire.StateStopped, Reason: reason}, true
-	case agentwire.CodeCallRefused:
-		return goingrun.End{State: agentwire.StateFailed, Reason: refusal.Code}, true
-	default:
-		return goingrun.End{}, false
-	}
-}
-
-func (a *AgentListener) markDeniedPublication(err error) error {
-	var refusal *agentwire.Error
-	if a.private != nil && errors.As(err, &refusal) {
-		if end, denied := workerRefusalEnd(refusal); denied {
-			return deniedWorkerPublication{refusal: refusal, end: end}
-		}
-	}
-	return err
-}
-
-func (a *AgentListener) workerPublicationError(ctx context.Context, call, run, token string, err error) *agentwire.Error {
-	var denied deniedWorkerPublication
-	if !errors.As(err, &denied) {
-		return goingWorkerError(call, run, err)
-	}
-	// The publication rolled back. Finish under the same lease even if the worker has disconnected.
-	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), goingClaimWait)
-	defer cancel()
-	if err := goingrun.Finish(a.storeContext(finish), a.s.deps.Store.Pool, run, token, denied.end, nil); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		a.s.log().Error("dispatch: finish a command run after a publication refusal", "run", run, "error", err)
-	}
-	return denied.refusal
+	return agentwire.EndAnswer{}, goingWorkerError(agentwire.CallEnd, req.Run, err)
 }
 
 func goingWorkerError(call, run string, err error) *agentwire.Error {
