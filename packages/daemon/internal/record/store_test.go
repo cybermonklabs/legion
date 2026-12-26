@@ -3679,7 +3679,15 @@ func TestCompleteMergeSnapshotFillsOnlyTheEmptyFields(t *testing.T) {
 		t.Fatalf("the snapshot after a merge of another number = %+v, want %+v", got, seed)
 	}
 
-	same := Merge{Number: 41, Head: head, SHA: otherSHA, Base: "release/v7.1", Repo: "acme/renamed-widgets", MergedAt: mergedAt.Add(time.Hour)}
+	for _, conflicting := range []Merge{
+		{Number: 41, Head: head, HeadConfirmed: true, SHA: sha, Repo: "acme/other"},
+		{Number: 41, Head: head, HeadConfirmed: true, SHA: otherSHA, Repo: partial.Repo},
+	} {
+		if written, kept, err := complete(t, partial.Key, conflicting); err != nil || written || len(kept) != 0 {
+			t.Fatalf("CompleteMergeSnapshot with conflicting evidence %+v = %t, %v, kept %v, want no write", conflicting, written, err, kept)
+		}
+	}
+	same := Merge{Number: 41, Head: head, SHA: sha, Base: "release/v7.1", Repo: partial.Repo, MergedAt: mergedAt.Add(time.Hour)}
 	if written, kept, err := complete(t, partial.Key, same); err != nil || !written || len(kept) != 1 || kept[0] != partial.Key {
 		t.Fatalf("CompleteMergeSnapshot of #41 = %t, %v, kept writes %v, want true, nil and [%s]", written, err, kept, partial.Key)
 	}
