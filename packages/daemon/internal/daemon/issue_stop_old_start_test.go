@@ -2,15 +2,17 @@ package daemon
 
 import (
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // A start queued before a stop must take no work after the resume: the row was built for the run
-// the stop ended, and the issue's own todo opens a new one. Carried from the dropped lineage at
-// 88684e83710332ad6e0de041da697812306942fa.
+// the stop ended, and the issue's own todo opens a new one.
 func TestAStartQueuedBeforeAStopTakesNoWorkAfterTheResume(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
@@ -37,6 +39,44 @@ func TestAStartQueuedBeforeAStopTakesNoWorkAfterTheResume(t *testing.T) {
 	}
 	if got := readIssue(t, rig.pool, doorChild); got.Phase == phase.Done || got.Generation != 2 {
 		t.Fatalf("the child after its own todo stands at %s, generation %d, want it re-entered at generation 2", got.Phase, got.Generation)
+	}
+}
+
+// The retry half of the same case. Here the claim keeps its session through the stop, so the held
+// start is a retry of a live claim rather than a first start, and it reaches the runtime by Resume
+// rather than Spawn.
+func TestARetryQueuedBeforeAStopTakesNoWorkAfterTheResume(t *testing.T) {
+	t.Parallel()
+	rig := newChildArchitectRig(t)
+	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
+	rig.written("release", childAt("todo", 2))
+	rig.drain()
+	rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
+	held, err := record.NewOutboxRow(doorChild, record.SuperviseRequest{Op: "start", Tree: doorRoot, Role: claim.RoleArchitect,
+		Generation: 1, Task: "Continue the design."}, time.Now())
+	if err != nil {
+		t.Fatalf("build the start the child's architect is owed before the stop: %v", err)
+	}
+
+	rig.apply("root-parked", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog", HandedOver: true,
+		Title: "root", Rank: "U"})
+	rig.drain()
+	if got := rig.machine(doorChild, claim.RoleArchitect).Claim(); got.State != supervise.StateQueued || got.Session != "ses-child-architect" {
+		t.Fatalf("the child's architect after the stop = %s with session %q, want it queued with its session kept, so a start of it is a retry: the case's premise",
+			got.State, got.Session)
+	}
+	reopenTheRoot(rig)
+	setTheChildToTodo(rig)
+
+	called := len(rig.rt.Calls())
+	if err := rig.runner.execute(rig.ctx, held); err != nil {
+		t.Fatalf("the start held from before the stop = %v, want it finished without acting", err)
+	}
+	if launches := launchesSince(rig.rt, token, called); len(launches) != 0 {
+		t.Fatalf("the start held from before the stop retried the child's architect %+v after the resume, want no launch", launches)
+	}
+	if got := rig.machine(doorChild, claim.RoleArchitect).Claim(); got.State != supervise.StateQueued {
+		t.Fatalf("the child's architect after the held start = %s, want it still queued", got.State)
 	}
 }
 
