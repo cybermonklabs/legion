@@ -792,6 +792,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"source": "'define'"},
 		},
 	},
+	"workflow_run_reports": {
+		meets: "workflow_run_reports_state_check and the return reason check",
+		rows:  []map[string]string{{"state": "'accepted'", "reason": "''"}, {"state": "'returned'", "reason": "'seed refusal'"}},
+	},
 	"write_suggestions": {
 		meets: "write_suggestions_check, an issue's suggestion with no artifact; write_suggestions_check1, an issue's with no ask; write_suggestions_check2, the second row's issue",
 		rows: []map[string]string{

@@ -31,6 +31,10 @@ var (
 	CommentMissing           = Condition{"comment missing"}
 	MessageMissing           = Condition{"message missing"}
 	HandoffMissing           = Condition{"handoff missing"}
+	RunReportInputInvalid    = Condition{"run report input invalid"}
+	RunReportCallerWrong     = Condition{"caller is not the issue daemon or the launch's worker as required"}
+	RunReportAbsent          = Condition{"run, launch binding, or report receipt missing"}
+	RunReportDoesNotStand    = Condition{"launch is stale or the receipt state does not permit this write"}
 	BroadcastMissing         = Condition{"broadcast missing"}
 	PriorityMissing          = Condition{"priority missing"}
 	ResultMissing            = Condition{"result missing"}

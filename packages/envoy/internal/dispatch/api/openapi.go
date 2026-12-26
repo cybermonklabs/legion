@@ -357,7 +357,11 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		return nil
 	}
 	if p.PropertySchema != nil && !openAPIStatesItsSchema(p.Field.Type) {
-		p.PropertySchema.RemoveType(jsonschema.Null)
+		if p.Field.Tag.Get("nullable") == "true" {
+			p.PropertySchema.AddType(jsonschema.Null)
+		} else {
+			p.PropertySchema.RemoveType(jsonschema.Null)
+		}
 	}
 	return nil
 }

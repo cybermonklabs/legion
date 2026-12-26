@@ -8,6 +8,7 @@ go_library(
         "plans.go",
         "pull_request_acceptance.go",
         "read.go",
+        "reports.go",
         "workflowstore.go",
         "write.go",
     ],
@@ -15,6 +16,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/refs",

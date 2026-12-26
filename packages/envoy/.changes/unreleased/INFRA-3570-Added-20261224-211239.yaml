@@ -1,0 +1,7 @@
+kind: Added
+body: >-
+  Dispatch accepts reports from the exact session and launch of a Legion run and returns the same
+  receipt when the worker repeats an accepted report.
+time: 2026-12-24T21:12:39Z
+custom:
+  Issue: INFRA-3570

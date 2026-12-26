@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch exposes a durable receipt for a Legion run's accepted, applied or returned report.
+time: 2026-12-24T21:12:39Z
+custom:
+  Issue: INFRA-3570
