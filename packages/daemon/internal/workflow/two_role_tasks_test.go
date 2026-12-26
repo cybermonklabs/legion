@@ -31,6 +31,9 @@ func seedRolesAToE(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 		planTask{id: "c", steps: []string{"reviewer:c"}, agents: []claim.Agent{"reviewer"}, needs: []string{"b"}, state: record.TaskWaiting},
 		planTask{id: "d", steps: []string{"tester:d"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "c"}, state: record.TaskWaiting},
 		planTask{id: "e", steps: []string{"implementer:e"}, agents: []claim.Agent{"implementer"}, needs: []string{"d"}, state: record.TaskWaiting})
+	for task, agent := range map[string]claim.Agent{"b": "tester", "c": "reviewer", "d": "tester"} {
+		ranBefore(t, pool, root.Key, root.Generation, task, agent)
+	}
 }
 
 func stoppedC(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) {
@@ -63,8 +66,8 @@ func TestAStoppedTaskOfOneRoleLeavesTheTaskOfAnotherRunning(t *testing.T) {
 	if stops := superviseRowsOf(t, pool, root.Key, "step_stop"); len(stops) != 1 || stops[0].Role != claim.RoleImplementer || stops[0].Reason != stopsBy {
 		t.Fatalf("the step stops of %s = %+v, want the one of a's implementer, naming why", root.Key, stops)
 	}
-	if suspends := superviseRowsOf(t, pool, root.Key, "suspend"); len(suspends) != 0 {
-		t.Fatalf("the stop wrote the suspends %+v, want none: the stopped agent keeps its session", suspends)
+	if ends := superviseRowsOf(t, pool, root.Key, "end_session"); len(ends) != 0 {
+		t.Fatalf("the stop wrote the session ends %+v, want none: the stopped agent keeps its session", ends)
 	}
 	notices := noticesOf(t, pool, root.Key, "task-stopped")
 	if len(notices) != 1 || notices[0].Role != claim.RoleImplementer || notices[0].Phase != phase.Implementing ||
@@ -123,6 +126,11 @@ func TestAStopOfATaskOfOneRoleHoldsOnlyTheTasksThatNeedIt(t *testing.T) {
 	}
 }
 
+// When c is stopped at its review and a finishes, the issue is held from reviewing. A version
+// changing c's text clears the hold and starts only c, at its implementer's step. The
+// implementer's pass starts c's reviewer; d still waits for c.
+// The fault it catches is a held issue that a change of its stopped task leaves held (its
+// control: afterVersion ending no stop of a held issue, so c stays stopped and the issue held).
 func TestAVersionThatChangesTheStoppedTaskOfAnotherRoleStartsItAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -234,6 +242,13 @@ func TestTasksOfTwoRolesEachStartWhenTheirNeedsAreDone(t *testing.T) {
 	}
 }
 
+// A later version restarts a stopped task only when its needs are done. Task a runs, b and d
+// are stopped at their test and review respectively, and d needs a. The new texts of b and d
+// restart b's implementer; that implementer's pass starts b's tester. Task d waits at no act
+// with its pass raised and its stop's reason gone. Neither step of d starts, and c, which
+// needs a, b and d, waits to merge. The issue stands in implementing while a runs.
+// The fault it catches is a task that starts again before its needs are done (its control:
+// needsDone answering true for every task, which would also start d).
 func TestAStoppedTaskOfAnotherRoleStartsAgainOnlyWhereItsNeedsAreDone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -292,6 +307,15 @@ func (s *planReadCount) Plan(ctx context.Context, tx pgx.Tx, issue string, gener
 	return s.Store.Plan(ctx, tx, issue, generation)
 }
 
+// (`implementer:gi tester:g`, needing a), k (`implementer:ki tester:k`, needing a) and z
+// (`implementer:z tester:zt`, needing g and k, the task that merges), version 2 adds f
+// (`implementer:f tester:f`, needing g, which z now needs in place of g and k), adds a reviewer
+// to g and removes k. Task z's own tester attests it, so changing z's needs is not a change of
+// a task no step attests (plan.UnattestedSince). Legion takes the version: f and g wait, g
+// with its three steps, and k is gone, never started.
+// Version 3 changes the steps of the running a and is refused with the one reason that names a.
+// At step 2, a's reviewer passes, leaving a done. Task g starts, completes implementation and
+// passes its test, starting its new reviewer. Task k's tester never starts.
 func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

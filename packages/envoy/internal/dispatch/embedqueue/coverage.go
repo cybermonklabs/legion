@@ -979,8 +979,10 @@ const coverageSettings = `set local enable_seqscan = off; set local enable_sort 
 // would run the blank test over every window's text and which enable_seqscan = off disables, and
 // one bitmap heap scan over a BitmapOr of the two window indexes, each of whose predicates one side
 // of its OR proves (the BitmapOr reads embeddings_window_unembedded_since twice, once for each test
-// of that half's own OR). The bitmap is the plan on a table of a few dozen rows and under costs
-// pushed to extremes (TestCoverageReadsTheWindowKindsThroughABitmapOfBothIndexes).
+// of that half's own OR). With both window indexes dropped, the window rows are read by the
+// disabled sequential scan and by nothing else (TestNoOtherIndexCanReadTheWindowKinds); with them,
+// the bitmap is the plan on a table of a few dozen rows and under costs pushed to extremes
+// (TestCoverageReadsTheWindowKindsThroughABitmapOfBothIndexes).
 //
 // So the window statement's cost is the data's: every entry of both window indexes, and each heap
 // page holding window rows once, in the table's order, with the regexes left to the recheck, which

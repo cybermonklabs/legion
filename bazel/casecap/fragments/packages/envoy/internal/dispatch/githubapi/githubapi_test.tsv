@@ -5,11 +5,14 @@
 ["TestAHoldRecordedInGitHubRateLimitsIsServedFromTheKeptAnswer"]	300
 ["TestAKeptAnswerOlderThanTenMinutesIsNotServed"]	300
 ["TestARateLimitIsServedFromTheKeptAnswer"]	300
+["TestARateLimitWithNoKeptAnswerStaysA503WithRetryAfter"]	300
 ["TestAReadThatFailsWithNoAnswerIsServedFromTheKeptAnswer"]	300
 ["TestARefusalStillRemovesTheKeptAnswer"]	300
+["TestARepositoryWithNoInstallationIsA404GitHubAppNotInstalled"]	300
 ["TestASuspendedInstallationIsA404GitHubAppNotInstalledAndRemembered"]	300
 ["TestAWorkflowRunsAnswerStaledByChangedChecksIsNotServedOnGitHub5xx"]	300
 ["TestAWorkflowRunsReadOfASHA256CommitIsOneCommits"]	300
+["TestAnAppWithNoKeyIsStillA503GitHubTokenUnavailable"]	300
 ["TestEach5xxAndEachKeptAnswerLogsOneWarn"]	300
 ["TestEachAcceptedNameOfTheSharedTablePassesTheProxy"]	300
 ["TestGitHubsOwn404ForAMissingPullRequestPassesThroughWithNoNotInstalledCode"]	300

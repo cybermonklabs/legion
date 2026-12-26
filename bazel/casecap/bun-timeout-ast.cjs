@@ -1,3 +1,5 @@
+// One syntax-tree pass for every source read by bun_timeouts.py. The compiler comes
+// from the repository's pinned Bazel target, not a globally installed parser.
 const fs = require("node:fs");
 const ts = require(process.argv[2]);
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -40,8 +42,7 @@ function scan(file, text) {
       expr &&
       ts.isCallExpression(expr) &&
       expr.arguments.length === 1 &&
-      (expr.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        simple(expr.expression) === "require")
+      expr.expression.kind === ts.SyntaxKind.ImportKeyword
     ) {
       return simple(expr.arguments[0]);
     }
@@ -60,7 +61,7 @@ function scan(file, text) {
     }
     if (ts.isCallExpression(expr)) return callee(expr.expression);
     if (ts.isParenthesizedExpression(expr)) return callee(expr.expression);
-    return directModule(expr) === "bun:test" ? "*" : undefined;
+    return undefined;
   }
   function collect(node) {
     if (ts.isImportDeclaration(node)) {
@@ -110,22 +111,16 @@ function scan(file, text) {
     ts.forEachChild(node, collect);
   }
   collect(source);
-  for (let updated = true; updated; ) {
-    updated = false;
-    for (const node of binds) {
-      const value = callee(node.initializer);
-      if (!value) continue;
-      for (const [name, key] of ts.isObjectBindingPattern(node.name)
-        ? node.name.elements.map((item) => [
-            item.name,
-            value === "*"
-              ? simple(item.propertyName ?? item.name)
-              : `${value}.${simple(item.propertyName ?? item.name)}`,
-          ])
-        : [[node.name, value]]) {
-        if (!ts.isIdentifier(name) || aliases.has(symbol(name))) continue;
-        aliases.set(symbol(name), key);
-        updated = true;
+  for (const node of binds) {
+    const value = callee(node.initializer);
+    if (!value) continue;
+    if (ts.isIdentifier(node.name)) {
+      aliases.set(symbol(node.name), value);
+    } else if (ts.isObjectBindingPattern(node.name)) {
+      for (const item of node.name.elements) {
+        if (!ts.isIdentifier(item.name)) continue;
+        const property = simple(item.propertyName ?? item.name);
+        aliases.set(symbol(item.name), value === "*" ? property : `${value}.${property}`);
       }
     }
   }
@@ -296,6 +291,8 @@ function scan(file, text) {
     }
     if (api.split(".").includes("unknown"))
       problems.push(`${file}:${lineOf(node)}: computed Bun test method is not allowed`);
+    // The ordinal is the site's position within this describe path and hook phase.
+    // Changing the callback must not create a new allowance or lose the old one.
     const identity =
       kind === "hook" || kind === "default"
         ? [...scopes, root]

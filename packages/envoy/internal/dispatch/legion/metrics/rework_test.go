@@ -92,6 +92,17 @@ func TestASendBackOutOfRetroIsCountedOnTheObservedTimeline(t *testing.T) {
 	}
 }
 
+func TestAMoveFromTestingBackToImplementingIsASendBackOnTheObservedTimeline(t *testing.T) {
+	issue := newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(5)).
+		observeString(legion.FieldPhase, hour(0), "implementing").
+		observeString(legion.FieldPhase, hour(1), "testing").
+		observeString(legion.FieldPhase, hour(2), "implementing").
+		observeString(legion.FieldPhase, hour(3), "testing")
+	if row := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll).fact(t, "INFRA-1"); !row.SentBack {
+		t.Fatalf("sent_back = %t, want the move from testing back to implementing at hour 2 counted", row.SentBack)
+	}
+}
+
 func TestAMoveOutOfEachSendBackPhaseToImplementingIsASendBack(t *testing.T) {
 	for _, phase := range []string{"testing", "reviewing", "accepting", "retro", "merging", "awaiting_merge"} {
 		t.Run(phase, func(t *testing.T) {

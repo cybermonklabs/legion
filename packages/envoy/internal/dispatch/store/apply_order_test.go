@@ -12,6 +12,7 @@ import (
 	"math"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -69,6 +70,7 @@ func applyOrderPairs(base, head []pgmigrate.Migration) (pairs []applyOrderPair, 
 
 type applyOrderResult struct {
 	pairs      []applyOrderPair
+	varying    runVaryingColumns
 	difference string
 }
 
@@ -161,14 +163,14 @@ func compareApplyOrders(t *testing.T, ctx context.Context, base, head fs.FS, see
 	}
 	differences = append(differences, appliedChecksumMismatches(t, ctx, fresh, "the fresh order's clone", freshFiles)...)
 
-	varying := runVaryingOf(t, ctx, deployed[0], deployed[1])
-	for _, table := range slices.Sorted(maps.Keys(varying)) {
-		for _, column := range slices.Sorted(maps.Keys(varying[table])) {
+	result.varying = runVaryingOf(t, ctx, deployed[0], deployed[1])
+	for _, table := range slices.Sorted(maps.Keys(result.varying)) {
+		for _, column := range slices.Sorted(maps.Keys(result.varying[table])) {
 			t.Logf("apply order: run-varying column %s.%s, compared on whether each value is null", table, column)
 		}
 	}
-	if difference := applyOrderDifference(t, ctx, deployed[0], fresh, varying); difference != "" {
-		differences = append(differences, divergentPair(t, ctx, admin, seeded, head, pairs, varying, difference))
+	if difference := applyOrderDifference(t, ctx, deployed[0], fresh, result.varying); difference != "" {
+		differences = append(differences, divergentPair(t, ctx, admin, seeded, head, pairs, result.varying, difference))
 	}
 	result.difference = strings.Join(differences, "\n")
 	return result
@@ -581,7 +583,11 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"github_repository_visibility.visibility": {meets: "github_repository_visibility_visibility_check", literal: "'PUBLIC'"},
 	"going_plan_rows.state":                   {meets: "going_plan_rows_state_check", literal: "'waiting'"},
-	"going_plans.state":                       {meets: "going_plans_state_check", literal: "'waiting'"},
+	"going_plans": {
+		meets: "going_plans_approver_check, a sign-in approver with the generation and expiry the seed writes, and a plan with no approver",
+		rows:  []map[string]string{{"approver_kind": "'sign_in'"}, {}},
+	},
+	"going_plans.state": {meets: "going_plans_state_check", literal: "'waiting'"},
 	"going_request_posts": {
 		meets: "going_request_posts_one_post, a comment's post and a message's",
 		rows: []map[string]string{
@@ -1255,6 +1261,429 @@ func requireDifferenceNames(t *testing.T, result applyOrderResult, want ...strin
 	}
 }
 
+func seedProbe(t *testing.T, statements ...string) (*Store, []string, error) {
+	t.Helper()
+	ctx := context.Background()
+	store := openEmptyTestStore(t)
+	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect to seed the database: %v", err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	if err := applyStatements(ctx, conn, statements); err != nil {
+		t.Fatalf("create the crafted tables: %v", err)
+	}
+	var lines []string
+	seeded := seedEveryTable(func(format string, args ...any) {
+		line := fmt.Sprintf(format, args...)
+		lines = append(lines, line)
+		t.Log(line)
+	})(ctx, conn)
+	return store, lines, seeded
+}
+
+func requireSeedRows(t *testing.T, store *Store, want map[string]int) {
+	t.Helper()
+	for _, table := range slices.Sorted(maps.Keys(want)) {
+		var rows int
+		if err := store.Pool.QueryRow(context.Background(), "select count(*) from "+table).Scan(&rows); err != nil {
+			t.Fatalf("count the rows of %s: %v", table, err)
+		}
+		if rows != want[table] {
+			t.Errorf("%s holds %d rows, want %d", table, rows, want[table])
+		}
+	}
+}
+
+func requireSeedError(t *testing.T, seeded error, want ...string) {
+	t.Helper()
+	if seeded == nil {
+		t.Errorf("the seed answers no error, want one that names %q", want)
+		return
+	}
+	t.Logf("the seed's error: %v", seeded)
+	for _, text := range want {
+		if !strings.Contains(seeded.Error(), text) {
+			t.Errorf("the seed's error does not name %q:\n%v", text, seeded)
+		}
+	}
+}
+
+func requireSeedLine(t *testing.T, lines []string, want ...string) {
+	t.Helper()
+	for _, line := range lines {
+		if !slices.ContainsFunc(want, func(text string) bool { return !strings.Contains(line, text) }) {
+			return
+		}
+	}
+	t.Errorf("no line of the seed's log holds each of %q; it logged:\n%s", want, strings.Join(lines, "\n"))
+}
+
+func requireNoSeedLine(t *testing.T, lines []string, text string) {
+	t.Helper()
+	for _, line := range lines {
+		if strings.Contains(line, text) {
+			t.Errorf("the seed's log names %q: %s", text, line)
+		}
+	}
+}
+
+// The seed of the real set writes at least one row into every table of the head's schema but
+// schema_migrations, so a reordered migration of a pull request meets rows in each table it reads
+// or writes: an empty table hides an order difference, an `insert … select` from it among them.
+// The test fails naming each table the seed leaves with no row, with the constraint, trigger or
+// type that refused it. A table that already holds rows when the seed reaches it, rows its
+// migration or a trigger wrote, needs no entry in applyOrderSeedValues, and nor does a later row
+// that the table's own unique or check constraint refuses, which the seed drops; a pull request
+// whose table, constraint, trigger or column type refuses any other row, and so leaves a table
+// with no row, adds its entry (seedEveryTable, seedRows). The crafted rows hold the seed to its
+// rules on tables of their own, each in an empty database and named by no entry, so each refusal
+// comes from the crafted tables themselves.
+func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
+	t.Parallel()
+	t.Run("the real set", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		store := openMigratedTestStore(t, latestVersion)
+		conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+		if err != nil {
+			t.Fatalf("connect to seed the database: %v", err)
+		}
+		seeded := seedEveryTable(t.Logf)(ctx, conn)
+		_ = conn.Close(ctx)
+		if seeded != nil {
+			t.Errorf("the seed refuses:\n%v", seeded)
+		}
+		digests, tables, err := rowDigests(ctx, store.Pool, nil)
+		if err != nil {
+			t.Fatalf("count the rows of each table: %v", err)
+		}
+		requireEveryTable(t, ctx, store.Pool, tables)
+		var empty []string
+		for _, table := range tables {
+			if table != versionTable && digests[table].rows == 0 {
+				empty = append(empty, table)
+			}
+		}
+		if len(empty) > 0 {
+			t.Errorf("the seed leaves %d of the %d tables but %s with no row: %s", len(empty), len(tables)-1, versionTable, strings.Join(empty, ", "))
+		}
+		t.Logf("the seed wrote rows into %d tables", len(tables)-1-len(empty))
+	})
+
+	t.Run("a table its migration fills passes with no entry", func(t *testing.T) {
+		t.Parallel()
+		store, lines, seeded := seedProbe(t,
+			"create table seed_probe_filled (singleton boolean primary key default true check (singleton), migration_xid xid8 not null)",
+			"insert into seed_probe_filled (migration_xid) values (pg_current_xact_id())")
+		if seeded != nil {
+			t.Errorf("the seed refuses: %v", seeded)
+		}
+		requireSeedRows(t, store, map[string]int{"seed_probe_filled": 1})
+		requireSeedLine(t, lines, "seed: seed_probe_filled already holds 1 row(s)", "the seed writes it none")
+	})
+
+	t.Run("a second row that a unique constraint refuses is dropped", func(t *testing.T) {
+		t.Parallel()
+		store, lines, seeded := seedProbe(t,
+			"create table seed_probe_singleton (singleton boolean primary key default true check (singleton), note text not null)")
+		if seeded != nil {
+			t.Errorf("the seed refuses: %v", seeded)
+		}
+		requireSeedRows(t, store, map[string]int{"seed_probe_singleton": 1})
+		requireSeedLine(t, lines, "seed: seed_probe_singleton drops its row 2,", "the constraint seed_probe_singleton_pkey", "(SQLSTATE "+pgerrcode.UniqueViolation+")")
+		requireSeedLine(t, lines, "seed: seed_probe_singleton is left with the one row the seed wrote into it",
+			"compared on that row alone, with no null row for its nullable columns")
+	})
+
+	t.Run("a second row that a check constraint refuses is dropped", func(t *testing.T) {
+		t.Parallel()
+		store, lines, seeded := seedProbe(t, "create table seed_probe_check (id smallint primary key check (id = 1), note text not null)")
+		if seeded != nil {
+			t.Errorf("the seed refuses: %v", seeded)
+		}
+		requireSeedRows(t, store, map[string]int{"seed_probe_check": 1})
+		requireSeedLine(t, lines, "seed: seed_probe_check drops its row 2,", "the constraint seed_probe_check_id_check", "(SQLSTATE "+pgerrcode.CheckViolation+")")
+		requireSeedLine(t, lines, "seed: seed_probe_check is left with the one row the seed wrote into it")
+	})
+
+	t.Run("a first row that a check constraint refuses fails the table naming the constraint", func(t *testing.T) {
+		t.Parallel()
+		store, lines, seeded := seedProbe(t, "create table seed_probe_first_check (n integer not null check (n < 0))")
+		requireSeedError(t, seeded, "seed_probe_first_check holds no row after the seed: seed_probe_first_check refuses the seed in its row 1: ",
+			"the constraint is seed_probe_first_check_n_check")
+		requireSeedRows(t, store, map[string]int{"seed_probe_first_check": 0})
+		requireNoSeedLine(t, lines, "seed_probe_first_check drops")
+	})
+
+	for _, refused := range []struct {
+		reason, table string
+		statements    []string
+		rows          map[string]int
+		refusal       []string
+	}{
+		{
+			reason: "a null in a NOT NULL column", table: "seed_probe_null",
+			statements: []string{
+				"create sequence seed_probe_null_n",
+				"create table seed_probe_null (n integer not null default nullif(nextval('seed_probe_null_n'), 2), note text not null)",
+			},
+			rows:    map[string]int{"seed_probe_null": 0},
+			refusal: []string{`null value in column "n"`, "(SQLSTATE " + pgerrcode.NotNullViolation + ")"},
+		},
+		{
+			reason: "a foreign key", table: "seed_probe_fk_child",
+			statements: []string{
+				"create table seed_probe_fk_parent (id integer primary key)",
+				"create sequence seed_probe_fk_child_parent_id increment by 2",
+				"create table seed_probe_fk_child (parent_id integer not null default nextval('seed_probe_fk_child_parent_id') references seed_probe_fk_parent (id))",
+			},
+			rows:    map[string]int{"seed_probe_fk_parent": 2, "seed_probe_fk_child": 0},
+			refusal: []string{"(SQLSTATE " + pgerrcode.ForeignKeyViolation + ")", "the constraint is seed_probe_fk_child_parent_id_fkey"},
+		},
+		{
+			reason: "a trigger that raises", table: "seed_probe_raise",
+			statements: []string{
+				"create table seed_probe_raise (n integer not null)",
+				`create function seed_probe_raise_one_row() returns trigger language plpgsql as $$
+				begin
+					if exists (select from seed_probe_raise) then
+						raise exception 'seed_probe_raise takes one row';
+					end if;
+					return new;
+				end
+				$$`,
+				"create trigger seed_probe_raise_one_row before insert on seed_probe_raise for each row execute function seed_probe_raise_one_row()",
+			},
+			rows:    map[string]int{"seed_probe_raise": 0},
+			refusal: []string{"seed_probe_raise takes one row (SQLSTATE " + pgerrcode.RaiseException + ")"},
+		},
+		{
+			reason: "a trigger that raises a check violation", table: "seed_probe_raise_check",
+			statements: []string{
+				"create table seed_probe_raise_check (n integer not null)",
+				`create function seed_probe_raise_check_one_row() returns trigger language plpgsql as $$
+				begin
+					if exists (select from seed_probe_raise_check) then
+						raise exception 'seed_probe_raise_check takes one row' using errcode = 'check_violation';
+					end if;
+					return new;
+				end
+				$$`,
+				"create trigger seed_probe_raise_check_one_row before insert on seed_probe_raise_check for each row execute function seed_probe_raise_check_one_row()",
+			},
+			rows:    map[string]int{"seed_probe_raise_check": 0},
+			refusal: []string{"seed_probe_raise_check takes one row (SQLSTATE " + pgerrcode.CheckViolation + ")"},
+		},
+		{
+			reason: "a trigger's insert that another table's key refuses", table: "seed_probe_other_b_source",
+			statements: []string{
+				"create table seed_probe_other_a_target (id integer primary key)",
+				"create table seed_probe_other_b_source (n integer not null)",
+				`create function seed_probe_other_b_source_fills_a() returns trigger language plpgsql as $$
+				begin
+					insert into seed_probe_other_a_target (id) values (1);
+					return new;
+				end
+				$$`,
+				"create trigger seed_probe_other_b_source_fills_a after insert on seed_probe_other_b_source for each row execute function seed_probe_other_b_source_fills_a()",
+			},
+			rows:    map[string]int{"seed_probe_other_b_source": 0, "seed_probe_other_a_target": 2},
+			refusal: []string{"(SQLSTATE " + pgerrcode.UniqueViolation + ")", "the constraint is seed_probe_other_a_target_pkey"},
+		},
+		{
+			reason: "a trigger's insert that the key of a table of its name in another schema refuses", table: "seed_probe_twin",
+			statements: []string{
+				"create schema seed_probe_twin_other",
+				"create table seed_probe_twin_other.seed_probe_twin (id integer primary key)",
+				"create table seed_probe_twin (n integer not null)",
+				`create function seed_probe_twin_fills_other() returns trigger language plpgsql as $$
+				begin
+					insert into seed_probe_twin_other.seed_probe_twin (id) values (1);
+					return new;
+				end
+				$$`,
+				"create trigger seed_probe_twin_fills_other after insert on seed_probe_twin for each row execute function seed_probe_twin_fills_other()",
+			},
+			rows:    map[string]int{"seed_probe_twin": 0, "seed_probe_twin_other.seed_probe_twin": 2},
+			refusal: []string{"(SQLSTATE " + pgerrcode.UniqueViolation + ")", "the constraint is seed_probe_twin_pkey"},
+		},
+	} {
+		t.Run("a second row refused by "+refused.reason+" fails the table", func(t *testing.T) {
+			t.Parallel()
+			store, lines, seeded := seedProbe(t, refused.statements...)
+			requireSeedError(t, seeded, append([]string{refused.table + " holds no row after the seed: " + refused.table + " refuses the seed in its row 2: "},
+				refused.refusal...)...)
+			requireSeedRows(t, store, refused.rows)
+			requireSeedLine(t, lines, "seed: "+refused.table+" refuses the seed in its row 2: ")
+			requireNoSeedLine(t, lines, refused.table+" drops")
+		})
+	}
+
+	t.Run("a trigger's raise that names its own table but no constraint is not dropped", func(t *testing.T) {
+		t.Parallel()
+		store, lines, seeded := seedProbe(t,
+			"create table seed_probe_named_raise (n integer not null)",
+			`create function seed_probe_named_raise_one_row() returns trigger language plpgsql as $$
+			begin
+				if exists (select from seed_probe_named_raise) then
+					raise exception 'seed_probe_named_raise takes one row'
+						using errcode = 'unique_violation', schema = TG_TABLE_SCHEMA, table = TG_TABLE_NAME;
+				end if;
+				return new;
+			end
+			$$`,
+			"create trigger seed_probe_named_raise_one_row before insert on seed_probe_named_raise for each row execute function seed_probe_named_raise_one_row()")
+		requireSeedError(t, seeded, "seed_probe_named_raise holds no row after the seed: seed_probe_named_raise refuses the seed in its row 2: ",
+			"seed_probe_named_raise takes one row (SQLSTATE "+pgerrcode.UniqueViolation+")")
+		requireSeedRows(t, store, map[string]int{"seed_probe_named_raise": 0})
+		requireNoSeedLine(t, lines, "seed_probe_named_raise drops")
+	})
+
+	t.Run("a deferred constraint trigger's refusal is not dropped", func(t *testing.T) {
+		t.Parallel()
+		store, lines, seeded := seedProbe(t,
+			"create table seed_probe_deferred (n integer not null)",
+			`create function seed_probe_deferred_one_row() returns trigger language plpgsql as $$
+			begin
+				if (select count(*) from seed_probe_deferred) > 1 then
+					raise exception 'seed_probe_deferred takes one row' using errcode = 'unique_violation';
+				end if;
+				return null;
+			end
+			$$`,
+			"create constraint trigger seed_probe_deferred_one_row after insert on seed_probe_deferred deferrable initially deferred for each row execute function seed_probe_deferred_one_row()")
+		requireSeedError(t, seeded, "seed_probe_deferred holds no row after the seed: seed_probe_deferred refuses the seed at its commit", "(SQLSTATE "+pgerrcode.UniqueViolation+")")
+		requireSeedRows(t, store, map[string]int{"seed_probe_deferred": 0})
+		requireNoSeedLine(t, lines, "seed_probe_deferred drops")
+	})
+
+	t.Run("an empty table with a column of a type the seed does not know still fails", func(t *testing.T) {
+		t.Parallel()
+		store, lines, seeded := seedProbe(t, "create table seed_probe_unknown (at point not null)")
+		requireSeedError(t, seeded, "seed_probe_unknown holds no row after the seed: seed_probe_unknown refuses the seed in its row 1: ",
+			"seed_probe_unknown.at is of type point")
+		requireSeedRows(t, store, map[string]int{"seed_probe_unknown": 0})
+		requireSeedLine(t, lines, "seed: seed_probe_unknown refuses the seed in its row 1: ", "of type point")
+	})
+
+	t.Run("a trigger's table and the parent it needs are written before the table its trigger fills", func(t *testing.T) {
+		t.Parallel()
+		store, lines, seeded := seedProbe(t,
+			"create table seed_probe_order_a_filled (n integer not null)",
+			"create table seed_probe_order_b_parent (id integer primary key)",
+			"create table seed_probe_order_c_source (parent_id integer not null references seed_probe_order_b_parent (id))",
+			`create function seed_probe_order_c_source_fills_a() returns trigger language plpgsql as $$
+			begin
+				insert into seed_probe_order_a_filled (n) values (new.parent_id);
+				return new;
+			end
+			$$`,
+			"create trigger seed_probe_order_c_source_fills_a after insert on seed_probe_order_c_source for each row execute function seed_probe_order_c_source_fills_a()")
+		if seeded != nil {
+			t.Errorf("the seed refuses: %v", seeded)
+		}
+		requireSeedRows(t, store, map[string]int{"seed_probe_order_a_filled": 2, "seed_probe_order_b_parent": 2, "seed_probe_order_c_source": 2})
+		requireSeedLine(t, lines, "seed: seed_probe_order_a_filled already holds 2 row(s)")
+	})
+
+	t.Run("a filled table's internal foreign-key trigger does not move it first", func(t *testing.T) {
+		t.Parallel()
+		store, _, seeded := seedProbe(t,
+			"create table seed_probe_it_a_parent (id integer primary key)",
+			"create table seed_probe_it_b_filled (parent_id integer not null references seed_probe_it_a_parent (id))",
+			"create table seed_probe_it_c_source (parent_id integer not null references seed_probe_it_a_parent (id))",
+			`create function seed_probe_it_c_source_fills_b() returns trigger language plpgsql as $$
+			begin
+				insert into seed_probe_it_b_filled (parent_id) values (new.parent_id);
+				return new;
+			end
+			$$`,
+			"create trigger seed_probe_it_c_source_fills_b after insert on seed_probe_it_c_source for each row execute function seed_probe_it_c_source_fills_b()")
+		if seeded != nil {
+			t.Errorf("the seed refuses: %v", seeded)
+		}
+		requireSeedRows(t, store, map[string]int{"seed_probe_it_a_parent": 2, "seed_probe_it_b_filled": 2, "seed_probe_it_c_source": 2})
+	})
+
+	t.Run("a ready trigger's table is written before a table another trigger's table needs", func(t *testing.T) {
+		t.Parallel()
+		store, lines, seeded := seedProbe(t,
+			"create table seed_probe_tier_a_filled (id integer primary key)",
+			"create table seed_probe_tier_b_source (n integer not null)",
+			`create function seed_probe_tier_b_source_fills_a() returns trigger language plpgsql as $$
+			begin
+				insert into seed_probe_tier_a_filled (id) values (new.n + 10);
+				return new;
+			end
+			$$`,
+			"create trigger seed_probe_tier_b_source_fills_a after insert on seed_probe_tier_b_source for each row execute function seed_probe_tier_b_source_fills_a()",
+			"create table seed_probe_tier_c_child (filled_id integer not null references seed_probe_tier_a_filled (id))",
+			`create function seed_probe_tier_c_child_keep() returns trigger language plpgsql as $$
+			begin
+				return new;
+			end
+			$$`,
+			"create trigger seed_probe_tier_c_child_keep before insert on seed_probe_tier_c_child for each row execute function seed_probe_tier_c_child_keep()")
+		if seeded != nil {
+			t.Errorf("the seed refuses: %v", seeded)
+		}
+		requireSeedRows(t, store, map[string]int{"seed_probe_tier_a_filled": 2, "seed_probe_tier_b_source": 2, "seed_probe_tier_c_child": 2})
+		requireSeedLine(t, lines, "seed: seed_probe_tier_a_filled already holds 2 row(s)")
+	})
+
+	t.Run("a filled table's update trigger does not move it first", func(t *testing.T) {
+		t.Parallel()
+		store, lines, seeded := seedProbe(t,
+			"create table seed_probe_upd_a_filled (n integer not null)",
+			`create function seed_probe_upd_a_filled_keep() returns trigger language plpgsql as $$
+			begin
+				return new;
+			end
+			$$`,
+			"create trigger seed_probe_upd_a_filled_keep before update on seed_probe_upd_a_filled for each row execute function seed_probe_upd_a_filled_keep()",
+			"create table seed_probe_upd_b_source (n integer not null)",
+			`create function seed_probe_upd_b_source_fills_a() returns trigger language plpgsql as $$
+			begin
+				insert into seed_probe_upd_a_filled (n) values (new.n);
+				return new;
+			end
+			$$`,
+			"create trigger seed_probe_upd_b_source_fills_a after insert on seed_probe_upd_b_source for each row execute function seed_probe_upd_b_source_fills_a()")
+		if seeded != nil {
+			t.Errorf("the seed refuses: %v", seeded)
+		}
+		requireSeedRows(t, store, map[string]int{"seed_probe_upd_a_filled": 2, "seed_probe_upd_b_source": 2})
+		requireSeedLine(t, lines, "seed: seed_probe_upd_a_filled already holds 2 row(s)")
+	})
+
+	t.Run("a table refused when the seed reaches it and filled by a later table's trigger passes", func(t *testing.T) {
+		t.Parallel()
+		store, lines, seeded := seedProbe(t,
+			"create table seed_probe_late_a_filled (migration_xid xid8 not null)",
+			`create function seed_probe_late_a_filled_keep() returns trigger language plpgsql as $$
+			begin
+				return new;
+			end
+			$$`,
+			"create trigger seed_probe_late_a_filled_keep before insert on seed_probe_late_a_filled for each row execute function seed_probe_late_a_filled_keep()",
+			"create table seed_probe_late_b_source (n integer not null)",
+			`create function seed_probe_late_b_source_fills_a() returns trigger language plpgsql as $$
+			begin
+				insert into seed_probe_late_a_filled (migration_xid) values (pg_current_xact_id());
+				return new;
+			end
+			$$`,
+			"create trigger seed_probe_late_b_source_fills_a after insert on seed_probe_late_b_source for each row execute function seed_probe_late_b_source_fills_a()")
+		if seeded != nil {
+			t.Errorf("the seed refuses: %v", seeded)
+		}
+		requireSeedRows(t, store, map[string]int{"seed_probe_late_a_filled": 2, "seed_probe_late_b_source": 2})
+		requireSeedLine(t, lines, "seed: seed_probe_late_a_filled refuses the seed in its row 1: ", "of type xid8",
+			"judged on its rows once every table is written")
+	})
+}
+
 // The base the run's tree lands onto and the run's head agree in both orders over the seed's rows.
 // The base is DISPATCH_MIGRATION_BASE where a caller sets it, else the change base's migrations
 // that @dispatch_migrations_base holds (changeBaseMigrations). The head is DISPATCH_MIGRATION_HEAD
@@ -1364,6 +1793,296 @@ func changeBaseMigrations(t *testing.T) (fs.FS, string) {
 	}
 	dropCensusCompanions(files)
 	return files, "the change base's migrations in @dispatch_migrations_base"
+}
+
+// The divergent pair of the spec: the base creates t (n) and doubles n at a higher version, and
+// the head adds n + 1 at a lower one, over the seeded row n = 1. A deployed database doubles first
+// and leaves 3, a fresh one adds first and leaves 4. The comparison finds the one pair, and its
+// difference names both files, the table and both rows. The table is created empty and the row
+// is the seed's own, so a comparison that skipped the seed would find both orders empty.
+func TestTheApplyOrderTestFindsADivergentPair(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"0001_t.up.sql":      "create table t (n integer not null)",
+		"0003_double.up.sql": "update t set n = 2 * n",
+	}
+	result := compareApplyOrders(t, context.Background(), craftedSet(base),
+		craftedSet(base, map[string]string{"0002_increment.up.sql": "update t set n = n + 1"}),
+		seedStatements("insert into t (n) values (1)"), nil)
+	requirePairs(t, result, [2]string{"0002_increment.up.sql", "0003_double.up.sql"})
+	requireDifferenceNames(t, result, "0002_increment.up.sql", "0003_double.up.sql",
+		"t: row 1 of its rows in the order of their text is (3) in the deployed order and (4) in the fresh order")
+}
+
+// A commuting pair, n + 1 added below the base's n + 2, leaves 4 in both orders: the comparison
+// finds the one pair and no difference.
+func TestTheApplyOrderTestPassesACommutingPair(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"0001_t.up.sql":   "create table t (n integer not null)",
+		"0003_two.up.sql": "update t set n = n + 2",
+	}
+	result := compareApplyOrders(t, context.Background(), craftedSet(base),
+		craftedSet(base, map[string]string{"0002_one.up.sql": "update t set n = n + 1"}),
+		seedStatements("insert into t (n) values (1)"), nil)
+	requirePairs(t, result, [2]string{"0002_one.up.sql", "0003_two.up.sql"})
+	if result.difference != "" {
+		t.Errorf("the commuting pair differs in its two orders: %s", result.difference)
+	}
+}
+
+// What the runner records of each migration is left out: one order applied to two clones of one
+// seeded database records each migration at another time (applied_at), and PostgreSQL 18's pg_dump
+// with no --restrict-key draws another key for each dump, yet the comparison finds the two
+// databases equal. The control reads both differences, so the test shows the comparison leaves
+// them out rather than finding none to leave.
+func TestTheApplyOrderTestLeavesOutTheBookkeeping(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	set := craftedSet(map[string]string{
+		"0001_t.up.sql":   "create table t (n integer not null)",
+		"0002_one.up.sql": "update t set n = n + 1",
+	})
+	admin := adminDatabaseURL(t)
+	seeded := seededDatabase(t, ctx, migrationSubset(t, set, func(version int) bool { return version < 2 }),
+		seedStatements("insert into t (n) values (1)"))
+	first := openTemplateCopy(t, admin, seeded)
+	second := openTemplateCopy(t, admin, seeded)
+	for _, store := range []*Store{first, second} {
+		if err := store.migrate(ctx, set); err != nil {
+			t.Fatalf("apply the set: %v", err)
+		}
+	}
+
+	appliedAt := func(store *Store) time.Time {
+		var at time.Time
+		if err := store.Pool.QueryRow(ctx, "select applied_at from schema_migrations where version = 2").Scan(&at); err != nil {
+			t.Fatalf("read when 0002 was applied: %v", err)
+		}
+		return at
+	}
+	if one, other := appliedAt(first), appliedAt(second); one.Equal(other) {
+		t.Fatalf("both clones recorded 0002 at %s, so the test shows no applied_at left out", one)
+	}
+	program, err := exec.LookPath("pg_dump")
+	if err != nil {
+		testdb.SkipOutsideCI(t, "pg_dump is not on PATH, and this test dumps each schema with it: install PostgreSQL 18's client (postgresql-client-18)")
+	}
+	unrestricted := func(store *Store) string {
+		dump, err := exec.Command(program, "--schema-only", "--dbname="+store.Pool.Config().ConnString()).Output()
+		if err != nil {
+			t.Fatalf("pg_dump --schema-only with no --restrict-key: %v", err)
+		}
+		return string(dump)
+	}
+	if unrestricted(first) == unrestricted(second) {
+		t.Fatal("pg_dump with no --restrict-key wrote two equal dumps, so the test shows no restrict key left out")
+	}
+
+	if difference := applyOrderDifference(t, ctx, first, second, nil); difference != "" {
+		t.Errorf("one order applied twice differs: %s", difference)
+	}
+}
+
+// Each order's applied_checksum is held to the text that order applied, not to the other order's.
+// The head adds 0002 below the base's 0003 and holds a prose-only edit of 0003, a changed comment
+// with its replaces line naming the base's file, as the pre-merge check's statement rule allows: a
+// deployed database applied the base's text of 0003 and a fresh one applies the head's, so the two
+// record one identity and two applied checksums, each its own text's, and the comparison passes. A
+// wrong applied_checksum written into the clones of one order once they are migrated fails the
+// comparison, naming that order, the version, the file and both checksums, and not the other
+// order.
+func TestTheApplyOrderTestChecksEachAppliedChecksumAgainstItsOwnText(t *testing.T) {
+	t.Parallel()
+	const baseText = "-- Adds two to each n.\nupdate t set n = n + 2"
+	base := map[string]string{
+		"0001_t.up.sql":   "create table t (n integer not null)",
+		"0003_two.up.sql": baseText,
+	}
+	baseChecksum := pgmigrate.Checksum([]byte(baseText))
+	headText := "-- Adds two to each n, after 0002 has added one.\n-- replaces: 0003_two.up.sql sha256:" + baseChecksum + "\nupdate t set n = n + 2"
+	headChecksum := pgmigrate.Checksum([]byte(headText))
+	head := map[string]string{"0002_one.up.sql": "update t set n = n + 1", "0003_two.up.sql": headText}
+	compare := func(t *testing.T, hook afterApply) applyOrderResult {
+		t.Helper()
+		result := compareApplyOrders(t, context.Background(), craftedSet(base), craftedSet(base, head),
+			seedStatements("insert into t (n) values (1)"), hook)
+		requirePairs(t, result, [2]string{"0002_one.up.sql", "0003_two.up.sql"})
+		return result
+	}
+
+	t.Run("each order's own text passes", func(t *testing.T) {
+		t.Parallel()
+		recorded := map[string][]string{}
+		result := compare(t, func(ctx context.Context, order string, store *Store) error {
+			var checksum string
+			if err := store.Pool.QueryRow(ctx, "select applied_checksum from schema_migrations where version = 3").Scan(&checksum); err != nil {
+				return err
+			}
+			recorded[order] = append(recorded[order], checksum)
+			return nil
+		})
+		if want := (map[string][]string{"deployed": {baseChecksum, baseChecksum}, "fresh": {headChecksum}}); !maps.EqualFunc(recorded, want, slices.Equal) {
+			t.Errorf("the clones record the applied checksums %v for 0003, want the base's text's (%s) in the deployed order and the head's (%s) in the fresh one",
+				recorded, baseChecksum, headChecksum)
+		}
+		if result.difference != "" {
+			t.Errorf("the two orders of a prose-only edit differ: %s", result.difference)
+		}
+	})
+	wrong := strings.Repeat("0", 64)
+	for order, right := range map[string]string{"deployed": baseChecksum, "fresh": headChecksum} {
+		t.Run("a wrong applied_checksum in the "+order+" order fails", func(t *testing.T) {
+			t.Parallel()
+			result := compare(t, func(ctx context.Context, applied string, store *Store) error {
+				if applied != order {
+					return nil
+				}
+				_, err := store.Pool.Exec(ctx, "update schema_migrations set applied_checksum = $1 where version = 3", wrong)
+				return err
+			})
+			requireDifferenceNames(t, result, "the "+order+" order's clone",
+				"records version 3 with the applied_checksum "+wrong+", and the file it applied, 0003_two.up.sql, has the checksum "+right)
+			for other := range map[string]bool{"deployed": true, "fresh": true} {
+				if other != order && strings.Contains(result.difference, "the "+other+" order's clone") {
+					t.Errorf("the difference names the %s order, whose applied checksums are its texts':\n%s", other, result.difference)
+				}
+			}
+		})
+	}
+}
+
+// A column a migration fills with now() differs between two runs of one order, so the comparison
+// reads it on whether it is null: the head adds n + 1 below the base's added column
+// seen_at timestamptz not null default now(), both orders leave n = 2 and a seen_at that is set,
+// and the comparison logs t.seen_at as run-varying and finds no difference.
+func TestTheApplyOrderTestPassesACommutingRunVaryingPair(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"0001_t.up.sql":       "create table t (n integer not null)",
+		"0003_seen_at.up.sql": "alter table t add column seen_at timestamptz not null default now()",
+	}
+	result := compareApplyOrders(t, context.Background(), craftedSet(base),
+		craftedSet(base, map[string]string{"0002_one.up.sql": "update t set n = n + 1"}),
+		seedStatements("insert into t (n) values (1)"), nil)
+	requirePairs(t, result, [2]string{"0002_one.up.sql", "0003_seen_at.up.sql"})
+	if want := (runVaryingColumns{"t": {"seen_at": true}}); !maps.EqualFunc(result.varying, want, maps.Equal) {
+		t.Errorf("the run-varying columns are %v, want %v", result.varying, want)
+	}
+	if result.difference != "" {
+		t.Errorf("the commuting pair differs in its two orders: %s", result.difference)
+	}
+}
+
+// A run-varying column is still compared on whether each value is null. Over the rows n = 1 and
+// n = 2 with a null seen_at, the head adds `set n = 3 where n = 1` below the base's
+// `set seen_at = now() where n = 1`: the deployed order sets seen_at on the row that becomes 3,
+// the fresh order on no row. t.seen_at is run-varying, and the difference names both files, the
+// table and the row 3, set in the deployed order and null in the fresh one.
+func TestTheApplyOrderTestComparesARunVaryingColumnOnNull(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"0001_t.up.sql":       "create table t (n integer, seen_at timestamptz)",
+		"0003_seen_at.up.sql": "update t set seen_at = now() where n = 1",
+	}
+	result := compareApplyOrders(t, context.Background(), craftedSet(base),
+		craftedSet(base, map[string]string{"0002_three.up.sql": "update t set n = 3 where n = 1"}),
+		seedStatements("insert into t (n, seen_at) values (1, null), (2, null)"), nil)
+	requirePairs(t, result, [2]string{"0002_three.up.sql", "0003_seen_at.up.sql"})
+	if want := (runVaryingColumns{"t": {"seen_at": true}}); !maps.EqualFunc(result.varying, want, maps.Equal) {
+		t.Errorf("the run-varying columns are %v, want %v", result.varying, want)
+	}
+	requireDifferenceNames(t, result, "0002_three.up.sql", "0003_seen_at.up.sql",
+		"t: row 2 of its rows in the order of their text is (3,f) in the deployed order and (3,t) in the fresh order")
+}
+
+// The pairs come from the base, not from the migrations merged since the pull request's
+// divergence point. A branch that adds 20261130120828_issues_due_date can diverge from main after
+// 20261201075933_graph_supertags_plan_role merged: no migration merges after it diverges, yet
+// every deployed database applied the later version first. Here the base is that divergence
+// point, and the comparison finds the pair.
+func TestTheApplyOrderTestFindsAPairTheDivergencePointAlreadyHeld(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"20261120000000_issues.up.sql":                    "create table issues (key text primary key)",
+		"20261201075933_graph_supertags_plan_role.up.sql": "create table supertags (role text not null)",
+	}
+	result := compareApplyOrders(t, context.Background(), craftedSet(base),
+		craftedSet(base, map[string]string{"20261130120828_issues_due_date.up.sql": "alter table issues add column due_date date"}),
+		seedStatements("insert into issues (key) values ('CORE-1')"), nil)
+	requirePairs(t, result, [2]string{"20261130120828_issues_due_date.up.sql", "20261201075933_graph_supertags_plan_role.up.sql"})
+	if result.difference != "" {
+		t.Errorf("the pair differs in its two orders: %s", result.difference)
+	}
+}
+
+// A pair whose orders leave the same rows and different schemas fails on the schema: the head
+// sets t.c's default to 1 below the base's default 2, so a deployed database ends with 1 and a
+// fresh one with 2, while the seeded row keeps its c. A comparison of the rows alone passes this
+// pair; the difference names each side's line of the dump.
+func TestTheApplyOrderTestFindsAPairWhoseOrdersLeaveDifferentSchemas(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"0001_t.up.sql":         "create table t (c integer)",
+		"0003_default_2.up.sql": "alter table t alter column c set default 2",
+	}
+	result := compareApplyOrders(t, context.Background(), craftedSet(base),
+		craftedSet(base, map[string]string{"0002_default_1.up.sql": "alter table t alter column c set default 1"}),
+		seedStatements("insert into t (c) values (0)"), nil)
+	requirePairs(t, result, [2]string{"0002_default_1.up.sql", "0003_default_2.up.sql"})
+	requireDifferenceNames(t, result, "0002_default_1.up.sql", "0003_default_2.up.sql",
+		"\n-    c integer DEFAULT 1\n", "\n+    c integer DEFAULT 2\n")
+}
+
+// Where the head adds two migrations, the pair-by-pair search names the pair that diverges and
+// not the one that commutes: 0002 adds to u, a table of its own, and 0003 adds to t below the
+// base's 0004, which doubles t. Both pairs are found, and the difference names 0003 and 0004
+// alone.
+func TestTheApplyOrderTestNamesTheDivergentPairAmongTwo(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"0001_t.up.sql":      "create table t (n integer not null); create table u (m integer not null)",
+		"0004_double.up.sql": "update t set n = 2 * n",
+	}
+	result := compareApplyOrders(t, context.Background(), craftedSet(base),
+		craftedSet(base, map[string]string{
+			"0002_u.up.sql":         "update u set m = m + 1",
+			"0003_increment.up.sql": "update t set n = n + 1",
+		}),
+		seedStatements("insert into t (n) values (1)", "insert into u (m) values (1)"), nil)
+	requirePairs(t, result, [2]string{"0002_u.up.sql", "0004_double.up.sql"}, [2]string{"0003_increment.up.sql", "0004_double.up.sql"})
+	requireDifferenceNames(t, result, "the pair 0003_increment.up.sql and 0004_double.up.sql",
+		"t: row 1 of its rows in the order of their text is (3) in the deployed order and (4) in the fresh order")
+	if strings.Contains(result.difference, "0002_u.up.sql") {
+		t.Errorf("the difference names 0002_u.up.sql, which commutes:\n%s", result.difference)
+	}
+}
+
+// The real path, at a head that adds no migration: the base is the set this binary embeds without
+// 20261125163551_asks_node_index (its up and down files), as a branch that added that migration
+// before every later one merged would see it, and the head is the whole set.
+// The pairs are that migration and every later one,
+// and the comparison runs over the seed of the real prefix's tables, a non-transactional index in
+// the runner, and the dumps and digests of every real table, and finds both orders equal.
+// Both sides leave out the set's baselines (pgmigrate.WithoutBaselines): its subject is one pair of
+// ordinary files, and a base that lacks a file a baseline covers is a set Load refuses, while a
+// baseline in the head alone would be one more added migration, paired with every file above it.
+func TestTheApplyOrderTestAgreesOnARealPairOfTheSet(t *testing.T) {
+	t.Parallel()
+	const added, addedVersion = "20261125163551_asks_node_index.up.sql", 20261125163551
+	set := pgmigrate.WithoutBaselines(migrationFiles, "migrations")
+	base := migrationSubset(t, set, func(version int) bool { return version != addedVersion })
+	result := compareApplyOrders(t, context.Background(), base, set, seedEveryTable(t.Logf), nil)
+	var want [][2]string
+	for _, migration := range shippedMigrations(t) {
+		if migration.Version > addedVersion && migration.Baseline == nil {
+			want = append(want, [2]string{added, migration.Name})
+		}
+	}
+	requirePairs(t, result, want...)
+	if result.difference != "" {
+		t.Error(result.difference)
+	}
 }
 
 // An empty prefix and a head that adds a baseline: the base holds 0002_t and 0003_u, and the head

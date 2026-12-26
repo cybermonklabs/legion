@@ -23,8 +23,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
+// warmRepo is the repository of the tests' issues, whose warm pool the tests configure.
 var warmRepo = ghrepo.MustParse("sjawhar/legion-smoke")
 
+// withWarmPool is a microVM project whose virtual block names warmRepo, with a warm pool of size.
 func withWarmPool(size int) rigOption {
 	return withOptions(func(o *Options) {
 		o.Sandbox = virtualSandbox(&Virtual{
@@ -34,12 +36,15 @@ func withWarmPool(size int) rigOption {
 	})
 }
 
+// newWarmRig is a rig of a warm pool of size, whose cluster holds the git cache's CA.
 func newWarmRig(t *testing.T, size int, options ...rigOption) *rig {
 	t.Helper()
 	ca := gitCacheClient(map[string]string{gitCacheCAKey: string(newGitCacheCA(t))})
 	return newRig(t, []k8sruntime.Object{ca}, append([]rigOption{withWarmPool(size)}, options...)...)
 }
 
+// awaitReadyGuests waits until at least n warm pods of warmRepo an issue may adopt (readyGuests)
+// are there, none of uid not, and answers them.
 func (g *rig) awaitReadyGuests(n int, not ...types.UID) []*sandbox {
 	g.t.Helper()
 	var ready []*sandbox
@@ -71,6 +76,10 @@ func TestAnAdoptedPodsStartNamesTheOwnersItReceives(t *testing.T) {
 	}
 }
 
+// A new issue of a repository with a warm pool takes a ready warm pod rather than making a pod of
+// its own, and the pool makes another in its place at once, before its next timed pass. The
+// adopted warm pod's Sandbox carries the issue's label and its tree, and keeps the pool's
+// marker. The control: the issue's own Sandbox is never made.
 func TestPoolRefillsAfterAdoption(t *testing.T) {
 	t.Parallel()
 	g := newWarmRig(t, 1)
@@ -109,6 +118,10 @@ func TestPoolRefillsAfterAdoption(t *testing.T) {
 	}
 }
 
+// A warm pod that a make which did not finish left Suspended (its pool Secret or its start failed
+// after the create) is deleted by the next pass of the pool, which makes a ready one in its place,
+// so one failure does not shrink the pool for good. The red run is the pass before this rule, which
+// counted the Suspended pod as held and made none.
 func TestPoolReplacesAWarmPodLeftSuspended(t *testing.T) {
 	t.Parallel()
 	g := newWarmRig(t, 1)
@@ -128,6 +141,12 @@ func TestPoolReplacesAWarmPodLeftSuspended(t *testing.T) {
 	})
 }
 
+// The first launch into an adopted warm pod writes the gateway-class mark that the issue's record
+// asks for onto the warm pod's template, which Agent Sandbox copies onto the running pod: a warm
+// pod is built before any issue's record is read, at counter 0 and no label. The write is a patch
+// of the template's metadata alone, which names no issue label. The control is the warm pod's
+// template before the adoption, which carries counter 0 and no label, so what the test reads
+// afterwards is the adoption's write.
 func TestAdoptionWritesTheIssuesGatewayClassMark(t *testing.T) {
 	t.Parallel()
 	g := newWarmRig(t, 1)
@@ -153,6 +172,10 @@ func TestAdoptionWritesTheIssuesGatewayClassMark(t *testing.T) {
 	}
 }
 
+// The daemon labels the warm pod for its issue, its Sandbox (metadata and pod template) and then
+// its pod, and only after the API server has accepted both does it send the pod's launcher the
+// adoption with the issue's secrets. The order is read off the one sequence of requests the rig's
+// fakes saw, into which the fake pool launcher writes each launcher_adopt it reads.
 func TestAdoptionLabelsBeforeLauncherAdopt(t *testing.T) {
 	t.Parallel()
 	g := newWarmRig(t, 1)
@@ -175,6 +198,10 @@ func TestAdoptionLabelsBeforeLauncherAdopt(t *testing.T) {
 	}
 }
 
+// adoptionSecretsHeld fails unless every secret of frame is what a Secret the Sandbox s owns
+// holds: the store-token files its provisioning Secret's, and each role's launcher token and gh
+// files that role's Secret's, each at the path the issue pod's projection would give it. It is the
+// check that a warm pod is given only its own issue's secrets.
 func adoptionSecretsHeld(g *rig, s *sandbox, frame shimwire.LauncherAdopt) error {
 	owned := func(name string) (*corev1.Secret, error) {
 		secret := g.secret(name)
@@ -218,6 +245,12 @@ func adoptionSecretsHeld(g *rig, s *sandbox, frame shimwire.LauncherAdopt) error
 	return nil
 }
 
+// Two issues of one repository each adopt a warm pod, and each pod's launcher is sent its own
+// issue's secrets alone: every adoption a warm pod's launcher reads names its issue and holds what
+// the Secrets of that warm pod's Sandbox hold, no launcher token of one reaches the other, and an
+// adoption of one warm pod's Secrets cannot be sent to the other's pod, whose pool launcher is
+// another connection. The control: the check refuses each warm pod's adoption measured against the
+// other's Secrets.
 func TestAdoptionWritesNoSecretToAnotherIssue(t *testing.T) {
 	t.Parallel()
 	g := newWarmRig(t, 2)
@@ -261,7 +294,7 @@ func TestAdoptionWritesNoSecretToAnotherIssue(t *testing.T) {
 	}
 }
 
-func TestAdoptedPodReleasesAsAnIssuePod(t *testing.T) {
+func TestAdoptedPodClosesAsAnIssuePod(t *testing.T) {
 	t.Parallel()
 	g := newWarmRig(t, 1)
 	first := g.awaitReadyGuests(1)[0]
@@ -269,9 +302,8 @@ func TestAdoptedPodReleasesAsAnIssuePod(t *testing.T) {
 	if name, held := g.r.IssueSandbox(testTree); !held || name != first.Name {
 		t.Fatalf("control: the issue's Sandbox is %q (%t), want the warm pod %s it adopted", name, held, first.Name)
 	}
-	released, err := g.r.ReleaseIssue(g.ctx, testTree, testTree, authorized, nil)
-	if err != nil || !released {
-		t.Fatalf("ReleaseIssue = %t, %v; want the adopted warm pod released", released, err)
+	if err := g.r.SuspendIssue(g.ctx, testTree, testTree, authorized); err != nil {
+		t.Fatalf("SuspendIssue = %v; want the adopted warm pod closed", err)
 	}
 	g.eventually("the adopted warm pod's Sandbox deleted", func() bool {
 		s := g.sandbox(first.Name)
@@ -280,13 +312,20 @@ func TestAdoptedPodReleasesAsAnIssuePod(t *testing.T) {
 	g.awaitReadyGuests(1, first.UID)
 	for _, guest := range g.r.storedGuests() {
 		if guest.UID == first.UID {
-			t.Errorf("the released warm pod %s returned to the pool", guest.Name)
+			t.Errorf("the closed warm pod %s returned to the pool", guest.Name)
 		}
 	}
 }
 
+// issueKeyShape is an issue key of the tests' project as the issue label's admission policy holds
+// the label value to it: LEGION-<number>, the number in Dispatch's form.
 var issueKeyShape = regexp.MustCompile(`^LEGION-[1-9][0-9]*$`)
 
+// daemonPodWriteAdmitted is the namespace's admission policy of the issue label
+// (legion-issue-label-pods) read for an update of a pod by its own project's daemon, from
+// old to updated: the pod runs as the daemon's own project's pod or controller account, its spec,
+// every other label, its annotations, finalizers and owner references are as they were, and the
+// issue label it carries, if any, is an issue key of the project.
 func daemonPodWriteAdmitted(old, updated *corev1.Pod, accounts []string) error {
 	switch {
 	case !slices.Contains(accounts, old.Spec.ServiceAccountName):
@@ -313,6 +352,9 @@ func daemonPodWriteAdmitted(old, updated *corev1.Pod, accounts []string) error {
 	return nil
 }
 
+// sandboxIssueLabelAdmitted is the same policy's rule for a Sandbox a daemon writes
+// (legion-issue-label-sandboxes): its issue label and its pod template's, where it holds one,
+// are issue keys of the project whose account the template runs as.
 func sandboxIssueLabelAdmitted(s *sandbox, accounts []string) error {
 	if !slices.Contains(accounts, s.Spec.PodTemplate.Spec.ServiceAccountName) {
 		return fmt.Errorf("the template runs as %q, no account of the daemon's project", s.Spec.PodTemplate.Spec.ServiceAccountName)
@@ -325,6 +367,8 @@ func sandboxIssueLabelAdmitted(s *sandbox, accounts []string) error {
 	return nil
 }
 
+// applyPodPatch is pod with the JSON patch body applied, as the API server applies a daemon's
+// patch of it.
 func applyPodPatch(t *testing.T, pod *corev1.Pod, body string) *corev1.Pod {
 	t.Helper()
 	patch, err := jsonpatch.DecodePatch([]byte(body))
@@ -346,6 +390,18 @@ func applyPodPatch(t *testing.T, pod *corev1.Pod, body string) *corev1.Pod {
 	return &updated
 }
 
+// Every write the daemon makes to an adopted warm pod's pod and Sandbox during its adoption is one
+// the namespace's admission policy of the issue label (agent-infra's
+// cluster-grants/legionissuelabel.go) admits from the project's daemon: the pod patch changes the
+// issue label alone, to an issue key of the project, on a pod of the project's account; each
+// Sandbox patch that names the issue label adds the issue's key on the Sandbox and its pod
+// template and touches nothing else; and every other Sandbox patch, the tree label's and the
+// gateway-class mark's, names no issue label and replaces no whole labels map, template metadata
+// or template, which could drop the label, so the policy's match condition, a change of the issue
+// label, does not select it. The issue's record asks for a mark, so the mark's patch is among
+// them. The check reads each patch body the daemon sent. The controls: the same pod patch with the
+// tree label added, and a Sandbox whose template carries another project's key, are each refused
+// by the check.
 func TestAdoptionPatchesChangeOnlyTheIssueLabel(t *testing.T) {
 	t.Parallel()
 	g := newWarmRig(t, 1)
@@ -425,6 +481,9 @@ func TestAdoptionPatchesChangeOnlyTheIssueLabel(t *testing.T) {
 	}
 }
 
+// storeTokenMountsOutsideVws are the mounts of the store-token volume in spec that neither the vws
+// sidecar makes nor sit under the roles directory, which role-init covers in every role's
+// namespace.
 func storeTokenMountsOutsideVws(spec corev1.PodSpec) []string {
 	var outside []string
 	for _, c := range slices.Concat(spec.InitContainers, spec.Containers) {
@@ -440,6 +499,14 @@ func storeTokenMountsOutsideVws(spec corev1.PodSpec) []string {
 	return outside
 }
 
+// A warm pod's store-token volume, a small memory volume, is mounted read-only in the vws sidecar
+// at the two directories its vwsd reads the git cache's token and CA from, and in the roles
+// container under the roles directory alone, where the launcher writes them and role-init hides
+// them from every role; the pod projects no issue's Secret at all, only its own pool token. The
+// adoption the daemon sends the launcher carries the token and the CA, at the names the sidecar
+// reads, from the issue's provisioning Secret. The control: the same pod with the volume mounted
+// in the roles container at the provisioning directory, outside the roles directory, is refused
+// by the check.
 func TestAdoptionWritesTheStoreTokenForVwsOnly(t *testing.T) {
 	t.Parallel()
 	g := newWarmRig(t, 1)
@@ -494,6 +561,9 @@ func TestAdoptionWritesTheStoreTokenForVwsOnly(t *testing.T) {
 	}
 }
 
+// A warm pod's name is `pool-<project>-<owner>-<name>-<8 hex>-<index>`, at most a DNS label's 63
+// characters: every project's daemon shares the namespace, and two repositories whose slugs
+// coincide (acme/widgets-x and acme-widgets/x) still name two warm pods.
 func TestWarmPodNames(t *testing.T) {
 	t.Parallel()
 	a, b := poolSandboxName("legion", ghrepo.MustParse("acme/widgets-x"), 0), poolSandboxName("legion", ghrepo.MustParse("acme-widgets/x"), 0)
@@ -506,6 +576,11 @@ func TestWarmPodNames(t *testing.T) {
 	}
 }
 
+// A pool launcher's hello, whose connection carries an issue's secrets at adoption, is accepted
+// only with the warm pod's own pool token, from the pod the warm pod's Sandbox owns now, and only
+// for a warm pod: a hello with another token, from another pod, or naming an issue's own Sandbox
+// with that Sandbox's role token is refused. The control is the warm pod's own hello, which is
+// accepted, so each refusal is the check's and not a resolver that refuses everything.
 func TestPoolHelloNeedsTheWarmPodsOwnToken(t *testing.T) {
 	t.Parallel()
 	g := newWarmRig(t, 1)

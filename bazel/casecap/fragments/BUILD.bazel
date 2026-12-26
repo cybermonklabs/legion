@@ -1,6 +1,7 @@
 # gazelle:ignore
 load("//bazel/go:defs.bzl", "all_files")
 
+# The cap files belong only to their public actions, not to source-tree readers.
 filegroup(
     name = "all_files",
     visibility = ["//visibility:public"],

@@ -14,12 +14,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
+// The refusals of a member's write.
 var (
 	ErrMemberKindInput = errors.New("a member is full or restricted")
 	ErrMemberNotFound  = errors.New("nobody has signed in with this email")
 	ErrMemberOwns      = errors.New("a restricted member owns no project and no group")
 )
 
+// ParseMemberKind reads a member kind as the member routes take it: full or restricted.
 func ParseMemberKind(value string) (model.MemberKind, error) {
 	kind := model.MemberKind(value)
 	if !slices.Contains(model.MemberKinds, kind) {
@@ -28,6 +30,8 @@ func ParseMemberKind(value string) (model.MemberKind, error) {
 	return kind, nil
 }
 
+// ListMembers answers one page of the people Dispatch holds, in email order: at most limit of them
+// after the first offset, and how many people it holds, both read in one statement.
 func ListMembers(ctx context.Context, q store.Queryer, limit, offset int) ([]model.Member, int, error) {
 	rows, err := q.Query(ctx, `
 		select page.email, page.member_kind, tally.total
@@ -58,6 +62,9 @@ func ListMembers(ctx context.Context, q store.Queryer, limit, offset int) ([]mod
 	return members, total, nil
 }
 
+// MemberOwns is the refusal of making a person restricted while they own projects or groups, which
+// only a full member owns (OwnerAllowed): those projects and groups, each sorted. It is
+// ErrMemberOwns (errors.Is).
 type MemberOwns struct {
 	Projects []string
 	Groups   []string
@@ -67,6 +74,9 @@ func (e *MemberOwns) Unwrap() error { return ErrMemberOwns }
 
 func (e *MemberOwns) Error() string { return e.Message(nil) }
 
+// Message is the refusal in words a caller reads, naming each project sees answers true for and
+// counting the rest, so it names no project the caller may not see; a nil sees names every one.
+// Groups are named in full: a group belongs to no project.
 func (e *MemberOwns) Message(sees func(project string) bool) string {
 	var owned []string
 	shown := slices.DeleteFunc(slices.Clone(e.Projects), func(key string) bool { return sees != nil && !sees(key) })
@@ -86,6 +96,22 @@ func (e *MemberOwns) Message(sees func(project string) bool) string {
 		": give each to another full member first"
 }
 
+// SetMemberKind makes the person email a full or a restricted member, and answers them as the
+// member routes do. A person no people row holds, one who has never signed in, is ErrMemberNotFound:
+// a person's first sign-in makes their row. A person who is that kind already is answered as they
+// are, and nothing is written.
+//
+// A change to restricted takes, in the lock order every access write takes (the comment above
+// LockGroupName), the person's machine-login approval lock, then the owner lock of each project
+// they see as a full member (lockProjectsSeenAsFull), then their people row. It is refused with a
+// *MemberOwns, writing nothing, while they own a project or a group, read after the row's lock so a
+// transfer to them that committed meanwhile is read (OwnerAllowed holds that row for share). Each
+// project they no longer see once restricted stays, on every session tied to them, a project it
+// reached (accessrule.RecordReachedProjects), and where they lost one, the revocation of their machine
+// logins is owed (store.RecordMachineLoginRevocation), as a removal from an access list owes it.
+// Every change announces itself (store.AnnounceAccessChange), so each open socket resolves what its
+// caller sees again. Its errors name the read or the write that failed and never the person
+// (TestNoAccessErrorNamesAPerson).
 func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.MemberKind) (model.Member, error) {
 	login, err := PersonPrincipal(email)
 	if err != nil {
@@ -153,6 +179,11 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 	return answer, nil
 }
 
+// lockProjectsSeenAsFull answers every project login sees as a full member
+// (accessrule.PersonSeesProjectSQL), the projects a change of their kind can take from them, each held
+// under its owner lock: it reads them, takes their locks (store.LockOwnersAndRead, in the order every
+// writer takes several), and reads again which of them the person sees once the locks are held, so
+// a change of a project's list or visibility that committed meanwhile is read.
 func lockProjectsSeenAsFull(ctx context.Context, tx pgx.Tx, login string) ([]string, error) {
 	seenSQL := `select p.key from projects p where coalesce(` + accessrule.PersonSeesProjectSQL("$1", "'full'", "p") + `, false)`
 	rows, err := tx.Query(ctx, seenSQL, login)

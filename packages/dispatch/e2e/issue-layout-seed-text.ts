@@ -289,6 +289,8 @@ export const PLAN_ORDER_TASKS = {
   third: "t3",
 } as const;
 
+/** The estimate `planOrderDocument` writes, in minutes, on each task the order places where it is
+ *  asked to (`sized`): one `size` attribute, a whole number of minutes (`30`), for each. */
 export const PLAN_ORDER_MINUTES = 30;
 
 export function planOrderDocument(

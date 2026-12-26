@@ -18,6 +18,7 @@ const counts = {
   done: 7657,
 } as const;
 
+// The status population matches the production measurement. Titles and handles are synthetic.
 test("an INFRA-sized Board first load", async ({ browser }, info) => {
   const mode = process.env.DISPATCH_BOARD_SCALE;
   test.skip(mode !== "before" && mode !== "after", "run with DISPATCH_BOARD_SCALE=before or after");

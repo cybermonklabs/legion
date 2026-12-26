@@ -39,6 +39,9 @@ const (
 	bob   = "bob@example.com"
 )
 
+// seeded is a reader's Inbox: two open asks waiting on alice and one waiting on bob, three of
+// alice's threads (unread, read and dismissed) and one agent conversation of hers holding an
+// unread reply.
 type seeded struct {
 	db                 *store.Store
 	handler            http.Handler
@@ -110,6 +113,8 @@ func aliceCredential(t *testing.T, projects ...string) []byte {
 	})
 }
 
+// Alice is listed on SECRET but does not own it. Her browser can see it; a token that lists only
+// CORE cannot.
 func makeSecretPrivate(t *testing.T, db *store.Store) {
 	t.Helper()
 	exec(t, db, `update projects set visibility = 'private', owner = $1 where key = 'SECRET'`, bob)
@@ -117,6 +122,9 @@ func makeSecretPrivate(t *testing.T, db *store.Store) {
 		values ('SECRET', 'person', $1, '{"kind":"user","id":"bob@example.com"}')`, alice)
 }
 
+// TestReadKeepsTheViewersProjects: a viewer that does not see project SECRET gets none of its
+// asks under waiting_on anyone or waiting_on the person they wait on, and none of the reader's
+// threads of it, while CORE's ask and thread stay; a viewer that sees every project gets them.
 func TestReadKeepsTheViewersProjects(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -160,6 +168,9 @@ func TestReadKeepsTheViewersProjects(t *testing.T) {
 			}
 		}
 	}
+	// An ask of SECRET that waits on the reader is in no count of a viewer that does not see
+	// SECRET, and in both shapes' counts of one that does: the counts alone and the list's counts
+	// are one number for each viewer (R23).
 	for _, test := range []struct {
 		name        string
 		credential  []byte
@@ -175,6 +186,11 @@ func TestReadKeepsTheViewersProjects(t *testing.T) {
 	}
 }
 
+// TestTheCountsAreTheListsCounts: for each viewer, state and waiting_on the fixtures cover, a
+// private project's ask and thread included, the counts alone (CountsOnly) answer the counts the
+// list answers beside its entries: the two shapes read the counts by different statements, and
+// the Inbox number is one number however it is read (R23). Each viewer's counts are also held to
+// what the seed wrote, so two shapes that both read nothing do not pass.
 func TestTheCountsAreTheListsCounts(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -193,6 +209,8 @@ func TestTheCountsAreTheListsCounts(t *testing.T) {
 		credential []byte
 		want       inbox.Counts
 	}{
+		// Two asks of CORE wait on alice; her unread CORE thread and her agent conversation are
+		// unread. SECRET adds one ask and one thread for a viewer that sees it.
 		{"a token that lists only CORE", aliceCredential(t, "CORE"),
 			inbox.Counts{AsksWaiting: 2, ThreadsUnread: 2, NeedsYou: 4, ByType: map[string]int{"question": 2, "thread": 2}}},
 		{"Alice's browser", credentialFor(t, model.BrowserActor(alice)),
@@ -234,6 +252,7 @@ func read(t *testing.T, pool *store.Pool, r inbox.Request) inbox.Page {
 	return page
 }
 
+// statements records the text of each statement a pool sends (a pgx.QueryTracer).
 type statements struct {
 	mu   sync.Mutex
 	sent []string
@@ -260,6 +279,13 @@ func (s *statements) count() int {
 	return len(s.sent)
 }
 
+// TestReadIsTwoStatementsOverOneSnapshot: with 499 asks and 2,002 threads, the list sends two
+// statements of the Inbox over one snapshot, with and without trees, in each of its two shapes,
+// each forced: where the importer holds its connection first (inbox.WithImportFirst), two
+// repeatable-read transactions, the second importing the snapshot the first exports, eight
+// statements in all; on a pool of one connection, which the exporter holds, the exporter's own
+// transaction reads both, five statements in all. The counts alone send the two counting
+// statements side by side and no transaction at all.
 func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -279,6 +305,8 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 		config.ConnConfig.Tracer = recorded
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 	}).Pool
+	// Each pool opens its connections on a read before the counted ones, so no connection's setup
+	// is counted as the read's.
 	for _, warm := range []struct {
 		ctx  context.Context
 		pool *store.Pool
@@ -332,6 +360,11 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 	}
 }
 
+// TestReadOnOneConnectionAnswersTheSharedPoolsPage reads the list on a pool of one connection,
+// which the exporter holds while the importer asks for a second: the ask half reads the thread
+// half itself on the exporter's transaction, and the page is the one the shared pool answers.
+// Before the importer could be dropped, the exporter's rollback ended its snapshot before the
+// import and the read failed with "invalid snapshot identifier".
 func TestReadOnOneConnectionAnswersTheSharedPoolsPage(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -348,6 +381,7 @@ func TestReadOnOneConnectionAnswersTheSharedPoolsPage(t *testing.T) {
 	}
 }
 
+// entryKeys names each of page's entries by its kind and the id of its row, in the page's order.
 func entryKeys(page inbox.Page) []string {
 	keys := make([]string, 0, len(page.Entries))
 	for _, entry := range page.Entries {
@@ -427,6 +461,8 @@ func TestReadCounts(t *testing.T) {
 	}
 }
 
+// TestCountReadJoinsNoEntryColumns: the counts alone are plain counts: neither half's statement
+// plans an entry, a table only an entry draws, or the thread and agent rows the entries rest on.
 func TestCountReadJoinsNoEntryColumns(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -461,6 +497,8 @@ func TestCountReadJoinsNoEntryColumns(t *testing.T) {
 	}
 }
 
+// TestReadClosedIssueAsk: an open ask on a closed issue is no ask row and in no ask count, and
+// its thread is a thread row for the reader, who wrote in it.
 func TestReadClosedIssueAsk(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -480,6 +518,9 @@ func TestReadClosedIssueAsk(t *testing.T) {
 	}
 }
 
+// TestReadKeepsAnsweredOutAndRepliedIn: an ask the reader answered leaves their asks, their ask
+// count and their Inbox's threads (R19); a thread of an ask waiting on someone else, which the
+// reader replied in and somebody wrote in after, is one of their thread rows (R4).
 func TestReadKeepsAnsweredOutAndRepliedIn(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -500,6 +541,8 @@ func TestReadKeepsAnsweredOutAndRepliedIn(t *testing.T) {
 	}
 }
 
+// TestReadFollowsAHandOn: an ask the reader hands on to bob leaves the reader's asks and is
+// bob's.
 func TestReadFollowsAHandOn(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -516,6 +559,8 @@ func TestReadFollowsAHandOn(t *testing.T) {
 	}
 }
 
+// TestReadPriorityRank: each ask row carries the highest-ranked live priority its issue advances,
+// its own or inherited from a parent, and none where it advances none.
 func TestReadPriorityRank(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -544,7 +589,7 @@ func TestReadPriorityRank(t *testing.T) {
 		t.Fatalf("%d ask rows, want %d", len(page.Asks), len(want))
 	}
 	for _, row := range page.Asks {
-		id, err := inbox.TextForTest(row.Row, -3)
+		id, err := inbox.TextForTest(row.Row, -4)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -558,6 +603,8 @@ func TestReadPriorityRank(t *testing.T) {
 	}
 }
 
+// TestReadApprovalGate: an approval request on a gated issue is an ask row of type approval, and
+// the statement reads its issue's gate: the issue's documents and the open request on them.
 func TestReadApprovalGate(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -588,6 +635,8 @@ func TestReadApprovalGate(t *testing.T) {
 	}
 }
 
+// TestReadAtACut: a read at a cut answers the asks open at the cut and their count, no thread and
+// no agent conversation, and names what it leaves out.
 func TestReadAtACut(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -595,6 +644,8 @@ func TestReadAtACut(t *testing.T) {
 	if err := s.db.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&at); err != nil {
 		t.Fatal(err)
 	}
+	// The answer and the new ask must come after the cut: wait for the database's clock, which
+	// stamps them, to read past it.
 	testwait.Until(t, "the database clock to read past the cut", func() (time.Time, bool) {
 		var now time.Time
 		if err := s.db.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&now); err != nil {
@@ -641,6 +692,8 @@ func TestReadAtACut(t *testing.T) {
 	if len(counted.Asks) != 0 || counted.Counts.AsksWaiting != 2 {
 		t.Fatalf("count at the cut: %d ask rows, %d waiting; want 0 rows and 2 waiting", len(counted.Asks), counted.Counts.AsksWaiting)
 	}
+	// Reuse the same credential and cut. Old ask rows are still there, but the project is
+	// private now and the token does not list it.
 	exec(t, s.db, `update projects set visibility = 'private', owner = $1 where key = 'CORE'`, alice)
 	for _, countsOnly := range []bool{false, true} {
 		r.CountsOnly = countsOnly
@@ -671,6 +724,7 @@ func holdsThread(page inbox.Page, id string) bool {
 	return false
 }
 
+// keyedBy says whether one of records holds want in its field at.
 func keyedBy(t *testing.T, records []inbox.Record, at int, want string) bool {
 	t.Helper()
 	for _, record := range records {
@@ -685,6 +739,8 @@ func keyedBy(t *testing.T, records []inbox.Record, at int, want string) bool {
 	return false
 }
 
+// serveDispatch is Dispatch's API on db, as a deployment registers it, for alice, bob and the
+// shared agent token.
 func serveDispatch(t *testing.T, db *store.Store) http.Handler {
 	t.Helper()
 	people := peoplestore.NewPgPeopleStore(db.Pool, auth.SingleSigningKey("inbox-tests"), nil)
@@ -718,6 +774,7 @@ func serveDispatch(t *testing.T, db *store.Store) http.Handler {
 
 var sessionActor = map[string]any{"kind": "session", "id": "session-0123456789abcdef"}
 
+// send serves one JSON request: as login, or from the shared agent token where login is empty.
 func send(t *testing.T, handler http.Handler, method, target string, body any, login string) *httptest.ResponseRecorder {
 	t.Helper()
 	data, err := json.Marshal(body)

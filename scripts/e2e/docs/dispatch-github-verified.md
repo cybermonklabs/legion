@@ -143,7 +143,7 @@ The steps, by check:
 
 - `c-snippet`
 
-  `go-store`, `go test -count=1 -v -timeout 300s -run 'GitHub|Refresh|Link|Migration|^TestEveryEnumerationCheckMatchesItsGoSet$|^TestEveryPredicateCheckAgreesWithItsGoCode$' -skip '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/`, which skips the one test its `Migration` also matches that `go-store-locale` runs on the same server;
+  `go-store`, `go test -count=1 -v -timeout 300s -run 'GitHub|Refresh|Link|Migration|^TestEveryCheckConstraintHasAKind$|^TestEveryEnumerationCheckMatchesItsGoSet$|^TestEveryPredicateCheckAgreesWithItsGoCode$' -skip '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/`, which skips the one test its `Migration` also matches that `go-store-locale` runs on the same server;
   `go-store-locale`, `go test -count=1 -v -run '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/`;
   `go-api-github`, `go test -count=1 -v -run GitHub ./internal/dispatch/api/`;
   `go-api-read-class`, `go test -count=1 -v -run 'EveryRead|ReadClass' ./internal/dispatch/api/`;

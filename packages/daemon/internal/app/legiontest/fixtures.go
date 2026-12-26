@@ -9,12 +9,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/registry"
 )
 
+// HookNaming is a `hooks:` block of one hook that reads its words from promptFile.
 func HookNaming(promptFile string) string {
 	return "hooks:\n  - name: stuck\n    on: work_back\n    every: 5\n    roles: [implementer]\n    prompt_file: " + promptFile + "\n"
 }
 
+// TLSTimeoutStamps is where no record of these tests keeps a stamp: a path with no directory,
+// which the record cannot make, so it records nothing (tlstimeout.Recorder.Record).
 const TLSTimeoutStamps = "/nonexistent/legion-test-names-no-tls-timeout-stamps"
 
+// LegionState points the registry at a directory of this test's own, so nothing here reads or
+// writes the box's real record of running legions.
 func LegionState(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
@@ -22,6 +27,8 @@ func LegionState(t *testing.T) string {
 	return registry.Path(nil, home)
 }
 
+// LegionConfig writes a configuration whose Postgres is deliberately unreachable: every test
+// here is about the claim on the team, which `start` settles before it opens a store.
 func LegionConfig(t *testing.T, project string, port int) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -34,6 +41,7 @@ func LegionConfig(t *testing.T, project string, port int) string {
 	return path
 }
 
+// AppendTo appends text to the file at path.
 func AppendTo(t *testing.T, path, text string) {
 	t.Helper()
 	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
@@ -49,6 +57,9 @@ func AppendTo(t *testing.T, path, text string) {
 	}
 }
 
+// KubernetesCheckKeys are the top-level keys of a kubernetes legion.yaml: the keys every pod needs,
+// without `state_dir`, without `projects` and without the `runtime` block, which is
+// KubernetesCheckRuntime and is written last so a caller's own four-space line extends it.
 const KubernetesCheckKeys = `project: DEMO
 postgres_dsn: postgres://127.0.0.1:1/legion
 bind: 10.0.0.5
@@ -64,6 +75,7 @@ github_apps:
   review: { app_id: "2", private_key_command: "exit 1" }
 `
 
+// KubernetesCheckRuntime is the `runtime.kubernetes` block those keys go with.
 const KubernetesCheckRuntime = `runtime:
   kubernetes:
     namespace: legion
@@ -76,6 +88,8 @@ const KubernetesCheckRuntime = `runtime:
     agent_secrets: {url: https://secrets.internal.example, token_file: /var/run/legion/agent-secrets-token/token, exchange_audience: legion-broker-exchange}
 `
 
+// CheckConfigKubeconfig is the kubeconfig that block names: the context it names, and a server
+// no check dials.
 const CheckConfigKubeconfig = `apiVersion: v1
 kind: Config
 clusters: [{name: example, cluster: {server: "https://192.0.2.20:6443"}}]
@@ -84,6 +98,10 @@ contexts: [{name: legion-daemon, context: {cluster: example, user: legion-daemon
 current-context: legion-daemon
 `
 
+// KubernetesCheckConfig is a kubernetes configuration `legion config check` passes: the
+// keys every pod needs (KubernetesCheckKeys, KubernetesCheckRuntime), a kubeconfig naming a
+// context the check never dials, and extra appended at the top level (a four-space-indented
+// line extends the runtime.kubernetes block, which comes last before it).
 func KubernetesCheckConfig(t *testing.T, extra string) string {
 	t.Helper()
 	dir := t.TempDir()

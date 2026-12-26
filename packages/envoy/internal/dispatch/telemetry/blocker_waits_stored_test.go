@@ -41,6 +41,9 @@ func changedBlockerRules(t *testing.T, store *telemetrytest.Store, view string, 
 	}
 }
 
+// The migration stores each first snapshot with its refresh's own query: each INSERT's query, from
+// its SELECT on, is the text of its refreshable view's query, so a read right after the migration
+// answers as a refresh would. Control: the comparison finds a query that differs by one character.
 func TestTheBlockerWaitsMigrationStoresItsFirstSnapshotsWithTheRefreshQueries(t *testing.T) {
 	t.Parallel()
 	text, err := telemetry.SchemaFiles.ReadFile("schema/" + blockerWaitsStoredMigration)
@@ -109,6 +112,15 @@ func storedBlockersStore(t *testing.T, fixture *timelineFixture) (store *telemet
 	}
 }
 
+// The stored waits answer as the live views of 20261222063651_versions_prompts_blockers do, made
+// again in the control database, over the blockers' fixture once a refresh has stored it: every row
+// and column of events.issue_blocker_waits and events.issue_blocker_waits_summary, the old rows less
+// the stored ones and the stored rows less the old ones, for each pattern and window below: an open
+// wait on an issue the store holds no event of (TL-14's on TL-12), a wait on a private project's
+// issue (TL-15's on PV-1), and waits that the windows' since and until cut. An open wait's hours
+// run to each view's own read, so they are compared to a tenth of a second. The controls: the
+// fixture holds an open wait, and a snapshot of rules that ignore the blocker's done differs from
+// the live views.
 func TestTheStoredBlockerWaitsEqualTheLiveViews(t *testing.T) {
 	store, differences := storedBlockersStore(t, versionsBlockersIssues(t))
 	for _, pattern := range []string{"TL-%", "TL-10", "TL-11", "TL-14", "TL-15", "TL-1%", "PV-%", "NONE-%"} {
@@ -139,6 +151,12 @@ func TestTheStoredBlockerWaitsEqualTheLiveViews(t *testing.T) {
 	restore()
 }
 
+// The stored edges answer as the live view of 20261222075634_prerequisite_edges does, made again in
+// the control database, over the edges' fixture once a refresh has stored it: every row and column
+// of events.issue_blocked_by_edges, both ways, for each filter below, the recorded pull request
+// waits among them. An edge written after the newest snapshot reaches the view at the next refresh,
+// not before. The controls: the fixture holds a recorded wait, and a snapshot of rules that read no
+// recorded wait differs from the live view.
 func TestTheStoredBlockedByEdgesEqualTheLiveView(t *testing.T) {
 	store, differences := storedBlockersStore(t, prerequisiteEdgesFixture(t))
 	for _, filter := range []string{"1", "project = 'TL'", "project = 'TL' AND issue_key = 'TL-41'", "project = 'TL' AND issue_key = 'TL-42'", "project = 'PV'"} {

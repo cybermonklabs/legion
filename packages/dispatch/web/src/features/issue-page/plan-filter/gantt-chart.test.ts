@@ -33,17 +33,32 @@ import {
   planOrder,
 } from "./plan-order";
 
+/**
+ * The Gantt chart's rows and layout (check v-gantt): rows made by the two
+ * adapters (`planTaskRows`, `issueRows`) and laid out by `planOrder` and `planChart`, with a fixed
+ * clock and the reader's zone America/Los_Angeles, and 12 ticks allowed unless a case says
+ * otherwise.
+ *
+ * A case written once for both adapters (`Sketch`) is drawn from issue rows, whose start and
+ * estimate the caller gives by key and whose end is the issue's close, and from plan tasks, whose
+ * start and end come from Legion's step records: a running record for a start with no end, and a
+ * passed merge record for an end. Both must draw the same shapes for the same times.
+ */
+
 const ZONE = "America/Los_Angeles";
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
+/** The clock of the cases on 2026-11-24: 19:00 UTC, 11:00 in Los Angeles. */
 const NOW = Date.parse("2026-11-24T19:00:00Z");
 
+/** `hhmm` on 2026-11-24 UTC as the server writes an instant. */
 function clock(hhmm: string): string {
   return `2026-11-24T${hhmm}:00Z`;
 }
 
+/** `hhmm` on 2026-11-24 UTC as the chart's times read here (`iso`). */
 function t(hhmm: string): string {
   return `2026-11-24T${hhmm}:00.000Z`;
 }
@@ -56,6 +71,8 @@ const PLAN_SLUG = "plan-md";
 const SPEC_DOCUMENT = artifact("artifact-spec", "spec", true);
 const PLAN_DOCUMENT = artifact("artifact-plan", PLAN_SLUG);
 
+/** The issue's read: its spec and its plan, the plan named as its plan document, open unless
+ *  `closedAt` is given. */
 function theIssue(closedAt: string | null = null): IssueDetails {
   return {
     ...issueDetails(),
@@ -65,6 +82,7 @@ function theIssue(closedAt: string | null = null): IssueDetails {
   };
 }
 
+/** One task as the Plan view builds it: its block node id, words and needs chips. */
 function task(blockId: string, extra: Partial<TreeNode> = {}): TreeNode {
   return node({
     id: blockNodeId(PLAN_SLUG, blockId),
@@ -74,6 +92,7 @@ function task(blockId: string, extra: Partial<TreeNode> = {}): TreeNode {
   });
 }
 
+/** The node id of the plan's task `blockId`, as a task's `needs` names it. */
 function taskId(blockId: string): string {
   return blockNodeId(PLAN_SLUG, blockId);
 }
@@ -88,6 +107,8 @@ function needs(...ids: string[]): NodeChip[] {
   }));
 }
 
+/** A plan blocks read with the sizes written on the blocks, not on tree nodes, each `size` item
+ *  of kind `minutes` as the server answers it: a JSON number of minutes. */
 function blocks(
   sizes: Readonly<Record<string, BlockAttributeValue["value"]>> = {}
 ): ArtifactBlock[] {
@@ -102,6 +123,8 @@ function blocks(
   }));
 }
 
+/** One step record of Legion's task `task`, as the steps read answers it, with the fixture's
+ *  fields where the chart reads none (`stepRecord`). */
 function record(
   task: string,
   kind: StepRecord["kind"],
@@ -122,28 +145,43 @@ function record(
   });
 }
 
+/** The issue's steps read, holding `tasks` in their order. */
 function steps(...tasks: StepTask[]): IssueSteps {
   return { issue: "CORE-1", tasks };
 }
 
+/**
+ * A steps read captured from production into `steps-fixtures/<key>.json` on 2026-11-30 with
+ * `dispatch api --path /api/v1/issues/<key>/steps`: INFRA-3863 (a step, a retro and a passed merge
+ * record, on an issue closed at 2026-11-30T10:35:09.317635Z, read with `dispatch api --path
+ * /api/v1/issues/INFRA-3863`), INFRA-5519 (a task `chart` still running, and a `default` that
+ * stopped), INFRA-4116 (one task, running) and INFRA-6646 (no task).
+ */
 function capturedSteps(key: string): IssueSteps {
   return JSON.parse(readFileSync(join(import.meta.dir, "steps-fixtures", `${key}.json`), "utf8"));
 }
 
+/** The Legion task `id` of a captured steps read. */
 function capturedTask(read: IssueSteps, id: string): StepTask {
   const found = read.tasks?.find((one) => one.task === id);
   if (found === undefined) throw new Error(`the read of ${read.issue} holds no task ${id}`);
   return found;
 }
 
+/** INFRA-3863's close, as `dispatch api --path /api/v1/issues/INFRA-3863` read it on 2026-11-30. */
 const INFRA_3863_CLOSED = "2026-11-30T10:35:09.317635Z";
 
+/** The clock of the cases over the reads captured on 2026-11-30: after each of them. */
 const CAPTURED_NOW = Date.parse("2026-11-30T14:00:00Z");
 
+/** One issue as an issue listing row gives it to `issueRows`: open and blocked by nothing, unless
+ *  `extra` says otherwise. */
 function issue(key: string, extra: Partial<GanttIssue> = {}): GanttIssue {
   return { blocked_by: [], closed_at: null, key, title: `Issue ${key}`, ...extra };
 }
 
+/** The chart over `rows` in `planOrder`'s order, at `NOW` in Los Angeles with 12 ticks allowed and
+ *  no due date, unless `options` says otherwise. */
 function chartOf(rows: readonly GanttRow[], options: Partial<GanttOptions> = {}): GanttLayout {
   return planChart(planOrder(rows), {
     due: undefined,
@@ -156,6 +194,8 @@ function chartOf(rows: readonly GanttRow[], options: Partial<GanttOptions> = {})
 
 type Times = readonly [string, string];
 
+/** What the chart draws of one row: each shape from and to, its known end and why it draws no
+ *  planned bar. */
 interface Drawn {
   readonly actual?: Times;
   readonly end?: string;
@@ -168,6 +208,7 @@ function times(span: GanttSpan | undefined): Times | undefined {
   return span === undefined ? undefined : [iso(span.from), iso(span.to)];
 }
 
+/** Each row's label by its key, cycles' rows among them. */
 function labelsOf(layout: GanttLayout): ReadonlyMap<string, string> {
   return new Map(
     layout.rows.flatMap((line) =>
@@ -179,11 +220,13 @@ function labelsOf(layout: GanttLayout): ReadonlyMap<string, string> {
   );
 }
 
+/** A reason by the label of the row waited on, else by its kind. */
 function reasonWords(reason: GanttReason, labels: ReadonlyMap<string, string>): string {
   if (reason.kind === "waits") return `waits on ${labels.get(reason.key) ?? reason.key}`;
   return reason.kind;
 }
 
+/** What the chart draws of each row that is no cycle, by the row's label. */
 function drawing(layout: GanttLayout): Record<string, Drawn> {
   const labels = labelsOf(layout);
   const drawn: Record<string, Drawn> = {};
@@ -200,6 +243,7 @@ function drawing(layout: GanttLayout): Record<string, Drawn> {
   return drawn;
 }
 
+/** Each arrow the chart draws, by the labels of its two rows. */
 function links(layout: GanttLayout) {
   const labels = labelsOf(layout);
   return layout.arrows.map((arrow) => ({
@@ -209,12 +253,15 @@ function links(layout: GanttLayout) {
   }));
 }
 
+/** What the chart lists, in order: each row by its label, each cycle by its rows' labels. */
 function order(layout: GanttLayout): string[] {
   return layout.rows.map((line) =>
     line.kind === "row" ? line.row.label : `cycle ${line.rows.map((row) => row.label).join(" ")}`
   );
 }
 
+/** One row of a case written once for both adapters: its label, its estimate in minutes, its
+ *  actual start and end as `hhmm` on 2026-11-24 UTC, and the labels of the rows it is blocked by. */
 interface Sketch {
   readonly blockedBy?: readonly string[];
   readonly end?: string;
@@ -226,6 +273,8 @@ interface Sketch {
 const issueKey = (label: string): string => `CORE-${label}`;
 const blockOf = (label: string): string => label.toLowerCase();
 
+/** The sketch's rows as `issueRows` makes them: each an issue titled by its label, its close its
+ *  end, and its start and estimate given by key. */
 function asIssues(sketches: readonly Sketch[]): readonly GanttRow[] {
   return issueRows(
     sketches.map((one) => ({
@@ -246,6 +295,10 @@ function asIssues(sketches: readonly Sketch[]): readonly GanttRow[] {
   );
 }
 
+/** The sketch's rows as `planTaskRows` makes them: each a task of the open issue's plan whose
+ *  words are its label and whose size is its estimate, each with a Legion task of its own block id
+ *  where it has times: a running step record from its start, or a passed merge record that ends
+ *  at its end. */
 function asTasks(sketches: readonly Sketch[]): readonly GanttRow[] {
   return planTaskRows({
     blocks: blocks(
@@ -291,10 +344,13 @@ function asTasks(sketches: readonly Sketch[]): readonly GanttRow[] {
   });
 }
 
+/** The chart of a case written once, drawn from each adapter's rows. */
 function bothCharts(sketches: readonly Sketch[]): readonly GanttLayout[] {
   return [chartOf(asIssues(sketches)), chartOf(asTasks(sketches))];
 }
 
+// R1: each adapter's rows carry the key, the label, the estimate, the actual times and the
+// dependencies: an issue's `blocked_by` keys, and the tasks a plan task needs.
 test("rows of both adapters carry their key, label, estimate, times and dependencies", () => {
   expect(
     issueRows(
@@ -347,6 +403,8 @@ test("rows of both adapters carry their key, label, estimate, times and dependen
   ]);
 });
 
+// The blocks read gives a `minutes` item as a JSON number. A string, as an older server gave the
+// size, is no estimate.
 test("plan task blocks whose size item, of kind minutes, reads 45, 120, 90, the string 45m and the string 90, and one with no size", () => {
   const rows = planTaskRows({
     blocks: blocks({ a: 45, b: 120, c: 90, d: "45m", e: "90" }),
@@ -371,6 +429,9 @@ test("plan task blocks whose size item, of kind minutes, reads 45, 120, 90, the 
   }
 });
 
+// Check size: the `size` items of `GET /api/v1/artifacts/{id}/blocks` as `main`'s server answers
+// them (`model.BlockAttributeValue`'s MarshalJSON writes a `minutes` value as a JSON number), for
+// a plan written with the sizes 45m, 2h and 1h30m and a fourth task with none.
 test("the size items the blocks read answers for sizes written 45m, 2h and 1h30m, and a task with none", () => {
   const answered: ArtifactBlock[] = [
     { id: "t1", attributes: [{ name: "size", value: 45, kind: "minutes" }] },
@@ -394,6 +455,8 @@ test("the size items the blocks read answers for sizes written 45m, 2h and 1h30m
   expect(rows.map((row) => row.estimate)).toEqual([45, 120, 90, undefined]);
 });
 
+// The server stores sizes of 0 and above 10,000 minutes, up to the largest safe integer, which the
+// chart draws as no estimate.
 test("plan task blocks whose size item reads 0, 10001 and 9007199254740991", () => {
   const rows = planTaskRows({
     blocks: blocks({ a: 0, b: 10_001, c: Number.MAX_SAFE_INTEGER }),
@@ -431,6 +494,8 @@ test("an estimate is a whole number of minutes from 1 to 10,000, as the blocks r
   expect(estimateWords(10_000)).toBe("166h40m");
 });
 
+// R1: an adapter is a function of its input alone, so the clock, moved a minute between the two
+// calls, changes nothing it answers.
 test("each adapter given the same input twice answers equal rows", () => {
   const sketch: readonly Sketch[] = [
     { estimate: 60, label: "Y", start: "17:00" },
@@ -469,6 +534,8 @@ test("issue rows that carry `blocked_by`", () => {
   ]);
 });
 
+// R1: an issue read's `merge_after` member, like any field of it but `blocked_by`, gives no
+// dependency, so the chart draws no arrow for it.
 test("one issue row that carries a `merge_after` member", () => {
   const merging = { ...issue("CORE-2", { title: "X" }), merge_after: ["CORE-1"] };
   const rows = issueRows(
@@ -494,6 +561,7 @@ test("a closed issue row with an actual start and a close", () => {
   });
 });
 
+// R1: a dependency on a key that no row has is no dependency.
 test("a dependency on a key that no row has draws no arrow and plans as if absent", () => {
   for (const layout of bothCharts([{ blockedBy: ["Gone"], estimate: 30, label: "X" }])) {
     expect(drawing(layout)).toEqual({ X: { end: t("19:30"), planned: [t("19:00"), t("19:30")] } });
@@ -504,6 +572,7 @@ test("a dependency on a key that no row has draws no arrow and plans as if absen
   expect(layout.arrows).toEqual([]);
 });
 
+// R2: the planned bar of X starts at Y's end, and the arrow runs from that end to X's start.
 test("X blocked by Y, open, with the planned end of Y after now", () => {
   for (const layout of bothCharts([
     { estimate: 60, label: "Y", start: "18:30" },
@@ -519,6 +588,8 @@ test("X blocked by Y, open, with the planned end of Y after now", () => {
   }
 });
 
+// R3: X started while Y was still to end: the arrow runs back to X's actual start, in the warning
+// colour.
 test("X started before Y ended", () => {
   for (const layout of bothCharts([
     { end: "18:30", estimate: 60, label: "Y", start: "17:00" },
@@ -532,6 +603,8 @@ test("X started before Y ended", () => {
   }
 });
 
+// R3: X started once Y had ended: the arrow runs from Y's end to X's actual start, in the plain
+// colour.
 test("X started after Y ended", () => {
   for (const layout of bothCharts([
     { end: "18:00", label: "Y", start: "17:00" },
@@ -543,6 +616,8 @@ test("X started after Y ended", () => {
   }
 });
 
+// R2: an open row past its planned end draws the overrun from that end to now, and its end is
+// now.
 test("X open past its planned end", () => {
   for (const layout of bothCharts([{ estimate: 60, label: "X", start: "17:00" }])) {
     expect(drawing(layout)).toEqual({
@@ -556,6 +631,7 @@ test("X open past its planned end", () => {
   }
 });
 
+// R2: Y has no estimate, so its end is not known; X waits on it and names it.
 test("Y with no estimate and X blocked by Y", () => {
   for (const layout of bothCharts([
     { label: "Y" },
@@ -582,6 +658,7 @@ test("a started X with no estimate says No estimate even when Y's end is unknown
   }
 });
 
+// An issue row with no known end holds up a row blocked by it.
 test("X blocked by an open issue row", () => {
   const layout = chartOf(
     issueRows(
@@ -602,6 +679,8 @@ test("X blocked by an open issue row", () => {
   ).toEqual({ reason: "waits on Y" });
 });
 
+// R3: X started while Y, which it is blocked by, is open: the arrow runs from Y's planned end
+// back to X's actual start, in the warning colour.
 test("X started, blocked by an open Y", () => {
   for (const layout of bothCharts([
     { estimate: 120, label: "Y", start: "18:00" },
@@ -615,6 +694,7 @@ test("X started, blocked by an open Y", () => {
   }
 });
 
+// R3: an arrow is drawn where a shape of each of its rows meets it.
 test("an arrow is drawn only where both of its ends are drawn", () => {
   const layout = chartOf(
     asIssues([
@@ -635,6 +715,8 @@ test("an arrow is drawn only where both of its ends are drawn", () => {
   expect(links(layout).map((arrow) => arrow.link)).toEqual(["Y > W"]);
 });
 
+// An issue whose close is known and whose start is not draws no shape, so no arrow leaves it,
+// though X plans from its close. It says it ended there with no start recorded.
 test("an issue row with a close and no start draws no shape and no arrow", () => {
   const layout = chartOf(
     issueRows(
@@ -652,6 +734,8 @@ test("an issue row with a close and no start draws no shape and no arrow", () =>
   expect(layout.arrows).toEqual([]);
 });
 
+// R2 and R5: a chain stays together, below each row it depends on, whatever order the rows are
+// handed over in, and a row that depends on nothing plans from now.
 test("a chain of three and a row that depends on nothing", () => {
   const sketch: readonly Sketch[] = [
     { blockedBy: ["B"], estimate: 30, label: "C" },
@@ -675,6 +759,9 @@ test("a chain of three and a row that depends on nothing", () => {
   }
 });
 
+// R2 and R5: rows that depend on each other are one cycle, one line with no bar; each of its rows
+// plans from its dependency outside the cycle, and what depends on the cycle plans from its rows'
+// ends. Each adapter's cycle is found by the same walk.
 test("a cycle of two", () => {
   const sketch: readonly Sketch[] = [
     { estimate: 60, label: "D" },
@@ -693,6 +780,8 @@ test("a cycle of two", () => {
 });
 
 test("a member of a cycle plans from its dependency outside the cycle, and what depends on the cycle plans from its members' ends", () => {
+  // A is blocked by B, inside the cycle, and by D, which ends at 20:00: A plans from 20:00 and
+  // ends at 20:30. B plans from now and ends at 19:45. E waits on A and C on B.
   const layout = chartOf(
     asIssues([
       { estimate: 60, label: "D" },
@@ -706,6 +795,8 @@ test("a member of a cycle plans from its dependency outside the cycle, and what 
   expect(drawing(layout).E?.planned).toEqual([t("20:30"), t("20:45")]);
 });
 
+// R2 and R5: the walk stands X below the Y it is blocked by, and X's times are the same in either
+// order of the rows.
 test("X handed over before the Y it is blocked by", () => {
   const x: Sketch = { blockedBy: ["Y"], estimate: 30, label: "X" };
   const y: Sketch = { estimate: 60, label: "Y" };
@@ -715,6 +806,7 @@ test("X handed over before the Y it is blocked by", () => {
   expect(order(after)).toEqual(["Y", "X"]);
   expect(drawing(before).X).toEqual({ end: t("20:30"), planned: [t("20:00"), t("20:30")] });
   expect(drawing(before)).toEqual(drawing(after));
+  // Handed to the layout itself out of the walk's order, X still plans from Y's end.
   const rows = asIssues([x, y]);
   const handed = planChart(
     rows.map((row) => ({ kind: "row" as const, row })),
@@ -723,10 +815,12 @@ test("X handed over before the Y it is blocked by", () => {
   expect(drawing(handed).X).toEqual({ end: t("20:30"), planned: [t("20:00"), t("20:30")] });
 });
 
+/** Each tick as its instant and whether it starts a day. */
 function ticksOf(layout: GanttLayout): string[] {
   return layout.axis.ticks.map((tick) => `${iso(tick.at)}${tick.day ? " day" : ""}`);
 }
 
+/** The hour and minute `at` reads as in Los Angeles. */
 function laWallTime(at: number): string {
   return new Intl.DateTimeFormat("en-US", {
     hour: "2-digit",
@@ -736,6 +830,9 @@ function laWallTime(at: number): string {
   }).format(at);
 }
 
+/** The date `at` reads in `zone`, as whole days since 1970-01-01. Apart from the chart's code:
+ *  Intl reads the date, and `setUTCFullYear`, which takes every year as written, puts a date at
+ *  its UTC midnight. */
 function localDay(at: number, zone: string): number {
   const parts = new Intl.DateTimeFormat("en-US", {
     day: "numeric",
@@ -761,10 +858,16 @@ function atMidnight(at: number, zone: string): boolean {
   return at % 1000 === 0 && wall === "00:00:00";
 }
 
+/** The date of the first midnight on `axis` in `zone`: the date of its start where the start is
+ *  that midnight, else the date after. */
 function firstDay(axis: GanttAxis, zone: string): number {
   return localDay(axis.from, zone) + (atMidnight(axis.from, zone) ? 0 : 1);
 }
 
+/** An oracle for R4's day ticks, apart from the chart's code: how many ticks `days` calendar
+ *  days apart, from the first midnight on `axis`, stand on it in `zone`, counted one by one. In
+ *  UTC and in Los Angeles each date has its midnight, so a date's midnight is on the axis from
+ *  `firstDay` to the date `axis.to` reads. */
 function oracleTicks(axis: GanttAxis, days: number, zone: string): number {
   const last = localDay(axis.to, zone);
   let count = 0;
@@ -772,6 +875,13 @@ function oracleTicks(axis: GanttAxis, days: number, zone: string): number {
   return count;
 }
 
+/**
+ * R4 where no fixed step fits: the ticks stand the smallest whole multiple of 28 days apart that
+ * puts at most `most` on the axis, at local midnights from the first midnight on it. By
+ * `oracleTicks`, 7 days lays more than `most`, and so does each finer step, whose ticks hold
+ * each tick of 7 days; the chart's multiple lays as many ticks as the chart drew, at most
+ * `most`; and the multiple of 28 days before it lays more than `most`.
+ */
 function expectSmallestFourWeeks(layout: GanttLayout, most: number, zone: string): void {
   const { axis } = layout;
   const days = axis.step / DAY;
@@ -794,7 +904,12 @@ function expectSmallestFourWeeks(layout: GanttLayout, most: number, zone: string
   }
 }
 
+// R4: the axis holds the shapes, now and the end of the due day; the step is the smallest that
+// puts no more ticks on it than are allowed; a tick of hours stands at a whole step from local
+// midnight and a tick of days at local midnight.
 test("a span of 30 hours and a span of 10 days in America/Los_Angeles, with a due date", () => {
+  // 2026-11-25T02:00Z is 18:00 on 24 November in Los Angeles; 25 November ends at 08:00Z on the
+  // 26th, 30 hours later.
   const hours = chartOf(asIssues([{ estimate: 60, label: "A" }]), {
     due: "2026-11-25",
     now: Date.parse("2026-11-25T02:00:00Z"),
@@ -854,6 +969,8 @@ test("the span of 30 hours with 4 ticks allowed", () => {
   expect(layout.axis.ticks.length).toBeLessThanOrEqual(4);
 });
 
+// R4: from now to the end of 2027-01-03 in Los Angeles, a day apart takes 41 ticks, more than 12,
+// and a week apart takes 6, at the local midnights from 2026-11-25.
 test("a span of six weeks has ticks 7 days apart, at the local midnights", () => {
   const layout = chartOf(asIssues([{ estimate: 60, label: "A" }]), { due: "2027-01-03" });
   expect(layout.axis.step).toBe(7 * DAY);
@@ -867,6 +984,8 @@ test("a span of six weeks has ticks 7 days apart, at the local midnights", () =>
   ]);
 });
 
+/** One row from 2025-01-01T12:00Z, 04:00 in Los Angeles, to its close at 18:00 on 2026-11-24:
+ *  with now, a span of two years over four clock changes. */
 function twoYears(): readonly GanttRow[] {
   return asIssues([{ end: "18:00", label: "A" }]).map((row) => ({
     ...row,
@@ -874,6 +993,9 @@ function twoYears(): readonly GanttRow[] {
   }));
 }
 
+// R4: where no fixed step fits, the ticks stand the smallest whole multiple of 28 days apart
+// that does. The 691 days from 2025-01-02 to 2026-11-24 take 25 ticks 28 days apart, 13 ticks
+// 56 days apart and 9 ticks 84 days apart.
 test("a span of two years has ticks 84 days apart, the smallest whole multiple of 28 days that puts at most 12 on it", () => {
   const layout = chartOf(twoYears());
   expect(layout.axis.step).toBe(84 * DAY);
@@ -891,6 +1013,10 @@ test("a span of two years has ticks 84 days apart, the smallest whole multiple o
   expectSmallestFourWeeks(layout, 12, ZONE);
 });
 
+// R4: a due date is any day from 0001-01-01 to 9999-12-31 (`parseIssueDueDate`), and the due
+// mark stands at the end of that day. `Date.UTC` reads the years 0 to 99 as 1900 to 1999, which
+// would put the marks of 0001-01-01 and 0099-12-31 at 1901-01-02 and 2000-01-01. With the step
+// fixed at 28 days, 9999-12-31 would put 104,005 ticks on the axis.
 test("in UTC with now at 2026-11-24T19:00:00Z, the due dates 9999-12-31, 0001-01-01 and 0099-12-31", () => {
   const rows = asIssues([{ estimate: 60, label: "A" }]);
   for (const [due, end] of [
@@ -922,6 +1048,8 @@ test("in UTC with now at 2026-11-24T19:00:00Z, the due dates 9999-12-31, 0001-01
   }
 });
 
+// R4: the multiple is the smallest that fits for each number of ticks allowed, not merely one
+// that fits, on the span to the due date 9999-12-31 in UTC and on the two years in Los Angeles.
 test("ticks the smallest whole multiple of 28 days apart for each number allowed from 1 to 12", () => {
   const rows = asIssues([{ estimate: 60, label: "A" }]);
   for (let most = 1; most <= 12; most += 1) {
@@ -934,6 +1062,10 @@ test("ticks the smallest whole multiple of 28 days apart for each number allowed
   }
 });
 
+// R4 counts calendar days. From midnight on 1 January 2025 in Los Angeles (PST) to the midnight
+// 168 days later (18 June, PDT) is an hour short of 168 times 24 hours, and ticks 28 days apart
+// still lay 7, the last at the axis's end: so 6 allowed take 56 days there, and 28 days a day
+// sooner.
 test("over a clock change, a tick at the axis's end counts toward the ticks allowed", () => {
   const now = Date.parse("2025-01-01T08:00:00Z");
   for (const [days, step] of [
@@ -941,6 +1073,7 @@ test("over a clock change, a tick at the axis's end counts toward the ticks allo
     [168, 56],
     [169, 56],
   ] as const) {
+    // The due day ends at the midnight `days` days after 1 January.
     const due = new Date(Date.UTC(2025, 0, days)).toISOString().slice(0, 10);
     const layout = chartOf([], { due, now, ticks: 6 });
     expect(layout.axis.from).toBe(now);
@@ -950,6 +1083,8 @@ test("over a clock change, a tick at the axis's end counts toward the ticks allo
   }
 });
 
+// R4: an axis that allows no tick has none, and keeps its span, now and the due mark: the span of
+// 30 hours in Los Angeles, and one of 30 hours in UTC from now at 2026-11-24T19:00:00Z.
 test("the span of 30 hours with 0 ticks allowed", () => {
   for (const [zone, rows, options] of [
     [
@@ -974,6 +1109,9 @@ test("the span of 30 hours with 0 ticks allowed", () => {
 });
 
 test("a span over 2026-11-01 in America/Los_Angeles stands its ticks at local wall times", () => {
+  // From 22:00 on 31 October (PDT, 05:00Z) to 09:00 on 1 November (PST, 17:00Z): the clock goes
+  // back from 02:00 to 01:00 at 09:00Z, so the ticks of 3 hours stand at 00:00 (07:00Z), 03:00
+  // (11:00Z, four hours on), 06:00 and 09:00 local time.
   const layout = chartOf(asIssues([{ estimate: 720, label: "A" }]), {
     now: Date.parse("2026-11-01T05:00:00Z"),
   });
@@ -992,6 +1130,10 @@ test("a span over 2026-11-01 in America/Los_Angeles stands its ticks at local wa
   ]);
 });
 
+// A clock change of part of an hour: Lord Howe Island moves its clock on 30 minutes at 02:00 on
+// 4 October 2026 (15:30Z). From 00:30 local (14:00Z) to 13:00 local (02:00Z the next day), the
+// ticks of 1 hour stand at every whole local hour, 02:00 aside, which that day does not have:
+// once the change is past, a step of one hour from the tick before reads :30 and realigns.
 test("a span over a clock change of 30 minutes stands its ticks at whole local hours", () => {
   const zone = "Australia/Lord_Howe";
   const from = Date.parse("2026-10-03T14:00:00Z");
@@ -1029,6 +1171,10 @@ test("a span over a clock change of 30 minutes stands its ticks at whole local h
   ]);
 });
 
+// R4 where the clock skips midnight: a day starts at its first instant. On 6 September 2026 the
+// clock in Santiago goes from 00:00 -04 to 01:00 -03 at 04:00Z, so the due day 5 September ends
+// there, and the day's ticks stand there and name 6 September. Havana skips the midnight of
+// 8 March at 05:00Z; Cairo, east of UTC, starts 24 April at 01:00 +03, 22:00Z the day before.
 test("a due day before a midnight gap ends where the next day starts, and that start is a dated tick", () => {
   const santiago = "America/Santiago";
   const start = Date.parse("2026-09-06T04:00:00Z");
@@ -1061,6 +1207,9 @@ test("a due day before a midnight gap ends where the next day starts, and that s
   ]);
 });
 
+// The hour ticks of that day: the tick at its first instant names its date, though its hour reads
+// 01:00, and so does Cairo's; a step of 3 hours, which no tick at 01:00 meets, still draws one
+// there, as every other day draws its 00:00.
 test("an hour tick at the first instant of a day whose midnight the clock skips names its date", () => {
   const across = (timeZone: string, from: string, to: string) =>
     chartOf(
@@ -1105,10 +1254,18 @@ test("an hour tick at the first instant of a day whose midnight the clock skips 
     "2026-09-07T00:00:00.000Z",
     "2026-09-07T03:00:00.000Z day",
   ]);
+  // The day-start tick counts toward the ticks allowed: 11 allowed keep the step of 3 hours, and
+  // 10 allowed, which its 11 ticks pass, take the step of 6 hours.
   expect(santiagoDay(11).axis.step).toBe(3 * HOUR);
   expect(santiagoDay(10).axis.step).toBe(6 * HOUR);
 });
 
+// R4 where a clock change moves the hour grid off a midnight that exists: Singapore moved from
+// +07:30 to +08 at 23:30 on 31 December 1981, 16:00Z, so 1 January 1982 starts at 00:00 +08. A
+// step of one hour from 23:00 +07:30 reads 00:30, so without its own candidate the day start has
+// no tick. A day start on a whole local hour carries a dated tick at every hour step, and the
+// grid follows it. Kathmandu's 1 January 1986 starts at 00:15 +05:45 (18:30Z the day before),
+// off the whole hour, and gets none.
 test("a day start on a whole local hour that the hour grid steps over is a dated tick at every hour step", () => {
   const across = (timeZone: string, from: string, to: string, ticks = 12) =>
     chartOf(
@@ -1135,6 +1292,8 @@ test("a day start on a whole local hour that the hour grid steps over is a dated
     "1981-12-31T19:00:00.000Z",
     "1981-12-31T22:00:00.000Z",
   ]);
+  // The axis starts a quarter hour before the change: the first whole hour after it is the day
+  // start itself.
   const late = across("Asia/Singapore", "1981-12-31T15:45:00Z", "1981-12-31T18:00:00Z");
   expect(ticksOf(late)).toEqual([
     "1981-12-31T16:00:00.000Z day",
@@ -1152,6 +1311,8 @@ test("a day start on a whole local hour that the hour grid steps over is a dated
 });
 
 test("a due day before a midnight the clock repeats ends at the first midnight, and that midnight is a dated tick", () => {
+  // On 29 October 2021 Amman's clock goes back from 01:00 +03 to 00:00 +02 at 22:00Z, so midnight
+  // comes at 21:00Z and again at 22:00Z: the day starts at 21:00Z.
   const timeZone = "Asia/Amman";
   const start = Date.parse("2021-10-28T21:00:00Z");
   expect(
@@ -1170,6 +1331,9 @@ test("a due day before a midnight the clock repeats ends at the first midnight, 
   ]);
 });
 
+// Apia skipped 30 December 2011: its clock went from 24:00 on the 29th at -10 to 00:00 on the 31st
+// at +14, at 2011-12-30T10:00Z. A date that does not exist gets no tick, so no two ticks stand at
+// one instant, and the tick where the date jumps stands on 31 December.
 test("a date the clock skips whole gets no tick of its own", () => {
   const timeZone = "Pacific/Apia";
   const daily = chartOf([], {
@@ -1188,6 +1352,8 @@ test("a date the clock skips whole gets no tick of its own", () => {
   ]);
 });
 
+// R4 holds the due mark from 0001-01-01. In Los Angeles, at its local mean time of -7:52:58, that
+// day ends at 0001-01-02T07:52:58Z, and the hours before its start read the year before year 1.
 test("a due day of 0001-01-01 west of UTC ends at the next local midnight", () => {
   expect(chartOf([], { due: "0001-01-01" }).due).toBe(Date.parse("0001-01-02T07:52:58Z"));
 });
@@ -1199,6 +1365,9 @@ test("a span shorter than one hour is drawn one hour long", () => {
   expect(ticksOf(layout)).toEqual([t("19:00"), t("20:00")]);
 });
 
+// R6: a Legion task's actual start is the start of its earliest record. The first test of
+// INFRA-5519's captured read: `dispatch api --path /api/v1/issues/INFRA-5519/steps`, read on
+// 2026-11-30.
 test("one task with two records, the second still running", () => {
   const chart = capturedTask(capturedSteps("INFRA-5519"), "chart");
   expect(chart.steps?.map((one) => one.ended_at === null)).toEqual([false, true]);
@@ -1223,6 +1392,9 @@ test("one task with two records, the second still running", () => {
   ]);
 });
 
+// R6: a task that has run each of its steps and has no merge record waits or is held, and is open.
+// The first test of INFRA-3863's captured read: `dispatch api --path
+// /api/v1/issues/INFRA-3863/steps`, read on 2026-11-30.
 test("one with each record ended and no merge record", () => {
   const captured = capturedTask(capturedSteps("INFRA-3863"), "a");
   const ran = captured.steps?.filter((one) => one.kind !== "merge") ?? [];
@@ -1252,6 +1424,7 @@ test("one whose last record is a merge that passed", () => {
     steps: captured,
     tasks: [task("a", { text: "A" })],
   });
+  // The merge record's end, before the issue's close.
   expect([row?.start, row?.end]).toEqual([
     Date.parse("2026-11-30T08:28:32.751759Z"),
     Date.parse("2026-11-30T10:35:09.068040274Z"),
@@ -1272,6 +1445,8 @@ test("an issue that has closed", () => {
   expect(row?.end).toBe(Date.parse(INFRA_3863_CLOSED));
 });
 
+// The first test of INFRA-6646's captured read: `dispatch api --path
+// /api/v1/issues/INFRA-6646/steps`, read on 2026-11-30.
 test("one with no record", () => {
   const captured = capturedSteps("INFRA-6646");
   expect(captured.tasks).toEqual([]);
@@ -1295,6 +1470,9 @@ test("one with no record", () => {
   expect(drawing(empty).T1?.actual, "a Legion task with no record").toBeUndefined();
 });
 
+/** The root's check k5 fixture (dispatch://INFRA-2395/artifact/plan-chart-fixture-json version
+ *  2): INFRA-4063's 13 plan tasks and its steps read, and INFRA-1253's 65 plan tasks with their
+ *  sizes in days, read at `read_at`. */
 interface ChartFixture {
   readonly "INFRA-1253": {
     readonly plan_tasks: readonly {
@@ -1332,6 +1510,8 @@ test("the task default", () => {
   ]);
 });
 
+// The first test of INFRA-4116's captured read: `dispatch api --path
+// /api/v1/issues/INFRA-4116/steps`, read on 2026-11-30.
 test("a task id that names no plan task", () => {
   const captured = capturedSteps("INFRA-4116");
   const rows = planTaskRows({
@@ -1352,6 +1532,8 @@ test("a task id that names no plan task", () => {
   ]);
 });
 
+// R6: in INFRA-5519's captured read, its architect replaced `default` with an owner's plan, whose
+// task started after `default` stopped, so `default` ends where it stopped.
 test("the task default whose newest record ended with the result stopped, and a task that started after that end", () => {
   const captured = capturedSteps("INFRA-5519");
   const rows = planTaskRows({
@@ -1375,6 +1557,9 @@ test("the task default whose newest record ended with the result stopped, and a 
   ]);
 });
 
+// R6: once its architect replaced `default`, the issue runs an owner's plan, so a plan task with
+// no Legion task of its own has not started: `default` no longer carries it, and it plans from now
+// and stays open, as R2 says of a row blocked by nothing with no start.
 test("a replaced default carries no plan task: a second plan task with no Legion task plans from now and is open", () => {
   const rows = planTaskRows({
     issue: theIssue(),
@@ -1399,6 +1584,8 @@ test("a replaced default carries no plan task: a second plan task with no Legion
   expect(drawn[PLAN_WORDS.legion_run]?.end).toBe("2026-11-30T10:17:32.130Z");
 });
 
+// The stopped rule reads a task's newest record: a `default` that passed a step and then stopped
+// ends at its stopped record once a later task started, and carries no plan task.
 test("a replaced default whose step passed before its stopped record ends at the stopped record and carries no plan task", () => {
   const captured = capturedSteps("INFRA-5519");
   const stopped = capturedTask(captured, "default");
@@ -1441,6 +1628,8 @@ test("a stopped last record with no task started after it: the task is open", ()
     tasks: [],
   });
   expect(rows.map((row) => [row.key, row.end])).toEqual([["default", undefined]]);
+  // A task started before the stop replaces nothing, though a later record of it starts after:
+  // a task starts at its first record.
   const earlier = {
     document: null,
     needs: null,
@@ -1462,6 +1651,8 @@ test("a stopped last record with no task started after it: the task is open", ()
   ]);
 });
 
+// R6: a task is open while it waits or is held. Only a stopped newest record is ended by a later
+// task's start; a `default` whose one step record passed or failed stays open after `chart` starts.
 test("a newest record that passed or failed is not ended by a later task's start: the task is open", () => {
   const captured = capturedSteps("INFRA-5519");
   const stopped = capturedTask(captured, "default");
@@ -1484,6 +1675,13 @@ test("a newest record that passed or failed is not ended by a later task's start
   }
 });
 
+// A failed or stopped merge, or a step after a passed merge, means the work goes on; a retro, before
+// or after a passed merge, changes nothing; a failed merge after a passed one leaves the task ended
+// at the passed one; and a second passed merge after a step ends the task again. No failed or
+// stopped merge record was found among the issues read on 2026-11-30, so the case is built from
+// INFRA-3863's passed merge record with its result changed, the retro after the merge from its
+// retro record moved past the merge's end, and the later merges from its merge record moved past
+// it.
 test("a task's merge records: its newest passed merge ends it, with a retro before or after it or a failed merge after it; a failed, stopped or running merge, or a step after a passed merge, does not", () => {
   const captured = capturedTask(capturedSteps("INFRA-3863"), "a");
   const [step, retro, merge] = captured.steps ?? [];
@@ -1557,6 +1755,7 @@ test("a first record with no start: the actual start is the earliest start", () 
   expect(row?.start).toBe(Date.parse("2026-11-28T19:34:50.196923Z"));
 });
 
+// A Legion task gives its times to the task of its block id in the plan document alone.
 test("a block of the spec with a Legion task's id matches nothing", () => {
   const rows = planTaskRows({
     issue: theIssue(),
@@ -1579,6 +1778,8 @@ test("a block of the spec with a Legion task's id matches nothing", () => {
   ]);
 });
 
+// R6: the plan's tasks that Legion does not run on their own plan from the actual start of
+// Legion's run.
 test("the plan's tasks with no Legion task of their own plan from Legion's run's start", () => {
   const layout = chartOf(
     planTaskRows({
@@ -1600,6 +1801,8 @@ test("the plan's tasks with no Legion task of their own plan from Legion's run's
   });
 });
 
+// The tasks Legion's run carries end when it ends; an ended task is not open, so its end is not
+// held to now and it draws no overrun.
 test("the tasks Legion's run carries are ended when it ends by a passed merge record", () => {
   const rows = planTaskRows({
     issue: theIssue(),
@@ -1655,6 +1858,9 @@ test("the tasks Legion's run carries are ended when the issue closes", () => {
   });
 });
 
+// The issue's close ends every own task that started. One that never ran - no record of its own,
+// and no default that carries it - carries the close instead: it draws no planned bar and says
+// it never ran.
 test("an own task of a closed issue with no Legion task carries the close and says it never ran", () => {
   const rows = planTaskRows({
     issue: theIssue(clock("18:00")),
@@ -1677,6 +1883,7 @@ test("an own task of a closed issue with no Legion task carries the close and sa
   });
 });
 
+// Root check k5: INFRA-4063's tasks in written order and its steps read at read_at.
 test("plan-chart-fixture.json's INFRA-4063: thirteen tasks with no estimate and Legion's run to the read", () => {
   const fixture = chartFixture();
   const readAt = Date.parse(fixture.read_at);
@@ -1713,6 +1920,8 @@ test("plan-chart-fixture.json's INFRA-4063: thirteen tasks with no estimate and 
   expect(written.filter((one) => one.needs.length === 0).map((one) => one.id)).toEqual(["t1"]);
 });
 
+// Root check k5: each fixture day is 39 minutes, rounded to the nearest minute and given
+// directly as the row's estimate. All tasks are handed over in written order at read_at.
 test("plan-chart-fixture.json's INFRA-1253: 65 tasks whose latest planned end is 1,453 minutes after the read", () => {
   const fixture = chartFixture();
   const readAt = Date.parse(fixture.read_at);
@@ -1746,6 +1955,8 @@ test("plan-chart-fixture.json's INFRA-1253: 65 tasks whose latest planned end is
   expect((latest - readAt) / MINUTE).toBe(1453);
 });
 
+/** The chart of a plan of task `s`, of an hour, and task `u`, of 30 minutes, that needs `s`, with
+ *  `records` of `s` and none of `u`, on an issue closed at `closedAt` where one is given. */
 function sThenU(records: StepRecord[], closedAt: string | null = null): GanttLayout {
   return chartOf(
     planTaskRows({
@@ -1760,6 +1971,11 @@ function sThenU(records: StepRecord[], closedAt: string | null = null): GanttLay
   );
 }
 
+// An actual end never comes before the actual start (TD6539 F2). A step the server started at
+// 19:03, after the browser's now of 19:00, draws its actual bar from 19:03 to 19:03, which the
+// chart draws at its narrowest width, and plans from there. On an issue closed at 17:00, before its
+// task's first record started at 18:00, the task ends at 18:00, where its actual bar starts; the
+// task that needs it, which never ran, draws no planned bar and says so at the close.
 test("an actual bar never ends before it starts: a start after the browser's now, or a close before the first record, ends at that start", () => {
   expect(drawing(sThenU([record("s", "step", clock("19:03"), null, "")]))).toEqual({
     "Task s.": {
@@ -1779,6 +1995,12 @@ test("an actual bar never ends before it starts: a start after the browser's now
   });
 });
 
+// Step records land in either order (TD6539 F3). A task whose passed merge has landed and whose
+// start has not is done: it draws no planned bar from now and says it ended with no start, and
+// the task that needs it draws what it draws once the start has landed, its overrun included.
+// Legion's run with only its end ends the tasks it carries, which then plan from nothing: no
+// planned bar from now, and no "Waits on". Legion's run itself says it ended with no start, and
+// each task it carries, with no record of its own, says no time is recorded for it.
 test("a task with an end is done whichever record lands first: no planned bar from now, and the task after it as once both have landed", () => {
   const merge = record("s", "merge", null, clock("18:00"), "passed");
   const endFirst = drawing(sThenU([merge]));
@@ -1815,6 +2037,9 @@ test("a task with an end is done whichever record lands first: no planned bar fr
   });
 });
 
+// A task a finished default carries says "No estimate" where it has no estimate, also where it
+// waits on a task whose end is not known; one with an estimate and no planned start says no time
+// is recorded for it.
 test("a task a finished default carries says no estimate where it has none, and no time recorded where it has one and no planned start", () => {
   const layout = chartOf(
     planTaskRows({
@@ -1841,6 +2066,8 @@ test("a task a finished default carries says no estimate where it has none, and 
   });
 });
 
+// Only an answered steps read says that nothing ran (TD6539b F1): while it stands refused, a task
+// of a closed issue is ended with no time, and none says it never ran.
 test("while the steps read stands refused, no task of a closed issue says it never ran", () => {
   const layout = chartOf(
     planTaskRows({
@@ -1856,6 +2083,9 @@ test("while the steps read stands refused, no task of a closed issue says it nev
   });
 });
 
+// TD6539 N2, as the plan owner ruled: on an issue closed at 18:00 whose plan never ran, each task
+// says it never ran, at the issue's close - with Legion's `default` and no record of it, and with
+// no Legion task at all. None plans, so none draws a planned bar, and none ends.
 test("on a closed issue whose plan never ran, each task says it never ran, at the issue's close", () => {
   const closed: GanttReason = { closed: Date.parse(clock("18:00")), kind: "not-run" };
   for (const [read, legionRun] of [
@@ -1882,6 +2112,8 @@ test("on a closed issue whose plan never ran, each task says it never ran, at th
   }
 });
 
+// The other half of the ruling: a task whose own merge record landed and whose start never did
+// says so at that end, wherever it stands - on an open issue, or on one closed later.
 test("a finished task with its own end and no start says so at that end, on an open or a closed issue", () => {
   const merge = record("s", "merge", null, clock("18:00"), "passed");
   for (const closedAt of [null, clock("18:20")]) {
@@ -1895,6 +2127,11 @@ test("a finished task with its own end and no start says so at that end, on an o
   }
 });
 
+// The plan owner's ruling on R6539b's question: a task with a record of its own did run. On an
+// issue closed at 18:20, task s, whose own step record has an end and no start - it passed, or it
+// stopped before its start landed - or has neither, ends at the close as a task that started
+// would, and says "Ended" and the close, then that its start is not recorded. Task u, with no
+// record of its own, is the one that says it never ran.
 test("on a closed issue, a task with a record of its own and no start says it ended at the close, and only one with no record says it never ran", () => {
   const closedAt = clock("18:20");
   for (const own of [
@@ -1913,6 +2150,10 @@ test("on a closed issue, a task with a record of its own and no start says it en
   }
 });
 
+// Spec v57 R7: a task's actual end is its merge record's end or the issue's close, never a step
+// record's end. On an open issue, task s, whose own step record ended at 17:30 with no start - it
+// passed, or it stopped with no task started after it - has not ended: it says no "Ended", plans
+// from now as a row with no start does, and u plans after it.
 test("on an open issue, a task whose own step record has an end and no start stays open and plans from now", () => {
   for (const result of ["passed", "stopped"] as const) {
     expect(drawing(sThenU([record("s", "step", null, clock("17:30"), result)]))).toEqual({
@@ -1922,6 +2163,10 @@ test("on an open issue, a task whose own step record has an end and no start sta
   }
 });
 
+// R6 and R7 on a closed issue: a replacement ends the replaced `default` at its stopped record,
+// before the issue's close, whether or not its start landed. Legion's run stopped at 17:30, t1
+// started at 17:40, and the issue closed at 18:00. (A passed merge before the close: "one whose
+// last record is a merge that passed" and "a finished task with its own end and no start…".)
 test("on a closed issue, a replaced default ends at its stopped record, not at the close", () => {
   for (const started of [clock("17:00"), null]) {
     const rows = planTaskRows({

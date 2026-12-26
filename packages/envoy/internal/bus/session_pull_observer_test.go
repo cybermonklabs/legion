@@ -62,7 +62,7 @@ func tapRequests(t *testing.T, subject string) *requestTap {
 	if err != nil {
 		t.Fatalf("subscribe to the pull requests on %s: %v", subject, err)
 	}
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription to %s: %v", subject, err)
 	}
 	return &requestTap{sub: sub}
@@ -92,6 +92,15 @@ func requireRequest(t *testing.T, msg *nats.Msg, request PullRequest) {
 	}
 }
 
+// A pull tells its observer of each request it publishes, the first that Pull sends and the
+// renewal Next sends once the first expired with nothing delivered, and the server is sent exactly
+// those requests: each told request matches, by consumer, reply inbox and ordinal, the request a
+// tap of the consumer's pull subject saw next. Each request carries the origin the caller's context
+// named at Pull, through the timeout Pull was called under; each is told before its publish under
+// the context of the call that sends it, Pull's for the first and Next's for the renewal; each
+// publish's result is nil. The first request expires at the server after a second
+// (pullExpires) with nothing stored, so the renewal is the empty expiry's, and the pull's stall
+// runs on a fake clock nothing moves, so only the expiry can end the first request.
 func TestThePullObserverSeesInitialAndEmptyRenewedRequests(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -154,6 +163,19 @@ func TestThePullObserverSeesInitialAndEmptyRenewedRequests(t *testing.T) {
 	}
 }
 
+// A pull renews its request only once it has handed on every delivery that request brought, and
+// the status that ended it, if any: never while a delivery the server sent before the request ended
+// is still queued, so what the consumer delivered before a renewal reaches the caller before
+// anything the renewal brings. The messages are stored before the pull starts, so its first
+// request takes them at once. In one row that request asks for more than they are and expires at
+// the server after a second (pullExpires), and the row waits until the pull holds them and then the
+// server's 408; in the other the messages fill its whole batch (sessionPullBatch, the consumer's
+// MaxAckPending), and the request, which expires only after an hour, ends with its last delivery.
+// A renewal's publish tells the observer before the Next that sends it returns, so an observer that
+// heard nothing after each Next that handed on a queued message proves no renewal went out while
+// those were queued. The Next after them sends the renewal, which the observer is told of and the
+// tap of the consumer's pull subject sees next. The pull's stall runs on a fake clock nothing
+// moves, so only the server can end the first request.
 func TestAPullRenewsOnlyAfterTheDeliveriesQueuedBeforeItsRequestEnded(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -244,6 +266,14 @@ func TestAPullRenewsOnlyAfterTheDeliveriesQueuedBeforeItsRequestEnded(t *testing
 	}
 }
 
+// A pull whose call's context ends before a request's publish sends no request: neither the first,
+// which Pull sends, nor a renewal, which Next sends once the first expired. The observer cancels
+// the call's context as it is told of the request, where a barrier's hold ends when its run is
+// cancelled, and the call answers the cancellation, the observer hears of no publish, and the tap of
+// both consumers' pull subjects, on the server the pulls send to, sees the next request each
+// absence is proved by: a request a later live pull sends on the same connection, which the server
+// would have been sent after the cancelled one. The pull whose renewal was cancelled then sends
+// that renewal under a live context, as the same ordinal, since the cancelled one was never sent.
 func TestACanceledSessionPullSendsNoRequest(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)

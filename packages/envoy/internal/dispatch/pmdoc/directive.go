@@ -246,6 +246,14 @@ func ParseTypedDirectiveOpen(line string) (string, BlockValues, bool) {
 	return parseTypedDirectiveOpenAt(line, nil)
 }
 
+// parseTypedDirectiveOpenAt is ParseTypedDirectiveOpen, filling spans, where the caller hands a
+// map over, with the byte range of each named attribute's value in line: the raw text between the
+// quotes of a `name="value"`, and the empty range after a name written alone, whose value is the
+// empty string. The ranges index line as the parser passes it - past its indentation and its
+// containers' markers - so a reader of the whole markdown adds the offset of the line itself
+// (AnswerAttributeSpans). A line this refuses may leave the ranges it read before the refusal:
+// its one caller with a map hands a map of its own to each opener and reads none of a refused
+// line's (blockScan.openDirective).
 func parseTypedDirectiveOpenAt(line string, spans map[string][2]int) (string, BlockValues, bool) {
 	colons := colonRun(line)
 	if colons < 3 {
@@ -287,6 +295,10 @@ func storedBareOpener(line string) (string, bool) {
 	return name, colons >= 3 && IsTypedBlock(name)
 }
 
+// parseDirectiveAttributes reads the attributes between a typed block opener's braces, and
+// records the byte range of each named attribute's value it reads in spans, where the caller holds
+// one (parseTypedDirectiveOpenAt). The ranges are into value, moved by at, which is where value
+// stands in the line the caller reads ranges of.
 func parseDirectiveAttributes(value string, spans map[string][2]int, at int) (BlockValues, error) {
 	attrs := BlockValues{}
 	for offset := 0; offset < len(value); {
@@ -379,6 +391,9 @@ func parseDirectiveAttributes(value string, spans map[string][2]int, at int) (Bl
 	return attrs, nil
 }
 
+// recordAttributeSpan records the byte range [start, end) of one attribute's value in spans,
+// which is nil for a caller that reads no range (ParseTypedDirectiveOpen), moved by at, where the
+// text the range is into stands in the line the caller reads ranges of.
 func recordAttributeSpan(spans map[string][2]int, at int, name string, start, end int) {
 	if spans != nil {
 		spans[name] = [2]int{at + start, at + end}

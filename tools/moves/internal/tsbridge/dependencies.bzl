@@ -18,11 +18,13 @@ def _carry_typescript_impl(ctx):
     if not ctx.path("install/node_modules/typescript/lib/typescript.js").exists or not ctx.path("downloads").exists:
         fail("carry_typescript: the frozen install did not write TypeScript and its download cache")
 
+    # The production installer keys this directory by the first eight SHA-256 bytes of the lock.
     result = ctx.execute([bun, "-e", 'console.log(new Bun.CryptoHasher("sha256").update(await Bun.file("install/bun.lock").bytes()).digest("hex").slice(0, 16))'])
     if result.return_code != 0:
         fail("carry_typescript: cannot hash the lock:\n" + result.stderr)
     ctx.file("install/key", result.stdout, executable = False)
 
+    # The versioned entries can move into runfiles; Bun's unversioned aliases point into this repository.
     result = ctx.execute(["find", "downloads", "-type", "l", "-delete"])
     if result.return_code != 0:
         fail("carry_typescript: cannot remove absolute cache aliases:\n" + result.stderr)

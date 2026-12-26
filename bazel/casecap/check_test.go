@@ -8,6 +8,7 @@ import (
 	"testing"
 )
 
+// In-memory durations; no sleep. Completes in milliseconds.
 func TestGoCaseCap(t *testing.T) {
 	for _, tc := range []struct {
 		name, records, fragment, wantText string
@@ -18,6 +19,14 @@ func TestGoCaseCap(t *testing.T) {
 		{"default over", `{"case":"TestA","status":"pass","seconds":61}`, "", `["TestA"] took 61 s; cap 60 s (default)`, 1},
 		{"fragment", `{"case":"TestA","status":"pass","seconds":61}`, "[\"TestA\"]\t122\n", "", 0},
 		{"late skip", `{"case":"TestA","status":"skip","seconds":123}`, "[\"TestA\"]\t122\n", `cap 122 s (`, 1},
+		{"slot wait", `{"case":"TestA","status":"pass","seconds":103,"wait":100}`, "", "", 0},
+		{"only a slot wait", `{"case":"TestA","status":"pass","seconds":100,"wait":100}`, "", "", 0},
+		{"own work beside a slot wait", `{"case":"TestA","status":"pass","seconds":111,"wait":50}`, "", `["TestA"] took 111 s, 50 s of it waiting for a slot other tests share, 61 s of its own; cap 60 s (default)`, 1},
+		{"zero wait", `{"case":"TestA","status":"pass","seconds":61,"wait":0}`, "", `["TestA"] took 61 s; cap 60 s (default)`, 1},
+		{"wait above the case's time", `{"case":"TestA","status":"pass","seconds":103,"wait":104}`, "", "TestA waited 104 s for a slot in 103 s", 2},
+		{"negative wait", `{"case":"TestA","status":"pass","seconds":61,"wait":-100}`, "", "TestA waited -100 s for a slot in 61 s", 2},
+		{"wait as text", `{"case":"TestA","status":"pass","seconds":103,"wait":"100"}`, "", "malformed Go record", 2},
+		{"wait on the footer", "{\"case\":\"TestA\",\"status\":\"pass\",\"seconds\":1}\n{\"complete\":true,\"wait\":1}\n", "", "malformed Go record", 2},
 		{"missing", "MISSING", "", "cannot read records", 2},
 		{"incomplete", `{"case":"TestA","status":"pass","seconds":1}` + "\n", "", "missing completion footer", 2},
 		{"malformed", `{"case":"TestA","status":"pass","seconds":null}`, "", "malformed Go record", 2},
@@ -39,6 +48,7 @@ func TestGoCaseCap(t *testing.T) {
 	}
 }
 
+// Fabricated Bun 1.4.4 report shapes; completes in milliseconds.
 func TestBunCaseCap(t *testing.T) {
 	row := `<testcase name="row" file="a.test.ts" line="42" time="61.0"/>`
 	wrap := func(body string, count string) string {

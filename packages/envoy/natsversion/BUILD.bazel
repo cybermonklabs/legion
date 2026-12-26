@@ -32,6 +32,8 @@ go_test(
     ],
 )
 
+# The tests of natsversion_test's //go:build hubruletest files, in its build with that tag: a
+# binary of that build takes its hub rule from ENVOY_TEST_HUB_RULE.
 # keep
 go_tagged_test(
     name = "natsversion_hubruletest_test",

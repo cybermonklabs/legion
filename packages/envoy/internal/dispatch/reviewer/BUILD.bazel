@@ -55,6 +55,7 @@ go_test(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/reviewer/reviewer_test.tsv",
     embed = [":reviewer"],
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/agentloop",

@@ -1,7 +1,9 @@
+["TestACredentialOfNoPersonSeesThePrivateProjectsItLists"]	900
 ["TestAGroupDeletedWhileAListNamesItLeavesNoRow"]	900
 ["TestAGroupDeletedWhileItIsTakenOffAListDeadlocksNothing"]	900
 ["TestAGroupsDeleteReadsEachProjectAfterItsLock"]	900
 ["TestAProjectWriteTakesTheOwnerLockBeforeTheRow"]	900
+["TestARestrictedMemberIsNeverAdmittedByAGroup"]	900
 ["TestARestrictedViewerReadsNoOtherSessionWhileTheFillIsUnfinished"]	900
 ["TestASharedSlackChannelNamesItsProjectOnlyToACallerWhoSeesIt"]	900
 ["TestATokensTieAndListedReachAnnounceThemselves"]	900
@@ -15,6 +17,7 @@
 ["TestEveryAccessWriteAppendsItsEvent"]	900
 ["TestEveryClauseAnswersTrueOrFalseNeverNull"]	900
 ["TestEveryProjectClauseReadsPresentProjects"]	900
+["TestEverySQLFragmentStartsWithTheMarker"]	900
 ["TestListedAgreesWithTheReadRule"]	900
 ["TestListedComparesTheEmailInLowerCase"]	900
 ["TestListedIsFalseForAGroupNamedLikeTheEmail"]	900
@@ -31,6 +34,7 @@
 ["TestTheChannelsTimeMovesOnlyWhenTheListChanges"]	900
 ["TestTheCheckRowsAgreeWithSlackChannel"]	900
 ["TestTheClausesOverTheSeededCallers"]	900
+["TestTheContentFunctionIsTheBodyGoRenders"]	900
 ["TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9"]	900
 ["TestTheFillMarkerIsReadOncePerStatement"]	900
 ["TestTheListRuleIsOneInGoAndSQL"]	900

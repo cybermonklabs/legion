@@ -21,6 +21,7 @@
 ["TestAPushWhoseWorkerCloseRefusedLeavesItsSourceDue"]	300
 ["TestAPushWorkerStoppedByCloseSaysWhichPushesNoImportCovered"]	300
 ["TestARecordedFlightIsFreshForACallAtTheInstantOfItsHeadLookup"]	300
+["TestARefusedBeginSaysThePushIsDropped"]	300
 ["TestARefuserOfOneSourceIsNeverAnsweredAnotherSourcesFlight"]	300
 ["TestARefuserThatLooksAgainLateSharesTheNextFlightsFailure"]	300
 ["TestASettingsReSaveDuringTwoSyncsNeverLeavesTheEarlierHead"]	300

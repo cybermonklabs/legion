@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# A few seconds of deliberate wall-clock work. Fake clocks cannot exercise Bun's real timeout.
 set -euo pipefail
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT

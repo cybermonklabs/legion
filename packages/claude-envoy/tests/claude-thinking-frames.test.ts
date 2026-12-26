@@ -1,3 +1,13 @@
+/**
+ * What the channel server's agent stream (`../src/agent-stream-runner`) publishes for a real
+ * Claude Code 2.1.310 turn whose thinking the session showed, read from the mod events that
+ * session sent (`fixtures/claude-2.1.310-thinking-summaries.json`) while a viewer watched.
+ * `fixtures/claude/thinking-summaries.frames.json` holds those frames and the replay a viewer that
+ * reconnects is answered with, which packages/dispatch/e2e/agent-reasoning-open.e2e.ts draws.
+ * `UPDATE_CLAUDE_FRAMES=1` rewrites it, and `bunx biome format --write` then lays it out as the
+ * repository's formatter does, which changes no value the test compares.
+ */
+
 import { beforeAll, expect, test } from "bun:test"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -41,6 +51,8 @@ beforeAll(async () => {
   try {
     await host.control(recording.sessionId, watchRequest)
     for (const event of recording.events) {
+      // The recording keeps no arrival times. One snapshot interval apart, every snapshot the mod
+      // sent passes the publisher's throttle, so the live frames show the thinking as it grew.
       clock += AGENT_STREAM_LIMITS.snapshotIntervalMs
       host.mod.push(event)
       await settle()

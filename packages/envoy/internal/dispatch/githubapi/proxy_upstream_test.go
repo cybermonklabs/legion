@@ -25,6 +25,8 @@ const (
 	keptETag     = `"pull-7"`
 )
 
+// proxyReadSequence scripts GitHub's repo read, independently of installation and token calls.
+// The private cache's clock measures age without sleeping or moving the client's token clock.
 func proxyReadSequence(t *testing.T, statuses ...int) (func() *httptest.ResponseRecorder, *time.Time) {
 	t.Helper()
 	client, fake := newProxyRig(t)
@@ -72,6 +74,16 @@ func wantKeptPull(t *testing.T, got *httptest.ResponseRecorder, age string) {
 	}
 }
 
+func TestARepositoryWithNoInstallationIsA404GitHubAppNotInstalled(t *testing.T) {
+	client, _ := newProxyRig(t)
+	got := cacheRequest(client, newResponseCache(), "repos/acme/elsewhere/pulls/7")
+	wantProxyError(t, got, http.StatusNotFound, "GITHUB_APP_NOT_INSTALLED")
+}
+
+func TestAnAppWithNoKeyIsStillA503GitHubTokenUnavailable(t *testing.T) {
+	wantProxyError(t, cacheRequest(nil, newResponseCache(), upstreamPull), http.StatusServiceUnavailable, "GITHUB_TOKEN_UNAVAILABLE")
+}
+
 func TestGitHubsOwn404ForAMissingPullRequestPassesThroughWithNoNotInstalledCode(t *testing.T) {
 	read, _ := proxyReadSequence(t, http.StatusNotFound)
 	got := read()
@@ -86,9 +98,9 @@ func TestAGitHub5xxIsServedFromTheKeptAnswerWithItsAge(t *testing.T) {
 	*now = now.Add(9 * time.Minute)
 	wantKeptPull(t, read(), "")
 	*now = now.Add(95*time.Second + 500*time.Millisecond)
-	wantKeptPull(t, read(), "95")
+	wantKeptPull(t, read(), "95") // Since the 304, not since the original 200.
 	*now = now.Add(20 * time.Second)
-	wantKeptPull(t, read(), "115")
+	wantKeptPull(t, read(), "115") // The first 5xx neither removed nor revalidated the answer.
 }
 
 func TestAWorkflowRunsAnswerStaledByChangedChecksIsNotServedOnGitHub5xx(t *testing.T) {
@@ -140,7 +152,7 @@ func TestAWorkflowRunsAnswerStaledByChangedChecksIsNotServedOnGitHub5xx(t *testi
 	now = now.Add(5 * time.Second)
 	readChecks()
 	wantProxyError(t, cacheRequest(client, cache, runs), http.StatusBadGateway, "GITHUB_UPSTREAM")
-	wantRuns()
+	wantRuns() // The 503 does not remove the validator. GitHub can still confirm the runs with a 304.
 }
 
 func TestARateLimitIsServedFromTheKeptAnswer(t *testing.T) {
@@ -153,9 +165,12 @@ func TestARateLimitIsServedFromTheKeptAnswer(t *testing.T) {
 		t.Errorf("Retry-After on a kept answer = %q, want none", retry)
 	}
 	*now = now.Add(time.Minute)
-	wantKeptPull(t, read(), "")
+	wantKeptPull(t, read(), "") // The rate limit did not remove the validator.
 }
 
+// A read that a hold another process recorded in github_rate_limits covers never reaches GitHub,
+// and it is served the kept answer as a rate limit GitHub answers is; with no kept answer it stays
+// a 503 whose Retry-After is what the hold has left.
 func TestAHoldRecordedInGitHubRateLimitsIsServedFromTheKeptAnswer(t *testing.T) {
 	database := storetest.Open(t)
 	client, fake := newProxyRig(t, githubapp.WithLimits(ratelimit.New(database.Pool)))
@@ -169,6 +184,8 @@ func TestAHoldRecordedInGitHubRateLimitsIsServedFromTheKeptAnswer(t *testing.T) 
 	}
 	wantKeptPull(t, cacheRequest(client, cache, upstreamPull), "")
 
+	// The hold's end is staged state for the database's clock, which judges it, not a wait: longer
+	// than any go test -timeout, so it still holds at each later read however slow the run is.
 	const heldFor = 24 * time.Hour
 	ctx := testwait.Context(t)
 	scope := githubapp.InstallationScope(11)
@@ -219,7 +236,7 @@ func TestAKeptAnswerOlderThanTenMinutesIsNotServed(t *testing.T) {
 	*now = now.Add(time.Nanosecond)
 	wantProxyError(t, read(), http.StatusBadGateway, "GITHUB_UPSTREAM")
 	wantProxyError(t, read(), http.StatusServiceUnavailable, "GITHUB_RATE_LIMITED")
-	wantKeptPull(t, read(), "")
+	wantKeptPull(t, read(), "") // Too old to serve on error, but not removed.
 }
 
 func TestAGitHub5xxWithNoKeptAnswerIsA502NamingGitHubsStatus(t *testing.T) {
@@ -267,6 +284,15 @@ func TestAGitHub5xxWhoseBodyExceedsTheBoundStillNamesItsStatus(t *testing.T) {
 				t.Errorf("WARN lines %q, want one %q with GitHub's 504", warnings, warning)
 			}
 		})
+	}
+}
+
+func TestARateLimitWithNoKeptAnswerStaysA503WithRetryAfter(t *testing.T) {
+	read, _ := proxyReadSequence(t, http.StatusForbidden)
+	got := read()
+	wantProxyError(t, got, http.StatusServiceUnavailable, "GITHUB_RATE_LIMITED")
+	if retry := got.Header().Get("Retry-After"); retry != "47" {
+		t.Errorf("Retry-After = %q, want 47", retry)
 	}
 }
 

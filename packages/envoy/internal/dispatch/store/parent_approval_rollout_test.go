@@ -10,7 +10,8 @@ func TestParentApprovalRolloutOwesPublishedChecksForUngatedChildren(t *testing.T
 	t.Parallel()
 	ctx := t.Context()
 	var before, through int
-	for _, migration := range shippedMigrations(t) {
+	migrations := migratedTemplates.migrations(t)
+	for _, migration := range migrations {
 		switch {
 		case strings.HasSuffix(migration.Name, "_parent_approval_reparent_basis.up.sql"):
 			before = migration.Version - 1
@@ -70,6 +71,7 @@ func TestParentApprovalRolloutOwesPublishedChecksForUngatedChildren(t *testing.T
 		t.Helper()
 		var owed []string
 		var legacyOwed, marked bool
+		// Read a missing column as no stamp so the old schema can reach the repair assertion.
 		if err := db.Pool.QueryRow(ctx, `
 			select array(select issue_key from check_state_serials s
 				where to_jsonb(s)->>'parent_verification_owed' is not null order by issue_key),
@@ -99,6 +101,6 @@ func TestParentApprovalRolloutOwesPublishedChecksForUngatedChildren(t *testing.T
 	}
 
 	assertPublication("before upgrade")
-	migrateAbove(t, db, before, through)
+	applyAbove(t, db, migrations, before, through)
 	assertPublication("after upgrade", "PAUG-2")
 }

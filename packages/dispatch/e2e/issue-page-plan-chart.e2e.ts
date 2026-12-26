@@ -33,6 +33,13 @@ import {
 import { expect, type Page, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
 
+/** What v-plan's chart draws of each row of `seedTimedPlan` at `PLAN_NOW`, at every width: A's
+ *  actual bar from its first record's start to its merge's end, and its planned bar from that
+ *  start, an hour long; B's planned bar from A's actual end, two hours long, and its actual bar
+ *  from its record's start to now; D's planned bar from B's planned end, 45 minutes long, and no
+ *  actual bar; C, with no estimate, no bar, saying so in its facts and its track. Each track's now
+ *  line stands at now and its due mark at the end of the due day, and no row runs past its
+ *  planned end. */
 function timedPlanRows({ tasks }: TimedPlanSeed): Record<string, RowMarks> {
   const span = (from: string, to: string): Span => ({ from: onPlanDay(from), to: onPlanDay(to) });
   const shapes = { due: [DUE_AT], now: [PLAN_NOW], overrun: null } as const;
@@ -80,6 +87,17 @@ function timedPlanRows({ tasks }: TimedPlanSeed): Record<string, RowMarks> {
   };
 }
 
+// v-plan, its first row: the chart of a plan whose first task ran and merged and whose second
+// runs, at now 2026-11-24T19:00Z, 11:00 in Los Angeles, on an issue due on 25 November. Each task
+// draws its estimate as a planned bar and its records as an actual bar at the times
+// `timedPlanRows` names, at 1440, 1241, 1024 and 761 px and on the phone, and each track draws
+// the now line at now and the due mark at 2026-11-26T08:00Z, the end of 25 November in Los
+// Angeles; the arrows run from A to B at 18:10Z and from B to D at 20:10Z, and neither is in the
+// warning colour; and the head row names "Now" at now and "Due Nov 25" at
+// the due mark. At each width from 761 px the head row's axis column holds no more ticks than one
+// for each 48 px of it and than 12, and no two ticks' words overlap (R4); at 1440 px the ticks
+// stand 6 hours apart and their words hold "Nov 25" and "12:00"; and the page does not scroll
+// sideways (R7). A screenshot is taken at 1440, 1024 and 761 px and on the phone.
 // SLOW(>=2s): one seeded plan read at four widths and on the phone, a screenshot at four of them.
 test("the Plan view's chart draws each task's estimate as its planned bar and its step records as its actual bar, with the arrows, the now line, the due mark and the axis in the reader's zone @phone", async ({
   browser,
@@ -131,6 +149,7 @@ test("the Plan view's chart draws each task's estimate as its planned bar and it
           .toEqual({ apart: [6], hold: ["Nov 25", "12:00"] });
       }
       const axis = await headAxis(page);
+      // The axis, printed so what the chart drew is on the record when the row passes too.
       console.log(
         `PLAN-CHART [${project}] ${where} the axis column is ${axis.width.toFixed(1)} px wide and ` +
           `draws ${axis.ticks.length} ticks: ${axis.ticks.map((tick) => `${tick.words} (${tick.at})`).join(", ")}`
@@ -163,7 +182,25 @@ test("the Plan view's chart draws each task's estimate as its planned bar and it
   });
 });
 
+// v-plan's second row, the root's check k6, at now `PLAN_NOW`, `RUNS_AT` less 30 minutes. On the
+// issue that runs the default plan, which draws its four tasks and the row "Legion's run" and no
+// other row, "Legion's run" runs from its first record's start to now; A, which Legion runs as
+// part of that run, plans from its start, and its known end is now, since it is open and past its
+// planned end; B plans from A's end, which is now, and D from B's planned end; C says "No
+// estimate"; and each track draws the due mark at the end of the due day. On the issue that runs
+// an owner's plan, T's actual bar runs from its step record's start to its merge record's end,
+// beside its planned bar, and no other row stands for its Legion task. On the third issue, whose
+// `default` stopped and whose owner's task started an hour later, "Legion's run" ends at the end
+// of its stopped record, and T2's actual bar runs from its record's start to now; it draws those
+// two rows alone. Each of these three issues is read at 1440x900 and then on the phone, which
+// draws the same rows in the same order with the same marks, and a screenshot is taken of each at
+// both sizes. On the fourth issue, at 1440x900, P runs past its planned end, so it draws an
+// overrun to now, and Q started while P was open, so the arrow from P to Q warns; both are drawn
+// in the page's waiting colour, as the browser computes it, and the arrow is dashed. Under forced
+// colours, P's actual bar and the now line take the system's text colour, and P's overrun and the
+// arrow its highlight, so none paints like the page under it.
 // SLOW(>=2s): four issues seeded with their plans and records, and four Plan views read, three of
+// them at two sizes with a screenshot at each.
 test("the Plan view's chart plans the default plan's tasks from Legion's run, draws an owner's task from its records, ends a stopped run a later task replaced, and draws an overrun and a warning arrow in the page's waiting colour @phone", async ({
   browser,
 }) => {
@@ -173,6 +210,9 @@ test("the Plan view's chart plans the default plan's tasks from Legion's run, dr
   const span = (from: number, to: number): Span => ({ from: fromRuns(from), to: fromRuns(to) });
   const keysOf = async (page: Page) => Object.keys(await marksByKey(page)).sort();
   await inTheReadersZone(browser, now, DESKTOP, async (page) => {
+    // Opens `key`'s Plan view at 1440x900, where `wide` reads what k6 names of it, and takes a
+    // screenshot; then reads that the phone draws the same rows in the same order with the same
+    // marks, and takes a screenshot there.
     const atBothSizes = async (key: string, name: string, wide: () => Promise<void>) => {
       await page.setViewportSize(DESKTOP);
       await openPlan(page, key, now);
@@ -326,6 +366,12 @@ test("the Plan view's chart plans the default plan's tasks from Legion's run, dr
   });
 });
 
+// v7: the chart of v-plan's first row, its seed and its clock, on the phone and at 320 px. Each
+// row is a card with its 4 px left edge, and the chart draws no head row and no arrow; each card's
+// track draws its row's bars, the now line and the due mark at the wide chart's times
+// (`timedPlanRows`), each inside the track, with visible Due and date words beside the due mark;
+// C's card says "No estimate" and each other card names its estimate; and the page does not
+// scroll sideways at either width (R7).
 // SLOW(>=2s): one seeded plan read as cards at two phone widths.
 test("on a phone the Plan view's chart draws each task as a card whose track holds its bars, the now line and the due mark at the wide chart's times @phone @phone-only", async ({
   browser,

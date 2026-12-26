@@ -84,6 +84,7 @@ var dedicatedCILanes = [...]struct{ stream, durable, positionKey string }{
 	{bus.Stream, bus.DispatchCINotificationsDurable, bus.DispatchCINotificationsDurable},
 }
 
+// CIIntake is one process's CI-lane intake.
 type CIIntake struct {
 	tuning         *ciIntakeTuning
 	nats           *bus.Client
@@ -137,6 +138,10 @@ func ciIntakeWindowFailures(met *metrics.Registry) *metrics.Counter {
 		"Heads whose merge window view the CI intake could not record after a committed batch; the window's reconcile reads each again")
 }
 
+// Run binds the durable and delivers from it while this process holds its hold, until ctx ends: it
+// tries every bindEvery, waiting for a durable the hub does not hold yet, and stands by while
+// another process holds the hold. Once ctx ends it waits, up to the stop's budget, for the held
+// work it started, under the hold, before it releases it (awaitHeldWork).
 func (c *CIIntake) Run(ctx context.Context) {
 	for {
 		hold := c.bind(ctx)

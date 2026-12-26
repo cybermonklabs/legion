@@ -20,6 +20,20 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+// blockIndexDocumentBatch is how many owed documents one block-index tick reads,
+// blockIndexItemBatch how many items owed an index with the block grammar and, separately, how
+// many comments, messages and asks owed a block index of their own blocks;
+// blockIndexWindowBatch how many owners with blocks and no embedding window it gives windows
+// to and blockIndexRetireBatch the most window owners one kind's pass of the whole-text
+// retirement reads, and the most rows the retirement deletes in one tick across the kinds;
+// blockIndexStep is the wait before the next tick while any batch was full,
+// BlockIndexReconcileInterval the wait
+// once none is. The owed reads go through partial indexes (document_block_versions_owed,
+// document_block_versions_store_owed, block_grammar_owed_enqueued, comment_block_state_owed,
+// message_block_state_owed, ask_block_state_owed), and the window arm's reads through the
+// markers' own (document_block_versions_windows_owed, comment_block_state_windows_owed,
+// message_block_state_windows_owed, ask_block_state_windows_owed), so a tick that finds
+// nothing owed reads nothing else.
 const (
 	blockIndexDocumentBatch     = 20
 	blockIndexItemBatch         = 200
@@ -29,14 +43,30 @@ const (
 	BlockIndexReconcileInterval = 30 * time.Second
 )
 
+// BlockIndexLease names the lease one block-index tick runs under. The index it writes is the
+// same whichever process writes it, so two processes indexing the same batch is work done twice
+// for one result. It is exported for the memory harness, which takes this lease itself for the
+// length of each measured window (cmd/dispatch's memoryServer.peakAboveIdle): a pass that ran
+// inside such a window would read whole documents of its own, and the peak measured there would
+// be that pass's memory and not the request's.
 const BlockIndexLease = "block-index"
 
+// BlockIndexCursors is where a tick's keyset reads start, as the tick before it left them
+// (BlockIndexTick.Cursor): the owed documents, and, for each owner kind the window arm walks
+// ("document", "comment", "message", "ask"), the owner its batch of that kind starts after. A
+// zero value starts every read from the beginning.
+//
+// Retire is the same for the retirement arm, keyed by the whole-text kind the arm retires
+// ("document", "comment", "message", "ask") and holding the owner key of a window - the id up
+// to the first #, so an item's carries its "<kind>/" prefix - that kind's next pass starts
+// after.
 type BlockIndexCursors struct {
 	Documents string
 	Windows   map[string]string
 	Retire    map[string]string
 }
 
+// BlockIndexTick is what one tick of the block-index reconciliation did (ReconcileBlockIndex).
 type BlockIndexTick struct {
 	Documents            int
 	Items                int
@@ -61,6 +91,10 @@ type BlockIndexTick struct {
 	Full                 bool
 }
 
+// OldestOwedDocumentAge is how long the oldest document owed a block index has been owed one,
+// at now, measured from the write that owed it (OldestOwedDocumentAt). Zero where none is
+// owed. A loop that drains faster than work arrives holds this at about one tick; one that
+// falls behind grows it, and that growth is the backlog an operator reads.
 func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 	if tick.OldestOwedDocumentAt.IsZero() || !now.After(tick.OldestOwedDocumentAt) {
 		return 0
@@ -68,6 +102,30 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 	return now.Sub(tick.OldestOwedDocumentAt)
 }
 
+// RunBlockIndexReconciliation indexes what no block-aware version write indexed: every document
+// owed a block index (document_block_versions.version null) - each one at migration 0121, each
+// version any build writes (migration 0122's trigger) that its own writer did not index, and each
+// rebuild-refs marks - every document holding this build's own mark (store_owed_at, migration
+// 20261116221539), which the backfill and every debt this build owes beside the null version set,
+// whose blocks' nodes, part_of tuples and parent_block_id are this release's to state and which
+// the release before this one never clears - every comment, ask and issue message whose text
+// holds `#b-`, owed an
+// index with the block grammar (block_grammar_owed, migrations 0123-0126), which a build older
+// than the block grammar indexes without, every source owed an index with this build's whole
+// grammar (refs_grammar_owed, migrations 20261103205037-20261103205042), which a build older than
+// the bare issue keys, `#id`s and short ids indexes without, and every comment, message and ask
+// owed a block index
+// of its own blocks (comment_block_state, message_block_state and ask_block_state owed_at, set by
+// migrations 0143-0144's and 20261101143212's triggers on every write and by rebuild-refs), which
+// a build older than item blocks leaves owed.
+// One tick per lease, at start, then every blockIndexStep while a batch is full and every
+// BlockIndexReconcileInterval once none is, until ctx ends.
+//
+// The ticks are duty.RunLeasedAfterEachPass's, each one the wait the pass before it asked for after
+// that pass returned, and so is the period each runs under: that wait, blockIndexStep while a batch
+// is full and the full interval once none is, so a tick inside it is one some process already
+// made. A tick whose lease another process holds, or whose period that process has already served,
+// waits the full interval: that process is doing this work.
 func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.Leases) {
 	s.runBlockIndexReconciliation(ctx, leases, nil)
 }
@@ -141,6 +199,37 @@ type owedDocument struct {
 
 type liveAheadDocuments map[string]owedDocument
 
+// ReconcileBlockIndex runs one tick: first the read of the events after its build's cursor, which
+// marks owed every document they name that this build's store has not stated at its version and
+// gives every comment they name whose row names no node its node (readEventsAfterCursor), then,
+// while this build owes it, the object pass: the nodes of the issues, documents, asks and messages
+// whose rows another build wrote with none, and the gone statement of each document node another
+// build left behind no row (writeObjectNodesAnotherBuildWrote), which reads those four tables whole
+// where every other read of the tick reads only what is owed; then one batch of the documents owed
+// a block index past
+// cursors.Documents (a document id; empty is the start), one batch of the items owed an index
+// with the block grammar, oldest first (refs.ReindexOwed), one batch of the comments, messages
+// and asks owed a block index of their own blocks, oldest owed_at first
+// (refs.IndexOwedItemBlocks), one batch of the sources owed an index with the whole grammar,
+// oldest first (reindexOwedText), each in its own transaction and each under the item's owner
+// lock, taken before it reads the item, so it waits for a write of that item rather than
+// writing over the one that write planned - a direct message has no owner and needs none - and
+// then one batch of the owners whose embedding windows do not stand for their blocks
+// (windowDrift) and one slice of the window owners whose whole-text embeddings rows the windows
+// have replaced (retireWholeText). The item blocks run after the block grammar's items, so an
+// item that batch indexed, blocks included, is no longer owed, and before the windows, so an
+// item either batch indexed - which leaves its windows to this arm (refs.ItemIndexing.Queue) -
+// is windowed by this tick rather than the next; the whole grammar's sources run after them, so
+// an item it would index the blocks of again is indexed once by each queue that holds it rather
+// than twice by one. A document that batch owes an index is indexed by the documents batch,
+// which owns that index, in this tick when it was already owed and in the next otherwise. The
+// documents are listed by keyset, so a document it skips never holds back the ones past it: the
+// tick's Cursor moves past every document its batch lists, indexed or not, and goes back to the
+// start once a batch lists fewer than a full one, and the window and retirement arms walk their
+// owners the same way. A document, item or source it cannot index for a reason of its own is
+// logged and left owed, so one never holds back the rest of its batch. liveAhead is the
+// documents the calling loop's earlier ticks found live ahead, which this tick counts again
+// without reading and keeps up to date.
 func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCursors, liveAhead liveAheadDocuments) (BlockIndexTick, error) {
 	if liveAhead == nil {
 		liveAhead = liveAheadDocuments{}

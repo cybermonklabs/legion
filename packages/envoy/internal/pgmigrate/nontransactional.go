@@ -99,6 +99,67 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 	return Locking{}.ExecNonTransactional(ctx, conn, migration, signIn)
 }
 
+// ExecNonTransactional runs a marked migration's one statement on an idle connection: a
+// concurrent index build, unique or not, or a concurrent drop of one index.
+// It reads the statement with this package's own scanner (scanConcurrentIndex), not with
+// libpg_query (concurrentIndex), whose WebAssembly module costs about 1.7 s of CPU and 220 MiB of
+// heap to compile at its first parse in a process, and about ten times that time under -race: a
+// runner reads its set with LoadBuilt, which parses nothing, so this is the only reading a marked
+// migration gets at a boot. It refuses, before it touches the session, a text that holds no
+// statement, every statement whose head is neither CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT
+// EXISTS <name> ON [ONLY] <table> nor DROP INDEX CONCURRENTLY IF EXISTS <one index> [RESTRICT], and
+// every second statement. A build's head gives the index's name and table, and whether it is
+// unique, for the leftover check below.
+// The rest of what Load refuses, Postgres refuses when it runs the statement.
+// It takes no first lock: neither statement can run inside a transaction that holds one.
+// Its own lock waits, and those of the drop of a build's leftover below, run under l's
+// IndexBuildTimeout (IndexBuildLockTimeout says why), which it sets for the session once the
+// session is pinned (PinSession).
+// Its caller must hold the runner's session-level advisory lock until the version is recorded,
+// then close the connection: the statement and that record cannot be one transaction. A build that
+// failed, or one still running, leaves an INVALID index of the migration's own name on the
+// migration's own table; the next attempt drops that leftover with DROP INDEX CONCURRENTLY and
+// builds the index again, so a timed-out or killed build does not stop every later boot. A unique
+// build also fails, leaving the same leftover, when two rows of its table share a key; its error
+// then names that key (uniqueBuildError), and the next attempt fails the same way until the rows
+// no longer share it. A relation of that name that is not an index on the target table is refused
+// instead, because the runner did not build it and IF NOT EXISTS would skip over it, and so, for a
+// unique build, is a valid index of that name there that is not unique.
+// A drop needs no such step, since it is idempotent as it stands. Its IF EXISTS makes a repeat
+// after a failed version record a no-op. A drop that failed part-way, after Postgres committed the
+// index's INVALID state in a transaction of its own, leaves the index standing, INVALID, and the
+// next attempt's drop finishes it: Postgres lets a DROP INDEX CONCURRENTLY run again over an index
+// that an earlier one left so (index_set_state_flags).
+// The session takes PinSession's settings: lock_timeout at l's Timeout, which the statement's own
+// lock_timeout then replaces, the text settings (textSettings), and session_authorization, role
+// and search_path at the values that RESET gives them (resetSettings). A drop also runs with
+// statement_timeout at the migration's declared bound or else IndexBuildStatementTimeout
+// (buildStatementTimeout), so it is bounded whatever the session starts with, the role's default
+// in Dispatch's database or none. A build runs with indexBuildSettings instead, each stated with
+// its reason there or at IndexBuildMaintenanceWorkMem, statement_timeout and transaction_timeout at
+// 0 among them, so neither a bound nor the role's default ends it; a drop builds nothing and leaves
+// the others as the session has them. Each takes its value whatever the session, a connection
+// option or a database default set. Each setting it sets is read first and given its value back on
+// return, so a caller that pinned the session before it (PinSession) has the pinned values on
+// return too, lock_timeout at l's Timeout and its own statement_timeout among them, whatever code
+// the statement ran set.
+// After a statement that succeeded, with a zero Deadline, that restore runs on ctx and arms no
+// timer, as the caller's version record after it does: a slow restore delays the boot instead of
+// failing a migration that applied. After an error, with a nonzero Deadline, or after a build that
+// outlives ctx (ExecNonTransactionalOutlivingCancel), it runs on ctx without its cancellation,
+// under diagnosisCleanupTimeout on l's Clock or by l's Deadline. The same lock watch observes waits
+// of the leftover's drop and of the statement, reading every watchInterval of l's
+// IndexBuildTimeout. A timed-out wait of either comes back as a *LockTimeoutError naming that bound;
+// after the attempt releases its locks, RetryLockTimeouts diagnoses the holders and tries again
+// within the run's budget. A wait that timed out after IndexBuildLockTimeout has spent more than
+// LockTimeoutRetryBudget, so the next start runs the migration again.
+// A drop that outlasts its statement bound fails with Postgres's SQLSTATE 57014, prefixed with the
+// migration's file name. signIn has Exec's meaning.
+// A Timeout or IndexBuildTimeout (timeoutRefusal) or a Migration.StatementTimeout
+// (statementTimeoutRefusal) that Postgres cannot take, and a statement bound declared on a build
+// (declarationRefusal), are refused first, before the settings are read, the session is pinned, a
+// leftover is dropped or a watch starts, so the session is left as it was found and nothing is
+// built or dropped.
 func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	return l.execNonTransactional(ctx, conn, migration, signIn, nil, false)
 }
@@ -213,9 +274,9 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 	}
 	defer func() {
 		cleanup := ctx
-		if err != nil || !l.Deadline.IsZero() || sent != nil {
+		if err != nil || !l.deadline().IsZero() || sent != nil {
 			var cancel context.CancelFunc
-			cleanup, cancel = l.Deadline.WithTimeout(l.clock(), context.WithoutCancel(ctx), diagnosisCleanupTimeout)
+			cleanup, cancel = l.deadline().WithTimeout(l.clock(), context.WithoutCancel(ctx), diagnosisCleanupTimeout)
 			defer cancel()
 		}
 		var rest []setting

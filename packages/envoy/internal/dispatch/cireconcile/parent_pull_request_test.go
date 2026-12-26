@@ -7,6 +7,16 @@ import (
 	"time"
 )
 
+// A parent's pull request Dispatch keeps under the parent's own repository, read through the fork
+// whose commit named it (read_via), is a head of a repository the App is installed on nowhere: the
+// pass's mint for it finds no installation, which no later read mends, so the pass gives the head up
+// for good (ci_gave_up_sha, beside the ci_read_sha the give-up stamps) and names it at WARN, with no
+// request to GitHub at the head in either repository. No webhook of the parent reaches the listener,
+// so no stamp that says the webhooks carry the head could be true.
+//
+// Mutant: the pass reads the head from the repository the row was read through, with that
+// repository's token: it then lists the fork's check runs at the head, and the head is no longer
+// given up.
 func TestACIReconcileGivesUpAParentsHeadWithoutReadingIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -17,6 +27,8 @@ func TestACIReconcileGivesUpAParentsHeadWithoutReadingIt(t *testing.T) {
 	if _, err := h.pool.Exec(h.ctx, `update pull_request_heads set read_via = $2 where repo = $1 and number = 22415`, parent, gitHubRepository); err != nil {
 		t.Fatalf("read %s#22415 through %s: %v", parent, gitHubRepository, err)
 	}
+	// The fork's suites at the head name the parent's pull request, whose base is the parent, as
+	// GitHub lists a suite of a fork's commit that heads a pull request of its parent.
 	suite := checkSuite(900, "completed", "success", otherApp, "2026-11-05T03:01:00Z")
 	suite["head_sha"] = sha
 	suite["pull_requests"] = []object{{

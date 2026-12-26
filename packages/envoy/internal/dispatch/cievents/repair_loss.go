@@ -22,15 +22,20 @@ const (
 	lossRangesPerPass    = 8
 )
 
+// CIIntakeGapAlertMessage is the ERROR message matched by dispatch-ci-intake-gap.
 const CIIntakeGapAlertMessage = "dispatch ci intake: messages left the stream before Dispatch read them"
 
 const CIReceiptWindowIncomplete = "receipt_window_incomplete"
 
+// LogCIReceiptWindowIncomplete reports a proven prefix whose receipt coverage
+// is unknown. Call only after the durable cursor first records that outcome.
 func LogCIReceiptWindowIncomplete(log *slog.Logger, epoch int64, first, last uint64) {
 	log.Error(CIIntakeGapAlertMessage, "durable", bus.DispatchCIDurable, "reason", CIReceiptWindowIncomplete,
 		"stream_epoch", epoch, "first_seq", first, "last_seq", last)
 }
 
+// The two copy consumers use the same broker durable name on different streams,
+// but their database positions must not share a row during the cutover.
 func copyPositionKey(stream string) string {
 	if stream == bus.Stream {
 		return bus.DispatchCIDurable
@@ -38,6 +43,9 @@ func copyPositionKey(stream string) string {
 	return bus.DispatchCICopiesPosition
 }
 
+// CaptureCILoss runs under the intake's position lock, before the intake can
+// advance that checkpoint. Only retained, unapplied receipts can name recovery
+// work in the lost raw sequence range.
 func CaptureCILoss(ctx context.Context, tx pgx.Tx, durable string, epoch int64, applied uint64, appliedAt time.Time,
 	stream bus.NotificationStreamState) (unknown string, err error) {
 	if durable != bus.DispatchCIDurable || epoch == 0 {
@@ -116,6 +124,9 @@ const pendingInterior = `select p.stream_epoch, coalesce(c.through_seq,0), coale
 		and d.raw_stream=$2
 		and d.raw_seq > d.claimed_through and d.raw_seq > d.answered_through and not d.recovery_checked)`
 
+// The operator records a gap before issuing the purge. Only use a recorded
+// range after the copy stream confirms the entire range has left its prefix.
+// This also finds purges committed before this intake created its checkpoint.
 const uncapturedPurgeGaps = `from ci_event_gaps g
 	where g.operator_purge and g.first_seq > 0 and g.last_seq >= g.first_seq
 	and not exists (select 1 from ci_loss_recovery l where
@@ -440,6 +451,8 @@ func (s *RepairStep) readReceiptCoverage(ctx context.Context) (receiptCoverage, 
 		where durable=$1 and worker=0 and stream_epoch=$2 and consumer_created=$3 and last_applied_seq >= $4)`,
 		cievidence.ReceiptsDurable, after.Epoch, consumer.Created, int64(before.LastSeq)).Scan(&r.caughtUp)
 	if r.caughtUp {
+		// The receipt tail observed with this clock sample is committed. New
+		// receipts do not move this pass's coverage cutoff.
 		r.coveredAt = before.Now
 	}
 	return r, err

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -174,6 +176,59 @@ func TestCredentialSeesAgreesWithTheSQLRule(t *testing.T) {
 			if want := slices.Contains(caller.want.Sees, project); got != want {
 				t.Errorf("%s: Credential.Sees(%s) = %t, the rule says %t", caller.name, project, got, want)
 			}
+		}
+	}
+}
+
+func TestARestrictedMemberIsNeverAdmittedByAGroup(t *testing.T) {
+	ctx := context.Background()
+	database := seedAccess(t)
+	for _, test := range []struct {
+		person string
+		sees   bool
+	}{{bob, false}, {dave, true}} {
+		viewer, err := Resolve(ctx, database.Pool, cookie(test.person))
+		if err != nil {
+			t.Fatalf("Resolve(%s): %v", test.person, err)
+		}
+		if got := slices.Contains(viewer.Sees, "OTHER"); got != test.sees {
+			t.Errorf("%s sees OTHER = %t, want %t: OTHER lists only the group crew, and %s is a member of it", test.person, got, test.sees, test.person)
+		}
+		var listed bool
+		if err := database.Pool.QueryRow(ctx, `select `+accessrule.PersonSeesProjectSQL("$1", "(select member_kind from people where email = $1)", "p")+` from projects p where p.key = 'OTHER'`,
+			test.person).Scan(&listed); err != nil {
+			t.Fatalf("PersonSeesProjectSQL(%s): %v", test.person, err)
+		}
+		if listed != test.sees {
+			t.Errorf("PersonSeesProjectSQL(%s, OTHER) = %t, want %t", test.person, listed, test.sees)
+		}
+	}
+}
+
+func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
+	for name, fragment := range map[string]string{
+		"PersonSeesProjectSQL":       accessrule.PersonSeesProjectSQL("$1", "$2", "p"),
+		"VisibleProjectsSQL":         VisibleProjectsSQL,
+		"ProjectClause":              ProjectClause("p.key", "$1"),
+		"EveryProjectClause":         EveryProjectClause("$1"),
+		"OpenClause":                 OpenClause("$1"),
+		"ListsClause":                ListsClause("p.key", "$1"),
+		"IssueProjectClause":         IssueProjectClause("i.key", "$1"),
+		"ItemOwnerClause":            ItemOwnerClause("c.issue_key", "c.artifact_id", "$1"),
+		"OwnedRowClause":             OwnedRowClause("p.key", "a.session_id", "$1"),
+		"ConversationFilePostClause": ConversationFilePostClause("p.key", "a.session_id", "$1"),
+		"MessageClause":              MessageClause("m", "$1"),
+		"BroadcastClause":            BroadcastClause("b.id", "$1"),
+		"PersonClause":               PersonClause("u.email", "$1"),
+		"SessionClause":              SessionClause("s.id", "$1"),
+		"SessionContentClause":       SessionContentClause("s.id", "$1"),
+		"RoleClause":                 RoleClause("r.id", "$1"),
+		"RoleProjectClause":          RoleProjectClause("p.key", "$1"),
+		"HiddenPrivateProjectClause": HiddenPrivateProjectClause("p.key", "$1"),
+		"PartyClause":                PartyClause("n.parties", "$1"),
+	} {
+		if !strings.HasPrefix(fragment, Marker+name+" */") {
+			t.Errorf("%s = %q, want it to start with %q", name, fragment[:min(len(fragment), 60)], Marker+name+" */")
 		}
 	}
 }

@@ -114,6 +114,7 @@ test_binary_env() {
     esac
   done
   for name; do test_env+=(-u "$name"); done
+  # The Bun action supplies these to this launcher, not to the label's Go programs.
   test_env+=(-u LEGION_GO_RIG_CASE_CAP_TARGET -u LEGION_GO_RIG_CASE_CAPS
     -u LEGION_GO_RIG_CASE_CAP_CHECK -u LEGION_GO_RIG_ADAPTER)
   test_env+=(GO_TEST_WRAP=0)
@@ -125,6 +126,8 @@ run_go_case() {
     "${test_env[@]}" "$binary" -test.run "$pattern" -test.v
     return
   fi
+  # The enclosing Bun action owns XML. The Go wrapper reads its own declared runfiles;
+  # the test process still sees the label checkout, not the enclosing Bazel action.
   env -u XML_OUTPUT_FILE "${test_env[@]}" \
     LEGION_GO_CASE_RUNFILES="$rig_runfiles" \
     LEGION_CASE_CAP_TARGET="$LEGION_GO_RIG_CASE_CAP_TARGET" \
@@ -134,6 +137,8 @@ run_go_case() {
     "$binary" -test.run "$pattern"
 }
 
+# run_test <package> <test> [<request> <answer>] runs one built binary in its package's directory,
+# as go test runs a test binary (test_binary_env), and exits 1 unless the test ran and passed.
 run_test() {
   local pkg=$1 name=$2 request=${3:-} answer=${4:-}
   local binary output status=0

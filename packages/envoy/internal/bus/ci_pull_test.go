@@ -23,6 +23,8 @@ const ciPullTestFilter = "notifications.github.*.*.ci.check_run.>"
 
 const ciPullTestSubject = "notifications.github.octo-org.octo-repo.ci.check_run.completed"
 
+// ciPullTestAckWait is ciPullTestDurable's ack wait, past every row's give-up, so no row reads a
+// redelivery it did not ask for, however long a loaded runner takes between a pull and its ack.
 const ciPullTestAckWait = time.Hour
 
 func ciPullClient(t *testing.T, withDurable bool) *Client {
@@ -35,6 +37,11 @@ func ciPullClientWithMargins(t *testing.T, withDurable bool) (*Client, *pullMarg
 	t.Helper()
 	held := movedAtTheGiveUp(t, clocktest.New(time.Now()))
 	margins := &pullMargins{Fake: held}
+	// The bus's ten-second request wait, its 36 s start guard, PublishBound's five seconds and
+	// FetchCI's wait past a pull's expiry are margins a loaded runner can pass, so each waits until
+	// the give-up: the requests and the start's guard by answered, the rest on the held clock. On it
+	// the start also arms each read's limit (WithClock, limitedRead), so no read of the start is
+	// given up and sent again: each has had its answer (Bounded) when the client is returned.
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour),
 		WithClock(held), WithPublishAcknowledgementClock(held), WithPullClock(margins))...)
 	if err != nil {
@@ -170,6 +177,8 @@ func TestACIPullDeliversEachMessageWithItsMetadataAndItsAcknowledgementMovesTheF
 		t.Fatalf("the durable's created time and configuration = %d, %+v; want %d (microseconds) and the filter %s with an ack wait of %s",
 			state.Created, state.Config, info.Created.UnixMicro(), ciPullTestFilter, ciPullTestAckWait)
 	}
+	// The durable holds the three, so the server fills the batch of two at once; the pull's expiry
+	// is the give-up, so no expiry of its own ends it with fewer.
 	first, err := client.FetchCI(rowWait(t), ciPullTestDurable, 2, testwait.UntilGiveUp(t))
 	if err != nil || len(first) != 2 {
 		t.Fatalf("a pull of 2 = %d messages, %v; want 2", len(first), err)
@@ -230,6 +239,12 @@ func TestAPullReturnsOnceAMessageIsThereAndAQuietPullWaitsOutItsExpiry(t *testin
 	if err != nil || len(quiet) != 0 {
 		t.Fatalf("the quiet pull, of a durable with nothing pending, = %d messages, %v; want none and no error", len(quiet), err)
 	}
+	// before is read ahead of the pull's request, and each release is recorded in FetchCI's own
+	// deferred cancel, before FetchCI returns and drops the pull's subscription. nats.go counts each
+	// message it reads on client's connection, and in between the pull's status is the only one:
+	// every request of the start and the durable's create had its answer by the time before is read
+	// (ciPullClientWithMargins), the keeper's and the subjects' first reads come only after an hour
+	// (WithKeepInterval, WithStreamSubjectsRefresh), and watchPulls reads on a connection of its own.
 	if released := margins.released(); len(released) != 1 || released[0] != before+1 {
 		t.Fatalf("FetchCI armed and released %d margins for the quiet pull, %v (messages its connection had read at each release, %d before the pull); want one, released once the pull's status, and only it, had come",
 			len(released), released, before)

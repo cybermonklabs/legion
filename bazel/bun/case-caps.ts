@@ -18,11 +18,14 @@ const path = process.env.LEGION_BUN_CAP_FILE;
 const root = process.env.LEGION_BUN_CAP_ROOT;
 if (!path || !root) throw new Error("Bun case caps: no declared cap fragment or workspace");
 
+// Match JUnit's spelling for ordinary registrations. Bun owns table titles.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: C0 characters that Bun drops from XML.
 const NON_XML_CONTROLS = /[\x00-\x08\x0b\x0c\x0e-\x1f]/g;
 const capText = path === "default" ? "" : readFileSync(path, "utf8");
 
 function readFileCaps(file: string): ScopeCaps | undefined {
+  // A worker only needs the rows of the file it has reached. The checker validates
+  // the whole fragment; the preload decodes only this prefix of the sorted file.
   const prefix = `\n[${JSON.stringify(file).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029")},`;
   const first = capText.startsWith(prefix.slice(1)) ? 0 : capText.indexOf(prefix) + 1 || -1;
   if (first === -1) return undefined;
@@ -116,6 +119,7 @@ function wrap(fn: Registration, describe: boolean): Registration {
     if (bounded !== undefined) args[optionsAt] = bounded;
     const callback = args[callbackAt];
     if (describe && capText && typeof title === "string" && typeof callback === "function") {
+      // Bun may call the collector later, after the enclosing suite restored its scope.
       const child = activeScope?.children.get(title.replace(NON_XML_CONTROLS, ""));
       args[callbackAt] = scoped(child, callback as Registration);
     }
@@ -135,6 +139,8 @@ function wrap(fn: Registration, describe: boolean): Registration {
     value: (...rows: unknown[]) => {
       const register = Reflect.apply(Reflect.get(fn, "each"), fn, rows) as Registration;
       return (...args: unknown[]) => {
+        // Bun owns the title of every table row. A table describe's children
+        // must not look up case caps in the enclosing (non-table) suite.
         const callbackAt = typeof args[1] === "function" ? 1 : 2;
         timeoutFor(undefined, args[callbackAt === 1 ? 2 : 1]);
         const callback = args[callbackAt];

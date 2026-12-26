@@ -32,13 +32,11 @@ import (
 
 type checkedPageStack struct {
 	pair *dispatchPair
-	head string
 }
 
 func newCheckedPageStack(t *testing.T) *checkedPageStack {
 	t.Helper()
-	head := checkedPageHeadBinary(t)
-	s := &checkedPageStack{pair: newPair(t), head: head}
+	s := &checkedPageStack{pair: newRollingPair(t, checkedPageHeadBinary(t))}
 	dispatchSlots.reserve(t, 2)
 	s.startHeads(t)
 	checkedPageLogBuild(t, "A", s.pair.a)
@@ -51,8 +49,8 @@ func checkedPageHeadBinary(t *testing.T) string {
 	t.Helper()
 	commit := os.Getenv("DISPATCH_TEST_SOURCE_COMMIT")
 	if commit == "" {
-		t.Log("source build: unstamped (DISPATCH_TEST_SOURCE_COMMIT unset)")
-		return cmdtest.Build(t, "envoy-dispatch", serverTag)
+		t.Logf("source build: using test stamp %s", fleetBuildC1)
+		return stampedDispatchFixture(t)
 	}
 	if !checkedPageCommitPattern.MatchString(commit) {
 		t.Fatalf("DISPATCH_TEST_SOURCE_COMMIT=%q: set it to a whole commit ID or leave it unset", commit)
@@ -64,7 +62,7 @@ func checkedPageHeadBinary(t *testing.T) string {
 func (s *checkedPageStack) start(t *testing.T) *dispatchProcess {
 	t.Helper()
 	return startDispatchProcessWith(t, s.pair.databaseURL(t), dispatchOptions{
-		NATSURL: s.pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: s.head, SettleDelay: time.Hour,
+		NATSURL: s.pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: s.pair.binary, SettleDelay: time.Hour,
 	})
 }
 
@@ -82,10 +80,20 @@ func (s *checkedPageStack) restartHeads(t *testing.T) {
 	s.startHeads(t)
 }
 
-func (s *checkedPageStack) document(t *testing.T, seed string) (string, string) {
+func (s *checkedPageStack) project(t *testing.T) string {
 	t.Helper()
 	project := uniqueProjectKey(t, "CHK")
 	s.pair.a.createProject(t, project, "Page update checks")
+	return project
+}
+
+func (s *checkedPageStack) document(t *testing.T, seed string) (string, string) {
+	t.Helper()
+	return s.documentIn(t, s.project(t), seed)
+}
+
+func (s *checkedPageStack) documentIn(t *testing.T, project, seed string) (string, string) {
+	t.Helper()
 	_, id := s.pair.a.createIssueIn(t, project, "What a page's update may insert", seed)
 	return id, s.pair.a.documentText(t, id)
 }
@@ -315,7 +323,7 @@ func TestAPageUpdateOutsideTheSchemaHasNoEffectOnEitherProcess(t *testing.T) {
 	t.Parallel()
 	t.Run("own-apply", func(t *testing.T) {
 		t.Parallel()
-		checkOwnApplies(t)
+		checkOwnApplies(t, newCheckedPageStack(t))
 	})
 	for _, mode := range []checkedPageParkMode{parkThenRestart, predecessorFromB, predecessorFromTheSender, mixedSenderOpen, mixedSenderGone, mixedRestartBeforeP} {
 		t.Run(string(mode), func(t *testing.T) {
@@ -325,12 +333,12 @@ func TestAPageUpdateOutsideTheSchemaHasNoEffectOnEitherProcess(t *testing.T) {
 	}
 }
 
-func checkOwnApplies(t *testing.T) {
+func checkOwnApplies(t *testing.T, s *checkedPageStack) {
 	t.Helper()
-	s := newCheckedPageStack(t)
+	project := s.project(t)
 	for _, row := range checkedPageRefusalRows() {
 		t.Run(row.name, func(t *testing.T) {
-			id, earlier := s.document(t, checkedPageSeed)
+			id, earlier := s.documentIn(t, project, checkedPageSeed)
 			sender := openStatusPeer(t, s.pair.a, dispatchTestLogin, id)
 			others := []*statusPeer{openStatusPeer(t, s.pair.a, "bob", id), openStatusPeer(t, s.pair.b, "carol", id)}
 			state := crdt.EncodeStateAsUpdateV1(sender.doc, nil)

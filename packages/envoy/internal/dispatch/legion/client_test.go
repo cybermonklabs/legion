@@ -245,6 +245,21 @@ func TestABodyCutShortPastTheCapStopsAtTheCap(t *testing.T) {
 	}
 }
 
+func TestANineMiBStateIsReadWhole(t *testing.T) {
+	t.Parallel()
+	server := stateServer(t, stateOfSize(9<<20))
+	state, bytes, err := New(server.URL).State(t.Context())
+	if err != nil {
+		t.Fatalf("a read of a 9 MiB state: %v, want it read whole", err)
+	}
+	if bytes != 9<<20 {
+		t.Errorf("bytes = %d, want the whole body (%d)", bytes, 9<<20)
+	}
+	if state.Issues == nil {
+		t.Errorf("the 9 MiB state parsed to no issues map, want the empty map it sent")
+	}
+}
+
 const newFieldsState = `{
   "daemon": {"project": "INFRA", "contract": 47, "schema": 212},
   "admission": {

@@ -3,6 +3,7 @@ package alertrules_test
 import (
 	"bytes"
 	"flag"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,6 +76,9 @@ func requireRefused(t *testing.T, err error, identifiers ...string) {
 	}
 }
 
+// A render replaces each placeholder by its parameter's production value, or by a caller's value
+// for that parameter of that rule alone, keeps every other $ of an expression as it is, and refuses
+// a placeholder or a caller's value that names no parameter of its rule.
 func TestTheRenderSubstitutesEachParameterAndRefusesAnUnknownOne(t *testing.T) {
 	t.Parallel()
 	f, err := alertrules.Parse([]byte(twoRules))
@@ -148,6 +152,7 @@ func TestTheRenderSubstitutesEachParameterAndRefusesAnUnknownOne(t *testing.T) {
 	})
 }
 
+// A parameter whose reason is missing, empty or blank is refused, naming the parameter and its rule.
 func TestAParameterWithNoReasonIsRefused(t *testing.T) {
 	t.Parallel()
 	const reasonLine = "        reason: Ten is the first rule's floor.\n"
@@ -164,12 +169,60 @@ func TestAParameterWithNoReasonIsRefused(t *testing.T) {
 	}
 }
 
+// A parameter that no placeholder of its rule's expression uses is refused, even when another
+// rule's expression uses a parameter of that name.
 func TestAParameterNoPlaceholderUsesIsRefused(t *testing.T) {
 	t.Parallel()
 	_, err := alertrules.Parse([]byte(strings.Replace(twoRules, "max(second_seconds) > ${count}", "max(second_seconds) > 2.5", 1)))
 	requireRefused(t, err, "count", "second")
 }
 
+// A rule's optional owner renders as its `owner` annotation beside `summary`; a rule with none
+// renders `summary` alone, and an owner that is present but blank is refused, naming its rule.
+func TestTheRenderWritesTheOwnerAnnotation(t *testing.T) {
+	t.Parallel()
+	for _, owner := range []string{"marks", "infra-ops-7", "Marks", "a b"} {
+		t.Run(owner, func(t *testing.T) {
+			owned := strings.Replace(twoRules, "    for: 5m\n", "    for: 5m\n    owner: "+owner+"\n", 1)
+			f, err := alertrules.Parse([]byte(owned))
+			if err != nil {
+				t.Fatalf("parse a file whose first rule names an owner: %v", err)
+			}
+			group, err := f.Render(nil)
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			want := []map[string]string{
+				{"summary": "The first rule's series passed its bounds.", "owner": owner},
+				{"summary": "The second rule's series passed its bound."},
+			}
+			if len(group.Rules) != len(want) {
+				t.Fatalf("the render holds %d rules, and wants %d", len(group.Rules), len(want))
+			}
+			for i, rule := range group.Rules {
+				if !maps.Equal(rule.Annotations, want[i]) {
+					t.Errorf("rule %q renders the annotations %v, and wants %v", rule.Alert, rule.Annotations, want[i])
+				}
+			}
+			written, err := group.Marshal()
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			first, second := bytes.Index(written, []byte("alert: first\n")), bytes.Index(written, []byte("alert: second\n"))
+			at := bytes.Index(written, []byte("owner: "+owner+"\n"))
+			if first < 0 || second < 0 || at < first || at > second || bytes.Count(written, []byte("owner:")) != 1 {
+				t.Errorf("the rules file does not write the owner annotation %q in the first rule alone:\n%s", owner, written)
+			}
+		})
+	}
+	for _, blank := range []string{`""`, `"  "`} {
+		_, err := alertrules.Parse([]byte(strings.Replace(twoRules, "    for: 0s\n", "    for: 0s\n    owner: "+blank+"\n", 1)))
+		requireRefused(t, err, "second", "owner")
+	}
+}
+
+// A file outside the schema is refused, naming what is wrong: a key the schema does not have, a
+// field left out, a value left out, two rules of one name, and a file with no rule.
 func TestAFileOutsideTheSchemaIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -190,6 +243,9 @@ func TestAFileOutsideTheSchemaIsRefused(t *testing.T) {
 	}
 }
 
+// A rules file is one YAML document: a second document after it, or content after it that does not
+// parse, is refused rather than dropped, and one document with its own start and end markers reads
+// as the same file without them.
 func TestAFileOfMoreThanOneDocumentIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, file string }{
@@ -216,6 +272,9 @@ func TestAFileOfMoreThanOneDocumentIsRefused(t *testing.T) {
 	})
 }
 
+// The committed render of the rules file, delivery.rules.rendered.yaml, is byte for byte a fresh
+// render with the production values, so a change to the rules file that does not commit its render
+// fails here. With -update the test writes the committed render instead.
 func TestTheCommittedRenderIsAFreshRender(t *testing.T) {
 	t.Parallel()
 	f, err := alertrules.Load(rulesFile)

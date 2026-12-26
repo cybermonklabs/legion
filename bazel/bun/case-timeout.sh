@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# The Bazel launcher sources this; a direct CI step reads its NUL-separated argv.
+# Nothing here resolves a package script or changes Bun's default unless it has
+# an explicit --timeout. The post-run checker does not inherit the native timer.
 bun_case_timeout_args() {
   local arg timeout=5000 explicit=false
   capped_args=()

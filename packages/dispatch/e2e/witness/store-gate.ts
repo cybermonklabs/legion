@@ -1,3 +1,9 @@
+/**
+ *
+ *
+ *
+ */
+
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -39,7 +45,7 @@ export async function receivedWhileHeld<T>(
   return received();
 }
 
-export interface GateEvent {
+interface GateEvent {
   readonly at: number;
   readonly what: "started" | "acquired" | "committed" | "rolled back" | "ended" | "failed";
   readonly detail?: string;

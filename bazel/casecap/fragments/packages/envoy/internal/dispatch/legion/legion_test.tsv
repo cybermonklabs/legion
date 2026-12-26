@@ -42,6 +42,7 @@
 ["TestAMessageWhoseSequenceItsEventsDoNotReachMovesNoCursor"]	3600
 ["TestANULInAStringDoesNotLoseTheRead"]	3600
 ["TestANewBootRechecksGenerationWithAnUnchangedSchema"]	3600
+["TestANineMiBStateIsReadWhole"]	3600
 ["TestAPartOfASplitTransactionThatIsNotCompletedWritesNothing"]	3600
 ["TestAPlaceCountsEveryKeyTheLineNamesAsOneIssuesReadDoes"]	3600
 ["TestAPlaceInTheWaitingLineCountsFromOneAndTheBlockersKeepTheDaemonsOrder"]	3600

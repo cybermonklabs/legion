@@ -221,7 +221,7 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 		}
 		orderedSubs = append(orderedSubs, sub)
 	}
-	if err := admin.FlushWithContext(ctx); err != nil {
+	if err := admin.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	hold.Restore()
@@ -396,6 +396,9 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 	})
 }
 
+// The server's performed delete is evidence even when the selection record's later clear
+// fails. A retry must not count the same owed messages twice. By contrast, a delete whose
+// answer was lost proves no performed deletion, even when this test knows the server applied it.
 func TestAConsumerDeleteCountsPerformedExpiryEvenWhenSelectionClearFails(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -287,6 +287,8 @@ fi
 trap - TERM INT HUP
 if [ "$junit" = true ]; then
   if [ "$status" -eq 0 ]; then
+    # Bun applies its command, preload and file defaults while the case runs. The
+    # checker applies the separate 60-second policy cap to the completed record.
     "$case_checker" --runner bun --target "$LEGION_CASE_CAP_TARGET" --caps "$caps" \
       --bun-directory "$directory" --records "$report" || status=$?
   fi

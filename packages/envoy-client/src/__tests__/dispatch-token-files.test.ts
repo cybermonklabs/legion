@@ -13,6 +13,7 @@ import { stubDeviceLoginBroker } from "@legion/cipher-client/test/device-logins"
 import { DISPATCH_READ_ONLY_TOKEN } from "@legion/contracts";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { until } from "@legion/test-fixtures/wait";
 import { callOf, type FakeDispatchCall, startFakeDispatch } from "../../test/fake-dispatch";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
@@ -209,6 +210,7 @@ function commandEnvironment(
   };
 }
 
+/** Runs `dispatch <argv>` in this process, with `fetchImpl` as its fetch where one is given. */
 async function run(
   argv: readonly string[],
   env: Record<string, string | undefined>,
@@ -269,14 +271,6 @@ function expectFileCredential(
       htu: `${dispatchUrl}${presented.url.pathname}`,
     },
   ]);
-}
-
-async function until(done: () => boolean): Promise<void> {
-  const deadline = Date.now() + 5_000;
-  while (!done()) {
-    if (Date.now() > deadline) throw new Error("timed out waiting");
-    await Bun.sleep(5);
-  }
 }
 
 function quotedRun(text: string, bytes: string): string | undefined {
@@ -391,10 +385,18 @@ function wordsOf(named: string, copy: Copy, cwd: string): string {
     .replace("<checkout>", path.join(cwd, ".envoy", "envoy.json"));
 }
 
+/** The public origin the rows of DISPATCH_PUBLIC_URL beside the token files set. */
 const PUBLIC_ORIGIN = "https://dispatch.example.org";
 
+/** A DISPATCH_URL whose host is a Kubernetes Service name, as a pod reaches Dispatch. */
 const SERVICE_URL = "http://dispatch.dispatch.svc.cluster.local:8766";
 
+/**
+ * A fetch for the command that records what it asked for, then forwards each request to the
+ * stand-in at `standIn` as a proxy serving Dispatch at `dispatchUrl` would: the path below
+ * `mount`, `dispatchUrl`'s own path ("" for an origin), and the query, on the stand-in's origin.
+ * No request leaves the process, so a host `dispatchUrl` names need not resolve.
+ */
 function forwardingFetch(
   dispatchUrl: string,
   standIn: string
@@ -415,15 +417,22 @@ function forwardingFetch(
   return { fetchImpl, asked, mount };
 }
 
+/** `asked` as a row names it: its method, path and query. */
 function shownOf({ method, url }: Presented): string {
   return `${method} ${url.pathname}${url.search}`;
 }
 
+/** `asked` as a route: its method and path, without the query a read may add. */
 function routeOf({ method, url }: Presented): string {
   return `${method} ${url.pathname}`;
 }
 
+/** What a row of DISPATCH_PUBLIC_URL beside the token files must hold. */
 type PublicUrlHolds =
+  /** The command starts: each request goes to DISPATCH_URL's origin, and its proof names
+   *  `proofOrigin` followed by the request's own path, never its query. `write` runs a write
+   *  after the read, `query` reads the requests that carry a query alone, and `unquoted` is a
+   *  word no line the command prints holds. */
   | {
       readonly kind: "starts";
       readonly proofOrigin: string;
@@ -431,16 +440,25 @@ type PublicUrlHolds =
       readonly query?: true;
       readonly unquoted?: string;
     }
+  /** The command exits 2 before any request, its refusal holding each of `named`. */
   | { readonly kind: "refused"; readonly named: readonly string[] }
+  /** The credential the command would use refuses a request to each of `refused`. */
   | { readonly kind: "credential"; readonly refused: readonly string[] };
 
+/** One row of DISPATCH_PUBLIC_URL beside the token files. In a URL, `<stand-in>` is the stand-in
+ *  Dispatch's origin and `<port>` its port. */
 interface PublicUrlRow {
   readonly row: string;
   readonly dispatchUrl: string;
+  /** Unset where undefined. */
   readonly publicUrl: string | undefined;
   readonly holds: PublicUrlHolds;
 }
 
+/** The inventory of DISPATCH_PUBLIC_URL beside the token files: a DISPATCH_URL on its origin and
+ *  one whose host is a Service name start, the second's proofs naming the public origin; every
+ *  other DISPATCH_URL, and a DISPATCH_PUBLIC_URL that is no http(s) URL, is refused; and the
+ *  credential sends the token to DISPATCH_URL's origin alone. */
 const PUBLIC_URL_ROWS: readonly PublicUrlRow[] = [
   {
     row: "P1",
@@ -493,6 +511,7 @@ const PUBLIC_URL_ROWS: readonly PublicUrlRow[] = [
       ["R5", "http://evil-svc.cluster.local"],
       ["R6", "http://dispatch.dispatch.svc.cluster.local.:8766"],
       ["R7", "http://a.svc.cluster.local@evil.example"],
+      // The public host with another scheme, then with another port.
       ["R8", "http://dispatch.example.org"],
       ["R9", "https://dispatch.example.org:9443"],
     ] as const
@@ -805,14 +824,16 @@ describe("the dispatch command's token files", () => {
       }
     );
     try {
-      await until(() => landed() > 0);
+      await until("the renamer to write its first token", () => landed() > 0);
       for (let read = 0; read < 50; read += 1) {
         const before = landed();
         await client.listProjects();
         const sent = dispatch.presented.at(-1);
         if (sent === undefined) throw new Error("the read sent nothing");
         expect([read, carried(sent) >= before]).toEqual([read, true]);
-        if (read % 10 === 9 && read < 49) await until(() => landed() > before);
+        if (read % 10 === 9 && read < 49) {
+          await until("the renamer to write the next token", () => landed() > before);
+        }
       }
     } finally {
       renamer.kill();
@@ -959,6 +980,8 @@ describe("the dispatch command's token files", () => {
   });
 
   test("beside DISPATCH_PUBLIC_URL the token files take its origin or a Service name's, whose proofs name the public origin, and refuse any other DISPATCH_URL", async () => {
+    // One line for each fact a row found, beside the line it must find. Every line names its row,
+    // so a failure names every row that fails rather than the first.
     const seen: string[] = [];
     const wanted: string[] = [];
     for (const entry of PUBLIC_URL_ROWS) {
@@ -973,6 +996,7 @@ describe("the dispatch command's token files", () => {
       });
 
       if (holds.kind === "credential") {
+        // The credential the command resolves for these settings, asked for each URL it refuses.
         const config = activeDispatchSettings(
           (
             await sessionDispatchSettings({ path: env.ENVOY_CONFIG_FILE ?? "", error: null }, env, {
@@ -1022,6 +1046,8 @@ describe("the dispatch command's token files", () => {
         continue;
       }
 
+      // The command started: each request it asked for is on DISPATCH_URL's origin, and its proof
+      // names the row's proof origin followed by the request's own path, never its query.
       const origin = new URL(dispatchUrl).origin;
       const proofOrigin = fill(holds.proofOrigin);
       const noteRequests = (as: string, sent: readonly Presented[]): void => {
@@ -1041,6 +1067,7 @@ describe("the dispatch command's token files", () => {
       );
       wanted.push(`${row} exits 0`, `${row} asks for ${issueRead}`);
       if (holds.query === true) {
+        // This row's requests are the ones that carry a query.
         const queried = reads.filter(({ url }) => url.search !== "");
         if (queried.length > 0) seen.push(`${row} asks for a URL with a query`);
         wanted.push(`${row} asks for a URL with a query`);
@@ -1056,6 +1083,7 @@ describe("the dispatch command's token files", () => {
       }
 
       if (holds.write === true) {
+        // The stand-in refuses the comment as a read-only token's, so the command exits 1.
         const write = await run(
           ["comment", "--issue", "DSP-1", "--body", "Read only."],
           env,

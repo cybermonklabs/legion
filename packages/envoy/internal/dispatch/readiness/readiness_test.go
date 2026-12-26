@@ -26,42 +26,46 @@ const (
 	noCounts      = "delete from release_pass_receipts where pass = 'version-counts-fill'"
 )
 
-func TestReadinessNamesEachIncompletePrerequisite(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, change, missing string
-		configure             func(*readiness.Build)
-	}{
-		{name: "every prerequisite met"},
-		{name: "middle migration unrecorded", change: `delete from schema_migrations where version = 136`, missing: middleMissing},
-		{name: "version from a newer build", change: `insert into schema_migrations (version) values (99991231235959)`},
-		{name: "document search row absent", change: `delete from document_search_backfill`, missing: "pass document-search-fill"},
-		{name: "document search incomplete", change: `update document_search_backfill set done = false`, missing: "pass document-search-fill"},
-		{name: "session titles row present", change: `insert into session_titles_backfill default values`, missing: "pass session-titles-fill"},
-		{name: "session titles table absent", change: `drop table session_titles_backfill`, missing: "pass session-titles-fill"},
-		{name: "version counts receipt absent", change: noCounts, missing: "pass version-counts-fill"},
-		{name: "version counts receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'version-counts-fill'`, missing: "pass version-counts-fill"},
-		{name: "issue sessions row present", change: `insert into issue_sessions_fill default values`, missing: "pass issue-sessions-fill"},
-		{name: "issue sessions table absent", change: `drop table issue_sessions_fill`, missing: "pass issue-sessions-fill"},
-		{name: "issue sessions incomplete with no dashboard index", change: `insert into issue_sessions_fill default values`, missing: "pass issue-sessions-fill", configure: func(build *readiness.Build) { build.DashboardBuild = "" }},
-		{name: "decisions receipt absent", change: noDecisions, missing: "pass decisions-phase-1"},
-		{name: "decisions receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'decisions-phase-1'`, missing: "pass decisions-phase-1"},
-		{name: "old writer added an ask after the receipt", change: unmarkedAsk},
-		{name: "decisions step held", change: noDecisions, configure: func(build *readiness.Build) { build.HoldDecisionsStep = true }},
-		{name: "parent status repair receipt absent", change: noRepair, missing: "pass parent-status-repair"},
-		{name: "parent status repair receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'parent-status-repair'`, missing: "pass parent-status-repair"},
-		{name: "parent status repair not required", change: noRepair, configure: func(build *readiness.Build) { build.ParentStatusRepair = false }},
-		{name: "ownerless project", change: `
+var readinessCases = []struct {
+	name, change, missing string
+	configure             func(*readiness.Build)
+}{
+	{name: "every prerequisite met"},
+	{name: "middle migration unrecorded", change: `delete from schema_migrations where version = 136`, missing: middleMissing},
+	{name: "version from a newer build", change: `insert into schema_migrations (version) values (99991231235959)`},
+	{name: "document search row absent", change: `delete from document_search_backfill`, missing: "pass document-search-fill"},
+	{name: "document search incomplete", change: `update document_search_backfill set done = false`, missing: "pass document-search-fill"},
+	{name: "session titles row present", change: `insert into session_titles_backfill default values`, missing: "pass session-titles-fill"},
+	{name: "session titles table absent", change: `drop table session_titles_backfill`, missing: "pass session-titles-fill"},
+	{name: "version counts receipt absent", change: noCounts, missing: "pass version-counts-fill"},
+	{name: "version counts receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'version-counts-fill'`, missing: "pass version-counts-fill"},
+	{name: "task run starts receipt absent", change: `delete from release_pass_receipts where pass = 'task-run-starts-fill'`, missing: "pass task-run-starts-fill"},
+	{name: "task run starts receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'task-run-starts-fill'`, missing: "pass task-run-starts-fill"},
+	{name: "issue sessions row present", change: `insert into issue_sessions_fill default values`, missing: "pass issue-sessions-fill"},
+	{name: "issue sessions table absent", change: `drop table issue_sessions_fill`, missing: "pass issue-sessions-fill"},
+	{name: "issue sessions incomplete with no dashboard index", change: `insert into issue_sessions_fill default values`, missing: "pass issue-sessions-fill", configure: func(build *readiness.Build) { build.DashboardBuild = "" }},
+	{name: "decisions receipt absent", change: noDecisions, missing: "pass decisions-phase-1"},
+	{name: "decisions receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'decisions-phase-1'`, missing: "pass decisions-phase-1"},
+	{name: "old writer added an ask after the receipt", change: unmarkedAsk},
+	{name: "decisions step held", change: noDecisions, configure: func(build *readiness.Build) { build.HoldDecisionsStep = true }},
+	{name: "parent status repair receipt absent", change: noRepair, missing: "pass parent-status-repair"},
+	{name: "parent status repair receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'parent-status-repair'`, missing: "pass parent-status-repair"},
+	{name: "parent status repair not required", change: noRepair, configure: func(build *readiness.Build) { build.ParentStatusRepair = false }},
+	{name: "ownerless project", change: `
 			alter table projects disable trigger projects_owner_from_default;
 			insert into projects (key, name, default_assignee) values ('OTHER', 'Other Project', 'unregistered')`, missing: "pass project-owners"},
-		{name: "projects table predates the owner column", change: `alter table projects drop column owner cascade`, missing: "pass project-owners"},
-		{name: "no projects", change: `delete from projects`},
-		{name: "dashboard build row absent", change: `delete from dashboard_builds`, missing: "assets"},
-		{name: "dashboard asset link absent", change: `delete from dashboard_build_assets where path = 'assets/main.js'`, missing: "assets"},
-		{name: "dashboard links another path", change: `update dashboard_build_assets set path = 'assets/other.js' where path = 'assets/main.js'`, missing: "assets"},
-		{name: "dashboard build has no assets", change: `delete from dashboard_build_assets`, configure: func(build *readiness.Build) { build.DashboardAssets = nil }},
-		{name: "no dashboard index", change: `drop table dashboard_build_assets, dashboard_builds`, configure: func(build *readiness.Build) { build.DashboardBuild = "" }},
-	} {
+	{name: "projects table predates the owner column", change: `alter table projects drop column owner cascade`, missing: "pass project-owners"},
+	{name: "no projects", change: `delete from projects`},
+	{name: "dashboard build row absent", change: `delete from dashboard_builds`, missing: "assets"},
+	{name: "dashboard asset link absent", change: `delete from dashboard_build_assets where path = 'assets/main.js'`, missing: "assets"},
+	{name: "dashboard links another path", change: `update dashboard_build_assets set path = 'assets/other.js' where path = 'assets/main.js'`, missing: "assets"},
+	{name: "dashboard build has no assets", change: `delete from dashboard_build_assets`, configure: func(build *readiness.Build) { build.DashboardAssets = nil }},
+	{name: "no dashboard index", change: `drop table dashboard_build_assets, dashboard_builds`, configure: func(build *readiness.Build) { build.DashboardBuild = "" }},
+}
+
+func TestReadinessNamesEachIncompletePrerequisite(t *testing.T) {
+	t.Parallel()
+	for _, tc := range readinessCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			database, build := readyBuild(t)
@@ -87,12 +91,15 @@ func TestReadinessNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := make([]string, 0, len(versions)+8)
+	want := make([]string, 0, len(versions))
 	for _, migration := range versions {
 		want = append(want, "migration "+strings.TrimSuffix(migration.Name, ".up.sql"))
 	}
-	want = append(want, "pass document-search-fill", "pass session-titles-fill", "pass version-counts-fill", "pass issue-sessions-fill",
-		"pass decisions-phase-1", "pass parent-status-repair", "pass project-owners", "assets")
+	for _, tc := range readinessCases {
+		if tc.missing != "" && !slices.Contains(want, tc.missing) {
+			want = append(want, tc.missing)
+		}
+	}
 	requireMissing(t, database, readiness.Build{ReleaseBuild: "release", DashboardBuild: "dashboard", ParentStatusRepair: true}, want...)
 }
 
@@ -124,6 +131,7 @@ func TestReadinessReadsTheDecisionsRecordNotTheOwedRows(t *testing.T) {
 	requireMissing(t, database, build, "pass decisions-phase-1")
 }
 
+// readyBuild starts with all the records and links the checker needs.
 func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -145,7 +153,7 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 			from unnest(array['assets/main.js', 'assets/style.css', 'assets/other.js']) as paths(path);
 		insert into dashboard_build_assets (build, path)
 			values ('dashboard', 'assets/main.js'), ('dashboard', 'assets/style.css')`)
-	for _, pass := range []string{readiness.PassVersionCountsFill, readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair} {
+	for _, pass := range []string{readiness.PassVersionCountsFill, readiness.PassTaskRunStartsFill, readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair} {
 		if err := readiness.RecordPassReceipt(t.Context(), database.Pool, pass, build.ReleaseBuild); err != nil {
 			t.Fatal(err)
 		}

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
+// Run is one check run at a head, as Dispatch's CI record keeps it (cievents.SelectionInput).
 type Run struct {
 	ID          int64
 	Name        string
@@ -25,18 +26,26 @@ type Run struct {
 	URL         string
 }
 
+// SuiteState is what the record holds of a GitHub Actions check suite.
 type SuiteState int
 
 const (
+	// SuiteMissing is a suite the record holds no facts of. A suite absent from Head.Suites is
+	// missing.
 	SuiteMissing SuiteState = iota
+	// SuiteKnown is a suite whose facts the record holds.
 	SuiteKnown
 )
 
+// Attempt is one attempt of a suite's workflow run: its number, from 1, and its run_started_at,
+// zero where none is recorded.
 type Attempt struct {
 	Number    int
 	StartedAt time.Time
 }
 
+// Suite is the facts of one GitHub Actions check suite. Path, Event, WorkflowRunID and Attempts are
+// read only where State is SuiteKnown.
 type Suite struct {
 	State         SuiteState
 	Path          string
@@ -45,6 +54,7 @@ type Suite struct {
 	Attempts      []Attempt
 }
 
+// Head is what Select reads at one head.
 type Head struct {
 	Map         Map
 	Runs        []Run
@@ -55,6 +65,8 @@ type Head struct {
 	Place       string
 }
 
+// The cases of an Answer that no run decides. CaseReadFailed is the state unread; every other
+// case is no_result.
 const (
 	CaseAmbiguous    = "ambiguous"
 	CaseNotCompleted = "not_completed"
@@ -62,6 +74,7 @@ const (
 	CaseReadFailed   = "read_failed"
 )
 
+// Answer is how Select decides one asked name at a head.
 type Answer struct {
 	Case               string
 	Detail             string
@@ -72,14 +85,13 @@ type Answer struct {
 	CIOKProvesNothing  bool
 }
 
+func IsWholeSuiteJob(name string) bool {
+	return name == "ci"
+}
+
+// Select decides each of names at head, by name.
 func Select(head Head, names []string) map[string]Answer {
-	s := selection{head: head, runs: make(map[string][]Run)}
-	for _, run := range head.Runs {
-		s.runs[run.Name] = append(s.runs[run.Name], run)
-	}
-	for _, runs := range s.runs {
-		slices.SortFunc(runs, byID)
-	}
+	s := newSelection(head)
 	answers := make(map[string]Answer, len(names))
 	for _, name := range names {
 		if _, done := answers[name]; !done {
@@ -87,6 +99,61 @@ func Select(head Head, names []string) map[string]Answer {
 		}
 	}
 	return answers
+}
+
+type FailedRuns struct {
+	IDs        []int64
+	Conclusion string
+}
+
+// SelectFailures finds jobs to report, not jobs that prove a check.
+func SelectFailures(head Head, names []string) map[string]FailedRuns {
+	s := newSelection(head)
+	var failures map[string]FailedRuns
+	for _, name := range names {
+		own := s.choose(name)
+		var failed FailedRuns
+		failed.add(own.answer)
+		if !own.held {
+			for _, mapped := range head.Map.Checks[name] {
+				failed.add(s.choose(mapped).answer)
+			}
+		}
+		if len(failed.IDs) != 0 {
+			slices.Sort(failed.IDs)
+			failed.IDs = slices.Compact(failed.IDs)
+			if failures == nil {
+				failures = make(map[string]FailedRuns)
+			}
+			failures[name] = failed
+		}
+	}
+	return failures
+}
+
+func (f *FailedRuns) add(answer Answer) {
+	if answer.Case != "" {
+		return
+	}
+	for _, run := range answer.Runs {
+		if run.ID > 0 && completed(run) && cievidence.Conclusion(run.Conclusion).Class() == cievidence.ClassFail {
+			f.IDs = append(f.IDs, run.ID)
+			if f.Conclusion == "" {
+				f.Conclusion = run.Conclusion
+			}
+		}
+	}
+}
+
+func newSelection(head Head) selection {
+	s := selection{head: head, runs: make(map[string][]Run)}
+	for _, run := range head.Runs {
+		s.runs[run.Name] = append(s.runs[run.Name], run)
+	}
+	for _, runs := range s.runs {
+		slices.SortFunc(runs, byID)
+	}
+	return s
 }
 
 type selection struct {
@@ -316,13 +383,18 @@ func attemptOf(run Run, attempts []Attempt) int {
 
 func (s *selection) throughMap(name string, own choice, mapped []string) Answer {
 	answer := Answer{Mapped: true}
-	states := make([]string, len(mapped))
+	states := make([]string, 0, len(mapped))
 	var notes []string
 	var failed, unproved string
-	var ambiguous, unrecorded, unread, pending, absent bool
-	for index, mappedName := range mapped {
+	var ambiguous, unrecorded, unread, pending, absent, hasJob bool
+	for _, mappedName := range mapped {
+		if IsWholeSuiteJob(mappedName) {
+			states = append(states, mappedName+" (whole-suite job; proves no individual check)")
+			continue
+		}
+		hasJob = true
 		sub := s.choose(mappedName)
-		states[index] = mappedState(mappedName, sub)
+		states = append(states, mappedState(mappedName, sub))
 		switch sub.answer.Case {
 		case CaseAmbiguous:
 			ambiguous = true
@@ -378,7 +450,7 @@ func (s *selection) throughMap(name string, own choice, mapped []string) Answer 
 		answer.Case = CaseReadFailed
 	case pending:
 		answer.Case = CaseNotCompleted
-	case absent:
+	case absent || !hasJob:
 		answer.Case = CaseAbsent
 	case unproved != "":
 		answer.Conclusion = unproved

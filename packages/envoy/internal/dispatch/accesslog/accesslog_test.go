@@ -361,6 +361,17 @@ func TestACopiedBodyIsCountedWithoutTheServersReadFrom(t *testing.T) {
 	carries(t, line(t, logged), `bytes=12`, `status=200`)
 }
 
+func TestADetachedResolutionLeavesTheLinesCaller(t *testing.T) {
+	logged := capture(t)
+	Handler("/ws/doc/{room}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Note(r.Context(), KindSharedToken, "")
+		Note(r.Context(), KindSession, "session-0123456789abcdef")
+		Note(Detached(r.Context()), KindSharedToken, "")
+		Note(Detached(context.Background()), KindUser, "nobody")
+	}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ws/doc/x", nil))
+	carries(t, line(t, logged), `caller_kind=session`, `caller=session-0123456789abcdef`)
+}
+
 func TestASessionKeepsTheCredentialThatNamedIt(t *testing.T) {
 	for name, test := range map[string]struct {
 		first, firstID string
@@ -860,6 +871,19 @@ func TestAnUnknownMethodIsClipped(t *testing.T) {
 		ServeHTTP(httptest.NewRecorder(), request)
 	if got := line(t, logged); strings.Contains(got, strings.Repeat("M", fieldBytes+1)) {
 		t.Fatalf("access-log line keeps more than %d bytes of the method", fieldBytes)
+	}
+}
+
+func TestANamedSessionIsClipped(t *testing.T) {
+	logged := capture(t)
+	long := strings.Repeat("s", 4*fieldBytes)
+	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Note(r.Context(), KindSession, long)
+	}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+	got := line(t, logged)
+	carries(t, got, `caller=`+strings.Repeat("s", fieldBytes)+" ")
+	if strings.Contains(got, strings.Repeat("s", fieldBytes+1)) {
+		t.Fatalf("access-log line keeps more than %d bytes of the named session", fieldBytes)
 	}
 }
 

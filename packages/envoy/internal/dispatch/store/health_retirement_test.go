@@ -29,6 +29,9 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 	const bound = 250 * time.Millisecond
 
 	t.Run("failure while healthRetirementAllowance retirements are in progress", func(t *testing.T) {
+		// Each of the first healthRetirementAllowance failures is retired and held in BeforeClose,
+		// so that many retirements are in flight together; the failure after them finds the
+		// allowance spent and is released through the pool.
 		const retired = store.HealthRetirementAllowance
 		gate := storetest.NewStatementGate()
 		recorder := &healthSocketRecorder{}
@@ -39,6 +42,8 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 		closedInBeforeClose := map[*pgx.Conn]bool{}
 		var seenHealth []*pgx.Conn
 
+		// The hook holds the first BeforeClose of each failed health connection, in the order the
+		// connections failed: the retired ones, then the one released through the pool.
 		entered := make([]chan struct{}, retired+1)
 		release := make([]chan struct{}, retired+1)
 		unblock := make([]func(), retired+1)
@@ -70,9 +75,12 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 				<-release[index]
 			}
 		})
+		// destroyed traces only releases, which pgxpool reads from ConnConfig.Tracer, so it joins
+		// that list alone.
 		tracer := multitracer.New(gate)
 		tracer.PoolReleaseTracers = append(tracer.PoolReleaseTracers, destroyed)
 		database, link := storetest.LinkedStore(t, base, tracer)
+		// Registered after the stores, so it runs before their Close, which joins the retirements.
 		t.Cleanup(func() {
 			for _, unblockOne := range unblock {
 				unblockOne()
@@ -80,6 +88,7 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 		})
 		ctx := context.Background()
 
+		// Warm health connection 1.
 		if err := database.Pool.PingHealthWithin(ctx, time.Second); err != nil {
 			t.Fatalf("warm health connection 1: %v", err)
 		}
@@ -87,6 +96,9 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 			t.Fatalf("health session dials after warm = %d; want 1", got)
 		}
 
+		// failProbe holds the next probe's statement on the idle health connection i+1 until the
+		// probe's bound ends, then waits for that connection's BeforeClose and requires its raw
+		// socket closed by then.
 		failed := make([]*pgx.Conn, retired+1)
 		failProbe := func(i int) {
 			t.Helper()
@@ -103,6 +115,10 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 			}
 		}
 
+		// Each of the first healthRetirementAllowance failures is retired: Hijack gives back the
+		// pool's one permit, so while every retirement so far is still held in BeforeClose, the
+		// next probe succeeds on a fresh connection dialed strictly after the failed one's socket
+		// closed.
 		for i := range retired {
 			failProbe(i)
 			if err := database.Pool.PingHealthWithin(ctx, time.Second); err != nil {
@@ -116,11 +132,18 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 			}
 		}
 
+		// One more failure, with healthRetirementAllowance retirements still held, is released
+		// through the pool rather than retired: its raw socket closes before Release, and
+		// pgxpool's destructor holds the single pool permit while it runs BeforeClose. Only that
+		// failed connection reached the pool's Release, so the others are the retirements in
+		// flight, held in BeforeClose.
 		failProbe(retired)
 		if got, want := destroyed.snapshot(), failed[retired:]; !slices.Equal(got, want) {
 			t.Fatalf("failed health connections released through the pool = %v; want only the one past the %d retirements %v", got, retired, want)
 		}
 
+		// A probe now, while the retirements and the fallback destructor are all in progress,
+		// fails at its own bound without opening another health connection.
 		started := time.Now()
 		err := database.Pool.PingHealthWithin(ctx, bound)
 		elapsed := time.Since(started)
@@ -131,6 +154,8 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 			t.Fatalf("health session dials during active retirements + fallback destroy = %d; want %d (no connection past the ceiling)", got, retired+1)
 		}
 
+		// Once the fallback destructor finishes, even while every retirement is still held, the
+		// single health permit frees and the next probe succeeds on a fresh session.
 		unblock[retired]()
 		if err := database.Pool.PingHealthWithin(ctx, time.Second); err != nil {
 			t.Fatalf("probe after the fallback destructor finished: %v; want success", err)
@@ -145,6 +170,8 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 			t.Fatalf("max simultaneously open health session sockets = %d; want 1", maxOpen)
 		}
 
+		// Release the retirements and close the pool; verify BeforeClose ran exactly once per
+		// closed health connection and observed every failed one already closed.
 		for _, unblockRetired := range unblock[:retired] {
 			unblockRetired()
 		}
@@ -185,7 +212,6 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 		releaseOuter := make(chan struct{})
 		var releaseOnce sync.Once
 		unblockOuter := func() { releaseOnce.Do(func() { close(releaseOuter) }) }
-		t.Cleanup(unblockOuter)
 
 		var innerClosedFirst atomic.Bool
 		var heldOnce sync.Once
@@ -211,6 +237,7 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 				}
 			})
 		})
+		t.Cleanup(unblockOuter)
 		ctx := context.Background()
 		if err := database.Pool.PingHealthWithin(ctx, time.Second); err != nil {
 			t.Fatalf("warm wrapped health connection: %v", err)
@@ -403,6 +430,8 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 		database, link := storetest.LinkedStore(t, base, gate)
 		ctx := context.Background()
 
+		// Warm health and hold a shared connection so Pool.Close waits on the shared pool
+		// while health probes remain available.
 		if err := database.Pool.PingHealthWithin(ctx, time.Second); err != nil {
 			t.Fatalf("warm health pool: %v", err)
 		}
@@ -426,6 +455,8 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 			t.Fatalf("open rooms pool during Close: %v; want ErrPoolClosed", err)
 		}
 
+		// While Pool.Close waits for sharedConn, trigger a timed-out health probe that retires
+		// its connection and verify concurrent probes recover before Close finishes.
 		gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == "select 1" }, func(_ context.Context, conn *pgx.Conn) {
 			t.Cleanup(link.Hold(t, conn))
 		})
@@ -450,6 +481,7 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 			}
 		}
 
+		// Now let Pool.Close finish closing the shared pool, health pool, and any retirement.
 		releaseShared()
 		testwait.Receive(t, "Pool.Close to finish closing health and retirements", closed)
 
@@ -495,6 +527,8 @@ type socketEvent struct {
 	id   int
 }
 
+// healthSocketRecorder wraps dialed sockets and tracks non-cancel session dials and closes.
+// PostgreSQL CancelRequest dials write the 16-byte cancel code 80877102 on their first write.
 type healthSocketRecorder struct {
 	mu          sync.Mutex
 	nextID      int
@@ -647,6 +681,10 @@ func (c *recordedConn) Close() error {
 	return c.Conn.Close()
 }
 
+// destroyedHealthReleases records each health connection a caller handed to its pool's Release
+// unfit for reuse (closed, busy or inside a transaction), which pgxpool destroys while it holds
+// the connection's pool permit: a failed connection released through the pool rather than retired
+// by Hijack.
 type destroyedHealthReleases struct {
 	mu    sync.Mutex
 	conns []*pgx.Conn
@@ -668,6 +706,7 @@ func (r *destroyedHealthReleases) snapshot() []*pgx.Conn {
 	return slices.Clone(r.conns)
 }
 
+// tlsLikeConn wraps an inner net.Conn and exposes it via NetConn (as *tls.Conn does).
 type tlsLikeConn struct {
 	inner        net.Conn
 	onOuterClose func()
@@ -688,6 +727,9 @@ func (c *tlsLikeConn) Close() error {
 	return c.inner.Close()
 }
 
+// fatalPgErrorConn injects a PostgreSQL v3 FATAL ErrorResponse followed by EOF on the next Read
+// once armed, so a test can deterministically observe a closed connection whose error is a PgError
+// while ctx is still live.
 type fatalPgErrorConn struct {
 	net.Conn
 	mu    sync.Mutex

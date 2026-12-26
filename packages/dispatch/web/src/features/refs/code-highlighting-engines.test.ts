@@ -38,6 +38,8 @@ for (const language of Object.keys(corpus) as CodeLanguage[]) {
     ).text();
     expect(text.trimEnd().split("\n").length).toBeGreaterThanOrEqual(40);
     const { default: grammar } = await bundledLanguages[language]();
+    // Each comparison starts with the same cold grammar, regardless of the
+    // order in which other tests loaded embedded languages into their engines.
     const [javascript, oniguruma] = await Promise.all([
       createHighlighterCore({
         engine: createJavaScriptRegexEngine(),
@@ -53,9 +55,11 @@ for (const language of Object.keys(corpus) as CodeLanguage[]) {
     try {
       const tokens = (engine: HighlighterCore, theme: (typeof themes)[number]) =>
         engine
+          // The corpus compares tokens, not whether a busy host hit the worker's 500 ms line limit.
           .codeToTokensBase(text, { lang: language, theme, tokenizeTimeLimit: 0 })
           .map((line) => line.map(({ content, color, fontStyle }) => [content, color, fontStyle]));
       const reference = themes.map((theme) => tokens(oniguruma, theme));
+      // Both reference themes must actually highlight the fixture.
       for (const lines of reference)
         expect(new Set(lines.flat().map((token) => token[1])).size).toBeGreaterThan(1);
       const candidate = themes.map((theme) => tokens(javascript, theme));

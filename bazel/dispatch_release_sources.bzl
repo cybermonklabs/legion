@@ -17,7 +17,9 @@ install_tar=$8
 finalizer=$9
 include_pi_shared=${10}
 out=$PWD
-work=$(mktemp -d /tmp/dispatch-release-source.XXXXXX)
+work=${11}
+rm -rf -- "$work"
+mkdir -p -- "$work"
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 mkdir -p "$work/bin" "$work/home" "$work/tmp" "$work/src"
 for name in bun bunx node; do ln -s "$bun" "$work/bin/$name"; done
@@ -97,12 +99,17 @@ def _dispatch_release_source_impl(rctx):
         install_tar,
         finalizer,
         str(rctx.attr.include_pi_shared),
+        rctx.path("_fetch"),
     ])
     if result.return_code != 0:
         fail("%s: fetching Dispatch at %s failed:\n%s%s" % (rctx.name, rctx.attr.commit, result.stdout, result.stderr))
 
+    rctx.delete("_fetch")
     rctx.file("BUILD.bazel", _BUILD.format(commit = repr(rctx.attr.commit)), executable = False)
 
+    # The archive is by commit, the frozen install tar normalizes order, ownership and times,
+    # and module-proxy.sh verifies the pinned zips and normalizes proxy metadata. No output links
+    # to the checkout, the SDK, or the temporary directory.
     return rctx.repo_metadata(reproducible = True)
 
 _dispatch_release_source = repository_rule(

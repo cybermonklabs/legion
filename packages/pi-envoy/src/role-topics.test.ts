@@ -186,6 +186,15 @@ describe("createRoleTopicFollows", () => {
     expect(open.close()).toEqual([`${BASE}.>`]);
   });
 
+  test("remembers the role it opened for, until the role's end", () => {
+    const open = follows();
+    expect(open.role()).toBeUndefined();
+    open.open("ops-owner", "ses_a");
+    expect(open.role()).toEqual({ role: "ops-owner", sessionID: "ses_a" });
+    open.close();
+    expect(open.role()).toBeUndefined();
+  });
+
   test("a subject two roles name stays followed and becomes the new role's", () => {
     const open = follows();
     expect(open.open("ops-owner", "ses_a")).toEqual([]);

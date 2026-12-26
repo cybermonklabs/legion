@@ -28,6 +28,8 @@ def rig_binaries_guard_test(name):
     """Keep wrappers out: the rig passes Go-test flags directly to each executable."""
     binary = name + "_binary"
 
+    # The guard reads only the executable's runfiles, and no test runs this binary, so any small
+    # library of the module gives it sources.
     go_test(
         name = binary,
         embed = ["//packages/daemon/internal/testwait"],

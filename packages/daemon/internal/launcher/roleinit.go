@@ -15,61 +15,89 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-var (
-	roleHome       = Home
-	roleHomeMounts = HomeMountsDir
-	roleFixedRoot  = FixedRoot
-	roleSystemRoot = "/"
-)
+func (c Config) fixedRoot() string {
+	if c.roleFixedRoot != "" {
+		return c.roleFixedRoot
+	}
+	return FixedRoot
+}
 
-func systemPath(path string) string { return filepath.Join(roleSystemRoot, path) }
+func (c RoleCover) systemPath(path string) string {
+	root := c.systemRoot
+	if root == "" {
+		root = "/"
+	}
+	return filepath.Join(root, path)
+}
 
+// RoleCover is the directories of an issue pod's roles container that a role's own namespace and
+// the cache trimmer's deleter are each built over: the roles directory, which holds every role's
+// launcher token and its own gh, private, state and agent-secrets directories; the home mounts
+// directory, where the container mounts the pod's shared config home and an operator's mount
+// (layout.go); the home, whose files are the lower layer each role's own home overlays; and the
+// fixed root, under which the role's own directories are bound back at the paths every role is
+// told; and, in a virtual-mode pod, vwsd's admin directory, which every namespace built from it
+// covers.
+//
+// It is one value rather than a field of each caller's own: the launcher builds it once
+// (Config.cover), role-init carries it (RoleInitConfig), every sweep's deleter is given it
+// (trimDeleteLaunch, VolumeTrimDelete), one table registers its flags on both command lines and
+// writes them back out (roleCoverFlags), and both namespaces are built from the paths it names
+// (RoleCover.replaced). What the one table guarantees is that both command lines write and read
+// the same directories. A directory added to it is still several edits: its field here, its row
+// of roleCoverFlags, its value in Config.cover and in the layout LayOutRole makes, and its row
+// of RoleCover.replaced.
+//
+// systemRoot is test-only and has no command-line flag. Helper plans must carry it separately
+// because JSON omits unexported fields.
 type RoleCover struct {
 	RolesDir   string `json:"rolesDir"`
 	Home       string `json:"home"`
 	HomeMounts string `json:"homeMounts"`
 	FixedRoot  string `json:"fixedRoot"`
 	AdminDir   string `json:"adminDir"`
+	systemRoot string
 }
 
 var roleCoverFlags = []struct {
 	flag, what, usage string
-	def               func() string
+	def               string
 	at                func(*RoleCover) *string
 	optional          bool
 }{
 	{
 		flag: "roles-dir", what: "roles directory",
 		usage: "the container-level per-slot root: each slot's launcher token, gh bundle and private, state and agent-secrets directories under <dir>/<slot>, a slot being named for the agent that runs in it",
-		def:   func() string { return "" },
+		def:   "",
 		at:    func(c *RoleCover) *string { return &c.RolesDir },
 	},
 	{
 		flag: "home", what: "home",
 		usage: "the home directory a role's own layer covers, and which the deleter covers before it removes anything",
-		def:   func() string { return roleHome },
+		def:   Home,
 		at:    func(c *RoleCover) *string { return &c.Home },
 	},
 	{
 		flag: "home-mounts", what: "home mounts directory",
 		usage: "where the container mounts every volume that belongs under the home, at the same relative path",
-		def:   func() string { return roleHomeMounts },
+		def:   HomeMountsDir,
 		at:    func(c *RoleCover) *string { return &c.HomeMounts },
 	},
 	{
 		flag: "fixed-root", what: "fixed root",
 		usage: "the root the role's own directories are bound back under",
-		def:   func() string { return roleFixedRoot },
+		def:   FixedRoot,
 		at:    func(c *RoleCover) *string { return &c.FixedRoot },
 	},
 	{
 		flag: "admin-dir", what: "vwsd admin directory",
 		usage:    "the directory vwsd serves its admin socket in, in a virtual-mode pod: every namespace built from the cover is given an empty read-only filesystem over it; empty in a pod with no vwsd",
-		def:      func() string { return "" },
+		def:      "",
 		at:       func(c *RoleCover) *string { return &c.AdminDir },
 		optional: true,
 	},
@@ -82,7 +110,7 @@ type CoverFlagSet interface {
 func RoleCoverFlags(flags CoverFlagSet) func() RoleCover {
 	var cover RoleCover
 	for _, named := range roleCoverFlags {
-		flags.StringVar(named.at(&cover), named.flag, named.def(), named.usage)
+		flags.StringVar(named.at(&cover), named.flag, named.def, named.usage)
 	}
 	return func() RoleCover { return cover }
 }
@@ -107,12 +135,11 @@ func (c RoleCover) validate(command string) error {
 	return nil
 }
 
-func roleCoverFor(rolesDir string, virtualPod bool) RoleCover {
-	cover := RoleCover{RolesDir: rolesDir, Home: roleHome, HomeMounts: roleHomeMounts, FixedRoot: roleFixedRoot}
-	if virtualPod {
-		cover.AdminDir = vwsAdminDir
+func brokerKeysForSlot(rolesDir, role string) string {
+	if role == string(claim.RoleController) {
+		return filepath.Join(rolesDir, role, RoleAgentSecretsDir)
 	}
-	return cover
+	return filepath.Join(rolesDir, RoleBrokerKeysDir, role)
 }
 
 type roleReplacementKind int
@@ -135,6 +162,9 @@ type roleReplacement struct {
 	inHomes  bool
 	carried  bool
 	optional bool
+	// readOnly is a roleBound the role reads and never writes, which role-init binds read-only
+	// (bindReadOnly) whatever the volume under it allows: the role's gh directory, which a warm
+	// pod's container mounts writable for its launcher's writes at adoption.
 	readOnly bool
 }
 
@@ -151,33 +181,36 @@ func (c RoleCover) replaced() []roleReplacement {
 	}
 	temporary := func(path, own string) roleReplacement {
 		return roleReplacement{
-			path: systemPath(path), kind: roleBound, carried: true, inHomes: true,
+			path: c.systemPath(path), kind: roleBound, carried: true, inHomes: true,
 			from: func(_, homes string) string { return filepath.Join(homes, own) },
 		}
 	}
 	memory := func(path string) roleReplacement {
-		return roleReplacement{path: systemPath(path), kind: roleMemory, carried: true, optional: true}
+		return roleReplacement{path: c.systemPath(path), kind: roleMemory, carried: true, optional: true}
 	}
 	replaced := []roleReplacement{
 		readOnly(fixed(RoleGHDir, false)),
 		fixed(RolePrivateDir, false),
 		fixed(RoleStateDir, false),
-		fixed(RoleAgentSecretsDir, true),
+		{
+			path: filepath.Join(c.FixedRoot, RoleAgentSecretsDir), kind: roleBound, optional: true,
+			from: func(role, _ string) string { return brokerKeysForSlot(c.RolesDir, filepath.Base(role)) },
+		},
 		{path: c.Home, kind: roleOverlaid},
 		temporary("tmp", "tmp"),
 		temporary("var/tmp", "var-tmp"),
 		memory("run/lock"),
 		memory("var/lock"),
 		memory("dev/shm"),
-		{path: systemPath("dev/pts"), kind: roleTerminals, optional: true},
-		{path: systemPath("dev/mqueue"), kind: roleQueues, optional: true},
+		{path: c.systemPath("dev/pts"), kind: roleTerminals, optional: true},
+		{path: c.systemPath("dev/mqueue"), kind: roleQueues, optional: true},
 		{path: c.RolesDir, kind: roleHidden},
 		{path: c.HomeMounts, kind: roleHidden},
 	}
 	if c.AdminDir != "" {
 		replaced = append(replaced, roleReplacement{path: c.AdminDir, kind: roleAdmin})
 	}
-	return append(replaced, roleReplacement{path: systemPath("proc"), kind: roleProc})
+	return append(replaced, roleReplacement{path: c.systemPath("proc"), kind: roleProc})
 }
 
 func eachReplaced(cover RoleCover, replace func(roleReplacement, string) error) error {
@@ -219,7 +252,10 @@ type RoleInitConfig struct {
 	MicroVM    bool      `json:"microVM"`
 	Stdout     io.Writer `json:"-"`
 	Stderr     io.Writer `json:"-"`
+	launch     roleInitLauncher
 }
+
+type roleInitLauncher func(cfg RoleInitConfig) (argv, env []string, err error)
 
 const (
 	MicroVMFlag      = "microvm"
@@ -332,6 +368,10 @@ func LayOutRole(dir, role string) (RoleCover, error) {
 }
 
 func CheckRoleNamespaces(dir string, shim ...string) error {
+	return checkRoleNamespaces(dir, nil, shim...)
+}
+
+func checkRoleNamespaces(dir string, launch roleInitLauncher, shim ...string) error {
 	if len(shim) == 0 {
 		return errors.New("role namespaces: no shim argv")
 	}
@@ -340,7 +380,7 @@ func CheckRoleNamespaces(dir string, shim ...string) error {
 	if err != nil {
 		return fmt.Errorf("role namespaces: make the probe's layout: %w", err)
 	}
-	cfg := RoleInitConfig{RoleCover: cover, Role: role, Generation: 1, Argv: shim}
+	cfg := RoleInitConfig{RoleCover: cover, Role: role, Generation: 1, Argv: shim, launch: launch}
 	var output bytes.Buffer
 	process, err := newRoleProcess(cfg, os.Environ(), &output, &output)
 	if err != nil {
@@ -363,7 +403,7 @@ func CheckRoleNamespaces(dir string, shim ...string) error {
 	return nil
 }
 
-var roleInitLaunch = func(cfg RoleInitConfig) (argv, env []string, err error) {
+func roleInitLaunch(cfg RoleInitConfig) (argv, env []string, err error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, nil, fmt.Errorf("find this binary: %w", err)
@@ -404,7 +444,11 @@ func newRoleProcess(cfg RoleInitConfig, env []string, stdout, stderr io.Writer) 
 		return nil, err
 	}
 	cfg.StatusFD = roleStatusFD
-	argv, extra, err := roleInitLaunch(cfg)
+	launch := cfg.launch
+	if launch == nil {
+		launch = roleInitLaunch
+	}
+	argv, extra, err := launch(cfg)
 	if err != nil {
 		return nil, err
 	}
