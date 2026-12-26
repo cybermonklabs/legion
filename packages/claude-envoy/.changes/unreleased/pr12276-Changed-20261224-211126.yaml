@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The `legion` tool's `ready_for_update` sends its answer at once. It no longer reads the issue's
+  record or runs jj for the head of `legion/<issue>@origin` first, and its answer names no head.
+  Its description no longer says that the daemon keeps the pod when it finds work that origin does
+  not hold.
+time: 2026-12-24T21:11:26Z
+custom:
+    Issue: pr12276

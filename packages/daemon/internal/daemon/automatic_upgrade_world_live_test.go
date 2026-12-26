@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,17 +28,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/modelfake"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const upgradeHoldBound = 15 * time.Minute
 
+const (
+	upgradeWriterHeartbeat = "/legion/scratch/tmp/legion-proof-writer-heartbeat"
+	upgradeWriterStop      = "/legion/scratch/tmp/legion-proof-writer-stop"
+)
+
 type upgradeAction struct {
 	kind     string
 	n        int
+	round    string
 	held     []string
 	gate     func() bool
 	holdTurn bool
 	holdEnd  bool
+	then     *upgradeAction
 }
 
 type upgradeRequest struct {
@@ -102,12 +112,7 @@ func (m *upgradeModel) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		r.kind = "turn"
 	}
 	if r.kind == "turn" {
-		switch ownTopic(r.req.systemText(), func(token string) bool { return token == m.implementer || token == m.controller }) {
-		case m.implementer:
-			r.who = "implementer"
-		case m.controller:
-			r.who = "controller"
-		}
+		r.who = m.turnOf(r.req.systemText())
 		r.results = lastToolResults(r.req)
 	}
 	m.mu.Lock()
@@ -135,25 +140,47 @@ func (m *upgradeModel) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
+func (m *upgradeModel) turnOf(system string) string {
+	switch ownTopic(system, func(string) bool { return true }) {
+	case "":
+		return "unaddressed"
+	case m.implementer:
+		return "implementer"
+	case m.controller:
+		return "controller"
+	}
+	return "worker"
+}
+
 func (m *upgradeModel) answerImplementer(w http.ResponseWriter, r *upgradeRequest, model string) {
 	if !r.opensTurn() {
 		holdEnd := false
+		var then *upgradeAction
 		m.mu.Lock()
 		for id, text := range r.results {
 			if act, ours := m.issued[id]; ours {
 				m.outputs[id] = text
 				holdEnd = holdEnd || act.holdEnd
+				if act.then != nil {
+					then = act.then
+				}
 			}
 		}
 		m.mu.Unlock()
 		ends := anthropicText("Automatic upgrade proof: the command ran, and the turn ends here.")
-		if !holdEnd {
+		if !holdEnd && then == nil {
 			streamAnthropicBlocks(w, model, "end_turn", ends)
 			return
 		}
 		stream := anthropicHead(w, model)
-		pingUntil(stream, m.hold(r.seq))
-		anthropicTail(stream, "end_turn", ends)
+		if holdEnd {
+			pingUntil(stream, m.hold(r.seq))
+		}
+		if then == nil {
+			anthropicTail(stream, "end_turn", ends)
+			return
+		}
+		anthropicTail(stream, "tool_use", m.issueAct(r, *then))
 		return
 	}
 	act, ok := m.next()
@@ -161,12 +188,7 @@ func (m *upgradeModel) answerImplementer(w http.ResponseWriter, r *upgradeReques
 		streamAnthropicBlocks(w, model, "end_turn", anthropicText("Automatic upgrade proof: no act is due in this turn, and the workspace stays as it is."))
 		return
 	}
-	id := fmt.Sprintf("upgrade_%s_%d", act.kind, r.seq)
-	m.mu.Lock()
-	m.issued[id] = act
-	r.toolUse = id
-	m.mu.Unlock()
-	call := anthropicToolUse(id, "bash", map[string]any{"command": m.command(act)})
+	call := m.issueAct(r, act)
 	if !act.holdTurn {
 		streamAnthropicBlocks(w, model, "tool_use", call)
 		return
@@ -177,6 +199,22 @@ func (m *upgradeModel) answerImplementer(w http.ResponseWriter, r *upgradeReques
 		return
 	}
 	anthropicTail(stream, "tool_use", call)
+}
+
+func (m *upgradeModel) issueAct(r *upgradeRequest, act upgradeAction) anthropicBlock {
+	id := fmt.Sprintf("upgrade_%s_%d", act.kind, r.seq)
+	m.mu.Lock()
+	m.issued[id] = act
+	r.toolUse = id
+	m.mu.Unlock()
+	tool, args := "bash", map[string]any{"command": m.command(act)}
+	switch act.kind {
+	case "answer":
+		tool, args = "legion", map[string]any{"op": "ready_for_update", "round": act.round}
+	case "writer":
+		args["async"] = true
+	}
+	return anthropicToolUse(id, tool, args)
 }
 
 func (m *upgradeModel) next() (upgradeAction, bool) {
@@ -250,12 +288,12 @@ func (m *upgradeModel) last() int {
 	return m.seq
 }
 
-func (m *upgradeModel) since(seq int, who string) []*upgradeRequest {
+func (m *upgradeModel) since(seq int, whos ...string) []*upgradeRequest {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []*upgradeRequest
 	for _, r := range m.requests {
-		if r.seq > seq && r.who == who {
+		if r.seq > seq && slices.Contains(whos, r.who) {
 			out = append(out, r)
 		}
 	}
@@ -293,6 +331,11 @@ func (m *upgradeModel) command(act upgradeAction) string {
 			fmt.Sprintf(`jj bookmark set '%s' -r @- --allow-backwards 2>&1`, branch),
 			fmt.Sprintf(`jj git push --bookmark '%s' 2>&1`, branch),
 			fmt.Sprintf(`echo "UPGRADE-PUSHED $(jj log --no-graph --limit 1 -r 'present("%s"@origin)' -T commit_id 2>&1)"`, branch))
+	case "writer":
+		lines = append(lines, fmt.Sprintf(`while [ ! -e %s ]; do
+  date -u +%%s >> %s
+  sleep 1
+done`, upgradeWriterStop, upgradeWriterHeartbeat))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -601,4 +644,59 @@ type answerStatus struct {
 func (a *answerStatus) WriteHeader(code int) {
 	a.status = code
 	a.ResponseWriter.WriteHeader(code)
+}
+
+var upgradeControllerTurns = []string{"controller", "unaddressed"}
+
+func TestTheUpgradeModelCountsEveryTurnNoWorkerAddressingNamesAsTheControllers(t *testing.T) {
+	t.Parallel()
+	const project, root, child = "legion", "LEGION-1", "LEGION-2"
+	token := func(issue string) claim.Token {
+		t.Helper()
+		got, err := claim.NewToken(project, issue, claim.RoleImplementer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	compose := func(parts runtime.PromptParts) string {
+		t.Helper()
+		text, err := runtime.ComposePrompt(parts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	worker := func(issue string) string {
+		t.Helper()
+		addressing, err := AddressingFragment(project, supervise.Claim{Token: token(issue), Tree: root, Issue: issue, Role: claim.RoleImplementer},
+			ghrepo.Repository{}, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return compose(runtime.PromptParts{Addressing: addressing})
+	}
+	paths, err := roleProfileComposer(t).ControllerPromptPaths(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller := compose(runtime.PromptParts{RolePromptPaths: paths, Addressing: DesignGateFragment(nil) + " " + RepositoriesSentence([]string{"legion-e2e"})})
+	m := &upgradeModel{implementer: string(token(root)), controller: string(claim.ControllerToken(project))}
+	for _, tc := range []struct {
+		name, system, want string
+	}{
+		{"the run's implementer", worker(root), "implementer"},
+		{"a child's implementer, whose addressing names the controller's topic", worker(child), "worker"},
+		{"the project's controller, composed as the daemon composes its launch", controller, "unaddressed"},
+	} {
+		got := m.turnOf(tc.system)
+		if got != tc.want {
+			t.Errorf("%s: the turn counts as %q, want %q", tc.name, got, tc.want)
+		}
+		m.seq++
+		m.requests = append(m.requests, &upgradeRequest{seq: m.seq, kind: "turn", who: got})
+	}
+	if counted := m.since(0, upgradeControllerTurns...); len(counted) != 1 || counted[0].seq != 3 {
+		t.Errorf("no-controller-took-a-turn counts %d turns %v, want only the controller's", len(counted), counted)
+	}
 }

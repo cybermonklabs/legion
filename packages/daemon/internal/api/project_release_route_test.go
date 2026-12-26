@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -20,20 +18,9 @@ type fakeProjectRelease struct {
 	mu      sync.Mutex
 	noPod   bool
 	noFlow  bool
-	paused  error
 	started *ProjectReleaseResponse
 	starts  []time.Duration
 	dryRuns int
-	round   string
-	answers []fakeReleaseAnswer
-	refuse  error
-}
-
-type fakeReleaseAnswer struct {
-	token      claim.Token
-	session    string
-	generation uint64
-	head       string
 }
 
 var fakeReleaseStarted = time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
@@ -46,9 +33,6 @@ func (f *fakeProjectRelease) Start(_ context.Context, bound time.Duration, dryRu
 	}
 	if f.noFlow {
 		return ProjectReleaseResponse{}, false, ErrProjectReleaseRunsNoWorkflow
-	}
-	if f.paused != nil {
-		return ProjectReleaseResponse{}, false, f.paused
 	}
 	if f.started != nil {
 		return *f.started, false, nil
@@ -65,7 +49,6 @@ func (f *fakeProjectRelease) Start(_ context.Context, bound time.Duration, dryRu
 	f.starts = append(f.starts, bound)
 	f.started = &ProjectReleaseResponse{ID: 7, StartedAt: fakeReleaseStarted, BoundAt: fakeReleaseStarted.Add(bound),
 		Bound: bound.String(), Result: ProjectReleaseResult{}.Listed()}
-	f.round = "release:7"
 	return *f.started, true, nil
 }
 
@@ -76,22 +59,6 @@ func (f *fakeProjectRelease) Read(context.Context) (ProjectReleaseResponse, bool
 		return ProjectReleaseResponse{}, false, nil
 	}
 	return *f.started, true, nil
-}
-
-func (f *fakeProjectRelease) AskRound() string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.round
-}
-
-func (f *fakeProjectRelease) Answer(_ context.Context, token claim.Token, session string, generation uint64, head string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.refuse != nil {
-		return f.refuse
-	}
-	f.answers = append(f.answers, fakeReleaseAnswer{token: token, session: session, generation: generation, head: head})
-	return nil
 }
 
 func (f *fakeProjectRelease) progress(change func(*ProjectReleaseResponse)) {
@@ -177,14 +144,14 @@ func TestProjectReleaseRouteStartsOneReleaseAndAnswersItThereafter(t *testing.T)
 		finished := fakeReleaseStarted.Add(10 * time.Minute)
 		release.progress(func(view *ProjectReleaseResponse) {
 			view.FinishedAt = &finished
-			view.Result.Sandboxes[0].Outcome = ReleaseDeletedClean
+			view.Result.Sandboxes[0].Outcome = ReleaseDeleted
 			view.Result.Claims = []ReleasedClaim{{Token: "legion-legion-legion-208-architect", Issue: "LEGION-208", Role: claim.RoleArchitect,
 				Session: "ses_architect", Ended: "project_release", BootStarts: true}}
 		})
 		var done ProjectReleaseResponse
 		recorder = h.operator(http.MethodGet, ProjectReleaseRoute, nil)
 		decodeInto(t, recorder, &done)
-		if done.FinishedAt == nil || done.Result.Sandboxes[0].Outcome != ReleaseDeletedClean || len(done.Result.Claims) != 1 {
+		if done.FinishedAt == nil || done.Result.Sandboxes[0].Outcome != ReleaseDeleted || len(done.Result.Claims) != 1 {
 			t.Fatalf("GET after the release finished answered %+v, want its result", done)
 		}
 	})
@@ -238,33 +205,6 @@ func TestProjectReleaseRouteRefusesADaemonThatRunsNoWorkflow(t *testing.T) {
 	}
 }
 
-func TestProjectReleaseRouteAnswersPausedWhileTheProjectIsPaused(t *testing.T) {
-	t.Parallel()
-	standing := store.Pause{ID: 7, Project: "LEGION", Since: fakeReleaseStarted, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "an outage"}
-	release := &fakeProjectRelease{paused: fmt.Errorf("start the project release of legion: %w", &store.ProjectPausedError{Project: "legion", Pause: standing})}
-	h := projectReleaseRouteHarness(t, release)
-	for _, body := range []ProjectReleaseRequest{{DryRun: true}, {}} {
-		recorder := h.operator(http.MethodPost, ProjectReleaseRoute, body)
-		if recorder.Code != http.StatusConflict {
-			t.Fatalf("POST %+v = %d, want 409; body %s", body, recorder.Code, recorder.Body)
-		}
-		var refused PauseFailure
-		decodeInto(t, recorder, &refused)
-		if refused.Code != projectPaused || refused.Pause == nil || refused.Pause.ID != standing.ID {
-			t.Fatalf("POST %+v answered %+v, want PROJECT_PAUSED naming pause %d", body, refused, standing.ID)
-		}
-		for _, want := range []string{"the project is paused (pause 7", "Resume the project first (legion project resume)", "nothing was"} {
-			if !strings.Contains(refused.Error, want) {
-				t.Fatalf("POST %+v answered the sentence %q, which does not say %q", body, refused.Error, want)
-			}
-		}
-	}
-	if len(release.starts) != 0 || release.dryRuns != 0 {
-		t.Fatalf("a refused release started %d releases and %d dry runs, want none", len(release.starts), release.dryRuns)
-	}
-	wantRefusal(t, h.operator(http.MethodGet, ProjectReleaseRoute, nil), http.StatusNotFound, "no project release of this project was recorded")
-}
-
 func TestProjectReleaseRouteRefusesABoundThatIsNoPositiveDuration(t *testing.T) {
 	t.Parallel()
 	release := &fakeProjectRelease{}
@@ -280,10 +220,13 @@ func TestProjectReleaseRouteRefusesABoundThatIsNoPositiveDuration(t *testing.T) 
 	}
 }
 
-func TestProjectReleaseHandsAnAnswerToItsRoundToTheRelease(t *testing.T) {
+func TestReadyForUpdateOfAProjectReleaseRoundReachesTheMachine(t *testing.T) {
 	t.Parallel()
-	release := &fakeProjectRelease{round: "release:7"}
+	release := &fakeProjectRelease{}
 	h := projectReleaseRouteHarness(t, release)
+	if recorder := h.operator(http.MethodPost, ProjectReleaseRoute, ProjectReleaseRequest{}); recorder.Code != http.StatusAccepted {
+		t.Fatalf("start the release = %d, want 202; body %s", recorder.Code, recorder.Body)
+	}
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
 	registration := h.registered(boot, session)
@@ -296,33 +239,10 @@ func TestProjectReleaseHandsAnAnswerToItsRoundToTheRelease(t *testing.T) {
 	}
 	answer := claim.ReadyForUpdateRequest{ClaimToken: token, SessionID: session, Secret: registration.Secret,
 		Generation: registration.Generation, Round: "release:7", Head: "9f1c0a7d4b2e6f8a3c5d1e7b9a0f2c4d6e8b1a35"}
-
-	t.Run("the release's round goes to the release", func(t *testing.T) {
-		if recorder := h.readyForUpdate(answer); recorder.Code != http.StatusNoContent {
-			t.Fatalf("the answer to the release's ask = %d, want 204; body %s", recorder.Code, recorder.Body)
-		}
-		want := fakeReleaseAnswer{token: token, session: session, generation: registration.Generation, head: answer.Head}
-		if len(release.answers) != 1 || release.answers[0] != want {
-			t.Fatalf("the release was handed %+v, want %+v once", release.answers, want)
-		}
-		if c := machine.Claim(); c.UpdateSignalledAt != nil || c.UpdateHead != "" || c.UpdateRound != "" {
-			t.Fatalf("the claim after the release's answer = %+v, want no round column written", c)
-		}
-	})
-
-	t.Run("the release's refusal is the answer", func(t *testing.T) {
-		release.refuse = fmt.Errorf("ready_for_update for %s at generation 9: %w", token, claim.StaleGeneration)
-		wantRefusal(t, h.readyForUpdate(answer), http.StatusConflict, "Stale generation")
-		release.refuse = nil
-	})
-
-	t.Run("a round no release runs reaches the machine", func(t *testing.T) {
-		other := answer
-		other.Round = "release:6"
-		recorder := h.readyForUpdate(other)
-		if recorder.Code != http.StatusConflict || len(release.answers) != 1 {
-			t.Fatalf("an answer to another release's round = %d with %d answers handed on, want the machine's 409 and none; body %s",
-				recorder.Code, len(release.answers), recorder.Body)
-		}
-	})
+	if recorder := h.readyForUpdate(answer); recorder.Code != http.StatusConflict {
+		t.Fatalf("an answer to the running release's round = %d, want the machine's 409; body %s", recorder.Code, recorder.Body)
+	}
+	if c := machine.Claim(); c.UpdateSignalledAt != nil || c.UpdateRound != "" {
+		t.Fatalf("the claim after the answer = %+v, want no round column written", c)
+	}
 }

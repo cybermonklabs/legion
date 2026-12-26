@@ -134,8 +134,7 @@ Past that the Sandbox is an orphan, which the sweep deletes, fenced and logged, 
 A child re-admitted after its old tree's cleanup took its Sandbox, one that had left the workflow before the close (a parked child the close does not hand over), finds no Sandbox and makes one at its next launch;
 its re-pointed claim still names its session (`Retree`, `internal/supervise/lifecycle.go`, keeps it:
 the supervisor knows nothing of Sandboxes, and a check there would race the cleanup), which the session table holds and the role resumes.
-That launch creates the issue's pod on a new disk, so it provisions its workspace from the issue's branch, as every new pod on a new disk does ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), and nothing is reported lost
-— the same path a root re-admitted after its own tree's close takes.
+That launch creates the issue's pod on a new disk and provisions its workspace from the issue's pushed branch ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 
 Before the daemon opens its store, so before any schema write, image probe or reconcile, it checks that Agent Sandbox is installed and refuses a namespace that holds a Sandbox of its project whose pod template is neither of the containers its labels allow
 — for an issue's (`legion.dev/issue`), the one `roles` container or, from the layout before contract 39, exactly the six role containers;

@@ -28,7 +28,6 @@ const (
 func secondRuntime(t *testing.T, g *rig, move func(*Options)) (restarted func() *Runtime) {
 	t.Helper()
 	opts := testOptions()
-	opts.Conns = g.conns
 	opts.Now = func() time.Time { return *g.now.Load() }
 	opts.BootTimeout = g.opts.BootTimeout
 	opts.MarkClient = g.opts.MarkClient

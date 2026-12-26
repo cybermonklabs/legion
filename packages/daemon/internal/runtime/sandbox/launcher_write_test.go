@@ -58,7 +58,7 @@ func TestARequestWhoseContextEndsOnceItsFrameIsDeliveredKeepsTheConnection(t *te
 func TestARequestCancelledWhileItsFrameIsUntakenEndsWithTheCancel(t *testing.T) {
 	t.Parallel()
 	launchers := testLaunchers()
-	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	session := launchers.accept(workerToken, testTree, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))

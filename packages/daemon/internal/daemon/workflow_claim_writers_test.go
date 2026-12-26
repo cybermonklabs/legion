@@ -104,3 +104,38 @@ func TestAStepStopSuspendsTheAgentThatRanTheStoppedStep(t *testing.T) {
 	}
 	assertClaimTarget(t, key, decoded.(record.SuperviseRequest), worker, worker)
 }
+
+func outboxClaimRequests(t *testing.T, pool *store.Pool, key string, op record.SuperviseOp) []record.SuperviseRequest {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), `select payload from outbox
+		where issue = $1 and kind = 'supervise' and payload->>'op' = $2
+		order by payload->>'role', coalesce(payload->>'claim', '')`, key, string(op))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (record.SuperviseRequest, error) {
+		var payload []byte
+		if err := row.Scan(&payload); err != nil {
+			return record.SuperviseRequest{}, err
+		}
+		data, err := record.DecodeOutboxPayload(record.OutboxRow{Issue: key, Kind: record.OutboxKindSupervise, Payload: payload})
+		if err != nil {
+			return record.SuperviseRequest{}, err
+		}
+		return data.(record.SuperviseRequest), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func assertClaimTarget(t *testing.T, issue string, row record.SuperviseRequest, named, token claim.Token) {
+	t.Helper()
+	if row.Claim != named {
+		t.Fatalf("%s row names claim %q, want %q (target %s)", row.Op, row.Claim, named, token)
+	}
+	if got, err := row.ClaimOf("legion", issue); err != nil || got != token {
+		t.Fatalf("%s row resolves to %s (%v), want %s", row.Op, got, err, token)
+	}
+}

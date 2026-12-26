@@ -38,23 +38,20 @@ import (
 )
 
 const (
-	pauseRigTick           = 100 * time.Millisecond
-	pauseRigPodUpdateGrace = 15 * time.Minute
-	pauseRigOutboxSweep    = time.Second
-)
-
-const (
 	pausePausedLine   = "pause: the project is paused"
 	pauseStoppedLine  = "outbox pause stop ended its stop row"
 	pauseReleasedLine = pause.HeldRowReleasedMessage
+)
+
+const (
+	pauseRigPodUpdateGrace = 15 * time.Minute
+	pauseRigOutboxSweep    = time.Second
 )
 
 const pauseRigReason = "the model provider is refusing every request"
 
 type rigTrace struct {
 	mu     sync.Mutex
-	now    func() time.Time
-	ticks  []time.Time
 	lanes  map[record.LaneKey]*lanePasses
 	unread string
 }
@@ -71,7 +68,6 @@ type tracedQuery struct {
 
 var (
 	traceKinds          = regexp.MustCompile(`kind = any\(\$(\d+)::text\[\]\)`)
-	tracePodPass        = tracedQuery{"where i.project = $1 and i.key <> i.tree", nil}
 	traceDueRowsOfIssue = tracedQuery{"(select * from outbox where issue = $", []*regexp.Regexp{regexp.MustCompile(`\(select \* from outbox where issue = \$(\d+)::text`), traceKinds}}
 	traceNextDue        = tracedQuery{"select min(next_at) from outbox", []*regexp.Regexp{regexp.MustCompile(`where issue = \$(\d+)`), traceKinds}}
 )
@@ -96,8 +92,6 @@ func (tr *rigTrace) read(data pgx.TraceQueryStartData) {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
 	switch {
-	case strings.Contains(data.SQL, tracePodPass.marker):
-		tr.ticks = append(tr.ticks, tr.now())
 	case strings.Contains(data.SQL, traceDueRowsOfIssue.marker):
 		if passes := tr.laneLocked(traceDueRowsOfIssue, data); passes != nil {
 			passes.listed++
@@ -152,18 +146,6 @@ func (tr *rigTrace) readable(t testing.TB) {
 	if unread != "" {
 		t.Fatalf("the rig's trace cannot read the parameters of a query it counts, so its counts stand still: %s", unread)
 	}
-}
-
-func (tr *rigTrace) tickedSince(at time.Time) int {
-	tr.mu.Lock()
-	defer tr.mu.Unlock()
-	n := 0
-	for _, read := range tr.ticks {
-		if !read.Before(at) {
-			n++
-		}
-	}
-	return n
 }
 
 func (tr *rigTrace) passes(key record.LaneKey) lanePasses {
@@ -292,6 +274,15 @@ func (r *pauseRuntime) IssueSandbox(issue string) (string, bool) {
 	return "sandbox-" + strings.ToLower(issue), r.sandboxes[issue]
 }
 
+func (r *pauseRuntime) IssuePod(issue string) (string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.sandboxes[issue] {
+		return "", true
+	}
+	return "pod-" + strings.ToLower(issue), true
+}
+
 func (r *pauseRuntime) SuspendIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error),
 	_ ...func(context.Context, runtime.ActRead) error) error {
 	act, err := authorize(ctx)
@@ -305,16 +296,10 @@ func (r *pauseRuntime) SuspendIssue(ctx context.Context, issue, _ string, author
 	return nil
 }
 
-func (r *pauseRuntime) podReads() (deleted, read []string) {
-	for _, call := range r.CallsOf("WorkspaceWork") {
-		read = append(read, call.Issue)
-	}
-	for _, call := range r.CallsOf("PodWorkspaceWork") {
-		read = append(read, call.Issue)
-	}
+func (r *pauseRuntime) deletedPods() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.Clone(r.deleted), read
+	return slices.Clone(r.deleted)
 }
 
 func (r *pauseRuntime) suspendedOf(token claim.Token) int {
@@ -470,7 +455,6 @@ func newPauseDaemonRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig 
 		rt: newPauseRuntime(clock), envoy: envoy, board: board, logs: &syncBuffer{}, project: project, built: &built{}}
 	r.o = fakeRuntime(r.rt, r.built)
 	r.o.clock = clock
-	r.o.idleTick = pauseRigTick
 	r.o.orphanSweep = time.Hour
 	r.o.outboxSweep = pauseRigOutboxSweep
 	r.o.controllerFirstWake = time.Second
@@ -580,7 +564,7 @@ func (r *pauseDaemonRig) boot() {
 }
 
 func (r *pauseDaemonRig) traced() *rigTrace {
-	trace := &rigTrace{now: r.clock.Now}
+	trace := &rigTrace{}
 	r.o.storeTracer = rigTracer{trace: trace, also: r.o.storeTracer}
 	return trace
 }
@@ -600,9 +584,6 @@ func (r *pauseDaemonRig) restart() []supervise.Claim {
 func (r *pauseDaemonRig) tail(n int) string {
 	var lines []string
 	for line := range strings.Lines(r.logs.String()) {
-		if strings.Contains(line, `"msg":"left pod close:`) {
-			continue
-		}
 		lines = append(lines, strings.TrimRight(line, "\n"))
 	}
 	if len(lines) > n {
@@ -704,18 +685,12 @@ func (r *pauseDaemonRig) resumeProject() api.ProjectResumeResponse {
 	return answer
 }
 
-func (r *pauseDaemonRig) advanceTicked(trace *rigTrace, d time.Duration) {
+func (r *pauseDaemonRig) advanceSettled(d time.Duration, tokens ...claim.Token) {
 	r.t.Helper()
 	r.clock.advance(d)
-	r.awaitPodPass(trace, r.clock.Now())
-}
-
-func (r *pauseDaemonRig) awaitPodPass(trace *rigTrace, at time.Time) {
-	r.t.Helper()
-	r.eventually("a whole pod pass at "+at.UTC().Format(time.RFC3339Nano)+" or later", func() bool {
-		trace.readable(r.t)
-		return trace.tickedSince(at) >= 2
-	})
+	for _, token := range tokens {
+		r.settled(token)
+	}
 }
 
 func (r *pauseDaemonRig) awaitLanePass(trace *rigTrace, issue string, kind record.OutboxKind) {

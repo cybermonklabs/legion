@@ -552,11 +552,7 @@ async function stallPane(
   };
 }
 
-const RECORD_READING_OPS: readonly unknown[] = [
-  "handoff_complete",
-  "read_record",
-  "ready_for_update",
-];
+const RECORD_READING_OPS: readonly unknown[] = ["handoff_complete", "read_record"];
 
 function recordReadingCalls(pane: StallPane): number {
   const calls = new Set<string>();

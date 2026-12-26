@@ -44,8 +44,7 @@ func TestASecondStopOfAClaimAfterAFailedSettlementMakesNoSecondCut(t *testing.T)
 		t.Helper()
 		records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1), stop: stop,
 			replacements: []store.PodReplacement{standing}}
-		pods := &releasePods{sandboxes: sandboxes, unpushed: &runtime.UnpushedWork{},
-			acts: map[runtime.RecordedAct]runtime.ActState{standing.Act: act}}
+		pods := &releasePods{sandboxes: sandboxes, acts: map[runtime.RecordedAct]runtime.ActState{standing.Act: act}}
 		line := releaseLine(t, api.ProjectReleaseResponse{Result: runRelease(t, records, sup, pods)}, "legion-legion-legion-208")
 		pods.mu.Lock()
 		defer pods.mu.Unlock()
@@ -69,8 +68,8 @@ func TestASecondStopOfAClaimAfterAFailedSettlementMakesNoSecondCut(t *testing.T)
 	}
 
 	line, deleted = release(runtime.ActNotMade)
-	if line.Outcome == api.ReleaseLeft || !slices.Equal(deleted, []string{"LEGION-208"}) {
-		t.Fatalf("the pod's line after the retry is %s with the pods of %v deleted, want LEGION-208's deleted", lineJSON(line), deleted)
+	if line.Outcome == api.ReleaseLeft || !slices.Equal(deleted, []string{"legion-legion-legion-208"}) {
+		t.Fatalf("the pod's line after the retry is %s with the Sandboxes %v deleted, want LEGION-208's pod deleted", lineJSON(line), deleted)
 	}
 	if got := ends(); len(got) != 1 {
 		t.Fatalf("the runtime calls that end %s after the retry are %+v, want the release's first stop alone", token, got)

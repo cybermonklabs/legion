@@ -51,10 +51,6 @@ func TestUpdateStateOfAnswersOneOfTheFourStates(t *testing.T) {
 		}, want: UpdateStateAsked},
 		{name: "the worker answered", set: func(c *supervise.Claim) {
 			c.UpdateTaskedAt, c.UpdateSignalledAt = &askedAt, &answeredAt
-			c.UpdateHead = "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"
-		}, want: UpdateStateAnswered},
-		{name: "the worker answered and reported no head", set: func(c *supervise.Claim) {
-			c.UpdateTaskedAt, c.UpdateSignalledAt = &askedAt, &answeredAt
 		}, want: UpdateStateAnswered},
 		{name: "the worker answered before the round published its ask", set: func(c *supervise.Claim) {
 			c.UpdateSignalledAt = &answeredAt

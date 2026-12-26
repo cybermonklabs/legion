@@ -22,17 +22,8 @@ func (s *server) readyForUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, decided := s.decision(r, req.ClaimToken)
 	defer decided()
-	if s.projectRelease != nil && req.Round == s.projectRelease.AskRound() {
-		if err := s.projectRelease.Answer(ctx, req.ClaimToken, req.SessionID, req.Generation, req.Head); err != nil {
-			s.claimFailure(w, r, "ready_for_update", req.ClaimToken, err)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
 	err := m.Handle(ctx, supervise.PodUpdateSignalled{
-		Claim: req.ClaimToken, Generation: req.Generation, Session: req.SessionID,
-		Round: req.Round, Head: req.Head,
+		Claim: req.ClaimToken, Generation: req.Generation, Session: req.SessionID, Round: req.Round,
 	})
 	if err != nil {
 		s.claimFailure(w, r, "ready_for_update", req.ClaimToken, err)

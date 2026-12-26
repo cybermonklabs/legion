@@ -345,7 +345,6 @@
 ["TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne"]	300
 ["TestHeldTodoWakeDoesNotStartFromTheSharedHeldMoment"]	300
 ["TestHeldTodoWakeReadsOnlyItsProjectsHeldRows"]	300
-["TestHoldOutboxPutsARowBackWithoutCountingAnAttempt"]	300
 ["TestHolderClaimSlotsReadingKeepsTasksIndependentOfStartsAndDatesOnlyEndedTurns"]	300
 ["TestHolderClaimSlotsReadingUsesProcessLifetimeAndTheActualQueuedStart"]	300
 ["TestHolderClaimsIssueIndexReadsStayFlatAsProjectGrows"]	300
@@ -585,7 +584,6 @@
 ["TestTheTaskThatReplacesThePlansOneStoppedTaskTakesTheIssuesBranch"]	300
 ["TestTheWorkerAtAPhaseIsTheRoleOfItsOpenRun"]	300
 ["TestTheWorkerOfARoleIsTheClaimOfItsOpenRun"]	300
-["TestTheWorkspaceNoReaderNoticeIsTheArchitectsAndTheControllers"]	300
 ["TestTiedRunEntriesChooseTheLaterTaskAndPlace"]	300
 ["TestToldRowsTakeOneBaselineAndOnlyRise"]	300
 ["TestTreeGateReadsARegisteredCriteriaRowUnderSpecAlone"]	300

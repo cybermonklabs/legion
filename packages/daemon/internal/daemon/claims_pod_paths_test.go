@@ -6,16 +6,27 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
 const otherPodIssue = "LEGION-701"
+
+func seedHistory(t *testing.T, pool *store.Pool, poisoned bool) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, pgplan.HistoryFixture); err != nil {
+		t.Fatalf("seed the history of other issues and trees: %v", err)
+	}
+	if !poisoned {
+		return
+	}
+	if _, err := pool.Exec(ctx, pgplan.PoisonClaims); err != nil {
+		t.Fatalf("poison the history: %v", err)
+	}
+}
 
 func seedOtherIssue(t *testing.T, pool *store.Pool) {
 	t.Helper()
@@ -82,8 +93,8 @@ func TestPodPathsReadOnlyTheirIssuesClaims(t *testing.T) {
 		rig.tick()
 		rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 		rig.awaitRound(claim.RoleTester, podUpdateRound)
-		rig.signal(claim.RoleImplementer, "a1b2c3d")
-		rig.signal(claim.RoleTester, "e4f5a6b")
+		rig.signal(claim.RoleImplementer)
+		rig.signal(claim.RoleTester)
 		snapshot, err := rig.sup.EveryClaimOfProject(rig.ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -97,87 +108,4 @@ func TestPodPathsReadOnlyTheirIssuesClaims(t *testing.T) {
 		}
 		requireOneIssueReads(t, "the sweep's replacement", podUpdateIssue, claimsReads(t, trace.since(0)))
 	})
-	t.Run("the kept pod", func(t *testing.T) {
-		t.Parallel()
-		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-		rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
-		seedHistory(t, rig.pool, false)
-		rig.answerControllersRound(keptRoles...)
-		trace := &claimsTrace{}
-		rig.sup.store = tracedStore(t, rig.pool.Config().ConnString(), trace)
-		rig.roundEndsKept("over a workspace that holds an unpushed commit", keptRoles...)
-		requireOneIssueReads(t, "the kept pod", podUpdateIssue, claimsReads(t, trace.since(0)))
-	})
-	t.Run("the podless wait notice", func(t *testing.T) {
-		t.Parallel()
-		ctx := context.Background()
-		runner, sup, _, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
-		implementer, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
-		if err != nil {
-			t.Fatal(err)
-		}
-		queued := time.Now().UTC().Add(-time.Hour)
-		work := runtime.WorkspaceWork{Head: "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128", Commits: []string{"4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"}, Count: 1}
-		if _, err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateQueued}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := sup.store.DeclinePodReplacement(ctx, "legion", issue.Key, declineOf(claim.RoleImplementer, "pod-1", queued.Add(-time.Minute), work, nil)); err != nil {
-			t.Fatal(err)
-		}
-		seedOtherIssue(t, runner.pool)
-		trace := &claimsTrace{}
-		sup.store = tracedStore(t, runner.pool.Config().ConnString(), trace)
-		row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: "checker", Task: "Check it.", Generation: issue.Generation}, queued)
-		row.ID, row.CreatedAt = 95, queued
-		if err := runner.execute(ctx, row); err == nil || !strings.HasPrefix(err.Error(), startWaitToldPrefix) {
-			t.Errorf("the start = %v, want a wait that begins %q", err, startWaitToldPrefix)
-		}
-		if notices := outboxPodWaitHeld(t, runner, issue.Key); len(notices) != 1 {
-			t.Errorf("the start queued %d pod-wait-held notices, want one", len(notices))
-		}
-		requireOneIssueReads(t, "the podless wait notice", issue.Key, claimsReads(t, trace.since(0)))
-	})
-}
-
-var idleCandidateReads = []string{"internal/store Store.LeftPods 1"}
-
-func TestTheIdleTickReadsOnlyItsCandidatesAndEachPodsOwnClaims(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		rig    func(t *testing.T) *idleRig
-		queued []string
-	}{
-		{name: "the close of a parked child's pod", rig: func(t *testing.T) *idleRig { return newLeftPodRig(t, true) },
-			queued: []string{"issue_bundle"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := tc.rig(t)
-			seedHistory(t, rig.pool, true)
-			trace := &claimsTrace{}
-			rig.w.idleStore = tracedStore(t, rig.pool.Config().ConnString(), trace)
-
-			if queued := rig.queuedBy(t, func() { idlePasses(rig) }); !slices.Equal(queued, tc.queued) {
-				t.Errorf("the tick queued %v, want %v", queued, tc.queued)
-			}
-
-			listed := map[string]int{}
-			var own []claimsRead
-			for _, read := range claimsReads(t, trace.since(0)) {
-				if i := slices.IndexFunc(idleCandidateReads, read.is); i >= 0 {
-					listed[idleCandidateReads[i]]++
-					continue
-				}
-				own = append(own, read)
-			}
-			for _, key := range idleCandidateReads {
-				if listed[key] != 1 {
-					t.Errorf("the tick read its candidate list %s %d times, want once", key, listed[key])
-				}
-			}
-			requireOneIssueReads(t, tc.name, rig.issue.Key, own)
-		})
-	}
 }

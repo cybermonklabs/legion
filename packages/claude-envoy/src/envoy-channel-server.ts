@@ -112,7 +112,7 @@ import {
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
-import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
+import { paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
@@ -2666,7 +2666,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
         claim: () => claim?.capability(),
         env: process.env,
         handoffReport: paneHandoffReport(process.env),
-        branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
       }
       const answer = await answerLegionTool(
         legionRuntime,

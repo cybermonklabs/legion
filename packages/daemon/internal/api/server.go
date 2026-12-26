@@ -112,8 +112,6 @@ type Options struct {
 	StatusWriteRead         func(ctx context.Context, route, issue string)
 	Pause                   PauseService
 	P0BoundConfigured       *int
-	PodReleases             PodReleaseConfirmer
-	IssuePods               runtime.IssuePodReader
 }
 
 type TreeLifecycles interface {
@@ -201,8 +199,6 @@ type server struct {
 	reviewSubmissions        issuelock.Locks
 	pause                    PauseService
 	p0BoundConfigured        *int
-	podReleases              PodReleaseConfirmer
-	issuePods                runtime.IssuePodReader
 	readiness                func() bool
 	stopping                 context.Context
 	drained                  context.Context
@@ -292,8 +288,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		issueLocks:               cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
 		pause:                    opts.Pause,
 		p0BoundConfigured:        opts.P0BoundConfigured,
-		podReleases:              opts.PodReleases,
-		issuePods:                opts.IssuePods,
 		readiness:                opts.Ready,
 		log:                      opts.Log,
 		stopping:                 opts.Stopping,
@@ -418,8 +412,6 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/project/resume", s.projectResume},
 		{"POST /legion/v1/project/p0-bound", s.projectP0Bound},
 		{"POST /legion/v1/project/p0-bound/clear", s.projectP0BoundClear},
-		{"POST /legion/v1/issues/pod-release-confirmation", s.issuePodReleaseConfirmation},
-		{"GET /legion/v1/issues/pod-release-records", s.stateReader(s.podReleaseRecords)},
 
 		{"POST /legion/v1/operator/claims", s.operator(s.spawn)},
 		{"GET /legion/v1/operator/claims", s.operator(s.list)},
@@ -440,8 +432,6 @@ func (s *server) routes() []route {
 		{"GET " + ProjectReleaseRoute, s.operator(s.readProjectRelease)},
 		{"POST /legion/v1/operator/project/p0-bound", s.operator(s.operatorProjectP0Bound)},
 		{"POST /legion/v1/operator/project/p0-bound/clear", s.operator(s.operatorProjectP0BoundClear)},
-		{"POST /legion/v1/operator/issues/pod-release-confirmation", s.operator(s.operatorIssuePodReleaseConfirmation)},
-		{"GET /legion/v1/operator/issues/pod-release-records", s.operator(s.podReleaseRecords)},
 
 		{"/", s.noRoute},
 	}

@@ -25,19 +25,6 @@ var routeWriterRows = []struct {
 			return nil
 		}
 	}},
-	{name: "API route: POST of the operator's pod release confirmation (ConfirmPodRelease)", prepare: func(t *testing.T) (*store.Pool, func(context.Context) error) {
-		h := newPodReleaseHarness(t)
-		h.runtime.ScriptIssuePod("LEGION-208", "pod-a")
-		request := OperatorPodReleaseConfirmationRequest{Issue: "LEGION-208", PodUID: "pod-a", Reason: "The operator lets the workspace go."}
-		return h.store.Pool(), func(context.Context) error {
-			h.requestUnsettled(http.MethodPost, operatorPodReleaseConfirmationRoute, request, operatorAuthorization())
-			return nil
-		}
-	}},
-}
-
-func operatorAuthorization() http.Header {
-	return http.Header{"Authorization": {"Bearer " + testOperatorToken}}
 }
 
 func TestEveryRouteWriterTakesTheSharedBarrier(t *testing.T) {

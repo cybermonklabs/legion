@@ -356,9 +356,9 @@ func TestAnIssueWithALivePodKeepsItsNamesUntilItsPodEnds(t *testing.T) {
 		t.Fatalf("kept lines = %+v, want one naming %s and its Sandbox %s", kept, rig.issue.Key, rig.rt.sandboxName)
 	}
 
-	idlePasses(rig)
+	queueLeftPodSuspension(t, rig)
 	rig.drain(t)
-	if _, suspended := rig.rt.reads(); suspended != 1 {
+	if suspended := rig.rt.authorizedTeardowns(); suspended != 1 {
 		t.Fatalf("Sandbox teardowns = %d, want the close's one", suspended)
 	}
 	if names := storedRepositoryNames(t, rig.pool, rig.issue.Key); !namedAll(names, renameTo) {
@@ -392,10 +392,10 @@ func TestTheNextPodAfterARenameWorksTheNewName(t *testing.T) {
 		atTeardown.err = rig.pool.QueryRow(ctx, "select repo from issues where key = $1", key).Scan(&atTeardown.repo)
 	}
 
-	idlePasses(rig)
+	queueLeftPodSuspension(t, rig)
 	rig.drain(t)
-	if _, suspended := rig.rt.reads(); suspended != 1 || launcherReads(rig) != 1 {
-		t.Fatalf("Sandbox teardowns = %d after %d workspace reads, want the close's one after its one read", suspended, launcherReads(rig))
+	if suspended := rig.rt.authorizedTeardowns(); suspended != 1 {
+		t.Fatalf("Sandbox teardowns = %d, want the close's one", suspended)
 	}
 	if atTeardown.err != nil || atTeardown.repo != renameFrom {
 		t.Fatalf("at the close's teardown %s's record names %q (%v), want %s", key, atTeardown.repo, atTeardown.err, renameFrom)
@@ -461,9 +461,9 @@ func TestAPodEndThatKeepsTheVolumeLeavesTheIssueOnItsOldName(t *testing.T) {
 				rig.rt.ScriptKeptVolume(key, time.Now().Add(-time.Hour))
 			}
 
-			idlePasses(rig)
+			queueLeftPodSuspension(t, rig)
 			rig.drain(t)
-			if _, suspended := rig.rt.reads(); suspended != 1 {
+			if suspended := rig.rt.authorizedTeardowns(); suspended != 1 {
 				t.Fatalf("Sandbox teardowns = %d, want the close's one", suspended)
 			}
 			if names := storedRepositoryNames(t, rig.pool, key); !namedAll(names, tc.want) {

@@ -2,7 +2,7 @@
 
 A project's pods move to another Kubernetes cluster while its daemon stays where it runs, beside its database, on the same database: the issue pods, the controller's pod where the daemon runs one, and the repository caches.
 The daemon stays because each boot writes Dispatch's listing of the whole project into that database in one transaction, within the admission reconcile's 5-minute bound (`admissionReconcileBound`, `packages/daemon/internal/daemon/daemon.go`).
-The daemon's runtime reaches the other cluster through a kubeconfig, and a restart on the configuration that names it starts each claim there.
+The daemon reaches the other cluster through a kubeconfig.
 Before the release, the other cluster and the daemon need these:
 
 - **A kubeconfig that stores no credential.**
@@ -56,18 +56,23 @@ users:
 
 Then move the pods in this order:
 
-1. Release the project: `legion project release --operator-token-file <file>`.
-   The release must end with no pod of the project left: the command exits 0, or `GET /legion/v1/operator/project/release` answers a `finishedAt`, no `endedAt`, no `result.failure`, and every line of `result.sandboxes` deleted.
-   Recover a pod it left first ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)).
-   A daemon process that has run no release refuses the release `409 PROJECT_PAUSED` while the project is paused, and moves nothing: resume the project first, as that section says.
+1. Pause the project: `legion project pause --reason "moving pods to another cluster" --operator-token-file <file>`.
+   Keep the pause open until the daemon is running against the destination.
 
-2. Run `legion probe-boot --config <the configuration that names the other cluster>` as the daemon's identity ([Probing a configuration before the daemon boots on it](probing-a-configuration-before-the-daemon-boots-on-it.md#probing-a-configuration-before-the-daemon-boots-on-it)).
-   It refuses, as the boot would, a pod the other cluster would not admit, mount or start.
+2. Release the project: `legion project release --operator-token-file <file>`.
+   Check that the command exits 0 and that the source cluster has no Sandboxes for the project: `kubectl --context <source-context> -n <namespace> get sandboxes -l legion.dev/project=<project>`.
+   Do not move if any Sandbox remains.
+   See [Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods).
 
-3. Restart the daemon on that configuration.
-   The restarted daemon waits up to about 90 seconds for the stopping daemon's hold on the project, before it reads or writes the database ([One daemon of a project on a database](one-daemon-of-a-project-on-a-database.md#one-daemon-of-a-project-on-a-database)).
-   Its boot ends the release and starts each claim the release stopped in the other cluster, each on its own session (the controller's in a fresh session where the controller keeper replaces its session), except the claims the boot leaves stopped, as [Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods) says.
-   Each claim starts in a new pod, which builds its workspace from the issue's pushed branch and restores no copy of the old pod's workspace.
+3. Run `legion probe-boot --config <the configuration that names the destination cluster>` as the daemon's identity.
+   See [Probing a configuration before the daemon boots on it](probing-a-configuration-before-the-daemon-boots-on-it.md#probing-a-configuration-before-the-daemon-boots-on-it).
 
-No role of the project runs between the release and the restart.
-The move back is the same three steps, with the first cluster's configuration in the last two.
+4. Restart the daemon on that configuration.
+   Check the `paused` field in `legion state --json` against the destination configuration before resuming.
+   The same database keeps the pause through the restart.
+
+5. Resume the project: `legion project resume --operator-token-file <file>`.
+   Eligible roles start on the destination.
+   Each new pod builds its workspace from the issue's pushed branch and restores no copy of the old pod's workspace.
+
+To move the pods back, follow the same procedure with the source and destination reversed.

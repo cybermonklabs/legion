@@ -460,13 +460,6 @@ const legionAssignment = z.object({
   ownerPlanSelected: z.boolean().optional(),
 });
 
-const legionPodHold = z.object({
-  reason: nonEmptyString.optional(),
-  firstAt: timestamp.optional(),
-  at: timestamp.optional(),
-  detail: nonEmptyString.optional(),
-});
-
 const legionCloseWaitIssue = z.object({
   key: issueKey.optional(),
   status: z.string().optional(),
@@ -555,52 +548,6 @@ const legionClaimLeft = z.object({
     ])
     .optional(),
   at: timestamp.optional(),
-});
-
-const legionNoReaderNotice = z.object({
-  outboxId: z.number().int().positive().optional(),
-  queued: z.boolean().optional(),
-  attempts: z.number().int().nonnegative().optional(),
-  lastError: z.string().optional(),
-  nextAt: timestamp.optional(),
-  outcome: z.string().optional(),
-  deliveredAt: timestamp.optional(),
-});
-
-const legionPodReleaseRecords = z.object({
-  observations: z
-    .array(
-      z.object({
-        podUid: nonEmptyString.optional(),
-        operation: z.string().optional(),
-        evidence: z.array(z.string()).optional(),
-        observedAt: timestamp.optional(),
-        lastReadAt: timestamp.optional(),
-        lastEvidence: z.array(z.string()).optional(),
-        architectNotice: legionNoReaderNotice.optional(),
-        controllerNotice: legionNoReaderNotice.optional(),
-      })
-    )
-    .optional(),
-  confirmations: z
-    .array(
-      z.object({
-        id: z.number().int().positive().optional(),
-        podUid: nonEmptyString.optional(),
-        caller: z
-          .object({ kind: z.string().optional(), session: nonEmptyString.optional() })
-          .optional(),
-        confirmedBy: nonEmptyString.optional(),
-        source: nonEmptyString.optional(),
-        reason: nonEmptyString.optional(),
-        confirmedAt: timestamp.optional(),
-        startedRow: z.number().int().nonnegative().optional(),
-        turnStart: timestamp.optional(),
-        usedAt: timestamp.optional(),
-        usedAct: z.string().optional(),
-      })
-    )
-    .optional(),
 });
 
 export const LEGION_REVIEW_EVENTS = ["approve", "request_changes", "comment"] as const;
@@ -694,7 +641,6 @@ const legionIssue = z.object({
   treeMovedAt: timestamp.optional(),
   quietHours: z.number().nonnegative().optional(),
   assignments: z.array(legionAssignment).optional(),
-  podHold: legionPodHold.optional(),
   closeWait: legionCloseWait.optional(),
   goal: z.object({ openedAt: timestamp.optional(), nextCheckAt: timestamp.optional() }).optional(),
   branchRefused: legionBranchRefused.optional(),
@@ -705,7 +651,6 @@ const legionIssue = z.object({
     )
     .optional(),
   tasks: z.array(legionTaskView).optional(),
-  podReleaseRecords: legionPodReleaseRecords.optional(),
 });
 
 const daemonInfo = z.object({
@@ -929,22 +874,7 @@ const legionConsumerLag = z.object({
   unavailable: nonEmptyString.optional(),
 });
 
-const legionReleasedAsk = z.object({
-  token: nonEmptyString.optional(),
-  role: stepRole.optional(),
-  answeredAt: timestamp.optional(),
-  bound: z.boolean().optional(),
-});
-
-export const LEGION_RELEASE_OUTCOMES = [
-  "waiting",
-  "deleted_clean",
-  "deleted_unread",
-  "deleted_lost",
-  "deleted_read_refused",
-  "deleted",
-  "left",
-] as const;
+export const LEGION_RELEASE_OUTCOMES = ["waiting", "deleted", "left"] as const;
 
 export const LEGION_PROJECT_RELEASE_ENDERS = ["boot"] as const;
 
@@ -969,18 +899,35 @@ export const LEGION_RELEASED_CLAIM_ENDS = [
   "unrecorded",
 ] as const;
 
-const legionReleasedSandbox = z.object({
-  name: nonEmptyString.optional(),
-  kind: z.enum(["issue", "controller", "cache", "probe", "unknown"]).optional(),
-  issue: issueKey.optional(),
-  outcome: z.enum(LEGION_RELEASE_OUTCOMES).optional(),
-  reason: nonEmptyString.optional(),
-  commits: z.number().int().nonnegative().optional(),
-  workingCopyChanged: z.boolean().optional(),
-  refusal: nonEmptyString.optional(),
-  otherImage: z.boolean().optional(),
-  asked: z.array(legionReleasedAsk).optional(),
-});
+const legacyReleaseOutcomes: Record<string, true> = {
+  deleted_clean: true,
+  deleted_unread: true,
+  deleted_lost: true,
+  deleted_read_refused: true,
+};
+
+const legionReleasedSandbox = z.preprocess(
+  (raw) => {
+    if (
+      raw &&
+      typeof raw === "object" &&
+      "outcome" in raw &&
+      typeof raw.outcome === "string" &&
+      Object.hasOwn(legacyReleaseOutcomes, raw.outcome)
+    ) {
+      return { ...raw, outcome: "deleted", reason: undefined };
+    }
+    return raw;
+  },
+  z.object({
+    name: nonEmptyString.optional(),
+    kind: z.enum(["issue", "controller", "cache", "probe", "unknown"]).optional(),
+    issue: issueKey.optional(),
+    outcome: z.enum(LEGION_RELEASE_OUTCOMES).optional(),
+    reason: nonEmptyString.optional(),
+    otherImage: z.boolean().optional(),
+  })
+);
 
 const legionReleasedClaim = z.object({
   token: nonEmptyString.optional(),
@@ -1428,7 +1375,6 @@ export const LegionReadyForUpdateRequest = z.strictObject({
   secret: nonEmptyString,
   generation: z.number().int().positive(),
   round: nonEmptyString,
-  head: z.string().optional(),
 });
 
 export type LegionReadyForUpdateRequestBody = z.output<typeof LegionReadyForUpdateRequest>;
@@ -1611,17 +1557,6 @@ export const LegionControllerNoticeResponse = z.object({
   issue: nonEmptyString,
   notice: z.record(z.string(), z.unknown()),
 });
-
-export const LegionPodReleaseConfirmationRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-  podUid: nonEmptyString,
-  reason: nonEmptyString,
-  confirmedBy: nonEmptyString,
-  source: nonEmptyString,
-});
-
-export const LegionPodReleaseRecordsResponse = legionPodReleaseRecords;
 
 export const LegionOperatorClaimResponse = z.object({
   token: nonEmptyString,
@@ -1979,14 +1914,6 @@ export const LegionOperatorProjectP0BoundRequest = z.union([
 ]);
 export const LegionOperatorProjectP0BoundClearRequest = z.strictObject({
   reason: nonEmptyString,
-});
-
-export const LegionOperatorPodReleaseConfirmationRequest = z.strictObject({
-  issue: nonEmptyString,
-  podUid: nonEmptyString,
-  reason: nonEmptyString,
-  confirmedBy: nonEmptyString.optional(),
-  source: nonEmptyString.optional(),
 });
 
 export const LegionGateRegisterRequest = z.strictObject({

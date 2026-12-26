@@ -1,30 +1,17 @@
 package daemon
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-const (
-	passedOverHead   = "3f9a0c4e1b7d52a8c6e0f1d2b3a4c5d6e7f80912"
-	passedOverCommit = "8c2e4a6b0d1f3e5a7c9b1d3f5a7c9e1b3d5f7a9c"
-)
-
-var errPassedOverRead = errors.New("the shim refused workspace-work: jj log: the working copy is stale")
 
 var (
 	passedOverWorkers   = []claim.Role{claim.RoleImplementer, claim.RoleTester}
@@ -57,7 +44,7 @@ func replacedOverPassedOverClaims(t *testing.T, drift string, script func(*podUp
 		t.Fatalf("the pod was replaced %d times before either worker answered", len(calls))
 	}
 	for _, role := range passedOverWorkers {
-		rig.signal(role, "a1b2c3d")
+		rig.signal(role)
 	}
 	rig.settleAll()
 	replaced := rig.awaitReplacement(1, "once both workers answered")
@@ -71,25 +58,13 @@ func replacedOverPassedOverClaims(t *testing.T, drift string, script func(*podUp
 			t.Fatalf("the replacement was asked at %s, want %s, when the round opened: the bound %s holds nothing", when, podUpdateStart, podUpdateBound)
 		}
 	}
-	var order []string
-	for _, call := range rig.rt.Calls() {
-		switch call.Method {
-		case "WorkspaceWork", "ReplacePod", "ReplacePodNotDue", "ReplacePodNoPod":
-			order = append(order, call.Method)
-		}
-	}
-	if !slices.Equal(order, []string{"WorkspaceWork", "ReplacePod"}) {
-		t.Fatalf("the runtime was asked %v, want one read of the workspace and then the replacement it stood in front of", order)
-	}
 	if replaced[0].Pod.Locator == nil || podOf(replaced[0].Pod.Locator) != podUpdatePod {
 		t.Fatalf("the pod was replaced through %+v, want a process in pod %s", replaced[0].Pod, podUpdatePod)
 	}
 	slot, _ := replaced[0].Pod.Claim.Slot()
 	through := claim.Role(slot)
-	reads := rig.rt.CallsOf("WorkspaceWork")
-	if reads[0].Issue != podUpdateIssue || reads[0].Token != replaced[0].Pod.Claim || !slices.Contains(passedOverWorkers, through) {
-		t.Fatalf("the workspace was read as %+v, want the issue %s read through the %s, whose process the pod is replaced through",
-			reads[0], podUpdateIssue, through)
+	if !slices.Contains(passedOverWorkers, through) {
+		t.Fatalf("pod replaced through %s, want a live worker", through)
 	}
 
 	for _, role := range append(slices.Clone(passedOverWorkers), passedOverSuspended...) {
@@ -109,14 +84,6 @@ func replacedOverPassedOverClaims(t *testing.T, drift string, script func(*podUp
 	if resumes := rig.rt.CallsOf("Resume"); len(resumes) != 0 {
 		t.Errorf("the round resumed %d processes, want none", len(resumes))
 	}
-	var declines int
-	if err := rig.pool.QueryRow(rig.ctx, "select count(*) from idle_release_declines").Scan(&declines); err != nil {
-		t.Fatalf("read the idle release declines: %v", err)
-	}
-	if declines != 0 {
-		t.Errorf("the round recorded %d idle release declines, want none: it replaced the pod and kept none", declines)
-	}
-
 	lines := loggedLines(t, rig.logs.String(), podUpdateReplacedLine)
 	if len(lines) != 1 {
 		t.Fatalf("the replacement was logged %d times, want once: %+v", len(lines), lines)
@@ -126,177 +93,40 @@ func replacedOverPassedOverClaims(t *testing.T, drift string, script func(*podUp
 		t.Errorf("the replacement's line says atTheBound=%v, want false: both workers answered long before the bound", line["atTheBound"])
 	}
 	wantField(t, line, "notWaitedFor", passedOverSuspended...)
-	if line["workspaceReadBy"] != string(through) {
-		t.Errorf("the replacement's line names the read made by %v, want the %s", line["workspaceReadBy"], through)
-	}
 	return rig, line
 }
 
 func TestAnUpdateRoundDoesNotWaitForAClaimTheDaemonSuspended(t *testing.T) {
 	t.Parallel()
-	rig, line := replacedOverPassedOverClaims(t, podUpdateDrift, func(rig *podUpdateRig) {
-		rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead})
-	})
-
-	if line["workspaceRead"] != "found no work" || line["workspaceHead"] != passedOverHead || line["workspaceCommitCount"] != float64(0) {
-		t.Errorf("the replacement's line names the read %+v, want one that found no work at the working copy %s", line, passedOverHead)
-	}
-	if messages, told := rig.messages(), rig.architectNotices(record.WorkspaceTakenNotice); len(messages) != 0 || len(told) != 0 {
-		t.Fatalf("the issue was written %q and the architect told %+v, want nothing: the read found no work", messages, told)
+	rig, _ := replacedOverPassedOverClaims(t, podUpdateDrift, func(*podUpdateRig) {})
+	if messages := rig.messages(); len(messages) != 0 {
+		t.Fatalf("the issue received an unexpected message: %q", messages)
 	}
 }
 
-func TestAnUpdateRoundNamesTheWorkItsSuspendedClaimsLeft(t *testing.T) {
+func TestAnUpdateRoundReportsOnlyTheVolumeThatExistedWhenItOpened(t *testing.T) {
 	t.Parallel()
-	commitRead := func(rig *podUpdateRig) {
-		rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1})
-	}
-	foundCommit := func(t *testing.T, line map[string]any) {
-		commits, _ := line["workspaceCommits"].([]any)
-		if line["workspaceRead"] != "found work" || len(commits) != 1 || commits[0] != passedOverCommit || line["workspaceCommitCount"] != float64(1) {
-			t.Errorf("the replacement's line names the read %+v, want one that found the commit %s", line, passedOverCommit)
-		}
-	}
-	madeBefore, madeAfter := podUpdateStart.Add(-time.Hour), podUpdateStart.Add(time.Minute)
 	for _, tc := range []struct {
-		name         string
-		script       func(*podUpdateRig)
-		line         func(t *testing.T, line map[string]any)
-		says         string
-		keptVolumeAt *time.Time
+		name string
+		time time.Time
+		kept bool
 	}{
-		{name: "an unpushed commit", script: commitRead, line: foundCommit, says: passedOverCommit},
-		{name: "an unpushed commit on a kept volume", script: commitRead, line: foundCommit, says: passedOverCommit, keptVolumeAt: &madeBefore},
-		{name: "an unpushed commit on a kept volume made after the round opened", script: commitRead, line: foundCommit, says: passedOverCommit, keptVolumeAt: &madeAfter},
-		{
-			name:   "a read that fails",
-			script: func(rig *podUpdateRig) { rig.rt.FailWorkspaceWork(podUpdateIssue, errPassedOverRead) },
-			line: func(t *testing.T, line map[string]any) {
-				if line["workspaceRead"] != "failed" || line["workspaceReadError"] != errPassedOverRead.Error() {
-					t.Errorf("the replacement's line names the read %+v, want one that failed with %q", line, errPassedOverRead)
-				}
-			},
-			says: errPassedOverRead.Error(),
-		},
+		{name: "ephemeral"},
+		{name: "retained", time: podUpdateStart.Add(-time.Hour), kept: true},
+		{name: "new Sandbox", time: podUpdateStart.Add(time.Minute)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig, line := replacedOverPassedOverClaims(t, roundBreakingDrift, func(rig *podUpdateRig) {
-				tc.script(rig)
-				if tc.keptVolumeAt != nil {
-					rig.rt.ScriptKeptVolume(podUpdateIssue, *tc.keptVolumeAt)
-				}
+			_, line := replacedOverPassedOverClaims(t, roundBreakingDrift, func(rig *podUpdateRig) {
+				rig.rt.ScriptKeptVolume(podUpdateIssue, tc.time)
 			})
-			tc.line(t, line)
-
-			var messages []string
-			for _, notice := range rig.architectNotices(record.WorkspaceTakenNotice) {
-				messages = append(messages, notice.Reason)
-			}
-			if len(messages) != 1 {
-				t.Fatalf("the architect was told %d times, want once: %q", len(messages), messages)
-			}
-			for _, want := range []string{holdName(t, claim.RolePlanner) + " (queued)", holdName(t, claim.RoleReviewer) + " (queued)", tc.says} {
-				if !strings.Contains(messages[0], want) {
-					t.Errorf("the message does not name %q:\n%s", want, messages[0])
-				}
-			}
-			kept := tc.keptVolumeAt != nil && tc.keptVolumeAt.Before(podUpdateStart)
-			if kept {
-				if line["keptVolume"] != true {
-					t.Errorf("the replacement's line says keptVolume=%v, want true: the disk is a kept volume that the issue's next pod mounts", line["keptVolume"])
-				}
-				for _, want := range []string{"Its disk is a kept volume, and the volume is still there.", "Work that is not on a branch at origin is on that volume."} {
-					if !strings.Contains(messages[0], want) {
-						t.Errorf("the message does not say %q:\n%s", want, messages[0])
-					}
-				}
-				if strings.Contains(messages[0], "is lost") {
-					t.Errorf("the message calls work lost on a kept volume that the issue's next pod mounts:\n%s", messages[0])
-				}
-			} else {
-				if value, named := line["keptVolume"]; named {
-					t.Errorf("the replacement's line says keptVolume=%v, want no kept volume: the disk went with the pod", value)
-				}
-				for _, want := range []string{"The pod and its disk are gone.", "Work that is not on a branch at origin is lost."} {
-					if !strings.Contains(messages[0], want) {
-						t.Errorf("the message does not say %q:\n%s", want, messages[0])
-					}
-				}
-				if strings.Contains(messages[0], "kept volume") {
-					t.Errorf("the message names a kept volume over a disk that went with the pod:\n%s", messages[0])
-				}
-			}
-
-			rig.tick()
-			rig.tick()
-			if told := rig.architectNotices(record.WorkspaceTakenNotice); len(told) != 1 {
-				t.Fatalf("the architect was told %d times after two more sweeps, want the once: %+v", len(told), told)
+			if got := line["keptVolume"] == true; got != tc.kept {
+				t.Fatalf("replacement retained its volume = %t, want %t", got, tc.kept)
 			}
 		})
 	}
 }
 
-func TestPodUpdateNamesNoPassedOverClaimThatAnsweredWhileItsMachineDecides(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t, queuedRole(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	token := rig.tokens[claim.RoleImplementer]
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1})
-	rig.drifts(roundBreakingDrift)
-
-	rig.tick()
-	rig.awaitAsked(claim.RoleTester, podUpdateRound)
-	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.signal(claim.RoleTester, "c0ffee")
-	rig.settleAll()
-	if n := len(rig.replacements()); n != 0 {
-		t.Fatalf("the pod was replaced %d times before the sweep the test holds the implementer's answer at, want none", n)
-	}
-
-	lock, err := rig.pool.BeginTx(context.Background(), pgx.TxOptions{})
-	if err != nil {
-		t.Fatalf("begin the locking transaction: %v", err)
-	}
-	unlock := func() { _ = lock.Rollback(context.Background()) }
-	t.Cleanup(unlock)
-	if _, err := lock.Exec(context.Background(), "select 1 from claims where token = $1 for update", string(token)); err != nil {
-		t.Fatalf("lock the implementer's claim row: %v", err)
-	}
-	answering := rig.claimOf(claim.RoleImplementer)
-	rig.sup.post(token, supervise.PodUpdateSignalled{Claim: token, Generation: answering.Generation, Session: answering.Session,
-		Round: answering.UpdateRound, Head: "c0ffee"})
-	m, _ := rig.sup.Machine(token)
-	testwait.Eventually(t, "the implementer's machine to decide its answer and wait on the store's write of it", func() bool {
-		_, deciding := m.Deciding().(supervise.PodUpdateSignalled)
-		return deciding && waitingOnARowLock(t, rig.pool)
-	})
-	rig.tick()
-	if n := len(rig.replacements()); n != 0 {
-		t.Fatalf("the pod was replaced %d times at the sweep that read the implementer's machine deciding its answer, want none before the round's bound: "+
-			"the replacement would name the implementer as a claim that had not answered", n)
-	}
-	unlock()
-
-	rig.awaitClaim(claim.RoleImplementer, "its answer written", func(c supervise.Claim) bool {
-		return c.UpdateSignalledAt != nil
-	})
-	rig.settleAll()
-	rig.tick()
-	if n := len(rig.replacements()); n != 1 {
-		t.Fatalf("the pod was replaced %d times at the sweep after the answer's write, want once: the tester answered and the round passed over the implementer", n)
-	}
-	rig.awaitClaim(claim.RoleImplementer, "the round's end taken", func(c supervise.Claim) bool {
-		return c.UpdateRound == ""
-	})
-	lines := loggedLines(t, rig.logs.String(), podUpdateReplacedLine)
-	if len(lines) != 1 {
-		t.Fatalf("the replacement was logged %+v, want one line", lines)
-	}
-	wantReadThroughTheTester(t, rig, lines[0], "found work")
-	wantField(t, lines[0], "notWaitedFor")
-	wantToldTaken(t, rig)
-}
-
-func TestAnUpdateRoundReadsTheWorkspaceBeforeEachReplacement(t *testing.T) {
+func TestAnUpdateRoundRechecksClaimsBeforeEachReplacement(t *testing.T) {
 	t.Parallel()
 	t.Run("no claim passed over", func(t *testing.T) {
 		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester),
@@ -306,23 +136,19 @@ func TestAnUpdateRoundReadsTheWorkspaceBeforeEachReplacement(t *testing.T) {
 		rig.tick()
 		for _, role := range passedOverWorkers {
 			rig.awaitAsked(role, podUpdateRound)
-			rig.signal(role, "a1b2c3d")
+			rig.signal(role)
 		}
 		rig.awaitReplacement(1, "once both workers answered")
 
-		if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) != 1 {
-			t.Fatalf("the workspace was read %+v, want one read before the replacement", reads)
-		}
 		lines := loggedLines(t, rig.logs.String(), podUpdateReplacedLine)
-		if len(lines) != 1 || lines[0]["workspaceRead"] != "found no work" {
-			t.Fatalf("the replacement was logged %+v, want one line that names the read that found no work", lines)
+		if len(lines) != 1 {
+			t.Fatalf("the replacement was logged %+v, want one line", lines)
 		}
 		wantField(t, lines[0], "notWaitedFor", claim.RolePlanner)
 	})
 
 	t.Run("before each of the sweeps that replace nothing", func(t *testing.T) {
 		rig := newPodUpdateRig(t, queuedRole(claim.RoleArchitect), readyWorker(claim.RoleImplementer))
-		rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead})
 		rig.drifts(podUpdateDrift)
 
 		rig.tick()
@@ -331,12 +157,12 @@ func TestAnUpdateRoundReadsTheWorkspaceBeforeEachReplacement(t *testing.T) {
 		for range 3 {
 			rig.tick()
 		}
-		if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) != 0 {
-			t.Fatalf("the workspace was read %+v while the implementer had not answered, want no read", reads)
+		if rig.replaceAsks() != 0 {
+			t.Fatalf("the daemon attempted replacement before the implementer answered")
 		}
 
 		token := rig.tokens[claim.RoleImplementer]
-		rig.signal(claim.RoleImplementer, "a1b2c3d")
+		rig.signal(claim.RoleImplementer)
 		for refused := 1; refused <= 3; refused++ {
 			rig.rt.HoldReplacePod(func() {
 				rig.rt.HoldReplacePod(nil)
@@ -355,21 +181,9 @@ func TestAnUpdateRoundReadsTheWorkspaceBeforeEachReplacement(t *testing.T) {
 
 		rig.rt.FailReplacePod(nil)
 		rig.awaitReplacement(2, "once the runtime replaces it")
-		reads := rig.rt.CallsOf("WorkspaceWork")
-		if asks := len(rig.notDue()) + len(rig.replacements()); len(reads) != asks {
-			t.Fatalf("the workspace was read %d times over %d asks for the replacement, want one read before each", len(reads), asks)
-		}
-		for _, read := range reads {
-			if read.Token != mustClaimToken(t, podUpdateIssue, claim.RoleImplementer) {
-				t.Fatalf("the workspace was read %+v, want every read through the implementer, the one role whose process is in the pod", reads)
-			}
-		}
-		if messages, told := rig.messages(), rig.architectNotices(record.WorkspaceTakenNotice); len(messages) != 0 || len(told) != 0 {
-			t.Fatalf("the issue was written %q and the architect told %+v, want nothing: each read found nothing", messages, told)
-		}
 		lines := loggedLines(t, rig.logs.String(), podUpdateReplacedLine)
-		if len(lines) != 1 || lines[0]["workspaceRead"] != "found no work" {
-			t.Fatalf("the replacement was logged %+v, want one line naming the read that found nothing", lines)
+		if len(lines) != 1 || len(rig.notDue()) != 3 {
+			t.Fatalf("settled replacements = %+v and refused callbacks = %v, want one and three", lines, rig.notDue())
 		}
 		wantField(t, lines[0], "notWaitedFor", claim.RoleArchitect)
 	})
@@ -384,7 +198,7 @@ func TestAnUpdateRoundReadsTheWorkspaceBeforeEachReplacement(t *testing.T) {
 			rig.awaitAsked(role, podUpdateRound)
 		}
 		rig.awaitRound(claim.RolePlanner, podUpdateRound)
-		rig.signal(claim.RoleImplementer, "a1b2c3d")
+		rig.signal(claim.RoleImplementer)
 		rig.tick()
 		rig.tick()
 		if calls := rig.replacements(); len(calls) != 0 {
@@ -393,16 +207,10 @@ func TestAnUpdateRoundReadsTheWorkspaceBeforeEachReplacement(t *testing.T) {
 
 		rig.clockAt(podUpdateBound)
 		rig.awaitReplacement(1, "at the bound, with the tester unanswered")
-		if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) != 1 {
-			t.Fatalf("the workspace was read %+v, want one read past the bound before the replacement", reads)
-		}
 		lines := loggedLines(t, rig.logs.String(), podUpdateReplacedLine)
-		if len(lines) != 1 || lines[0]["atTheBound"] != true || lines[0]["workspaceRead"] != "found no work" {
-			t.Fatalf("the replacement was logged %+v, want one line of a bounded end that names the read that found nothing", lines)
+		if len(lines) != 1 || lines[0]["atTheBound"] != true {
+			t.Fatalf("the replacement was logged %+v, want one bounded end", lines)
 		}
 		wantField(t, lines[0], "notWaitedFor", claim.RolePlanner)
-		if messages, told := rig.messages(), rig.architectNotices(record.WorkspaceTakenNotice); len(messages) != 0 || len(told) != 0 {
-			t.Fatalf("the issue was written %q and the architect told %+v, want nothing: the read found nothing", messages, told)
-		}
 	})
 }

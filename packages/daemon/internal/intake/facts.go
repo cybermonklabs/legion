@@ -636,6 +636,10 @@ type ProjectResumed struct {
 
 func (ProjectResumed) namedIssue() (string, bool) { return "", false }
 
+type ProjectReleaseEnded struct{}
+
+func (ProjectReleaseEnded) namedIssue() (string, bool) { return "", false }
+
 type SignalDeadline struct {
 	At time.Time
 }

@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -466,7 +465,6 @@ type Issue struct {
 	TreeMovedAt           *time.Time                     `json:"treeMovedAt,omitempty"`
 	QuietHours            *float64                       `json:"quietHours,omitempty"`
 	Assignments           []AssignmentView               `json:"assignments,omitempty"`
-	PodHold               *PodHoldView                   `json:"podHold,omitempty"`
 	CloseWait             *CloseWaitView                 `json:"closeWait,omitempty"`
 	Goal                  *GoalView                      `json:"goal,omitempty"`
 	BranchRefused         *BranchRefusedView             `json:"branchRefused,omitempty"`
@@ -477,8 +475,7 @@ type Issue struct {
 	SubmittedReviews      []SubmittedReviewView          `json:"submittedReviews,omitempty"`
 	StartWaitsForPod      []StartWaitView                `json:"startWaitsForPod,omitempty"`
 	startWaitsHidden      bool
-	Tasks                 []TaskView             `json:"tasks,omitempty"`
-	PodReleaseRecords     *PodReleaseRecordsView `json:"podReleaseRecords,omitempty"`
+	Tasks                 []TaskView `json:"tasks,omitempty"`
 
 	branchRefusedForCaller bool
 }
@@ -534,27 +531,6 @@ type BranchRefusedView struct {
 	Kind   string    `json:"kind"`
 	Reason string    `json:"reason"`
 	At     time.Time `json:"at"`
-}
-
-type PodHoldView struct {
-	Reason  string    `json:"reason"`
-	FirstAt time.Time `json:"firstAt"`
-	At      time.Time `json:"at"`
-	Detail  string    `json:"detail,omitempty"`
-}
-
-const podHoldDetailChars = 200
-
-func PodHoldViewOf(hold store.PodHold) *PodHoldView {
-	detail, chars := hold.Detail, 0
-	for at := range detail {
-		if chars == podHoldDetailChars {
-			detail = detail[:at]
-			break
-		}
-		chars++
-	}
-	return &PodHoldView{Reason: hold.Reason, FirstAt: hold.FirstAt, At: hold.At, Detail: detail}
 }
 
 type GoalView struct {
@@ -699,7 +675,6 @@ type ClaimView struct {
 	ServingGeneration    uint64                 `json:"servingGeneration,omitempty"`
 	PluginContract       int                    `json:"pluginContract"`
 	UpdateRound          string                 `json:"updateRound,omitempty"`
-	UpdateHead           string                 `json:"updateHead,omitempty"`
 	UpdateReasons        string                 `json:"updateReasons,omitempty"`
 	UpdateState          UpdateState            `json:"updateState,omitempty"`
 	LastTurnStart        *time.Time             `json:"lastTurnStart,omitempty"`
@@ -770,7 +745,6 @@ func ClaimViewOf(c supervise.Claim) ClaimView {
 		ServingGeneration:  c.ServingGeneration,
 		PluginContract:     c.PluginContract,
 		UpdateRound:        c.UpdateRound,
-		UpdateHead:         c.UpdateHead,
 		UpdateReasons:      c.UpdateReasons,
 		ProviderErrorRun:   c.ProviderErrorRun,
 		LaunchProfile:      c.LaunchProfile,

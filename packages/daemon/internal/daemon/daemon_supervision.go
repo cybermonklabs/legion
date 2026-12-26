@@ -165,9 +165,12 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		endDrain()
 		return nil, fmt.Errorf("build the %s runtime: %w", cfg.Runtime.Name, err)
 	}
+	if p.wrapRuntime != nil {
+		rt = p.wrapRuntime(rt)
+	}
 	var sessionStops sessionStopsInFlight
 	conns, specs := stagedSupervision(listener,
-		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
+		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), planRole),
 		sup, log)
 	sup.deps = supervise.Deps{
 		Runtime:                 rt,
@@ -448,7 +451,19 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 			"claims", len(deaths))
 	}
 	if len(unfinished) > 0 || len(deaths) > 0 {
-		s.relaunchUnfinished(unfinished, deaths, reconciled)
+		release := s.plan.release
+		release.publishMu.Lock()
+		if release.held() {
+			sent := sync.OnceFunc(func() { s.relaunchUnfinished(unfinished, deaths, reconciled) })
+			previous := release.unmarked
+			release.unmarked = func() {
+				previous()
+				sent()
+			}
+		} else {
+			s.relaunchUnfinished(unfinished, deaths, reconciled)
+		}
+		release.publishMu.Unlock()
 	}
 	return nil
 }

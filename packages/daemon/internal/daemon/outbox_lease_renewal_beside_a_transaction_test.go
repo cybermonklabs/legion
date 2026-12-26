@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -73,12 +72,7 @@ func TestALeaseRenewalThatFindsItsRowGoneSaysWhy(t *testing.T) {
 	now := time.Now().UTC()
 	rows := []record.OutboxRow{
 		mustOutboxRow(t, "LEGION-208", record.HandOverStatusWrite("todo", "todo", "LEGION-1", 1), now),
-		mustOutboxRow(t, "LEGION-209", record.IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7,
-			Role: claim.RolePlanner, CloseRoles: []claim.Role{claim.RolePlanner}}, now),
-		mustOutboxRow(t, "LEGION-210", record.SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RoleImplementer,
-			Generation: 3, Reason: "the issue is done"}, now),
-		mustOutboxRow(t, "LEGION-211", record.IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7,
-			Launcher: true, Close: true, PodUID: "pod-a"}, now),
+		mustOutboxRow(t, "LEGION-210", record.IssueSuspend{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7}, now),
 	}
 	for _, row := range rows {
 		enqueueOutbox(t, pool, records, row)
@@ -86,7 +80,7 @@ func TestALeaseRenewalThatFindsItsRowGoneSaysWhy(t *testing.T) {
 	for i, id := range outboxIDs(t, pool) {
 		rows[i].ID, rows[i].LeaseToken = id, "this-run"
 	}
-	status, closeCheck, endSession, launcherClose := rows[0], rows[1], rows[2], rows[3]
+	status, suspended := rows[0], rows[1]
 	logs, log := watchedLog()
 	runner := &outbox{pool: pool, records: records, log: log, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	lease := func(row record.OutboxRow, token string) {
@@ -129,10 +123,9 @@ func TestALeaseRenewalThatFindsItsRowGoneSaysWhy(t *testing.T) {
 		return func(tx pgx.Tx) error { return records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken) }
 	}
 	lines := map[string]string{
-		"lost":     "level=WARN msg=\"outbox row lease lost",
-		"finished": "level=INFO msg=\"outbox row finished while its run goes on",
-		"lapsed":   "level=WARN msg=\"outbox row gone while its run goes on: another lane finished it after this lease lapsed",
-		"dropped":  "level=WARN msg=\"outbox row gone while its run goes on: a newer write of its issue may have dropped it",
+		"lost":    "level=WARN msg=\"outbox row lease lost",
+		"lapsed":  "level=WARN msg=\"outbox row gone while its run goes on: another lane finished it after this lease lapsed",
+		"dropped": "level=WARN msg=\"outbox row gone while its run goes on: a newer write of its issue may have dropped it",
 	}
 	want := func(when string, counts map[string]int) {
 		t.Helper()
@@ -146,12 +139,8 @@ func TestALeaseRenewalThatFindsItsRowGoneSaysWhy(t *testing.T) {
 	lease(status, "another-lane")
 	tick(status)
 	want("after a tick that found another lane's lease", map[string]int{"lost": 1})
-	goneUnderTick(closeCheck, finish(closeCheck))
-	want("after a tick that found the close's check finished", map[string]int{"lost": 1, "finished": 1})
-	goneUnderTick(launcherClose, finish(launcherClose))
-	want("after a tick that found the launcher's close check finished", map[string]int{"lost": 1, "finished": 2})
-	goneUnderTick(endSession, finish(endSession))
-	want("after a tick that found a session's end finished by another lane", map[string]int{"lost": 1, "finished": 2, "lapsed": 1})
+	goneUnderTick(suspended, finish(suspended))
+	want("after a tick that found the suspension finished", map[string]int{"lost": 1, "lapsed": 1})
 	goneUnderTick(status, func(tx pgx.Tx) error { return records.DropStatusWrites(ctx, tx, status.Issue) })
-	want("after a tick that found the status write dropped", map[string]int{"lost": 1, "finished": 2, "lapsed": 1, "dropped": 1})
+	want("after a tick that found the status write dropped", map[string]int{"lost": 1, "lapsed": 1, "dropped": 1})
 }

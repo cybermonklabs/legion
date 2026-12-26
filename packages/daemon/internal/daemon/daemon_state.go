@@ -232,26 +232,6 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 			}
 		}
 	}
-	holds, err := s.store.StandingPodHoldsTx(ctx, tx, s.projectToken)
-	if err != nil {
-		return api.State{}, nil, err
-	}
-	for key, hold := range holds {
-		if view, shown := state.Issues[key]; shown {
-			view.PodHold = api.PodHoldViewOf(hold)
-			state.Issues[key] = view
-		}
-	}
-	releases, err := store.WorkspaceReleaseRecordsOfProjectTx(ctx, tx, s.projectToken)
-	if err != nil {
-		return api.State{}, nil, err
-	}
-	for key, records := range releases {
-		if view, shown := state.Issues[key]; shown {
-			view.PodReleaseRecords = new(api.PodReleaseRecordsViewOf(records))
-			state.Issues[key] = view
-		}
-	}
 	keys := make([]string, 0, len(state.Issues))
 	for key := range state.Issues {
 		keys = append(keys, key)
@@ -374,20 +354,6 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 		if view.ArchitectStalls, err = s.architectStalls.ArchitectStallArmsOf(ctx, tx, key); err != nil {
 			return api.State{}, nil, err
 		}
-	}
-	hold, standing, err := s.store.StandingPodHoldTx(ctx, tx, s.projectToken, key)
-	if err != nil {
-		return api.State{}, nil, err
-	}
-	if standing {
-		view.PodHold = api.PodHoldViewOf(hold)
-	}
-	releases, err := store.WorkspaceReleaseRecordsTx(ctx, tx, s.projectToken, key)
-	if err != nil {
-		return api.State{}, nil, err
-	}
-	if len(releases.Observations) > 0 || len(releases.Confirmations) > 0 {
-		view.PodReleaseRecords = new(api.PodReleaseRecordsViewOf(releases))
 	}
 	submitted, err := s.records.SubmittedReviewsOf(ctx, tx, []string{key})
 	if err != nil {

@@ -15,7 +15,7 @@ func TestARefusedReplacementsErrorIsQuotedAsDataInTheStalledNotice(t *testing.T)
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.signal(claim.RoleImplementer)
 	rig.rt.FailReplacePod(refused)
 	rig.awaitReplacement(1, "for the one attempt the runtime refused")
 

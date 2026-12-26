@@ -1,12 +1,10 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -98,11 +96,8 @@ func (r *releaseDeliveryRig) recordEndedRelease(t *testing.T, endedAt time.Time,
 	if err != nil {
 		t.Fatalf("encode the release's result: %v", err)
 	}
-	if err := r.st.FinishProjectRelease(ctx, release.ID, encoded, startedAt.Add(10*time.Minute)); err != nil {
+	if err := r.st.FinishProjectRelease(ctx, release.ID, encoded, endedAt); err != nil {
 		t.Fatalf("finish the project release: %v", err)
-	}
-	if _, err := r.st.EndProjectReleasesAtBoot(ctx, "legion", endedAt); err != nil {
-		t.Fatalf("end the project release at the boot: %v", err)
 	}
 }
 
@@ -311,9 +306,9 @@ func TestADeliveryHeldThroughAProjectReleaseWaitsForTheRoleAfterTheClaimIsReady(
 				t.Fatalf("5 s after the ready the row is present=%t with %s, want it waiting until %s, the first-turn bound and its margin after the ready",
 					present, row, roleBy.Format(time.RFC3339Nano))
 			}
-			if !strings.Contains(row.lastError, "after the start the daemon's boot gives a claim the project release stopped") ||
+			if !strings.Contains(row.lastError, "to hold its role again") || !strings.Contains(row.lastError, "project release") ||
 				strings.Contains(row.lastError, "released pod") {
-				t.Fatalf("5 s after the ready the row waits with %q, want the wait for the start the boot gives after the project release", row.lastError)
+				t.Fatalf("5 s after ready the row waits with %q; want the hold until the restarted role claims its name", row.lastError)
 			}
 
 			rig.clock.advance(15 * time.Second)
@@ -711,10 +706,9 @@ func TestARowTheProjectReleaseHoldsSpendsNoAttempt(t *testing.T) {
 	}
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	reads := 0
-	var logged bytes.Buffer
 	runner := func(release *projectRelease) *outbox {
 		return &outbox{pool: pool, dispatchProject: "LEGION", records: records, project: "legion", release: release,
-			log: slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})),
+			log: quietLogger(),
 			now: func() time.Time { return at },
 			readPullRequest: func(context.Context, record.PullRequest) (githubrest.Client, githubPullRequest, error) {
 				reads++
@@ -728,40 +722,22 @@ func TestARowTheProjectReleaseHoldsSpendsNoAttempt(t *testing.T) {
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.MergeQueueRead{Number: 86, Head: "sha-1"}, at))
 
 	released := runner(releasedMark(t))
-	const holds = mergeStateLadderReads + 1
-	for hold := 1; hold <= holds; hold++ {
-		if ran := runDue(t, released, at); ran != 1 {
-			t.Fatalf("hold %d: rows due = %d, want the held row due again", hold, ran)
-		}
-		row, present := readHeldRow(t, pool, issue.Key)
-		if !present || row.attempts != 0 || row.leased || !row.nextAt.Equal(at.Add(releaseHoldSpacing)) ||
-			!strings.Contains(row.lastError, api.ProjectReleaseHeldSentence) {
-			t.Fatalf("hold %d: the row is present=%t with %s; want it unleased with no attempt, due at %s on the release's wait",
-				hold, present, row, at.Add(releaseHoldSpacing).Format(time.RFC3339Nano))
-		}
-		at = row.nextAt
+	if ran := runDue(t, released, at); ran != 0 {
+		t.Fatalf("rows run during the release = %d, want none", ran)
+	}
+	row, present := readHeldRow(t, pool, issue.Key)
+	if !present || row.attempts != 0 || row.leased || !row.nextAt.Equal(at) || row.lastError != "" {
+		t.Fatalf("pending read: present=%t %s; want no attempt or lease and its original due time %s", present, row, at)
 	}
 	if reads != 0 {
 		t.Fatalf("reads of GitHub while released = %d, want none", reads)
 	}
-	var levels []string
-	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-		var entry struct{ Level, Msg string }
-		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			t.Fatalf("decode the log line %q: %v", line, err)
-		}
-		if entry.Msg == "outbox row waits" {
-			levels = append(levels, entry.Level)
-		}
-	}
-	if want := append([]string{"INFO"}, slices.Repeat([]string{"DEBUG"}, holds-1)...); !slices.Equal(levels, want) {
-		t.Fatalf("the held row's wait was logged at %v, want %v", levels, want)
-	}
 
-	if ran := runDue(t, runner(&projectRelease{}), at); ran != 1 {
-		t.Fatalf("rows run by the next process = %d, want the read", ran)
+	released.release.unmark()
+	if ran := runDue(t, released, at); ran != 1 {
+		t.Fatalf("rows run at the end of the release = %d, want the read", ran)
 	}
-	row, present := readHeldRow(t, pool, issue.Key)
+	row, present = readHeldRow(t, pool, issue.Key)
 	if reads != 1 || !present || row.attempts != 1 ||
 		!strings.Contains(row.lastError, fmt.Sprintf("after the read of attempt 1 of %d failed", mergeStateLadderReads)) {
 		t.Fatalf("after the next process's first failed read: %d reads, the row present=%t with %s; want one read and the row waiting to read again as attempt 1 of %d",

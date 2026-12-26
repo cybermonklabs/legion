@@ -101,31 +101,6 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	r := newObservedRig(t)
 	seedHistory(t, r.pool, false)
 	const withRecords = "LEGION-174"
-	if err := r.claims.RecordPodHold(ctx, store.PodHold{
-		Project: "legion", Issue: withRecords, Reason: "background_work", Detail: "record fixture", At: observedAt,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.pool.Exec(ctx, `insert into pod_holds (project, issue, reason, detail, first_at, at, passes)
-		values ('legion', $1, 'unpushed_work', 'newest id', $2, $2, 1)`, withRecords, observedAt); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.pool.Exec(ctx, `insert into pod_holds (project, issue, reason, detail, first_at, at, passes, ended)
-		values ('legion', $1, 'ended', 'later ended hold', $2, $2, 1, true)`, withRecords, observedAt.Add(time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.pool.Exec(ctx, `insert into workspace_no_reader_observations
-		(project, issue, pod_uid, operation, evidence, observed_at, architect_outbox_id, controller_outbox_id)
-		values ('legion', $1, 'pod-unread', 'idle_release', '{"architect: the shim refused workspace-work"}', $2, 900001, 900002)`,
-		withRecords, observedAt.Add(-20*time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.pool.Exec(ctx, `insert into workspace_release_confirmations
-		(project, issue, pod_uid, caller_kind, confirmed_by, reason, confirmed_at, started_row)
-		values ('legion', $1, 'pod-unread', 'operator', 'operator', 'the record route test', $2, 0)`,
-		withRecords, observedAt.Add(-10*time.Minute)); err != nil {
-		t.Fatal(err)
-	}
 	trace := &claimsTrace{}
 	traced := tracedStore(t, r.pool.Config().ConnString(), trace)
 	src := r.src
@@ -149,12 +124,6 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	})
 	if len(whole.Issues) == 0 {
 		t.Fatal("the whole state holds no issue: this proves nothing")
-	}
-	if view := whole.Issues[withRecords].PodReleaseRecords; view == nil || len(view.Observations) != 1 || len(view.Confirmations) != 1 {
-		t.Fatalf("the whole state's %s carries the release records %+v, want one observation and one confirmation: this proves nothing", withRecords, view)
-	}
-	if hold := whole.Issues[withRecords].PodHold; hold == nil || hold.Reason != "unpushed_work" {
-		t.Fatalf("the whole state's standing hold = %+v, want the newest id at the tied time", hold)
 	}
 	unrecorded := []string{"LEGION-7", "LEGION-8"}
 	for _, key := range append(slices.Clone(r.keys), unrecorded...) {
@@ -207,24 +176,6 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 		if pullReads != wantPullReads {
 			t.Errorf("record of %s sent %d batched pull request reads, want %d", key, pullReads, wantPullReads)
 		}
-		var holdReads int
-		for _, statement := range sent {
-			if !strings.Contains(statement.SQL, "from pod_holds") {
-				continue
-			}
-			if !strings.Contains(statement.SQL, "from pod_holds where project = $1") || !strings.Contains(statement.SQL, "first_at, at, passes") {
-				t.Errorf("record of %s sent an unexpected pod hold read: %s", key, statement.SQL)
-				continue
-			}
-			holdReads++
-			if !strings.Contains(statement.SQL, "issue = $2") || len(statement.Args) != 2 ||
-				statement.Args[0] != "legion" || statement.Args[1] != key {
-				t.Errorf("record of %s read pod holds without the issue key: %s %v", key, statement.SQL, statement.Args)
-			}
-		}
-		if holdReads != 1 {
-			t.Errorf("record of %s sent %d standing hold reads, want one", key, holdReads)
-		}
 		reads := claimsReads(t, sent)
 		for _, read := range reads {
 			for _, method := range read.methods {
@@ -249,7 +200,7 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 		t.Errorf("the missing issue projected %d entries, want none", len(missing.Issues))
 	}
 	for _, statement := range trace.since(mark) {
-		if strings.Contains(statement.SQL, "from pull_requests") || strings.Contains(statement.SQL, "from pod_holds") {
+		if strings.Contains(statement.SQL, "from pull_requests") {
 			t.Errorf("missing issue sent an unnecessary read: %s", statement.SQL)
 		}
 	}
@@ -270,7 +221,7 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 		root, withRecords, whole.Issues[withRecords].RootRank, control.Issues[withRecords].RootRank)
 }
 
-var recordRouteKinds = []string{"token", "issue", "issue-probe", "issues", "issue-architects", "session", "tree", "tree-live", "live"}
+var recordRouteKinds = []string{"token", "issue", "issues", "issue-architects", "session", "tree", "tree-live", "live"}
 
 type omitRecordIssue struct {
 	record.Store

@@ -51,6 +51,50 @@ func wantReleased(t *testing.T, g *rig, what string, err error) {
 	}
 }
 
+func TestProjectReleaseHoldsWarmPoolCreation(t *testing.T) {
+	t.Parallel()
+	var held atomic.Bool
+	g := newWarmRig(t, 1, withOptions(func(o *Options) { o.ProjectReleaseHolds = held.Load }))
+	g.awaitReadyGuests(1)
+	held.Store(true)
+	g.clearActions()
+	err := g.r.makeGuest(g.ctx, warmRepo, map[string]bool{})
+	wantReleased(t, g, "creating a warm guest", err)
+	held.Store(false)
+	if err := g.r.makeGuest(g.ctx, warmRepo, map[string]bool{}); err != nil {
+		t.Fatalf("create a warm guest with the mark clear: %v", err)
+	}
+	if made := madePods(g); len(made) != 2 {
+		t.Fatalf("creating the warm guest made %v, want one Sandbox create and one Running patch", made)
+	}
+}
+
+func TestProjectPauseHoldsWarmPoolAfterReleaseCompletion(t *testing.T) {
+	t.Parallel()
+	var releasing, paused atomic.Bool
+	g := newWarmRig(t, 1, withOptions(func(o *Options) {
+		o.ProjectReleaseHolds, o.Paused = releasing.Load, paused.Load
+	}))
+	g.awaitReadyGuests(1)
+	releasing.Store(true)
+	paused.Store(true)
+	releasing.Store(false)
+	g.clearActions()
+	if err := g.r.makeGuest(g.ctx, warmRepo, map[string]bool{}); err != nil {
+		t.Fatalf("check the warm pool after release but during pause: %v", err)
+	}
+	if made := madePods(g); len(made) != 0 {
+		t.Fatalf("the still-paused project created or started a Sandbox: %v", made)
+	}
+	paused.Store(false)
+	if err := g.r.makeGuest(g.ctx, warmRepo, map[string]bool{}); err != nil {
+		t.Fatalf("create a warm guest after resume: %v", err)
+	}
+	if made := madePods(g); len(made) != 2 {
+		t.Fatalf("creating the warm guest after resume made %v, want one create and one Running patch", made)
+	}
+}
+
 func TestProjectReleaseHoldsEverySandboxTheRuntimeWouldMake(t *testing.T) {
 	t.Parallel()
 	t.Run("a launch into an issue with no sandbox", func(t *testing.T) {

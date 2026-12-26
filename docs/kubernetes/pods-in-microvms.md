@@ -153,7 +153,7 @@ Each repository cache pod and the image probe's pod run under gVisor whatever th
 So the boot's image probe runs the image under gVisor, and never in a microVM.
 
 **The roles' namespaces.**
-A microVM pod's launcher tells each role-init, each cache trimmer sweep's deleter, its workspace read and each init of its git lock sweep's pack it starts `--microvm`.
+A microVM pod's launcher passes `--microvm` to each role-init, cache trimmer deleter and Git lock sweep pack process.
 A role there runs without a PID namespace or a `/proc` of its own, with its home layer on a 256 MiB memory filesystem of its own, and can signal every process of the pod: "Each role in namespaces of its own" in [Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod) says what that changes and what it costs.
 
 **The stop-eviction annotations.**

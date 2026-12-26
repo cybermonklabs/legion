@@ -7,49 +7,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
-
-var keptRoles = []claim.Role{claim.RoleImplementer, claim.RoleTester}
-
-func TestAKeptPodsMomentFallsBeforeATurnThatStartedAsItsRoundRead(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
-	rig.answerControllersRound(keptRoles...)
-	var started bool
-	rig.rt.OnWorkspaceWork(func() {
-		if !started {
-			started = true
-			rig.envoyTurn(claim.RoleImplementer)
-		}
-	})
-	rig.roundEndsKept("over a workspace that holds an unpushed commit", keptRoles...)
-	rig.rt.OnWorkspaceWork(nil)
-	if !started {
-		t.Fatal("the round read no workspace, so this case proves nothing")
-	}
-	if reads := rig.workspaceReads(); reads != 1 {
-		t.Fatalf("the round read the workspace %d times, want once", reads)
-	}
-
-	var decline pods.IdleDecline
-	if err := rig.pool.QueryRow(rig.ctx, "select declined_at, checked_at from idle_release_declines where issue = $1",
-		podUpdateIssue).Scan(&decline.At, &decline.CheckedAt); err != nil {
-		t.Fatalf("read the decline row of %s: %v", podUpdateIssue, err)
-	}
-	turn := rig.claimOf(claim.RoleImplementer).LastTurnStart
-	if turn.IsZero() || !decline.TurnedSince(turn) {
-		t.Fatalf("the keep records the moment %s, checked at %s, and the implementer's turn started at %s: want the turn after the keep's moment, so that the idle release owes it a read",
-			decline.At, decline.CheckedAt, turn)
-	}
-}
 
 func TestTheLaunchHolderForwardsEachHookItIsBoundTo(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	taken := runtime.TakenPod{Issue: podUpdateIssue, PodUID: podUpdatePod, Err: errRoundRead}
+	taken := runtime.TakenPod{Operation: "launch-1", Issue: podUpdateIssue, PodUID: podUpdatePod, Act: runtime.PodAct(podUpdatePod)}
 	holder := &launchRounds{}
 	if ends, err := holder.ends(ctx, "token", podUpdatePod, roundTestRepository); ends || err != nil {
 		t.Fatalf("an unbound holder's ends = %t, %v; want the pod kept", ends, err)

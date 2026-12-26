@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `LegionReadyForUpdateRequest` no longer takes `head`: plugins send none, and a daemon at the
+  `no-sandbox-check` contract entry reads an older plugin's head and ignores it. That daemon writes
+  no `updateHead` on a claim view of the state or the issue record; the claim view schemas keep the
+  key optional, so an older daemon's state still parses.
+time: 2026-12-24T22:20:55Z
+custom:
+  Issue: pr12276

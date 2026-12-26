@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
@@ -131,13 +130,12 @@ func TestStartProjectReleaseFinishesTheQueuedCloseChecksAndAnswersItsStopSet(t *
 	seedProjectClaim(t, st, "legion", "LEGION-211", claim.RoleReviewer, supervise.StateQueued)
 	seedProjectClaim(t, st, "other", "OTHER-1", claim.RoleImplementer, supervise.StateWorking)
 
-	check := queueReleaseRow(t, st, "LEGION-209", "issue_bundle", `{"tree":"LEGION-208","generation":3,"treeGeneration":1,"role":"tester","closeRoles":["tester"]}`)
 	notice := queueReleaseRow(t, st, "LEGION-209", "notice", `{}`)
 	start := queueReleaseRow(t, st, "LEGION-209", "supervise", `{"op":"start","tree":"LEGION-208","role":"tester","generation":3}`)
-	closeCheck := queueReleaseRow(t, st, "LEGION-211", "issue_bundle",
-		`{"tree":"LEGION-208","generation":2,"treeGeneration":1,"role":"implementer","closeRoles":["implementer"]}`)
-	otherClose := queueReleaseRow(t, st, "OTHER-1", "issue_bundle",
-		`{"tree":"OTHER-1","generation":1,"treeGeneration":1,"role":"implementer","closeRoles":["implementer"]}`)
+	closeRow := queueReleaseRow(t, st, "LEGION-211", "issue_suspend",
+		`{"tree":"LEGION-208","generation":2,"treeGeneration":1}`)
+	otherClose := queueReleaseRow(t, st, "OTHER-1", "issue_suspend",
+		`{"tree":"OTHER-1","generation":1,"treeGeneration":1}`)
 
 	release, stop, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength)
 	if err != nil {
@@ -157,10 +155,9 @@ func TestStartProjectReleaseFinishesTheQueuedCloseChecksAndAnswersItsStopSet(t *
 		}
 	})
 
-	t.Run("the queued close checks", func(t *testing.T) {
-		if got, wantIDs := outboxIDs(t, st), []int64{notice, start, otherClose}; !slices.Equal(got, wantIDs) {
-			t.Fatalf("outbox rows after the start = %v, want the notice %d, the later start %d and the other project's close check %d (the project's close checks %d and %d gone)",
-				got, notice, start, otherClose, check, closeCheck)
+	t.Run("the queued rows", func(t *testing.T) {
+		if got, want := outboxIDs(t, st), []int64{notice, start, closeRow, otherClose}; !slices.Equal(got, want) {
+			t.Fatalf("outbox rows after the start = %v, want %v", got, want)
 		}
 	})
 
@@ -185,9 +182,6 @@ func TestStartProjectReleaseRefusesAReleaseItCouldNotCarryOut(t *testing.T) {
 	st := migratedStore(t)
 	if _, _, err := st.StartProjectRelease(ctx, "", atReleaseStart, releaseLength); err == nil {
 		t.Fatal("a release with no Dispatch key was recorded")
-	}
-	if err := st.PauseRefusesProjectRelease(ctx, ""); err == nil {
-		t.Fatal("the pause's read of a release with no Dispatch key answered no refusal")
 	}
 	if _, _, err := st.StartProjectRelease(ctx, "LEGION", nil, releaseLength); err == nil {
 		t.Fatal("a release with no clock was recorded")
@@ -272,7 +266,7 @@ func TestAProjectReleaseStartRunAgainCountsItsBoundFromTheRunThatCommitted(t *te
 	}
 }
 
-func TestAProjectReleasesRecordGrowsFinishesAndEndsAtTheBoot(t *testing.T) {
+func TestAProjectReleaseKeepsItsOriginalCompletionAndProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -281,6 +275,9 @@ func TestAProjectReleasesRecordGrowsFinishesAndEndsAtTheBoot(t *testing.T) {
 	}
 	earlier, _, err := st.StartProjectRelease(ctx, "LEGION", func() time.Time { return releaseStart.Add(-time.Hour) }, releaseLength)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.FinishProjectRelease(ctx, earlier.ID, json.RawMessage(`{}`), releaseStart.Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	other, _, err := st.StartProjectRelease(ctx, "OTHER", atReleaseStart, releaseLength)
@@ -292,7 +289,7 @@ func TestAProjectReleasesRecordGrowsFinishesAndEndsAtTheBoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	growing := json.RawMessage(`{"sandboxes":[{"name":"legion-legion-208","outcome":"deleted_clean"}]}`)
+	growing := json.RawMessage(`{"sandboxes":[{"name":"legion-legion-208","outcome":"deleted"}]}`)
 	if err := st.RecordProjectRelease(ctx, release.ID, growing); err != nil {
 		t.Fatalf("RecordProjectRelease: %v", err)
 	}
@@ -302,13 +299,20 @@ func TestAProjectReleasesRecordGrowsFinishesAndEndsAtTheBoot(t *testing.T) {
 	}
 
 	finishedAt := releaseStart.Add(12 * time.Minute)
-	last := json.RawMessage(`{"sandboxes":[{"name":"legion-legion-208","outcome":"deleted_clean"}],"claims":[]}`)
+	last := json.RawMessage(`{"sandboxes":[{"name":"legion-legion-208","outcome":"deleted"}],"claims":[]}`)
 	if err := st.FinishProjectRelease(ctx, release.ID, last, finishedAt); err != nil {
 		t.Fatalf("FinishProjectRelease: %v", err)
 	}
 	read, _, err = st.ReadProjectRelease(ctx, "legion")
-	if err != nil || !read.FinishedAt.Equal(finishedAt) || !sameJSON(t, read.Result, last) || !read.EndedAt.IsZero() {
-		t.Fatalf("the release after its finish = %+v, %v; want it finished at %s with its last result and unended", read, err, finishedAt)
+	if err != nil || !read.FinishedAt.Equal(finishedAt) || !sameJSON(t, read.Result, last) || read.Runs() {
+		t.Fatalf("the release after its finish = %+v, %v; want it completed at %s with its last result", read, err, finishedAt)
+	}
+	var notifiedProject string
+	var notifiedEpisode int64
+	if err := st.Pool().QueryRow(ctx, `select payload->>'project', (payload->>'episode')::bigint from outbox
+		where kind = 'release_completed' and issue = 'LEGION' and (payload->>'episode')::bigint = $1`, release.ID).
+		Scan(&notifiedProject, &notifiedEpisode); err != nil || notifiedProject != "legion" || notifiedEpisode != release.ID {
+		t.Fatalf("completion notice = %q %d (%v), want LEGION's completed episode %d", notifiedProject, notifiedEpisode, err, release.ID)
 	}
 	if err := st.RecordProjectRelease(ctx, release.ID, growing); err == nil {
 		t.Fatal("a result recorded after the finish was taken")
@@ -320,124 +324,101 @@ func TestAProjectReleasesRecordGrowsFinishesAndEndsAtTheBoot(t *testing.T) {
 		t.Fatal("a result of a release no row holds was taken")
 	}
 
-	bootAt := releaseStart.Add(time.Hour)
-	ended, err := st.EndProjectReleasesAtBoot(ctx, "legion", bootAt)
-	if err != nil || ended != 2 {
-		t.Fatalf("EndProjectReleasesAtBoot = %d, %v; want both of the project's releases ended", ended, err)
+	interrupted, _, err := st.StartProjectRelease(ctx, "LEGION", func() time.Time { return finishedAt.Add(time.Minute) }, releaseLength)
+	if err != nil {
+		t.Fatal(err)
 	}
 	read, _, err = st.ReadProjectRelease(ctx, "legion")
-	if err != nil || read.ID != release.ID || !read.EndedAt.Equal(bootAt) || read.EndedBy != ProjectReleaseEndedByBoot || !sameJSON(t, read.Result, last) {
-		t.Fatalf("the release after the boot = %+v, %v; want it ended by the boot at %s with its result kept", read, err, bootAt)
-	}
-	var earlierEnded ProjectReleaseEnder
-	if err := st.Pool().QueryRow(ctx, `select coalesce(ended_by, '') from project_releases where id = $1`, earlier.ID).Scan(&earlierEnded); err != nil || earlierEnded != ProjectReleaseEndedByBoot {
-		t.Fatalf("the earlier release, which never finished, reads ended by %q (%v), want the boot", earlierEnded, err)
-	}
-	if ended, err := st.EndProjectReleasesAtBoot(ctx, "legion", bootAt.Add(time.Hour)); err != nil || ended != 0 {
-		t.Fatalf("a second boot ended %d, %v; want none, since the first boot ended both", ended, err)
-	}
-	read, _, err = st.ReadProjectRelease(ctx, "legion")
-	if err != nil || !read.EndedAt.Equal(bootAt) {
-		t.Fatalf("the release after a second boot = %+v, %v; want the first boot's end kept", read, err)
+	if err != nil || read.ID != interrupted.ID || !read.Runs() || !read.EndedAt.IsZero() {
+		t.Fatalf("read the current release = %+v, %v; want the active episode %d", read, err, interrupted.ID)
 	}
 	theOther, _, err := st.ReadProjectRelease(ctx, "other")
-	if err != nil || theOther.ID != other.ID || !theOther.EndedAt.IsZero() || theOther.EndedBy != "" {
-		t.Fatalf("the other project's release after this project's boot = %+v, %v; want it running, unended", theOther, err)
+	if err != nil || theOther.ID != other.ID || !theOther.Runs() {
+		t.Fatalf("OTHER's release after LEGION's boot = %+v, %v; want it still active", theOther, err)
 	}
 }
 
-func TestAProjectReleaseIsRefusedWhileItsProjectIsPaused(t *testing.T) {
+func TestAProjectReleaseLeavesTheOpenProjectPauseInPlace(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	st := migratedStore(t)
 	seedPauseClaims(t, st)
 	paused, _ := pauseLegion(t, st, pausedAt)
-	queueReleaseRow(t, st, "LEGION-210", "issue_bundle", `{"tree":"LEGION-208","generation":3,"treeGeneration":1,"role":"tester","closeRoles":["tester"]}`)
-
-	for name, refused := range releaseRefusedBy(t, st, "LEGION") {
-		if refused.Project != "legion" || refused.Pause.ID != paused.ID {
-			t.Fatalf("%s refused %+v, want legion's pause %d", name, refused, paused.ID)
-		}
-	}
-	if n := pauseCount(t, st, `select count(*) from project_releases`); n != 0 {
-		t.Fatalf("the refused release left %d records, want none", n)
-	}
-	if n := pauseCount(t, st, `select count(*) from outbox where issue = 'LEGION-210' and kind = 'issue_bundle'`); n != 1 {
-		t.Fatalf("the refused release finished the queued close check (%d left), want it untouched", n)
-	}
-
-	if _, err := st.Resume(ctx, ResumeRequest{Project: "LEGION", By: PauseActor{Kind: PauseByOperator}, At: pausedAt.Add(time.Minute)}); err != nil {
-		t.Fatalf("resume: %v", err)
-	}
-	if err := st.PauseRefusesProjectRelease(ctx, "LEGION"); err != nil {
-		t.Fatalf("the read once the resume ended the pause = %v, want no refusal", err)
-	}
 	release, _, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength)
-	if err != nil || release.ID == 0 {
-		t.Fatalf("the release once the resume ended the pause = %+v, %v; want it recorded", release, err)
+	if err != nil || !release.Runs() {
+		t.Fatalf("start under a pause = %+v, %v; want an active release", release, err)
+	}
+	if err := st.FinishProjectRelease(ctx, release.ID, json.RawMessage(`{}`), releaseStart.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got, found, err := st.OpenPause(ctx, "LEGION"); err != nil || !found || got.ID != paused.ID {
+		t.Fatalf("pause after release: %+v, found=%t, error=%v; want pause %d still open", got, found, err, paused.ID)
 	}
 }
 
-func releaseRefusedBy(t *testing.T, st *Store, dispatchProject string) map[string]*ProjectPausedError {
-	t.Helper()
-	ctx := context.Background()
-	refusals := map[string]*ProjectPausedError{}
-	for name, read := range map[string]func() error{
-		"the read on the pool": func() error { return st.PauseRefusesProjectRelease(ctx, dispatchProject) },
-		"the release's transaction": func() error {
-			_, _, err := st.StartProjectRelease(ctx, dispatchProject, atReleaseStart, releaseLength)
-			return err
-		},
-	} {
-		var refused *ProjectPausedError
-		if err := read(); !errors.As(err, &refused) {
-			t.Fatalf("%s of a release of %s = %v, want a *ProjectPausedError", name, dispatchProject, err)
-		}
-		refusals[name] = refused
+func TestAPauseDuringReleaseRecordsNoStops(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	seedPauseClaims(t, st)
+	release, initial, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength)
+	if err != nil || len(initial) != 3 {
+		t.Fatalf("release set = %+v (%v); want the two active workers and controller", initial, err)
 	}
-	return refusals
+	at := releaseStart.Add(time.Minute)
+	paused, stops, err := st.Pause(ctx, PauseRequest{Project: "LEGION", By: PauseActor{Kind: PauseByOperator},
+		Reason: "hold starts after the release", At: at, StopRow: pauseStopRow})
+	if err != nil || paused.ID == 0 || len(stops) != 0 {
+		t.Fatalf("pause during release %d = %+v, stops %+v, error %v; want an open pause and no stops", release.ID, paused, stops, err)
+	}
+	if stops, err := st.AskLivePauseStops(ctx, paused.ID, at, pauseStopRow); err != nil || len(stops) != 0 {
+		t.Fatalf("boot re-reading the pause during the active release = %+v, %v; want no stops", stops, err)
+	}
+	if err := st.FinishProjectRelease(ctx, release.ID, json.RawMessage(`{}`), at.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if stops, err := st.AskLivePauseStops(ctx, paused.ID, at.Add(2*time.Minute), pauseStopRow); err != nil || len(stops) != 0 {
+		t.Fatalf("catch-up after release completion = %+v, %v; want no new stops attributed to the overlapping pause", stops, err)
+	}
+	if n := pauseCount(t, st, `select count(*) from project_pause_stops`); n != 0 {
+		t.Fatalf("pause recorded %d durable stops, want none", n)
+	}
 }
 
-func TestAPauseIsRefusedWhileAProjectReleaseRuns(t *testing.T) {
+func TestAPauseAfterProjectReleaseStopsLiveRoles(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for _, end := range []struct {
-		name string
-		end  func(st *Store, id int64) error
+		state string
+		end   func(st *Store, id int64) error
 	}{
-		{"finished", func(st *Store, id int64) error {
+		{"completed", func(st *Store, id int64) error {
 			return st.FinishProjectRelease(ctx, id, json.RawMessage(`{"sandboxes":[],"claims":[]}`), releaseStart.Add(time.Minute))
 		}},
-		{"ended by a boot", func(st *Store, _ int64) error {
-			_, err := st.EndProjectReleasesAtBoot(ctx, "legion", releaseStart.Add(time.Minute))
-			return err
+		{"failed", func(st *Store, id int64) error {
+			return st.FinishProjectRelease(ctx, id, json.RawMessage(`{"failure":"could not list the project's pods"}`), releaseStart.Add(time.Minute))
+		}},
+		{"needs_operator", func(st *Store, id int64) error {
+			return st.FinishProjectRelease(ctx, id, json.RawMessage(`{"sandboxes":[{"name":"issue-sandbox","outcome":"left"}]}`), releaseStart.Add(time.Minute))
 		}},
 	} {
-		t.Run(end.name, func(t *testing.T) {
+		t.Run(end.state, func(t *testing.T) {
 			st := migratedStore(t)
 			seedPauseClaims(t, st)
 			release, _, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength)
 			if err != nil {
 				t.Fatalf("record the release: %v", err)
 			}
-			_, _, err = st.Pause(ctx, PauseRequest{Project: "LEGION", By: PauseActor{Kind: PauseByOperator},
-				Reason: "the model provider is down", At: pausedAt, StopRow: pauseStopRow, Notice: pauseNoticeRow(record.ProjectPausedNotice)})
-			var releasing *ProjectReleasingError
-			if !errors.As(err, &releasing) || releasing.Release.ID != release.ID || !strings.Contains(err.Error(), "runs") {
-				t.Fatalf("a pause while release %d runs = %v, want a *ProjectReleasingError naming it", release.ID, err)
-			}
-			for _, table := range []string{"project_pauses", "project_pause_stops", "outbox"} {
-				if n := pauseCount(t, st, `select count(*) from `+table); n != 0 {
-					t.Fatalf("the refused pause left %d rows of %s, want none", n, table)
-				}
-			}
-
 			if err := end.end(st, release.ID); err != nil {
 				t.Fatalf("end the release: %v", err)
 			}
+			current, found, err := st.ReadProjectRelease(ctx, "legion")
+			if err != nil || !found || current.Runs() {
+				t.Fatalf("the ended episode = %+v found=%t error=%v, want it not running", current, found, err)
+			}
 			pause, stops := pauseLegion(t, st, pausedAt.Add(time.Hour))
 			if pause.ID == 0 || len(stops) != 3 {
-				t.Fatalf("the pause once the release %s = %+v asking %d stops, want it taken and the two live roles and the controller asked", end.name, pause, len(stops))
+				t.Fatalf("the pause once the release is %s = %+v asking %d stops, want it taken and the two live roles and the controller asked", end.state, pause, len(stops))
 			}
 		})
 	}

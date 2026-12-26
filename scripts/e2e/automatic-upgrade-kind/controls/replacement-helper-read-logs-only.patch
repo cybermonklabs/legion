@@ -1,0 +1,83 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/drift.go b/packages/daemon/internal/runtime/sandbox/drift.go
+--- a/packages/daemon/internal/runtime/sandbox/drift.go
++++ b/packages/daemon/internal/runtime/sandbox/drift.go
+@@ -439,6 +439,7 @@
+ 	if err := due(ctx); err != nil {
+ 		return err
+ 	}
++	r.controlReadThroughLauncher(ctx, s.Labels[labelIssue], podUID)
+ 	if _, err := r.suspendDisplacing(ctx, s, v.pod, roundReplacement); err != nil {
+ 		return fmt.Errorf("replace %s's pod: suspend its sandbox: %w", of, err)
+ 	}
+diff --git a/packages/daemon/internal/runtime/sandbox/launcher.go b/packages/daemon/internal/runtime/sandbox/launcher.go
+--- a/packages/daemon/internal/runtime/sandbox/launcher.go
++++ b/packages/daemon/internal/runtime/sandbox/launcher.go
+@@ -150,5 +150,11 @@
+ 			s.owner.volumeReported(s, value)
++		case shimwire.Raw:
++			result, ok := decodeControlWorkspaceResult(value)
++			if !ok || result.ID != "helper-read-control" {
++				return
++			}
++			s.deliver(result.ID, value)
+ 		default:
+ 			return
+ 		}
+ 	}
+ }
+diff --git a/packages/daemon/internal/runtime/sandbox/control_workspace_helper.go b/packages/daemon/internal/runtime/sandbox/control_workspace_helper.go
+new file mode 100644
+--- /dev/null
++++ b/packages/daemon/internal/runtime/sandbox/control_workspace_helper.go
+@@ -0,0 +1,51 @@
++package sandbox
++
++import (
++	"context"
++	"encoding/json"
++	"time"
++
++	"github.com/sjawhar/legion/daemon/internal/claim"
++	"github.com/sjawhar/legion/daemon/internal/shimwire"
++)
++
++type controlWorkspaceResult struct {
++	ID      string
++	OK      bool
++	Head    string
++	Changed bool
++	Error   string
++}
++
++func (r *Runtime) controlReadThroughLauncher(ctx context.Context, issue, podUID string) {
++	token, err := claim.NewToken(r.project, issue, claim.RoleImplementer)
++	if err != nil {
++		r.log.Error("control helper checkout read could not name the launcher", "error", err)
++		return
++	}
++	control, cancel := context.WithTimeout(ctx, 8*time.Second)
++	defer cancel()
++	const id = "helper-read-control"
++	body, _ := json.Marshal(map[string]any{"type": "workspace-work", "issue": issue, "timeoutMs": 5000, "id": id})
++	answer, _, err := r.launchers.request(control, token, podUID, shimwire.Raw{Type: "workspace-work", JSON: body}, id)
++	if err != nil {
++		r.log.Error("control helper checkout read did not receive a result", "error", err)
++		return
++	}
++	var result controlWorkspaceResult
++	raw, ok := answer.(shimwire.Raw)
++	if !ok || json.Unmarshal(raw.JSON, &result) != nil || !result.OK || result.Head == "" || !result.Changed {
++		r.log.Error("control helper checkout read did not find the dirty fixture", "result", result)
++		return
++	}
++	r.log.Info("control replacement-helper-read-logs-only reached its guard", "pod", podUID, "changed", result.Changed)
++}
++
++func decodeControlWorkspaceResult(value shimwire.Raw) (controlWorkspaceResult, bool) {
++	var result controlWorkspaceResult
++	if value.Type != "workspace-work-result" || json.Unmarshal(value.JSON, &result) != nil {
++		return result, false
++	}
++	return result, true
++}
++

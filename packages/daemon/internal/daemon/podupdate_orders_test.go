@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -186,10 +185,10 @@ func (k memberKind) woken() memberKind {
 	return k
 }
 
-func TestPodUpdateNamesWhatTheRoundsPodTookAtEachEndOfEachMember(t *testing.T) {
+func TestPodUpdateEndsTheRoundForEachPodAndMemberOrder(t *testing.T) {
 	t.Parallel()
 	implementer := holdName(t, claim.RoleImplementer)
-	launching, ready, suspended := implementer+" (launching)", implementer+" (ready)", implementer+" (queued)"
+	launching, ready := implementer+" (launching)", implementer+" (ready)"
 	for _, row := range []struct {
 		end   roundPodEnd
 		kind  memberKind
@@ -235,8 +234,8 @@ func TestPodUpdateNamesWhatTheRoundsPodTookAtEachEndOfEachMember(t *testing.T) {
 		{endAtALaunch, releasedOnce, ""},
 		{endThroughAProcess, releasedChain, ""},
 		{endPodGone, releasedChain, ""},
-		{endThroughAProcess, releasedKeptVolume, suspended},
-		{endPodGone, releasedKeptVolume, suspended},
+		{endThroughAProcess, releasedKeptVolume, ""},
+		{endPodGone, releasedKeptVolume, ""},
 		{endBySweep, wokenRefused, ""},
 		{endThroughAProcess, wokenRefused, ""},
 		{endPodGone, wokenRefused, ""},
@@ -283,10 +282,10 @@ func TestPodUpdateNamesWhatTheRoundsPodTookAtEachEndOfEachMember(t *testing.T) {
 		{endRecreated, pausedNeverRun, ""},
 		{endRecreatedRefusing, pausedNeverRun, ""},
 		{endAtALaunch, pausedNeverRun, ""},
-		{endThroughAProcess, releasedKeptLaterPod, suspended},
-		{endPodGone, releasedKeptLaterPod, suspended},
-		{endThroughAProcess, daemonStoppedKeptVolume, suspended},
-		{endPodGone, daemonStoppedKeptVolume, suspended},
+		{endThroughAProcess, releasedKeptLaterPod, ""},
+		{endPodGone, releasedKeptLaterPod, ""},
+		{endThroughAProcess, daemonStoppedKeptVolume, ""},
+		{endPodGone, daemonStoppedKeptVolume, ""},
 		{endRecreated, firstOfVolumeElsewhere, ""},
 		{endAtALaunch, firstOfVolumeElsewhere, ""},
 	} {
@@ -318,7 +317,6 @@ func orderedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 		opts.paused = pause.Paused
 	}
 	rig := newPodUpdateRigWith(t, opts, roles...)
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1})
 	rig.drifts(orderDrifts...)
 	refusals := rig.refuseLaunches()
 
@@ -369,7 +367,7 @@ func orderedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 	}
 	if kind == answeredInPod {
 		rig.awaitAsked(implementer, podUpdateRound)
-		rig.signal(implementer, "c0ffee")
+		rig.signal(implementer)
 	}
 
 	switch kind {
@@ -398,7 +396,7 @@ func orderedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 			rig.goneRefused(refusals, implementer, podUpdatePod, false)
 		}
 		if end == endThroughAProcess {
-			rig.signal(tester, "c0ffee")
+			rig.signal(tester)
 		}
 		rig.awaitReplacement(1, "by the sweep")
 		rig.awaitClaim(implementer, "the round's end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
@@ -455,7 +453,6 @@ func firstOfVolumeTo(t *testing.T, end roundPodEnd) *podUpdateRig {
 	implementer, tester := claim.RoleImplementer, claim.RoleTester
 	rig := newPodUpdateRigWith(t, podUpdateRigOptions{}, podUpdateRole{role: implementer, state: supervise.StateQueued},
 		podUpdateRole{role: tester, state: supervise.StateQueued})
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1})
 	rig.drifts(orderDrifts...)
 	refusals := rig.refuseLaunches()
 	rig.ownsKeptVolume(roundPodMadeAt)
@@ -466,7 +463,7 @@ func firstOfVolumeTo(t *testing.T, end roundPodEnd) *podUpdateRig {
 	rig.tick()
 	rig.awaitRound(implementer, podUpdateRound)
 	rig.awaitAsked(tester, podUpdateRound)
-	rig.signal(tester, "c0ffee")
+	rig.signal(tester)
 	switch end {
 	case endRecreated:
 		rig.displacedInto(tester, podUpdateReplacementPod)
@@ -500,13 +497,11 @@ func (r *podUpdateRig) wantReplacedAtLaunch(role claim.Role, pod string) {
 func wantRoundEnd(t *testing.T, rig *podUpdateRig, end roundPodEnd, kind memberKind, named string) {
 	t.Helper()
 	implementer := claim.RoleImplementer
-	answered, kept := kind == answeredInPod, kind.keptVolume() && !kind.losesKeptVolume()
+	kept := kind.keptVolume() && !kind.losesKeptVolume()
 	var namedRoles []claim.Role
-	var namedStates []string
 	if named != "" {
-		namedRoles, namedStates = []claim.Role{implementer}, []string{named}
+		namedRoles = []claim.Role{implementer}
 	}
-	const keptTaken = "The pod is gone. Its disk is a kept volume, and the volume is still there."
 	messages := rig.messages()
 	replaced := loggedLines(t, rig.logs.String(), podUpdateReplacedLine)
 	switch end {
@@ -532,15 +527,6 @@ func wantRoundEnd(t *testing.T, rig *podUpdateRig, end roundPodEnd, kind memberK
 		if value, logged := line["keptVolume"]; (value == true) != kept || logged != kept {
 			t.Errorf("the replacement's line says keptVolume=%v, want it there (true) only where the pod's disk is a kept volume (%t)", value, kept)
 		}
-		if end == endBySweep {
-			if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) != 0 || line["workspaceRead"] != "found work" || line["workspaceReadBy"] != "launcher" {
-				t.Errorf("the workspace was read %+v through a role and the line names the read %+v, want no read through a role and the launcher's read, which found work: no role process runs in the pod",
-					reads, line)
-			}
-		} else {
-			wantReadThroughTheTester(t, rig, line, "found work")
-		}
-		wantKeptSaid(t, wantToldTaken(t, rig, namedStates...), kept, keptTaken)
 		return
 	case endAtALaunch, endByIssue:
 		by := "atLaunch"
@@ -557,10 +543,9 @@ func wantRoundEnd(t *testing.T, rig *podUpdateRig, end roundPodEnd, kind memberK
 			t.Fatalf("the replacement was logged %+v, want one line of a replacement with %s", replaced, by)
 		}
 		wantField(t, replaced[0], "unansweredMembers", namedRoles...)
-		if line := replaced[0]; line["workspaceRead"] != "found work" || line["workspaceReadBy"] != "launcher" {
-			t.Errorf("the replacement's line names the read %+v, want the launcher's read, which found work", line)
+		if (replaced[0]["keptVolume"] == true) != kept {
+			t.Errorf("replacement's retained volume = %v, want %t", replaced[0]["keptVolume"], kept)
 		}
-		wantKeptSaid(t, wantToldTaken(t, rig, namedStates...), kept, keptTaken)
 		return
 	default:
 		if calls := rig.replacements(); len(calls) != 0 || len(replaced) != 0 {
@@ -570,48 +555,17 @@ func wantRoundEnd(t *testing.T, rig *podUpdateRig, end roundPodEnd, kind memberK
 		if end == endPodGone {
 			over = podNotThereOverLine
 		}
-		went := podWentLostLine
-		if kept {
-			went = podWentKeptOnVolumeLine
+		ended := loggedLines(t, rig.logs.String(), over)
+		if len(ended) != 1 {
+			t.Fatalf("the round's end was logged %+v, want one report", ended)
 		}
-		logs := rig.logs.String()
-		lost, noWorker, overs := loggedLines(t, logs, went), loggedLines(t, logs, podWentNoWorkerLine), loggedLines(t, logs, over)
-		switch {
-		case named != "":
-			if len(lost) != 1 || len(noWorker)+len(overs) != 0 {
-				t.Fatalf("the round's end was logged %+v, %+v and %+v, want one line that a member lost what it had not pushed", lost, noWorker, overs)
-			}
-			wantField(t, lost[0], "lost", implementer)
-			if len(messages) != 1 || !strings.Contains(messages[0], "The pod that ran this issue's roles is gone") ||
-				!strings.Contains(messages[0], "before the pod went: "+named+".") {
-				t.Fatalf("the issue was written %q, want one message that its pod went and that %s lost what it had not pushed", messages, named)
-			}
-			wantKeptSaid(t, messages[0], kept, "The pod's disk is a kept volume, and the volume is still there.")
-			return
-		case answered:
-			if len(overs) != 1 || len(lost)+len(noWorker) != 0 {
-				t.Fatalf("the round's end was logged %+v, %+v and %+v, want one line that every member answered", overs, lost, noWorker)
-			}
-		default:
-			if len(noWorker) != 1 || len(lost)+len(overs) != 0 {
-				t.Fatalf("the round's end was logged %+v, %+v and %+v, want one line that no member that had not answered ran a worker in the pod",
-					noWorker, lost, overs)
-			}
-			wantField(t, noWorker[0], "ranNoWorkerInPod", implementer)
+		wantField(t, ended[0], "unansweredMembers", namedRoles...)
+		if (ended[0]["keptVolume"] == true) != kept {
+			t.Errorf("disappearance's retained volume = %v, want %t", ended[0]["keptVolume"], kept)
 		}
 	}
 	if len(messages) != 0 {
-		t.Errorf("the issue was written %q, want nothing: no member that had not answered ran a worker in the round's pod", messages)
-	}
-}
-
-const podWentKeptOnVolumeLine = "supervise: the pod of an open update round is gone; its disk is a kept volume, so what the roles that had not answered did not push is still on it"
-
-func wantKeptSaid(t *testing.T, message string, kept bool, says string) {
-	t.Helper()
-	if strings.Contains(message, says) != kept {
-		t.Errorf("the message says %q: %t, want %t, whether the pod's disk is a kept volume that is still there:\n%s",
-			says, !kept, kept, message)
+		t.Errorf("the issue received an unexpected message after the pod disappeared: %q", messages)
 	}
 }
 
@@ -658,7 +612,6 @@ func (r *podUpdateRig) restarted() (*podUpdateRig, *launchRefusals) {
 	r.t.Helper()
 	next := r.restart()
 	next.s.log = r.log
-	next.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1})
 	next.drifts(orderDrifts...)
 	return next, next.refuseLaunches()
 }
@@ -735,7 +688,6 @@ func (r *podUpdateRig) startsFreshInto(role claim.Role, pod string, displaced bo
 		r.t.Fatalf("the %s started fresh has session %q and process %+v, want no session and a process in a pod other than %s",
 			role, c.Session, c.Locator, podUpdatePod)
 	}
-	r.launcherStarts(podOf(c.Locator))
 	return podOf(c.Locator)
 }
 
@@ -754,7 +706,6 @@ func (r *podUpdateRig) retriesInto(refusals *launchRefusals, role claim.Role, po
 	refusals.refuse(role, "")
 	r.retryLaunch()
 	c := r.awaitClaim(role, "its retry to record a process", func(c supervise.Claim) bool { return c.Locator != nil })
-	r.launcherStarts(podOf(c.Locator))
 	return podOf(c.Locator)
 }
 
@@ -820,7 +771,6 @@ func suspendedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 		opts.wakePace = pacing.pace
 	}
 	rig := newPodUpdateRigWith(t, opts, podUpdateRole{role: implementer, state: supervise.StateQueued}, podUpdateRole{role: tester, state: supervise.StateQueued})
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1})
 	refusals := rig.refuseLaunches()
 
 	if kind.keptVolume() {
@@ -949,7 +899,7 @@ func suspendedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 		}
 		rig.settleAll()
 	}
-	rig.signal(tester, "c0ffee")
+	rig.signal(tester)
 
 	switch end {
 	case endThroughAProcess:
@@ -1044,7 +994,6 @@ func (r *podUpdateRig) releases(pod string, roles ...claim.Role) {
 
 func (r *podUpdateRig) wakesInto(role claim.Role, pod string) {
 	r.t.Helper()
-	r.launcherStarts(pod)
 	r.intoPod(role, pod)
 	r.handle(role, r.wakeFor(role))
 	r.registerInto(role, pod)
@@ -1052,7 +1001,6 @@ func (r *podUpdateRig) wakesInto(role claim.Role, pod string) {
 
 func (r *podUpdateRig) ownsKeptVolume(made time.Time) {
 	r.rt.ScriptKeptVolume(podUpdateIssue, made)
-	r.keptSince = made
 }
 
 func (r *podUpdateRig) keptVolumeReplaced() {

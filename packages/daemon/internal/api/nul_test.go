@@ -305,7 +305,7 @@ func TestARefusedTurnsMessageWithNULAndAQueryTokenIsHeldInMemoryAsItIsStored(t *
 	}
 }
 
-func TestAnUpdateRoundsReasonsAndHeadWithNULAreHeldInMemoryAsTheyAreStored(t *testing.T) {
+func TestAnUpdateRoundsReasonsWithNULAreHeldInMemoryAsTheyAreStored(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	token, _ := h.launch("LEGION-209", claim.RoleImplementer)
@@ -315,25 +315,18 @@ func TestAnUpdateRoundsReasonsAndHeadWithNULAreHeldInMemoryAsTheyAreStored(t *te
 		t.Fatalf("no machine for %s", token)
 	}
 	round := supervise.PodRound("pod-uid-209")
-	const reasons, head = "image legion:old\x00, now legion:new", "9f2b7c0d\x001e3a4b5c"
-	const wantReasons, wantHead = "image legion:old\uFFFD, now legion:new", "9f2b7c0d\uFFFD1e3a4b5c"
+	const reasons = "image legion:old\x00, now legion:new"
+	const wantReasons = "image legion:old\uFFFD, now legion:new"
 
 	if err := m.Handle(h.ctx, supervise.PodUpdateOpen{Claim: token, Round: round, Reasons: reasons}); err != nil {
 		t.Fatalf("open the update round: %v", err)
 	}
-	if err := m.Handle(h.ctx, supervise.PodUpdateSignalled{Claim: token, Generation: m.Claim().Generation,
-		Session: "ses_implementer", Round: round, Head: head}); err != nil {
-		t.Fatalf("the worker's answer to the round: %v", err)
-	}
 
 	stored := h.stored(token)
-	if stored.UpdateReasons != wantReasons || stored.UpdateHead != wantHead {
-		t.Fatalf("the stored round names reasons %q and head %q, want %q and %q", stored.UpdateReasons, stored.UpdateHead, wantReasons, wantHead)
+	if stored.UpdateReasons != wantReasons {
+		t.Fatalf("the stored round names reasons %q, want %q", stored.UpdateReasons, wantReasons)
 	}
 	if held := m.Claim().UpdateReasons; held != stored.UpdateReasons {
 		t.Errorf("the claim holds the round's reasons %q, want %q, the reasons as stored", held, stored.UpdateReasons)
-	}
-	if listed := listedClaim(t, h, token).UpdateHead; listed != stored.UpdateHead {
-		t.Errorf("the operator's listing answers the head %q, want %q, the head as stored", listed, stored.UpdateHead)
 	}
 }

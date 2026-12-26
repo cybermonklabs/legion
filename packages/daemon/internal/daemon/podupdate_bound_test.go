@@ -89,7 +89,7 @@ func TestPodUpdateBoundEveryAnswerEndsTheRoundBeforeTheBound(t *testing.T) {
 	rig.tick()
 	for _, role := range roles {
 		rig.awaitRound(role, podUpdateRound)
-		rig.signal(role, "a1b2c3d")
+		rig.signal(role)
 	}
 
 	rig.awaitReplacement(1, "once every claim answered")
@@ -122,7 +122,7 @@ func TestPodUpdateBoundReplacesThePodOfAClaimThatNeverAnswers(t *testing.T) {
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleTester, "a1b2c3d")
+	rig.signal(claim.RoleTester)
 
 	for _, at := range []time.Duration{0, 10 * time.Minute, 20 * time.Minute, podUpdateGrace - time.Minute} {
 		rig.clockAt(podUpdateStart.Add(at))
@@ -176,8 +176,8 @@ func TestPodUpdateBoundCutsTheTurnOfAnAnsweredClaim(t *testing.T) {
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleTester, "a1b2c3d")
-	rig.signal(claim.RoleImplementer, "e4f5a6b")
+	rig.signal(claim.RoleTester)
+	rig.signal(claim.RoleImplementer)
 
 	rig.clockAt(podUpdateBound.Add(-time.Minute))
 	rig.tick()
@@ -205,7 +205,7 @@ func TestPodUpdateBoundIsReadByTheLastWordBeforeTheReplacement(t *testing.T) {
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.signal(claim.RoleImplementer)
 	rig.clockAt(podUpdateBound)
 	rig.settleAll()
 
@@ -321,7 +321,7 @@ func TestPodUpdateBoundToldOnceOfARoundWithNoProcessInItsPod(t *testing.T) {
 			t.Fatalf("at the bound %s the controller was told %+v of a round that is over", rig.clock.Now(), notices)
 		}
 		if messages := rig.messages(); len(messages) != 0 {
-			t.Fatalf("the issue was written %q after two more sweeps, want nothing: the pod's launcher read the workspace before the replacement and found nothing", messages)
+			t.Fatalf("the issue received an unexpected message after replacement: %q", messages)
 		}
 	})
 
@@ -411,7 +411,7 @@ func TestAnUnreadablePodIsToldOncePastItsBound(t *testing.T) {
 		rig.tick()
 		rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 		rig.awaitRound(claim.RoleTester, podUpdateRound)
-		rig.signal(claim.RoleImplementer, "a1b2c3d")
+		rig.signal(claim.RoleImplementer)
 		rig.settleAll()
 		return rig
 	}
@@ -568,7 +568,7 @@ func TestPodUpdateRoundOpenAtTheDeployKeepsItsAnswerAndAsksOnlyTheUnanswered(t *
 		t.Fatalf("the pod was replaced %d times while the implementer had not answered, want none before the new bound %s", len(calls), deploy.Add(podUpdateGrace))
 	}
 
-	next.signal(claim.RoleImplementer, "a1b2c3d")
+	next.signal(claim.RoleImplementer)
 	next.awaitReplacement(1, "once the one role the deploy asked has answered")
 	for _, at := range clocks() {
 		if !at.Before(deploy.Add(podUpdateGrace)) {
@@ -660,8 +660,8 @@ func answeredBeforeTheBound(t *testing.T, roles ...podUpdateRole) *podUpdateRig 
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
-	rig.signal(claim.RoleTester, "a1b2c3d")
+	rig.signal(claim.RoleImplementer)
+	rig.signal(claim.RoleTester)
 	rig.settleAll()
 	return rig
 }
@@ -705,14 +705,14 @@ func TestPodUpdateLastWordRefusesWhileAnAnsweredRolesMachineDecides(t *testing.T
 	rig.awaitReplacement(1, "once the tester's machine has decided")
 }
 
-func TestPodUpdateReadsTheWorkspaceOverAnAnswerReadWhileItsMachineDecides(t *testing.T) {
+func TestPodUpdateKeepsAnAnswerWhileItsMachineDecidesAtTheBound(t *testing.T) {
 	t.Parallel()
 	rig := answeredBeforeTheBound(t, queuedRole(claim.RolePlanner))
 	rig.clockAt(podUpdateBound)
 	release := rig.holdInDecision(claim.RoleTester)
 	rig.tick()
-	if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) == 0 {
-		t.Fatal("the sweep skipped the workspace read while the tester's machine was busy")
+	if len(rig.notDue()) != 1 || len(rig.replacements()) != 0 {
+		t.Fatal("the busy machine did not refuse the first replacement")
 	}
 	release()
 	rig.awaitReplacement(1, "once the tester's machine can be held")
@@ -720,8 +720,8 @@ func TestPodUpdateReadsTheWorkspaceOverAnAnswerReadWhileItsMachineDecides(t *tes
 	if len(lines) != 1 {
 		t.Fatalf("the replacement was logged %d times, want once: %+v", len(lines), lines)
 	}
-	if lines[0]["atTheBound"] != false || lines[0]["workspaceRead"] != "found no work" {
-		t.Fatalf("the replacement's line is %+v, want atTheBound=false and a read that found no work: every role the round asks had answered", lines[0])
+	if lines[0]["atTheBound"] != false {
+		t.Fatalf("replacement = %+v, want atTheBound=false because every asked role answered", lines[0])
 	}
 }
 

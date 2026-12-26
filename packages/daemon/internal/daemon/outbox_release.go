@@ -12,12 +12,52 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
+
+func (r *outbox) reconcileRelease(ctx context.Context, event *record.ReleaseCompleted) error {
+	if r.release == nil {
+		return nil
+	}
+	r.release.publishMu.Lock()
+	defer r.release.publishMu.Unlock()
+	if !r.release.held() {
+		return nil
+	}
+	var current store.ProjectRelease
+	err := store.ReadScoped(ctx, r.pool, "read the current project release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		current, _, err = store.ReleaseEpisodeTx(ctx, tx, r.project)
+		return err
+	})
+	if err != nil || current.ID == 0 {
+		return err
+	}
+	if event != nil && (event.Project != current.Project || event.Episode != current.ID) {
+		return nil
+	}
+	if current.Runs() {
+		return nil
+	}
+	id := fmt.Sprintf("%s:%d", current.Project, current.ID)
+	if _, err := intake.ApplyFact(ctx, r.pool, "release-completed", id, intake.ProjectReleaseEnded{}, r.handlers...); err != nil {
+		return err
+	}
+	if r.releaseStopped != nil {
+		if view, err := api.ProjectReleaseResponseOf(current); err == nil {
+			r.releaseStopped.add(view.Result.Claims)
+		}
+	}
+	r.release.unmark()
+	r.wakeUnfinished(ctx)
+	return nil
+}
 
 const roleTakenMargin = 15 * time.Second
 
@@ -43,7 +83,11 @@ func readReleaseStoppedClaims(ctx context.Context, st *store.Store, project stri
 			stopSet[line.Token] = true
 		}
 	}
-	return newReleaseStoppedClaims(claims, stopSet, release.EndedAt), nil
+	endedAt := release.EndedAt
+	if endedAt.Before(release.FinishedAt) {
+		endedAt = release.FinishedAt
+	}
+	return newReleaseStoppedClaims(claims, stopSet, endedAt), nil
 }
 
 func newReleaseStoppedClaims(claims []supervise.Claim, stopSet map[claim.Token]bool, endedAt time.Time) *releaseStoppedClaims {
@@ -54,6 +98,16 @@ func newReleaseStoppedClaims(claims []supervise.Claim, stopSet map[claim.Token]b
 		}
 	}
 	return stopped
+}
+
+func (s *releaseStoppedClaims) add(claims []api.ReleasedClaim) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range claims {
+		if c.Ended == api.ReleasedClaimStopped && c.BootStarts {
+			s.tokens[c.Token] = struct{}{}
+		}
+	}
 }
 
 func (s *releaseStoppedClaims) comingBack(held supervise.ClaimView, relaunchOwed bool, now func() time.Time) (until time.Time, waits bool) {
@@ -182,13 +236,13 @@ func (r *outbox) bootStartsOutOfWorkflow(ctx context.Context, issue record.Issue
 		starts = start.Starts()
 		return err
 	}); err != nil {
-		return false, fmt.Errorf("read whether the next boot starts the %s of %s: %w", role, issue.Key, err)
+		return false, fmt.Errorf("read whether the %s of %s can start after the project release: %w", role, issue.Key, err)
 	}
 	return starts, nil
 }
 
 func bootStartWait(detail string, held supervise.ClaimView, until time.Time) error {
-	text := fmt.Sprintf("%s waits for %s's %s to hold its role again after the start the daemon's boot gives a claim the project release stopped",
+	text := fmt.Sprintf("%s waits for %s's %s to hold its role again after the start that follows project release",
 		detail, held.Issue, held.Role)
 	if until.IsZero() {
 		return wait.New(text)

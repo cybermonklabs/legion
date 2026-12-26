@@ -82,22 +82,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 {
 			return fmt.Errorf("issue suspension requires its tree and both workflow generations")
 		}
-	case IssueWorkspaceCheck:
-		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 || (value.Role == "") != value.Launcher {
-			return fmt.Errorf("a release's workspace check requires its tree, both workflow generations and the role whose shim reads the workspace, and names no role where the pod's launcher reads it")
-		}
-		if value.Launcher && len(value.CloseRoles) > 0 {
-			return fmt.Errorf("a workspace check the pod's launcher reads stops no role, so it names no close roles")
-		}
-		if value.Close && !value.Launcher {
-			return fmt.Errorf("a close's workspace check that stops no role is read by the pod's launcher")
-		}
-		if value.Launcher && value.Claim != "" {
-			return fmt.Errorf("a workspace check the pod's launcher reads is read by no claim's shim, so it names no claim")
-		}
-		if err := namedClaim(value.Claim, issue); err != nil {
-			return err
-		}
 	case WorkspaceRemove:
 		if value.Linger == 0 {
 			return fmt.Errorf("workspace removal requires the root generation of its linger")
@@ -352,9 +336,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.WakeDetail != "" && value.WakeKind == "" {
 			return fmt.Errorf("a supervise %s names a wake detail and no wake kind; only a wake's start names one", value.Op)
 		}
-		if value.TurnStart != nil && value.Op != "end_session" {
-			return fmt.Errorf("a supervise %s names a turn start; only a left pod's close's end_session names one", value.Op)
-		}
 		if at := value.StartAt; at != nil && (value.Op != "start" || at.Bookmark == "" || at.Base == "") {
 			return fmt.Errorf("a supervise %s names where the working copy starts, and only a start names it, with the bookmark and the base", value.Op)
 		}
@@ -425,6 +406,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := stateevent.Boot(value).Validate(); err != nil {
 			return err
 		}
+	case ReleaseCompleted:
 	case WorkerEvent:
 		if err := value.validate(); err != nil {
 			return err

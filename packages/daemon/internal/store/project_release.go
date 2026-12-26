@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/stateevent"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
@@ -19,21 +20,7 @@ type ProjectReleaseEnder string
 
 const ProjectReleaseEndedByBoot ProjectReleaseEnder = "boot"
 
-var errProjectReleaseRunning = errors.New("a project release no boot has ended holds every pod of the project")
-
 var ErrNoUnfinishedProjectRelease = errors.New("no unfinished release has that id")
-
-func refuseWhileProjectReleasing(ctx context.Context, tx pgx.Tx, project string) error {
-	var running bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from project_releases where project = $1 and ended_at is null)`,
-		project).Scan(&running); err != nil {
-		return fmt.Errorf("read whether a project release of %s runs: %w", project, err)
-	}
-	if running {
-		return errProjectReleaseRunning
-	}
-	return nil
-}
 
 type ProjectRelease struct {
 	ID         int64
@@ -75,8 +62,10 @@ func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string,
 	err = pg.UntilCommitted(ctx, pg.RetryDaemonStore, s.pool, func(ctx context.Context, _ int) error {
 		return TransactScoped(ctx, s.pool, "start a project release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 			stop = nil
-			if err := releasePauseRefusal(ctx, tx, project, dispatchProject); err != nil {
+			if active, runs, err := runningProjectReleaseTx(ctx, tx, project); err != nil {
 				return err
+			} else if runs {
+				return &ProjectReleasingError{Release: active}
 			}
 			startedAt := now().UTC()
 			var err error
@@ -84,9 +73,6 @@ func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string,
 				values ($1, $2, $3) returning `+projectReleaseColumns, project, startedAt, startedAt.Add(bound)))
 			if err != nil {
 				return fmt.Errorf("record the release: %w", err)
-			}
-			if err = finishQueuedCloseChecks(ctx, tx, project); err != nil {
-				return err
 			}
 			stop, err = projectReleaseStopSet(ctx, tx, project)
 			return err
@@ -98,47 +84,12 @@ func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string,
 	return release, stop, nil
 }
 
-type ProjectPausedError struct {
-	Project string
-	Pause   Pause
-}
-
-func (e *ProjectPausedError) Error() string {
-	return fmt.Sprintf("a project release of %s is refused: the project is paused (pause %d)", e.Project, e.Pause.ID)
-}
-
-func (s *Store) PauseRefusesProjectRelease(ctx context.Context, dispatchProject string) error {
-	project, err := claim.ProjectToken(dispatchProject)
-	if err != nil {
-		return fmt.Errorf("a project release needs its project to read its pause: %w", err)
-	}
-	return TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return releasePauseRefusal(ctx, tx, project, dispatchProject)
-	})
-}
-
-func releasePauseRefusal(ctx context.Context, tx pgx.Tx, project, dispatchProject string) error {
-	open, paused, err := readOpenPause(ctx, tx, dispatchProject, "")
-	if err != nil || !paused {
-		return err
-	}
-	return &ProjectPausedError{Project: project, Pause: open}
-}
-
 func runningProjectReleaseTx(ctx context.Context, tx pgx.Tx, project string) (ProjectRelease, bool, error) {
-	release, found, err := readProjectRelease(tx.QueryRow(ctx, newestProjectRelease, project), project)
+	release, found, err := ReleaseEpisodeTx(ctx, tx, project)
 	if err != nil || !found || !release.Runs() {
 		return ProjectRelease{}, false, err
 	}
 	return release, true, nil
-}
-
-func finishQueuedCloseChecks(ctx context.Context, tx pgx.Tx, project string) error {
-	if _, err := tx.Exec(ctx, `delete from outbox where kind = 'issue_bundle'
-		and lower(split_part(issue, '-', 1)) = $1`, project); err != nil {
-		return fmt.Errorf("finish the queued close checks of %s: %w", project, err)
-	}
-	return nil
 }
 
 func (s *Store) ProjectReleaseStopSet(ctx context.Context, project string) ([]ProjectReleaseClaim, error) {
@@ -178,7 +129,7 @@ func (s *Store) RecordProjectRelease(ctx context.Context, id int64, result json.
 	}
 	var found bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `update project_releases set result = $2::jsonb where id = $1 and finished_at is null`, id, string(result))
+		tag, err := tx.Exec(ctx, `update project_releases set result = $2::jsonb where id = $1 and finished_at is null and ended_at is null`, id, string(result))
 		found = tag.RowsAffected() != 0
 		return err
 	})
@@ -195,34 +146,24 @@ func (s *Store) FinishProjectRelease(ctx context.Context, id int64, result json.
 	if len(result) == 0 {
 		return fmt.Errorf("finish project release %d: the result is empty", id)
 	}
-	var found bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `update project_releases set result = $2::jsonb, finished_at = $3
-			where id = $1 and finished_at is null`, id, string(result), at)
-		found = tag.RowsAffected() != 0
+		tag, err := tx.Exec(ctx, `with completed as (
+			update project_releases set result = $2::jsonb, finished_at = $3
+			where id = $1 and finished_at is null and ended_at is null
+			returning id, project
+		)
+		insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		select $4, upper(project), jsonb_build_object('project', project, 'episode', id), 0, $3, ''
+		from completed`, id, string(result), at, stateevent.KindReleaseCompleted)
+		if err == nil && tag.RowsAffected() == 0 {
+			return ErrNoUnfinishedProjectRelease
+		}
 		return err
 	})
 	if err != nil {
 		return fmt.Errorf("finish project release %d: %w", id, err)
 	}
-	if !found {
-		return fmt.Errorf("finish project release %d: %w", id, ErrNoUnfinishedProjectRelease)
-	}
 	return nil
-}
-
-func (s *Store) EndProjectReleasesAtBoot(ctx context.Context, project string, at time.Time) (int64, error) {
-	var ended int64
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `update project_releases set ended_at = $2, ended_by = $3
-			where project = $1 and ended_at is null`, project, at, ProjectReleaseEndedByBoot)
-		ended = tag.RowsAffected()
-		return err
-	})
-	if err != nil {
-		return 0, fmt.Errorf("end the project releases of %s at the boot: %w", project, err)
-	}
-	return ended, nil
 }
 
 func (s *Store) ReadProjectRelease(ctx context.Context, project string) (ProjectRelease, bool, error) {
@@ -239,6 +180,10 @@ func (s *Store) ReadProjectRelease(ctx context.Context, project string) (Project
 }
 
 func (s *Store) ReadProjectReleaseTx(ctx context.Context, tx pgx.Tx, project string) (ProjectRelease, bool, error) {
+	return ReleaseEpisodeTx(ctx, tx, project)
+}
+
+func ReleaseEpisodeTx(ctx context.Context, tx pgx.Tx, project string) (ProjectRelease, bool, error) {
 	return readProjectRelease(tx.QueryRow(ctx, newestProjectRelease, project), project)
 }
 

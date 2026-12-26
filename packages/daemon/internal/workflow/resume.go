@@ -102,6 +102,17 @@ func (e *Engine) projectResumed(ctx context.Context, tx pgx.Tx, fact intake.Proj
 	return intake.Result{}, e.startQueuedOwners(ctx, tx, owners, "resume")
 }
 
+func (e *Engine) projectReleaseEnded(ctx context.Context, tx pgx.Tx) error {
+	owners, err := e.queuedPhaseOwners(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if err := e.startQueuedOwners(ctx, tx, owners, "project release"); err != nil {
+		return err
+	}
+	return e.startReleaseStopped(ctx, tx, owners)
+}
+
 func (e *Engine) startQueuedOwners(ctx context.Context, tx pgx.Tx, owners phaseOwners, by string) error {
 	for _, owner := range owners.queued {
 		issue, at := owner.scope.issue, owner.scope.at()

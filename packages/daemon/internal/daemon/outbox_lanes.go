@@ -366,6 +366,9 @@ func (r *outbox) listDue(ctx context.Context, issue string, kinds []record.Outbo
 	}); err != nil {
 		return nil, err
 	}
+	if r.release.held() {
+		rows = slices.DeleteFunc(rows, r.releaseHolds)
+	}
 	return rows, nil
 }
 
@@ -412,15 +415,16 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	if !claimed {
 		return nil
 	}
+	if r.releaseHolds(row) {
+		return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return r.records.ReleaseOutboxLease(ctx, tx, row.ID, row.LeaseToken)
+		})
+	}
 	if limit, ok := r.deferral(row.Kind, r.now().UTC()); ok {
 		cause := fmt.Errorf("deferred until %s behind row %d's GitHub rate limit: %w", limit.until.Format(time.RFC3339), limit.row, limit.err)
 		if err := r.retryAt(ctx, row, limit.until, cause); err != nil {
 			r.log.Error("outbox row deferral not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 		}
-		return nil
-	}
-	if r.releaseHolds(row) {
-		r.holdForRelease(ctx, row)
 		return nil
 	}
 	renewal := r.renewLease(pg.Worker(ctx, pg.ClassOutbox), row, now)
@@ -444,22 +448,7 @@ func (r *outbox) releaseHolds(row record.OutboxRow) bool {
 	if err != nil {
 		return false
 	}
-	return record.HeldByProjectRelease(payload, r.release.ownRound())
-}
-
-func (r *outbox) holdForRelease(ctx context.Context, row record.OutboxRow) {
-	cause := fmt.Errorf("outbox row %d: %w", row.ID, errProjectReleased)
-	level := slog.LevelDebug
-	if row.LastError != cause.Error() {
-		level = slog.LevelInfo
-	}
-	r.logWait(ctx, level, row, cause.Error())
-	nextAt := r.now().UTC().Add(releaseHoldSpacing)
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.HoldOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error())
-	}); err != nil {
-		r.log.Error("outbox row hold not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
-	}
+	return record.HeldByProjectRelease(payload)
 }
 
 func settleContext(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -575,17 +564,11 @@ func (r *outbox) renewOnce(ctx context.Context, row record.OutboxRow, renewal *l
 	switch {
 	case !gone:
 		r.log.Warn("outbox row lease lost; the row runs on to its end and its finish or retry fences on the token", attrs...)
-	case finishesItsOwnRow(row):
-		r.log.Info("outbox row finished while its run goes on: a left pod's close check finishes its own row; the lane's finish then deletes nothing", attrs...)
 	case row.Kind == record.OutboxKindDispatchStatus || row.Kind == record.OutboxKindNotice:
 		r.log.Warn("outbox row gone while its run goes on: a newer write of its issue may have dropped it (DropStatusWrites, DropSetBacksOver for a taken sign-off, DropOutboxRows, or DropCatchUps for a catch-up naming no kept decisions; a catch-up naming kept decisions is kept while its claim stands), or another lane finished it after this lease lapsed; the run's finish or retry fences on the token", attrs...)
 	default:
 		r.log.Warn("outbox row gone while its run goes on: another lane finished it after this lease lapsed; the run's finish or retry fences on the token", attrs...)
 	}
-}
-
-func finishesItsOwnRow(row record.OutboxRow) bool {
-	return row.Kind == record.OutboxKindIssueBundle
 }
 
 func (r *outbox) warnHeld(ctx context.Context, row record.OutboxRow, renewal *leaseRenewal, now time.Time) {

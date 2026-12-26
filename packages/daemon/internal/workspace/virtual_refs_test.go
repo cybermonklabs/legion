@@ -1,46 +1,12 @@
 package workspace
 
 import (
-	"bytes"
-	"fmt"
-	"os"
-	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-func readsIn(dir string) func(args ...string) (string, error) {
-	return func(args ...string) (string, error) {
-		command := exec.Command(args[0], args[1:]...)
-		command.Dir = dir
-		command.Env = setupEnvironment()
-		var stderr bytes.Buffer
-		command.Stderr = &stderr
-		out, err := command.Output()
-		if err != nil {
-			return "", fmt.Errorf("%v: %w: %s", args, err, stderr.String())
-		}
-		return strings.TrimSpace(string(out)), nil
-	}
-}
-
-func readableVirtual(t *testing.T, working Workspace) {
-	t.Helper()
-	derived, err := layoutWorkspace(working.Dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Dir(derived.Clone), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(working.Clone, derived.Clone); err != nil {
-		t.Fatal(err)
-	}
-}
 
 func checkoutOf(t *testing.T, r *virtualRig, state string) Workspace {
 	t.Helper()
@@ -57,7 +23,7 @@ func checkoutOf(t *testing.T, r *virtualRig, state string) Workspace {
 func TestAVirtualProvisionFollowsARenamedDefaultBranch(t *testing.T) {
 	t.Parallel()
 	r := newVirtualRig(t)
-	r.history.write(map[string]*string{"file.txt": new("contents\n")}, "main work")
+	tip := r.history.write(map[string]*string{"file.txt": new("contents\n")}, "main work")
 	r.history.git("branch", "legion/WIDGETS-42", "main")
 	r.history.push("legion/WIDGETS-42")
 	r.history.git("branch", "-m", "main", "trunk")
@@ -65,19 +31,18 @@ func TestAVirtualProvisionFollowsARenamedDefaultBranch(t *testing.T) {
 	r.history.git("--git-dir="+r.run.remote, "symbolic-ref", "HEAD", "refs/heads/trunk")
 	r.history.git("push", "--quiet", "origin", ":main")
 	ordinary := checkoutOf(t, r, filepath.Join(t.TempDir(), "ordinary"))
-	if _, _, work, err := ReadWork(readsIn(ordinary.Dir), "jj", ordinary.Dir, t.TempDir(), nil); err != nil || len(work) != 0 {
-		t.Fatalf("control: the checkout's read found work %v (%v), want none", work, err)
+	if parent := commitOf(t, ordinary.Dir, "parents(@)"); parent != tip {
+		t.Fatalf("control: the checkout starts at %s, want trunk's tip %s", parent, tip)
 	}
 	working, err := r.try()
 	if err != nil {
 		t.Fatalf("the virtual provision with the recorded default main, which GitHub renamed to trunk: %v", err)
 	}
-	readableVirtual(t, working)
 	if got := runSetup(t, working.Clone, "git", "rev-parse", "--abbrev-ref", "refs/remotes/origin/HEAD"); strings.TrimSpace(got) != "origin/trunk" {
 		t.Errorf("the virtual clone's origin/HEAD is %q, want origin/trunk, GitHub's HEAD", got)
 	}
-	if _, _, work, err := ReadWork(readsIn(working.Dir), "jj", working.Dir, t.TempDir(), nil); err != nil || len(work) != 0 {
-		t.Errorf("the virtual workspace's read found work %v (%v), want none, as the checkout's", work, err)
+	if parent := commitOf(t, working.Dir, "parents(@)"); parent != tip {
+		t.Errorf("the virtual workspace starts at %s, want trunk's tip %s", parent, tip)
 	}
 }
 
@@ -91,7 +56,6 @@ func TestAVirtualCloneHoldsTheIssuesTaskBranches(t *testing.T) {
 			t.Parallel()
 			r := tc.rig(t)
 			working := r.provision()
-			readableVirtual(t, working)
 			runSetup(t, working.Dir, "jj", "describe", "-m", "task work already on origin")
 			at := commitOf(t, working.Dir, "@")
 			const task = "legion/WIDGETS-42.d"
@@ -99,22 +63,24 @@ func TestAVirtualCloneHoldsTheIssuesTaskBranches(t *testing.T) {
 			runSetup(t, working.Clone, "git", "push", "--quiet", "file://"+r.run.remote, at+":refs/heads/"+task)
 			r.history.git("fetch", "--quiet", "origin", task)
 			r.history.on(task, "FETCH_HEAD")
-			r.history.write(map[string]*string{"next.txt": new("next\n")}, "the task moved on")
+			tip := r.history.write(map[string]*string{"next.txt": new("next\n")}, "the task moved on")
 			r.history.push(task)
-			if _, err := r.try(); err != nil {
-				t.Fatal(err)
-			}
-			ordinary := checkoutOf(t, r, filepath.Join(t.TempDir(), "ordinary"))
-			runSetup(t, ordinary.Dir, "jj", "new", "-r", at)
-			if _, _, work, err := ReadWork(readsIn(ordinary.Dir), "jj", ordinary.Dir, t.TempDir(), nil); err != nil || slices.Contains(work, at) {
-				t.Fatalf("control: the checkout's read found work %v (%v), want no %s", work, err, at)
-			}
-			_, _, work, err := ReadWork(readsIn(working.Dir), "jj", working.Dir, t.TempDir(), nil)
+			next, err := r.try()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if slices.Contains(work, at) {
-				t.Errorf("the virtual workspace's read found work %v, which holds %s, a commit GitHub's task branch reaches", work, at)
+			ordinary := checkoutOf(t, r, filepath.Join(t.TempDir(), "ordinary"))
+			ref := "refs/remotes/origin/" + task
+			for _, clone := range []string{ordinary.Clone, next.Clone} {
+				if got := strings.TrimSpace(runSetup(t, clone, "git", "rev-parse", ref)); got != tip {
+					t.Errorf("%s's %s points to %s, want the advanced task tip %s", clone, ref, got, tip)
+				}
+				if ancestor := strings.TrimSpace(runSetup(t, clone, "git", "merge-base", at, ref)); ancestor != at {
+					t.Errorf("%s's %s does not reach task commit %s: merge base %s", clone, ref, at, ancestor)
+				}
+			}
+			if head := commitOf(t, next.Dir, "@"); head != at {
+				t.Errorf("the reused virtual working copy points to %s, want its original commit %s", head, at)
 			}
 		})
 	}
@@ -134,7 +100,6 @@ func TestAVirtualProvisionDropsADeletedIssueBranch(t *testing.T) {
 			issue := r.history.write(map[string]*string{"issue.txt": new("pushed once\n")}, "issue commit")
 			r.history.push("legion/WIDGETS-42")
 			working := r.provision()
-			readableVirtual(t, working)
 			r.history.git("push", "--quiet", "origin", ":legion/WIDGETS-42")
 			if _, err := r.try(); err != nil {
 				t.Fatal(err)

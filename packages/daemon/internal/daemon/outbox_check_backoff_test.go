@@ -498,21 +498,8 @@ func TestAPersistedReassessmentStartChecksTheEligibleClaimForPhaseWork(t *testin
 	}
 }
 
-func TestProductionLookHoldsWhenNothingCanReplaceItsPod(t *testing.T) {
+func TestProductionLookWaitsForItsPodsMissingRole(t *testing.T) {
 	t.Parallel()
-	t.Run("the pod has no workspace reader", func(t *testing.T) {
-		productionLookHoldsOnItsPod(t, workflow.IdleHoldUnownedWorkspaceNoReader)
-	})
-	t.Run("the pod holds unpushed work", func(t *testing.T) {
-		productionLookHoldsOnItsPod(t, workflow.IdleHoldUnownedUnpushedWork)
-	})
-	t.Run("a failed read has a retry time", func(t *testing.T) {
-		productionLookHoldsOnItsPod(t, workflow.IdleHoldUnownedWorkspaceUnread)
-	})
-}
-
-func productionLookHoldsOnItsPod(t *testing.T, hold workflow.IdleHold) {
-	t.Helper()
 	r := newBuilderRig(t)
 	issue := checkRoot()
 	r.put(issue)
@@ -521,82 +508,25 @@ func productionLookHoldsOnItsPod(t *testing.T, hold workflow.IdleHold) {
 	r.sup.deps.Runtime = podFacts{lacks: map[claim.Role]string{claim.RoleTester: "old-pod"}}.over(r.rt)
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	if hold != workflow.IdleHoldNone {
-		var decline store.IdleReleaseDecline
-		switch hold {
-		case workflow.IdleHoldUnownedWorkspaceNoReader:
-			var err error
-			decline, err = noReaderDecline(issue.Key, claim.RoleArchitect, store.PodReleaseUpdateRound, now.Add(-2*time.Hour),
-				noReaderRead(issue.Key, "old-pod"), store.DeclinedWork{})
-			if err != nil {
-				t.Fatal(err)
-			}
-		case workflow.IdleHoldUnownedUnpushedWork:
-			const head = "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"
-			decline = declineOf(claim.RoleImplementer, "old-pod", now.Add(-2*time.Hour),
-				runtime.WorkspaceWork{Head: head, Commits: []string{head}, Count: 1}, nil)
-		case workflow.IdleHoldUnownedWorkspaceUnread:
-			decline = declineOf(claim.RoleImplementer, "old-pod", now.Add(-10*time.Minute),
-				runtime.WorkspaceWork{}, errors.New("the launcher could not read the workspace"))
-		default:
-			t.Fatalf("unexpected fixture hold %s", hold)
-		}
-		if _, err := r.st.DeclinePodReplacement(r.ctx, "legion", issue.Key, decline); err != nil {
-			t.Fatalf("save the pod's decline: %v", err)
-		}
-	}
-	clock := func() time.Time { return now }
-	engine := workflow.New(r.records, workflow.Config{Project: builderProject, Clock: clock}, quietLogger(), workflowtest.Core)
-	r.runner.handlers, r.runner.now = []intake.Handler{engine}, clock
 	check := openCheck(issue, "a1b2c3d4")
 	check.Role, check.BoundAt = claim.RoleTester, now.Add(6*time.Hour)
-	if hold == workflow.IdleHoldUnownedWorkspaceUnread {
-		putProductionCheck(t, r.pool, r.records, check)
-		row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role,
-			Generation: issue.Generation, CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt,
-			LookID: check.CurrentLookID(), Task: "Production check of " + issue.Key}, now)
-		row.ID = 103
-		if err := r.runner.execute(r.ctx, row); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
-			t.Fatalf("the temporarily unread pod returned %v; want a retryable pod wait", err)
-		}
-		if got := readCheckOpenedAt(t, r.pool, r.records, check); !got.LookOpen {
-			t.Fatal("the temporarily unread pod ended the current look")
-		}
-		if notices := outboxPodWaitHeld(t, r.runner, issue.Key); len(notices) != 1 {
-			t.Fatalf("the temporarily unread pod queued %d ordinary wait notices; want one", len(notices))
-		}
-		return
-	}
-	wake := now
-	check.LookOpen, check.WakeAt = false, &wake
 	putProductionCheck(t, r.pool, r.records, check)
-	runProductionLookWake(t, r, check)
-	r.run()
-
-	now = now.Add(2 * workflow.CheckLookBound)
-	if got := readCheckOpenedAt(t, r.pool, r.records, check); !got.Open() || got.LookOpen || got.WakeAt != nil {
-		t.Fatalf("the check on the deficient pod is open=%t, look open=%t, wake=%v; want it held until its bound",
-			got.Open(), got.LookOpen, got.WakeAt)
+	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role,
+		Generation: issue.Generation, CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt,
+		LookID: check.CurrentLookID(), Task: "Production check of " + issue.Key}, now)
+	row.ID = 103
+	if err := r.runner.execute(r.ctx, row); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+		t.Fatalf("the pod without the tester returned %v; want a retryable pod wait", err)
 	}
-	wantOneHeldNotice(t, r, check)
-	if notices := outboxPodWaitHeld(t, r.runner, issue.Key); len(notices) != 0 {
-		t.Fatalf("the held production check also queued pod wait notices: %v", notices)
+	if got := readCheckOpenedAt(t, r.pool, r.records, check); !got.LookOpen {
+		t.Fatal("the pod wait ended the current look")
 	}
-
-	now = check.BoundAt
-	bound := mustOutboxRow(t, issue.Key, record.CheckBound{OpenedAt: check.OpenedAt}, now)
-	bound.ID = 102
-	if err := r.runner.execute(r.ctx, bound); err != nil {
-		t.Fatalf("execute the check's bound: %v", err)
-	}
-	r.run()
-	if got := readCheckOpenedAt(t, r.pool, r.records, check); got.Open() || got.Outcome != record.CheckNotRun {
-		t.Fatalf("at its bound the check is open=%t with outcome %q; want not run", got.Open(), got.Outcome)
+	if notices := queuedControllerNoticeKinds(t, r.runner, issue.Key); len(notices) != 0 {
+		t.Fatalf("the pod wait queued controller notices %q; want none", notices)
 	}
 	if got := len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")); got != 0 {
-		t.Fatalf("the deficient pod got %d launches; want none", got)
+		t.Fatalf("the pod without the tester got %d launches; want none", got)
 	}
-	wantOneHeldNotice(t, r, check)
 }
 
 func TestProductionLookRejectsAnIneligibleClaimFoundDuringCreate(t *testing.T) {
@@ -641,40 +571,17 @@ func TestProductionLookRejectsAnIneligibleClaimFoundDuringCreate(t *testing.T) {
 	}
 }
 
-func TestAHeldProductionLookRechecksBeforeItsBound(t *testing.T) {
+func TestAHeldProductionLookRechecksWhenItsTreeReopens(t *testing.T) {
 	t.Parallel()
-	t.Run("the tree reopens", func(t *testing.T) { heldProductionLookRechecks(t, true, false) })
-	t.Run("the pod is replaced", func(t *testing.T) { heldProductionLookRechecks(t, false, false) })
-	t.Run("the decline clears before the pod is replaced", func(t *testing.T) {
-		heldProductionLookRechecks(t, false, true)
-	})
-}
-
-func heldProductionLookRechecks(t *testing.T, closedTree, clearDecline bool) {
-	t.Helper()
 	r := newBuilderRig(t)
 	issue := checkRoot()
 	issue.LingerUntil = nil
 	r.put(issue)
 	r.openTree(issue.Key)
 	r.sup.store = r.st
-	if closedTree {
-		closeProductionLookTree(t, r, issue.Key)
-	} else {
-		r.sup.deps.Runtime = podFacts{lacks: map[claim.Role]string{claim.RoleTester: "old-pod"}}.over(r.rt)
-	}
+	closeProductionLookTree(t, r, issue.Key)
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	if !closedTree {
-		decline, err := noReaderDecline(issue.Key, claim.RoleArchitect, store.PodReleaseUpdateRound, now.Add(-time.Hour),
-			noReaderRead(issue.Key, "old-pod"), store.DeclinedWork{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := r.st.DeclinePodReplacement(r.ctx, "legion", issue.Key, decline); err != nil {
-			t.Fatalf("save the pod's no-reader decline: %v", err)
-		}
-	}
 	clock := func() time.Time { return now }
 	engine := workflow.New(r.records, workflow.Config{Project: builderProject, Clock: clock}, quietLogger(), workflowtest.Core)
 	r.runner.handlers, r.runner.now = []intake.Handler{engine}, clock
@@ -720,23 +627,15 @@ func heldProductionLookRechecks(t *testing.T, closedTree, clearDecline bool) {
 				got.Open(), got.LookOpen, got.Looks, got.FailedLooks, got.LookID == check.LookID)
 		}
 		wantOneHeldNotice(t, r, check)
-		if notices := outboxPodWaitHeld(t, r.runner, issue.Key); len(notices) != 0 {
-			t.Fatalf("the recheck queued %d ordinary pod-wait notices; want none", len(notices))
+		if notices := queuedControllerNoticeKinds(t, r.runner, issue.Key); len(notices) != 1 || notices[0] != "production-check-held" {
+			t.Fatalf("the recheck queued controller notices %q, want only the tree's hold notice", notices)
 		}
 	}
 	if starts := len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")); starts != 0 {
 		t.Fatalf("the checker started %d times while the hold stood", starts)
 	}
 
-	if closedTree {
-		r.openTree(issue.Key)
-	} else if clearDecline {
-		if err := r.st.ForgetIdleDecline(r.ctx, "legion", issue.Key); err != nil {
-			t.Fatalf("clear the pod's decline: %v", err)
-		}
-	} else {
-		r.sup.deps.Runtime = r.rt
-	}
+	r.openTree(issue.Key)
 	now = now.Add(workflow.CheckLookBound)
 	runDue()
 	got := readCheckOpenedAt(t, r.pool, r.records, check)
@@ -746,31 +645,6 @@ func heldProductionLookRechecks(t *testing.T, closedTree, clearDecline bool) {
 	}
 	if checks != 3 {
 		t.Fatalf("the outbox executed %d rechecks while the hold stood; want three", checks)
-	}
-	if clearDecline {
-		rows, err := r.runner.listDue(r.ctx, issue.Key, []record.OutboxKind{record.OutboxKindSupervise}, now)
-		if err != nil {
-			t.Fatalf("read the new start: %v", err)
-		}
-		for _, row := range rows {
-			payload, err := record.DecodeOutboxPayload(row)
-			if err != nil {
-				t.Fatal(err)
-			}
-			start := payload.(record.SuperviseRequest)
-			if start.Op != "start" || start.CheckLook != got.Looks {
-				continue
-			}
-			if err := r.runner.execute(r.ctx, row); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
-				t.Fatalf("the actual start returned %v; want the ordinary pod wait", err)
-			}
-			wantOneHeldNotice(t, r, check)
-			if notices := outboxPodWaitHeld(t, r.runner, issue.Key); len(notices) != 0 {
-				t.Fatalf("auto-replaceable pod got %d ordinary hold notices; want none", len(notices))
-			}
-			return
-		}
-		t.Fatal("the check opened a look but queued no ordinary start for it")
 	}
 	r.run()
 	r.boot(issue.Key, claim.RoleTester)

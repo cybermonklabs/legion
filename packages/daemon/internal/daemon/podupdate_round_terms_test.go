@@ -1,13 +1,12 @@
 package daemon
 
 import (
-	"strings"
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -68,41 +67,37 @@ func TestTheUnreadPodNoticeStatesTheRestatedTerms(t *testing.T) {
 	}
 }
 
-func TestThePodWentMessageStatesTheRestatedTerms(t *testing.T) {
+func TestAPodDisappearanceRecordsTheRestatedTerms(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, onRecord(readyWorker(claim.RoleImplementer)), onRecord(readyWorker(claim.RoleTester)))
 	rig.restated()
-	rig.signal(claim.RoleTester, "a1b2c3d")
+	rig.signal(claim.RoleTester)
 	rig.tickBackIn(podUpdateReplacementPod)
-	messages := rig.messages()
-	if len(messages) != 1 {
-		t.Fatalf("the issue was written on %d times, want once for the pod that went", len(messages))
-	}
-	if want := "The reasons were: " + termsRestated + "."; !strings.Contains(messages[0], want) {
-		t.Errorf("the comment on the issue does not say %q:\n%s", want, messages[0])
+	ended := loggedLines(t, rig.logs.String(), podWentOverLine)
+	if len(ended) != 1 || ended[0]["reasons"] != termsRestated {
+		t.Fatalf("round ends = %+v, want one with restated reasons %q", ended, termsRestated)
 	}
 }
 
-func TestTheNoticeOfALaunchsReplacementStatesTheRestatedTerms(t *testing.T) {
+func TestAReplacementAtLaunchPersistsTheRestatedTerms(t *testing.T) {
 	t.Parallel()
 	const launching = claim.RoleTester
 	rig := newPodUpdateRig(t, onRecord(releasedUnasked(launching)), onRecord(answeredThenSuspended(claim.RoleImplementer)))
 	rig.restated()
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
 	rig.intoRoundPod(launching)
 	rig.handle(launching, rig.lookStart(launching))
 	rig.awaitClaim(launching, "its launch to record its process", func(c supervise.Claim) bool { return c.Locator != nil })
 	if replaced := rig.rt.CallsOf("ReplaceRoundPodAtLaunch"); len(replaced) != 1 {
 		t.Fatalf("the launch replaced the round's pod %d times, want once: the round breaks the pod", len(replaced))
 	}
-	rig.sweepsSettled(2)
-	told := rig.architectNotices(record.WorkspaceTakenNotice)
-	if len(told) != 1 {
-		t.Fatalf("the architect was told %+v, want one workspace-taken notice", told)
+	rows, err := rig.st.PodReplacements(rig.ctx, podUpdateProject)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("pending replacements = %+v, %v, want one", rows, err)
 	}
-	if want := "The reasons were: " + termsRestated + "."; !strings.Contains(told[0].Reason, want) {
-		t.Errorf("the notice does not say %q:\n%s", want, told[0].Reason)
+	var rec replacementRecord
+	if err := json.Unmarshal(rows[0].Record, &rec); err != nil || rec.Reasons != termsRestated {
+		t.Fatalf("replacement record = %+v, %v, want the restated terms %q", rec, err, termsRestated)
 	}
 }
 

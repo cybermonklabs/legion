@@ -1,0 +1,37 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/drift.go b/packages/daemon/internal/runtime/sandbox/drift.go
+--- a/packages/daemon/internal/runtime/sandbox/drift.go
++++ b/packages/daemon/internal/runtime/sandbox/drift.go
+@@ -569,6 +569,11 @@
+ 	if err := due(ctx); err != nil {
+ 		return err
+ 	}
++	if read, err := controlCheckoutRead(ctx, r.namespace, name); err != nil {
++		r.log.Error("control replacement-read-logs-only could not read the checkout", "error", err)
++	} else {
++		r.log.Info("control replacement-read-logs-only reached its guard", "changed", read)
++	}
+ 	if _, err := r.suspendDisplacing(ctx, s, v.pod, roundReplacement); err != nil {
+ 		return fmt.Errorf("replace %s's pod: suspend its sandbox: %w", of, err)
+ 	}
+diff --git a/packages/daemon/internal/runtime/sandbox/control_checkout_read.go b/packages/daemon/internal/runtime/sandbox/control_checkout_read.go
+new file mode 100644
+--- /dev/null
++++ b/packages/daemon/internal/runtime/sandbox/control_checkout_read.go
+@@ -0,0 +1,17 @@
++package sandbox
++
++import (
++	"context"
++	"os"
++	"os/exec"
++	"strings"
++)
++
++func controlCheckoutRead(ctx context.Context, namespace, name string) (string, error) {
++	config := os.Getenv("LEGION_E2E_UPGRADE_KUBE_AUDIT")
++	cmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", config, "-n", namespace,
++		"exec", name, "--", "jj", "--ignore-working-copy", "diff", "--name-only")
++	out, err := cmd.Output()
++	return strings.TrimSpace(string(out)), err
++}
++

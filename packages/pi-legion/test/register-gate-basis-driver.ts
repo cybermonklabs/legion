@@ -70,7 +70,6 @@ const tool = createLegionTool({
   controllerGrant: () => unexpected("controller grant"),
   onUpdateAnswered: () => undefined,
   handoffReport: () => unexpected("handoff report"),
-  branchHead: () => unexpected("branch head"),
   dispatch: async () => board,
 });
 const result = await tool.execute("k8", input.call, undefined, undefined, context);

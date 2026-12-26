@@ -155,7 +155,6 @@ type Claim struct {
 	UpdateOpenedAt               *time.Time
 	UpdateTaskedAt               *time.Time
 	UpdateSignalledAt            *time.Time
-	UpdateHead                   string
 	UpdateToldAt                 *time.Time
 	UpdateLeftRound              string
 	ProviderErrorRun             int

@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -11,16 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 type ownerRig struct {
@@ -46,7 +40,6 @@ func ownerFamilies() []ownerFamily {
 		{name: "refresher backfill", match: "update issues set repo =", retried: true, open: backfillLaterOwner, unknown: backfillLaterUnknown},
 		{name: "rename write", match: renameDeleteMatch, retried: true, open: renameWriteOwner, unknown: renameWriteUnknown},
 		{name: "boot holds", match: "insert into claim_sessions", retried: true, open: bootHoldsOwner},
-		{name: "left pod close", match: "insert into outbox", open: leftPodCloseOwner, unknown: leftPodCloseUnknown},
 		{name: "news settle", match: newsSettleMatch, retried: true, open: newsSettleOwner, unknown: newsSettleUnknown},
 	}
 }
@@ -224,93 +217,4 @@ func bootHoldsOwner(t *testing.T) *ownerRig {
 			return map[string]int{"journal lines naming the names the insert added": lines}
 		},
 	}
-}
-
-type faultedIdle struct {
-	*idleRig
-	fault *testdb.CommitFault
-	logs  *syncBuffer
-	runs  int
-}
-
-func faultedRig(t *testing.T, rig *idleRig) *faultedIdle {
-	t.Helper()
-	faulted, fault := faultedStoreOf(t, rig.st)
-	rig.runner.trees, rig.runner.pool, rig.runner.supervisor.store = faulted, faulted.Pool(), faulted
-	logs, log := watchedLog()
-	rig.runner.log = log
-	return &faultedIdle{idleRig: rig, fault: fault, logs: logs}
-}
-
-func (r *faultedIdle) later() {
-	r.runs++
-	offset := time.Duration(r.runs) * 5 * time.Minute
-	r.runner.now = func() time.Time { return time.Now().Add(offset) }
-}
-
-const leftCloseLine = "the close of the pod of an issue that left the workflow read its workspace and found nothing"
-
-type leftCloseRig struct {
-	*faultedIdle
-	row     record.OutboxRow
-	payload record.IssueWorkspaceCheck
-}
-
-func newLeftCloseRig(t *testing.T) *leftCloseRig {
-	t.Helper()
-	rig := newLeftPodRig(t, false)
-	row, check := queuedLeftPodCheck(t, rig)
-	return &leftCloseRig{faultedIdle: faultedRig(t, rig), row: row, payload: check}
-}
-
-func leftPodCloseOwner(t *testing.T) *ownerRig {
-	rig := newLeftCloseRig(t)
-	return &ownerRig{
-		db:    rig.pool,
-		fault: rig.fault,
-		run: func(*testing.T) error {
-			return rig.runner.checkIssueWorkspace(context.Background(), rig.row, rig.payload)
-		},
-		changed: func(t *testing.T) bool { return slices.Contains(rig.rows(t), "issue_suspend") },
-		work: func(t *testing.T) map[string]int {
-			return map[string]int{"close journal lines": count(rig.logs, leftCloseLine)}
-		},
-	}
-}
-
-func leftPodCloseUnknown(t *testing.T) {
-	rig := newLeftCloseRig(t)
-	fired := rig.fault.Cut("insert into outbox", testdb.CutAfterCommitRefusing)
-	rig.later()
-	if err := rig.runner.RunOnce(context.Background()); err != nil {
-		t.Fatalf("run the outbox: %v", err)
-	}
-	testdb.Met(t, fired)
-	if !strings.Contains(rig.logs.String(), pg.ErrCommitOutcomeUnknown.Error()) {
-		t.Errorf("the row's failure names no unknown outcome: %q", rig.logs.String())
-	}
-	rig.rt.FailWorkspaceWork(rig.issue.Key, errors.New("the planner's shim is gone"))
-	rig.fault.Refuse(false)
-	rig.later()
-	rig.drain(t)
-	if read, _ := rig.rt.reads(); !slices.Equal(read, []claim.Role{claim.RolePlanner}) {
-		t.Errorf("the workspace was read through %v, want the close's one read through the planner", read)
-	}
-	if rig.declined(t) {
-		t.Error("the close that committed was declined after its stop ran")
-	}
-	if held := holdsOf(t, rig.idleRig, workflow.IdleHoldWorkspaceUnread); len(held) != 0 {
-		t.Errorf("holds = %+v, want no %s", held, workflow.IdleHoldWorkspaceUnread)
-	}
-	for _, left := range rig.rows(t) {
-		if left == "issue_bundle" || left == "supervise:end_session" || left == "issue_suspend" {
-			t.Errorf("rows after the drain = %v, want the check finished with the close and its stops run", rig.rows(t))
-			break
-		}
-	}
-	if got := rig.storedClaim(t, rig.token); got.State != supervise.StateQueued {
-		t.Errorf("the stored planner = %s, want it suspended by the close's stop", got.State)
-	}
-	testwait.WithinPolling(t, testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll,
-		"the close's line once the store says it committed", func() bool { return count(rig.logs, leftCloseLine) == 1 })
 }

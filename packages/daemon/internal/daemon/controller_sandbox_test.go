@@ -275,7 +275,7 @@ func (r *controllerSandboxRig) runtimeFor(cfg config.Config) runtimeFactory {
 		if err != nil {
 			return nil, fmt.Errorf("sandboxOptions: %w", err)
 		}
-		opts.Conns, opts.StreamURL, opts.Store, opts.RoleApps, opts.ProjectReleaseHolds = listener, address, st, roleApps, held
+		opts.StreamURL, opts.Store, opts.RoleApps, opts.ProjectReleaseHolds = address, st, roleApps, held
 		opts.Tokens = idleRigTokens{}
 		opts.GitHubBundles = appauth.BundlesOver(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 			app, err := opts.RoleApps.Of(ctx, issue, role)
@@ -597,7 +597,7 @@ func (p *controllerSandboxPods) podReady(pod, uid string, roles map[string]strin
 		p.logf("the pod %s/%s holds no controller launcher token", pod, uid)
 		return
 	}
-	p.launchers.podReady(p.kube.prefix, pod, uid, "", map[string]string{role: token}, nil, func(_, dir string, processes *idleRigPodProcesses) {
+	p.launchers.podReady(p.kube.prefix, pod, uid, map[string]string{role: token}, nil, func(_, dir string, processes *idleRigPodProcesses) {
 		processes.run(func(ctx context.Context) { p.watchGenerations(ctx, processes, dir) })
 	})
 }

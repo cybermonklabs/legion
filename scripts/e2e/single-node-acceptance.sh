@@ -13,9 +13,10 @@ set -Eeuo pipefail
 . "$(dirname "$0")/lib/subreaper.sh"
 
 usage() {
-  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
+  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|release-episode --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
     '  two-merges:      --expect refused (register_plan refuses the plan) or two-merges' \
-    '  counter-control: the counter'\''s own controls; takes no --expect'
+    '  counter-control: the counter'\''s own controls; takes no --expect' \
+    '  release-episode: the project release and recovery fixture; takes no --kit or --expect'
 }
 scenario='' source_root='' kit='' expect=''
 while [ "$#" -gt 0 ]; do
@@ -35,12 +36,49 @@ while [ "$#" -gt 0 ]; do
 done
 case "$scenario:$expect" in
   two-merges:refused | two-merges:two-merges | counter-control:) ;;
+  release-episode:) [ -z "$kit" ] || { usage >&2; exit 2; } ;;
   *) usage >&2; exit 2 ;;
 esac
 [ -d "$source_root/packages/daemon" ] || { echo "--source must name a Legion checkout" >&2; exit 2; }
 source_root=$(cd "$source_root" && pwd -P)
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+if [ "$scenario" = release-episode ]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
+  . "$root/scripts/e2e/lib/loopback-dsn.sh"
+  # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
+  . "$root/scripts/e2e/lib/go-tests-passed.sh"
+  unset PGHOSTADDR PGSERVICE PGSERVICEFILE
+  db_host=''
+  if ! require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops test databases there"; then
+    printf 'FAIL release-episode: %s\n' "$db_host" >&2
+    exit 2
+  fi
+  if ! [[ ${LEGION_TEST_NATS_URL:-} =~ ^nats://127\.0\.0\.1:[0-9]+$ &&
+          ${LEGION_TEST_NATS_MONITOR_URL:-} =~ ^http://127\.0\.0\.1:[0-9]+/?$ ]]; then
+    printf '%s\n' 'FAIL release-episode: set LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL to a disposable loopback JetStream server; the tests delete its streams' >&2
+    exit 2
+  fi
+  unset LEGION_TEST_NATS_URLS LEGION_TEST_NATS_MONITOR_URLS
+  revision=$(git -C "$source_root" rev-parse HEAD)
+  [ -z "$(git -C "$source_root" status --porcelain)" ] ||
+    { printf 'FAIL release-episode: --source is not clean at %s\n' "$revision" >&2; exit 2; }
+  evidence=${SINGLE_NODE_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-release-episode.XXXXXXXX")}
+  mkdir -p "$evidence"
+  cases=(TestReleaseEpisodeConsumerGap TestReleaseEpisodeOperatorStartsWithoutReboot
+    TestReleaseEpisodeOperatorRecoversAtBootWithoutPublication TestReleaseEpisodeOperatorPauseAcrossMove
+    TestReleaseEpisodeOperatorContinuesAcrossReboot TestReleaseEpisodeOperatorPausesDuringRelease
+    TestReleaseEpisodeDoneDeletesTheSandbox)
+  selector=$(IFS='|'; printf '^(%s)$' "${cases[*]}")
+  printf 'release-episode revision: %s\n' "$revision"
+  go -C "$source_root/packages/daemon" test -count=1 -p 2 -parallel 1 -v -timeout 6m ./internal/daemon \
+    -run "$selector" 2>&1 | tee "$evidence/release-episode.log"
+  missing=$(go_tests_passed "$evidence/release-episode.log" "${cases[@]}") ||
+    { printf 'FAIL release-episode: no observed pass for %s\n' "$missing" >&2; exit 1; }
+  printf 'single-node acceptance release-episode: PASS (evidence: %s)\n' "$evidence"
+  exit
+fi
+
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-sna.$$.XXXXXXXX")
 evidence=${SINGLE_NODE_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-sna-evidence.XXXXXXXX")}
 mkdir -p "$evidence/logs" "$evidence/transcripts" "$evidence/runs"

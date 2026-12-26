@@ -201,7 +201,7 @@ A row whose recorded directory is gone ends such a start with exit code 1 on the
 In RPC mode the pinned build resumes the same row and id, uses the launch directory, and leaves the transcript at its recorded path (`SessionManager.#openWorkspace`, `main.ts`'s `keepSessionInPlace` and `switchToResumedProject`).
 The issue and its architect are told, with the notice kind `session-forgotten`, that the pod's launcher could not look the session up and that Oh My Pi did not resume it by its id.
 The controller is not told, as it is not told of a lost session.
-No pod is replaced and nothing waits for one: a replacement deletes the pod's disk with the unpushed work of every role whose process has stopped, and a wait for the pod's update round has no end in a pod where no other role runs.
+The daemon handles the failed session without replacing the pod or waiting for an update round.
 A process that an earlier release started for such a claim can still register after the boot as a new session, on that release's older plugin contract.
 The daemon refuses it `409` as before, charges nothing for its end, and the next launch takes one of the ways above.
 

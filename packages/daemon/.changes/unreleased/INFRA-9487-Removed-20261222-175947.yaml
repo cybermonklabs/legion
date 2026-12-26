@@ -1,0 +1,16 @@
+kind: Removed
+body: |-
+  Legion no longer reads worker checkouts or asks for release confirmation before it closes,
+  releases or replaces an issue pod. The daemon still checks the authorized pod and the applicable
+  lifecycle and activity conditions. Update rounds still ask running roles to push before their pod
+  is replaced. Project release asks no role to push: it stops and deletes each pod once its roles
+  are out of their turns and report no background work, or at its bound. Work left on an ephemeral
+  volume goes with the pod. The pod release confirmation and records commands are removed. Project
+  release reports whether a Sandbox was deleted or left, without reporting checkout contents or
+  read failures. The upgrade queues no stop of a departed child's pod while one of its roles reports
+  background work, and deletes queued messages and notices that said a pod stays for unpushed work.
+  The daemon reads the `head` an older plugin names on `ready_for_update` and stores and shows
+  nothing of it: claim views and `legion claims list` no longer carry a worker's reported head.
+time: 2026-12-22T17:59:47Z
+custom:
+  Issue: INFRA-9487

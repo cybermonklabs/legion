@@ -20,7 +20,7 @@ import (
 func TestLauncherWithoutInitialStateIsUncertain(t *testing.T) {
 	t.Parallel()
 	launchers := testLaunchers()
-	launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	launchers.accept(workerToken, testTree, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
 	if state, connected := launchers.state(workerToken, "pod"); connected {
 		t.Fatalf("launcher with no initial state is connected: %+v", state)
 	}
@@ -31,7 +31,7 @@ func TestLauncherExitBeforeStartResultStaysExited(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	launchers := testLaunchers()
-	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	session := launchers.accept(workerToken, testTree, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
@@ -96,8 +96,8 @@ func TestServeLeakCheckWithoutALauncherIsNoLeakCheckRefusal(t *testing.T) {
 func TestStartPreparedForAReplacedLauncherSessionRefuses(t *testing.T) {
 	t.Parallel()
 	launchers := testLaunchers()
-	old := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "old"})
-	replacement := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "replacement"})
+	old := launchers.accept(workerToken, testTree, shimwire.LauncherHello{PodUID: "pod", LauncherID: "old"})
+	replacement := launchers.accept(workerToken, testTree, shimwire.LauncherHello{PodUID: "pod", LauncherID: "replacement"})
 	if replacement == old {
 		t.Fatal("the replacement launcher reused the previous session")
 	}
@@ -130,7 +130,7 @@ func TestStartPreparedForAReplacedLauncherSessionRefuses(t *testing.T) {
 func TestLauncherClosesAnOversizedUnterminatedFrame(t *testing.T) {
 	t.Parallel()
 	launchers := testLaunchers()
-	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	session := launchers.accept(workerToken, testTree, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
 	done := make(chan struct{})
@@ -149,7 +149,7 @@ func TestLauncherClosesAnOversizedUnterminatedFrame(t *testing.T) {
 func TestLauncherFromPreviousPodCannotAnswerForReplacement(t *testing.T) {
 	t.Parallel()
 	launchers := testLaunchers()
-	old := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "old-pod", LauncherID: "old-launcher"})
+	old := launchers.accept(workerToken, testTree, shimwire.LauncherHello{PodUID: "old-pod", LauncherID: "old-launcher"})
 	old.state.Child = &shimwire.LauncherChild{Generation: 7}
 	close(old.ready)
 	if state, connected := launchers.state(workerToken, "new-pod"); connected {
@@ -160,7 +160,7 @@ func TestLauncherFromPreviousPodCannotAnswerForReplacement(t *testing.T) {
 	if got, err := launchers.await(ctx, workerToken, "new-pod"); err == nil || got != nil {
 		t.Fatalf("replacement launch was routed to the old pod: session=%p, err=%v", got, err)
 	}
-	current := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "new-pod", LauncherID: "new-launcher"})
+	current := launchers.accept(workerToken, testTree, shimwire.LauncherHello{PodUID: "new-pod", LauncherID: "new-launcher"})
 	close(current.ready)
 	if got, err := launchers.await(context.Background(), workerToken, "new-pod"); err != nil || got != current {
 		t.Fatalf("replacement launcher not selected: session=%p, err=%v", got, err)
@@ -170,7 +170,7 @@ func TestLauncherFromPreviousPodCannotAnswerForReplacement(t *testing.T) {
 func TestLauncherCommandWriteHonorsItsDeadline(t *testing.T) {
 	t.Parallel()
 	launchers := testLaunchers()
-	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	session := launchers.accept(workerToken, testTree, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
@@ -196,8 +196,8 @@ func TestLauncherCommandWriteHonorsItsDeadline(t *testing.T) {
 func TestAnEarlierLaunchersRestoreReportIsDroppedAndLeavesTheConnection(t *testing.T) {
 	t.Parallel()
 	logs := &bytes.Buffer{}
-	launchers := newLaunchers(testLeakCheck, nil, nil, nil, nil, nil, slog.New(slog.NewTextHandler(logs, nil)))
-	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	launchers := newLaunchers(testLeakCheck, nil, nil, nil, nil, slog.New(slog.NewTextHandler(logs, nil)))
+	session := launchers.accept(workerToken, testTree, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))

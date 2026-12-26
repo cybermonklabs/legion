@@ -84,14 +84,14 @@ func asksRound(id, round string) bool { return updatesRound(&Delivery{ID: id}, r
 
 func updateTaskID(round string) string { return updateTaskPrefix + round + ":" + rand.Text() }
 
-func (h *harness) signalUpdate(head string) {
+func (h *harness) signalUpdate() {
 	h.t.Helper()
-	h.signalUpdateFor(h.claim().UpdateRound, head)
+	h.signalUpdateFor(h.claim().UpdateRound)
 }
 
-func (h *harness) signalUpdateFor(round, head string) {
+func (h *harness) signalUpdateFor(round string) {
 	h.t.Helper()
-	h.must(PodUpdateSignalled{Claim: h.token, Generation: h.generation(), Session: session, Round: round, Head: head})
+	h.must(PodUpdateSignalled{Claim: h.token, Generation: h.generation(), Session: session, Round: round})
 }
 
 func (h *harness) wantRound(want string) Claim {
@@ -373,7 +373,7 @@ func TestPodUpdatePublishUpdateAskMarksOnlyAnAskThatReachedASession(t *testing.T
 		h := updateHarness(t, PodUpdateContract)
 		h.reach(StateReady)
 		h.openUpdate(testRound, testReasons)
-		h.signalUpdate("c0ffee")
+		h.signalUpdate()
 		reached := &askPublisher{delivered: true}
 		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskAnswered {
 			t.Fatalf("the ask to a claim that answered = %v, %v; want UpdateAskAnswered", outcome, err)
@@ -552,7 +552,7 @@ func TestPodUpdateHoldsTheNextTaskUntilTheRoundEnds(t *testing.T) {
 	h := updateHarness(t, PodUpdateContract)
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
-	h.signalUpdate("c0ffee")
+	h.signalUpdate()
 
 	h.must(RequestDeliver{Claim: h.token, Task: "review the pull request"})
 
@@ -570,7 +570,7 @@ func TestPodUpdateHoldsTheNextTaskUntilTheRoundEnds(t *testing.T) {
 	}
 	c := h.wantRound("")
 	if c.UpdateReasons != "" || c.UpdateOpenedAt != nil || c.UpdateTaskedAt != nil ||
-		c.UpdateSignalledAt != nil || c.UpdateHead != "" || c.UpdateToldAt != nil {
+		c.UpdateSignalledAt != nil || c.UpdateToldAt != nil {
 		t.Errorf("claim after the round ended = %+v, want every update field cleared", c)
 	}
 	h.wantCalls("Resume", 0)
@@ -582,7 +582,7 @@ func TestPodUpdateANewRoundSendsTheTaskTheAnsweredRoundHeld(t *testing.T) {
 	h := updateHarness(t, PodUpdateContract)
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
-	h.signalUpdate("c0ffee")
+	h.signalUpdate()
 	h.must(RequestDeliver{Claim: h.token, Task: task})
 	h.wantPrompts(0)
 
@@ -603,7 +603,7 @@ func TestPodUpdateARestartLeavesTheHeldTaskToNoTurnButItsOwn(t *testing.T) {
 	h := updateHarness(t, PodUpdateContract)
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
-	h.signalUpdate("c0ffee")
+	h.signalUpdate()
 	h.must(RequestDeliver{Claim: h.token, Task: task, Generation: 7})
 	h.wantPrompts(0)
 
@@ -670,9 +670,6 @@ func TestUpdateTaskComposesRoundReasonsAndUTCDeadline(t *testing.T) {
 				t.Errorf("the composed %s task contains a formatting error:\n%s", tc.name, tc.text)
 			}
 		})
-	}
-	if strings.ReplaceAll(ordinary, reason, "<reasons>") == strings.ReplaceAll(breaking, breakingReason, "<reasons>") {
-		t.Fatal("ordinary and breaking drifts compose the same task after normalizing their reasons")
 	}
 }
 
@@ -749,24 +746,24 @@ func TestPodUpdateSignalIsFenced(t *testing.T) {
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
 
-	err := h.handle(PodUpdateSignalled{Claim: h.token, Generation: h.generation(), Session: "ses_intruder", Round: testRound, Head: "c0ffee"})
+	err := h.handle(PodUpdateSignalled{Claim: h.token, Generation: h.generation(), Session: "ses_intruder", Round: testRound})
 
 	if !errors.Is(err, claim.SameAgentRefusal) {
 		t.Errorf("ready_for_update as another session returned %v, want the same-agent refusal", err)
 	}
-	if c := h.claim(); c.UpdateSignalledAt != nil || c.UpdateHead != "" {
+	if c := h.claim(); c.UpdateSignalledAt != nil {
 		t.Errorf("claim after the refused signal = %+v, want the round still waiting for its answer", c)
 	}
 
 	h.observe(runtime.Gone)
 	h.wantState(StateLaunching)
 
-	err = h.handle(PodUpdateSignalled{Claim: h.token, Generation: h.generation() - 1, Session: session, Round: testRound, Head: "c0ffee"})
+	err = h.handle(PodUpdateSignalled{Claim: h.token, Generation: h.generation() - 1, Session: session, Round: testRound})
 
 	if !errors.Is(err, claim.StaleGeneration) {
 		t.Errorf("ready_for_update at the superseded generation returned %v, want the stale-generation refusal", err)
 	}
-	if c := h.claim(); c.UpdateSignalledAt != nil || c.UpdateHead != "" {
+	if c := h.claim(); c.UpdateSignalledAt != nil {
 		t.Errorf("claim after the stale signal = %+v, want the round still waiting for its answer", c)
 	}
 }
@@ -782,13 +779,13 @@ func TestPodUpdateAClaimWhoseSessionEndsKeepsItsRoundUntilTheRoundEnds(t *testin
 			h := updateHarness(t, PodUpdateContract)
 			h.reach(StateIdle)
 			h.openUpdate(testRound, testReasons)
-			h.signalUpdate("c0ffee")
+			h.signalUpdate()
 			h.wantRound(testRound)
 
 			end(h)
 
 			h.wantState(StateQueued)
-			if c := h.wantRound(testRound); c.UpdateSignalledAt == nil || c.UpdateHead != "c0ffee" {
+			if c := h.wantRound(testRound); c.UpdateSignalledAt == nil {
 				t.Errorf("the ended claim = %+v, want the round kept with its answer", c)
 			}
 			if stored := h.store.load(h.token); stored.UpdateRound != testRound || stored.UpdateSignalledAt == nil {
@@ -798,11 +795,11 @@ func TestPodUpdateAClaimWhoseSessionEndsKeepsItsRoundUntilTheRoundEnds(t *testin
 			h.must(PodUpdateEnded{Claim: h.token, Round: testRound})
 
 			h.wantState(StateQueued)
-			if c := h.wantRound(""); c.UpdateSignalledAt != nil || c.UpdateHead != "" || c.UpdateOpenedAt != nil ||
+			if c := h.wantRound(""); c.UpdateSignalledAt != nil || c.UpdateOpenedAt != nil ||
 				c.UpdateTaskedAt != nil || c.UpdateReasons != "" {
 				t.Errorf("the claim after the round's end = %+v, want every update field cleared with the round", c)
 			}
-			if stored := h.store.load(h.token); stored.UpdateRound != "" || stored.UpdateSignalledAt != nil || stored.UpdateHead != "" {
+			if stored := h.store.load(h.token); stored.UpdateRound != "" || stored.UpdateSignalledAt != nil {
 				t.Errorf("stored claim = %+v, want the round cleared in the store too", stored)
 			}
 		})
@@ -843,15 +840,15 @@ func TestPodUpdateAnAnswerStandsThroughATurnTheDaemonDidNotPrompt(t *testing.T) 
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
 	h.markAsked(testRound)
-	h.signalUpdate("c0ffee")
+	h.signalUpdate()
 	answered := h.claim().UpdateSignalledAt
 	if answered == nil {
 		t.Fatalf("claim after the answer = %+v, want the answer recorded", h.claim())
 	}
 	stands := func(when string, c Claim) {
 		t.Helper()
-		if c.UpdateSignalledAt == nil || !c.UpdateSignalledAt.Equal(*answered) || c.UpdateHead != "c0ffee" || c.UpdateTaskedAt == nil {
-			t.Fatalf("claim %s = %+v, want the answer of %v, its head and the publish mark standing", when, c, *answered)
+		if c.UpdateSignalledAt == nil || !c.UpdateSignalledAt.Equal(*answered) || c.UpdateTaskedAt == nil {
+			t.Fatalf("claim %s = %+v, want the answer of %v and the publish mark standing", when, c, *answered)
 		}
 	}
 
@@ -874,7 +871,7 @@ func TestPodUpdateATurnTheDaemonDidNotPromptLeavesTheAnsweredClaimsNextTaskHeld(
 	h := updateHarness(t, PodUpdateContract)
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
-	h.signalUpdate("c0ffee")
+	h.signalUpdate()
 	h.must(RequestDeliver{Claim: h.token, Task: task})
 	h.wantPrompts(0)
 
@@ -987,7 +984,7 @@ func TestPodUpdateACurrentRegistrationEndsThePluginRound(t *testing.T) {
 	h.leftAsk(round)
 	h.wantPrompts(sent + 1)
 	h.must(StreamTurnStart{Claim: h.token})
-	h.signalUpdate("c0ffee")
+	h.signalUpdate()
 	h.must(StreamTurnEnd{Claim: h.token})
 	h.must(RequestDeliver{Claim: h.token, Task: "review the pull request"})
 	h.wantPrompts(sent + 1)
@@ -1067,7 +1064,7 @@ func TestAPluginRoundAnEarlierDaemonLeftEndsAndReleasesTheTaskItHeld(t *testing.
 			}
 			h.wantPrompts(sent + 1)
 			h.must(StreamTurnStart{Claim: h.token})
-			h.signalUpdate("c0ffee")
+			h.signalUpdate()
 			h.must(StreamTurnEnd{Claim: h.token})
 			h.must(RequestDeliver{Claim: h.token, Task: next, ID: "outbox:42", Row: 42, Generation: 7})
 			h.wantPrompts(sent + 1)
@@ -1080,7 +1077,7 @@ func TestAPluginRoundAnEarlierDaemonLeftEndsAndReleasesTheTaskItHeld(t *testing.
 
 			c := h.wantRound("")
 			if c.UpdateReasons != "" || c.UpdateOpenedAt != nil || c.UpdateTaskedAt != nil ||
-				c.UpdateSignalledAt != nil || c.UpdateHead != "" {
+				c.UpdateSignalledAt != nil {
 				t.Errorf("the claim after the end = %+v, want every field the round wrote cleared", c)
 			}
 			if stored := h.store.load(h.token); stored.UpdateRound != "" {
@@ -1114,7 +1111,7 @@ func TestPodUpdateEndedOnAClaimInNoRoundDecidesNothing(t *testing.T) {
 	h := updateHarness(t, PodUpdateContract)
 	h.reach(StateIdle)
 	h.openUpdate(testRound, testReasons)
-	h.signalUpdate("c0ffee")
+	h.signalUpdate()
 	h.must(PodUpdateEnded{Claim: h.token, Round: h.claim().UpdateRound})
 	h.wantRound("")
 	writes := len(h.store.history())
@@ -1135,7 +1132,7 @@ func TestPodUpdateAnAnswerForARoundTheClaimIsNotInIsRefused(t *testing.T) {
 	h.openUpdate(testRound, testReasons)
 	writes := len(h.store.history())
 
-	err := h.handle(PodUpdateSignalled{Claim: h.token, Generation: h.generation(), Session: session, Round: other, Head: "c0ffee"})
+	err := h.handle(PodUpdateSignalled{Claim: h.token, Generation: h.generation(), Session: session, Round: other})
 
 	if !errors.Is(err, ErrForeignUpdateRound) {
 		t.Fatalf("the answer for another round returned %v, want the foreign-round refusal", err)
@@ -1145,7 +1142,7 @@ func TestPodUpdateAnAnswerForARoundTheClaimIsNotInIsRefused(t *testing.T) {
 			t.Errorf("the refusal %q names neither the round answered nor the round the claim is in; want both, missing %q", err, name)
 		}
 	}
-	if c := h.claim(); c.UpdateSignalledAt != nil || c.UpdateHead != "" {
+	if c := h.claim(); c.UpdateSignalledAt != nil {
 		t.Errorf("claim after the refused answer = %+v, want the round still waiting for an answer of its own", c)
 	}
 	if got := len(h.store.history()); got != writes {
@@ -1155,12 +1152,12 @@ func TestPodUpdateAnAnswerForARoundTheClaimIsNotInIsRefused(t *testing.T) {
 	h.must(PodUpdateEnded{Claim: h.token, Round: h.claim().UpdateRound})
 	h.wantRound("")
 
-	err = h.handle(PodUpdateSignalled{Claim: h.token, Generation: h.generation(), Session: session, Round: testRound, Head: "c0ffee"})
+	err = h.handle(PodUpdateSignalled{Claim: h.token, Generation: h.generation(), Session: session, Round: testRound})
 
 	if !errors.Is(err, ErrForeignUpdateRound) || !strings.Contains(err.Error(), testRound) {
 		t.Fatalf("the answer to a claim in no round returned %v, want the foreign-round refusal naming %q", err, testRound)
 	}
-	if c := h.claim(); c.UpdateSignalledAt != nil || c.UpdateHead != "" {
+	if c := h.claim(); c.UpdateSignalledAt != nil {
 		t.Errorf("claim after the answer it was asked nothing for = %+v, want nothing of the answer recorded", c)
 	}
 }
@@ -1171,14 +1168,11 @@ func TestPodUpdateAnAnswerForTheClaimsOwnRoundIsRecorded(t *testing.T) {
 	h.reach(StateReady)
 	h.openUpdate(testRound, testReasons)
 
-	h.signalUpdateFor(testRound, "c0ffee")
+	h.signalUpdateFor(testRound)
 
 	c := h.wantRound(testRound)
 	if c.UpdateSignalledAt == nil || !c.UpdateSignalledAt.Equal(epoch) {
 		t.Errorf("UpdateSignalledAt = %v, want the answer's own clock at %v", c.UpdateSignalledAt, epoch)
-	}
-	if c.UpdateHead != "c0ffee" {
-		t.Errorf("UpdateHead = %q, want the head the worker reported", c.UpdateHead)
 	}
 	if stored := h.store.load(h.token); stored.UpdateSignalledAt == nil {
 		t.Errorf("the answer was not persisted: stored claim %+v", stored)
@@ -1213,17 +1207,17 @@ func TestPodUpdateARoundDoesNotTakeTheAnswerOfTheRoundItReplaced(t *testing.T) {
 			h.openUpdate(testRound, testReasons)
 
 			c := h.wantRound(testRound)
-			if c.UpdateSignalledAt != nil || c.UpdateHead != "" {
+			if c.UpdateSignalledAt != nil {
 				t.Fatalf("claim in the second round = %+v, want the first round's fields left behind with it", c)
 			}
 
-			err := h.handle(PodUpdateSignalled{Claim: h.token, Generation: h.generation(), Session: session, Round: first, Head: "c0ffee"})
+			err := h.handle(PodUpdateSignalled{Claim: h.token, Generation: h.generation(), Session: session, Round: first})
 
 			if !errors.Is(err, ErrForeignUpdateRound) || !strings.Contains(err.Error(), first) ||
 				!strings.Contains(err.Error(), testRound) {
 				t.Fatalf("the answer under the first round's words returned %v, want the refusal naming %q and %q", err, first, testRound)
 			}
-			if c := h.claim(); c.UpdateSignalledAt != nil || c.UpdateHead != "" {
+			if c := h.claim(); c.UpdateSignalledAt != nil {
 				t.Fatalf("claim after the refused answer = %+v, want the second round still waiting for an answer of its own", c)
 			}
 
@@ -1238,8 +1232,8 @@ func TestPodUpdateARoundDoesNotTakeTheAnswerOfTheRoundItReplaced(t *testing.T) {
 			if c := h.claim(); c.UpdateTaskedAt != nil {
 				t.Errorf("UpdateTaskedAt = %v, want nil: the sweep has not published the second round's ask yet", c.UpdateTaskedAt)
 			}
-			h.signalUpdateFor(testRound, "c0ffee")
-			if c := h.claim(); c.UpdateSignalledAt == nil || c.UpdateHead != "c0ffee" {
+			h.signalUpdateFor(testRound)
+			if c := h.claim(); c.UpdateSignalledAt == nil {
 				t.Errorf("claim after the second round's own answer = %+v, want that answer recorded", c)
 			}
 		})
@@ -1296,7 +1290,7 @@ func TestPodUpdateARoundThatReplacedThePodTellsItsWorkerNothing(t *testing.T) {
 	h.leftAsk(testRound)
 	h.wantPrompts(1)
 	h.must(StreamTurnStart{Claim: h.token})
-	h.signalUpdate("c0ffee")
+	h.signalUpdate()
 	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.must(PodUpdateEnded{Claim: h.token, Round: h.claim().UpdateRound})
@@ -1338,7 +1332,7 @@ func TestPodUpdateAnUnansweredClaimRelaunchedIntoAnotherPodIsAskedNothingMore(t 
 		t.Errorf("pending = %+v, want no ask of the round in the new pod", p)
 	}
 
-	err := h.handle(PodUpdateSignalled{Claim: h.token, Generation: h.generation(), Session: session, Round: testRound, Head: "c0ffee"})
+	err := h.handle(PodUpdateSignalled{Claim: h.token, Generation: h.generation(), Session: session, Round: testRound})
 
 	if !errors.Is(err, ErrLeftPodRound) {
 		t.Fatalf("the answer from the new pod returned %v, want the refusal of a process in another pod", err)
@@ -1349,7 +1343,7 @@ func TestPodUpdateAnUnansweredClaimRelaunchedIntoAnotherPodIsAskedNothingMore(t 
 	if of := PodRound(testOtherPod); strings.Contains(err.Error(), of) {
 		t.Errorf("refusal = %q, want it to name no round of the pod the claim came up in, %q", err, of)
 	}
-	if c := h.claim(); c.UpdateSignalledAt != nil || c.UpdateHead != "" {
+	if c := h.claim(); c.UpdateSignalledAt != nil {
 		t.Errorf("claim after the refused answer = %+v, want nothing of it recorded", c)
 	}
 }
@@ -1410,7 +1404,7 @@ func TestPodUpdateRecordsTheRoundAClaimLeavesAndWhetherItHadAnswered(t *testing.
 			h.wantPrompts(1)
 			if tc.answers {
 				h.must(StreamTurnStart{Claim: h.token})
-				h.signalUpdate("c0ffee")
+				h.signalUpdate()
 				h.must(StreamTurnEnd{Claim: h.token})
 			}
 
@@ -1477,7 +1471,7 @@ func TestPodUpdateASuspensionKeepsAClaimOutOfTheRoundItLeft(t *testing.T) {
 			c.UpdateLeftRound, c.UpdateSignalledAt != nil)
 	}
 
-	err := h.handle(PodUpdateSignalled{Claim: h.token, Generation: h.generation(), Session: session, Round: testRound, Head: "c0ffee"})
+	err := h.handle(PodUpdateSignalled{Claim: h.token, Generation: h.generation(), Session: session, Round: testRound})
 
 	if !errors.Is(err, ErrLeftPodRound) {
 		t.Fatalf("the late answer after the suspension returned %v, want the refusal of a claim that left the round", err)
@@ -1485,7 +1479,7 @@ func TestPodUpdateASuspensionKeepsAClaimOutOfTheRoundItLeft(t *testing.T) {
 	if !strings.Contains(err.Error(), testRound) {
 		t.Errorf("refusal = %q, want it to name the round %q the answer carried", err, testRound)
 	}
-	if c := h.wantRound(testRound); c.UpdateSignalledAt != nil || c.UpdateHead != "" {
+	if c := h.wantRound(testRound); c.UpdateSignalledAt != nil {
 		t.Errorf("the claim after the refused answer = %+v, want nothing of that answer recorded", c)
 	}
 }
@@ -1509,9 +1503,9 @@ func TestPodUpdateTheRoundsEndClearsTheRoundTheClaimLeft(t *testing.T) {
 	}
 
 	h.openUpdate(PodRound(testOtherPod), testReasons)
-	h.signalUpdate("c0ffee")
+	h.signalUpdate()
 
-	if c := h.wantRound(PodRound(testOtherPod)); c.UpdateSignalledAt == nil || c.UpdateHead != "c0ffee" {
+	if c := h.wantRound(PodRound(testOtherPod)); c.UpdateSignalledAt == nil {
 		t.Fatalf("the claim in the round of its own pod = %+v, want its answer counted", c)
 	}
 }
@@ -1635,7 +1629,7 @@ func TestPodUpdateAnOpenRoundHoldsATaskOnlyFromAWorkerThatAnsweredIt(t *testing.
 			h.wantPrompts(1)
 			h.must(StreamTurnStart{Claim: h.token})
 			if tc.answers {
-				h.signalUpdate("c0ffee")
+				h.signalUpdate()
 			}
 			h.must(StreamTurnEnd{Claim: h.token})
 			h.must(RequestDeliver{Claim: h.token, Task: task, Generation: 7})

@@ -58,9 +58,6 @@ const workspaceReleaseConfirmationContract = 20261207043452
 func init() {
 	registerEntry(contractEntry{
 		id: workspaceReleaseConfirmationContract, slug: "workspace-release-confirmation",
-		bands: []stateNarrowing{
-			{contract: workspaceReleaseConfirmationContract, issue: withoutPodReleaseRecords, dropped: "the issues' podReleaseRecords"},
-		},
 		answers: []Answer{
 			{ID: AnswerPodReleaseRecords, Routes: []string{"POST /legion/v1/issues/pod-release-confirmation"}, Since: workspaceReleaseConfirmationContract},
 		},
@@ -69,9 +66,3 @@ func init() {
 }
 
 const AnswerPodReleaseRecords AnswerID = "pod-release-records"
-
-func withoutPodReleaseRecords(issue Issue) (Issue, bool) {
-	moved := issue.PodReleaseRecords != nil
-	issue.PodReleaseRecords = nil
-	return issue, moved
-}

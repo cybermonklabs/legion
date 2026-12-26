@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 var populatedReadAt = time.Date(2126, 9, 22, 9, 18, 0, 0, time.UTC)
@@ -412,8 +411,7 @@ func populatedClaims(s *seeding, rows populatedRows) {
 			UpdateRound: round, UpdateReasons: podUpdateReasons, UpdateTaskedAt: &tasked},
 		{Token: planner208, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RolePlanner, Generation: 3,
 			State: supervise.StateQueued, Session: "ses_planner_208", PluginContract: api.ServingFloor,
-			UpdateRound: round, UpdateReasons: podUpdateReasons, UpdateTaskedAt: &tasked, UpdateSignalledAt: new(at(22, 9, 6, 30)),
-			UpdateHead: "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"},
+			UpdateRound: round, UpdateReasons: podUpdateReasons, UpdateTaskedAt: &tasked, UpdateSignalledAt: new(at(22, 9, 6, 30))},
 		{Token: implementer208, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 3,
 			State: supervise.StateWorking, Session: "ses_implementer_208", Locator: implementerLocator, PluginContract: api.ServingFloor,
 			ServingGeneration: 3, GivenEntry: 4, LaunchProfile: "rebuilt", UpdateRound: round, UpdateReasons: podUpdateReasons, UpdateTaskedAt: &tasked,
@@ -594,7 +592,6 @@ func seedPopulatedRecord(s *seeding) (composition, populatedRows) {
 	c := populatedDeployment(s)
 	c.armed = true
 	populatedIntake(s)
-	populatedPodHolds(s)
 	s.in("the flow run record", func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `insert into flow_boots (project, first_boot_at) values ($1,$2)`, c.cfg.Project, at(22, 8, 0, 0)); err != nil {
 			return err
@@ -635,14 +632,6 @@ func seedPopulatedRecord(s *seeding) (composition, populatedRows) {
 func seedPopulated(s *seeding) composition {
 	c, _ := seedPopulatedRecord(s)
 	return c
-}
-
-func populatedPodHolds(s *seeding) {
-	for _, pass := range []time.Time{at(21, 22, 4, 0), at(22, 9, 17, 0)} {
-		s.must("a pass of the idle rule over LEGION-219's pod", s.st.RecordPodHold(s.ctx, store.PodHold{
-			Project: "legion", Issue: "LEGION-219", Reason: workflow.IdleHoldBackgroundWork.String(), Detail: "async-job", At: pass,
-		}))
-	}
 }
 
 func populatedIntake(s *seeding) {

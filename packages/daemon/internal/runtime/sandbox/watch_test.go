@@ -157,7 +157,7 @@ func TestALaunchersReportOfAnExitIsObservedWhenItArrives(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, []k8sruntime.Object{runningSandbox(t, workerToken, claim.RoleTester), runningPod(workerToken, recorded, claim.RoleTester)},
 		withoutController())
-	session := g.r.launchers.accept(workerToken, launcherIssue(workerToken), g.keptSince(workerToken),
+	session := g.r.launchers.accept(workerToken, launcherIssue(workerToken),
 		shimwire.LauncherHello{LauncherID: "test-" + string(workerToken), PodUID: recorded})
 	launcher, _ := serveLauncherPipe(t, session)
 	running := shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 1, PID: 42}}

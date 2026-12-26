@@ -70,15 +70,3 @@ func (r *outbox) parkedWait(turn time.Time, text string) error {
 	}
 	return wait.Routine(wait.Until(at, text))
 }
-
-func (r *outbox) forgetIssuePods(ctx context.Context, issue string) {
-	if r.trees == nil {
-		return
-	}
-	if err := r.trees.ForgetIdleDecline(ctx, r.project, issue); err != nil {
-		r.log.Warn("outbox: could not forget the declined release of a finished issue's pod", "issue", issue, "error", err)
-	}
-	if err := r.trees.DeleteIssuePodDisks(ctx, issue); err != nil {
-		r.log.Warn("outbox: could not delete the record of the disks of the pods of a finished issue", "issue", issue, "error", err)
-	}
-}

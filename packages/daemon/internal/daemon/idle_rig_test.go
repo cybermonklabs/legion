@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -101,8 +100,6 @@ type idleRigIssue struct {
 
 type idleRigOptions struct {
 	holdAPIPort              bool
-	idleTick                 time.Duration
-	storeTracer              pgx.QueryTracer
 	orphanSweep              time.Duration
 	entrySweep               time.Duration
 	outboxSweep              time.Duration
@@ -110,6 +107,7 @@ type idleRigOptions struct {
 	noWakeJitter             bool
 	wakePaceClock            supervise.Clock
 	releaseTiming            projectReleaseTiming
+	holdOutbox               func(record.OutboxRow) bool
 	parallelStarts           bool
 	projectSecretsOnWrite    bool
 	seededLaunchersOnly      bool
@@ -226,24 +224,6 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 	}
 	if options.workspaces {
 		rig.work = newIdleRigWorkspaces(t, keys)
-		rig.agents.setWorkspaces(func(pod string) (idleRigWorkspaceAnswer, bool) {
-			for _, seeded := range rig.issues {
-				if seeded.key == pod {
-					pod = seeded.pod
-				}
-			}
-			live, ok := rig.work.running(pod)
-			if !ok {
-				return idleRigWorkspaceAnswer{}, false
-			}
-			issue := ""
-			for _, seeded := range rig.issues {
-				if seeded.pod == pod {
-					issue = seeded.key
-				}
-			}
-			return idleRigWorkspaceAnswer{Dir: live.dir, Issue: issue, Env: rig.work.env()}, true
-		})
 	}
 	rig.kube.prefix = "a-"
 	rig.serveCluster(rig.kube)
@@ -267,7 +247,6 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 		if child {
 			tree = rig.issue(parent).key
 		}
-		rig.pods.addIssueWorkspace(keys[i])
 		rig.issues = append(rig.issues, rig.seed(seed, keys[i], i, tree))
 	}
 	if options.controllerPlan != nil {
@@ -434,7 +413,7 @@ func (r *idleWakeRig) podReady(cluster *issueSandboxAPI, pod, uid string, roles 
 			return ready(ctx)
 		}
 	}
-	r.pods.podReady(cluster.prefix, pod, uid, key, wanted, prepare, func(role, dir string, _ *idleRigPodProcesses) { r.agents.setPrivate(key, role, dir) })
+	r.pods.podReady(cluster.prefix, pod, uid, wanted, prepare, func(role, dir string, _ *idleRigPodProcesses) { r.agents.setPrivate(key, role, dir) })
 }
 
 func (r *idleWakeRig) podGone(cluster *issueSandboxAPI, pod string) {
@@ -573,7 +552,7 @@ func (r *idleWakeRig) boot() {
 	logger := slog.New(slog.NewJSONHandler(io.MultiWriter(r.logs, r.logFile()), &slog.HandlerOptions{Level: slog.LevelDebug}))
 	o := overrides{
 		listen: heldSocketListen(r.apiSocket, r.cfg.Port), streamListen: heldSocketListen(r.streamSocket, r.cfg.WorkerStreamPort), runtime: r.newRuntime,
-		clock: r.clock, idleTick: idleRigTick, orphanSweep: r.options.orphanSweep,
+		clock: r.clock, orphanSweep: r.options.orphanSweep,
 		entrySweep: r.options.entrySweep, outboxSweep: idleRigOutboxSweep,
 		workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: r.github(), owedRest: testOwedPassRest,
 		podStartClock: supervise.RealClock{},
@@ -581,11 +560,8 @@ func (r *idleWakeRig) boot() {
 		noWakeJitter:  r.options.noWakeJitter,
 		wakePaceClock: r.options.wakePaceClock,
 		releaseTiming: r.options.releaseTiming,
+		holdOutbox:    r.options.holdOutbox,
 	}
-	if r.options.idleTick > 0 {
-		o.idleTick = r.options.idleTick
-	}
-	o.storeTracer = r.options.storeTracer
 	if r.options.outboxSweep > 0 {
 		o.outboxSweep = r.options.outboxSweep
 	}
@@ -770,7 +746,7 @@ func (r *idleWakeRig) restart() {
 	r.boot()
 }
 
-func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source, roleApps appauth.RoleApps,
+func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, roleApps appauth.RoleApps,
 	_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 	held func() bool,
 ) (legionruntime.Runtime, error) {
@@ -783,7 +759,7 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 		return nil, fmt.Errorf("sandboxOptions: %w", err)
 	}
 	tools := r.toolsDir()
-	opts.Conns, opts.StreamURL, opts.Store, opts.RoleApps, opts.ProjectReleaseHolds = listener, address, st, roleApps, held
+	opts.StreamURL, opts.Store, opts.RoleApps, opts.ProjectReleaseHolds = address, st, roleApps, held
 	opts.Tokens = idleRigTokens{}
 	opts.GitHubBundles = appauth.GitHubBundles(idleRigBundleTokens{}, func(repo ghrepo.Repository) bool { return strings.EqualFold(repo.String(), liveRepo) },
 		ghrepo.Renames{}, nil, nil, opts.RoleApps, opts.Log)
@@ -820,7 +796,6 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 		return nil, fmt.Errorf("sandbox.New: %w", err)
 	}
 	listener.SetLauncherResolver(rt.LauncherResolver())
-	_ = tokens
 	if r.options.wrapRuntime != nil {
 		return r.options.wrapRuntime(rt), nil
 	}
@@ -1120,56 +1095,4 @@ func releaseLogLines(logs *syncBuffer, message string) []string {
 		}
 	}
 	return found
-}
-
-type idlePassRig struct {
-	*idleWakeRig
-	passes *idleRigPassCount
-}
-
-func newIdlePassRig(t *testing.T, tick time.Duration, options idleRigOptions, plans map[string]idleRigPlan, issues ...string) *idlePassRig {
-	t.Helper()
-	passes := &idleRigPassCount{}
-	options.idleTick, options.storeTracer = tick, passes
-	return &idlePassRig{idleWakeRig: newIdleWakeRigWith(t, options, plans, issues...), passes: passes}
-}
-
-type idleRigPassCount struct {
-	idle, wake, waitReads atomic.Int64
-}
-
-func (p *idleRigPassCount) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
-	switch {
-	case strings.Contains(q.SQL, "where i.project = $1 and i.key <> i.tree"):
-		p.idle.Add(1)
-	case strings.Contains(q.SQL, "from pod_wake_backstops where project = $1 and not fired and due_at <= $2"):
-		p.wake.Add(1)
-	case strings.Contains(q.SQL, "select key from issues where key = any($1) and released_for_wait_at is not null"):
-		p.waitReads.Add(1)
-	}
-	return ctx
-}
-
-func (*idleRigPassCount) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (r *idlePassRig) settle(what string, passes int64, counts []*atomic.Int64, check func()) {
-	r.t.Helper()
-	from := make([]int64, len(counts))
-	for i, count := range counts {
-		from[i] = count.Load()
-	}
-	observeUntil := time.Now().Add(time.Duration(passes) * r.options.idleTick)
-	idleRigEventually(r.t, what, func() bool {
-		check()
-		if time.Now().Before(observeUntil) {
-			return false
-		}
-		for i, count := range counts {
-			if count.Load() <= from[i]+passes {
-				return false
-			}
-		}
-		return true
-	})
-	check()
 }

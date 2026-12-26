@@ -258,18 +258,6 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 		})
 	})
 
-	t.Run("the pod tick", func(t *testing.T) {
-		rig := newLeftPodRig(t, true)
-		rig.w.releaseMark = releasedMark(t)
-		if queued := rig.queuedBy(t, func() { rig.w.idlePass(context.Background()) }); len(queued) != 0 {
-			t.Fatalf("the tick queued %v while the release holds, want nothing", queued)
-		}
-		rig.w.releaseMark.unmark()
-		if queued := rig.queuedBy(t, func() { rig.w.idlePass(context.Background()) }); !slices.Equal(queued, []string{"issue_bundle"}) {
-			t.Fatalf("the tick with the mark clear queued %v, want the left pod's close: its workspace check", queued)
-		}
-	})
-
 	t.Run("the controller keeper", func(t *testing.T) {
 		sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 		keeper := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 0, quietLogger())
@@ -298,7 +286,6 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 // None sends work directly to a role. The time of a
 func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T) {
 	t.Parallel()
-	const ownRound = "release:7"
 	type row struct {
 		name    string
 		payload record.OutboxPayload
@@ -320,7 +307,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 			{"the retirement of an ended look's task", record.SuperviseRequest{Op: "retire_look"}, false},
 		},
 		record.OutboxKindUpdateAsk: {
-			{"the release's own ask", record.UpdateAsk{Round: ownRound}, false},
+			{"an ask an older daemon's release queued", record.UpdateAsk{Round: "release:7"}, true},
 			{"a pod update round's ask", record.UpdateAsk{Round: "update:3"}, true},
 			{"the ask of the round the controller's pod update opened", record.UpdateAsk{Round: "pod:0f1e2d3c"}, true},
 		},
@@ -348,7 +335,6 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindCheckLook:         {{"a check's look", record.CheckLook{}, true}},
 		record.OutboxKindCheckBound:        {{"a check's bound", record.CheckBound{}, true}},
 		record.OutboxKindWaitDue:           {{"the time of a worker's declared wait", record.WaitDue{}, true}},
-		record.OutboxKindIssueBundle:       {{"a left pod close's workspace check", record.IssueWorkspaceCheck{}, true}},
 		record.OutboxKindDispatchStatus:    {{"a status write", record.StatusWrite{}, false}},
 		record.OutboxKindDispatchMessage:   {{"a message post", record.MessagePost{}, false}},
 		record.OutboxKindClaimRelease: {
@@ -379,6 +365,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindStateChange:              {{"a state change's event", record.StateChange{}, false}},
 		record.OutboxKindStateAdmission:           {{"an admission block's event", record.StateAdmission{}, false}},
 		record.OutboxKindStateBoot:                {{"a boot's event", record.StateBoot{}, false}},
+		"release_completed":                       {{"a completed release's notification", record.ReleaseCompleted{}, false}},
 		record.OutboxKindWorkerEvent:              {{"a worker event publish that starts no role", record.WorkerEvent{}, false}},
 		record.OutboxKindRetroBound:               {{"the bound of a retro after a close", record.RetroBound{Generation: 1}, false}},
 		record.OutboxKindCoreOutage:               {{"the open or close of the project's outage issue", record.CoreOutage{}, false}},
@@ -398,7 +385,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 					if tc.payload.OutboxKind() != kind {
 						t.Fatalf("the case's payload is of kind %q, want %q", tc.payload.OutboxKind(), kind)
 					}
-					if got := record.HeldByProjectRelease(tc.payload, ownRound); got != tc.held {
+					if got := record.HeldByProjectRelease(tc.payload); got != tc.held {
 						t.Fatalf("held = %t, want %t", got, tc.held)
 					}
 				})
@@ -416,29 +403,6 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 			t.Errorf("the row %q carries the supervise op %q, which no supervise row may carry", tc.name, op)
 		}
 	}
-	t.Run("every ask while the release's record has not committed", func(t *testing.T) {
-		if !record.HeldByProjectRelease(record.UpdateAsk{Round: ownRound}, "") {
-			t.Fatal("an ask was let through before the release's record named its round")
-		}
-	})
-	t.Run("the mark names the release's own round once its record commits", func(t *testing.T) {
-		release := releasedMark(t)
-		if round := release.askRound(); round != "" {
-			t.Fatalf("the round before the record = %q, want none", round)
-		}
-		release.recorded(releaseAskHook{id: 7})
-		if round := release.askRound(); round != ownRound {
-			t.Fatalf("the round once release 7 is recorded = %q, want %q", round, ownRound)
-		}
-		release.finish()
-		if ask, own := release.askRound(), release.ownRound(); ask != "" || own != ownRound || !release.held() {
-			t.Fatalf("once release 7 finished the ask round is %q and its own %q, held %t; want none, %q and the mark held",
-				ask, own, release.held(), ownRound)
-		}
-		if record.HeldByProjectRelease(record.UpdateAsk{Round: ownRound}, release.ownRound()) {
-			t.Fatal("an ask of the finished release is held, want it run to meet the claim-round read")
-		}
-	})
 }
 
 func outboxRowState(t *testing.T, pool *store.Pool, issue string) (attempts int, lastError string, present bool) {
@@ -461,7 +425,7 @@ func runDue(t *testing.T, runner *outbox, now time.Time) int {
 	return len(rows)
 }
 
-func TestProjectReleaseHoldsADeliveryAndANoticeUntilTheNextBoot(t *testing.T) {
+func TestProjectReleaseHoldsADeliveryAndANoticeWhileActive(t *testing.T) {
 	t.Parallel()
 	t.Run("a delivery", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
@@ -486,20 +450,20 @@ func TestProjectReleaseHoldsADeliveryAndANoticeUntilTheNextBoot(t *testing.T) {
 		enqueueOutbox(t, pool, records, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleTester,
 			Generation: 1, Phase: phase.Testing, Task: "Carry on testing."}, time.Now()))
 
-		if ran := runDue(t, released, time.Now().UTC()); ran != 1 {
-			t.Fatalf("rows run while released = %d, want the start", ran)
+		if ran := runDue(t, released, time.Now().UTC()); ran != 0 {
+			t.Fatalf("rows run while released = %d, want none", ran)
 		}
 		if got := machine.Claim(); got.State != supervise.StateQueued || len(rt.CallsOf("Resume")) != 0 || got.Pending != nil {
 			t.Fatalf("while released the tester is %s with %d resumes, holding %+v; want it queued, unresumed, given nothing",
 				got.State, len(rt.CallsOf("Resume")), got.Pending)
 		}
-		if attempts, lastError, present := outboxRowState(t, pool, root.Key); !present || attempts != 0 || !strings.Contains(lastError, api.ProjectReleaseHeldSentence) {
+		if attempts, lastError, present := outboxRowState(t, pool, root.Key); !present || attempts != 0 || lastError != "" {
 			t.Fatalf("the start row is present=%t after %d attempts with %q, want it waiting in the outbox on the release with no attempt counted", present, attempts, lastError)
 		}
 
-		later := func() time.Time { return time.Now().Add(time.Hour) }
-		if ran := runDue(t, runner(&projectRelease{}, later), later().UTC()); ran != 1 {
-			t.Fatalf("rows run by the next process = %d, want the start", ran)
+		released.release.unmark()
+		if ran := runDue(t, released, time.Now().UTC()); ran != 1 {
+			t.Fatalf("rows run after the release = %d, want the start", ran)
 		}
 		machine.Wait()
 		if got := machine.Claim(); len(rt.CallsOf("Resume")) != 1 || got.Pending == nil || got.Pending.Task != "Carry on testing." {
@@ -529,12 +493,12 @@ func TestProjectReleaseHoldsADeliveryAndANoticeUntilTheNextBoot(t *testing.T) {
 		if topics := publisher.topics(); len(topics) != 0 {
 			t.Fatalf("the notice was published to %v while released, want nowhere", topics)
 		}
-		if _, lastError, present := outboxRowState(t, pool, "LEGION-2"); !present || !strings.Contains(lastError, api.ProjectReleaseHeldSentence) {
+		if _, lastError, present := outboxRowState(t, pool, "LEGION-2"); !present || lastError != "" {
 			t.Fatalf("the notice row is present=%t with %q, want it waiting in the outbox on the release", present, lastError)
 		}
 
-		later := func() time.Time { return time.Now().Add(time.Hour) }
-		runDue(t, runner(&projectRelease{}, later), later().UTC())
+		released.release.unmark()
+		runDue(t, released, time.Now().UTC())
 		if topics := publisher.topics(); len(topics) != 1 {
 			t.Fatalf("the next process published the notice to %v, want one topic", topics)
 		}

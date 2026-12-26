@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const (
@@ -37,34 +36,6 @@ func secondsInterval(d time.Duration) string {
 func RetroWakeHoldsSQL(root, now string) string {
 	return `exists (select 1 from run_retros rw where rw.tree = ` + root + ` and rw.opened_at is not null
 		and (rw.ended_at is null or rw.ended_at >= ` + now + ` - ` + string(retroWakeInterval) + `))`
-}
-
-type IdleClaim struct {
-	Token              claim.Token
-	Role               claim.Role
-	State              supervise.ClaimState
-	HasProcess         bool
-	LastStartRow       int64
-	LastTurnAt         time.Time
-	LastTurnStart      time.Time
-	ActivityAt         time.Time
-	ActivityBackground bool
-	ActivityKinds      []string
-}
-
-func (c IdleClaim) Live() bool {
-	switch c.State {
-	case supervise.StateQueued, supervise.StateFailed:
-		return false
-	}
-	return true
-}
-
-type IdleRoot struct {
-	Phase       phase.Phase
-	Status      string
-	Generation  uint64
-	LingerUntil *time.Time
 }
 
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
@@ -224,47 +195,12 @@ type StepStanding struct {
 	Running  []RunningRow
 }
 
-type IdleView struct {
-	Issue   string
-	Project string
-	Tree    string
-	Found   bool
-	StepStanding
-	Status               string
-	Generation           uint64
-	LingerUntil          *time.Time
-	Root                 IdleRoot
-	Claims               []IdleClaim
-	Waiting              bool
-	RoleStopQueued       bool
-	IssueSuspendQueued   bool
-	CheckLookOpen        bool
-	WorkspaceCheckQueued bool
-	Declined             IdleDecline
-	PodUID               string
-	KeptVolume           bool
-	Paused               bool
-	Holding              bool
-	RetroHolds           bool
-	CheckOpen            bool
-}
-
-func (v IdleView) IsRoot() bool { return v.Issue == v.Tree }
-
 type Standing struct {
 	Phase      phase.Phase
 	Status     string
 	Lingers    bool
 	RetroHolds bool
 	CheckOpen  bool
-}
-
-func (v IdleView) Standing() Standing {
-	return Standing{Phase: v.Phase, Status: v.Status, Lingers: v.LingerUntil != nil, RetroHolds: v.RetroHolds, CheckOpen: v.CheckOpen}
-}
-
-func (v IdleView) RootStanding() Standing {
-	return Standing{Phase: v.Root.Phase, Status: v.Root.Status, Lingers: v.Root.LingerUntil != nil}
 }
 
 func (s Standing) InWorkflow(outOfWorkflow func(status string) bool) bool {
@@ -278,101 +214,4 @@ func InWorkflowNotLingering(issue, root Standing, outOfWorkflow func(status stri
 
 func (s Standing) live(outOfWorkflow func(status string) bool) bool {
 	return s.InWorkflow(outOfWorkflow) && !s.Lingers
-}
-
-func (v IdleView) NewestTurnStart() time.Time {
-	var newest time.Time
-	for _, c := range v.Claims {
-		if c.LastTurnStart.After(newest) {
-			newest = c.LastTurnStart
-		}
-	}
-	return newest
-}
-
-const (
-	DeclineUnpushedWork      = "unpushed_work"
-	DeclineWorkspaceUnread   = "workspace_unread"
-	DeclineWorkspaceNoReader = "workspace_no_reader"
-)
-
-const DeclineUnreadRetry = time.Hour
-
-type ReleaseConfirmation struct {
-	ID         int64
-	PodUID     string
-	StartedRow int64
-	TurnStart  time.Time
-}
-
-func (c ReleaseConfirmation) Holds(pod string, claims []IdleClaim) bool {
-	if c.ID == 0 || c.PodUID == "" || c.PodUID != pod {
-		return false
-	}
-	for _, held := range claims {
-		if held.LastStartRow > c.StartedRow || held.LastTurnStart.After(c.TurnStart) {
-			return false
-		}
-	}
-	return true
-}
-
-type IdleDecline struct {
-	At           time.Time
-	CheckedAt    time.Time
-	Reason       string
-	StartedRow   int64
-	PodUID       string
-	Work         bool
-	Confirmation ReleaseConfirmation
-}
-
-func (d IdleDecline) Stands(v IdleView, now time.Time) bool {
-	if d.At.IsZero() || d.podMoved(v) || d.RetryDue(now) || d.Confirmed(v) {
-		return false
-	}
-	for _, c := range v.Claims {
-		if d.StartedSince(c.LastStartRow) || c.Live() && d.TurnedSince(c.LastTurnStart) {
-			return false
-		}
-	}
-	return true
-}
-
-func (d IdleDecline) HoldsUnpushedWork(v IdleView) bool {
-	if d.At.IsZero() || !(d.Work || d.Reason == DeclineUnpushedWork) || d.podMoved(v) {
-		return false
-	}
-	for _, c := range v.Claims {
-		if d.StartedSince(c.LastStartRow) || d.TurnedSince(c.LastTurnStart) {
-			return false
-		}
-	}
-	return true
-}
-
-func (d IdleDecline) StartedSince(startRow int64) bool { return startRow > d.StartedRow }
-
-func (d IdleDecline) TurnedSince(turnStart time.Time) bool { return turnStart.After(d.Checked()) }
-
-func (d IdleDecline) CheckedSince(at time.Time) bool { return !d.Checked().Before(at) }
-
-func (d IdleDecline) RetryDue(now time.Time) bool {
-	return d.Reason == DeclineWorkspaceUnread && !now.Before(d.Checked().Add(DeclineUnreadRetry))
-}
-
-func (d IdleDecline) Confirmed(v IdleView) bool {
-	return d.Reason == DeclineWorkspaceNoReader && !d.Work && d.PodUID != "" && v.PodUID == d.PodUID &&
-		d.Confirmation.Holds(d.PodUID, v.Claims)
-}
-
-func (d IdleDecline) podMoved(v IdleView) bool {
-	return d.PodUID != "" && v.PodUID != "" && d.PodUID != v.PodUID
-}
-
-func (d IdleDecline) Checked() time.Time {
-	if d.CheckedAt.Before(d.At) {
-		return d.At
-	}
-	return d.CheckedAt
 }

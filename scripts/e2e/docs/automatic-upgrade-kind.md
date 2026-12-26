@@ -1,79 +1,86 @@
 # automatic-upgrade-kind.sh
 
-- `automatic-upgrade-kind.sh`
+This proof boots the Legion daemon and real workers on a private Kubernetes in Docker (kind) cluster with Agent Sandbox and gVisor.
+The daemon starts on a worker image made from a published one and this checkout's plugins, and restarts configured with a second digest made by adding a label to the first image.
+The driver verifies the image change itself, without changing resources or adding a role slot.
 
-  on a throwaway kind cluster with Agent Sandbox v1.0.3 and gVisor, the whole daemon keeps and resumes a task through an ordinary upgrade of the daemon and its worker image and through two update rounds it opens itself, with no controller:
-  the image change drains: no round opens and no pod is released for idle time, so the implementer stays in its session in its pod of the old image with its unpushed work;
-  a round over a slot the pod lacks keeps the pod while the work is not on origin and ends with no replacement, and after the push a second round replaces the pod by one of the new image in the middle of the push's turn and the implementer resumes that turn's task in its session with the work;
-  a person's open question on the task stays open throughout, and each of four negative controls fails at its own step
+## Cases
+
+- Published, dirty and unpushed run against separate issue pods.
+  The driver records the checkout and origin commit IDs and confirms the expected working-copy state before each update.
+  An operator obtains a controller grant and explicitly requests an update for that pod.
+  The worker answers the actual round and the driver watches the old pod disappear and the new image start.
+
+- Ordinary image drift runs without a replacement request.
+  The daemon reads the real runtime's image-only drift and keeps the quiet pod.
+
+- Stale target recreates the real Pod with a new Kubernetes identity, under the same Sandbox owner, after the old identity reaches the replacement call.
+  The old request must not delete the new pod.
+
+- An active turn and an asynchronous writer are separate cases.
+  Each reaches a worker answer before the observation window.
+  The writer starts in the answering turn, after the answer, under the pod's shared `/legion/scratch/tmp`.
+  Oh My Pi's plugin reports background work when what it reads of its jobs changes and at the end of a run, and a run that waits on its job has not ended, so only a job that starts after the answering turn began is reported after that turn.
+  The driver then needs two sweeps that hold the round on that reported writer, not on a missing report.
+  The turn remains open or the writer keeps writing until the driver clears that activity.
+  Then the pod must be replaced.
+
+- The dirty case also closes a dirty child through its Dispatch close event and previews and releases the root through `legion project release`.
+  The preview preserves the pod, processes and claim without publishing or recording a release.
+  The release asks the role nothing and sends no push request; it stops the role and deletes the pod.
+
+The driver observes worker-stream requests, Kubernetes operations and Dispatch asks and notices.
+It also reads the actual pod identity, Sandbox ownership and the new image from Kubernetes.
+The fixture's own `kubectl exec` uses a separate client.
+The model stand-in attributes each turn by the role topic its worker addressing names as the role's own.
+The project's controller gets no such addressing, so the final check fails on a controller launch and on every turn whose prompt names no own role topic.
+
+## Run the proof
+
+Use an x86-64 Linux runner with Docker, Go, Git, Bun, OpenSSL, `jq`, `kubectl`, `curl`, `zstd`, GNU tar with `--zstd`, `awk`, `sha256sum` and `sha512sum`.
+The driver starts private PostgreSQL and NATS services, a model stand-in, a repository server and a [test secrets broker](./lib/kind-broker.md#libkind-brokersh).
+It requires no production credentials.
+
+The script builds the daemon and command from the recorded checkout.
+It starts from a pinned published worker image that still answers the retired launcher read, so the helper control can run a real read.
+It replaces that image's `/opt/legion/pi-legion` and `/opt/legion/claude-envoy` with the plugins packed from the checkout, so they speak the daemon's contract, and loads the result into the cluster without a registry.
+The replacement image adds only a label to that first image.
+`LEGION_E2E_IMAGE` overrides the pinned worker digest.
+The Claude Envoy build needs the Bun of `.bun-version`: the script runs `bun` from `PATH` when it is that version, and otherwise mise's `bun@<pin>`.
+The script removes both local images when the run ends.
+The daemon runs in a container on the kind network, outside the cluster, and reads a repository cache's health at its pod's address.
+A Docker host does not route the cluster's pod range, so once the cluster is up the script routes it through the kind node where the host has no route for it ([`kind_sandbox_route_pods`](./lib/kind-sandbox.md#libkind-sandboxsh)), and the teardown removes only that route.
+Without it the read times out and the update round waits for the cache until its case gives up.
 
 ```sh
-bash scripts/e2e/automatic-upgrade-kind.sh                       # the proof, then each control -> "automatic upgrade kind e2e (...): PASS in <n>s", exit 0
-bash scripts/e2e/automatic-upgrade-kind.sh --positive            # the proof alone
-bash scripts/e2e/automatic-upgrade-kind.sh --control discard-work  # one control alone, which passes where the driver fails at its step
+bash scripts/e2e/automatic-upgrade-kind.sh
+bash scripts/e2e/automatic-upgrade-kind.sh --positive
+bash scripts/e2e/automatic-upgrade-kind.sh --case ordinary
+bash scripts/e2e/automatic-upgrade-kind.sh --control replacement-stale-uid
 ```
 
-The live proof that an ordinary automatic upgrade keeps a task's work, its session and its open person request, and resumes the task, with no controller.
-The driver is `packages/daemon/internal/daemon/automatic_upgrade_live_test.go` (`-tags e2e`), with its world in `automatic_upgrade_world_live_test.go` and the `legion.yaml` of each boot in `automatic_upgrade_config_test.go`.
-It runs on a throwaway kind cluster with Agent Sandbox v1.0.3 and gVisor from [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh), `legion-upgrade-<pid>`, as [`role-profile-kind.sh`](./role-profile-kind.md#role-profile-kindsh) does.
-The whole daemon boots its own Sandbox runtime and runs one task of a scratch project: one root in implementing, whose implementer runs on Oh My Pi in an issue pod.
-The seed stores version 1 of the owner's plan before `startRoles` starts the worker: task `a`, running its `implementer` step, and task `b`, which needs `a` and so is the one task that merges, waiting with a `reviewer` step.
-Task `a` takes its branch as a task's first start gives it (`record.Store.AssignTaskBranch`): the issue's own branch, which the pull request is on and every push of the run goes to.
-The project's controller is the operator's (`controller: operator`), and the run starts none, so no controller can agree a minute or forward an approval.
+With no arguments, the script runs the independent faults before the unchanged daemon.
+`--case` runs one unchanged fixture; `--positive` runs them all.
+`--control` applies a single production patch in a private copy of the recorded source.
+Failure to build, provision a fixture, or observe the named operation does not prove a control.
 
-The script builds a static listener and `fixturebuckets` in the driver's binary directory and passes that directory through `LEGION_E2E_PREBUILT_ENVOY`.
-The shared fixture provisions each run's own NATS through the same server's loopback address and port before starting the listener.
+| Control | Defect the driver rejects |
+| :--- | :--- |
+| `replacement-read-logs-only` | The replacement runs a checkout probe and discards the result except for a log.
+The pod replacement completes but its trace fails. |
+| `replacement-helper-read-logs-only` | The replacement makes a real read through the old launcher.
+The pod replacement completes but the worker-stream trace fails. |
+| `replacement-dirty-old-hold` | The clean, published fixture still replaces.
+The dirty fixture is actually read and held. |
+| `replacement-stale-uid` | The final runtime check accepts the newer pod as the old request's target. |
+| `replacement-ignore-active-turn` | The acknowledged update removes the pod while the turn is still open. |
+| `replacement-ignore-background-writer` | The acknowledged update removes the pod with a running writer and no active turn. |
+| `replacement-treat-nonbreaking-drift-as-due` | Ordinary image-only drift makes the quiet pod turn over without an explicit update request. |
+| `close-guard` | The issue suspension that a child's close queues waits for a confirmation. |
+| `release-read` | Project release runs a checkout read in the pod. |
+| `dry-run-stops` | Project release preview stops a live role. |
 
-The run's world is the driver's own, in a container of the worker image on the kind network, every service bound on that container's address, which the pods reach:
-git's `http-backend` over TLS under a CA of the run's, which the daemon's `git_base_url` and `git_ca_file` name, so every clone, fetch and push of the run reaches it and the driver reads each branch from the repository itself;
-GitHub's REST stand-in, which answers the repository and its branches from that server;
-the Dispatch stand-in of the live proofs, with Dispatch's `ask.opened` of a person's question on the task published on the stream the daemon consumes;
-and a model stand-in, which scripts the implementer's acts with its own `bash` tool: a `jj commit` it does not push, a `jj git push` of the issue's branch, and a read of which commits its workspace holds.
+Run it on a Linux host with a privileged Docker daemon, as the [on-demand proof guide](running-proofs.md#proof-scripts) says.
 
-Before starting the listener, the driver provisions its NATS server through the server's loopback address with this checkout's `fixturebuckets` (`packages/envoy/internal/testnats/cmd/fixturebuckets`).
-The script builds that static binary beside the listener and passes their directory through `LEGION_E2E_PREBUILT_ENVOY`, so provisioning needs no Go compiler or source tree in the driver container.
-
-The stand-in reads no word of a prompt or a daemon message: which act a turn takes is the driver's queue, and an act that waits for a round's keep waits on the store's record of it (`idle_release_declines`).
-Where an act must follow the driver's read, the stand-in holds that answer open, writing a ping every fifteen seconds, until the driver lets it go.
-It holds the turn that pushes work 1 open after the push, so the second round's bound replaces the pod while that turn runs.
-
-The proof starts from `LEGION_E2E_IMAGE` or [the worker image of the checkout's commit](./lib/kind-sandbox.md#libkind-sandboxsh).
-If neither is available, dispatch `release.yaml` on a non-main ref at that commit and wait for its test image publisher.
-The image the run upgrades to is built from it with one label more (`docker build`) and loaded into the kind node (`kind load docker-image`).
-kind's load runs `ctr images import --all-platforms --digests` on the node, which names the image by its tag and by `import-<date>@<digest>` alone, so the `upgrade-image` step reads the digest the node's tag names (`ctr images ls`), tags it there as `docker.io/library/legion-e2e-upgrade@<digest>`, the reference the driver pins, and waits up to 30 s for the node's CRI to resolve that reference, so a pod's start finds it on the node with no registry pull.
-
-Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <why>`; the first failure ends the driver.
-
-|step|what it holds|
-|:---|:---|
-|`boot-on-the-image-the-run-starts-from`|the daemon loads the boot's file, seeds the task through its start path and serves|
-|`the-task-holds-unpushed-work-and-an-open-person-request`|the implementer committed work 1 and origin does not hold it; the daemon's record of the person's question is open on the person's turn; the task runs in one pod of the first image; the claim's session is recorded|
-|`part1-the-daemon-and-worker-image-upgrade-drains-the-pod`|the daemon stops and boots again on the second image while the implementer is still in its first turn; the pod keeps running on the first image and no update round opens|
-|`part1-the-task-stays-in-its-pod-on-the-first-image`|for three minutes after the first turn ends, the task stays in the same pod on the first image, its implementer is neither queued nor failed and keeps its session, origin does not hold work 1, and no round opens|
-|`part2-the-plan-names-a-slot-the-pod-was-built-without`|the driver gives version 2 of the plan, which changes waiting task `b` to `implementer:followup` and adds task `c`, which needs `a` and `b`, with the step `reviewer`; the daemon names `b`'s agent `implementer-2`, a slot the pod was built without, and opens an update round over the pod|
-|`part2-the-first-round-keeps-the-pod-with-unpushed-work`|the round's read finds work 1 and keeps the pod: the round ends with no replacement, the keep names the pod and the work, the pod is the same pod 15 s later, and origin does not hold work 1|
-|`part2-the-role-pushes-the-work-in-a-later-turn`|a turn that opened after the keep pushes work 1, and origin's issue branch holds it; the stand-in keeps that turn open|
-|`part2-a-second-round-replaces-the-pod`|a second round opens over the pod and, at its bound, replaces it with a pod of the second image alone, built with the slot `implementer-2`, while the push's turn still runs|
-|`part2-the-task-resumes-in-its-session-with-its-work`|the implementer's first turn in the replacement pod, which the task the replacement cut off opens when the daemon sends it again, carries its session's turns, the daemon lists the same session, and the pod's workspace holds work 1; the task and the question are kept|
-|`no-controller-took-a-turn`|the project's controller sent no model request and was never launched|
-
-The driver gives version 2 as `register_plan` does once it has read the document (`nameSecondImplementer`): it runs the plan's checks (`plan.Refusals`) and gives the workflow `intake.PlanGiven` under the route's own id, with version 1 as the plan in force the route read.
-The workflow takes it because it changes only waiting task `b`, adds waiting task `c` and keeps running task `a`, its step and its agent; its naming of agents keeps `a`'s implementer, gives the key `followup` the agent `implementer-2`, and gives `c`'s reviewer the name `reviewer` that `b`'s reviewer had (`record.NameAgents`).
-Task `c`'s reviewer attests the work of `a` and `b`; in version 1, `b`'s reviewer attests `a`'s work.
-The plan's agents include those of waiting tasks, so the pod lacks a slot while `b` cannot start yet; the drift, the rounds, their reads, the keep, the replacement and the resume are the daemon's own.
-Where no turn of the implementer opens on its own where the driver waits for one (the resume after the second round), the driver delivers a task through the operator's API and `report.json` records it as a person's act.
-
-Each control runs the driver again on the same cluster with `LEGION_E2E_UPGRADE_CONTROL` set, and passes only where the driver fails at its step:
-
-|control|what it does|the step it fails at|
-|:---|:---|:---|
-|`controller-minute`|the upgrade waits for the project's controller to agree its minute, which no controller of this run does|`part1-the-controller-agrees-the-upgrade-minute`|
-|`replace-unsafe`|the pod the first round keeps is deleted behind the daemon's back, a worker replaced silently while its work is not safe|`part2-the-first-round-keeps-the-pod-with-unpushed-work`|
-|`discard-task`|the operator asks a fresh session of the implementer (`retry --fresh-session`) while its pod stands on the first image, so the task comes back with nothing of what it did|`part2-the-task-resumes-in-its-session-with-its-work`|
-|`discard-work`|origin's issue branch is set back to the default branch as soon as the second round takes the pod, so the replacement's workspace does not hold the work|`part2-the-task-resumes-in-its-session-with-its-work`|
-
-It runs on an amd64 (x86_64) Linux host with `docker`, `go`, `git`, `bun`, `openssl`, `jq`, `kubectl`, `curl`, `zstd`, a tar with `--zstd`, `awk`, `sha256sum` and `sha512sum`.
-The daemon is on `dispatch_token_broker`: its `runtime.kubernetes.agent_secrets` is [`lib/kind-broker.sh`](./lib/kind-broker.md#libkind-brokersh)'s fake broker, which `bun` bundles and the cluster serves over https under a CA `openssl` makes, and the `broker-registrations` check fails a run in which the daemon registered no role's session there.
-It installs kind and takes its node image as `shared-clone-kind.sh` does.
-The cluster, the containers, the image it built and the work directory are deleted on any exit, and each run first deletes what an earlier run left in the `legion` namespace.
-`AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR` (default a fresh `/tmp` directory, kept and printed) keeps the transcript and, for each run under its own name, the driver's `proof.log`, `report.json` with every step, every snapshot of the task and every person's act, each boot's file and daemon log, every model request, the git server's and GitHub's request logs, and, on a failure, what the cluster held.
+`AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR` sets where the script keeps the transcripts, daemon logs, CLI responses and `report.json` with case-level observer counts, pod identities and Kubernetes operations.
+The script uses a private cluster and removes it after the run.

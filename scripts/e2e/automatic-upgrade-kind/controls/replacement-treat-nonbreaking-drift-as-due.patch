@@ -1,0 +1,11 @@
+diff --git a/packages/daemon/internal/runtime/drift.go b/packages/daemon/internal/runtime/drift.go
+--- a/packages/daemon/internal/runtime/drift.go
++++ b/packages/daemon/internal/runtime/drift.go
+@@ -146,6 +146,6 @@
+ func (rs DriftReasons) OpensRound() bool {
+ 	for _, r := range rs {
+-		if !r.Kind.Drains() || r.Kind.StartWaits() {
++		if r.Kind == DriftImage || !r.Kind.Drains() || r.Kind.StartWaits() {
+ 			return true
+ 		}
+ 	}

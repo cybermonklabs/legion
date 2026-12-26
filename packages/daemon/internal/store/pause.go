@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
@@ -88,6 +89,19 @@ type PauseRow struct {
 	Payload []byte
 }
 
+func insertOutboxRow(ctx context.Context, tx pgx.Tx, project, issue, kind string, payload []byte) (int64, error) {
+	if !claim.KeyOfProject(project, issue) {
+		return 0, fmt.Errorf("queue the %s row of %s for project %s: %w", kind, issue, project, claim.ErrKeyOfAnotherProject)
+	}
+	var id int64
+	if err := tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+		values ($1, $2, $3, 0, now(), '', '') returning id`, kind, issue, string(payload)).Scan(&id); err != nil {
+		return 0, fmt.Errorf("queue the %s row of %s: %w", kind, issue, err)
+	}
+	noticelog.Queued(ctx, id, kind, issue, payload)
+	return id, nil
+}
+
 type PauseStopClaim struct {
 	Claim      claim.Token
 	Tree       string
@@ -130,15 +144,17 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 		if open {
 			return &AlreadyPausedError{Standing: standing}
 		}
-		if running, runs, err := runningProjectReleaseTx(ctx, tx, token); err != nil {
+		_, releasing, err := runningProjectReleaseTx(ctx, tx, token)
+		if err != nil {
 			return err
-		} else if runs {
-			return &ProjectReleasingError{Release: running}
 		}
 		if pause, err = scanPause(tx.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, by_session, reason)
 			values ($1, $2, $3, $4, $5) returning `+pauseColumns,
 			req.Project, req.At, string(req.By.Kind), req.By.Session, req.Reason)); err != nil {
 			return fmt.Errorf("write the pause: %w", err)
+		}
+		if releasing {
+			return nil
 		}
 		live, err := liveClaimsOf(ctx, tx, token, pause.HoldsController())
 		if err != nil {
@@ -172,7 +188,7 @@ func queuePauseStopRow(ctx context.Context, tx pgx.Tx, pause Pause, stop PauseSt
 	if row.Issue != stop.Issue && row.Issue != pause.Project {
 		return fmt.Errorf("the stop of %s is keyed by %q, neither its issue %s nor the project %s", stop.Claim, row.Issue, stop.Issue, pause.Project)
 	}
-	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Payload: row.Payload})
+	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, row.Kind, row.Payload)
 	return err
 }
 
@@ -182,6 +198,10 @@ func (s *Store) AskPauseStops(ctx context.Context, pause int64, claims []PauseSt
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		held, err := LockPauseTx(ctx, tx, pause)
 		if err != nil {
+			return err
+		}
+		overlap, err := pauseBeganDuringRelease(ctx, tx, held)
+		if err != nil || overlap {
 			return err
 		}
 		asked, err = askPauseStopsTx(ctx, tx, held, claims, at, stopRow)
@@ -201,6 +221,10 @@ func (s *Store) AskLivePauseStops(ctx context.Context, pause int64, at time.Time
 		if err != nil {
 			return err
 		}
+		overlap, err := pauseBeganDuringRelease(ctx, tx, held)
+		if err != nil || overlap {
+			return err
+		}
 		token, err := claim.ProjectToken(held.Project)
 		if err != nil {
 			return err
@@ -216,6 +240,19 @@ func (s *Store) AskLivePauseStops(ctx context.Context, pause int64, at time.Time
 		return nil, fmt.Errorf("ask pause %d's stops of the live claims: %w", pause, err)
 	}
 	return asked, nil
+}
+
+func pauseBeganDuringRelease(ctx context.Context, tx pgx.Tx, paused Pause) (bool, error) {
+	project, err := claim.ProjectToken(paused.Project)
+	if err != nil {
+		return false, err
+	}
+	var overlap bool
+	err = tx.QueryRow(ctx, `select exists (select 1 from project_releases
+		where project = $1 and started_at <= $2
+		and (coalesce(finished_at, ended_at) is null or coalesce(finished_at, ended_at) >= $2))`,
+		project, paused.Since).Scan(&overlap)
+	return overlap, err
 }
 
 func askPauseStopsTx(ctx context.Context, tx pgx.Tx, held Pause, claims []PauseStopClaim, at time.Time,
@@ -323,7 +360,7 @@ func queuePauseNotice(ctx context.Context, tx pgx.Tx, pause Pause, notice func(P
 	if row.Issue != pause.Project {
 		return fmt.Errorf("the controller's notice of pause %d is keyed by %q, not the project %s", pause.ID, row.Issue, pause.Project)
 	}
-	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Payload: row.Payload})
+	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, row.Kind, row.Payload)
 	return err
 }
 

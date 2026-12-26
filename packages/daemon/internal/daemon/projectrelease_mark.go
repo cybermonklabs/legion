@@ -2,19 +2,16 @@ package daemon
 
 import (
 	"context"
-	"strconv"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 type projectRelease struct {
-	marked       atomic.Bool
-	hook         atomic.Pointer[releaseAskHook]
+	active       atomic.Bool
+	publishMu    sync.Mutex
 	finishedActs atomic.Bool
 	unmarked     func()
 	sweepingOnce sync.Once
@@ -22,32 +19,11 @@ type projectRelease struct {
 }
 
 func (r *projectRelease) mark() bool {
-	return r.marked.CompareAndSwap(false, true)
-}
-
-func (r *projectRelease) recorded(hook releaseAskHook) {
-	r.hook.Store(&hook)
-}
-
-type releaseAskHook struct {
-	id       int64
-	bound    time.Time
-	clockNow func() time.Time
-	reached  func(claim.Token)
-}
-
-func (r *projectRelease) recordedHook() *releaseAskHook {
-	if r == nil {
-		return nil
+	if !r.active.CompareAndSwap(false, true) {
+		return false
 	}
-	return r.hook.Load()
-}
-
-func (r *projectRelease) runningHook() *releaseAskHook {
-	if r.finished() || !r.held() {
-		return nil
-	}
-	return r.recordedHook()
+	r.finishedActs.Store(false)
+	return true
 }
 
 func (r *projectRelease) finish() {
@@ -59,15 +35,14 @@ func (r *projectRelease) finished() bool {
 }
 
 func (r *projectRelease) unmark() {
-	r.hook.Store(nil)
-	r.marked.Store(false)
+	r.active.Store(false)
 	if r.unmarked != nil {
 		r.unmarked()
 	}
 }
 
 func (r *projectRelease) held() bool {
-	return r != nil && r.marked.Load()
+	return r != nil && r.active.Load()
 }
 
 func (r *projectRelease) sweep(acts func()) {
@@ -78,7 +53,7 @@ func (r *projectRelease) sweep(acts func()) {
 	turn := r.sweepTurn()
 	turn <- struct{}{}
 	defer func() { <-turn }()
-	if !r.marked.Load() {
+	if !r.held() {
 		acts()
 	}
 }
@@ -97,25 +72,6 @@ func (r *projectRelease) awaitSweep(ctx context.Context) error {
 func (r *projectRelease) sweepTurn() chan struct{} {
 	r.sweepingOnce.Do(func() { r.sweeping = make(chan struct{}, 1) })
 	return r.sweeping
-}
-
-func (r *projectRelease) ownRound() string {
-	hook := r.recordedHook()
-	if hook == nil || !r.held() {
-		return ""
-	}
-	return projectReleaseRound(hook.id)
-}
-
-func (r *projectRelease) askRound() string {
-	if hook := r.runningHook(); hook != nil {
-		return projectReleaseRound(hook.id)
-	}
-	return ""
-}
-
-func projectReleaseRound(id int64) string {
-	return "release:" + strconv.FormatInt(id, 10)
 }
 
 var errProjectReleased = wait.Routine(wait.New(api.ProjectReleaseHeldSentence))

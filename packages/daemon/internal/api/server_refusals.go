@@ -25,7 +25,7 @@ func (s *server) stopRefusal(request string) string {
 	return request + " refused: the daemon is stopping; ask again once it is back"
 }
 
-const ProjectReleaseHeldSentence = "the project release holds every start until the daemon's next boot"
+const ProjectReleaseHeldSentence = "the project release holds every start while it is active"
 
 const projectReleased = "PROJECT_RELEASED"
 

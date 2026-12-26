@@ -20,14 +20,9 @@
 ["TestAPodReviewersFetchReachesTheRecordedRepositoryUnderItsBase"]	300
 ["TestAProvisionHoldsNoClonesLockWhileItsUpdateStaleWaitsForTheWorkingCopy"]	300
 ["TestAReadASignalEndedNamesItsCommandAndWhatItPrinted"]	300
-["TestAReadGivenEachTasksMergedHeadCountsOnlyTheUnmergedTask"]	300
-["TestAReadGivenTheMergedHeadStillCountsTheWorkOverIt"]	300
-["TestAReadGivenThePullRequestsMergedHeadCountsNoWorkOnIt"]	300
 ["TestAReadItsBudgetEndedIsRefusedNotReadAsAnAnswer"]	300
-["TestAReadRefusesAMergedHeadThatIsNoCommitIDBeforeAnyCommand"]	300
 ["TestARealGitStoppedAtItsBudgetLeavesNoLock"]	300
 ["TestARealJJStoppedAtItsBudgetIsRecorded"]	300
-["TestARefNamedWithAMergedHeadsIDLeavesOutNoWork"]	300
 ["TestAReviewFillDoesNotOfferABaseWhoseOwnFileIsMissing"]	300
 ["TestAReviewFillReadsNoHistoryTheClonesHeadReaches"]	300
 ["TestARunUnderTheProvisioningCredentialReturnsItsTokenScrubbed"]	300
@@ -51,12 +46,9 @@
 ["TestAVirtualRetryFollowsADefaultBranchRenamedSinceTheLastAttempt"]	300
 ["TestAVirtualRetryStartsNoBranchDeletedBeforeRegistration"]	300
 ["TestAWarmBuildRecordHolds"]	300
-["TestAWorkingCopyThatIsTheMergedHeadHoldsNoChange"]	300
 ["TestAWorkspaceUnderAGitOriginStillNamesItsGitHubRepository"]	300
 ["TestAZeroRepositoryNeverReachesTheVolume"]	300
 ["TestAnIssueWithADotSegmentIsRefused"]	300
-["TestAnOriginTagReadFailureFailsTheWorkspaceRead"]	300
-["TestAnUnpushedEditInATasksWorkingCopyHoldsTheIdleRelease"]	300
 ["TestCacheEntryIsTheRepositorysRefsAndPacksAlone"]	300
 ["TestCheckedOutCloneRootDirectoriesAreRefused"]	300
 ["TestCheckedOutNeverSnapshotsTheWorkingCopy"]	300
@@ -113,11 +105,7 @@
 ["TestNoGitDirInVirtualWorkspace"]	300
 ["TestNoJJCommandReadsALegacyConfigurationTheTreePlanted"]	300
 ["TestNoTaskBranchIsAnotherWithASuffixOfAWorkingCopy"]	300
-["TestOriginTipsNameEveryBranchAndTagAtOrigin"]	300
-["TestOriginTipsNotAnsweredInFullAreAnError"]	300
-["TestOriginTipsRefuseABundleWithNoCertificate"]	300
 ["TestOwnCacheRepositoryKeepsACacheHoldingALeftPackedRefsNew"]	300
-["TestOwnSideHeadsClassifiesAllHeadsWithinArgumentLimit"]	300
 ["TestPackLeftoversOfRefusesASymlinkedLayout"]	300
 ["TestPackRefsCommandRefusesASymlinkedLayout"]	300
 ["TestPackRefsCommandRunsNoProgramOfTheClone"]	300
@@ -187,11 +175,7 @@
 ["TestProvisioningAndRemovalTouchOnlyTheirOwnGitWorktree"]	300
 ["TestProvisioningParsesUncoloredReadsUnderColorAlways"]	300
 ["TestProvisioningSnapshotsTheSharedCloneOnlyInWorkspaceAdd"]	300
-["TestReadWorkFailsClosedOnLaterSideHeadHistoryError"]	300
-["TestReadWorkFailsClosedOnLaterWorkHeadsError"]	300
-["TestReadWorkListsEverySideHeadPastTheArgumentLimit"]	300
 ["TestRefreshWarmLease"]	300
-["TestReleaseReadsPreserveLocalWorkAfterProvenancePruning"]	300
 ["TestRemoveAbandonsItsOwnCommitsNotARefNamedWithOne"]	300
 ["TestRemoveAsideAnswersAParentSwappedForAFifo"]	300
 ["TestRemoveDeletesTheEntryACrashAfterTheForgetLeft"]	300
@@ -271,7 +255,6 @@
 ["TestRunDoesNotReportACommandItsCallerStoppedAsTimedOut"]	300
 ["TestRunReportsTheCommandsOwnFailureNotATimeoutWhenAChildHoldsItsOutputPastTheDeadline"]	300
 ["TestRunnerBoundsPrivateStdout"]	300
-["TestSnapshotTaskWorkingCopiesFailsWithoutWaitingWhenTaskCopyLockIsHeld"]	300
 ["TestStaleGitLockNoteEndsWithTellingTheArchitect"]	300
 ["TestStaleGitLockNoteKeepsItsTmuxSentence"]	300
 ["TestStaleGitLockNoteNamesALockWhosePathHoldsALineBreak"]	300
@@ -340,7 +323,6 @@
 ["TestTwoContendersThatJudgedOneLeaseStaleCannotBothHoldIt"]	300
 ["TestTwoIssuesProvisionedAtOnceOverlapOnlyInTheirCheckouts"]	300
 ["TestTwoProvisionsOfOneCloneTakeTurns"]	300
-["TestUnpushedWorkCheckOnVirtualWorkspace"]	300
 ["TestVirtualFallbackFillsFromTheGitCache"]	300
 ["TestVirtualOnAGitCacheSaysWhyItCouldNotAnswer"]	300
 ["TestVirtualRecoversAPartialWorkspaceAdd"]	300
