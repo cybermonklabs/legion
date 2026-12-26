@@ -148,6 +148,16 @@ func decisionFromStored(refusal *intake.Refusal, handoff dispatch.Handoff) repor
 	return reportDecision{disposition: reportApplied, Handoff: handoff}
 }
 
+// forwardBoundCompletionLocked forwards a completion under the issue's lock, which the outbox
+// also takes to read the same run's report. It holds the lock for the forward alone: the lock is
+// not re-entrant, and a completion that forwards nothing goes on to write a handoff record, whose
+// write can re-enter this route for the same issue.
+func (s *server) forwardBoundCompletionLocked(w http.ResponseWriter, r *http.Request, c supervise.Claim, position completionPosition, issue string,
+	req HandoffCompleteRequest) (reportDecision, bool) {
+	defer s.issueLocks.Lock(issue)()
+	return s.forwardBoundCompletion(w, r, c, position, req)
+}
+
 func (s *server) forwardBoundCompletion(w http.ResponseWriter, r *http.Request, c supervise.Claim, position completionPosition, req HandoffCompleteRequest) (reportDecision, bool) {
 	client, capable := s.dispatch.(dispatch.RunReports)
 	if !capable {
