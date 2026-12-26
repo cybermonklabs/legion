@@ -42,7 +42,7 @@ func keepUnendedOn(t *testing.T, client *bus.Client, lane keptLane) uint64 {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	item := listenerCopy(lane.role, "", "a copy kept on the role's lane")
-	ack, err := client.PublishStoredAckKeptFor(ctx, lane.subject(), item, bus.KeptMsgID(item.DedupeKey, lane.role), bus.KeepFor(lane.keepFor, item.DedupeKey))
+	ack, err := client.PublishStoredAckKeptFor(ctx, lane.subject(), item, bus.KeptMsgID(bus.MsgIDKey(item).String(), lane.role), bus.KeepFor(lane.keepFor, item.DedupeKey))
 	if err != nil {
 		t.Fatalf("keep a copy on role %s's lane %s: %v", lane.role, lane.subject(), err)
 	}
@@ -290,7 +290,7 @@ func keepOnNewStream(t *testing.T, rig *hourRig, role, sender, summary string) l
 	waitFor(t, "a copy kept on the stream created again", func() bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_, err := rig.client().PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role))
+		_, err := rig.client().PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(bus.MsgIDKey(item).String(), role))
 		return err == nil
 	})
 	return rig.copyOf(role, item.EventID)
@@ -459,7 +459,7 @@ func TestAStreamWithNoIdentityIsWalkedFromItsFirstCopy(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	item := listenerCopy(role, "", "a copy kept on a stream with no identity")
-	ack, err := harness.client.PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role))
+	ack, err := harness.client.PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(bus.MsgIDKey(item).String(), role))
 	if err != nil {
 		t.Fatalf("keep a copy on role %s's lane: %v", role, err)
 	}
@@ -502,7 +502,7 @@ func TestTheNextWalkStartsAtTheOldestCopyAnyLaneHoldsItAt(t *testing.T) {
 	keepHeld := func(role string) uint64 {
 		t.Helper()
 		item := listenerCopy(role, "", "a copy whose lane's cursor no read can decode")
-		ack, err := harness.client.PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role))
+		ack, err := harness.client.PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(bus.MsgIDKey(item).String(), role))
 		if err != nil {
 			t.Fatalf("keep a copy on role %s's lane: %v", role, err)
 		}

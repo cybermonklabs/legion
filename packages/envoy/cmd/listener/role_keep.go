@@ -223,6 +223,9 @@ func (c *roleKeepLaneCursor) put(ctx context.Context, cursor bus.KeptRoleCursor)
 		return fmt.Errorf("encode role %s's kept-lane cursor at %d: %w", c.role, cursor.Kept, err)
 	}
 	next, err := c.cfg.client.PublishCursorAt(ctx, c.subject, body, c.seq)
+	if answered := c.cfg.takeoverFaults.faults().keptCursorAnswered; answered != nil {
+		answered(c.role)
+	}
 	if err != nil {
 		if errors.Is(err, bus.ErrCursorMoved) {
 			c.cfg.logger.LogEvent(slog.LevelDebug, "listener kept role drain lost the cursor to another listener",
