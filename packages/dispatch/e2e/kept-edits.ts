@@ -15,7 +15,7 @@ import {
 } from "@playwright/test";
 
 import { baseUrl, userHeaders } from "./api";
-import type { ClientClockRange } from "./document-frames";
+import { type ClientClockRange, carriesClocks, updateClocks } from "./document-frames";
 import {
   connectedDot,
   documentEditor,
@@ -26,6 +26,7 @@ import {
 import { type HeldRequests, holdRequests } from "./held-press";
 import { sql } from "./psql";
 import { textInUpdate, textItemsInUpdate } from "./witness/doc-wire";
+import { docOf, documentText } from "./witness/shadow";
 
 export interface StoredEditRow {
   readonly artifactId: string;
@@ -700,6 +701,26 @@ export async function storedDocument(id: string): Promise<Y.Doc> {
 
 export async function storedTree(id: string): Promise<string> {
   return (await storedDocument(id)).getXmlFragment("prosemirror").toString();
+}
+
+export async function storedEditSample(
+  id: string,
+  rows: readonly StoredEditRow[]
+): Promise<{ text: string; updates: number; overlapping: ClientClockRange[] }> {
+  const wanted = rows.flatMap(({ update }) => updateClocks(Uint8Array.from(update)).clocks);
+  if (wanted.length === 0) throw new Error("the saved edits have no clock ranges to look for");
+  const updates = await storedUpdates(id);
+  const clocks = updates.flatMap((update) => updateClocks(update).clocks);
+  const doc = docOf(updates);
+  try {
+    return {
+      overlapping: wanted.filter((range) => carriesClocks({ clocks }, range)),
+      text: documentText(doc),
+      updates: updates.length,
+    };
+  } finally {
+    doc.destroy();
+  }
 }
 
 export function insertedText(rows: readonly Pick<StoredEditRow, "update">[]): string {

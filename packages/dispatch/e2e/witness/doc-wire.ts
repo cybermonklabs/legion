@@ -278,6 +278,25 @@ export async function installEarlierDocumentSendHold(page: Page, id: string): Pr
   }, `/ws/doc/${id}`);
 }
 
+export type AuthenticationOutcome =
+  | { readonly kind: "authenticated"; readonly scope: string }
+  | { readonly kind: "permission-denied"; readonly reason: string };
+
+export function authenticationOutcome(
+  socket: PageDocumentSocket | undefined,
+  id: string
+): AuthenticationOutcome | undefined {
+  if (socket === undefined) return undefined;
+  for (const frame of socket.received) {
+    if (frame.kind !== "auth" || frame.document !== id) continue;
+    if (frame.subtype === "authenticated") return { kind: "authenticated", scope: frame.text };
+    if (frame.subtype === "permission-denied") {
+      return { kind: "permission-denied", reason: frame.text };
+    }
+  }
+  return undefined;
+}
+
 export function authenticationScope(
   socket: PageDocumentSocket | undefined,
   id: string

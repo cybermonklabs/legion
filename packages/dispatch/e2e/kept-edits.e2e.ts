@@ -62,8 +62,8 @@ import {
   type StoredEditRow,
   seedRows,
   storedDocument,
+  storedEditSample,
   storedRows,
-  storedTree,
   typedOffline,
   typeRows,
 } from "./kept-edits";
@@ -80,7 +80,7 @@ import {
 import { type BrowserContext, expect, type Page, test } from "./test";
 import { asUser, signIn } from "./users";
 import {
-  authenticationScope,
+  authenticationOutcome,
   hasWritableSyncExchange,
   type SyncFrame,
   sentChanges,
@@ -269,7 +269,7 @@ test("safe delete: rows: edits saved before a delete the document has had since 
 });
 
 // SLOW(>=2s): a tab types into a document offline, the database marks it deleted, and the
-test("a document a database holds marked deleted shows no Restore, says this Dispatch does not restore documents, and lists the edits saved for it", async ({
+test("a document marked deleted in the database offers Restore and lists its saved edits", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -288,16 +288,20 @@ test("a document a database holds marked deleted shows no Restore, says this Dis
     const page = await alice.newPage();
     await page.goto(document.path);
     await rowsStay(page, document.id, before.rows, "the rows saved before the mark");
-    await expect(page.getByText("This Dispatch does not restore documents yet.")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Restore" })).toHaveCount(0);
+    const deleted = page.getByTestId("deleted-document");
+    await expect(deleted.getByRole("heading", { name: "Marked notes", exact: true })).toBeVisible();
+    await expect(deleted.getByRole("button", { name: "Restore", exact: true })).toBeVisible();
     await expect(documentEditor(page)).toHaveCount(0);
-    const panel = keptEditsPanel(page);
+    const panel = keptEditsPanel(deleted);
     await expect(
       panel.getByRole("heading", {
-        name: "This document was deleted, and this Dispatch does not restore documents yet",
+        name: "This document was deleted. Try to restore it from its page",
       })
     ).toBeVisible();
-    await expect(keptEditEntry(panel, typed)).toBeVisible();
+    const entry = keptEditEntry(panel, typed);
+    await expect(entry).toBeVisible();
+    await expect(entry.getByRole("button", { name: "Copy text", exact: true })).toBeVisible();
+    await expect(entry.getByRole("button", { name: "Discard", exact: true })).toBeVisible();
     expect(
       await missingSavedEdits(page, document.id, before.rows),
       "the rows saved before"
@@ -451,10 +455,13 @@ test("a row that names no login shows on a live document only once the reader's 
     await page.reload();
     await expect(
       panel.getByRole("heading", {
-        name: "This document was deleted, and this Dispatch does not restore documents yet",
+        name: "This document was deleted. Try to restore it from its page",
       })
     ).toBeVisible();
-    await expect(keptEditEntry(panel, older)).toBeVisible();
+    const entry = keptEditEntry(panel, older);
+    await expect(entry).toBeVisible();
+    await expect(entry.getByRole("button", { name: "Copy text", exact: true })).toBeVisible();
+    await expect(entry.getByRole("button", { name: "Discard", exact: true })).toBeVisible();
     expect(
       await missingSavedEdits(page, document.id, [...ownRows, ...noLogin]),
       "the rows of both tabs, after the four reads"
@@ -552,19 +559,63 @@ test("residual R-2: a writable restore drops a saved row whose text the document
 
 async function savedOffline(
   alice: BrowserContext,
-  document: SavedEditDocument,
+  document: SavedEditDocument & IssueDocument,
   text: string
 ): Promise<StoredEditRow[]> {
   const { page, rows } = await typedOffline(alice, document, text);
-  expect(await storedTree(document.id), "Postgres holds none of the typing").not.toContain(text);
+  await assertEditsNotStored(document, rows, { updates: "Postgres holds none of the typing" });
   await page.close();
   return rows;
 }
 
-async function neverStored(id: string, text: string, why: string): Promise<void> {
+async function assertEditsNotStored(
+  document: SavedEditDocument & IssueDocument,
+  rows: readonly StoredEditRow[],
+  why: { updates: string; version?: string },
+  storedSuffix = ""
+): Promise<void> {
+  const name = document.artifact.name;
+  const sample = await storedEditSample(document.id, rows);
+  const version = why.version === undefined ? undefined : await newestVersionMarkdown(document.id);
+  const hasFixture =
+    sample.updates > 0 &&
+    (sample.text.startsWith(`${name}\n`) || sample.text.includes(document.shows));
+  const heading = `# ${name}\n\n`;
+  const hasVersionFixture =
+    version !== undefined && (version.startsWith(heading) || version.includes(document.shows));
+
+  expect(sample.overlapping, why.updates).toEqual([]);
+  if (hasFixture) {
+    expect(sample.text, why.updates).toBe(`${name}\n${document.shows}${storedSuffix}`);
+  }
+  if (hasVersionFixture) {
+    const original = heading + document.shows;
+    // The newest version may still be the original while the accepted edit settles.
+    expect([original, original + storedSuffix], why.version).toContain(version);
+  }
+  test.skip(
+    !hasFixture,
+    `UNKNOWN: ${why.updates} did not return the original fixture from doc_updates`
+  );
+  test.skip(
+    why.version !== undefined && !hasVersionFixture,
+    `UNKNOWN: ${why.version} did not return the original fixture from the newest version`
+  );
+}
+
+async function neverStored(
+  document: SavedEditDocument & IssueDocument,
+  rows: readonly StoredEditRow[],
+  why: string,
+  storedSuffix = ""
+): Promise<void> {
   for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; ) {
-    expect(await storedTree(id), `${why}: doc_updates`).not.toContain(text);
-    expect(await newestVersionMarkdown(id), `${why}: the newest version`).not.toContain(text);
+    await assertEditsNotStored(
+      document,
+      rows,
+      { updates: `${why}: doc_updates`, version: `${why}: the newest version` },
+      storedSuffix
+    );
     await sleep(250);
   }
 }
@@ -651,7 +702,7 @@ test("safe delete: rows: a row below the delete count is kept and never sent", a
     const page = await alice.newPage();
     await openWritable(page, document);
     await rowsStay(page, document.id, rows, "the row stays");
-    await neverStored(document.id, typed, "a row below the delete count is never sent");
+    await neverStored(document, rows, "a row below the delete count is never sent");
   } finally {
     await alice.close();
   }
@@ -695,7 +746,7 @@ test("safe delete: rows: a row that parks is kept and never sent", async ({ brow
       })
       .toEqual({ missing: [], notParked: [] });
     await rowsStay(page, document.id, [row], "the row stays");
-    await neverStored(document.id, typed, "a row that parks is never sent");
+    await neverStored(document, [row], "a row that parks is never sent");
   } finally {
     await alice.close();
   }
@@ -714,19 +765,22 @@ test("safe delete: rows: a read-only admission keeps the row and sends none", as
     await patchIssue(document.path.split("/")[2] ?? "", { status: "done" });
     const page = await alice.newPage();
     const sockets = watchDocumentSockets(page, document.id);
-    const scope = () => authenticationScope(sockets[0], document.id);
+    const authentication = () => authenticationOutcome(sockets[0], document.id);
     await page.goto(document.path);
     await expect(page.getByText("This issue is closed. Its document is read-only.")).toBeVisible();
     await expect
-      .poll(scope)
+      .poll(authentication)
       .toBeDefined()
       .catch(() => {});
-    const answer = scope();
+    const answer = authentication();
     test.skip(answer === undefined, "UNKNOWN: no authentication answer from the artifact socket");
-    expect(answer, "the artifact socket authenticates the page as readonly").toBe("readonly");
+    expect(answer, "the artifact socket authenticates the page as readonly").toEqual({
+      kind: "authenticated",
+      scope: "readonly",
+    });
     await expect(connectedDot(page)).toBeVisible();
     await rowsStay(page, document.id, rows, "the row stays");
-    await neverStored(document.id, typed, "a read-only admission sends no row");
+    await neverStored(document, rows, "a read-only admission sends no row");
   } finally {
     await alice.close();
   }
@@ -955,11 +1009,13 @@ test("safe delete: rows: a replay that IndexedDB refuses new rows to keeps each 
     const isReplay = (frame: SyncFrame) =>
       frame.step === "update" && bodies.has(frame.payload.base64);
     const missingReplay = (onlyReceipts: boolean) => {
-      const observed = new Set(
-        syncReceipts(sockets[0], document.id).flatMap(({ frame, applied }) =>
-          isReplay(frame) && (!onlyReceipts || applied === true) ? [frame.payload.base64] : []
-        )
-      );
+      const socket = sockets[0];
+      const frames = onlyReceipts
+        ? syncReceipts(socket, document.id).flatMap(({ frame, applied }) =>
+            applied === true ? [frame] : []
+          )
+        : sentChanges(socket, document.id);
+      const observed = new Set(frames.filter(isReplay).map((frame) => frame.payload.base64));
       return [...bodies].filter(([bytes]) => !observed.has(bytes)).map(([, name]) => name);
     };
     test.skip(
@@ -978,11 +1034,6 @@ test("safe delete: rows: a replay that IndexedDB refuses new rows to keeps each 
         () => true,
         () => false
       );
-    test.skip(!waiting, "UNKNOWN: no replay append was observed waiting for the document lock");
-    test.skip(
-      authenticationScope(sockets[0], document.id) === undefined,
-      "UNKNOWN: no authentication answer was captured from tab X's artifact socket"
-    );
     await sleep(WATCH_MS);
     const notStored = await rowsNotStored(document.id, unstored);
     const heldClocks = (await clocksNotStored(document.id, unstored)).map((item) => {
@@ -1011,6 +1062,15 @@ test("safe delete: rows: a replay that IndexedDB refuses new rows to keeps each 
       unstored.filter((row) => !hasSavedEdit(heldRows, row)).map(rowName),
       "each source row keeps its original bytes while the replay store is held"
     ).toEqual([]);
+    const authentication = authenticationOutcome(sockets[0], document.id);
+    expect(authentication?.kind, "tab X's artifact socket did not deny authentication").not.toBe(
+      "permission-denied"
+    );
+    test.skip(!waiting, "UNKNOWN: no replay append was observed waiting for the document lock");
+    test.skip(
+      authentication === undefined,
+      "UNKNOWN: no authentication answer was captured from tab X's artifact socket"
+    );
 
     await gate.commit();
     const gone = new Set<string>();
@@ -1184,10 +1244,6 @@ test("safe delete: rows: a replay whose send the server refuses keeps the refuse
       .poll(laterExchange)
       .toBe(true)
       .catch(() => {});
-    test.skip(
-      !laterExchange(),
-      "UNKNOWN: no later writable artifact socket exchanged SyncStep1 and SyncStep2"
-    );
     noLaterResend();
     await rowsStay(
       x,
@@ -1195,13 +1251,23 @@ test("safe delete: rows: a replay whose send the server refuses keeps the refuse
       [refused, built],
       "the refused row and the row built on it stay"
     );
-    await neverStored(document.id, REFUSED_SEND.listed, "the refused row is never stored");
     await neverStored(
-      document.id,
-      REFUSED_SEND.built.trim(),
-      "the row built on it is never stored"
+      document,
+      [refused, built],
+      "the refused row is never stored",
+      REFUSED_SEND.taken
+    );
+    await neverStored(
+      document,
+      [refused, built],
+      "the row built on it is never stored",
+      REFUSED_SEND.taken
     );
     noLaterResend();
+    test.skip(
+      !laterExchange(),
+      "UNKNOWN: no later writable artifact socket exchanged SyncStep1 and SyncStep2"
+    );
   } finally {
     await gate?.close();
     await alice.close();
@@ -1531,7 +1597,7 @@ test("safe delete: fresh copy after 4410: the page opens a fresh copy at the new
     });
     const rows = await typeRows(page, document.id, typed);
     expect(insertedText(rows), "F is a saved row").toBe(typed);
-    expect(await storedTree(document.id), "F is not stored").not.toContain(typed);
+    await assertEditsNotStored(document, rows, { updates: "F is not stored" });
 
     const inventory = await holdDocumentInventory(page, document);
     const reads = await holdTextReads(page, document.id);
@@ -1556,9 +1622,10 @@ test("safe delete: fresh copy after 4410: the page opens a fresh copy at the new
         { message: "the page opens a fresh copy at the new count" }
       )
       .toContain("1");
-    await neverStored(document.id, typed, "doc_updates never holds text F");
+    await neverStored(document, rows, "doc_updates never holds text F");
     await expect(connectedDot(page)).toHaveText("connected");
-    await expect(documentEditor(page)).not.toContainText(typed);
+    const original = `${document.artifact.name}\n${document.shows}`;
+    await expect(documentEditor(page)).toHaveText(original, { useInnerText: true });
     await inventory.release();
     await page.getByTestId("kept-edits-link").click();
     const panel = keptEditsPanel(page);
@@ -1570,13 +1637,17 @@ test("safe delete: fresh copy after 4410: the page opens a fresh copy at the new
     await quiesceDocuments();
     const fresh = await alice.newPage();
     await openWritable(fresh, document);
-    await expect(documentEditor(fresh), "a room loaded from Postgres").not.toContainText(typed);
+    await expect(documentEditor(fresh), "a room loaded from Postgres").toHaveText(original, {
+      useInnerText: true,
+    });
     expect(
       await missingSavedEdits(fresh, document.id, rows),
       "F is still saved with its original bytes"
     ).toEqual([]);
-    expect(await storedTree(document.id), "doc_updates never holds text F").not.toContain(typed);
-    expect(await newestVersionMarkdown(document.id), "the newest version").not.toContain(typed);
+    await assertEditsNotStored(document, rows, {
+      updates: "doc_updates never holds text F",
+      version: "the newest version",
+    });
   } finally {
     await alice.close();
   }
