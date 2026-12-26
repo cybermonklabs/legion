@@ -34,17 +34,22 @@ _SERVER_DATA = [
     _FIXTURE + "users.xml",
 ]
 
+_IN_MEMORY_MIB = {
+    "server_migrated_in_memory": "32",
+    "server_volume_timeline": "256",
+}
+
 sh_binary(
     name = "run_clickhouse",
     srcs = ["run-clickhouse.sh"],
 )
 
 sh_binary(
-    name = "run_timeline_clickhouse",
-    srcs = ["run-timeline-clickhouse.sh"],
+    name = "run_clickhouse_in_memory",
+    srcs = ["run-clickhouse-in-memory.sh"],
     data = [":run_clickhouse"],
     env = {
-        "TIMELINE_CLICKHOUSE_LAUNCHER": "$(rlocationpath :run_clickhouse)",
+        "CLICKHOUSE_LAUNCHER": "$(rlocationpath :run_clickhouse)",
     },
 )
 
@@ -155,8 +160,8 @@ clickhouse_state(
             "CLICKHOUSE_STATE_TOOL": "$(rlocationpath %s)" % _STATE_TOOL if state else "",
             "LEGION_REPLICA": replica,
             "MALLOC_CONF": "dirty_decay_ms:0,percpu_arena:disabled,narenas:2",
-        },
-        exe = ":run_timeline_clickhouse" if name == "server_volume_timeline" else ":run_clickhouse",
+        } | ({"CLICKHOUSE_SHM_MINIMUM_MIB": _IN_MEMORY_MIB[name]} if name in _IN_MEMORY_MIB else {}),
+        exe = ":run_clickhouse_in_memory" if name in _IN_MEMORY_MIB else ":run_clickhouse",
         health_check = ":clickhouse_ready",
         health_check_args = [named_port(
             ":" + name,
@@ -182,6 +187,7 @@ clickhouse_state(
         ("server_volume", "1717986918", "", ""),
         ("server_claims", "3435973836", "", ""),
         ("server_migrated", "858993459", "", ":state_migrated"),
+        ("server_migrated_in_memory", "858993459", "", ":state_migrated"),
         ("server_volume_migrated", "1717986918", "", ":state_migrated"),
         ("server_volume_ci_wait_volume", "1717986918", "", ":state_ci_wait_volume"),
         ("server_volume_github_use", "1717986918", "", ":state_github_use_volume"),
