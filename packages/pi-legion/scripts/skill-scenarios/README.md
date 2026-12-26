@@ -6,6 +6,13 @@ Every command of `rig.sh` runs on the Bun release the repository's `.bun-version
 Its top reads `rig-world.json` with `jq`, checks and makes the work directory and sources its libraries, and then, before the command starts anything, asks the first `bun` on `PATH` for its release and the binary it runs (`pinned_bun`, whose entry in [`scripts/e2e/docs/lib/rig.md`](../../../../scripts/e2e/docs/lib/rig.md#librigsh) names what it refuses).
 Put the pinned release first on `PATH`.
 
+`//packages/pi-legion:bun_test_controller_p0` runs both controller process rows under one 60-second deadline.
+Its declared `rig_plugins` output packs both plugins through `scripts/e2e/lib/pack-plugin.sh` before the test.
+The rig accepts those packs only for the matching current-tree key, then unpacks each into the isolated profile and runs the pinned Oh My Pi's real install and inventory commands.
+Historical or changed label trees do not inherit another tree's packs.
+The test stages the five fixture sources that `label-texts.sh` requires instead of the transitive Go build sources, and still executes `TestRigWorld`, `TestRigLaunch` and `TestRigPlanCheck`.
+Its Git index stores object ids without duplicate blob objects; the tree key hashes changed working-tree contents without reading the absent old blobs.
+
 Owner-walk's `capture-scored` records canonical plan tasks beside each document's versions in `captured.json`.
 It reads the served Dispatch's `/text?blocks=true` answer once for the Markdown, block ranges and decoded attributes.
 The task record belongs to the newest stored version only when that answer's Markdown matches it; otherwise `tasks` is null and scoring that plan is a rig error, not a no-plan verdict.

@@ -108,6 +108,7 @@ import {
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -7924,7 +7925,7 @@ describe("envoy OMP extension", () => {
       }));
       process.exit(0);
     `;
-    const hostStub = join(import.meta.dir, "..", "scripts", "role-takeover", "host-stub.ts");
+    const hostStub = Bun.resolveSync("@legion/pi-shared/test/host-stub", import.meta.dir);
     const { ENVOY_URL: _url, ENVOY_NATS_URL: _nats, ...rest } = process.env;
     const run = Bun.spawnSync([process.execPath, "--preload", hostStub, "-e", script], {
       cwd: import.meta.dir,
@@ -7990,6 +7991,50 @@ describe("envoy OMP extension", () => {
       expect(named).toEqual({ processEnv: value, bunEnv: value, pty: value });
     }
   );
+
+  test("reads live session settings without warnings when the host's registry module is absent", () => {
+    const marker = "absent-registry-report ";
+    const script = `
+      const absent = await import("@oh-my-pi/pi-coding-agent/registry/agent-registry")
+        .then(() => false, () => true);
+      const { logger } = await import("@oh-my-pi/pi-utils");
+      const warnings = [];
+      logger.registerLogSink((entry) => {
+        if (entry.message === "envoy: could not refresh agent stream settings") {
+          warnings.push(entry.message);
+        }
+      });
+      const { createStandInHost, processSessionContext } = await import(${JSON.stringify(join(import.meta.dir, "..", "test", "stand-in-host.ts"))});
+      const { default: envoyExtension } = await import(${JSON.stringify(join(import.meta.dir, "envoy.ts"))});
+      const { handlers, pi } = createStandInHost();
+      await envoyExtension(pi);
+      const context = processSessionContext({
+        sessionID: "ses_without_registry", cwd: process.cwd(), entries: [],
+      });
+      for (const event of ["turn_start", "retry_fallback_applied"]) {
+        const handler = handlers.get(event);
+        if (handler === undefined) throw new Error("No handler for " + event);
+        await handler({}, context);
+      }
+      console.log(${JSON.stringify(marker)} + JSON.stringify({ absent, warnings }));
+      process.exit(0);
+    `;
+    const run = Bun.spawnSync([process.execPath, "--no-install", "-e", script], {
+      cwd: import.meta.dir,
+      env: { ...process.env, ...bunCacheOff, HOME: configDirectory },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 30_000,
+    });
+    const report = run.stdout
+      .toString()
+      .split("\n")
+      .find((line) => line.startsWith(marker));
+    if (run.exitCode !== 0 || report === undefined) {
+      throw new Error(`the registry-absent child failed: ${run.stderr.toString()}`);
+    }
+    expect(JSON.parse(report.slice(marker.length))).toEqual({ absent: true, warnings: [] });
+  });
 
   const titledContext = (kind: "main" | "sub", name: () => string | undefined): SessionContext => ({
     ...sessionContext("ses_title"),

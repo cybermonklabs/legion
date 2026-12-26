@@ -1,6 +1,6 @@
 import {
   DELIVERY_DUPLICATE_WINDOW_HOURS,
-  EnvelopeSchema,
+  ENVELOPE_URGENCIES,
   EXPECTS_REPLY_VALUES,
   type ExpectsReply,
   type SchemaApi,
@@ -8,8 +8,8 @@ import {
   SHORT_TOPIC_NAMESPACES,
   SLACK_POST_TEXT_MAX,
   type ToolArgumentsShape,
-  zodSchemaApi,
 } from "@legion/contracts";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import { STORED_TOPIC_KINDS } from "./stream-topics";
 import { formatZodIssues, ToolInputError } from "./tool-input-errors";
@@ -22,6 +22,7 @@ import {
   type SessionState,
   UNRESPONSIVE_RULE,
 } from "./transport";
+import { realZodSchemaApi } from "./zod-schema-api";
 
 const SESSION_STATE_GUIDE =
   "A session is live, unresponsive or gone, by how long ago it last registered: live within 5 " +
@@ -111,13 +112,6 @@ const TOPIC_GUIDE =
 
 export type { SchemaApi, ToolArgumentsShape } from "@legion/contracts";
 
-const URGENCY_VALUES = EnvelopeSchema.shape.urgency.unwrap().options as unknown as readonly [
-  "low",
-  "med",
-  "high",
-  "blocking",
-];
-
 const EXPECTS_REPLY_MEANINGS: Readonly<Record<`${ExpectsReply}`, string>> = {
   false: "no reply wanted",
   optional: "a reply is welcome; nothing waits on it",
@@ -135,7 +129,7 @@ export function messageMetadataShape<Element extends SchemaNode<Element>>(
     in_reply_to: schema.string().optional(),
     supersedes: schema.string().optional(),
     urgency: schema
-      .enum(URGENCY_VALUES)
+      .enum(ENVELOPE_URGENCIES)
       .optional()
       .describe(
         "low | med | high | blocking: how soon the recipient should act, shown on its card. It does not deliver the message sooner or ahead of others."
@@ -148,14 +142,14 @@ export function messageMetadataShape<Element extends SchemaNode<Element>>(
   };
 }
 
-export const MessageMetadataSchema = z.object(
-  messageMetadataShape(zodSchemaApi(z)) as z.ZodRawShape
+export const MessageMetadataSchema = /* @__PURE__ */ lazySchema("MessageMetadataSchema", () =>
+  z.object(messageMetadataShape(realZodSchemaApi) as z.ZodRawShape)
 );
 
 export type MessageMetadataArguments = {
   readonly in_reply_to?: string;
   readonly supersedes?: string;
-  readonly urgency?: (typeof URGENCY_VALUES)[number];
+  readonly urgency?: (typeof ENVELOPE_URGENCIES)[number];
   readonly expects_reply?: ExpectsReply;
   readonly expires_at?: number;
 };
@@ -497,7 +491,7 @@ export function parseEnvoyToolArguments<Operation extends EnvoyToolOperation>(
   if (spec === undefined) throw new Error(`missing Envoy tool specification for ${operation}`);
   let schema = envoyToolSchemas.get(operation);
   if (schema === undefined) {
-    schema = z.object(spec.arguments(zodSchemaApi(z)) as z.ZodRawShape).strict();
+    schema = z.object(spec.arguments(realZodSchemaApi) as z.ZodRawShape).strict();
     envoyToolSchemas.set(operation, schema);
   }
   const parsed = schema.safeParse(parameters, { reportInput: true });

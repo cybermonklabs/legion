@@ -42,7 +42,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -70,6 +69,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	sharedwait "github.com/sjawhar/envoy/testwait"
 )
 
 const apiTestParallelism = 8
@@ -428,9 +428,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		SafeDeleteHooks:   safeDeleteHooks, TestHooks: options.documentTestHooks,
 	})
 	atEnd(func() {
-		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
+		finishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)
 	})
 	seedPeople(t, database, "alice", "bob")
 	var people identity.Identity = headerIdentity(database)
@@ -580,7 +578,17 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.graphExcerptLogs = cmp.Or(options.graphExcerptLogs, logs)
 	served.withRelatedBound(options.relatedBound)
 	registerQuietServerUntil(atEnd, database, served, documentService, mux, relaying)
-	atEnd(func() { waitBackgroundOf(t, served) })
+	atEnd(func() {
+		if _, isTest := t.(*testing.T); !isTest {
+			waitBackgroundOf(t, served)
+			return
+		}
+		releaseHeld(t)
+		finishTestServerCleanup(t, "wait for the server's background work", func(context.Context) error {
+			served.waitBackground()
+			return nil
+		})
+	})
 	if relaying {
 		notices.runUntil(test, atEnd)
 		publisher := options.outboxPublisher
@@ -657,6 +665,42 @@ func (h testServerHandler) WithGroup(name string) slog.Handler {
 		output: h.output,
 		own:    h.own.WithGroup(name),
 		derive: func(handler slog.Handler) slog.Handler { return h.derive(handler).WithGroup(name) },
+	}
+}
+
+func finishTestServerCleanup(t testing.TB, what string, finish func(context.Context) error) {
+	t.Helper()
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		if err := finish(context.Background()); err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+		return
+	}
+	began := time.Now()
+	share := testwait.CleanupShare()
+	deadline := testwait.DeadlineGivingUpAt(end)
+	if late := began.Add(share); late.After(end) {
+		end = late
+	}
+	report := share / 2
+	if latest := deadline.Add(-share - report); latest.Before(end) {
+		end = latest
+	}
+	waitEnd := end.Add(report)
+	ctx, cancel := context.WithDeadline(context.Background(), end)
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() { finished <- finish(ctx) }()
+	err, answered := testwait.Within(finished, time.Until(waitEnd))
+	if !answered {
+		sharedwait.Fail(t, fmt.Sprintf("testwait: %s: %s did not return within its cleanup allowance", t.Name(), what),
+			sharedwait.Wait{What: what, Began: began, End: waitEnd,
+				EndDescription: sharedwait.DeadlineLess(deadline.Sub(waitEnd))})
+		return
+	}
+	if err != nil {
+		t.Errorf("%s: %v", what, err)
 	}
 }
 

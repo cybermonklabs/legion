@@ -71,100 +71,127 @@ import type {
   UserThreadStateUpdatedEventPayload,
 } from "./dispatch-api-user";
 import { STEP_KINDS, STEP_RESULTS } from "./dispatch-tools-constants";
+import { lazySchema } from "./lazy-schema";
 
-export const HandoffRecordedPayloadSchema = z.strictObject({
-  handoff_id: z.string(),
-  phase: z.string(),
-  version: z.number().int().positive(),
-  waits_for: z.array(z.string()).min(1).optional(),
-});
+export const HandoffRecordedPayloadSchema = /* @__PURE__ */ lazySchema(
+  "HandoffRecordedPayloadSchema",
+  () =>
+    z.strictObject({
+      handoff_id: z.string(),
+      phase: z.string(),
+      version: z.number().int().positive(),
+      waits_for: z.array(z.string()).min(1).optional(),
+    })
+);
 
 export type HandoffRecordedPayload = z.output<typeof HandoffRecordedPayloadSchema>;
 
 const STEP_RECORD_RESULTS = ["", ...STEP_RESULTS] as const;
 
-export const StepRecordSchema = z.object({
-  id: z.string(),
-  issue: z.string(),
-  task: z.string(),
-  step: z.number().int().nonnegative(),
-  kind: z.enum(STEP_KINDS),
-  role: z.string(),
-  type: z.string(),
-  agent: z.string(),
-  session: z.string(),
-  model: z.string(),
-  set_model: z.string(),
-  answers: z.array(z.object({ model: z.string(), calls: z.number().int().positive() })).nullable(),
-  profile: z.string().nullable(),
-  generation: z.number().int().positive(),
-  attempt: z.number().int().positive(),
-  started_at: z.iso.datetime().nullable(),
-  ended_at: z.iso.datetime().nullable(),
-  result: z.enum(STEP_RECORD_RESULTS),
-  returned_to: z.number().int().nonnegative().nullable(),
-  report: z.string().nullable(),
-  rating: z.number().int().nullable(),
-  rating_reason: z.string().nullable(),
-  experiment: z.string().nullable(),
-  variant: z.string().nullable(),
-  start_commit: z.string().nullable(),
-  end_commit: z.string().nullable(),
-  fix_check: z.string().nullable(),
-  repo: z.string().nullable(),
-  pull_request: z.number().int().positive().nullable(),
-  plan_document: z
-    .object({ artifact_id: z.string(), version: z.number().int().positive() })
-    .nullable(),
-});
+export const StepRecordSchema = /* @__PURE__ */ lazySchema("StepRecordSchema", () =>
+  z.object({
+    id: z.string(),
+    issue: z.string(),
+    task: z.string(),
+    step: z.number().int().nonnegative(),
+    kind: z.enum(STEP_KINDS),
+    role: z.string(),
+    type: z.string(),
+    agent: z.string(),
+    session: z.string(),
+    model: z.string(),
+    set_model: z.string(),
+    answers: z
+      .array(z.object({ model: z.string(), calls: z.number().int().positive() }))
+      .nullable(),
+    profile: z.string().nullable(),
+    generation: z.number().int().positive(),
+    attempt: z.number().int().positive(),
+    started_at: z.iso.datetime().nullable(),
+    ended_at: z.iso.datetime().nullable(),
+    result: z.enum(STEP_RECORD_RESULTS),
+    returned_to: z.number().int().nonnegative().nullable(),
+    report: z.string().nullable(),
+    rating: z.number().int().nullable(),
+    rating_reason: z.string().nullable(),
+    experiment: z.string().nullable(),
+    variant: z.string().nullable(),
+    start_commit: z.string().nullable(),
+    end_commit: z.string().nullable(),
+    fix_check: z.string().nullable(),
+    repo: z.string().nullable(),
+    pull_request: z.number().int().positive().nullable(),
+    plan_document: z
+      .object({ artifact_id: z.string(), version: z.number().int().positive() })
+      .nullable(),
+  })
+);
 
-export const StepRecordedPayloadSchema = StepRecordSchema.extend({
-  changed: z.array(z.string()).nonempty(),
-});
+export const StepRecordedPayloadSchema = /* @__PURE__ */ lazySchema(
+  "StepRecordedPayloadSchema",
+  () =>
+    StepRecordSchema.extend({
+      changed: z.array(z.string()).nonempty(),
+    })
+);
 
 export type StepRecordedPayload = z.output<typeof StepRecordedPayloadSchema>;
 
-export const PlanRecordSchema = z.object({
-  id: z.string(),
-  issue: z.string(),
-  generation: z.number().int().positive(),
-  source: z.enum(["default", "owner"]),
-  artifact_id: z.string().nullable(),
-  version: z.number().int().positive().nullable(),
-  tasks: z.array(
-    z.object({
-      id: z.string(),
-      steps: z.array(z.string()),
-      needs: z.array(z.string()).nullable(),
-      attesters: z
-        .array(z.object({ task: z.string(), place: z.number().int().positive() }))
-        .nullable(),
-    })
-  ),
-});
+export const PlanRecordSchema = /* @__PURE__ */ lazySchema("PlanRecordSchema", () =>
+  z.object({
+    id: z.string(),
+    issue: z.string(),
+    generation: z.number().int().positive(),
+    source: z.enum(["default", "owner"]),
+    artifact_id: z.string().nullable(),
+    version: z.number().int().positive().nullable(),
+    tasks: z.array(
+      z.object({
+        id: z.string(),
+        steps: z.array(z.string()),
+        needs: z.array(z.string()).nullable(),
+        attesters: z
+          .array(z.object({ task: z.string(), place: z.number().int().positive() }))
+          .nullable(),
+      })
+    ),
+  })
+);
 
-export const PlanRecordedPayloadSchema = PlanRecordSchema.extend({
-  changed: z.array(z.string()).nonempty(),
-});
+export const PlanRecordedPayloadSchema = /* @__PURE__ */ lazySchema(
+  "PlanRecordedPayloadSchema",
+  () =>
+    PlanRecordSchema.extend({
+      changed: z.array(z.string()).nonempty(),
+    })
+);
 
 export type PlanRecordedPayload = z.output<typeof PlanRecordedPayloadSchema>;
 
-export const DispatchServerStartedPayloadSchema = z.strictObject({
-  commit: z.string().min(1),
-  started_at: z.iso.datetime(),
-  emits: z.array(z.string().min(1)).nullable().optional(),
-  emits_fields: z
-    .array(z.string().regex(/^[^:\s]+:[^:\s]+$/))
-    .nullable()
-    .optional(),
-});
+export const DispatchServerStartedPayloadSchema = /* @__PURE__ */ lazySchema(
+  "DispatchServerStartedPayloadSchema",
+  () =>
+    z.strictObject({
+      commit: z.string().min(1),
+      started_at: z.iso.datetime(),
+      emits: z.array(z.string().min(1)).nullable().optional(),
+      emits_fields: z
+        .array(z.string().regex(/^[^:\s]+:[^:\s]+$/))
+        .nullable()
+        .optional(),
+    })
+);
 
 export type DispatchServerStartedPayload = z.output<typeof DispatchServerStartedPayloadSchema>;
 
-export const GitHubRepositoryInvalidatedPayloadSchema = z.object({
-  repository_ids: z.array(z.string().regex(/^[1-9][0-9]*$/)),
-  every_repository: z.boolean(),
-});
+export const GitHubRepositoryInvalidatedPayloadSchema = /* @__PURE__ */ lazySchema(
+  "GitHubRepositoryInvalidatedPayloadSchema",
+  () =>
+    z.object({
+      repository_ids: z.array(z.string().regex(/^[1-9][0-9]*$/)),
+      every_repository: z.boolean(),
+    })
+);
 
 export type GitHubRepositoryInvalidatedPayload = z.output<
   typeof GitHubRepositoryInvalidatedPayloadSchema
@@ -571,13 +598,15 @@ export type EventType = DispatchEvent["type"];
 
 export type PublishedDispatchEvent = DispatchEvent & { readonly quiet?: boolean };
 
-export const DispatchEventSchema = z.object({
-  issue_key: z.string().nullable(),
-  artifact_id: z.string().nullish(),
-  project: z.string().optional(),
-  type: z.string(),
-  actor: z.object({ kind: z.string(), id: z.string().optional() }).passthrough(),
-  payload: z.object({}).passthrough(),
-});
+export const DispatchEventSchema = /* @__PURE__ */ lazySchema("DispatchEventSchema", () =>
+  z.object({
+    issue_key: z.string().nullable(),
+    artifact_id: z.string().nullish(),
+    project: z.string().optional(),
+    type: z.string(),
+    actor: z.object({ kind: z.string(), id: z.string().optional() }).passthrough(),
+    payload: z.object({}).passthrough(),
+  })
+);
 
 export type InboundDispatchEvent = z.output<typeof DispatchEventSchema>;

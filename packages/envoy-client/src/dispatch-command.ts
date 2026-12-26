@@ -1,9 +1,4 @@
-import {
-  type DispatchToolSpec,
-  dispatchToolSchema,
-  dispatchToolSpecs,
-  zodSchemaApi,
-} from "@legion/contracts";
+import { type DispatchToolSpec, dispatchToolSchema, dispatchToolSpecs } from "@legion/contracts";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { z } from "zod";
 import {
@@ -30,6 +25,7 @@ import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-comma
 import { messageFor } from "./errors";
 import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
 import { shellQuote } from "./shell-quote";
+import { realZodSchemaApi } from "./zod-schema-api";
 
 export type { CommandFlagRow } from "./dispatch-command-help";
 
@@ -158,12 +154,14 @@ const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
   },
 };
 
-const toolsByCommand = new Map(
-  dispatchToolSpecs.map((spec) => [commandName(spec.name), spec.name])
-);
+let toolsByCommand: ReadonlyMap<string, string> | undefined;
+function commandTools(): ReadonlyMap<string, string> {
+  toolsByCommand ??= new Map(dispatchToolSpecs.map((spec) => [commandName(spec.name), spec.name]));
+  return toolsByCommand;
+}
 
 export function toolForCommand(command: string): string | undefined {
-  return toolsByCommand.get(command);
+  return commandTools().get(command);
 }
 
 export interface CommandAt {
@@ -227,7 +225,7 @@ function surfaceFor(tool: string): CommandSurface {
 }
 
 function fieldKinds(spec: DispatchToolSpec): ReadonlyMap<string, FieldInfo> {
-  const schema = z.toJSONSchema(dispatchToolSchema(spec, zodSchemaApi(z))) as JsonSchemaNode;
+  const schema = z.toJSONSchema(dispatchToolSchema(spec, realZodSchemaApi)) as JsonSchemaNode;
   const required = new Set(schema.required ?? []);
   const fields = new Map<string, FieldInfo>();
   for (const [field, node] of Object.entries(schema.properties ?? {})) {
@@ -492,7 +490,7 @@ export function parseCommand(
   const named = commandAt(argv);
   if (named === undefined) {
     const commands = [
-      ...toolsByCommand.keys(),
+      ...commandTools().keys(),
       ...COMMANDS_OUTSIDE_THE_SPECS.map(({ name }) => name),
     ].join(", ");
     return {
