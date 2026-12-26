@@ -290,6 +290,36 @@ class ObserveTests(unittest.TestCase):
         self.assertIsNone(row["attempt"])
         self.assertTrue(any("attempt is unnamed" in line for line in document["unknown"]))
 
+    def test_a_retry_reads_the_report_of_each_attempt(self):
+        """Bazel leaves the last attempt as test.xml and the earlier ones under test_attempts,
+        and a comparison that judges the last of a shard needs every attempt before it read."""
+        with TemporaryDirectory() as temp:
+            path, testlogs = self.scene(temp)
+            last = staged(testlogs, "//p:t", ONE_CASE)
+            first = staged(testlogs, "//p:t", ONE_CASE, where="test_attempts/attempt_1.xml")
+            path = events(path, started(), result("//p:t", attempt=1, uri=first),
+                          result("//p:t", attempt=2, uri=last), summary("//p:t"))
+            document = self.observe(path, testlogs)
+        self.assertEqual(document["unknown"], [])
+        self.assertEqual([row["attempt"]["attempt"] for row in document["targets"][0]["tests"]],
+                         [2, 1])
+
+    def test_a_test_action_whose_report_this_tree_does_not_hold_is_unknown(self):
+        """A run's events name an attempt whose report was never gathered: what that attempt ran
+        is unread, and an observation that said nothing would read as a clean one."""
+        with TemporaryDirectory() as temp:
+            path, testlogs = self.scene(temp)
+            last = staged(testlogs, "//p:t", ONE_CASE)
+            path = events(path, started(),
+                          result("//p:t", attempt=1,
+                                 uri="file:///x/testlogs/p/t/test_attempts/attempt_1.xml"),
+                          result("//p:t", attempt=2, uri=last), summary("//p:t"))
+            document = self.observe(path, testlogs)
+        self.assertEqual([row["attempt"]["attempt"] for row in document["targets"][0]["tests"]], [2])
+        line, = document["unknown"]
+        self.assertIn("run 1 shard 1 attempt 1", line)
+        self.assertIn("attempt_1.xml", line)
+
     def test_the_run_names_its_commit_its_configuration_and_its_role(self):
         with TemporaryDirectory() as temp:
             path, testlogs = self.scene(temp)

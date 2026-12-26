@@ -325,12 +325,14 @@ copy_reports() {
     note "$label: the run left no test report under $testlogs/$package/$name"
     return
   fi
+  # An attempt before the last leaves its report as test_attempts/attempt_<n>.xml, and the
+  # observations read every attempt the run's events name.
   while IFS= read -r report; do
     relative=${report#"$testlogs/"}
     mkdir -p "$out/testlogs/$(dirname "$relative")"
     cp -- "$report" "$out/testlogs/$relative"
     found=1
-  done < <(find "$source" -type f -name test.xml | LC_ALL=C sort)
+  done < <(find "$source" -type f \( -name test.xml -o -name 'attempt_*.xml' \) | LC_ALL=C sort)
   if (( found == 0 )); then
     note "$label: the run left no test.xml under $source"
   fi

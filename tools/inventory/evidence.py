@@ -240,9 +240,21 @@ def _resolve_xml(uri):
     return uri[len("file://"):] if uri.startswith("file://") else uri
 
 
+def _attempt_reports(directory):
+    """The reports of the earlier attempts of one test action, which Bazel writes beside the
+    last one as `test_attempts/attempt_<n>.xml`."""
+    attempts = directory / "test_attempts"
+    if not attempts.is_dir():
+        return []
+    return sorted(path for path in attempts.iterdir()
+                  if path.is_file() and path.name.startswith("attempt_")
+                  and path.suffix == ".xml")
+
+
 def report_paths(root, label):
-    """Every `test.xml` a run left for a target under a Bazel test-logs tree, in path order: the
-    target's own report and the report of each shard Bazel split it into. Where that tree holds
+    """Every report a run left for a target under a Bazel test-logs tree, in path order: the
+    target's own `test.xml`, the report of each shard or repeated run Bazel split it into, and
+    the `test_attempts/attempt_<n>.xml` of each attempt before the last. Where that tree holds
     none, the flat `<mangled label>.txt` a caller may stage instead."""
     package = label[2:].split(":")[0]
     name = label.split(":")[-1]
@@ -252,10 +264,14 @@ def report_paths(root, label):
         direct = base / "test.xml"
         if direct.is_file():
             found.append(direct)
+        found.extend(_attempt_reports(base))
         for child in sorted(base.iterdir()):
+            if not child.is_dir() or child.name == "test_attempts":
+                continue
             shard = child / "test.xml"
-            if child.is_dir() and shard.is_file():
+            if shard.is_file():
                 found.append(shard)
+            found.extend(_attempt_reports(child))
     flat = root / f"{mangle(label)}.txt"
     if not found and flat.is_file():
         found.append(flat)
@@ -271,6 +287,10 @@ def _claimed_by(attempts, relative):
 
 def _identity(row):
     return {"run": row["run"], "shard": row["shard"], "attempt": row["attempt"]}
+
+
+def _name_attempt(identity):
+    return "run {run} shard {shard} attempt {attempt}".format(**identity)
 
 
 def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
@@ -318,6 +338,7 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
             unknown.append(f"{label}: the build event file names no test action of it, so no "
                            "result of it names its attempt")
         tests = []
+        read = []
         for report_path in found:
             relative = report_path.name
             try:
@@ -329,11 +350,19 @@ def observe(bep_path, testlogs, run_id=None, bun_directories=None, commit=None,
             if identity is None and attempts:
                 unknown.append(f"{label}: {len(claimed)} test actions of the build event file "
                                f"claim the report {relative}, so its attempt is unnamed")
+            read.extend(claimed)
             try:
                 for name, result in read_report(report_path, directories.get(label)):
                     tests.append({"name": name, "result": result, "attempt": identity})
             except Incomplete as error:
                 unknown.append(f"{label}: {error}")
+        for attempt in attempts:
+            if attempt in read:
+                continue
+            unknown.append(
+                f"{label}: the build event file names the test action "
+                f"{_name_attempt(_identity(attempt))}, whose report {attempt['xml_uri']} "
+                "this tree does not hold, so what that attempt ran is unread")
         if not found:
             unknown.append(f"{label}: no report under {testlogs}")
         targets.append({
