@@ -824,10 +824,6 @@ func (a *lookIDAgent) busy(prompt shimwire.Prompt) {
 	a.sh.send(busyAnswer(prompt))
 }
 
-func (a *lookIDAgent) refuse(prompt shimwire.Prompt) {
-	a.sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: false, Error: "the session could not take the prompt"})
-}
-
 func (a *lookIDAgent) begin(prompt string) {
 	a.f.t.Helper()
 	a.mu.Lock()
@@ -1640,7 +1636,9 @@ func (r *lookIDLive) endsByBound() {
 }
 
 func (r *lookIDLive) endsByFailedClaim() {
-	f, tester, check := r.firstLook("task ends with its look part 4", nil)
+	f, tester, check := r.firstLook("task ends with its look part 4", func(f *lookIDFixture) {
+		f.tune = func(o *overrides) { o.clock = nil }
+	})
 	task := tester.prompt("the look-1 task", checkTaskLeadText)
 	r.busyTurn(f, tester, task)
 	read := tester.readLook(task)
@@ -1649,12 +1647,20 @@ func (r *lookIDLive) endsByFailedClaim() {
 	agents, agent := []*lookIDAgent{tester}, tester
 	for retired := 1; retired <= f.cfg.PromptRetireLimit; retired++ {
 		launched := f.launches(claim.RoleTester)
-		for refused := 1; refused <= f.cfg.PromptFailureLimit; refused++ {
+		for failed := 1; failed <= f.cfg.PromptFailureLimit; failed++ {
 			again := agent.prompt("look 1's task sent again", checkTaskLeadText)
 			mark := f.logMark()
-			agent.refuse(again)
-			if refused < f.cfg.PromptFailureLimit {
-				f.awaitLogged("the daemon to count the refusal a prompt failure", mark, claim.RoleTester, "supervise: prompt failure", nil)
+			agent.ack(again)
+			if failed < f.cfg.PromptFailureLimit {
+				f.awaitLogged("the daemon to count the missing turn as a prompt failure", mark, claim.RoleTester,
+					"supervise: prompt failure", map[string]any{"outcome": string(runtime.OutcomeNoTurnStarted)})
+				testwait.WithinPolling(f.t, lookIDWait, 50*time.Millisecond, fmt.Sprintf("prompt failure %d of retirement %d to be stored", failed, retired), func() bool {
+					stored, found, err := f.st.ReadClaim(context.Background(), agent.token)
+					if err != nil {
+						f.t.Fatal(err)
+					}
+					return found && stored.Budgets.PromptFailures == failed && stored.Budgets.PromptRetires == retired-1
+				})
 				f.sweep(claim.RoleTester)
 			}
 		}
@@ -1670,7 +1676,7 @@ func (r *lookIDLive) endsByFailedClaim() {
 		return claimHeldIn(f.claimView(claim.RoleTester), supervise.StateFailed, nil)
 	})
 	f.awaitCheck("the failed claim to end look 1", func(c record.ProductionCheck) bool { return c.Looks == 1 && !c.LookOpen })
-	r.note("the agent refused each send of look 1's task: %d prompt failures retired the process and %d more failed the claim, which ended look 1",
+	r.note("the agent acknowledged each send of look 1's task without starting a turn: %d prompt failures retired the process and %d more failed the claim, which ended look 1",
 		f.cfg.PromptFailureLimit, f.cfg.PromptFailureLimit)
 	f.stopAgent(agent)
 	launched := f.launches(claim.RoleTester)
