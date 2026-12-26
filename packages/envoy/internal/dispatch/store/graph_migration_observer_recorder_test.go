@@ -263,7 +263,13 @@ func runObservedGraphMigrationsWith(ctx context.Context, db *Store, set fs.FS, o
 		if err != nil {
 			return err
 		}
-		next.wantVersion = graphObserverVersion{recorded.Name, recorded.Checksum, pgmigrate.Checksum(bytes), lowXID}
+		applied := pgmigrate.Checksum(bytes)
+		if earlier, listed := earlierTexts.Versions[m.Version]; listed {
+			applied = earlier
+		} else if earlierTexts.FirstText && len(m.Replaces) != 0 {
+			applied = m.Replaces[0].Checksum
+		}
+		next.wantVersion = graphObserverVersion{recorded.Name, recorded.Checksum, applied, lowXID}
 		if err := conn.QueryRow(ctx, `select name, checksum, applied_checksum, xmin::text from schema_migrations where version = $1::bigint`, m.Version).
 			Scan(&next.version.Name, &next.version.Checksum, &next.version.AppliedChecksum, &next.version.Xmin); err != nil {
 			return fmt.Errorf("migration %s has no actual version row before observation: %w", m.Name, err)

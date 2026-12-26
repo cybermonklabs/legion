@@ -883,7 +883,7 @@ marked with tags or annotations:
   can already read every value there; which secrets belong to a project is its owner's call. Set
   it with `agent-secrets secret create|retag --project PRIV`, and remove it with `--project none`.
 - **`project-channels`** is optional, and its one value is `slack`. It marks a Slack bot token,
-  such as `LEGION_SLACK_BOT_TOKEN`, whose use a private project's owner limits to the channels
+  such as the one a deployment names for its posts, whose use a private project's owner limits to the channels
   they name: a credential that names a private project spends such a secret only behind the
   airlock, on a post to one of those channels
   ([A private project's secrets](#a-private-projects-secrets)), and every other credential is
