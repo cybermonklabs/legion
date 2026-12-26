@@ -162,7 +162,7 @@ go_test(
     for control, library, kind, shard, witness, message in [
         ("ack-before-commit", "//packages/daemon/internal/agentsession/gateway", "quint", 1, "trace_0.itf.json", "answered before the model acknowledged"),
         ("fence-without-epoch", "//packages/daemon/internal/agentsession/sessionlog", "quint", 1, "trace_0.itf.json", "want ErrFenced"),
-        ("start-without-fenced-write", "//packages/daemon/internal/agentsession/executor", "quint", 5, "trace_101.itf.json", "returned before its tool_started held"),
+        ("start-without-fenced-write", "//packages/daemon/internal/agentsession/executor", "quint", 11, "witness_settleLostRun.itf.json", "returned before its tool_started held"),
         ("act-before-saving", "//packages/daemon/internal/agentsession/driver", "saved", 1, "kill-during-tool", "SavedBeforeActed:"),
         ("rerun-in-doubt", "//packages/daemon/internal/agentsession/driver", "saved", 1, "lost-record", "NoSecondStart:"),
         ("result-after-cancel", "//packages/daemon/internal/core/agentsession", "saved", 4, "cancel-running", "CancelEndsTurn:"),
