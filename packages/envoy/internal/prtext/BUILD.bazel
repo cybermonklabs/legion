@@ -9,6 +9,8 @@ go_library(
 
 go_test(
     name = "prtext_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "body_inputs_test.go",
         "citation_boundary_test.go",
