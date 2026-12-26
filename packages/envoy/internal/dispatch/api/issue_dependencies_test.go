@@ -242,8 +242,12 @@ func requireWaiterEligibility(t *testing.T, handler http.Handler, dependent, pri
 		"the priority list's row": listedIssue(t, handler, "/api/v1/issues?advances="+priority, dependent).IssueEligibility,
 	} {
 		if got.Eligible == nil || *got.Eligible != eligible || got.UnmetBlockers == nil || !slices.Equal(got.UnmetBlockers, unmet) {
-			t.Errorf("%s, %s of %s says eligible %v and unmet_blockers %#v, want %t and %#v",
-				what, read, dependent, got.Eligible, got.UnmetBlockers, eligible, unmet)
+			said := "no eligible"
+			if got.Eligible != nil {
+				said = fmt.Sprintf("eligible %t", *got.Eligible)
+			}
+			t.Errorf("%s, %s of %s says %s and unmet_blockers %#v, want eligible %t and %#v",
+				what, read, dependent, said, got.UnmetBlockers, eligible, unmet)
 		}
 	}
 }
