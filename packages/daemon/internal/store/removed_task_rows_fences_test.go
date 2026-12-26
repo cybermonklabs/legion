@@ -103,7 +103,7 @@ func removedTaskArchiveFixture(t *testing.T) (*Store, map[string][]string) {
 		`insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
 			values ('TEST-8402', 1, 'work', 1, 'Keep the saved heads.', 'waiting')`,
 		`insert into plan_steps (issue, generation, task, position, role, type)
-			values ('TEST-8402', 1, 'work', 1, 'implementer', 'implementation')`,
+			values ('TEST-8402', 1, 'work', 1, 'reviewer', 'review')`,
 		`insert into project_pauses (id, project, began_at, by_kind, reason)
 			values (84001, 'TEST', '2026-12-24T01:02:04.123456Z', 'operator', 'Archive rollback fixture')`,
 		`insert into outbox (id, kind, issue, payload, attempts, next_at, last_error, created_at,
