@@ -155,20 +155,12 @@ func TestPageScenarioUsesProductionCookieMembership(t *testing.T) {
 	requireRefused(rig.production.read(t, rig, spec.target, false))
 }
 
-// One operation is a burst of ten readers, split between the captured page's two documents, whose
-// maps hold no copy. Run with -benchtime=100x -count=3; reportCookieMapBurst says what each metric
-// counts, per request rather than per burst.
 func BenchmarkCookieQuestionMapBurst(b *testing.B) {
 	logtest.SetDefault(b, slog.NewTextHandler(io.Discard, nil))
 	rig := newCookieMapRig(b, oidctest.NewKey(b, "signing-key"), clock.Real())
 	rig.production.bench(b, rig, rig.captured)
 }
 
-// The captured pair's reads are of documents holding no copy, which one statement answers outside
-// any snapshot, so the sources whose reads the snapshot's batching changes are read on a synthetic
-// graph instead (seedSources), one source to each sub-benchmark, whose bursts send all ten readers
-// to it. The graph is built here and stands for no captured request. Run with -benchtime=100x
-// -count=3, as BenchmarkCookieQuestionMapBurst.
 func BenchmarkCookieQuestionMapSourceBurst(b *testing.B) {
 	logtest.SetDefault(b, slog.NewTextHandler(io.Discard, nil))
 	rig := newCookieMapRig(b, oidctest.NewKey(b, "signing-key"), clock.Real())
@@ -190,8 +182,6 @@ const (
 
 const cookieMapPageSecond = "# Review notes\n\nThe second document keeps its own ledger.\n\n:::ask{#n1 urgency=\"med\" multiple=\"false\"}\nWhich way does n1 settle?\n\n- Yes\n- No\n:::\n"
 
-// The loadtest package is a command and cannot be imported here. Keep the document shape of
-// loadtest/testdata/map-page-seed.json so the benchmark exercises the captured page's map.
 func cookieMapPageSpec() string {
 	const size = 4_096
 	head := "# Issue A\n\n"
@@ -219,7 +209,6 @@ type cookieMapRig struct {
 	production *cookieMapServer
 }
 
-// cookieMapSource is one question-map read a reader sends, and the answer it must get.
 type cookieMapSource struct {
 	name, target string
 	want         questionMapAnswer
@@ -271,7 +260,6 @@ func newCookieMapRig(tb testing.TB, signing *oidctest.Key, c clock.Clock) *cooki
 	return rig
 }
 
-// Replicas need independent OIDC clients rather than shared refresh state.
 func (rig *cookieMapRig) codeFlow(tb testing.TB) *oidc.CodeFlow {
 	return oidc.NewCodeFlow(rig.issuer.URL(), cookieMapClientID, cookieMapSecret, "", oidc.WithWaitArm(testwait.BoundArm(tb)))
 }
@@ -284,7 +272,6 @@ func cookieMapIdentity(tb testing.TB, pool *store.Pool, flow identity.Refresher,
 	}}
 }
 
-// The captured page's graph: the issue's spec and a second document, each read as a document.
 func (rig *cookieMapRig) seed(tb testing.TB) {
 	tb.Helper()
 	if created := rig.signedIn(tb, http.MethodPost, "/api/v1/projects", map[string]string{"key": "CORE", "name": "Core"}); created.Code != http.StatusCreated {
@@ -298,13 +285,6 @@ func (rig *cookieMapRig) seed(tb testing.TB) {
 	}
 }
 
-// seedSources builds two issues of the captured page's project, one whose spec holds no copy and
-// one whose spec holds a copy of an ask on another of its documents, each with an ask on its spec,
-// a thread whose root names no document and an issue message, the text of each belonging to the
-// spec. Settlement makes a block a copy only of an earlier ask of the same issue (docs'
-// copiedAskSources), and an issue message's text belongs to its spec alone, so the copy is written
-// into the spec by an edit after its source document has settled. It answers the copy-holding
-// spec's own read and the read of each other source, by kind, reply depth and copy.
 func (rig *cookieMapRig) seedSources(tb testing.TB) []cookieMapSource {
 	tb.Helper()
 	plainKey, plainSpec := rig.issue(tb, map[string]any{
@@ -328,8 +308,6 @@ func (rig *cookieMapRig) seedSources(tb testing.TB) []cookieMapSource {
 	}
 	holding := questionMapAnswer{Document: copySpec, Questions: append(slices.Clone(copied.Questions), own.Questions...)}
 	slices.SortFunc(holding.Questions, func(left, right questionMapEntry) int { return strings.Compare(left.BlockID, right.BlockID) })
-	// The spec held its own ask before the edit, so its count of asks cannot show that the edit's
-	// settlement ran; until that settlement claims the copy, the map leaves the copied block out.
 	testwait.Until(tb, "the spec's map to answer its own ask and the copy's", func() (string, bool) {
 		read := rig.signedIn(tb, http.MethodGet, questionMapTarget("artifact", copySpec), nil)
 		var answer questionMapAnswer
@@ -367,8 +345,6 @@ func (rig *cookieMapRig) seedSources(tb testing.TB) []cookieMapSource {
 	return sources
 }
 
-// Seed writes go straight to the handler, past cookieMapServer.marking, so none enters the
-// measured requests.
 func (rig *cookieMapRig) signedIn(tb testing.TB, method, target string, body any) *httptest.ResponseRecorder {
 	tb.Helper()
 	request := newDispatchRequest(tb, method, target, body, "")
@@ -404,8 +380,6 @@ func (rig *cookieMapRig) upload(tb testing.TB, issueKey, name, content string) s
 	}](tb, uploaded).Artifact.ID
 }
 
-// settled answers the map a reader of document gets once it owes no settlement: the asks of its
-// blocks, exactly blocks, as the asks table names them.
 func (rig *cookieMapRig) settled(tb testing.TB, name, document string, blocks ...string) questionMapAnswer {
 	tb.Helper()
 	ctx := testwait.Context(tb)
@@ -453,12 +427,10 @@ type cookieMapServer struct {
 	served  []*cookieMapRequest
 }
 
-// Identity and route reads must share the traced pool; otherwise attribution misses admission.
 func (rig *cookieMapRig) serve(tb testing.TB, c clock.Clock, identityOn func(*store.Pool, *identity.Cache) identity.Identity) *cookieMapServer {
 	tb.Helper()
 	tracer := &cookieMapTracer{holds: map[*pgx.Conn]*cookieMapHold{}}
 	traced := storetest.Reopened(tb, rig.database, func(config *pgxpool.Config) {
-		// Preserve production's request accounting and argument-release tracers.
 		config.ConnConfig.Tracer = multitracer.New(tracer, config.ConnConfig.Tracer)
 		dialQuestionMapWires(config)
 	})
@@ -467,7 +439,6 @@ func (rig *cookieMapRig) serve(tb testing.TB, c clock.Clock, identityOn func(*st
 	served := &cookieMapServer{handler: handler, conns: traced.Pool.Config().MaxConns, cache: cache}
 	server := httptest.NewServer(served.marking(handler))
 	testcleanup.Add(tb, server.Close)
-	// Other tests close idle connections on http.DefaultTransport.
 	transport := &http.Transport{MaxIdleConnsPerHost: cookieMapReaders}
 	testcleanup.Add(tb, transport.CloseIdleConnections)
 	served.url, served.client = server.URL, &http.Client{Transport: transport}
@@ -487,7 +458,6 @@ func (s *cookieMapServer) marking(next http.Handler) http.Handler {
 	})
 }
 
-// The client can receive its body before ServeHTTP returns and finalizes the trace.
 func (s *cookieMapServer) take(tb testing.TB, n int) []*cookieMapRequest {
 	tb.Helper()
 	taken := testwait.Until(tb, fmt.Sprintf("the test server to finish the %d requests sent to it", n), func() (int, bool) {
@@ -512,7 +482,6 @@ type cookieMapRead struct {
 	refreshes int
 }
 
-// The header-identity control intentionally receives both the header and the cookie.
 func (s *cookieMapServer) read(tb testing.TB, rig *cookieMapRig, target string, header bool) cookieMapRead {
 	tb.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(tb), http.MethodGet, s.url+target, nil)
@@ -550,8 +519,6 @@ func (r cookieMapRead) requireMap(tb testing.TB, source cookieMapSource) {
 	}
 }
 
-// bench checks one read of each of reads against its answer, then counts bursts in which reader i
-// sends reads[i%len(reads)] and must get the bytes of that checked read.
 func (s *cookieMapServer) bench(b *testing.B, rig *cookieMapRig, reads []cookieMapSource) {
 	b.Helper()
 	s.cache.ForgetLogin(cookieMapPerson)
@@ -569,9 +536,6 @@ func (s *cookieMapServer) bench(b *testing.B, rig *cookieMapRig, reads []cookieM
 		want[source.target] = read.body
 	}
 	ctx := testwait.Context(b)
-	// The checked reads leave each version's parsed blocks in the server's cache, but a connection
-	// prepares a statement the first time it sends it: the count waits for a whole burst whose
-	// connections prepared nothing.
 	testwait.Until(b, "a burst before the count to prepare no statement", func() (int, bool) {
 		if _, err := s.burst(ctx, rig.cookie, reads, want); err != nil {
 			b.Fatalf("a burst before the count: %v", err)
@@ -673,14 +637,6 @@ func productionCookieAdmission(request *cookieMapRequest, reads, refreshes int) 
 	return errors.New(strings.Join(differs, "; "))
 }
 
-// reportCookieMapBurst reports the counted requests, each of which answered its read in full
-// (cookieMapServer.bench). A /req metric is a mean over those requests, and auth_hold_us,
-// gen_hold_us and member_hold_us are means over their operation's checkouts. A statement is one SQL
-// statement, each of a batch's on its own, a transaction's begin and end among them (map_ctl_stmts); a
-// trip is a round trip on the connection's wire, prep_trips those that only prepared statements. A
-// hold runs from the end of a checkout's acquire to the start of its release, and acq_wait is the
-// acquires' own time, failed ones included. map_stmt_us is the time inside the route's statement and
-// batch calls, which its holds contain. pool_conns is the traced pool's size.
 func reportCookieMapBurst(b *testing.B, conns int32, requests []*cookieMapRequest, latencies []time.Duration) {
 	var spent [cookieMapOps]cookieMapTrips
 	var all cookieMapTrips
@@ -742,7 +698,6 @@ func cookieMapPercentileMillis(sorted []time.Duration, q float64) float64 {
 
 func micros(d time.Duration) float64 { return float64(d) / float64(time.Microsecond) }
 
-// Classify SQL without retaining arguments, which could contain credentials.
 type cookieMapOp int
 
 const (
@@ -776,8 +731,6 @@ func cookieMapStatement(sql string) cookieMapTrips {
 	return cookieMapTrips{statements: 1}
 }
 
-// runTrips and prepareTrips come from the wire of the operation's checkouts (questionMapRead.sent),
-// since pgx traces no prepare a batch sends; elapsed is the time inside its statement and batch calls.
 type cookieMapTrips struct {
 	statements, control, batches  int
 	runTrips, prepareTrips, holds int
@@ -794,7 +747,6 @@ func (t cookieMapTrips) plus(other cookieMapTrips) cookieMapTrips {
 
 func (t cookieMapTrips) roundTrips() int { return t.runTrips + t.prepareTrips }
 
-// A connection prepares a statement once, so prepare trips and timings are left out.
 func (t cookieMapTrips) shape() cookieMapTrips {
 	return cookieMapTrips{statements: t.statements, control: t.control, batches: t.batches, runTrips: t.runTrips, holds: t.holds}
 }
@@ -806,7 +758,6 @@ func (t cookieMapTrips) meanHoldMicros() float64 {
 	return micros(t.held) / float64(t.holds)
 }
 
-// Tracer callbacks can run on different goroutines while sharing a request's counters.
 type cookieMapRequest struct {
 	target           string
 	mu               sync.Mutex
@@ -855,9 +806,6 @@ func (r *cookieMapRequest) prepared() int {
 	return prepared
 }
 
-// attributed names what of the request's pool work its counters missed: a failed acquire, a
-// checkout its handler returned without releasing, a route that ran no statement, or statements
-// that crossed no wire the counter reads.
 func (r *cookieMapRequest) attributed() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -897,8 +845,6 @@ func (r *cookieMapRequest) String() string {
 	return strings.Join(append(ran, fmt.Sprintf("%d acquires (%d failed) waited %s", r.acquires, r.failed, r.waited)), "; ")
 }
 
-// pgx release callbacks carry no request context, so retain checkout ownership until release.
-// A checkout spanning different operations is attributed to the route.
 type cookieMapTracer struct {
 	mu    sync.Mutex
 	holds map[*pgx.Conn]*cookieMapHold

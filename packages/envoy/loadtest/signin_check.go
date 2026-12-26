@@ -1,11 +1,5 @@
 package main
 
-// loadgen signin-check (README.md, "The polls run"): the proof that a scenario step's people were
-// admitted by the session cookie of a sign-in made before its window, with a membership confirmed
-// before the window and not refreshed in it. polls-limits.sh runs it after each scenario step and
-// records it in verdicts.txt as <step>-identity; and, with --header-control, after head-scenario
-// over head-polls, the header step beside it, recorded as head-polls-identity-control.
-
 import (
 	"bufio"
 	"context"
@@ -22,15 +16,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// readPeopleConfirmed reads, in the Postgres of the stack whose stack.json is at stackPath, the
-// people row of each of logins: its confirmed_at, nil where it is null. A login with no row is
-// absent from the answer. signin-check takes it as an argument so that its test stands in for
-// Postgres.
 type readPeopleConfirmed func(ctx context.Context, stackPath string, logins []string) (map[string]*time.Time, error)
 
-// readStackPeopleConfirmed is readPeopleConfirmed on the stack's own Postgres, the database the
-// stack's commands reach (endpointFlags.resolve: ports.postgres of stack.json, database dispatch),
-// which holds the people rows of the step that ran last.
 func readStackPeopleConfirmed(ctx context.Context, stackPath string, logins []string) (map[string]*time.Time, error) {
 	ep, err := endpointFlags{stack: stackPath}.resolve()
 	if err != nil {
@@ -63,8 +50,6 @@ func readStackPeopleConfirmed(ctx context.Context, stackPath string, logins []st
 	return out, nil
 }
 
-// identityCondition is one condition of signin-check: the lines or addresses that break it, how
-// many, and the first of them.
 type identityCondition struct {
 	name  string
 	count int
@@ -78,13 +63,11 @@ func (c *identityCondition) add(what string) {
 	c.count++
 }
 
-// identityLineText names request line n by its line number and what signin-check read of it.
 func identityLineText(n int, r requestLine) string {
 	return fmt.Sprintf("line %d (%s %s %s, caller_kind=%s caller=%s user_agent=%s, status %d)", n, r.at.Format(time.RFC3339Nano),
 		r.method, r.route, r.callerKind, orEmptyQuotes(r.caller), orEmptyQuotes(r.userAgent), r.status)
 }
 
-// orEmptyQuotes is s, or "" quoted for an empty s, as slog writes an empty value.
 func orEmptyQuotes(s string) string {
 	if s == "" {
 		return `""`
@@ -92,7 +75,6 @@ func orEmptyQuotes(s string) string {
 	return s
 }
 
-// addresses is n addresses in words.
 func addresses(n int) string {
 	if n == 1 {
 		return "1 address"
@@ -104,26 +86,6 @@ func runSignInCheck(args []string) error {
 	return signInCheck(args, os.Stdout, os.Stderr, readStackPeopleConfirmed)
 }
 
-// signInCheck runs signin-check with args, reading the stack's people rows with readPeople, writes
-// one line for each condition the step fails and a last line, and answers an error naming each
-// failed condition when one fails.
-//
-// It reads the step's meta.json (window_start), dispatch.log, signins.json (none where the file is
-// absent: a header step writes none) and the --scenario file's clients, and the people row of each
-// address signins.json lists. Over the request lines from window_start to the log's end it requires:
-// each line parses, with its caller_kind, caller and user_agent; each caller_kind=user line names
-// an address signins.json lists; no line answered 401; no caller_kind=anonymous line is on another
-// route than /healthz; each of the scenario's ten User-Agents is one the --scenario file lists, and
-// has request lines; no line is on /auth/start or /auth/callback; and each address signins.json
-// lists has a people row whose confirmed_at is set and earlier than window_start.
-//
-// With --header-control it judges the step as the check's negative control on a header step, one
-// whose people the identity header admitted: after the same reads and FAIL lines, it answers no
-// error only where the unsigned-callers condition fails, a request line in the window naming a
-// caller_kind=user caller that signins.json does not list. Any other failed condition is no
-// control pass: a header step has none of the scenario's clients' lines, so its clients condition
-// fails whatever admitted its people. A step or scenario file it cannot read is no control pass
-// either.
 func signInCheck(args []string, stdout, stderr io.Writer, readPeople readPeopleConfirmed) error {
 	fset := flag.NewFlagSet("signin-check", flag.ContinueOnError)
 	fset.SetOutput(stderr)
@@ -298,9 +260,6 @@ func signInCheck(args []string, stdout, stderr io.Writer, readPeople readPeopleC
 	return err
 }
 
-// headerControlVerdict writes the negative control's verdict on a header step from its
-// unsigned-callers condition, and answers an error where the step does not pass as the control: no
-// request line in the window names a caller_kind=user caller that signins.json does not list.
 func headerControlVerdict(stdout io.Writer, unsigned *identityCondition) error {
 	if unsigned.count == 0 {
 		why := "no request line in the window names a caller_kind=user caller that signins.json does not list, so nothing shows a person the identity header admitted"

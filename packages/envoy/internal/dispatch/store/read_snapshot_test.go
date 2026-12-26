@@ -16,19 +16,11 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// snapshotRead is a read of three dependent groups in one ReadSnapshot, as the question-map route
-// reads a source's scope, its document's map and that map's copies: scope is the first group's
-// statement, read with the snapshot's BEGIN; mapped the second's, sent once the first has answered;
-// copied the last's, sent with the COMMIT, or "" for a COMMIT alone. A scope that answers no row
-// ends the read there, as a source on no document does. between runs once the first group has
-// answered.
 type snapshotRead struct {
 	scope, mapped, copied string
 	between               func()
 }
 
-// run is the read on pool under ctx, and what each group's statement answered. While the snapshot
-// is open, the pool refuses ctx a second connection.
 func (r snapshotRead) run(t *testing.T, ctx context.Context, pool *Pool) ([]string, error) {
 	t.Helper()
 	read := make([]string, 0, 3)
@@ -74,8 +66,6 @@ func (r snapshotRead) run(t *testing.T, ctx context.Context, pool *Pool) ([]stri
 	return read, err
 }
 
-// sentTrips records each round trip a pool's connections start, a statement sent on its own as
-// "query: <sql>" and a batch as "batch: <sql>; <sql>", in order.
 type sentTrips struct {
 	mu    sync.Mutex
 	trips []string
@@ -121,21 +111,9 @@ const (
 	snapshotMap    = "select 'map'::text"
 	snapshotCopy   = "select 'copy'::text"
 	snapshotFailed = "select (1 / 0)::text"
-	// snapshotIssues names a table a cut shadows (asof.Bind), so a statement of a read at a cut is
-	// sent bound, behind the shadow's WITH list.
 	snapshotIssues = "select count(*)::text from issues"
 )
 
-// Every way a ReadSnapshot ends gives its connection back to the pool outside any transaction and
-// clears the caller's mark, so the caller's next read takes a clean connection: a read that
-// commits, with copies or a COMMIT alone; a scope that answers no row; an SQL failure in the first
-// group, the map's or the copies'; a scan that fails while the first group's rows are read; and the
-// caller's context cancelled between two groups. The pool holds one connection, so the next read
-// takes the very connection the case gave back, and each case keeps it, rolled back where it had
-// not committed. The snapshot sends its BEGIN with the first group and its COMMIT with the last.
-// A read at a cut, and one whose context carries a commit step, open the pool's existing
-// transaction instead, statement by statement, so the cut binds each statement and the step runs
-// before the COMMIT. A caller already holding a connection is refused before anything is sent.
 func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 	t.Parallel()
 	trips := &sentTrips{}
@@ -294,7 +272,6 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 			},
 		},
 	} {
-		// Sequential: the rows share the pool's one connection, whose state each row reads.
 		t.Run(row.name, func(t *testing.T) {
 			ctx := row.ctx
 			if ctx == nil {
@@ -356,8 +333,6 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 	}
 }
 
-// sameTrips is whether sent is want, a want of "query: with <sql>" matching a statement sent bound
-// at a cut: a WITH list of shadows, then <sql>.
 func sameTrips(sent, want []string) bool {
 	if len(sent) != len(want) {
 		return false

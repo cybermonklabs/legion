@@ -46,7 +46,6 @@ const MAP_PATH = "/api/v1/references/questions";
 
 const WRITER_SESSION = "e2e-seed";
 
-/** What the row reads from its environment, checked before it writes anything. */
 interface CaptureInputs {
   readonly arm: "main" | "candidate";
   readonly commit: string;
@@ -92,17 +91,11 @@ function captureInputs(): CaptureInputs {
   };
 }
 
-/** The person a context signed in as, and the `code` and `state` values its sign-in carried, which
- *  are held in memory only, so the capture can refuse a page load that carries one. */
 interface SignIn {
   readonly login: string;
   readonly carried: ReadonlySet<string>;
 }
 
-/** Signs `context` in as a deployment signs a person in: `/auth/start`, the dev OIDC issuer's
- *  authorization of the person it signs in with none queued, and `/auth/callback`, which sets the
- *  session cookie, as e2e/signin.multiprocess.e2e.ts does without its process pins. Then reads
- *  `/auth/whoami` for the login the cookie names. */
 async function signInThroughIssuer(context: BrowserContext): Promise<SignIn> {
   const page = await context.newPage();
   const carried = new Set<string>();
@@ -118,7 +111,6 @@ async function signInThroughIssuer(context: BrowserContext): Promise<SignIn> {
   );
   await page.goto(`/auth/start?next=${encodeURIComponent(SIGN_IN_NEXT)}`);
   const answered = await callback;
-  // A redirect's body cannot be read; any other answer's body says why the sign-in stopped.
   const why = answered.status() === 302 ? "" : ` ${await answered.text()}`;
   expect(answered.status(), `/auth/callback answered ${answered.status()}${why}`).toBe(302);
   await expect(page).toHaveURL(new URL(SIGN_IN_NEXT, baseUrl).href);
@@ -135,8 +127,6 @@ async function signInThroughIssuer(context: BrowserContext): Promise<SignIn> {
   return { carried, login };
 }
 
-/** One HTTP request of the page as Chromium's Network domain reports it, its times on the
- *  browser's monotonic clock in seconds. */
 interface SentRequest {
   readonly start: number;
   end: number | null;
@@ -145,26 +135,18 @@ interface SentRequest {
   readonly resourceType: string;
   status: number | null;
   failure: string | null;
-  /** Whether Chromium answered the request from its own HTTP cache, so no server saw it. */
   fromCache: boolean;
 }
 
-/** One socket the page opened, and its handshake's send on that clock. */
 interface OpenedSocket {
   readonly url: string;
   start: number | null;
 }
 
-/** A URL as the trace writes it: the path and query of one on the harness's host (the page's
- *  origin and its sockets' alike), and the whole URL of any other. A fragment is never sent. */
 function tracedUrl(url: URL): string {
   return url.host === new URL(baseUrl).host ? `${url.pathname}${url.search}` : url.href;
 }
 
-/** Records every HTTP request and socket `page` starts from here on, through a CDP session of its
- *  own: Playwright's own events carry no browser time for a request that failed before an answer,
- *  and Chromium's carry one for each. A redirect is two requests, as it is two sends. A `data:` or
- *  `blob:` URL is no HTTP request and is not recorded. Call it before the page navigates. */
 async function recordNetwork(page: Page) {
   const cdp = await page.context().newCDPSession(page);
   const requests: SentRequest[] = [];
@@ -194,9 +176,6 @@ async function recordNetwork(page: Page) {
     requests.push(sent);
     requestsById.set(event.requestId, sent);
   });
-  // A memory-cache answer is reported by `requestServedFromCache` alone (a response has no
-  // memory-cache flag), and a disk-cache one by that event, the response's `fromDiskCache`, or
-  // both.
   cdp.on("Network.requestServedFromCache", (event) => {
     const sent = requestsById.get(event.requestId);
     if (sent !== undefined) sent.fromCache = true;
@@ -230,14 +209,10 @@ async function recordNetwork(page: Page) {
   return { requests, sockets, stop: () => cdp.detach() };
 }
 
-/** Milliseconds from `origin` to `at`, both in seconds on the browser's monotonic clock, to the
- *  microsecond the clock gives. */
 function msFrom(origin: number, at: number): number {
   return Math.round((at - origin) * 1_000_000) / 1_000;
 }
 
-/** Whether a URL the page load sent would put the sign-in into the trace: a sign-in route, a
- *  `code` or `state` the sign-in carried, or any `code` or `state` sent to another host. */
 function carriesSignIn(traced: string, signIn: SignIn): boolean {
   const url = new URL(traced, baseUrl);
   if (url.pathname === "/auth/start" || url.pathname === "/auth/callback") return true;
@@ -323,8 +298,6 @@ test("captures the retained question page with production cookie membership", as
     if (navigation === undefined) throw new Error(`the page sent no document request for ${path}`);
     const origin = navigation.start;
 
-    // Each question-map read takes the document the page's own record of its answer read
-    // (`documentOf`), matched by its kind and id in the order both records hold.
     const answersOf = new Map<string, MapRequest[]>();
     for (const map of maps) {
       const key = `${map.kind} ${map.id}`;

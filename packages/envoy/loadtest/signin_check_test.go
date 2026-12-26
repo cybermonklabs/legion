@@ -17,9 +17,6 @@ func headerRequestLines(at time.Time) string {
 	return "time=" + at.UTC().Format(time.RFC3339Nano) + ` level=INFO msg="dispatch: request" method=GET route=/api/v1/references/questions caller_kind=user caller=caller-a@example.test user_agent=curl/8.14.1 status=200 elapsed_ms=8 db_ms=8 db_wait_ms=0` + "\n"
 }
 
-// signInCheckFixtures are the capture-only scenario step's files that signin_check_test.go reads,
-// each cut with the command its first lines name: its dispatch.log, signins.json and
-// scenario-summary.json, and the people rows its stack's Postgres held after it.
 type signInCheckFixtures struct {
 	log         string
 	signins     []signInRecord
@@ -71,8 +68,6 @@ func readSignInCheckFixtures(t *testing.T) signInCheckFixtures {
 	return fx
 }
 
-// signInCheckStep writes a step directory: log as its dispatch.log, a meta.json whose window_start
-// is windowStart, and signins as its signins.json, which a nil signins leaves out.
 func signInCheckStep(t *testing.T, log string, signins []signInRecord, windowStart time.Time) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -94,8 +89,6 @@ func signInCheckStep(t *testing.T, log string, signins []signInRecord, windowSta
 	return dir
 }
 
-// standInPeopleRows answers signin-check's read of the people rows from rows, as Postgres would: each
-// login's confirmed_at, and nothing for a login rows has no row of.
 func standInPeopleRows(rows map[string]*time.Time) readPeopleConfirmed {
 	return func(_ context.Context, _ string, logins []string) (map[string]*time.Time, error) {
 		out := map[string]*time.Time{}
@@ -108,8 +101,6 @@ func standInPeopleRows(rows map[string]*time.Time) readPeopleConfirmed {
 	}
 }
 
-// signInCheckResult is one signin-check run: its output, the condition each FAIL line names with
-// that line, and the error it answered.
 type signInCheckResult struct {
 	out    string
 	failed map[string]string
@@ -137,8 +128,6 @@ func (r signInCheckResult) wantPass(t *testing.T) {
 	}
 }
 
-// wantFail requires the run to fail on exactly the conditions of want, each FAIL line naming each
-// of its mentions, and its error to name each of them.
 func (r signInCheckResult) wantFail(t *testing.T, want map[string][]string) {
 	t.Helper()
 	if r.err == nil {
@@ -167,7 +156,6 @@ func (r signInCheckResult) wantFail(t *testing.T, want map[string][]string) {
 	}
 }
 
-// cookieLogLine is the first line of log that keep holds for.
 func cookieLogLine(t *testing.T, log string, keep func(line string) bool) string {
 	t.Helper()
 	for _, line := range strings.Split(log, "\n") {
@@ -179,7 +167,6 @@ func cookieLogLine(t *testing.T, log string, keep func(line string) bool) string
 	return ""
 }
 
-// holding is a cookieLogLine test for a line that holds each of parts.
 func holding(parts ...string) func(string) bool {
 	return func(line string) bool {
 		for _, p := range parts {
@@ -225,10 +212,8 @@ func TestSignInCheckReadsCapturedCookieRequestLines(t *testing.T) {
 	})
 
 	t.Run("a person signins.json does not list fails", func(t *testing.T) {
-		// person-3, an original poll person, left out of signins.json.
 		r := run(t, fx.log, without("person-3"), fx.people)
 		r.wantFail(t, map[string][]string{"unsigned callers": {"caller=person-3@loadtest.test", "/api/v1/references/questions"}})
-		// A caller no sign-in made, in a line made from person-3's.
 		stranger := withFields(mapRead, "caller", "person-7@loadtest.test")
 		r = run(t, fx.log+stranger+"\n", fx.signins, fx.people)
 		r.wantFail(t, map[string][]string{"unsigned callers": {"caller=person-7@loadtest.test"}})
@@ -243,11 +228,9 @@ func TestSignInCheckReadsCapturedCookieRequestLines(t *testing.T) {
 	})
 
 	t.Run("a 401 in the window fails", func(t *testing.T) {
-		// The capture's own 401: the identity header alone, before the window, answered at /auth/whoami.
 		refused := cookieLogLine(t, fx.log, holding(" route=/auth/whoami ", " status=401 "))
 		r := run(t, fx.log+inWindow(refused, time.Minute)+"\n", fx.signins, fx.people)
 		r.wantFail(t, map[string][]string{"401 answers": {"/auth/whoami", "status 401"}, "anonymous requests": {"/auth/whoami"}})
-		// A signed-in person's read answered 401.
 		r = run(t, fx.log+withFields(mapRead, "status", "401")+"\n", fx.signins, fx.people)
 		r.wantFail(t, map[string][]string{"401 answers": {"caller=person-3@loadtest.test", "status 401"}})
 	})
@@ -281,7 +264,6 @@ func TestSignInCheckReadsCapturedCookieRequestLines(t *testing.T) {
 		r := run(t, strings.Join(kept, "\n"), fx.signins, fx.people)
 		r.wantFail(t, map[string][]string{"scenario clients": {"dispatch-map-scenario/client-03, which has no request line in the window"}})
 
-		// A scenario-summary.json that does not list client-09, though its lines are in the log.
 		sum := fx.scenario
 		sum.Clients = sum.Clients[:9]
 		b, err := json.Marshal(sum)
@@ -320,7 +302,6 @@ func TestSignInCheckReadsCapturedCookieRequestLines(t *testing.T) {
 		})
 		r = run(t, fx.log+inWindow(noKind, time.Minute)+"\n", fx.signins, fx.people)
 		r.wantFail(t, map[string][]string{"unparsed lines": {"no caller_kind"}})
-		// A line cut before its elapsed_ms still names its caller, which is all signin-check reads.
 		cut := cookieLogLine(t, fx.log, func(line string) bool {
 			return strings.Contains(line, " route=/auth/whoami ") && strings.HasSuffix(line, " status=200")
 		})

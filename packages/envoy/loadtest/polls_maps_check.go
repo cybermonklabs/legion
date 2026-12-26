@@ -1,12 +1,5 @@
 package main
 
-// loadgen polls-maps-check (README.md, "The polls run"): under cookie sign-in, polls-check.sh's
-// before-window check of the question maps a signed-in person reads, which the header steps'
-// SQL counts do not show. It proves first that the stack's Dispatch takes no identity header,
-// then signs person-seed in and reads, as that person, the question map of every id of the poll
-// fixtures and of the page graph's sources, refusing the step before its window, naming the id,
-// where one answers other than the seed recorded.
-
 import (
 	"context"
 	"encoding/json"
@@ -22,7 +15,6 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// pollsMapQuestions is what a poll fixture's question map must hold.
 type pollsMapQuestions int
 
 const (
@@ -31,9 +23,6 @@ const (
 	pollsMapNoQuestion
 )
 
-// pollsMapClasses are the six question-map placeholders of polls-seed.json, each with the source
-// kind its ids are read as and what each id's map must hold: a document with blocks, and a copy
-// of one, names at least one question, and a plain document none.
 var pollsMapClasses = []struct {
 	placeholder, kind string
 	questions         pollsMapQuestions
@@ -46,9 +35,6 @@ var pollsMapClasses = []struct {
 	{"qmap_message", "message", pollsMapAnyQuestions},
 }
 
-// pollsMapRead is one question map polls-maps-check reads: what it names in a refusal, the
-// source kind and real id it reads, what its questions must hold, and, for a page source, the
-// real id of the document its answer must name ("" for none to check).
 type pollsMapRead struct {
 	what, kind, id string
 	questions      pollsMapQuestions
@@ -100,13 +86,6 @@ func runPollsMapsCheck(args []string) error {
 	return nil
 }
 
-// pollsMapsCheck is polls-maps-check against a's Dispatch with the seed ps, recording its
-// sign-in in dir's signins.json, and returns its one-line summary. It refuses, naming why: a GET
-// /auth/whoami that names person-seed in the identity header alone answered other than 401; a
-// sign-in of person-seed that fails (signIn); and, read as that person, a question map of an id
-// of the six placeholders or of a page source that answers other than 200, a document with
-// blocks or a copy that names no question, a plain document that names one, and a page source
-// that names another document than map-page-seed.json binds it to.
 func pollsMapsCheck(ctx context.Context, a *api, ps *pollsSeed, dir string) (string, error) {
 	if err := refuseHeaderIdentity(ctx, a); err != nil {
 		return "", err
@@ -172,9 +151,6 @@ func pollsMapsCheck(ctx context.Context, a *api, ps *pollsSeed, dir string) (str
 		recs[0].Login, read.Load(), strings.Join(counts, ", ")), nil
 }
 
-// refuseHeaderIdentity refuses a Dispatch whose GET /auth/whoami answers other than 401 to a
-// request that names person-seed in the identity header and carries no cookie: one that takes
-// the header admits people no sign-in admitted.
 func refuseHeaderIdentity(ctx context.Context, a *api) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.base+"/auth/whoami", nil)
 	if err != nil {
@@ -194,8 +170,6 @@ func refuseHeaderIdentity(ctx context.Context, a *api) error {
 	return nil
 }
 
-// checkPollsMap reads r's question map as person-seed and refuses an answer other than r says,
-// naming r; ids maps a page source's bound document to its real id.
 func checkPollsMap(ctx context.Context, a *api, r pollsMapRead, ids map[string]string) error {
 	path := "/api/v1/references/questions?kind=" + r.kind + "&id=" + url.QueryEscape(r.id)
 	res := a.callRetry(ctx, http.MethodGet, path, who{person: seedPerson}, nil)

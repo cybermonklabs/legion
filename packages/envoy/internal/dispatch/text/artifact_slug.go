@@ -13,8 +13,6 @@ func ArtifactSlug(name string) string {
 	var slug strings.Builder
 	previousDash := false
 	for _, r := range strings.ToLower(name) {
-		// Slug readers accept only ASCII [a-z0-9]+(-[a-z0-9]+)*; retaining another letter
-		// would store a reference that no reader could resolve.
 		if ('a' <= r && r <= 'z') || ('0' <= r && r <= '9') {
 			slug.WriteRune(r)
 			previousDash = false

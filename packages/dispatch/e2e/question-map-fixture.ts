@@ -1,21 +1,3 @@
-/** The question-map page of one open issue: the graph its seed writes, and the helpers that read
- *  what a page sends for that graph and what it draws of it.
- *
- *  The graph is the one `packages/envoy/loadtest/testdata/map-page-seed.json` describes: issue A
- *  of project CORE with a 4,096-byte spec that holds the question blocks q1, q2 and q3, a second
- *  document `review-notes.md` that holds n1, and, in the CI shape, 24 comments that write 12 `#`
- *  candidates and four asks on no block; then four texts that each name one block: a comment
- *  (#q1), an ask (#q2), a message (#q3) and an issue comment anchored to the second document
- *  (#n1). `seedQuestionPage` writes it and answers each object it wrote by the synthetic id that
- *  file names it by, with the graph it wrote in that file's shape, so a caller can hold the
- *  graph it seeded equal to the file.
- *
- *  With no writer, each write and read goes as the default person, alice, through dev sign-in
- *  (e2e/api.ts). A run under DISPATCH_E2E_SIGNIN=oidc mounts no dev sign-in route
- *  (e2e/harness-signin.ts), so its caller names a writer: the agent bearer for every write and
- *  read, and, as the project's default assignee, the person its browser signed in as, since a
- *  project an agent creates must name one.
- */
 
 import {
   createAsk,
@@ -28,12 +10,8 @@ import {
 } from "./api";
 import { expect, type Page, type Request } from "./test";
 
-/** The options of one e2e/api.ts call: who it goes as, with which bearer, to which process. That
- *  module keeps the type to itself, so it is read here off a call that takes it. */
 type ApiOptions = NonNullable<Parameters<typeof createProject>[1]>;
 
-/** Who writes the graph, where it is not the default person: the options every write and every
- *  settled-question read go with, and the login the project names as its default assignee. */
 interface SeedWriter {
   readonly api: ApiOptions;
   readonly defaultAssignee: string;
@@ -201,7 +179,6 @@ export function field(value: unknown, key: string): unknown {
 
 export type SourceKind = "comment" | "ask" | "message";
 
-/** The id of the ask a question map's `reference` names: its last path segment. */
 function askIdOf(reference: string): string {
   return reference.slice(reference.lastIndexOf("/") + 1);
 }
@@ -248,13 +225,11 @@ interface ShownText {
 const PAGE_GRAPH_SOURCE =
   "9c298aaebc611c192b0af36ad3aacf0806eebdfa:packages/dispatch/e2e/question-map-load.e2e.ts";
 
-/** A block of a document, which a text's `#` names. */
 interface PageGraphBinding {
   readonly document: string;
   readonly block: string;
 }
 
-/** A document of the page graph, as `map-page-seed.json` holds it. */
 interface PageGraphDocument {
   readonly id: string;
   readonly role: "primary_spec" | "artifact";
@@ -263,7 +238,6 @@ interface PageGraphDocument {
   readonly blocks: readonly string[];
 }
 
-/** A write of the page graph, in the order the seed makes it, as `map-page-seed.json` holds it. */
 interface PageGraphWrite {
   readonly id: string;
   readonly kind: SourceKind;
@@ -273,7 +247,6 @@ interface PageGraphWrite {
   readonly binds?: PageGraphBinding;
 }
 
-/** The page graph in `map-page-seed.json`'s shape, schema 1. */
 interface PageGraph {
   readonly schema: 1;
   readonly source: string;
@@ -330,7 +303,6 @@ export async function seedQuestionPage(ciShape: boolean, writer?: SeedWriter) {
   const comment = await createComment(a.key, { body: commentText }, options);
   const ask = await createAsk(a.key, { question: askText }, options);
   const message = await createMessage(a.key, { body: messageText }, options);
-  // An artifact-comment write can select a different owner. This must be an issue comment.
   const anchored = await createComment(
     a.key,
     { anchor: { artifact: second.slug, quote: SECOND_QUOTE }, body: anchoredText },

@@ -170,10 +170,6 @@ PPROF_OVERLAY=$here/zz_loadtest_pprof.go.txt
 DISPATCH_BINARIES=("$BIN/envoy-dispatch" "$BIN/dispatch-seed" "$BIN/dispatch-seed-stock")
 PROCESSES=(dispatch envoy_proxy listener issuer nats proxy postgres)
 ISSUER_TOKEN_FILE=$RUN/dispatch-listener-token
-# The sign-in client a cookie-signed Dispatch signs people in through at dev-oidc-issuer: its id,
-# the secret setup writes once (cmd_setup), which the issuer (start_listener) and Dispatch
-# (launch_dispatch) both read, and the sign-in pool group Dispatch admits, which loadgen's sign-in
-# makes each person a member of (signin.go).
 SIGNIN_CLIENT_ID=loadtest
 SIGNIN_SECRET_FILE=$ROOT/issuer/signin-client.secret
 SIGNIN_GROUP=loadtest-people
@@ -863,8 +859,6 @@ cmd_setup() {
   postgres_version=$("$PGBIN/postgres" --version)
   note "$postgres_version"
   mkdir -p -- "$BIN" "$RUN" "$LOGS" "$PGDIR/log" "$STACK_HOME" "$ROOT/tmp" "$ROOT/runs"
-  # The sign-in client's secret, written once, owner-only: the issuer serves its code flow and a
-  # cookie-signed Dispatch presents it (start_listener, launch_dispatch).
   if [ ! -s "$SIGNIN_SECRET_FILE" ]; then
     (umask 077 && mkdir -p -- "${SIGNIN_SECRET_FILE%/*}" && random_hex 24 >"$SIGNIN_SECRET_FILE")
     note "wrote the sign-in client's secret to $SIGNIN_SECRET_FILE"
@@ -1037,8 +1031,6 @@ cmd_seed() {
   rm -f -- "$SEED_META" "$ROOT/seed.json" "$ROOT/polls-seed.json"
   sql postgres 'create database dispatch' >/dev/null
   trap 'stop_one dispatch' EXIT
-  # The seed writes as header persons (person-seed's projects, the answer windows' comments), so its
-  # Dispatch takes the identity header whatever LOADTEST_SIGNIN says.
   LOADTEST_SIGNIN=header LOADTEST_ENVOY_RTT='' start_dispatch "$LOGS/dispatch-seed.log"
 
   note "seeding through Dispatch (historical PG16 timing: 14 to 27 min on 2 vCPU); log $LOGS/seed.log"

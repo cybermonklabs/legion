@@ -610,8 +610,6 @@ func latencyCommandCells(t *testing.T, text, route string) map[string]string {
 	return nil
 }
 
-// pageLogLine is one request line of a scenario step's synthetic log: the client and the opening
-// it belongs to, its method and route, and its text.
 type pageLogLine struct {
 	client string
 	k      int
@@ -619,12 +617,6 @@ type pageLogLine struct {
 	text   string
 }
 
-// scenarioPageLines is the page scenario replayed in a step's window as sum records it: for each
-// client at each of its openings, the 40 request lines of client-00's first opening in the
-// capture-only step (testdata/request-lines-scenario.txt), each moved to that client's User-Agent
-// and address and by its opening's offset from the first, its elapsed_ms set to 20 ms. The limits'
-// own boundaries are TestTheServerLatencyReducerReadsCapturedRequestLines' rows; the captured
-// opening's own times are its cold first load, several routes above 300 ms.
 func scenarioPageLines(t *testing.T, sum pageScenarioSummary) []pageLogLine {
 	t.Helper()
 	var page []requestLine
@@ -689,8 +681,6 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 		routes[l.key] = true
 	}
 	const polls = 500
-	// pollsOf is the polls' lines of the cookie log, the question map's elapsed_ms set to qmapMs and
-	// the answers poll's to answersMs.
 	pollsOf := func(qmapMs, answersMs int64) string {
 		var b strings.Builder
 		at := sum.WindowStart.Add(time.Second)
@@ -704,7 +694,6 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 	const scenarioMap = "scenario " + questionMapRoute
 	mapKey := routeKey{method: "GET", route: "/api/v1/references/questions"}
 
-	// logWith is pollsLines, then the lines of lines, then extra.
 	logWith := func(pollsLines string, lines []pageLogLine, extra ...string) string {
 		var b strings.Builder
 		b.WriteString(pollsLines)
@@ -730,9 +719,7 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 		return serverLatencyOver(t, log, "--from", from, "--routes", routesFile(t, both...),
 			"--scheduled", summaryFile(t, mix, nil), "--scenario", summaryOf(t, s))
 	}
-	// without is page less the lines drop holds for.
 	without := func(drop func(pageLogLine) bool) []pageLogLine { return slices.DeleteFunc(slices.Clone(page), drop) }
-	// withReads is lines with the first n of key's scenario reads' fields set: pairs of name and value.
 	withReads := func(lines []pageLogLine, key routeKey, n int, pairs ...string) []pageLogLine {
 		out := slices.Clone(lines)
 		for i := range out {
@@ -743,9 +730,7 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 		}
 		return out
 	}
-	// withMapReads is page with the first n scenario map reads' fields set: pairs of name and value.
 	withMapReads := func(n int, pairs ...string) []pageLogLine { return withReads(page, mapKey, n, pairs...) }
-	// verdictLine is the report's last line, `verdict: ...`, which names each failure of the run.
 	verdictLine := func(r latencyResult) string {
 		for _, line := range strings.Split(r.out, "\n") {
 			if strings.HasPrefix(line, "verdict: ") {
@@ -815,14 +800,12 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 	})
 
 	t.Run("the scenario's map row fails at each bound", func(t *testing.T) {
-		// Of its 60 reads, three above 300 ms leave the 57th by rank at 20 ms; a fourth puts it there.
 		r := over(t, logOf(withMapReads(3, "elapsed_ms", "301")), sum)
 		r.wantPass(t)
 		r = over(t, logOf(withMapReads(4, "elapsed_ms", "301")), sum)
 		r.wantFail(t, scenarioMap+": p95 301 ms > 300 ms")
 		r.wantCells(t, questionMapRoute, map[string]string{"count": "500", "verdict": "pass"})
 
-		// One read of 1,000 ms, the 60th by rank, passes; one more millisecond fails p99 alone.
 		r = over(t, logOf(withMapReads(1, "elapsed_ms", "1000")), sum)
 		r.wantPass(t)
 		r = over(t, logOf(withMapReads(1, "elapsed_ms", "1001")), sum)
@@ -839,8 +822,6 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 		r.wantCells(t, questionMapRoute, map[string]string{"count": "500", "verdict": "pass"})
 		r.wantFail(t, "client-00: 6 sent requests have no request line")
 
-		// The scenario's map reads sent without their User-Agent are the polls' to the reducer,
-		// whatever their query was, and the scenario's row has none.
 		r = over(t, logOf(withMapReads(60, "user_agent", "Go-http-client/1.1")), sum)
 		r.wantFail(t, scenarioMap+": no request line in the window")
 		r.wantCells(t, questionMapRoute, map[string]string{"count": "560"})
@@ -885,7 +866,6 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 		r = over(t, logOf(withMapReads(1, "status", "503")), sum)
 		r.wantVerdict(t, scenarioMap, "FAIL", "1 refusal (4xx other than 499, or 5xx)", "1 of 60 answers are 5xx")
 
-		// A read its client closed at the window's end is no refusal: the replay counts it failed.
 		r = over(t, logOf(withMapReads(1, "status", "499")), sum)
 		r.wantVerdict(t, scenarioMap, "FAIL", "59 answered 2xx of 60 scheduled")
 		if v := r.cell(t, scenarioMap, "verdict"); strings.Contains(v, "refusal") {
@@ -963,8 +943,6 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 		}
 	})
 
-	// control runs server-latency --control over log, with --scenario s where s is not nil, and
-	// answers its result and its report's lines that start `verdict: `.
 	control := func(t *testing.T, log string, aside *setAsideSummary, s *pageScenarioSummary) (latencyResult, []string) {
 		t.Helper()
 		args := []string{"--from", from, "--routes", routesFile(t, both...), "--scheduled", summaryFile(t, mix, aside), "--control"}
@@ -980,8 +958,6 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 		}
 		return r, verdicts
 	}
-	// wantControl requires a control pass where pass is true, and none otherwise, its verdict line
-	// naming each of mentions.
 	wantControl := func(t *testing.T, r latencyResult, verdicts []string, pass bool, mentions ...string) {
 		t.Helper()
 		if len(verdicts) != 1 {
@@ -1048,8 +1024,6 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 			t.Errorf("the header fixture is no control pass naming its caller (%v):\n%s", err, out)
 		}
 
-		// The cookie step with its signins.json and none of the scenario clients' lines, so that its
-		// clients condition fails as a header step's does: every caller of it is signed in.
 		var kept []string
 		for _, line := range strings.Split(fx.log, "\n") {
 			if !strings.Contains(line, " user_agent=dispatch-map-scenario/") {
@@ -1066,7 +1040,6 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 			t.Errorf("the captured cookie step passes as the header control (%v):\n%s", err, out)
 		}
 
-		// A summary or a step that is not there is no control pass.
 		out, err = headerControl(t, header, filepath.Join(t.TempDir(), "scenario-summary.json"), nil)
 		if err == nil || strings.Contains(out, "control passes") {
 			t.Errorf("a missing scenario summary passes as the header control (%v):\n%s", err, out)

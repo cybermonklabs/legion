@@ -150,8 +150,6 @@ func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 	}
 }
 
-// countedQuestionMapRead reads the question map of the source kind and id as login, on a request
-// questionMapTracer counts, and answers what that read ran.
 func countedQuestionMapRead(handler http.Handler, login, kind, id string) (*httptest.ResponseRecorder, *questionMapRead) {
 	return countedMapRequest(context.Background(), handler, login, questionMapTarget(kind, id))
 }
@@ -160,9 +158,6 @@ func questionMapTarget(kind, id string) string {
 	return "/api/v1/references/questions?kind=" + url.QueryEscape(kind) + "&id=" + url.QueryEscape(id)
 }
 
-// countedMapRequest sends a GET of target as login, with each of ifNoneMatch as an If-None-Match,
-// on a request derived from ctx that questionMapTracer counts (questionMapReadKey), and answers
-// what the request ran.
 func countedMapRequest(ctx context.Context, handler http.Handler, login, target string, ifNoneMatch ...string) (*httptest.ResponseRecorder, *questionMapRead) {
 	read := &questionMapRead{}
 	request := httptest.NewRequestWithContext(context.WithValue(ctx, questionMapReadKey{}, read), http.MethodGet, target, nil)
@@ -218,10 +213,6 @@ func (s sentQuestionMapServer) read(t *testing.T, login, kind, id string, resolv
 	return response, withoutViewerResolves(t, cost.data, resolves)
 }
 
-// readCost is read with the rest of what the read cost (questionMapReadCost). An ordinary read
-// runs under a request context that carries a commit step (store.WithBeforeCommit), which every
-// transaction of the shared pool takes, so its snapshot is a transaction of the pool's existing
-// path, its begin, each statement and its end sent on their own.
 func (s sentQuestionMapServer) readCost(t *testing.T, login, kind, id string, ordinary bool) (*httptest.ResponseRecorder, questionMapReadCost) {
 	t.Helper()
 	ctx := context.Background()
@@ -244,12 +235,6 @@ func (s sentQuestionMapServer) readCost(t *testing.T, login, kind, id string, or
 	return response, cost
 }
 
-// ranStatements is every statement read ran, as the server ran it: each statement the read's trace
-// names, a batch's included, matched by its SQL to one statement sent recorded from before on. The
-// server's own workers send statements on the same store while the read runs, so the trace says
-// which are the read's. A statement the recorder could not read, one the trace names that the
-// recorder did not see run, and one the server refused fail the test: any of them would leave the
-// read's count wrong.
 func ranStatements(t *testing.T, sent *storetest.SentStatements, before int, read *questionMapRead) []storetest.SentStatement {
 	t.Helper()
 	if blind := sent.Blind(); len(blind) != 0 {
@@ -437,10 +422,6 @@ func TestASecondReadOfAMapAtOneVersionReadsNoMarkdown(t *testing.T) {
 	}
 }
 
-// questionMapRead is what one counted read of a question map ran (questionMapTracer): the SQL of
-// every statement it sent, on its own or in a batch, the round trips of the connections it held
-// that ran a statement and those that only prepared one, how many connections it took, and how
-// long it held them.
 type questionMapRead struct {
 	mu                        sync.Mutex
 	statements                []string
@@ -467,10 +448,6 @@ func (r *questionMapRead) ran(sql string) {
 	r.statements = append(r.statements, sql)
 }
 
-// sent counts the round trips of one write of a held connection: each Sync and each simple query
-// of a write that runs a statement (an Execute, or a simple query), and each Sync of a write that
-// only prepares statements, which a connection sends once for each statement it has not seen.
-// pgconn writes everything it has buffered, whole messages, in one write, so p begins a message.
 func (r *questionMapRead) sent(p []byte) {
 	var syncs, queries int
 	runs := false
@@ -495,11 +472,6 @@ func (r *questionMapRead) sent(p []byte) {
 	}
 }
 
-// questionMapTracer counts each counted read of a question map (questionMapReadKey): the statements
-// it sends, on their own and in batches, each connection the pool hands it and how long it holds
-// it. pgx hands a statement's tracer and the pool's acquire tracer the context of the call, the
-// request's, so the work of a settlement or of another request on the same pool counts nowhere.
-// The pool's release tracer has no context, so the connection names the read that holds it.
 type questionMapTracer struct {
 	mu    sync.Mutex
 	holds map[*pgx.Conn]questionMapHold
@@ -573,10 +545,6 @@ func (q *questionMapTracer) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceRele
 	hold.read.held += released.Sub(hold.at)
 }
 
-// questionMapWire is a connection of a pool dialQuestionMapWires configures, which counts the round
-// trips it sends while a counted read holds it (questionMapRead.sent): from the end of the pool's
-// acquire, after any ping of an idle connection, to the start of its release. The read's tracer
-// points the connection at its counter for that span (questionMapTracer, cookieMapTracer).
 type questionMapWire struct {
 	net.Conn
 	read atomic.Pointer[questionMapRead]
@@ -600,10 +568,6 @@ func dialQuestionMapWires(config *pgxpool.Config) {
 	}
 }
 
-// questionMapReadCost is what one read of a question map cost (sentQuestionMapServer.readCost): the
-// statements it ran other than its transaction's begin and end, as the server ran them, the count
-// of those begins and ends, its round trips that ran a statement and those that only prepared one,
-// the connections it took and how long it held them.
 type questionMapReadCost struct {
 	data                      []storetest.SentStatement
 	control                   int
@@ -624,16 +588,10 @@ func (c questionMapReadCost) dataSQL() []string {
 	return statements
 }
 
-// questionMapReadShape is the counts of a read that the read's source, its document and its reader
-// fix: its data statements, its transaction's begin and end, the round trips that ran them, and the
-// connections it took. Neither the parsed-block cache nor what a connection has prepared moves any
-// of them.
 type questionMapReadShape struct {
 	data, control, trips, acquires int
 }
 
-// The sight gate resolves grants on the pool; each snapshot resolves them again on its own
-// connection so a grant lost before its first statement cannot expose the map.
 func questionMapReadShapes(kind string, copied, visible bool) (ordinary, batched questionMapReadShape) {
 	switch {
 	case kind == "artifact" && copied && visible:
@@ -649,8 +607,6 @@ func questionMapReadShapes(kind string, copied, visible bool) (ordinary, batched
 	}
 }
 
-// questionMapInventoryDocument is one document of the batching inventory, the spec of an issue of
-// its own, with the ask on one of its blocks, and the sources whose text belongs to it by kind.
 type questionMapInventoryDocument struct {
 	name, issue, spec, markdown, ask string
 	copied                           bool
@@ -663,16 +619,6 @@ type questionMapInventorySource struct {
 	id    string
 }
 
-// Every kind of source the route reads is read the ordinary way and batched, cold and warm, on a
-// document that holds a copied block and one that holds none, by the reader who may see the document
-// and by one who may not: a document version, an ask, a comment at reply depths 1, 5 and 50, and an
-// issue message, each on the spec of an issue of its own. Each read answers the body, the document
-// and the validator its case answers, both ways; the two ways run the same data statements with the
-// same rows, and the batched way the round trips questionMapReadShapes gives. A read is cold when its
-// document has a version the parsed-block cache has not seen, so its map statement carries the
-// version's markdown, and warm when the same read comes again; the counts are the same, and the rows
-// of a reader who may see the document carry the markdown only cold. A kind the route reads with
-// no source here fails the test, and so does a source of a kind it does not read.
 func TestQuestionMapBatchingCoversEverySourceKind(t *testing.T) {
 	t.Parallel()
 	server := newSentQuestionMapServer(t)
@@ -745,7 +691,6 @@ func TestQuestionMapBatchingCoversEverySourceKind(t *testing.T) {
 					if source.depth > 0 {
 						name = fmt.Sprintf("%s at depth %d of %s read by %s", kind, source.depth, document.name, reader.login)
 					}
-					// Sequential: the subtests share the server, its parsed-block cache and the documents.
 					t.Run(name, func(t *testing.T) {
 						ordinary, batched := questionMapReadShapes(kind, document.copied, reader.visible)
 						var reads [2][2]struct {
@@ -808,10 +753,6 @@ func TestQuestionMapBatchingCoversEverySourceKind(t *testing.T) {
 		held[0][len(held[0])/2], held[1][len(held[1])/2], len(held[1]))
 }
 
-// requireInventoryAnswer holds a read of the map of a source of kind on document to its body,
-// document and validator: the reader who may see the document reads its questions, with a tag; one
-// who may not reads a document version's map as no row's, an empty list with no tag, and any other
-// source's as a source on no document, 404 with no tag.
 func requireInventoryAnswer(t *testing.T, what string, response *httptest.ResponseRecorder, kind string, document *questionMapInventoryDocument, visible bool) {
 	t.Helper()
 	tag := response.Header().Get("ETag")

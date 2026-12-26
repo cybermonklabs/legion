@@ -1,12 +1,5 @@
 package main
 
-// The question page's fixture: the page graph every seeder of the page follows
-// (testdata/map-page-seed.json), the capture trace a browser writes of one load of the page per
-// arm, and the frozen scenario (scenario.json) that `loadgen page-scenario-build` normalizes from
-// two such traces; and the scenario's replay from ten clients in a scenario step (`loadgen run
-// -page-scenario`), which keeps its own record (scenario-summary.json). The README's "The
-// question page's scenario" and "The question page's replay" describe each file.
-
 import (
 	"bytes"
 	"cmp"
@@ -31,9 +24,6 @@ import (
 	"time"
 )
 
-// pageGraphJSON is testdata/map-page-seed.json, the graph `loadgen seed-polls` seeds and records
-// under polls-seed.json's page key, so a scenario built from another graph is refused.
-//
 //go:embed testdata/map-page-seed.json
 var pageGraphJSON []byte
 
@@ -42,26 +32,16 @@ const (
 	pageTraceSchema    = 1
 	pageScenarioSchema = 1
 
-	// The scenario's clients and openings are fixed, not captured: ten browser contexts, each
-	// signed in as its own person, all opening the page at once at each of thirty offsets, the
-	// first 30 s into the window and one every 60 s after it.
 	pageScenarioClientCount   = 10
 	pageScenarioOpeningCount  = 30
 	pageScenarioFirstOpeningS = 30
 	pageScenarioOpeningEveryS = 60
 
-	// pageQuestionMapPath is the route of a question-map read, the request whose target, source
-	// and document a scenario records.
 	pageQuestionMapPath = "/api/v1/references/questions"
 
-	// pageAssetsPrefix is where the web build serves its hashed bundles: an address of the build,
-	// never of the data, so a scenario keeps it as the trace wrote it.
 	pageAssetsPrefix = "/assets/"
 )
 
-// The reasons a trace request or socket is not replayed (scenario.json's not_replayed[].why).
-// pageSkipCache is a request Chromium answered from its own HTTP cache, whatever its path: it
-// reached no server, so a replay that sent it would add load the page never made.
 const (
 	pageSkipAsset  = "asset"
 	pageSkipSocket = "socket"
@@ -70,10 +50,6 @@ const (
 	pageSkipCache  = "cache"
 )
 
-// The actor ids: beside the graph's objects, a trace's ids names the person the page is open as
-// (me: the signed-in login, and any other real value the page addresses that person by) and the
-// agent session that wrote the graph (writer). A request that names either is normalized to
-// {me} or {writer}, so a scenario holds neither the capture's login nor its seeding session.
 const (
 	pageActorMe     = "me"
 	pageActorWriter = "writer"
@@ -81,15 +57,10 @@ const (
 
 var pageActorIDs = []string{pageActorMe, pageActorWriter}
 
-// pageSourceKinds are the kinds a question-map read names (the route's kind parameter).
 var pageSourceKinds = []string{"artifact", "ask", "comment", "message"}
 
-// pageIDToken matches the identifiers Dispatch writes in an address: a uuid (documents,
-// comments, asks, messages) and an issue key. A scenario holds none of them outside a
-// {synthetic id} placeholder, since the traces' ids are a live stack's.
 var pageIDToken = regexp.MustCompile(`(?i:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|\b[A-Z][A-Z0-9]*-[0-9]+\b`)
 
-// pagePlaceholder matches a {synthetic id} in a scenario request's path.
 var pagePlaceholder = regexp.MustCompile(`\{([^{}]*)\}`)
 
 var (
@@ -97,13 +68,6 @@ var (
 	pageHex64 = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
-// --- the page graph (map-page-seed.json, schema 1) ---
-
-// pageGraph is map-page-seed.json: the question page of one issue, every text written out and
-// each object named by a synthetic id. documents[0] is the issue's spec, written with the issue;
-// the writes without binds come next, in order, then documents[1:], then the writes with binds
-// (the explicit sources), in order. Each block's ask, once settlement makes it, is named by the
-// block's id.
 type pageGraph struct {
 	Schema    int                 `json:"schema"`
 	Source    string              `json:"source"`
@@ -123,8 +87,6 @@ type pageGraphIssue struct {
 	Title string `json:"title"`
 }
 
-// pageGraphDocument is one document of the issue: its spec (role primary_spec) or a document of
-// its own name (role artifact), with the question blocks its content declares.
 type pageGraphDocument struct {
 	ID      string   `json:"id"`
 	Role    string   `json:"role"`
@@ -133,9 +95,6 @@ type pageGraphDocument struct {
 	Blocks  []string `json:"blocks"`
 }
 
-// pageGraphWrite is one comment, ask or message on the issue. A comment may be anchored to a
-// quote of a document; a source (binds) is a text whose one # candidate names a block of the
-// document its text belongs to.
 type pageGraphWrite struct {
 	ID       string            `json:"id"`
 	Kind     string            `json:"kind"`
@@ -155,8 +114,6 @@ type pageGraphBinding struct {
 	Block    string `json:"block"`
 }
 
-// parsePageGraph reads map-page-seed.json, refusing another schema, a field it does not know and
-// a graph whose names or order a seeder could not follow (check).
 func parsePageGraph(b []byte) (pageGraph, error) {
 	var head struct {
 		Schema int `json:"schema"`
@@ -177,11 +134,6 @@ func parsePageGraph(b []byte) (pageGraph, error) {
 	return g, nil
 }
 
-// check refuses a graph a seeder cannot write as it says: a missing or repeated id, an id that
-// names an actor (me, writer), a document whose blocks its content does not declare, a write of
-// an unknown kind or with the wrong text field, an anchor on anything but a comment, a source
-// that binds a block of another document than its text belongs to, and a write without binds
-// after the first one with them.
 func (g pageGraph) check() error {
 	if g.Source == "" || g.Project.Key == "" || g.Project.Name == "" || g.Issue.ID == "" || g.Issue.Title == "" {
 		return errors.New("source, project.key, project.name, issue.id and issue.title are each required")
@@ -206,7 +158,7 @@ func (g pageGraph) check() error {
 	if len(g.Documents) == 0 || g.Documents[0].Role != "primary_spec" {
 		return errors.New("documents[0] must be the issue's spec (role primary_spec)")
 	}
-	blocks := map[string]string{} // block -> its document
+	blocks := map[string]string{}
 	for i, d := range g.Documents {
 		if err := name(d.ID, fmt.Sprintf("documents[%d]", i)); err != nil {
 			return err
@@ -284,8 +236,6 @@ func (g pageGraph) check() error {
 	return nil
 }
 
-// syntheticIDs are every id of the graph, in its order: the issue, each document, each write,
-// then each document's blocks (each the name of the ask settlement makes for it).
 func (g pageGraph) syntheticIDs() []string {
 	ids := []string{g.Issue.ID}
 	for _, d := range g.Documents {
@@ -300,17 +250,10 @@ func (g pageGraph) syntheticIDs() []string {
 	return ids
 }
 
-// isDocument is whether id names one of the graph's documents.
 func (g pageGraph) isDocument(id string) bool {
 	return slices.ContainsFunc(g.Documents, func(d pageGraphDocument) bool { return d.ID == id })
 }
 
-// --- the capture trace (trace.json, schema 1) ---
-
-// pageTrace is one arm's capture of one load of the page: every request the page sent and every
-// socket it opened, in send order, with real-clock times from the navigation's start, and the map
-// of each real id it holds to the graph's synthetic id or to an actor id (me, writer). It holds a
-// live stack's ids, so no trace is a public fixture; a scenario is what the builder makes public.
 type pageTrace struct {
 	Schema            int                `json:"schema"`
 	Arm               string             `json:"arm"`
@@ -323,12 +266,6 @@ type pageTrace struct {
 	Links             []pageTraceLink    `json:"links"`
 }
 
-// pageTraceRequest is one HTTP request the page sent. EndMs and Status are null for a request
-// that got no answer, whose Failure is the browser's failure text. FromCache is whether Chromium
-// answered it from its own HTTP cache, so it reached no server; every request carries it, and an
-// absent field leaves it nil, which the trace's reader refuses. Document is set on a question-map
-// read alone: the real id of the document its answer named, or null where the answer named none
-// or never came; an absent field leaves Document nil, which a map read refuses.
 type pageTraceRequest struct {
 	Seq          int             `json:"seq"`
 	StartMs      float64         `json:"start_ms"`
@@ -347,8 +284,6 @@ type pageTraceSocket struct {
 	StartMs float64 `json:"start_ms"`
 }
 
-// pageTraceLink is the displayed-link proof of one explicit source: the address the page drew
-// for its # link and the address of the ask the block's settlement made.
 type pageTraceLink struct {
 	Source       string `json:"source"`
 	Block        string `json:"block"`
@@ -356,9 +291,6 @@ type pageTraceLink struct {
 	ExpectedHref string `json:"expected_href"`
 }
 
-// parsePageTrace reads one arm's trace.json, refusing another schema or arm, a field it does not
-// know, an address that is not a path, a request without from_cache, and requests out of send
-// order.
 func parsePageTrace(b []byte, arm string) (pageTrace, error) {
 	var head struct {
 		Schema int `json:"schema"`
@@ -403,13 +335,9 @@ func parsePageTrace(b []byte, arm string) (pageTrace, error) {
 	return t, nil
 }
 
-// checkIDs refuses a trace whose ids do not name exactly the graph's synthetic ids and the two
-// actors: each id of the graph and writer by one real id, me by one or more (the signed-in login,
-// and any other real value the page addresses that person by), and no other id. The logical
-// graph the trace captured must be the graph, whichever stack it ran on.
 func (t pageTrace) checkIDs(g pageGraph) error {
 	want := append(g.syntheticIDs(), pageActorIDs...)
-	named := map[string]string{} // synthetic -> a real id it names
+	named := map[string]string{}
 	for real, synthetic := range t.IDs {
 		if real == "" {
 			return fmt.Errorf("%s trace: ids maps an empty real id to {%s}", t.Arm, synthetic)
@@ -434,11 +362,6 @@ func (t pageTrace) checkIDs(g pageGraph) error {
 	return nil
 }
 
-// --- the frozen scenario (scenario.json, schema 1) ---
-
-// pageScenario is scenario.json: the replayed arm's API requests of one page load, normalized to
-// the graph's synthetic ids, with the fixed clients and openings that replay them, and every
-// request and socket of that load it does not replay.
 type pageScenario struct {
 	Schema      int                   `json:"schema"`
 	GraphSHA256 string                `json:"graph_sha256"`
@@ -456,8 +379,6 @@ type pageScenarioCaptures struct {
 	Candidate pageScenarioCapture `json:"candidate"`
 }
 
-// pageScenarioCapture is one arm's trace as the scenario read it: its commit, its sha256 and its
-// count of requests, assets included.
 type pageScenarioCapture struct {
 	Commit      string `json:"commit"`
 	TraceSHA256 string `json:"trace_sha256"`
@@ -475,14 +396,6 @@ type pageScenarioOpening struct {
 	OffsetS int `json:"offset_s"`
 }
 
-// pageScenarioRequest is one request a client sends at each opening. After is the order of the
-// request whose answer the page had last received before this one started, -1 for the opening;
-// DelayMs is the captured time from that answer, or the opening, to this request's start;
-// OffsetMs is its captured start from the opening. Target, Source and Document are a
-// question-map read's: the synthetic id of its id parameter, its kind, and the synthetic document
-// its answer named (null where it named none); null on every other request. Status and Failure
-// are the captured outcome, kept for the record: the trace's status, 0 where the request got no
-// answer, and its failure text. The replay judges its own answers, not these.
 type pageScenarioRequest struct {
 	Order    int     `json:"order"`
 	Method   string  `json:"method"`
@@ -497,16 +410,12 @@ type pageScenarioRequest struct {
 	Failure  *string `json:"failure"`
 }
 
-// pageScenarioSkip is one trace request (Seq set) or socket (Seq nil) the replay does not send,
-// by its path alone, and why.
 type pageScenarioSkip struct {
 	Seq *int   `json:"seq,omitempty"`
 	URL string `json:"url"`
 	Why string `json:"why"`
 }
 
-// pageScenarioClients are the scenario's ten clients: client-NN, User-Agent
-// dispatch-map-scenario/client-NN, signed in as map-client-NN.
 func pageScenarioClients() []pageScenarioClient {
 	out := make([]pageScenarioClient, pageScenarioClientCount)
 	for i := range out {
@@ -516,7 +425,6 @@ func pageScenarioClients() []pageScenarioClient {
 	return out
 }
 
-// pageScenarioOpenings are the scenario's thirty openings, at 30 + 60k s into the window.
 func pageScenarioOpenings() []pageScenarioOpening {
 	out := make([]pageScenarioOpening, pageScenarioOpeningCount)
 	for k := range out {
@@ -525,16 +433,12 @@ func pageScenarioOpenings() []pageScenarioOpening {
 	return out
 }
 
-// pageScenarioInputs is what a scenario is read against: the page graph's bytes, always; the page
-// key of the polls seed it replays on, where one is given; and the two traces it was built from,
-// where they are given.
 type pageScenarioInputs struct {
 	graph           []byte
 	page            *pollsPageSeed
 	main, candidate []byte
 }
 
-// readPageScenario reads scenario.json from path and checks it against in (parsePageScenario).
 func readPageScenario(path string, in pageScenarioInputs) (*pageScenario, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -547,16 +451,6 @@ func readPageScenario(path string, in pageScenarioInputs) (*pageScenario, error)
 	return s, nil
 }
 
-// parsePageScenario reads scenario.json and refuses: an unknown schema; a field it does not
-// know; a graph_sha256 that is not the given graph's; a seed's page key made from another graph;
-// a capture whose commit or digest is malformed, or whose digest or request count is not the
-// given trace's; clients or openings other than the fixed ones; an empty requests; a request out
-// of order, after no earlier request, with a negative time, outside /api/, holding an id outside
-// a placeholder, naming a placeholder that is neither the graph's nor an actor's (me, writer),
-// naming a graph id the seed's page.ids lacks, or naming {writer} where the seed's page names no
-// writer; a question-map read without its target and source, or whose target is no object of
-// the graph, or another request with them; and a not_replayed entry with an unknown reason, a
-// query, or an id.
 func parsePageScenario(b []byte, in pageScenarioInputs) (*pageScenario, error) {
 	var head struct {
 		Schema int `json:"schema"`
@@ -648,7 +542,6 @@ func checkPageScenarioRequest(i int, r pageScenarioRequest, g pageGraph, ids []s
 	for _, m := range pagePlaceholder.FindAllStringSubmatch(r.Path, -1) {
 		switch id := m[1]; {
 		case id == pageActorMe:
-			// The person the page is open as: each client's own login, which no seed records.
 		case id == pageActorWriter:
 			if page != nil && page.Writer == "" {
 				return fmt.Errorf("request %d names {%s}, and the polls seed's page names no writer", i, id)
@@ -691,7 +584,6 @@ func checkPageScenarioRequest(i int, r pageScenarioRequest, g pageGraph, ids []s
 func checkPageScenarioSkip(k pageScenarioSkip) error {
 	switch k.Why {
 	case pageSkipSocket:
-		// A socket of the trace's sockets carries no seq; a /ws/ request of its requests does.
 	case pageSkipAsset, pageSkipAuth, pageSkipNotAPI, pageSkipCache:
 		if k.Seq == nil {
 			return fmt.Errorf("not_replayed %s (%s) carries no request seq", k.URL, k.Why)
@@ -710,15 +602,6 @@ func checkPageScenarioSkip(k pageScenarioSkip) error {
 	return nil
 }
 
-// --- the builder ---
-
-// buildPageScenario normalizes the candidate trace into a scenario of the graph, recording both
-// traces. Both traces' ids must name exactly the graph's ids and the two actors (checkIDs). Each
-// candidate request under /api/ that reached the server is replayed, its real ids replaced by
-// {synthetic id} (the actors' by {me} and {writer}), and a question-map read takes its target,
-// source and document; each other request, those Chromium answered from its own cache among them,
-// and each socket is listed in not_replayed by its path and why. The scenario it answers is one
-// parsePageScenario accepts against the same inputs.
 func buildPageScenario(graph, mainTrace, candidateTrace []byte, seed int) (*pageScenario, error) {
 	g, err := parsePageGraph(graph)
 	if err != nil {
@@ -751,14 +634,11 @@ func buildPageScenario(graph, mainTrace, candidateTrace []byte, seed int) (*page
 		Requests:    []pageScenarioRequest{},
 		NotReplayed: []pageScenarioSkip{},
 	}
-	// replayed holds each replayed request's trace entry, by order, for the after/delay pass.
 	var replayed []pageTraceRequest
 	for _, r := range candidate.Requests {
 		pathOnly, _, _ := strings.Cut(r.URL, "?")
 		why := pageSkipReason(pathOnly, r.ResourceType, *r.FromCache)
 		if why != "" {
-			// A bundle of the web build keeps its path: its name holds no id of the data. Its
-			// reason is asset, or cache where Chromium answered it.
 			skipped, err := normalizePagePath(pathOnly, candidate.IDs, strings.HasPrefix(pathOnly, pageAssetsPrefix))
 			if err != nil {
 				return nil, fmt.Errorf("candidate trace: request seq %d (%s): %w", r.Seq, why, err)
@@ -784,8 +664,6 @@ func buildPageScenario(graph, mainTrace, candidateTrace []byte, seed int) (*page
 		s.NotReplayed = append(s.NotReplayed, pageScenarioSkip{URL: skipped, Why: pageSkipSocket})
 	}
 	for i, r := range replayed {
-		// Only an earlier request can have answered before this one started: a later one
-		// started no sooner than this one.
 		after, from := -1, candidate.NavigationStartMs
 		for j, prior := range replayed[:i] {
 			if prior.EndMs == nil || *prior.EndMs > r.StartMs {
@@ -805,9 +683,6 @@ func buildPageScenario(graph, mainTrace, candidateTrace []byte, seed int) (*page
 	return s, nil
 }
 
-// pageSkipReason is why a request to path is not replayed, "" for a request under /api/ that
-// reached the server, which is. A request Chromium answered from its own HTTP cache (fromCache)
-// is cache whatever its path, since no server saw it.
 func pageSkipReason(path, resourceType string, fromCache bool) string {
 	switch {
 	case fromCache:
@@ -828,9 +703,6 @@ func pageSkipReason(path, resourceType string, fromCache bool) string {
 	return pageSkipNotAPI
 }
 
-// normalizePageRequest is one replayed request: its method, its path and query with every real
-// id the trace's ids map replaced by {synthetic id}, its captured status and failure, and, for a
-// question-map read, its target, source and the document its answer named.
 func normalizePageRequest(r pageTraceRequest, ids map[string]string, g pageGraph) (pageScenarioRequest, error) {
 	rawPath, rawQuery, hasQuery := strings.Cut(r.URL, "?")
 	path, err := normalizePagePath(rawPath, ids, false)
@@ -881,10 +753,6 @@ func normalizePageRequest(r pageTraceRequest, ids map[string]string, g pageGraph
 	return out, nil
 }
 
-// normalizePagePath replaces each segment of path that is a real id the trace maps with
-// {synthetic id}, and each id inside a segment the same way. An id it does not map is an error
-// naming it, since the scenario is public and a live id is no part of it. keep leaves the path as
-// it is: a bundle of the web build, whose name holds no id of the data.
 func normalizePagePath(path string, ids map[string]string, keep bool) (string, error) {
 	if keep {
 		return path, nil
@@ -900,8 +768,6 @@ func normalizePagePath(path string, ids map[string]string, keep bool) (string, e
 	return strings.Join(segments, "/"), nil
 }
 
-// normalizePageQuery is normalizePagePath for a query: each value is replaced as a segment is,
-// and a name that holds an id is an error.
 func normalizePageQuery(query string, ids map[string]string) (string, error) {
 	parts := strings.Split(query, "&")
 	for i, part := range parts {
@@ -921,9 +787,6 @@ func normalizePageQuery(query string, ids map[string]string) (string, error) {
 	return strings.Join(parts, "&"), nil
 }
 
-// normalizePageComponent is one path segment or query value with its real ids replaced: the
-// whole of it where it is (or decodes to) an id the trace maps, else each id inside it. An id
-// left in it, written plainly or escaped, is an error naming it.
 func normalizePageComponent(c string, ids map[string]string, unescape func(string) (string, error)) (string, error) {
 	if c == "" {
 		return c, nil
@@ -959,14 +822,10 @@ func normalizePageComponent(c string, ids map[string]string, unescape func(strin
 	return out, nil
 }
 
-// roundPageMs rounds a captured span to the microsecond, so a scenario's times do not carry the
-// noise of a float subtraction.
 func roundPageMs(ms float64) float64 {
 	return math.Round(ms*1000) / 1000
 }
 
-// marshalPageScenario is scenario.json's bytes: indented, with &, < and > written as they are,
-// since a path's query holds &.
 func marshalPageScenario(s *pageScenario) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -978,8 +837,6 @@ func marshalPageScenario(s *pageScenario) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// mustPageScenarioJSON is marshalPageScenario of a scenario the builder made, which holds no
-// value that fails to encode.
 func mustPageScenarioJSON(s *pageScenario) []byte {
 	b, err := marshalPageScenario(s)
 	if err != nil {
@@ -988,8 +845,6 @@ func mustPageScenarioJSON(s *pageScenario) []byte {
 	return b
 }
 
-// decodeStrictJSON decodes b into v, refusing a field v does not have and anything after the
-// value.
 func decodeStrictJSON(b []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
@@ -1002,9 +857,6 @@ func decodeStrictJSON(b []byte, v any) error {
 	return nil
 }
 
-// runPageScenarioBuild is `loadgen page-scenario-build`: it builds scenario.json from the two
-// traces and the page graph, writes it, reads the written file back through the scenario's reader
-// against the same inputs, and prints what it wrote.
 func runPageScenarioBuild(args []string) error {
 	fs := flag.NewFlagSet("page-scenario-build", flag.ExitOnError)
 	graphPath := fs.String("graph", "", "the page graph, map-page-seed.json (required): it must be the one this loadgen's seed-polls seeds")
@@ -1066,39 +918,20 @@ func runPageScenarioBuild(args []string) error {
 	return nil
 }
 
-// --- the replay (loadgen run -page-scenario) ---
-
-// pageScenarioSummaryFile is a scenario step's record of its replay (pageScenarioSummary), beside
-// summary.json, arrivals.json and meta.json, which count the step's mix alone.
 const pageScenarioSummaryFile = "scenario-summary.json"
 
-// pageScenarioUnapproved is the check_version scenario-summary.json records for a step that names
-// no approved check (loadgen run -scenario-check-version).
 const pageScenarioUnapproved = "unapproved"
 
-// pageReplayBody is the body of each write the replay sends (POST, PUT, PATCH). A scenario records
-// no request's body, so the replay sends the empty JSON object: the route's own write naming no
-// field, which Dispatch answers 200 for the page's PUT /api/v1/me/issues/{key}/state after the same
-// owner lock, row upsert and event as for a body that names one.
 var pageReplayBody = []byte("{}")
 
-// pageReplaySetup is a scenario step's scenario as loadgen run -page-scenario read it, before any
-// connection (readPageReplaySetup): its path, the scenario, the sha256 of its bytes and the version
-// of the approved check the step answers, and each client's requests as the client sends them.
 type pageReplaySetup struct {
 	path         string
 	scenario     *pageScenario
 	sha256       string
 	checkVersion string
-	// paths[c][i] is client c's address of request i: the scenario's path with each {id} of the
-	// graph replaced by the polls seed's real id, {me} by the client's own login and {writer} by
-	// the session the seed wrote the page as, each escaped for where it stands.
-	paths [][]string
+	paths        [][]string
 }
 
-// readPageReplaySetup reads the scenario at path against the page graph this loadgen seeds and the
-// page key of the polls seed ps (parsePageScenario: every {id} the scenario names must be one the
-// seed holds), and renders each client's requests.
 func readPageReplaySetup(path string, ps *pollsSeed, checkVersion string) (*pageReplaySetup, error) {
 	switch {
 	case ps == nil:
@@ -1136,8 +969,6 @@ func readPageReplaySetup(path string, ps *pollsSeed, checkVersion string) (*page
 	return setup, nil
 }
 
-// renderPagePath is a scenario path with each {id} replaced by values[id], escaped as a path
-// segment before the ? and as a query value after it; an id values lacks is an error naming it.
 func renderPagePath(p string, values map[string]string) (string, error) {
 	var missing string
 	render := func(s string, escape func(string) string) string {
@@ -1161,8 +992,6 @@ func renderPagePath(p string, values map[string]string) (string, error) {
 	return out, nil
 }
 
-// clientNames are the names the scenario's clients sign in as, which loadgen run signs in before
-// its window beside the names its own load sends as (runConfig.signInExtra).
 func (s *pageReplaySetup) clientNames() []string {
 	names := make([]string, len(s.scenario.Clients))
 	for i, c := range s.scenario.Clients {
@@ -1171,14 +1000,11 @@ func (s *pageReplaySetup) clientNames() []string {
 	return names
 }
 
-// pageReplayOpening is one opening the replay keeps: its k and its time from the window's start.
 type pageReplayOpening struct {
 	k  int
 	at time.Duration
 }
 
-// pageReplayOpenings are the scenario's openings that fall inside a window of the given length:
-// all thirty in a 30-minute step, the first few in a shorter one, such as a capture-only step.
 func pageReplayOpenings(s *pageScenario, window time.Duration) []pageReplayOpening {
 	var out []pageReplayOpening
 	for _, o := range s.Openings {
@@ -1189,35 +1015,16 @@ func pageReplayOpenings(s *pageScenario, window time.Duration) []pageReplayOpeni
 	return out
 }
 
-// pageReplay is a scenario step's replay of the question page (README.md, "The question page's
-// replay"). At each opening every client opens the page at once and sends the scenario's requests,
-// each delay_ms after its after request ended (after the opening, for -1), as its own signed-in
-// person: by its session cookie, with its fixed User-Agent, with the server's Origin on a write
-// (personAuth) and with no validator, since no request of the api carries If-None-Match. A request
-// whose after request was dropped or failed goes on from the moment that one ended, so every
-// request has its turn. The replay keeps its own record (summary, write): the mix's records,
-// pacers and route counts never see its requests.
 type pageReplay struct {
-	setup    *pageReplaySetup
-	openings []pageReplayOpening
-	// lg is the step's log: the replay logs each opening once every client is done with it (run),
-	// and its record's totals (write).
-	lg *log.Logger
-	// winStart and winEnd are the step's window, set when the replay starts (run).
+	setup            *pageReplaySetup
+	openings         []pageReplayOpening
+	lg               *log.Logger
 	winStart, winEnd time.Time
-	// opened[c][o] is when client c opened the page at opening o, and missed[c][o] that the window
-	// ended before that opening's time came; outcomes[c][o][i] is what became of its request i.
-	// Each is written by the one goroutine that replays it, and read once every one has returned.
-	opened   [][]time.Time
-	missed   [][]bool
-	outcomes [][][]pageReplayOutcome
+	opened           [][]time.Time
+	missed           [][]bool
+	outcomes         [][][]pageReplayOutcome
 }
 
-// pageReplayOutcome is what became of one scheduled request: dropped when the in-flight cap
-// refused it at its turn; sent when the replay sent it; status the HTTP status it was answered
-// with before the window's end, 0 for none (a transport failure, or an answer still outstanding
-// when the window ended). A request neither dropped nor sent never had its turn before the
-// window's end.
 type pageReplayOutcome struct {
 	dropped bool
 	sent    bool
@@ -1238,13 +1045,6 @@ func newPageReplay(setup *pageReplaySetup, openings []pageReplayOpening, lg *log
 	return r
 }
 
-// run starts the replay over the window [winStart, winEnd), each client's each opening on a
-// goroutine of its own; done closes once every request has ended. Once every client is done with an
-// opening, the replay logs that opening's counts. Its requests share the step's in-flight cap with
-// the mix (inflight against maxRequestsInFlight): one the cap refuses at its turn is dropped, never
-// sent, and keeps its place in the schedule. The window's end ends the replay: a request still in
-// flight then is cancelled, and it and each request whose turn had not come are counted failed,
-// never left out.
 func (r *pageReplay) run(ctx context.Context, a *api, inflight *atomic.Int64, winStart, winEnd time.Time) <-chan struct{} {
 	r.winStart, r.winEnd = winStart, winEnd
 	done := make(chan struct{})
@@ -1273,8 +1073,6 @@ func (r *pageReplay) run(ctx context.Context, a *api, inflight *atomic.Int64, wi
 	return done
 }
 
-// open replays client c's page at opening o: each request on a goroutine of its own, which waits
-// for its after request to end (for the opening, for -1), then delay_ms more, then sends it.
 func (r *pageReplay) open(ctx context.Context, a *api, inflight *atomic.Int64, c, o int) {
 	reached := sleepUntil(ctx, r.winStart.Add(r.openings[o].at))
 	opened := time.Now()
@@ -1304,9 +1102,6 @@ func (r *pageReplay) open(ctx context.Context, a *api, inflight *atomic.Int64, c
 	wg.Wait()
 }
 
-// send sends client c's request i at due and records its outcome in out, unless the window ends
-// first or the in-flight cap refuses it, and answers when the request ended: at its answer or its
-// failure, at the cap's refusal, or at the window's end.
 func (r *pageReplay) send(ctx context.Context, a *api, inflight *atomic.Int64, c, i int, due time.Time, out *pageReplayOutcome) time.Time {
 	if !sleepUntil(ctx, due) {
 		return time.Now()
@@ -1333,9 +1128,6 @@ func (r *pageReplay) send(ctx context.Context, a *api, inflight *atomic.Int64, c
 	return end
 }
 
-// pageScenarioSummary is scenario-summary.json: the scenario's sha256 and the approved check's
-// version, the window's start as meta.json records it, each client's record, the requests of each
-// route over every client and opening, and why the step is set aside, null when it is not.
 type pageScenarioSummary struct {
 	ScenarioSHA256 string                              `json:"scenario_sha256"`
 	CheckVersion   string                              `json:"check_version"`
@@ -1345,8 +1137,6 @@ type pageScenarioSummary struct {
 	SetAside       *pageScenarioSetAside               `json:"set_aside"`
 }
 
-// pageScenarioClientSummary is one client's record: its User-Agent, the address it signed in as,
-// each opening the window held, and its totals over them.
 type pageScenarioClientSummary struct {
 	ID        string                       `json:"id"`
 	UserAgent string                       `json:"user_agent"`
@@ -1358,13 +1148,6 @@ type pageScenarioClientSummary struct {
 	Answered  int                          `json:"answered"`
 }
 
-// pageScenarioOpeningSummary is one client's one opening: when it was due and when the client
-// opened the page, in seconds from the window's start, and what became of its requests. Scheduled
-// is every request of the page; Dropped those the in-flight cap refused at their turn, and Sent
-// those the replay sent; Answered those sent that were answered before the window's end, whatever
-// the status; Failed every request neither dropped nor answered 2xx: an answer outside 2xx, a 304
-// among them, which NotModified counts too, a transport failure, a request still in flight at the
-// window's end, and a request whose turn had not come by then.
 type pageScenarioOpeningSummary struct {
 	K                int     `json:"k"`
 	ScheduledOffsetS float64 `json:"scheduled_offset_s"`
@@ -1377,20 +1160,16 @@ type pageScenarioOpeningSummary struct {
 	NotModified      int     `json:"not_modified"`
 }
 
-// pageScenarioRouteSummary is one route's requests over every client and opening, keyed
-// "<METHOD> <path>", the scenario's path before its ? with its {id}s as the scenario names them.
 type pageScenarioRouteSummary struct {
 	Scheduled int `json:"scheduled"`
 	Sent      int `json:"sent"`
 	Answered  int `json:"answered"`
 }
 
-// pageScenarioSetAside is why a scenario step is set aside: an opening that missed its schedule.
 type pageScenarioSetAside struct {
 	Why string `json:"why"`
 }
 
-// openingSummary is client c's record of opening o, once the client is done with it.
 func (r *pageReplay) openingSummary(c, o int) pageScenarioOpeningSummary {
 	opening := r.openings[o]
 	op := pageScenarioOpeningSummary{K: opening.k, ScheduledOffsetS: opening.at.Seconds(),
@@ -1418,21 +1197,16 @@ func (r *pageReplay) openingSummary(c, o int) pageScenarioOpeningSummary {
 	return op
 }
 
-// add adds o's request counts to t's.
 func (t *pageScenarioOpeningSummary) add(o pageScenarioOpeningSummary) {
 	t.Scheduled, t.Sent, t.Dropped, t.Answered = t.Scheduled+o.Scheduled, t.Sent+o.Sent, t.Dropped+o.Dropped, t.Answered+o.Answered
 	t.Failed, t.NotModified = t.Failed+o.Failed, t.NotModified+o.NotModified
 }
 
-// text is t's request counts as a log line gives them.
 func (t pageScenarioOpeningSummary) text() string {
 	return fmt.Sprintf("%d requests scheduled, %d sent, %d dropped at the in-flight cap, %d answered, %d failed (%d of them 304)",
 		t.Scheduled, t.Sent, t.Dropped, t.Answered, t.Failed, t.NotModified)
 }
 
-// summary is the replay's record once it has ended (run's done). An opening a client opened more
-// than lateTolerance after its time, or never opened because the window ended first, missed its
-// schedule, and sets the step aside: the load it measured is not the scenario's.
 func (r *pageReplay) summary() pageScenarioSummary {
 	s := r.setup.scenario
 	out := pageScenarioSummary{ScenarioSHA256: r.setup.sha256, CheckVersion: r.setup.checkVersion, WindowStart: r.winStart,
@@ -1489,8 +1263,6 @@ func (r *pageReplay) summary() pageScenarioSummary {
 	return out
 }
 
-// write writes the replay's record, scenario-summary.json, in dir and logs its totals and, where
-// it is set aside, why. It runs once the replay has ended (run's done).
 func (r *pageReplay) write(dir string) pageScenarioSummary {
 	s := r.summary()
 	writeJSONFile(filepath.Join(dir, pageScenarioSummaryFile), s, 0o644, r.lg)

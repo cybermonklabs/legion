@@ -43,8 +43,6 @@ func TestPageScenarioKeepsCapturedRequestGraph(t *testing.T) {
 	mainTrace, candidateTrace := readPageCapture(t, "main/trace.json"), readPageCapture(t, "candidate/trace.json")
 	committed := readPageCapture(t, "scenario.json")
 
-	// The fixture is the capture's output unchanged: every digest SHA256SUMS lists is its file's
-	// here, map-page-seed.json's the graph this loadgen seeds.
 	sums := strings.Split(strings.TrimSpace(string(readPageCapture(t, "SHA256SUMS"))), "\n")
 	if len(sums) != 5 {
 		t.Fatalf("SHA256SUMS lists %d files, want the two traces, scenario.json, map-page-seed.json and manifest.json", len(sums))
@@ -169,8 +167,6 @@ func TestPageScenarioKeepsCapturedRequestGraph(t *testing.T) {
 		t.Fatalf("the scenario's map reads are %v, want the candidate's %v", scenarioReads, wantCandidate)
 	}
 
-	// Every request of the candidate that reached the server under /api/ is replayed, in send
-	// order; every other is listed as not replayed, by its seq, and so is every socket.
 	realIDs := map[string]string{}
 	for id, syn := range candidate.IDs {
 		if _, twice := realIDs[syn]; twice {
@@ -230,8 +226,6 @@ func TestPageScenarioKeepsCapturedRequestGraph(t *testing.T) {
 		}
 	}
 
-	// The fixed schedule: ten clients, each with its own User-Agent and person, at thirty openings
-	// a minute apart from 30 s into the window.
 	if len(s.Clients) != 10 || len(s.Openings) != 30 {
 		t.Fatalf("the scenario has %d clients and %d openings, want 10 and 30", len(s.Clients), len(s.Openings))
 	}
@@ -247,8 +241,6 @@ func TestPageScenarioKeepsCapturedRequestGraph(t *testing.T) {
 		}
 	}
 
-	// The reader takes the committed scenario against the traces and a seed's page key, and
-	// refuses a copy with one field broken.
 	page := readPollFixture(t).Page
 	in := pageScenarioInputs{graph: pageGraphJSON, page: page, main: mainTrace, candidate: candidateTrace}
 	if _, err := parsePageScenario(committed, in); err != nil {

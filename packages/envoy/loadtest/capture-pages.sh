@@ -1,39 +1,4 @@
 #!/usr/bin/env bash
-# capture-pages.sh: the paired browser capture of the question-map page, and the frozen scenario
-# built from it (README.md "The paired page capture").
-#
-#   capture-pages.sh --main <40-hex> --candidate <40-hex> --fixture <map-page-seed.json> \
-#     --seed <n> --out <dir>
-#
-# Every argument is required, and anything else is refused with this usage. Run it from a git
-# checkout of this repository: the harness. For each arm, main then candidate, it
-#   1. adds a disposable worktree of that commit under <out>/work/<arm> (git worktree add
-#      --detach), first fetching from origin the commit where this repository lacks it and the
-#      tag legion-envoy-v30.11.0, the oldest release build-dispatch-build.sh builds, where the tag
-#      is missing;
-#   2. runs that commit's own packages/envoy/scripts/build-dispatch-build.sh --commit HEAD
-#      --out <out>/<arm> in the worktree, which builds the server (envoy-dispatch) and its web app
-#      (web/) of that one commit and writes COMMIT;
-#   3. from the harness's packages/dispatch, runs the capture row of e2e/question-map-capture.e2e.ts
-#      under DISPATCH_E2E_SIGNIN=oidc, DISPATCH_E2E_PROCESSES=2 and DISPATCH_E2E_PAGE_CAPTURE=1,
-#      both server processes on that arm's envoy-dispatch and web/, which writes <out>/<arm>/
-#      trace.json (DISPATCH_E2E_PG_BIN defaults to /usr/lib/postgresql/18/bin; a caller may set it).
-# Then it builds loadgen from the harness (go build -p=2 ./loadtest in packages/envoy) into
-# <out>/loadgen and runs loadgen page-scenario-build over the fixture and the two traces into
-# <out>/scenario.json. It writes <out>/manifest.json: for each arm its commit, the sha256 of its
-# envoy-dispatch, the sha256 of the sorted listing of the sha256 of every file of its web/, and its
-# COMMIT; the harness commit; the bun, Playwright, Chromium and Go versions; and every command it
-# ran, in order. Last, <out>/SHA256SUMS covers the two traces, scenario.json, the fixture (copied to
-# <out>/map-page-seed.json, the copy the capture and the builder read) and manifest.json.
-#
-# It removes the worktrees when it exits, whether it passed or not, and keeps each arm's build. It
-# handles no secret: the capture's issuer and its client secret are the browser harness's own, made
-# and dropped inside the Playwright run.
-#
-# Its prerequisites are those of the commands it runs: git, jq, sha256sum, bun, go and node on
-# PATH, this checkout's `bun install` and the contracts build (cd packages/dispatch && bun run
-# build:contracts), Playwright's Chromium (bun run e2e:install), and a PostgreSQL 18 under
-# DISPATCH_E2E_PG_BIN. Run it in a build Job: it builds two commits and runs a browser.
 set -euo pipefail
 
 usage() {
@@ -80,8 +45,6 @@ readonly envoy=$repo/packages/envoy
   die "the contracts are not built in $repo; run bun install, then cd packages/dispatch && bun run build:contracts"
 readonly floor=legion-envoy-v30.11.0
 readonly pg_bin=${DISPATCH_E2E_PG_BIN:-/usr/lib/postgresql/18/bin}
-# Playwright matches --grep against the project, the file and the title joined by spaces
-# ("chromium question-map-capture.e2e.ts captures ..."), so the pattern anchors the title's end alone.
 readonly row=' captures the retained question page with production cookie membership$'
 
 mkdir -p -- "$out"
@@ -91,7 +54,6 @@ readonly work=$out/work
 [[ ! -e $work ]] || die "$work is left from an earlier run; remove it (git worktree remove --force for each worktree in it, then rm -rf) and run this script again"
 
 commands=()
-# run DIR COMMAND...: runs COMMAND in DIR and records it, as a shell line, in manifest.json.
 run() {
   local dir=$1 line
   shift
@@ -111,8 +73,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# The versions the capture ran with, read before anything is built so a missing browser stops the
-# run here. The Chromium version is the one Playwright launches headless, as the capture does.
 bun_version=$(bun --version)
 go_version=$(go version)
 playwright_version=$(cd -- "$dispatch" && bunx playwright --version)
@@ -173,7 +133,6 @@ run "$out" "$out/loadgen" page-scenario-build --graph "$fixture_copy" \
   --main "$out/main/trace.json" --candidate "$out/candidate/trace.json" \
   --seed "$seed" --out "$out/scenario.json"
 
-# arm_record ARM: the arm's part of manifest.json.
 arm_record() {
   local arm_out=$out/$1 web
   web=$(cd -- "$arm_out/web" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)

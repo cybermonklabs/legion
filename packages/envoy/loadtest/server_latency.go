@@ -561,7 +561,6 @@ func (row *latencyRow) judge() {
 	row.judgeSentLines(row.sched.sent)
 }
 
-// judgeLimits adds the reasons the row's request lines break the p95, p99 and 5xx limits by.
 func (row *latencyRow) judgeLimits() {
 	count, sorted := row.lines(), row.rl.elapsed
 	if p95 := nearestRank(sorted, 95); p95 > latencyP95LimitMs {
@@ -576,7 +575,6 @@ func (row *latencyRow) judgeLimits() {
 	}
 }
 
-// judgeSentLines adds the reason that sent requests have no request line.
 func (row *latencyRow) judgeSentLines(sent int) {
 	if missing := sent - row.lines(); missing == 1 {
 		row.reasons = append(row.reasons, "1 sent request has no request line")
@@ -585,8 +583,6 @@ func (row *latencyRow) judgeSentLines(sent int) {
 	}
 }
 
-// judgeScenario judges the scenario's question-map row (scenarioJudgedRoute): against the limits,
-// and against the routes of scenario-summary.json credited to it.
 func (row *latencyRow) judgeScenario() {
 	if row.credit == nil {
 		row.reasons = append(row.reasons, "no --scenario names the scenario-summary.json that accounts for the page scenario's requests")
@@ -652,9 +648,6 @@ func (row *latencyRow) cells(withSchedule bool) []string {
 	}
 }
 
-// scenarioClient is one of the page scenario's clients in the report: its record in
-// scenario-summary.json, nil where the file lists none, and its request lines in the window, in
-// all, before its first opening's time and in each opening's time, by k.
 type scenarioClient struct {
 	id, agent string
 	rec       *pageScenarioClientSummary
@@ -664,7 +657,6 @@ type scenarioClient struct {
 	reasons   []string
 }
 
-// judge accounts for c's request lines against its record; ks are the openings any client records.
 func (c *scenarioClient) judge(ks []int) {
 	if c.rec == nil {
 		c.reasons = append(c.reasons, "scenario-summary.json lists no "+c.id)
@@ -711,7 +703,6 @@ func (c *scenarioClient) judge(ks []int) {
 	}
 }
 
-// failedText is the record's failed requests over its openings, with the 304s among them.
 func (c *scenarioClient) failedText() string {
 	if c.rec == nil {
 		return "-"
@@ -731,10 +722,6 @@ func failedCountText(t pageScenarioOpeningSummary) string {
 	return text
 }
 
-// accountScenarioClients accounts for each of the scenario's ten clients (pageScenarioClients): its
-// record in sum and its request lines in lines, each in the time of the opening it falls in, from
-// that opening's scheduled offset to the next one's. It answers the clients, in order, and the
-// failures that belong to no one client.
 func accountScenarioClients(sum *pageScenarioSummary, lines []scenarioLine) ([]*scenarioClient, []string) {
 	fixed := pageScenarioClients()
 	var failures []string
@@ -787,9 +774,6 @@ func accountScenarioClients(sum *pageScenarioSummary, lines []scenarioLine) ([]*
 	return clients, failures
 }
 
-// populationCells are one population's cells: the counts its requests were scheduled with
-// (scheduled, dropped, sent, answered, failed), then rl's cells, its 200s and 304s and how many of
-// its requests or schedule entries no row or route could be credited with.
 func populationCells(name string, counts []string, rl *routeLatency, attribution int) []string {
 	cells := append([]string{name}, counts...)
 	cells = append(cells, rl.cells()...)
@@ -911,8 +895,6 @@ func serverLatency(args []string, stdout, stderr io.Writer) error {
 			scenKeys = append(scenKeys, key)
 		}
 	}
-	// The judged row is reported wherever the step has a scenario, with no request line where it has
-	// none, so that a scenario that sent no question-map read fails on it rather than passes on no row.
 	if (scen != nil || len(lg.scenario) > 0) && !slices.Contains(scenKeys, scenarioJudgedRoute) {
 		scenKeys = append(scenKeys, scenarioJudgedRoute)
 		if scen != nil {
@@ -943,9 +925,6 @@ func serverLatency(args []string, stdout, stderr io.Writer) error {
 		if len(row.reasons) > 0 {
 			failures = append(failures, row.label()+": "+strings.Join(row.reasons, "; "))
 		}
-		// A row that takes no verdict still holds the scenario's population to its account: its
-		// request lines that no route of scenario-summary.json is credited with are attribution
-		// failures, which the judged row reports as its own reason.
 		if !row.judged && row.credit != nil && len(row.credit.routes) == 0 && row.lines() > 0 {
 			failures = append(failures, fmt.Sprintf("page scenario: attribution failure: %s of %s, a row no route of scenario-summary.json is credited to",
 				plural(row.lines(), "request line"), row.label()))
@@ -1000,7 +979,6 @@ func serverLatency(args []string, stdout, stderr io.Writer) error {
 	for _, m := range lg.malformed {
 		md.line("malformed request line %d: %s", m.line, m.reason)
 	}
-	// With --control the step's own verdict is evidence, and the control's is the last line.
 	stepVerdict := "verdict: "
 	if *control {
 		stepVerdict = "as a step: "
@@ -1032,12 +1010,6 @@ func serverLatency(args []string, stdout, stderr io.Writer) error {
 	return verdict
 }
 
-// controlVerdict judges a step run on a build whose question-map handler is delayed, from its bare
-// rows and its scenario rows, once each row is judged: it answers why the step passes as a control,
-// or an error naming why it does not. Without a scenario (withScenario false) the bare question-map
-// row must fail p95 and the answers poll's row pass, so that the delay, not the step, failed it;
-// with one, the bare and the scenario question-map rows must both fail p95. A step set aside took no
-// verdict, so it is no control.
 func controlVerdict(bare, scenario []*latencyRow, withScenario bool, aside *setAsideSummary) (string, error) {
 	if aside != nil {
 		return "", fmt.Errorf("the step is set aside, so it is no control: %s", aside.Why)
@@ -1087,11 +1059,6 @@ func controlVerdict(bare, scenario []*latencyRow, withScenario bool, aside *setA
 	return fmt.Sprintf("%s fails p95 (%s) and %s passes, as the delayed build's question map must fail alone", mapLabel, mapBreach, answersLabel), nil
 }
 
-// scenarioReport is what a report with --scenario gives beside its rows: the routes of
-// scenario-summary.json (path), each with the scenario row it is credited to (credited) or why it
-// is credited to none (refused); each client's account; and the two populations' table, the polls'
-// rows (polls, those --routes lists counted against the mix of sched, mixRefused the mix lines no
-// listed route took) beside the scenario's.
 type scenarioReport struct {
 	path              string
 	polls, scenario   []*latencyRow

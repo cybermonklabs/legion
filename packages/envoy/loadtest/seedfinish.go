@@ -51,9 +51,6 @@ type coverageReader interface {
 	readCoverage(ctx context.Context) (searchCoverage, error)
 }
 
-// searchCoverage is the part of GET /api/v1/search/coverage's body that the gate reads: the
-// embedder's identity, place and model, null when the deployment has none, and the searchable
-// items' counts in total and for each kind meaning search ranks.
 type searchCoverage struct {
 	Identity *string              `json:"identity"`
 	Place    *string              `json:"place"`
@@ -62,8 +59,6 @@ type searchCoverage struct {
 	Kinds    searchCoverageKinds  `json:"kinds"`
 }
 
-// searchCoverageKinds is the counts of each kind of a coverage body: the issue, and the windows
-// of a document's, a comment's or a message's blocks, or of an ask's parts.
 type searchCoverageKinds struct {
 	Issue         searchCoverageCounts `json:"issue"`
 	DocumentBlock searchCoverageCounts `json:"document_block"`
@@ -72,10 +67,6 @@ type searchCoverageKinds struct {
 	AskPart       searchCoverageCounts `json:"ask_part"`
 }
 
-// searchCoverageCounts splits Items, the searchable items, into Current (embedded at the item's
-// current text by the configured embedder), Failed (given up on) and Lacking (the rest).
-// OldestLackingSeconds is how long the longest-waiting lacking item has waited, null when nothing
-// lacks.
 type searchCoverageCounts struct {
 	Items                int64  `json:"items"`
 	Current              int64  `json:"current"`

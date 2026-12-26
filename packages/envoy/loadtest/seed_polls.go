@@ -51,11 +51,6 @@ type pollsSeed struct {
 	Page                *pollsPageSeed       `json:"page,omitempty"`
 }
 
-// pollsPageSeed is polls-seed.json's page key: the question page's graph (map-page-seed.json,
-// page_scenario.go) as seed-polls seeded it, each synthetic id of the graph with its real id:
-// the issue's key for the issue, and a uuid for each document, write and settled block ask.
-// Writer is the agent session the page's writes went as, the real value a scenario's {writer}
-// stands for on this stack.
 type pollsPageSeed struct {
 	GraphSHA256 string            `json:"graph_sha256"`
 	Project     string            `json:"project"`
@@ -64,13 +59,8 @@ type pollsPageSeed struct {
 	IDs         map[string]string `json:"ids"`
 }
 
-// pollsPageWriter is the session writePollsPage writes the page graph as, the one every write of
-// the polls seed goes as, recorded as the page key's writer.
 const pollsPageWriter = "ses-polls"
 
-// check refuses a page key that is not the seed of graph, whose bytes are raw: another graph's
-// digest or project, an issue key ids does not name, no writer, or ids that miss a synthetic id
-// of the graph or name one it lacks.
 func (p *pollsPageSeed) check(g pageGraph, raw []byte) error {
 	if sum := sha256Hex(raw); p.GraphSHA256 != sum {
 		return fmt.Errorf("page seed: graph_sha256 %s, and the page graph's is %s", p.GraphSHA256, sum)
@@ -466,8 +456,6 @@ func seedPolls(ctx context.Context, a *api, sf seedFile) (pollsSeed, error) {
 	}
 	ps.AnswersWindows = windows
 
-	// Phase 9: the question page's graph on an issue of a project of its own, recorded under
-	// the page key.
 	if ps.Page, err = seedPollsPage(ctx, a, pageGraphJSON); err != nil {
 		return pollsSeed{}, err
 	}
@@ -477,11 +465,6 @@ func seedPolls(ctx context.Context, a *api, sf seedFile) (pollsSeed, error) {
 	return ps, nil
 }
 
-// seedPollsPage seeds the page graph whose bytes are raw (map-page-seed.json): its writes in the
-// graph's order (writePollsPage), then the wait until settlement makes each block's ask, as the
-// browser fixture waits for it (awaitPollsPageBlocks), then the check that each anchored write is
-// anchored to its document (checkPollsPageAnchors). It answers the page key, refused where it
-// misses an id of the graph.
 func seedPollsPage(ctx context.Context, a *api, raw []byte) (*pollsPageSeed, error) {
 	g, err := parsePageGraph(raw)
 	if err != nil {

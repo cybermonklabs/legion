@@ -23,33 +23,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// signInStandIn is an httptest stand-in for the stack's cookie Dispatch and its dev-oidc-issuer,
-// both over plain http as the stack serves them. The Dispatch sets its sign-in state cookie and
-// its dsession cookie Secure, as Dispatch does without DISPATCH_INSECURE_COOKIE, and signs a
-// callback in only when the state cookie its start set comes back with it; it takes no identity
-// header. The issuer signs an authorization in as the claims queued at its POST
-// /_dev/sign-in-as, and refuses one with none queued, as dev-oidc-issuer without --sign-in-as
-// does. serve answers every other Dispatch route, given the login the request's session cookie
-// names ("" for none).
 type signInStandIn struct {
 	dispatch, issuer *httptest.Server
 	serve            func(w http.ResponseWriter, r *http.Request, login string)
 
-	mu sync.Mutex
-	// queued are the claims POST /_dev/sign-in-as queued that no authorization took yet; overlap
-	// is set when a claim was queued while another waited, which a one-at-a-time sign-in never
-	// does.
-	queued  []map[string]any
-	overlap bool
-	codes   map[string]map[string]any
-	// sessions are each dsession value's login; signedIn the login of each callback's session,
-	// in order; stateSeen the callbacks whose state cookie matched their state.
-	sessions  map[string]string
-	signedIn  []string
-	stateSeen int
-	// issueAs, when set, is the login whose session every callback issues, whoever signed in:
-	// another person's cookie. headerWhoami makes GET /auth/whoami answer 200 for the person a
-	// request names in the identity header and carries no cookie for, as a header Dispatch does.
+	mu           sync.Mutex
+	queued       []map[string]any
+	overlap      bool
+	codes        map[string]map[string]any
+	sessions     map[string]string
+	signedIn     []string
+	stateSeen    int
 	issueAs      string
 	headerWhoami bool
 }
@@ -170,7 +154,6 @@ func (s *signInStandIn) whoami(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"event_head": "1", "kind": "user", "login": login})
 }
 
-// login is the login the request's dsession cookie names, "" for none.
 func (s *signInStandIn) login(r *http.Request) string {
 	c, err := r.Cookie(sessionCookie)
 	if err != nil {
@@ -181,7 +164,6 @@ func (s *signInStandIn) login(r *http.Request) string {
 	return s.sessions[c.Value]
 }
 
-// sessionOf is the login the Cookie header value cookie names at the stand-in, "" for none.
 func (s *signInStandIn) sessionOf(cookie string) string {
 	value, ok := strings.CutPrefix(cookie, sessionCookie+"=")
 	if !ok {
@@ -236,8 +218,6 @@ func TestCookieSignInRefusesAnotherPersonsCookie(t *testing.T) {
 	})
 }
 
-// sentRequest is what the recording server saw of one request: its route and the headers that
-// name a person or an agent.
 type sentRequest struct {
 	method, path                       string
 	cookie, user, origin, auth, accept string
@@ -245,7 +225,6 @@ type sentRequest struct {
 	subscribed                         bool
 }
 
-// requestLog records what each request reached a recording server with.
 type requestLog struct {
 	mu   sync.Mutex
 	reqs []sentRequest
@@ -268,10 +247,6 @@ func sentOf(r *http.Request) sentRequest {
 		origin: r.Header.Get("Origin"), auth: r.Header.Get("Authorization"), accept: r.Header.Get("Accept")}
 }
 
-// recordingDispatch serves what a step's people reach and records each request: /ws/live
-// upgrades, reads the subscribe frame, answers events_start and event 41 and ends the socket, so a
-// resuming socket reconnects; the SSE feed holds its stream open; a document socket reads until it
-// ends; every other route answers {}.
 func recordingDispatch(t *testing.T, sent *requestLog) *httptest.Server {
 	t.Helper()
 	upgrader := websocket.Upgrader{}
@@ -328,8 +303,6 @@ func recordingDispatch(t *testing.T, sent *requestLog) *httptest.Server {
 	return srv
 }
 
-// standInPeople is a cookie step's people who signed in as names, each with the cookie
-// dsession=c-<name>.
 func standInPeople(origin string, names ...string) *personAuth {
 	p := &personAuth{origin: origin, cookies: map[string]string{}}
 	for _, name := range names {
@@ -477,8 +450,6 @@ func TestAPersonWithNoCookieIsNeverSentAsTheHeader(t *testing.T) {
 				t.Fatalf("the second dial subscribed with since %q, want the resume since 41", got[1].resumeSince)
 			}
 
-			// The socket of a viewer never signed in returns at once, having dialled nothing; one
-			// that dials instead is stopped and fails the row at its first dial.
 			before = len(sent.all())
 			unsignedCtx, stopUnsigned := context.WithCancel(context.Background())
 			unsigned := make(chan struct{})

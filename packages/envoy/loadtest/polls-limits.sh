@@ -83,8 +83,6 @@ stack=$here/stack.sh
 source "$here/common.sh"
 resolve_paths
 unset LOADTEST_DISPATCH_COMMIT LOADTEST_DISPATCH_SRC
-# Every step's Dispatch takes the identity header but a scenario step's, which run_step starts
-# under LOADTEST_SIGNIN=cookie; the seed's always does (stack.sh seed).
 export LOADTEST_SIGNIN=header
 
 [ $# -ge 3 ] || usage
@@ -276,10 +274,6 @@ polls_step() {
   latency_verdict "$name" "$at" "$report" "$rc"
 }
 
-# latency_verdict NAME SHA|control REPORT STATUS: the verdicts.txt line of a polls or scenario step
-# from its server-latency report and that command's exit status. A control step's report ends with
-# the control's verdict (server-latency --control), which exits 0 only where the delayed question
-# map fails as the control must.
 latency_verdict() {
   local name=$1 at=$2 report=$3 rc=$4 last
   last=$(sed -n 's/^verdict: //p' "$report")
@@ -293,17 +287,10 @@ latency_verdict() {
   fi
 }
 
-# scenario_set_aside_why DIR: why a scenario step is set aside: summary.json's reason, for its
-# polls, else scenario-summary.json's, for its page replay; a non-zero status for a step neither
-# sets aside.
 scenario_set_aside_why() {
   set_aside_why "$1" || jq -er '.set_aside.why // empty' "$1/scenario-summary.json"
 }
 
-# scenario_judges: stop the run before a scenario step where the loadgen stack.sh setup built from
-# this checkout cannot judge it: one whose server-latency has no --scenario, which reports the
-# scenario's rows apart and credits them against scenario-summary.json, or that has no
-# signin-check, the proof that the step's people were signed in by cookie.
 scenario_judges() {
   local help
   help=$("$stack" loadgen server-latency -h 2>&1 || true)
@@ -315,9 +302,6 @@ scenario_judges() {
   fi
 }
 
-# scenario_step NAME SHA|control: a scenario step, run once more where it is set aside, then judged
-# by server-latency over the polls and the scenario's rows (with --control for the control's), and
-# by signin-check.
 scenario_step() {
   local name=$1 at=$2 dir=$out/$1 why report=$out/$1-latency.txt identity=$out/$1-identity.txt rc=0
   local -a control=()
@@ -343,12 +327,6 @@ scenario_step() {
   fi
 }
 
-# identity_control: after head-scenario, signin-check --header-control over head-polls, the header
-# step of the same commit, against head-scenario's scenario-summary.json. head-polls' people were
-# admitted by the identity header and it has no signins.json, so the control passes only where that
-# command exits 0: a request line names a caller_kind=user caller that signins.json does not list.
-# Its clients condition failing is not enough, since a header step has no scenario client's line
-# whatever admitted its people; a missing summary or step is no pass either.
 identity_control() {
   local file=$out/head-polls-identity-control.txt rc=0 last
   "$stack" loadgen signin-check --header-control --step "$out/head-polls" \

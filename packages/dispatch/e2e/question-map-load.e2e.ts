@@ -606,7 +606,6 @@ test("unknown event types refresh only their issue over eight events per minute"
       referenceReads.length,
       "the control must load an unrelated reference list"
     ).toBeGreaterThan(0);
-    // TanStack restarts its poll interval when the answer lands, so synchronize before opening a window.
     const credentialPoll = () =>
       page.waitForResponse(
         (response) =>
@@ -724,7 +723,6 @@ function mapCounts(requests: readonly MapRequest[], documents: Readonly<Record<s
   };
 }
 
-// Routing disables the browser's HTTP cache, so source-map cache headers cannot hide query fetches.
 async function uncachedQuestionMaps(page: Page): Promise<void> {
   await page.route("**/api/v1/references/questions?*", (route) => route.continue());
 }
@@ -780,7 +778,6 @@ function strippedKinds(): SourceKind[] {
   return kinds as SourceKind[];
 }
 
-// Answers must drain between clock advances or a dependent read can escape the observation window.
 async function drainMaps(
   page: Page,
   requests: readonly MapRequest[],
@@ -921,7 +918,6 @@ async function openResumePage(browser: Browser, olderAnswers: boolean) {
   await page.routeWebSocket(isLiveSocketUrl, (route) => {
     const rewrite = control.aboveHead;
     const server = route.connectToServer();
-    // A 4001 close marks no gap; recovery needs the server's original 1012 close.
     server.onClose((code, reason) =>
       route.close({
         ...(code === undefined ? {} : { code }),
@@ -1070,7 +1066,6 @@ async function resumeWindow(
     .flat()
     .filter((event) => event.id > head)
     .map((event) => String(event.id));
-  // Keeping the clock paused during replay prevents the silence timer from making another resume.
   await page.clock.fastForward(RECONNECT_SPREAD_MS);
   await expect.poll(() => sockets[socketIndex]?.starts.length, { timeout: 60_000 }).toBe(1);
   const resumed = sockets[socketIndex];

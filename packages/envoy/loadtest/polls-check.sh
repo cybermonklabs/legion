@@ -165,8 +165,6 @@ done < <(jq -er '.answers_session_empty | to_entries[] | select(.key % 10 == 0) 
 summary="polls-check: ok: block_asks=${got_block_asks}/${want_block_asks} copied_from=${got_copies}/${want_copies} chains(d1=${got_depth[1]:-0},d5=${got_depth[5]:-0},d50=${got_depth[50]:-0}) asks=${got_asks}/${want_asks} messages=${got_messages}/${want_messages} full_windows=${checked_full} (passing_max_chars=${got_passing}/${want_passing}, body=${min_full_body}..${max_body}B) empty_sample=${checked_empty} (body=${min_empty_body}B)"
 note "$summary"
 
-# 7. Under cookie sign-in, the question maps as a signed-in person reads them. stack.sh loadgen runs
-# loadgen from the root, so the step's directory goes to it as an absolute path.
 if [ "$(jq -r '.signin // "header"' "$STACK")" = cookie ]; then
   { [ -n "$out_dir" ] && [ -d "$out_dir" ]; } ||
     die "under cookie sign-in polls-check.sh takes the step's directory, where loadgen polls-maps-check records its sign-in in signins.json"

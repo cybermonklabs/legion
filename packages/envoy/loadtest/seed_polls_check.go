@@ -387,16 +387,10 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 	return windows, nil
 }
 
-// pollsPageBlock is one question block of the page graph: the synthetic ids of its document and
-// of the block.
 type pollsPageBlock struct {
 	document, block string
 }
 
-// awaitPollsPageBlocks waits, as the browser fixture's settledQuestions does, until the question
-// map of each document of the page graph names every block of it with its settled ask (a block
-// with an ask and a reference), and records each block's ask id under the block's synthetic id
-// in ids. Past pollsSettleTimeout it fails, naming each block still unsettled and its document.
 func awaitPollsPageBlocks(ctx context.Context, a *api, g pageGraph, ids map[string]string) error {
 	var pending []pollsPageBlock
 	for _, d := range g.Documents {
@@ -430,10 +424,6 @@ func awaitPollsPageBlocks(ctx context.Context, a *api, g pageGraph, ids map[stri
 	})
 }
 
-// checkPollsPageAnchors reads the page issue's comments back and refuses one written anchored
-// whose stored anchor is not on the document the graph anchors it to, as the browser fixture
-// checks its anchored comment: an artifact comment's write can take another owner, and the page
-// needs an issue comment on that document.
 func checkPollsPageAnchors(ctx context.Context, a *api, g pageGraph, ids map[string]string) error {
 	key := ids[g.Issue.ID]
 	res := a.callRetry(ctx, http.MethodGet, "/api/v1/issues/"+key+"/comments", who{}, nil)
@@ -449,7 +439,7 @@ func checkPollsPageAnchors(ctx context.Context, a *api, g pageGraph, ids map[str
 	if err := json.Unmarshal(res.body, &comments); err != nil {
 		return fmt.Errorf("decode page comments on %s: %w", key, err)
 	}
-	anchoredTo := make(map[string]string, len(comments)) // comment id -> its anchor's document, "" for none
+	anchoredTo := make(map[string]string, len(comments))
 	for _, c := range comments {
 		anchoredTo[c.ID] = ""
 		if c.Anchor != nil {

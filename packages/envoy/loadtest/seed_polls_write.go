@@ -304,13 +304,6 @@ func writePollsAnswerComments(ctx context.Context, a *api, windows []pollsWindow
 	return g.Wait()
 }
 
-// writePollsPage writes the page graph g through Dispatch's API one write at a time, in the
-// graph's order, as the browser fixture seeds it: the project as seedPerson (who it then names as
-// its default assignee, as seed does), then, as session ses-polls like every other write of the
-// polls seed, the issue with its spec, each write without binds, the other documents, and each
-// source. Each write but the project's goes under an idempotency key of its synthetic id, and the
-// id of one that landed with no answer to give is read back from its route's list. It answers
-// each written synthetic id's real id: the issue's key for the issue, a uuid for the rest.
 func writePollsPage(ctx context.Context, a *api, g pageGraph) (map[string]string, error) {
 	res := a.callRetry(ctx, http.MethodPost, "/api/v1/projects", who{person: seedPerson}, map[string]any{"key": g.Project.Key, "name": g.Project.Name})
 	if !res.ok() && res.status != http.StatusConflict {
@@ -366,7 +359,6 @@ func writePollsPage(ctx context.Context, a *api, g pageGraph) (map[string]string
 			route, list, field, text = issue+"/comments", issue+"/comments", "body", w.Body
 			body = map[string]any{"body": w.Body, "actor": actor}
 			if w.Anchor != nil {
-				// The anchor names its document by id, which the route takes as it takes a slug.
 				body["anchor"] = map[string]any{"artifact": ids[w.Anchor.Document], "quote": w.Anchor.Quote}
 			}
 		case "ask":
@@ -391,9 +383,6 @@ func writePollsPage(ctx context.Context, a *api, g pageGraph) (map[string]string
 	return ids, nil
 }
 
-// pollsPageIssue is the key and spec id of the page graph's issue that res, the keyed create's
-// answer, made: from the answer, or, for a create that landed with no answer to give, from the
-// project's one issue of the graph's title.
 func pollsPageIssue(ctx context.Context, a *api, res callResult, g pageGraph) (key, specID string, err error) {
 	var created struct {
 		Key               string `json:"key"`

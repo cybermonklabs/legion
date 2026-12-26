@@ -13,8 +13,6 @@ import (
 	"testing"
 )
 
-// mapStandInAnswer is how the stand-in answers one question map: its status, the document it
-// names and how many questions.
 type mapStandInAnswer struct {
 	status    int
 	document  string
@@ -60,7 +58,7 @@ func TestPollsMapsCheckRefusesAMapTheReaderCannotSee(t *testing.T) {
 		}
 		return m
 	}
-	const reads = 2 + 1 + 1 + 1 + 1 + 1 + 4 // the fixture's ids of the six placeholders, then the page's four sources
+	const reads = 2 + 1 + 1 + 1 + 1 + 1 + 4
 
 	for _, tc := range []struct {
 		name   string
