@@ -625,7 +625,6 @@
 ["TestARetainedEventIsAppliedWithTheRecordsRepositoryAndNeverRecordsAnUnreadOne"]	300
 ["TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep"]	300
 ["TestARetroAfterACloseKeepsThePodWhileTheOlderOfTwoChecksIsOpen"]	300
-["TestARetroAfterACloseThatNobodyReportsEndsAtItsBound"]	300
 ["TestARetroBesideTheMergeIsRunByTheWorkerOnItsRolesStep"]	300
 ["TestARetroBesideTheMergeKeepsItsTaskWhileTheIssueVerifies"]	300
 ["TestARetroDefectReportRefusesTheWrongAgentAStaleRunAndAClosedIssue"]	300
