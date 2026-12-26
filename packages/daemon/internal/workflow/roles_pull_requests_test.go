@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -113,8 +114,8 @@ func TestAPlanWithoutAMergerKeepsIssueLevelWorkInItsOwnScope(t *testing.T) {
 		})
 	})
 	t.Run("completed checks close the issue", func(t *testing.T) {
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			return engine.closeOnChecks(t.Context(), tx, root, closeView{}, nil)
+		factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+			return engine.closeOnChecks(ctx, tx, root, closeView{}, nil)
 		})
 		issueStandsIn(t, pool, root.Key, phase.Done)
 	})

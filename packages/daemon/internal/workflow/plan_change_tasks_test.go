@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -16,6 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func TestAStoppedTaskLeavesTheOtherTasksRunning(t *testing.T) {
@@ -422,8 +425,26 @@ func TestAddingTheMissingPreparationStepClearsTheRecordedWait(t *testing.T) {
 
 func TestAddingAPreparationStepStillRefusesAnOrdinaryRunningTask(t *testing.T) {
 	t.Parallel()
-	pool, engine, root, version := preparationPlanVersion(t, "Do b.")
-	assertPreparationAdditionRefused(t, pool, engine, root, version)
+	pool, engine, _, version := preparationPlanVersion(t, "Do b.")
+	bootBefore(t, pool, engine)
+	version = heldAsRead(t, pool, map[string]plan.Plan{}, version).(intake.PlanGiven)
+	refusal, err := store.ReadOnly(t.Context(), testpg.ForProject(pool), "validate the ordinary task's plan amendment",
+		func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, error) {
+			_, refusal, err := engine.versionRefusal(ctx, tx, version)
+			return refusal, err
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := intake.Refusal{Status: http.StatusOK}
+	if refusal != nil {
+		response = *refusal
+	}
+	const want = "Legion refused this plan and recorded nothing: task b is running, so a later version can change only its text."
+	if response.Status != http.StatusConflict || response.Code != "PLAN_REFUSED" || response.Message != want {
+		t.Fatalf("register_plan validation returned %d %q %q, want 409 PLAN_REFUSED %q",
+			response.Status, response.Code, response.Message, want)
+	}
 }
 
 func TestPlanTextCannotClaimThePreparationWaitException(t *testing.T) {
