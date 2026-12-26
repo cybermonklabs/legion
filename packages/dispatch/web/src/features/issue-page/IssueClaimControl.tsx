@@ -2,11 +2,11 @@ import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } fro
 
 import { apiErrorMessage } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
+import { ClaimChip } from "../../components/list/holder";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { pageHeaderControl } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
-import { ClaimChip } from "../issue/ClaimChip";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { stoppedNote, useRefusalOfSubject } from "../writes/useKeyedWrite";
 import { openEndingBound } from "../writes/write-store";

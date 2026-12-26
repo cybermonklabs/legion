@@ -66,6 +66,7 @@ type requestRecord struct {
 	holder                      string
 	charge                      *senderCharge
 	refused                     *senderRefusal
+	legionKey                   legionKeyDecision
 	roleSend                    eventline.RoleSend
 	roleSendOwed                bool
 }
@@ -273,7 +274,7 @@ func (rec *requestRecord) write(status int, outcome requestOutcome) {
 	if rec.item != nil {
 		eventID, source, sourceSession = rec.item.EventID, rec.item.Source, rec.item.SourceSession
 	}
-	attrs := make([]slog.Attr, 0, 14)
+	attrs := make([]slog.Attr, 0, 16)
 	attrs = append(attrs,
 		slog.String("request_id", rec.requestID),
 		slog.String("route", rec.route),
@@ -288,6 +289,9 @@ func (rec *requestRecord) write(status int, outcome requestOutcome) {
 		slog.Int("status", status))
 	if rec.laneKey == "target_session" {
 		attrs = append(attrs, slog.String("role", rec.role))
+	}
+	if rec.legionKey.verdict != "" {
+		attrs = append(attrs, slog.String("legion_key_policy", string(rec.legionKey.policy)), slog.String("legion_key_verdict", rec.legionKey.verdict))
 	}
 	if rec.holder != "" {
 		attrs = append(attrs, slog.String("holder", rec.holder))

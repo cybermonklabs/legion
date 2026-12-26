@@ -1478,9 +1478,7 @@ const (
 	// whose state the record took as new: a newer run of the check's name, an older run the record
 	// keeps beside the check's own (State.Runs), as its concluded run (Check.Concluded), as ci-ok's
 	// run from before contracts.CIOKEvidenceEnd (Check.BeforeCIOKEnd), as its App's newest run of the
-	// name (State.ChecksByApp), or a later state of the same run or suite. Check and status changes
-	// re-arm the head, except a merge window or merge bot run replacing its own or an older run
-	// kept in State.Runs alone (applyCheckRun).
+	// name (State.ChecksByApp), or a later state of the same run or suite.
 	DecisionTransition Decision = "transition"
 	// DecisionRepeat is an observation the record holds already, or holds a newer one of: a
 	// redelivery, a duplicate or a late copy. It changes no state of the head; one that changes only

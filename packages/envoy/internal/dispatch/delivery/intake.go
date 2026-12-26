@@ -506,7 +506,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		return
 	case errors.Is(err, ErrHeadNotStored):
 		capped(in.notStoredHandBack(msg, err,
-			"dispatch delivery: a pull request's head row could not be stored in the deliveries allowed; acknowledging the envelope, whose pull request now has no head row until a later `pull_request` event for it, or the read-through a recorded result makes, writes one",
+			"dispatch delivery: a pull request's head row could not be stored in the deliveries allowed; acknowledging the envelope, whose pull request now has no head row until a later `pull_request` event for it, the read-through a recorded result makes, or the merge window reconcile, where it reads the pull request while it is open, writes one",
 			"dispatch delivery: a pull request's head row was not stored; handing the envelope back"))
 		return
 	case errors.Is(err, errMergeGroupNotRecorded):
@@ -835,9 +835,9 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 	return client.PullRequestCommitMessages(ctx, owner, repo, number, maxCommitPages, commitPageLimit, token, pageRetry(waits))
 }
 
-// CommitMessageReads is one results read's memo of the commit-message reads its attributions make
-// (attributeHead): what each read of a pull request's commits answered, its messages or its error,
-// by the repository, lowercased, and the pull request's number. Two commits of one read
+// CommitMessageReads is a memo of the commit-message reads attributions make (attributeHead):
+// what each read of a pull request's commits answered, its messages or its error, by the
+// repository, lowercased, and the pull request's number. Two commits of one results read
 // whose pull requests GitHub names as the same pull request attribute it twice, and the second
 // attribution takes the first's answer, whether it read the messages or failed, rather than paging
 // the pull request's commits again: one read fetches each key from GitHub once. A results read
@@ -846,9 +846,7 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 // that read's answer, and its merge-time refresh reads through the same memo (api/results_merge.go,
 // refreshMerge; Attributor.RefreshPullRequestHead, Attributor.ReadPullRequestHead). The reader
 // makes one and drops it with its request, so no answer reaches another request (ReadCommitPulls).
-// Nil holds nothing and reads every time, which every other caller of the attribution passes: the
-// record-time read-through, the reconcile and the intakes, but for an `edited` envelope that an
-// intake's memo of its last commit read answers (headCommitMessages.commitReads).
+// Nil holds nothing and reads every time.
 type CommitMessageReads struct {
 	mu    sync.Mutex
 	reads map[pullRequestKey]*commitMessageRead
