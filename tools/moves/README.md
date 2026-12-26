@@ -90,6 +90,8 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
 The Bazel tests for the carry command, carry, check, transform and the TypeScript bridge use a read-only installation from the bridge's `bun.lock`.
 Only the bridge's reinstall test runs `bun install`, from declared download inputs.
 Routine split and join fixtures run as Bazel-built executables.
+Patch-carry and whole-file patch-recovery cases run the declared `legion-carry` executable and check its process exit, output and repository state.
+Their carry and recovery commands use isolated Git/jj settings and private HOME/XDG configuration.
 Tests that compile or vet a moved Go tree or run a splitter from registry source use a private cache seeded by Bazel.
 
 ## The map

@@ -14,7 +14,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/splittest"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
@@ -39,11 +38,13 @@ type patchFixture struct {
 func withoutPodEnv(env []string) []string {
 	return slices.DeleteFunc(env, func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
-		return strings.HasPrefix(name, "LEGION_") || strings.HasPrefix(name, "GH_") || strings.HasPrefix(name, "GITHUB_") || strings.HasPrefix(name, "OMP_SESSION_") || name == "SSH_AUTH_SOCK" || name == "SSH_ASKPASS"
+		return strings.HasPrefix(name, "LEGION_") || strings.HasPrefix(name, "GH_") ||
+			strings.HasPrefix(name, "GITHUB_") || strings.HasPrefix(name, "OMP_SESSION_") ||
+			name == "SSH_AUTH_SOCK" || name == "SSH_AGENT_PID" || strings.HasPrefix(name, "SSH_ASKPASS")
 	})
 }
 
-func patchCommand(t *testing.T, dir, program string, args ...string) *exec.Cmd {
+func patchCommand(t testing.TB, dir, program string, args ...string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.Command(program, args...)
 	cmd.Dir = dir
@@ -56,7 +57,7 @@ func patchCommand(t *testing.T, dir, program string, args ...string) *exec.Cmd {
 	return cmd
 }
 
-func patchCLI(t *testing.T, dir, bin string, want int, args ...string) string {
+func patchCLI(t testing.TB, dir, bin string, want int, args ...string) string {
 	t.Helper()
 	return runCLI(t, patchCommand(t, dir, bin, args...), want, args)
 }
@@ -68,7 +69,7 @@ func sealedCLI(t *testing.T, dir, bin string, want int, args ...string) string {
 	return runCLI(t, cmd, want, args)
 }
 
-func runCLI(t *testing.T, cmd *exec.Cmd, want int, args []string) string {
+func runCLI(t testing.TB, cmd *exec.Cmd, want int, args []string) string {
 	t.Helper()
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
@@ -87,19 +88,25 @@ func runCLI(t *testing.T, cmd *exec.Cmd, want int, args []string) string {
 	return out.String()
 }
 
+var preparedPatchBinary struct {
+	once sync.Once
+	path string
+}
+
+func patchBinary(t testing.TB) string {
+	t.Helper()
+	preparedPatchBinary.once.Do(func() {
+		preparedPatchBinary.path = testrepo.LegionCarry(packageTB{t}, ".")
+	})
+	if preparedPatchBinary.path == "" {
+		t.Fatal("the patch executable did not build")
+	}
+	return preparedPatchBinary.path
+}
+
 func patchCarry(t testing.TB, want int, args ...string) string {
 	t.Helper()
-	home := t.TempDir()
-	ctx := gitx.WithCommandEnv(testrepo.Context(t.Context()),
-		"HOME="+home,
-		"XDG_CONFIG_HOME="+filepath.Join(home, "config"),
-		"XDG_STATE_HOME="+filepath.Join(home, "state"),
-	)
-	var out bytes.Buffer
-	if code := execute(ctx, args, &out, &out); code != want {
-		t.Fatalf("legion-carry %q: exit %d, want %d\n%s", args, code, want, out.String())
-	}
-	return out.String()
+	return patchCLI(t, "", patchBinary(t), want, args...)
 }
 
 func patchBaseFiles() map[string]string {
@@ -1501,7 +1508,7 @@ func TestPatchOlderBranchBase(t *testing.T) {
 
 func TestPatchConflictLaterMap(t *testing.T) {
 	t.Parallel()
-	bin := testrepo.LegionCarry(t, ".")
+	bin := patchBinary(t)
 	for _, name := range []string{"a later rename", "b later removal", "c base-only change", "d head-only change", "e unrelated later map", "f one merge brings both"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

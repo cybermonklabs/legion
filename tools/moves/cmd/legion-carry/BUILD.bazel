@@ -7,6 +7,10 @@ load(":native_clock_targets.bzl", "NATIVE_CLOCK_LEFT_OUT", "NATIVE_CLOCK_TARGETS
 
 JJ_PATCH_TESTS = ["TestPatchConflictJJ"]
 
+GIT_PATCH_TESTS = ["TestPatchConflictGit"]
+
+LATER_PATCH_TESTS = ["TestPatchConflictLaterMap"]
+
 go_library(
     name = "legion-carry_lib",
     srcs = [
@@ -50,7 +54,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(JJ_PATCH_TESTS),
+        anchored(JJ_PATCH_TESTS + GIT_PATCH_TESTS + LATER_PATCH_TESTS),
     ],  # keep
     data = [
         ":legion-carry",  # keep
@@ -233,6 +237,36 @@ go_test_part(
     args = [
         "-test.run",
         anchored(JJ_PATCH_TESTS),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+go_test_part(
+    name = "patch_git_test",
+    of = "legion-carry_test",
+    args = [
+        "-test.run",
+        anchored(GIT_PATCH_TESTS),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+go_test_part(
+    name = "patch_later_test",
+    of = "legion-carry_test",
+    args = [
+        "-test.run",
+        anchored(LATER_PATCH_TESTS),
     ],
     deadline = 60,
     shared = True,
