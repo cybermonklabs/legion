@@ -99,3 +99,5 @@ The test stores the three rows over the versions a server of its own writes, rea
 The answers are recorded in `git archive c2d5629723e750109bab17842fb8af5263079aa8 packages/envoy` with every fixture's `rows.jsonl` and three test files of `internal/dispatch/api/` copied in (`stored_formats_test.go`, and `version_text_delta_test.go` and `version_text_routes_test.go`, whose helpers it calls), from its `packages/envoy`, with `DISPATCH_TEST_DATABASE_URL` naming a database of its own: `go test -count=1 -run '^TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase$/^f[0-9]+$' ./internal/dispatch/api/ -update-stored-formats`.
 Every `<fixture>/answers.json` from that run is then copied back here.
 They are recorded at that one base, the base of `f29`, because an answer of the base belongs in the base's recorded answers rather than in a list of members the test leaves out.
+For each ask entry of `f03` to `f29`, the expected answer also holds `question_document`, the document that the reader resolves the ask's text against.
+Every other answer member and every captured row remains as recorded.
