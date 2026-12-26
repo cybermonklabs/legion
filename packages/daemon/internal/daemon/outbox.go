@@ -4648,7 +4648,7 @@ func (r *outbox) checkWake(ctx context.Context, row record.OutboxRow, payload re
 	if payload.WakeAt.IsZero() {
 		fact.LegacyRowID, fact.LegacyLeaseToken = row.ID, row.LeaseToken
 	}
-	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("check-wake:%s:%d", row.Issue, row.ID), fact, r.handlers...); err != nil {
+	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("%s%s:%d", record.CheckWakeEventPrefix, row.Issue, row.ID), fact, r.handlers...); err != nil {
 		return fmt.Errorf("wake %s's production check at look %d: %w", row.Issue, payload.Look, err)
 	}
 	return nil

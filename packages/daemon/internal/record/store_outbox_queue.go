@@ -239,10 +239,12 @@ func (s *Postgres) DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, check 
 
 func (s *Postgres) CheckHoldRetryQueued(ctx context.Context, tx pgx.Tx, check ProductionCheck) (bool, error) {
 	var queued bool
-	err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2
-		and (payload->>'openedAt')::timestamptz = $3
-		and payload @> jsonb_build_object('look', $4::int, 'recheckHold', true))`,
-		OutboxKindCheckWake, check.Issue, check.OpenedAt, check.Looks).Scan(&queued)
+	err := tx.QueryRow(ctx, `select exists(select 1 from outbox o where o.kind = $1 and o.issue = $2
+		and (o.payload->>'openedAt')::timestamptz = $3
+		and o.payload @> jsonb_build_object('look', $4::int, 'recheckHold', true)
+		and not exists (select 1 from processed_events p
+			where p.source = 'outbox' and p.event_id = $5 || o.issue || ':' || o.id::text))`,
+		OutboxKindCheckWake, check.Issue, check.OpenedAt, check.Looks, CheckWakeEventPrefix).Scan(&queued)
 	if err != nil {
 		return false, fmt.Errorf("read the queued hold retry of %s's check at look %d: %w", check.Issue, check.Looks, err)
 	}

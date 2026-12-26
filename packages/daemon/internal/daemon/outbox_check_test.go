@@ -1325,6 +1325,72 @@ func TestContendedLegacyCheckWakeDoesNotBlockAnotherIssue(t *testing.T) {
 	}
 }
 
+func TestResumeRestoresAHeldWakeConsumedWhileParkedBeforeSettlement(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, records, issue := isolatedOutboxPool(t), record.NewStore(), checkRoot()
+	issue.Phase, issue.Status, issue.DispatchStatus, issue.LastDispatchSeq = phase.Verifying, "backlog", "backlog", 1
+	putOutboxIssue(t, pool, records, issue)
+	const project = "legion"
+	openTree(t, pool, project, issue.Tree)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	check := openCheck(issue, "a1b2c3d4")
+	check.LookOpen, check.Role = false, claim.RoleTester
+	putProductionCheck(t, pool, records, check)
+	clock := func() time.Time { return now }
+	engine := workflow.New(records, workflow.Config{Project: issue.Project, Steps: config.DesignGateRootIssues.Steps(),
+		Clock: clock}, quietLogger(), workflowtest.Core)
+	sup, _ := newOutboxSupervisor(t, project, t.TempDir())
+	runner := &outbox{pool: pool, project: project, dispatchProject: issue.Project, records: records, handlers: []intake.Handler{engine}, supervisor: sup,
+		log: quietLogger(), now: clock, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+		runs: func(lane record.OutboxLane) bool { return lane == record.LaneLifecycle }}
+	row := leaseCheckWake(t, pool, records, issue.Key, now, record.CheckWakeDue{
+		Look: check.Looks, OpenedAt: check.OpenedAt, RecheckHold: true, Reason: "start hold recheck",
+	})
+
+	// The fact commits before runRow settles the lease. Resume in that interval.
+	if err := runner.execute(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	var spentButLeased bool
+	if err := pool.QueryRow(ctx, `select exists (
+		select 1 from outbox o join processed_events p
+		on p.source = 'outbox' and p.event_id = 'check-wake:' || o.issue || ':' || o.id::text
+		where o.id = $1 and o.lease_token = $2)`, row.ID, row.LeaseToken).Scan(&spentButLeased); err != nil || !spentButLeased {
+		t.Fatalf("parked delivery spent its fact with the lease still live = %t, %v", spentButLeased, err)
+	}
+	if got := readCheckOpenedAt(t, pool, records, check); got.LookOpen || got.Looks != check.Looks {
+		t.Fatalf("the parked delivery unexpectedly started a look: %+v", got)
+	}
+	result, err := intake.ApplyFact(ctx, pool, "test", "resume", intake.DispatchIssue{
+		Key: issue.Key, Seq: 2, Type: "issue.updated", Title: issue.Title, Status: "todo", Rank: issue.Rank,
+		DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: 2,
+	}, engine)
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("resume verification: %+v, %v", result, err)
+	}
+	runner.settle(ctx, row, nil)
+	var status string
+	if err := pool.QueryRow(ctx, "select status from issues where key = $1", issue.Key).Scan(&status); err != nil || status != "testing" {
+		t.Fatalf("resumed issue status = %s, %v", status, err)
+	}
+	var wakes int
+	if err := pool.QueryRow(ctx, "select count(*) from outbox where issue = $1 and kind = 'check_wake'", issue.Key).Scan(&wakes); err != nil || wakes != 1 {
+		t.Fatalf("wakes after resuming before the spent hold row settled = %d, want one ordinary wake: %v", wakes, err)
+	}
+	got := readCheckOpenedAt(t, pool, records, check)
+	if got.WakeAt == nil || got.LookOpen || got.Looks != check.Looks {
+		t.Fatalf("resumed check = %+v, want one pending ordinary wake", got)
+	}
+	now = *got.WakeAt
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := readCheckOpenedAt(t, pool, records, check); !got.LookOpen || got.Last || got.Looks != check.Looks+1 {
+		t.Fatalf("the recovered wake should open one ordinary look: %+v", got)
+	}
+}
+
 func leaseCheckWake(t *testing.T, pool *store.Pool, records record.Store, issue string, now time.Time, payload record.CheckWakeDue) record.OutboxRow {
 	t.Helper()
 	row := mustOutboxRow(t, issue, payload, now)
