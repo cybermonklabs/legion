@@ -89,20 +89,20 @@ refused list holds under its identity, which is that same record; and `readable`
 `sameRecord` only for a record the refused list names. A conjunction of terms that all hold reads
 the same as a disjunction of them, so these eight are taken on every request and decide nothing.
 
-A refused record registered under the identity of its content before one field of it was changed,
-presented to a request as the changed record, kills all eight: `readable` would then have to tell
-two records of one identity apart. Giving the harness that record is measured to fail all eight
-and no other survivor.
+A record whose identity the refused list holds for other content kills all eight: giving a
+request the undamaged record whose identity the refused list carries for its damaged twin fails
+each of them, and no other survivor, because `readable` must then tell two records of one
+identity apart.
 
 ## Branches for a request shape the bound does not build
 
 `gate:107:6:cond-false` and `gate:108:4:return-delete` drop the nil case of `trustedBy`'s
 `*reuse.TrustedWriters`, and `gate:121:51:logic-swap` drops the same case of `restoreTrust`. No
 request of the bound carries a trust that is a nil `*reuse.TrustedWriters`, so no walk takes that
-branch; a request that did kills all three, each reading through the nil pointer. The bound
-cannot carry one while the shipped decision reads it no better: `TrustedWriters.Trusted` is a
-value method, so `Decide` panics on a nil `*TrustedWriters` the moment a record asks whether its
-writer is trusted.
+branch; a request that did kills all three, each reading through the nil pointer. A request with
+no record carries one harmlessly, and one with a record cannot be added to the bound while the
+shipped decision answers it no better: `TrustedWriters.Trusted` is a value method, so `Decide`
+panics as it asks whether the first record's writer is trusted.
 
 `gate:121:59:cmp-swap-eq` needs no nil pointer. It makes `restoreTrust` put the writers back
 through the slice header `trustedBy` returns rather than through the pointer the request carries,
