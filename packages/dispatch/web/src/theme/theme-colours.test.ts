@@ -814,7 +814,7 @@ function themeBlockOf(token: string): LightBlock {
 function tokenProblems(
   token: string,
   block: LightBlock,
-  light: string,
+  light: string | undefined,
   dark: string | undefined
 ): string[] {
   const name = `--color-${token}`;
@@ -825,15 +825,16 @@ function tokenProblems(
   const darks = TOKEN_DECLARATIONS.filter(
     (one) => one.property === name && one.block === "dark :root"
   );
+  const expectedLight = light === undefined ? block : `${light} in ${block}`;
   const [first] = lights;
   if (first === undefined) {
-    problems.push(`${name}: no light declaration, the table has ${light} in ${block}`);
+    problems.push(`${name}: no light declaration, expected ${expectedLight}`);
   } else if (lights.length > 1) {
     problems.push(
-      `${name}: declared ${lights.length} times (${lights.map((one) => `${one.value} in ${one.block}`).join(", ")}), the table has ${light} in ${block}`
+      `${name}: declared ${lights.length} times (${lights.map(({ value, block }) => `${value} in ${block}`).join(", ")}), expected ${expectedLight}`
     );
-  } else if (first.block !== block || first.value !== light) {
-    problems.push(`${name}: ${first.value} in ${first.block}, the table has ${light} in ${block}`);
+  } else if (first.block !== block || (light !== undefined && first.value !== light)) {
+    problems.push(`${name}: ${first.value} in ${first.block}, expected ${expectedLight}`);
   }
   if (dark === undefined) {
     if (darks.length > 0) {
@@ -851,8 +852,9 @@ function tokenProblems(
 function themeTokenProblems([token, light, dark]: TokenRow): string[] {
   const block = themeBlockOf(token);
   const darkValue = dark === undefined ? undefined : `var(--color-${dark})`;
-  const source = token === "rail-needs-you" ? "attention" : light;
-  return tokenProblems(token, block, `var(--color-${source})`, darkValue);
+  // Compare the rail badge's effective value in the emitted stylesheet check.
+  const lightValue = token === "rail-needs-you" ? undefined : `var(--color-${light})`;
+  return tokenProblems(token, block, lightValue, darkValue);
 }
 
 interface SwatchNames {
