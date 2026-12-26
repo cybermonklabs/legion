@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const speedCustomPlans = 5
@@ -33,8 +34,10 @@ const (
 )
 
 const (
-	speedPageWalks    = 4
-	speedPageWalksAre = "the walk up every page row's chain (subjects_chain), the advances filter's walk down (advances_spread) and its walk up (advances_above), and the priority filter's walk (priority_inherited_chain)"
+	speedPageWalks    = 3
+	speedPageWalksAre = "the walk up every page row's chain (subjects_chain), the advances filter's walk (advancing) and the priority filter's walk (priority_inherited)"
+	// A generic plan cannot know that the request does not ask for own=true, so it keeps the walk of that filter.
+	speedGenericPageWalks = speedPageWalks + 1
 )
 
 type speedWork struct {
@@ -182,19 +185,26 @@ func measureSpeedCorpus(t *testing.T) speedReadings {
 		t.Fatalf("%s holds %d walks, want %d: %s; the plan was not read whole, so nothing was measured",
 			unread.name, unread.walks, speedPageWalks, speedPageWalksAre)
 	}
-	for _, read := range []speedWork{readings.advancesCustom, readings.advancesGeneric} {
-		if read.walks != readings.advancesUnread.walks {
-			t.Fatalf("%s holds %d walks and the page without the relation %d, want the same, since the relation reads the walk the page's other values read: the plan was not read whole, so nothing was measured",
-				read.name, read.walks, readings.advancesUnread.walks)
+	for _, read := range []struct {
+		speedWork
+		want int
+	}{{readings.advancesCustom, speedPageWalks}, {readings.advancesGeneric, speedGenericPageWalks}} {
+		if read.walks != read.want {
+			t.Fatalf("%s holds %d walks, want %d, since the relation reads the walk the page's other values read: the plan was not read whole, so nothing was measured",
+				read.name, read.walks, read.want)
 		}
 	}
 	readings.priorityGrowth = growSpeedPriorities(t, corpus)
 	return readings
 }
 
+func (corpus speedCorpusShape) readerContext() context.Context {
+	return corpus.server.requestContext(withRequestViewer(context.Background(), model.BrowserActor("alice")))
+}
+
 func speedPriorityAllocs(t *testing.T, corpus speedCorpusShape, summary bool) float64 {
 	t.Helper()
-	ctx := context.Background()
+	ctx := corpus.readerContext()
 	var failed error
 	allocs := testing.AllocsPerRun(speedScanRuns, func() {
 		if _, _, err := corpus.server.readPriorities(ctx, []string{}, summary); err != nil {
@@ -228,7 +238,7 @@ func (g speedPriorityGrowth) perRelation(summary bool) float64 {
 
 func growSpeedPriorities(t *testing.T, corpus speedCorpusShape) speedPriorityGrowth {
 	t.Helper()
-	ctx := context.Background()
+	ctx := corpus.readerContext()
 	faults := func() string {
 		body, _, err := corpus.server.readPriorities(ctx, []string{}, false)
 		if err != nil {
@@ -329,7 +339,7 @@ func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string,
 					name, node.RelationName)
 			}
 			work.nodes++
-			if node.NodeType == "Recursive Union" {
+			if node.NodeType == "Recursive Union" || node.FunctionName == inheritanceFunction {
 				work.walks++
 			}
 			work.rows += node.Loops * (node.Rows + node.RemovedByFilter + node.RemovedByJoin + node.RemovedByRecheck)
@@ -541,7 +551,7 @@ type speedScan struct {
 
 func speedScanAllocs(t *testing.T, corpus speedCorpusShape, query string, arguments []any) speedScan {
 	t.Helper()
-	ctx := context.Background()
+	ctx := corpus.readerContext()
 	issues, _, err := corpus.server.scanIssuePage(ctx, query, arguments)
 	if err != nil {
 		t.Fatalf("scan a page of the listing: %v", err)
@@ -627,7 +637,7 @@ func speedLiterals(t *testing.T, arguments []any) string {
 
 func assertSpeedPage(t *testing.T, corpus speedCorpusShape, query string, arguments []any, readsRelation bool) {
 	t.Helper()
-	issues, total, err := corpus.server.scanIssuePage(context.Background(), query, arguments)
+	issues, total, err := corpus.server.scanIssuePage(corpus.readerContext(), query, arguments)
 	if err != nil {
 		t.Fatalf("read a page of the listing: %v", err)
 	}

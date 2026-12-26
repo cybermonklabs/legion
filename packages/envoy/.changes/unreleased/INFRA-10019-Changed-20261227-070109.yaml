@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A search record of an agent session stores the project that the session had when the search ran. `GET /api/v2/search-records` still asks for the session's project at each read, in its page, its total and its `after` check. So a search that the session made before its first private project stays hidden from members outside that project.
+time: 2026-12-27T07:01:09Z
+custom:
+  Issue: INFRA-10019

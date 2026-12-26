@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -502,16 +503,16 @@ func (l *Ledger) PendingIssue(key string) bool {
 	return pending
 }
 
-func (l *Ledger) PendingArtifact(refKey string) (string, string, bool) {
+func (l *Ledger) PendingArtifact(refKey string) (string, string, string, bool) {
 	if l == nil {
-		return "", "", false
+		return "", "", "", false
 	}
 	for id, address := range l.artifacts {
 		if address.RefKey == refKey {
-			return id, address.Ref, true
+			return id, address.Ref, address.Project, true
 		}
 	}
-	return "", "", false
+	return "", "", "", false
 }
 
 func (l *Ledger) PendingMarkdown(artifactID string) (string, bool) {
@@ -544,7 +545,21 @@ func (l *Ledger) PendingAsk(id string) (refs.PendingBlockAsk, bool) {
 	for _, asks := range l.askBlocks {
 		for blockID, ask := range asks {
 			if ask.ID == id {
-				return pendingBlockAsk(blockID, ask), true
+				pending := pendingBlockAsk(blockID, ask)
+				if ask.IssueKey != nil {
+					if project, valid := contracts.IssueProject(*ask.IssueKey); valid {
+						pending.Project = &project
+					}
+				} else if ask.ArtifactID != nil {
+					if held, found := l.heldOwner(*ask.ArtifactID); found {
+						pending.Project = new(held.owner.Project)
+					} else if owner, found := l.registeredOwner(*ask.ArtifactID); found {
+						pending.Project = new(owner.Project)
+					} else if address, found := l.artifacts[*ask.ArtifactID]; found {
+						pending.Project = new(address.Project)
+					}
+				}
+				return pending, true
 			}
 		}
 	}

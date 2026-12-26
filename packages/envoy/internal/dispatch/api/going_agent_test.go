@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -772,7 +773,7 @@ func assertAgentClaimEnded(t *testing.T, listener *AgentListener, run, instance,
 		t.Fatalf("refused claim persisted state=%q finished=%t released=%t end_frames=%d; want %q, finished, released, and one end frame",
 			persisted, finished, released, frames, state)
 	}
-	if got, err := listener.claimOne(ctx, instance); err != nil || got != nil {
+	if got, err := listener.claimOne(store.WithSystemWork(ctx), instance); err != nil || got != nil {
 		t.Fatalf("terminal run was reclaimable: %+v %v", got, err)
 	}
 }

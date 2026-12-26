@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -12,7 +13,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -59,22 +62,17 @@ func TestKeywordSearchKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader := store.WithViewer(ctx, store.Viewer{Sees: []string{"INDEXOPEN"}, Person: accessFull, Open: true})
-	for what, read := range map[string]struct {
-		sql  string
-		want []string
-	}{
-		"candidates": {`select id from dispatch_search_items('body', 'astrolabium', ''::tsquery, '{}'::text[], array['issue'], '', '', null, null, 'search_items_bm25_issue', 100, null, null, null)`, []string{visible}},
-		"the table":  {`select id from search_items`, []string{}},
-	} {
-		rows, err := requests.Pool.Query(reader, read.sql)
-		if err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
-		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil || !slices.Equal(ids, read.want) {
-			t.Fatalf("%s under the request role: %v (%v), want %v", what, ids, err, read.want)
-		}
+	reader, _ := storetest.WithOwnRequestStatements(store.WithViewer(ctx, store.Viewer{Sees: []string{"INDEXOPEN"}, Person: accessFull, Open: true}))
+	rows, err := requests.Pool.Query(reader, `select id from dispatch_search_items('body', 'astrolabium', ''::tsquery, '{}'::text[], array['issue'], '', '', null, null, 'search_items_bm25_issue', 100, null, null, null)`)
+	if err != nil {
+		t.Fatalf("read the candidates under the request role: %v", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || !slices.Equal(ids, []string{visible}) {
+		t.Fatalf("candidates under the request role: %v (%v), want %s alone", ids, err, visible)
+	}
+	if _, err := requests.Pool.Exec(reader, `select from search_items`); !store.ReadSQLState(err).Is("42501") {
+		t.Fatalf("a request's read of search_items returned %v, want it refused with SQLSTATE 42501", err)
 	}
 
 	tx, err := f.database.Pool.Begin(ctx)
@@ -125,11 +123,10 @@ func requireKeywordProtectionRows(t *testing.T, requests *store.Store, viewer st
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var role string
-	var direct int
-	if err := tx.QueryRow(ctx, `select current_user, (select count(*) from search_items)`).Scan(&role, &direct); err != nil ||
-		role != store.RequestRole || direct != 0 {
-		t.Fatalf("keyword reader role %q, direct table rows %d: %v; want %s and no direct rows", role, direct, err, store.RequestRole)
+	if err := tx.QueryRow(ctx, `select current_user`).Scan(&role); err != nil || role != store.RequestRole {
+		t.Fatalf("keyword reader role %q: %v, want %s", role, err, store.RequestRole)
 	}
+	requireClosedToRequest(t, ctx, tx, "search_items")
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 		t.Fatal(err)
 	}
@@ -333,25 +330,105 @@ func TestIndexedKeywordCandidatesKeepCanonicalPersonParties(t *testing.T) {
 	}
 }
 
+const (
+	quotedConversationSession = "quoted-conversation-writer"
+	quotedConversationFile    = "quoted-notes.txt"
+)
+
+type quotedConversation struct {
+	fixture                accessFixture
+	file                   string
+	sourceToken, homeToken string
+}
+
+func newQuotedConversation(t *testing.T, f accessFixture, home, source string) quotedConversation {
+	t.Helper()
+	const writer = "quoted-writer@example.com"
+	seedExec(t, f.database, "the writing session's immutable project", `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, $2, true)`, quotedConversationSession, home)
+	seedExec(t, f.database, "the conversation file's own session", `insert into agent_sessions (id, person) values ($1, $2)`, agentSession, writer)
+	seedMember(t, f.database, f.deps, writer, "full", "")
+	uploaded := multipartRequest(t, f.handler, "/api/v1/agents/"+agentSession+"/artifacts",
+		map[string]string{"name": quotedConversationFile}, quotedConversationFile, "text/plain", []byte("A conversation file."), writer)
+	requireTaken(t, "upload the conversation file", uploaded, http.StatusCreated)
+	for _, project := range []string{home, source} {
+		seedMember(t, f.database, f.deps, writer, "restricted", project)
+	}
+	mint := func(project string) string {
+		t.Helper()
+		minted := dispatchRequest(t, f.handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
+			"name": "writer of " + project, "scopes": []string{model.ScopePerson}, "projects": []string{project},
+		}, writer)
+		requireTaken(t, "mint the writer of "+project, minted, http.StatusCreated)
+		return decodeBody[agentTokenResponse](t, minted).Token
+	}
+	return quotedConversation{fixture: f, file: decodeBody[artifactUploadResponse](t, uploaded).Artifact.ID, sourceToken: mint(source), homeToken: mint(home)}
+}
+
+func (c quotedConversation) post(t *testing.T, token, kind string, input map[string]any) string {
+	t.Helper()
+	input["actor"] = model.Actor{Kind: "session", ID: quotedConversationSession}
+	return createdID(t, agentRequest(t, c.fixture.handler, http.MethodPost, "/api/v1/artifacts/"+c.file+"/"+kind, input, token))
+}
+
+func (c quotedConversation) replace(t *testing.T, post string, input map[string]any) {
+	t.Helper()
+	input["actor"] = model.Actor{Kind: "session", ID: quotedConversationSession}
+	replaced := agentRequest(t, c.fixture.handler, http.MethodPatch, "/api/v1/"+post, input, "agent-token")
+	requireTaken(t, "replace "+post+" under the session's own project", replaced, http.StatusOK)
+}
+
+func (c quotedConversation) placeFile(t *testing.T) {
+	t.Helper()
+	body, contentType, err := apitest.MultipartUpload(map[string]string{
+		"name": quotedConversationFile, "actor": `{"kind":"session","id":"` + agentSession + `"}`,
+	}, quotedConversationFile, "text/plain", []byte("A conversation file for its project's readers."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agentSession+"/artifacts", body)
+	request.Header.Set("Content-Type", contentType)
+	request.Header.Set("Authorization", "Bearer "+c.homeToken)
+	response := httptest.NewRecorder()
+	c.fixture.handler.ServeHTTP(response, request)
+	requireTaken(t, "upload the file's version for its project's readers", response, http.StatusCreated)
+	if placed := decodeBody[artifactUploadResponse](t, response); placed.Artifact.ID != c.file || placed.Version.Number != 2 {
+		t.Fatalf("placed file %s at version %d; want version 2 of %s", placed.Artifact.ID, placed.Version.Number, c.file)
+	}
+}
+
 func TestIndexedKeywordCandidatesKeepCopiedTargetProjects(t *testing.T) {
 	t.Parallel()
-	f := newAccessFixture(t, testServerOptions{})
+	f := newAccessFixture(t, testServerOptions{files: filestest.NewMemory()})
 	f.project(t, "KEYHOME")
 	f.project(t, "KEYSOURCE")
-	moved := createdIssue(t, "the issue whose keyword quote is copied", f.send(t, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "KEYSOURCE", "title": "A second survey", "spec": "Field notes.", "force": true,
-	}, accessOwner)).Key
-	source := createIssueMessage(t, f.handler, moved, map[string]any{"body": "The astrolabium survey instrument is ready."}, accessOwner)
-	reply := createIssueMessage(t, f.handler, moved, map[string]any{
-		"body": "The astrolabium survey passage is acknowledged.", "in_reply_to": source.ID, "in_reply_to_block": "b1", "quote": "astrolabium",
-	}, accessOwner)
-	seedExec(t, f.database, "move the issue without rewriting its copied quotation", `update issues set project_key = 'KEYHOME' where key = $1`, moved)
-	var home string
-	var targets []string
-	if err := f.database.Pool.QueryRow(t.Context(), `select project_key, target_project_keys from messages where id = $1::uuid`, reply.ID).Scan(&home, &targets); err != nil ||
-		home != "KEYHOME" || !slices.Equal(targets, []string{"KEYSOURCE"}) {
-		t.Fatalf("copied reply home %q, targets %v: %v; want KEYHOME and KEYSOURCE", home, targets, err)
+	conversation := newQuotedConversation(t, f, "KEYHOME", "KEYSOURCE")
+	source := conversation.post(t, conversation.sourceToken, "comments", map[string]any{"body": "The astrolabium survey instrument is ready."})
+	reply := conversation.post(t, "agent-token", "comments", map[string]any{
+		"body": "The astrolabium survey passage is acknowledged.", "reply_to": source, "reply_to_block": "b1", "quote": "astrolabium",
+	})
+	drainSearchItems(t, t.Context(), f.database)
+	requireProjects := func(want string) (indexed string) {
+		t.Helper()
+		var written, searched, home string
+		var targets []string
+		if err := f.database.Pool.QueryRow(t.Context(), `
+			select source.project_key, item.subject_project, item.text, reply.project_key, reply.target_project_keys
+			from comments source
+			join search_items item on item.kind = 'comment' and item.id = source.id::text
+			join comments reply on reply.id = $2::uuid
+			where source.id = $1::uuid`, source, reply).Scan(&written, &searched, &indexed, &home, &targets); err != nil ||
+			written != want || searched != want || home != "KEYHOME" || !slices.Equal(targets, []string{"KEYSOURCE"}) {
+			t.Fatalf("source project %q, its search row %q, copied reply home %q, targets %v: %v; want the source and its search row in %s, and the reply in KEYHOME with KEYSOURCE",
+				written, searched, home, targets, err, want)
+		}
+		return indexed
 	}
+	before := requireProjects("KEYSOURCE")
+	conversation.replace(t, "comments/"+source, map[string]any{"body": "The astrolabium survey instrument is ready today."})
+	if after := requireProjects("KEYHOME"); after != before {
+		t.Fatalf("the source's search row was rebuilt from %q to %q, so its project does not show propagation", before, after)
+	}
+	conversation.placeFile(t)
 	f.makePrivate(t, "KEYHOME")
 	f.makePrivate(t, "KEYSOURCE")
 	const homeOnly, sourceOnly, both = "keyword-home@example.com", "keyword-source@example.com", "keyword-both@example.com"
@@ -368,27 +445,27 @@ func TestIndexedKeywordCandidatesKeepCopiedTargetProjects(t *testing.T) {
 	})
 	drainSearchItems(t, t.Context(), f.database)
 	requests := storetest.Request(t, f.database)
-	all := []string{source.ID, reply.ID}
+	all := []string{source, reply}
 	slices.Sort(all)
 	for _, tc := range []struct {
 		name   string
 		viewer store.Viewer
 		want   []string
 	}{
-		{"home alone", store.Viewer{Person: homeOnly, Sees: []string{"KEYHOME"}}, []string{source.ID}},
+		{"home alone", store.Viewer{Person: homeOnly, Sees: []string{"KEYHOME"}}, []string{source}},
 		{"source alone", store.Viewer{Person: sourceOnly, Sees: []string{"KEYSOURCE"}}, nil},
 		{"both projects", store.Viewer{Person: both, Sees: []string{"KEYHOME", "KEYSOURCE"}}, all},
 		{"full member missing both", store.Viewer{Person: accessFull, Open: true}, nil},
 		{"owner of both projects", store.Viewer{Person: accessOwner, Sees: []string{"KEYHOME", "KEYSOURCE"}, Open: true}, all},
 		{"no viewer", store.Viewer{}, nil},
 	} {
-		t.Run(tc.name, func(t *testing.T) { requireKeywordProtectionRows(t, requests, tc.viewer, "message", tc.want) })
+		t.Run(tc.name, func(t *testing.T) { requireKeywordProtectionRows(t, requests, tc.viewer, "comment", tc.want) })
 	}
-	requireKeywordProtectionIndexes(t, f.database, model.Viewer{Person: homeOnly, Sees: []string{"KEYHOME"}}, "message")
+	requireKeywordProtectionIndexes(t, f.database, model.Viewer{Person: homeOnly, Sees: []string{"KEYHOME"}}, "comment")
 	for _, tc := range []struct {
 		login string
 		want  []string
-	}{{homeOnly, []string{source.ID}}, {sourceOnly, nil}, {both, all}, {accessFull, nil}, {accessOwner, all}} {
-		t.Run("mounted as "+tc.login, func(t *testing.T) { requireKeywordProtectionSearch(t, f, tc.login, "message", tc.want) })
+	}{{homeOnly, []string{source}}, {sourceOnly, nil}, {both, all}, {accessFull, nil}, {accessOwner, all}} {
+		t.Run("mounted as "+tc.login, func(t *testing.T) { requireKeywordProtectionSearch(t, f, tc.login, "comment", tc.want) })
 	}
 }

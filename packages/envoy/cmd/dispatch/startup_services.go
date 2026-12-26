@@ -182,7 +182,7 @@ func (startup *startupState) configureRuntime() {
 			os.Exit(1)
 		}
 		boot.PodView.PersonDomain = boot.SignInDomain
-		built.PodView = podview.New(ctx, boot.PodView, client, time.Now, database.Pool)
+		built.PodView = podview.New(ctx, boot.PodView, client, time.Now, startup.requests.Pool)
 	}
 	brokerTokens, err := brokerTokenVerifier(boot, database, serverURL)
 	if err != nil {

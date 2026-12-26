@@ -174,13 +174,7 @@ func TestRetainedCommentMarksRejectUnknownSourcesAndRequestForgery(t *testing.T)
 				t.Errorf("request role can forge provenance through %s", signature)
 			}
 		}
-		var count int
-		if err := tx.QueryRow(t.Context(), `select count(*) from comment_list_mark_sources`).Scan(&count); err != nil {
-			return err
-		}
-		if count != 0 {
-			t.Errorf("request reads %d private source records", count)
-		}
+		requireClosedToRequest(t, tx, "comment_list_mark_sources")
 		return nil
 	})
 	if err != nil {
@@ -248,16 +242,25 @@ func TestRetainedCommentMarksExpectedKeysIgnoreMutableOutput(t *testing.T) {
 func TestRetainedCommentMarksFollowLiveProtectionWithoutSemanticRewind(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	retainedMarkProjects(t, database)
+	seedRowSecurityFile(t, database)
 	const comment = "a7000000-0000-4000-8000-000000000001"
-	changeRow(t, database, `insert into comments (id, issue_key, author, body)
-		values ($1, 'ALPHA-1', '{"kind":"user","id":"carol"}', 'old writer')`, comment)
+	changeRow(t, database, `insert into asks (id, artifact_id, author, question)
+		values ($1, $2, '{"kind":"user","id":"dave","project":"BETA"}', 'From the project?')`, rowSecurityAsk, rowSecurityFile)
+	changeRow(t, database, `insert into comments (id, artifact_id, author, body, ask_id)
+		values ($1, $2, '{"kind":"user","id":"carol"}', 'old writer', $3)`, comment, rowSecurityFile, rowSecurityAsk)
+	want := func(parties string) {
+		t.Helper()
+		for _, table := range []string{"comments where id", "comment_list_marks where comment_id"} {
+			contentWant(t, database, `select owner || ' ' || parties::text from `+table+` = '`+comment+`'`, "person:carol "+parties)
+		}
+	}
+	want("{person:carol}")
 	var before int64
 	if err := database.Pool.QueryRow(t.Context(), `select seq from comment_list_marks where comment_id = $1`, comment).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	changeRow(t, database, `update issues set project_key = 'BETA' where key = 'ALPHA-1'`)
-	retainedMarkWant(t, database, comment, "ALPHA-1", "BETA", []string{}, "")
+	contentCredentialWrite(t, database, "dave", "", `update asks set question = 'From me alone?', edited_at = now() where id = $1`, rowSecurityAsk)
+	want("{person:carol,person:dave}")
 	var after int64
 	if err := database.Pool.QueryRow(t.Context(), `select seq from comment_list_marks where comment_id = $1`, comment).Scan(&after); err != nil || after != before {
 		t.Fatalf("protection maintenance changed semantic sequence %d -> %d (%v)", before, after, err)

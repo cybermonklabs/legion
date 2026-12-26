@@ -185,15 +185,21 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 	if err := tx.QueryRow(ctx, `
 		select
 			count(*) filter (where a.state = 'open'),
-			count(*) filter (where `+restorableAsk+`),
-			exists (
+			count(*) filter (where `+restorableAsk+`)
+		from asks a where a.issue_key = $1
+	`, issueKey).Scan(&open, &withdrawn); err != nil {
+		return repair, fmt.Errorf("read the issue's asks: %w", err)
+	}
+	if err := store.AsOwnerIn(ctx, tx, store.OwnerMaintainsDocumentWork, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select exists (
 				select 1 from artifacts d join doc_settlements_pending p on p.artifact_id = d.id
 				where d.issue_key = $1 and d.kind = 'doc'
 					and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = d.id and deletion.deleted_at is not null)
 			)
-		from asks a where a.issue_key = $1
-	`, issueKey).Scan(&open, &withdrawn, &owesSettlement); err != nil {
-		return repair, fmt.Errorf("read the issue's asks: %w", err)
+		`, issueKey).Scan(&owesSettlement)
+	}); err != nil {
+		return repair, fmt.Errorf("read whether the issue's documents owe a settlement: %w", err)
 	}
 	var events []*model.Event
 	var restored []string

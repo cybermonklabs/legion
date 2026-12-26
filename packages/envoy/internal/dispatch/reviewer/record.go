@@ -103,6 +103,7 @@ type Subject struct {
 	Writer                    string
 	Reader                    string
 	At                        time.Time
+	ReaderWordsProject        *string
 }
 
 const (
@@ -181,7 +182,12 @@ func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (R
 	}
 
 	if subject.Reader != "" {
-		words, err := database.ReaderWords(ctx, model.CanonicalLogin(subject.Reader), subject.At)
+		var words []store.ReaderWord
+		if subject.ReaderWordsProject == nil {
+			words, err = database.ReaderWords(ctx, model.CanonicalLogin(subject.Reader), subject.At)
+		} else {
+			words, err = database.ReaderWordsInProject(ctx, model.CanonicalLogin(subject.Reader), subject.At, *subject.ReaderWordsProject)
+		}
 		if err != nil {
 			return Record{}, fmt.Errorf("reviewer: %w", err)
 		}

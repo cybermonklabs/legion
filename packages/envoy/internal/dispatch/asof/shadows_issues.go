@@ -110,12 +110,13 @@ func IssueAtCut(key, cut string) string {
 }
 
 func IssuesNamingParent(parent string) string {
-	return `select e.issue_key from events e where e.type in ` + issueStateList + ` and e.payload->>'parent' = ` + parent
+	return `select e.issue_key from events e where e.id = any(array(select found.id
+			from public.dispatch_issue_parent_event_keys(array[(` + parent + `)::text], ` + Through + `) found))`
 }
 
 func IssuesNamingBlocker(target string) string {
-	return `select e.issue_key from events e where e.type in ` + issueStateList +
-		` and e.payload->'blocked_by' @> jsonb_build_array((` + target + `)::text)`
+	return `select e.issue_key from events e where e.id = any(array(select found.id
+			from public.dispatch_issue_blocker_event_keys((` + target + `)::text, ` + Through + `) found))`
 }
 
 func issueLinksShadow(cut string) string {

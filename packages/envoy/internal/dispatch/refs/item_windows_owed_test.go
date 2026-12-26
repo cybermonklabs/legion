@@ -31,7 +31,7 @@ func itemsOwedWindowsAntiJoins(kind ItemKind, tables itemTables) string {
 			      and w.block_state = ` + itemBlockState + `
 			left join (
 				select split_part(e.id, '#', 1) as owner_key from embeddings e
-				where e.kind = '` + kind.WindowKind() + `' and e.kind in ` + WindowKinds + `
+				where e.kind = '` + kind.WindowKind() + `' and e.kind in ('document_block', 'comment_block', 'message_block', 'ask_part')
 				group by 1
 			) e on e.owner_key = ` + ownerKey + `
 			where s.` + tables.item + ` > $1::uuid

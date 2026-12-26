@@ -25,7 +25,10 @@ func (s *server) authorizeGoingReversalKey(w http.ResponseWriter, r *http.Reques
 	return s.authorizeGoingPlanKey(w, r) && requireAbsentReversalBody(w, r)
 }
 
-func (s *server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Request, body []byte) bool {
+func (s *server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Request, status int, body []byte) bool {
+	if status < http.StatusOK || status >= http.StatusMultipleChoices {
+		return true
+	}
 	id, reader, ok := s.goingReplayReader(w, r)
 	if !ok {
 		return false
@@ -69,17 +72,21 @@ func (s *server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Req
 }
 
 func storedGoingReversalVisible(ctx context.Context, reader *planBackend, run string, held json.RawMessage, plans, rowNumbers []int32) (bool, error) {
-	rows, err := reader.q.Query(ctx, `select plan, row, effect, reversal
-		from going_plan_landings where run_id = $1::uuid and (plan, row) in
-		(select held.plan, held.row from unnest($2::integer[], $3::integer[]) as held(plan, row))
-		order by plan desc, row desc`, run, plans, rowNumbers)
-	if err != nil {
-		return false, err
-	}
-	landings, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (goingplan.Landing, error) {
-		var l goingplan.Landing
-		err := row.Scan(&l.Plan, &l.Row, &l.Effect, &l.Reversal)
-		return l, err
+	var landings []goingplan.Landing
+	err := store.AsOwnerIn(ctx, reader.q, store.OwnerReversesOwnRun, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `select plan, row, effect, reversal
+			from going_plan_landings where run_id = $1::uuid and (plan, row) in
+			(select held.plan, held.row from unnest($2::integer[], $3::integer[]) as held(plan, row))
+			order by plan desc, row desc`, run, plans, rowNumbers)
+		if err != nil {
+			return err
+		}
+		landings, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (goingplan.Landing, error) {
+			var l goingplan.Landing
+			err := row.Scan(&l.Plan, &l.Row, &l.Effect, &l.Reversal)
+			return l, err
+		})
+		return err
 	})
 	if err != nil || len(landings) != len(plans) {
 		return false, err
@@ -203,8 +210,12 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 	if !goingrun.Ended(run.State) {
 		return out, errorf(apicode.GoingRunNotEnded, "finish or stop the run before reversing it")
 	}
-	landings, err := goingplan.Landings(ctx, pool, id)
-	if err != nil {
+	var landings []goingplan.Landing
+	if err := store.AsOwnerIn(ctx, pool, store.OwnerReversesOwnRun, func(q store.Queryer) error {
+		var err error
+		landings, err = goingplan.Landings(ctx, q, id)
+		return err
+	}); err != nil {
 		return out, err
 	}
 	var keys []string
@@ -266,17 +277,21 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Actor, signIn goingGrant, l goingplan.Landing) (goingplan.UndoLine, bool, error) {
 	line := goingplan.UndoLine{Plan: l.Plan, Row: l.Row, Fields: []goingplan.UndoField{}}
 	pool := s.deps.Store.Pool
-	receipt := func(ctx context.Context, q queryer) (*goingplan.UndoLine, error) {
+	// The write below runs on the item's own route, which does not declare the reversal's owner rule.
+	undo := ctx
+	receipt := func(q queryer) (*goingplan.UndoLine, error) {
 		var saved *goingplan.UndoLine
-		err := q.QueryRow(ctx, `select reversal from going_plan_landings where run_id = $1::uuid and plan = $2 and row = $3`,
-			id, l.Plan, l.Row).Scan(&saved)
+		err := store.AsOwnerIn(undo, q, store.OwnerReversesOwnRun, func(q store.Queryer) error {
+			return q.QueryRow(undo, `select reversal from going_plan_landings where run_id = $1::uuid and plan = $2 and row = $3`,
+				id, l.Plan, l.Row).Scan(&saved)
+		})
 		return saved, err
 	}
 	prepare := func(ctx context.Context, tx pgx.Tx) error {
 		if err := lockGoingWrites(ctx, tx, id); err != nil {
 			return err
 		}
-		saved, err := receipt(ctx, tx)
+		saved, err := receipt(tx)
 		if err != nil {
 			return err
 		}
@@ -316,7 +331,9 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			if !goingrun.Ended(state) {
 				return errorf(apicode.GoingRunNotEnded, "the run has not ended")
 			}
-			if err := goingplan.KeepReversal(ctx, tx, id, l, line); err != nil {
+			if err := store.AsOwner(undo, tx, store.OwnerReversesOwnRun, func(tx pgx.Tx) error {
+				return goingplan.KeepReversal(ctx, tx, id, l, line)
+			}); err != nil {
 				return err
 			}
 			if err := s.confirmGoingSignInOn(ctx, tx, signIn); err != nil {

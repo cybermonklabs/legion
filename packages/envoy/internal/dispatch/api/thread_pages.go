@@ -423,11 +423,16 @@ func (s *server) shapeIssueAskRows(ctx context.Context, who model.Actor, asks []
 			return nil, err
 		}
 	}
+	var threaded []model.Ask
+	var threads []*askThread
 	for i, ask := range asks {
 		if rows[i].Thread != nil {
-			projectApprovalThread(ctx, ask, rows[i].Thread)
+			threaded, threads = append(threaded, ask), append(threads, rows[i].Thread)
 		}
 		rows[i].shapedAsk.shape(ctx, reader)
+	}
+	if err := s.projectAskThreads(ctx, projectionViewer(ctx), threaded, threads); err != nil {
+		return nil, err
 	}
 	reader.resolve()
 	return rows, nil

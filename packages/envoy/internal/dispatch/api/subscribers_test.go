@@ -193,7 +193,8 @@ func newSubscribersHandler(t *testing.T, database *store.Store, envoyURL string)
 	})
 	shutDownAtEnd(t, documentService)
 	deps, err := NewDeps(DepsInput{
-		Store:       database,
+		Store:       storetest.Request(t, database),
+		System:      database,
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL:   "https://dispatch.example",
@@ -1032,8 +1033,9 @@ func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval
 		err   error
 	}
 	completed := make(chan completion, 1)
+	removing := served.requestContext(withRequestViewer(ctx, model.BrowserActor("alice")))
 	go func() {
-		event, err := served.completeSubscriptionRemoval(ctx, own, session, request.ID, actor)
+		event, err := served.completeSubscriptionRemoval(removing, own, session, request.ID, actor)
 		completed <- completion{event: event, err: err}
 	}()
 	if early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the removal's completion", completed); answered {

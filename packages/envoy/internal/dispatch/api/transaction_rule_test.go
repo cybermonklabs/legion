@@ -608,6 +608,53 @@ func TestABoundsMarkWithNoDeadlineSetsNoLimits(t *testing.T) {
 	}
 }
 
+func TestTheTransactionBoundRearmsLongerLimitsAndKeepsStricterOnes(t *testing.T) {
+	t.Parallel()
+	_, database, _ := newTestServer(t, testServerOptions{})
+	for _, row := range []struct {
+		name, initial string
+		stricter      bool
+	}{
+		{"unlimited", "0", false},
+		{"longer active timer", "1min", false},
+		{"stricter active timer", "1s", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			if _, err := tx.Exec(ctx, `select set_config('transaction_timeout', $1, true)`, row.initial); err != nil {
+				t.Fatal(err)
+			}
+			bounded, cancel := boundedTransaction(ctx)
+			defer cancel()
+			if err := limitToTransactionBound(bounded, tx); err != nil {
+				t.Fatal(err)
+			}
+			var seconds float64
+			if err := tx.QueryRow(ctx, `select extract(epoch from current_setting('transaction_timeout')::interval)::float8`).Scan(&seconds); err != nil {
+				t.Fatal(err)
+			}
+			if row.stricter && seconds != 1 {
+				t.Errorf("the stricter transaction limit became %g seconds, want 1", seconds)
+			} else if !row.stricter && (seconds <= 0 || seconds > serverTransactionBound.Seconds()) {
+				t.Errorf("the bounded transaction has a %g-second server limit, want at most %s", seconds, serverTransactionBound)
+			}
+			if _, err := tx.Exec(ctx, `set local statement_timeout = '7s'`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(ctx, `select pg_sleep(10)`); !store.ReadSQLState(err).Is("25P04") || ctx.Err() != nil || !tx.Conn().IsClosed() {
+				t.Fatalf("the server bound ended with %v (context %v, connection closed %t), want 25P04 while the caller remains live",
+					err, ctx.Err(), tx.Conn().IsClosed())
+			}
+		})
+	}
+}
+
 type committerFunc func(context.Context) error
 
 func (commit committerFunc) Commit(ctx context.Context) error { return commit(ctx) }

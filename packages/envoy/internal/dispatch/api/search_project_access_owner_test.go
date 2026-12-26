@@ -61,11 +61,11 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 		want  bool
 	}{
 		{"server", model.Actor{Kind: "server", Credential: &model.Credential{}}, true},
-		{"session token with full projectless access", model.Actor{Kind: "session", ID: conversationSession, Credential: &model.Credential{Session: conversationSession}}, true},
-		{"alice", model.BrowserActor("alice"), true},
-		{"bob", model.BrowserActor("bob"), true},
+		{"owning session, which does not see HOME", model.Actor{Kind: "session", ID: conversationSession, Credential: &model.Credential{Session: conversationSession}}, false},
+		{"alice, who sees HOME", model.BrowserActor("alice"), true},
+		{"bob", model.BrowserActor("bob"), false},
 		{"unrelated restricted member", model.BrowserActor(carol), false},
-		{"shared token", model.Actor{Credential: &model.Credential{}}, true},
+		{"shared token", model.Actor{Credential: &model.Credential{}}, false},
 	}
 	for _, reader := range readers {
 		viewer := everyProjectViewer

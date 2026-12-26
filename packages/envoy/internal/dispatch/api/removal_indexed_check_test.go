@@ -142,7 +142,7 @@ func documentRowStands(t *testing.T, ctx context.Context, database *store.Store,
 
 func requireRemovalLockTimeoutRefusal(t *testing.T, events []statementTraceEvent, pid uint32) {
 	t.Helper()
-	const bound = `select set_config('transaction_timeout', $1, true), set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)`
+	const bound = `set_config('transaction_timeout', $1::text, true)`
 	const deleteArtifact = `delete from artifacts where id = $1`
 	bounded, refusals := false, 0
 	for _, event := range events {
@@ -152,7 +152,7 @@ func requireRemovalLockTimeoutRefusal(t *testing.T, events []statementTraceEvent
 		switch {
 		case removalTransactionBegins(event.sql):
 			bounded = false
-		case event.sql == bound:
+		case strings.Contains(event.sql, bound):
 			bounded = event.err == nil
 		case event.sql == deleteArtifact:
 			state := store.ReadSQLState(event.err)

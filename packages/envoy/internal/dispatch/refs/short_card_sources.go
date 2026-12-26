@@ -35,19 +35,22 @@ func shortCardStoredReadable(table, alias, viewer string) string {
 }
 
 func shortCardSourcesReadable(run, sources, seen, viewer string) string {
-	id := store.CastableUUID("source.id")
 	return `not exists (
-		select 1 from jsonb_to_recordset(` + sources + `::jsonb) source(kind text, id text, post boolean, sequence integer)
+		select 1 from (
+			select listed.kind, listed.id, listed.post, listed.sequence, ` + store.CastableUUID("listed.id") + ` as item_id
+			from jsonb_to_recordset(` + sources + `::jsonb) listed(kind text, id text, post boolean, sequence integer)
+			offset 0
+		) source
 		where (case source.kind
 			when 'issue' then exists (select 1 from issues i where i.key = source.id
 				and ` + VisibleKind("issue", "i.key", seen) + ` and ` + shortCardStoredReadable("issues", "i", viewer) + `)
-			when 'document' then exists (select 1 from artifacts a where a.id = ` + id + `
+			when 'document' then exists (select 1 from artifacts a where a.id = source.item_id
 				and ` + VisibleKind("artifact", "a.ref_key", seen) + ` and ` + shortCardStoredReadable("artifacts", "a", viewer) + `)
-			when 'ask' then exists (select 1 from asks a where a.id = ` + id + `
+			when 'ask' then exists (select 1 from asks a where a.id = source.item_id
 				and ` + VisibleKind("ask", "a.id::text", seen) + ` and ` + shortCardStoredReadable("asks", "a", viewer) + `)
-			when 'comment' then exists (select 1 from comments c where c.id = ` + id + ` and (not source.post or c.deleted_at is null)
+			when 'comment' then exists (select 1 from comments c where c.id = source.item_id and (not source.post or c.deleted_at is null)
 				and ` + VisibleKind("comment", "c.id::text", seen) + ` and ` + shortCardStoredReadable("comments", "c", viewer) + `)
-			when 'message' then exists (select 1 from messages m where m.id = ` + id + ` and (not source.post or m.deleted_at is null)
+			when 'message' then exists (select 1 from messages m where m.id = source.item_id and (not source.post or m.deleted_at is null)
 				and ` + VisibleKind("message", "m.id::text", seen) + ` and ` + shortCardStoredReadable("messages", "m", viewer) + `)
 			else false end) is not true
 			or (case
@@ -66,7 +69,7 @@ func shortCardSourcesReadable(run, sources, seen, viewer string) string {
 
 var shortCardAdmittedSQL = sync.OnceValue(func() string {
 	return `select exists (select from going_requests r where r.id = ` + store.CanonicalUUID("$1::text") + `
-		and ` + graphstore.AuthorCredentialIsSQL("r.author", "$2") + `
+		and ` + graphstore.RunAuthorIsSQL("r.author", "$2") + `
 		and ` + shortCardStoredReadable("going_requests", "r", "$3") + `)`
 })
 
@@ -79,7 +82,7 @@ var shortCardEvidenceSQL = `select source.kind, source.id, source.post, source.s
 			where request_id = r.id and comment_id is not null
 		union all select 'message', message_id::text, true, null::integer from going_request_posts
 			where request_id = r.id and message_id is not null
-	) source where r.id = ` + store.CanonicalUUID("$1::text") + ` and ` + graphstore.AuthorCredentialIsSQL("r.author", "$2")
+	) source where r.id = ` + store.CanonicalUUID("$1::text") + ` and ` + graphstore.RunAuthorIsSQL("r.author", "$2")
 
 func shortCardEvidence(ctx context.Context, q store.Queryer, who model.Actor, id string) ([]byte, int, bool, error) {
 	var admitted bool
@@ -98,7 +101,7 @@ func shortCardEvidence(ctx context.Context, q store.Queryer, who model.Actor, id
 		if err == nil {
 			err = owner.QueryRow(ctx, `select coalesce(`+graphstore.RunEndingSQL("r.id")+`, `+
 				graphstore.RunNextSequenceSQL("r.id")+`) from going_requests r where r.id = `+store.CanonicalUUID("$1::text")+` and `+
-				graphstore.AuthorCredentialIsSQL("r.author", "$2"), id, VisibilityArg(who)).Scan(&ending)
+				graphstore.RunAuthorIsSQL("r.author", "$2"), id, VisibilityArg(who)).Scan(&ending)
 		}
 		return err
 	})

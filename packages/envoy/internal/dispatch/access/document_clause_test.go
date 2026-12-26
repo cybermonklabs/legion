@@ -24,6 +24,8 @@ func TestDocumentClauseAnswersAsItemOwnerClauseOverEveryDocument(t *testing.T) {
 		values ('ses_priv', 'plan', 'plan.md', 'doc', '{"kind":"session","id":"ses_priv"}');
 		insert into artifacts (session_id, slug, name, kind, created_by)
 		values ('ses_pub_carol', 'shot', 'shot.png', 'image', '{"kind":"session","id":"ses_pub_carol"}');
+		insert into artifacts (session_id, slug, name, kind, created_by)
+		values ('ses_unplaced', 'party', 'party.png', 'image', '{"kind":"user","id":"bob@other.example"}');
 	`); err != nil {
 		t.Fatalf("seed the documents: %v", err)
 	}
@@ -42,8 +44,9 @@ func TestDocumentClauseAnswersAsItemOwnerClauseOverEveryDocument(t *testing.T) {
 	want := map[string]map[string]bool{
 		"spec":  {"alice": false, "bob": true, "carol's token naming PRIV": true, "bob's token naming PRIV": true, "the server": true},
 		"notes": {"alice": true, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
-		"plan":  {"alice": true, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
+		"plan":  {"alice": false, "bob": true, "carol's token naming PRIV": true, "bob's token naming PRIV": true, "the server": true},
 		"shot":  {"alice": true, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
+		"party": {"alice": true, "bob": true, "carol's token naming PRIV": true, "bob's token naming PRIV": true, "the server": true},
 	}
 	read := func(viewer model.Viewer) map[string][2]bool {
 		t.Helper()

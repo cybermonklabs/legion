@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -22,6 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 			Status: http.StatusOK, Response: markV2{},
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: markStaleV2{}}},
 		},
+		OwnerRules:  []store.OwnerRule{store.OwnerRecordsAgentMarkEvent},
 		OAuthScopes: v2PersonScope,
 		Scope:       scopeSession,
 		IDs:         v2MarkIDs(),

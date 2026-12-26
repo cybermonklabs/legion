@@ -175,6 +175,7 @@ begin
 end
 $$;
 revoke all on function public.comment_list_marks_row_security_stamp() from public;
+drop trigger if exists zz_row_security_stamp_unfilled on public.comment_list_marks;
 create or replace trigger zz_row_security_stamp before insert or update on public.comment_list_marks
   for each row execute function public.comment_list_marks_row_security_stamp();
 
@@ -201,6 +202,7 @@ begin
 end
 $$;
 revoke all on function public.comment_watermarks_row_security_stamp() from public;
+drop trigger if exists zz_row_security_stamp_unfilled on public.comment_watermarks;
 create or replace trigger zz_row_security_stamp before insert or update on public.comment_watermarks
   for each row execute function public.comment_watermarks_row_security_stamp();
 
@@ -240,3 +242,151 @@ begin
 end
 $$;
 revoke all on function public.comment_list_mark(text, uuid, uuid) from public;
+create or replace function public.comments_row_security_propagate() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
+declare started text[];
+begin
+if tg_op = 'INSERT' then
+if tg_op = 'INSERT' then
+  perform 1 from public.comments p, (select (new).*) t where p.reply_to = t.id and exists (select from public.artifacts file where file.id = p.artifact_id and file.session_id is not null) order by p.created_at, p.id for update of p;
+end if;
+update public.comments p set "project_key" = p."project_key" from (select (new).*) t where p.reply_to = t.id and exists (select from public.artifacts file where file.id = p.artifact_id and file.session_id is not null);
+else
+  if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id) then return null; end if;
+  perform 1 from public.comments held where held.ctid = new.ctid for update;
+  if old.project_key is null and old.owner is null and (new.project_key is not null or new.owner is not null) then
+    started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
+  end if;
+if (started is null or 'going_request_posts' = any(started)) then
+if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id) then
+  perform 1 from (select t.* from public.going_request_posts t, (select (new).*) p where p.id = t.comment_id) t, public.going_requests p where p.id = t.request_id order by p.id for no key update of p;
+end if;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'going_request_posts' = any(started)) then
+if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id) then
+  perform 1 from (select t.* from public.going_request_posts t, (select (old).*) p where p.id = t.comment_id) t, public.going_requests p where p.id = t.request_id order by p.id for no key update of p;
+end if;
+end if;
+if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id) then
+  perform 1 from public.comments p, (select (new).*) t where p.reply_to = t.id and exists (select from public.artifacts file where file.id = p.artifact_id and file.session_id is not null) order by p.created_at, p.id for update of p;
+end if;
+update public.comments p set "project_key" = p."project_key" from (select (new).*) t where p.reply_to = t.id and exists (select from public.artifacts file where file.id = p.artifact_id and file.session_id is not null);
+if (new.id is distinct from old.id) then
+if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id) then
+  perform 1 from public.comments p, (select (old).*) t where p.reply_to = t.id and exists (select from public.artifacts file where file.id = p.artifact_id and file.session_id is not null) order by p.created_at, p.id for update of p;
+end if;
+update public.comments p set "project_key" = p."project_key" from (select (old).*) t where p.reply_to = t.id and exists (select from public.artifacts file where file.id = p.artifact_id and file.session_id is not null);
+end if;
+if (started is null or 'going_request_posts' = any(started)) then
+update public.going_request_posts t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'going_request_posts' = any(started)) then
+update public.going_request_posts t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+end if;
+if (started is null or 'embeddings' = any(started)) then
+if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id) then
+  perform 1 from public.embeddings t, (select (new).*) p where t.kind = 'comment_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) and split_part(t.id, '#', 1) = 'comment/' || p.id::text order by t.kind, t.id for update of t;
+end if;
+update public.embeddings t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'comment_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) and split_part(t.id, '#', 1) = 'comment/' || p.id::text;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'embeddings' = any(started)) then
+if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.reader_person is distinct from old.reader_person or new.id is distinct from old.id) then
+  perform 1 from public.embeddings t, (select (old).*) p where t.kind = 'comment_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) and split_part(t.id, '#', 1) = 'comment/' || p.id::text order by t.kind, t.id for update of t;
+end if;
+update public.embeddings t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'comment_block' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2) and split_part(t.id, '#', 1) = 'comment/' || p.id::text;
+end if;
+if (started is null or 'comment_block_state' = any(started)) then
+update public.comment_block_state t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'comment_block_state' = any(started)) then
+update public.comment_block_state t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+end if;
+if (started is null or 'comment_block_texts' = any(started)) then
+update public.comment_block_texts t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'comment_block_texts' = any(started)) then
+update public.comment_block_texts t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+end if;
+if (started is null or 'comment_blocks' = any(started)) then
+update public.comment_blocks t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'comment_blocks' = any(started)) then
+update public.comment_blocks t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+end if;
+if (started is null or 'comment_fallback_copies' = any(started)) then
+update public.comment_fallback_copies t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'comment_fallback_copies' = any(started)) then
+update public.comment_fallback_copies t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+end if;
+if (started is null or 'comment_mentions' = any(started)) then
+update public.comment_mentions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'comment_mentions' = any(started)) then
+update public.comment_mentions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+end if;
+if (started is null or 'comment_thread_follows' = any(started)) then
+update public.comment_thread_follows t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'comment_thread_follows' = any(started)) then
+update public.comment_thread_follows t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+end if;
+if (started is null or 'embedding_window_states' = any(started)) then
+update public.embedding_window_states t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'comment_block' and p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2) and t.owner_key = 'comment/' || p.id::text;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'embedding_window_states' = any(started)) then
+update public.embedding_window_states t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'comment_block' and p.id::text = split_part(split_part(t.owner_key, '#', 1), '/', 2) and t.owner_key = 'comment/' || p.id::text;
+end if;
+if (started is null or 'going_events' = any(started)) then
+update public.going_events t set "project_key" = t."project_key" from (select (new).*) p where t.name = 'item' and (t.data ->> 'kind') = 'comment' and p.id::text = (t.data ->> 'id');
+end if;
+if (new.id is distinct from old.id) and (started is null or 'going_events' = any(started)) then
+update public.going_events t set "project_key" = t."project_key" from (select (old).*) p where t.name = 'item' and (t.data ->> 'kind') = 'comment' and p.id::text = (t.data ->> 'id');
+end if;
+if (started is null or 'going_request_sources' = any(started)) then
+update public.going_request_sources t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'comment' and p.id::text = t.item_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'going_request_sources' = any(started)) then
+update public.going_request_sources t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'comment' and p.id::text = t.item_id;
+end if;
+if (started is null or 'item_person_mentions' = any(started)) then
+update public.item_person_mentions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.comment_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'item_person_mentions' = any(started)) then
+update public.item_person_mentions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.comment_id;
+end if;
+if (started is null or 'kept_delivery_expiries' = any(started)) then
+update public.kept_delivery_expiries t set "project_key" = t."project_key" from (select (new).*) p where t.post_kind = 'comment' and p.id = t.post_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'kept_delivery_expiries' = any(started)) then
+update public.kept_delivery_expiries t set "project_key" = t."project_key" from (select (old).*) p where t.post_kind = 'comment' and p.id = t.post_id;
+end if;
+if (started is null or 'search_items' = any(started)) then
+update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'comment' and p.id::text = t.id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'search_items' = any(started)) then
+update public.search_items t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'comment' and p.id::text = t.id;
+end if;
+if (started is null or 'search_term_queue' = any(started)) then
+update public.search_term_queue t set "project_key" = t."project_key" from (select (new).*) p where t.kind = 'comment' and p.id = t.item_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'search_term_queue' = any(started)) then
+update public.search_term_queue t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'comment' and p.id = t.item_id;
+end if;
+if (started is null or 'user_threads' = any(started)) then
+update public.user_threads t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'comment' and p.id = t.thread_id;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'user_threads' = any(started)) then
+update public.user_threads t set "subject_project" = t."subject_project" from (select (old).*) p where t.kind = 'comment' and p.id = t.thread_id;
+end if;
+if (started is null or 'write_suggestions' = any(started)) then
+update public.write_suggestions t set "project_key" = t."project_key" from (select (new).*) p where (t.suggested_kind = 'comment' and p.id::text = t.suggested_id) or (t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.suggested_id like 'comment/%' and p.id::text = split_part(split_part(t.suggested_id, '#', 1), '/', 2) and split_part(t.suggested_id, '#', 1) collate "C" >= 'comment/' || p.id::text and split_part(t.suggested_id, '#', 1) collate "C" < 'comment/' || p.id::text || '0' and t.suggested_id collate "C" >= 'comment/' || p.id::text and t.suggested_id collate "C" < 'comment/' || p.id::text || '0');
+end if;
+if (new.id is distinct from old.id) and (started is null or 'write_suggestions' = any(started)) then
+update public.write_suggestions t set "project_key" = t."project_key" from (select (old).*) p where (t.suggested_kind = 'comment' and p.id::text = t.suggested_id) or (t.suggested_kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.suggested_id like 'comment/%' and p.id::text = split_part(split_part(t.suggested_id, '#', 1), '/', 2) and split_part(t.suggested_id, '#', 1) collate "C" >= 'comment/' || p.id::text and split_part(t.suggested_id, '#', 1) collate "C" < 'comment/' || p.id::text || '0' and t.suggested_id collate "C" >= 'comment/' || p.id::text and t.suggested_id collate "C" < 'comment/' || p.id::text || '0');
+end if;
+end if;
+return null;
+end
+$$;
+revoke all on function public.comments_row_security_propagate() from public;

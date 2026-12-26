@@ -358,10 +358,6 @@ func TestRunInteractionVisibilityUsesPersonScopeAndShortAnswersUseTheWholeCreden
 	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `insert into going_requests (id, author, project, words, created_at, ends_at)
-		values ($1, '{"kind":"user","id":"alice"}', '', 'Short answer', $2, $3)`, short, at, at.Add(time.Minute)); err != nil {
-		t.Fatal(err)
-	}
 	nodes, tuples = graphstore.InteractionFacts(graphstore.Interaction{
 		ID: short, Author: owner.Recorded(), Words: "Short answer", At: at, EndsAt: at.Add(time.Minute),
 	})

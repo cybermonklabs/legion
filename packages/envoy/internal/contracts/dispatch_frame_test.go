@@ -68,7 +68,7 @@ func TestDispatchAttributionKeepsReadableArtifacts(t *testing.T) {
 				projection := ProjectableDispatchEvent(kind)
 				projected, err := projection.Apply(fields, "PUB", func(project string) bool {
 					return project == "PUB" || authorized
-				}, nil)
+				}, nil, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -170,7 +170,7 @@ func TestDispatchPlanProjectionKeepsVisibleTaskInputs(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
 		t.Fatal(err)
 	}
-	projected, err := ProjectableDispatchEvent("plan.recorded").Apply(fields, "PUB", func(project string) bool { return project == "PUB" }, nil)
+	projected, err := ProjectableDispatchEvent("plan.recorded").Apply(fields, "PUB", func(project string) bool { return project == "PUB" }, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestDispatchPlanProjectionKeepsVisibleTaskInputs(t *testing.T) {
 		if err := json.Unmarshal([]byte(invalid), &fields); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ProjectableDispatchEvent("plan.recorded").Apply(fields, "PUB", func(string) bool { return true }, nil); err == nil {
+		if _, err := ProjectableDispatchEvent("plan.recorded").Apply(fields, "PUB", func(string) bool { return true }, nil, nil); err == nil {
 			t.Fatalf("invalid plan target was accepted: %s", invalid)
 		}
 	}
@@ -200,10 +200,10 @@ func TestArtifactEventProjectionKeepsVisibleReferencesWithoutHiddenAuthors(t *te
 	for _, kind := range []string{"artifact.created", "artifact.version"} {
 		t.Run(kind, func(t *testing.T) {
 			var payload map[string]json.RawMessage
-			if err := json.Unmarshal([]byte(`{"artifact":{"id":"doc","created_by":{"kind":"user","id":"alice"},"versions":[]},"version":{"number":1,"authors":[{"kind":"user","id":"alice"}]},"references_changed":[{"kind":"issue","id":"PRIV-1"},{"kind":"issue","id":"PUB-1"}]}`), &payload); err != nil {
+			if err := json.Unmarshal([]byte(`{"artifact":{"id":"doc","created_by":{"kind":"user","id":"alice"},"versions":[]},"version":{"number":1,"authors":[{"kind":"user","id":"alice"}]},"references_changed":[{"kind":"issue","id":"PRIV-1","project":"PRIV"},{"kind":"issue","id":"PUB-1","project":"PUB"}]}`), &payload); err != nil {
 				t.Fatal(err)
 			}
-			projected, err := ProjectableDispatchEvent(kind).Apply(payload, "PUB", func(project string) bool { return project == "PUB" }, nil)
+			projected, err := ProjectableDispatchEvent(kind).Apply(payload, "PUB", func(project string) bool { return project == "PUB" }, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -224,8 +224,181 @@ func TestArtifactEventProjectionKeepsVisibleReferencesWithoutHiddenAuthors(t *te
 	if err := json.Unmarshal([]byte(`{"version":{"authors":"not-an-array"}}`), &malformed); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ProjectableDispatchEvent("artifact.version").Apply(malformed, "PUB", func(string) bool { return true }, nil); err == nil {
+	if _, err := ProjectableDispatchEvent("artifact.version").Apply(malformed, "PUB", func(string) bool { return true }, nil, nil); err == nil {
 		t.Fatal("malformed version attribution was accepted")
+	}
+}
+
+func TestEveryReferenceEventProjectsItsNamedItems(t *testing.T) {
+	t.Parallel()
+	for _, event := range []struct{ kind, payload string }{
+		{"issue.created", `{"key":"PUB-1","title":"Guess PRIV-1"}`},
+		{"issue.updated", `{"key":"PUB-1","title":"Guess PRIV-1"}`},
+		{"issue.closed", `{"key":"PUB-1","title":"Guess PRIV-1"}`},
+		{"artifact.created", `{"artifact":{"id":"doc","name":"Guess PRIV-1"}}`},
+		{"artifact.version", `{"artifact_id":"doc","version":{"number":1,"summary":"Guess PRIV-1"}}`},
+		{"ask.opened", `{"id":"question","kind":"question","question":"Guess PRIV-1"}`},
+		{"ask.answered", `{"id":"question","kind":"question","question":"Guess PRIV-1"}`},
+		{"ask.edited", `{"id":"question","kind":"question","question":"Guess PRIV-1"}`},
+		{"ask.resolved", `{"id":"question","kind":"question","question":"Guess PRIV-1"}`},
+		{"ask.handed_back", `{"id":"question","kind":"question","question":"Guess PRIV-1"}`},
+		{"ask.asked_of", `{"id":"question","kind":"question","question":"Guess PRIV-1"}`},
+		{"ask.anchor_refreshed", `{"id":"question","kind":"question","question":"Guess PRIV-1"}`},
+		{"comment.created", `{"id":"comment","body":"Guess PRIV-1"}`},
+		{"comment.edited", `{"id":"comment","body":"Guess PRIV-1"}`},
+		{"comment.deleted", `{"id":"comment","body":"Guess PRIV-1"}`},
+		{"comment.answered", `{"id":"comment","body":"Guess PRIV-1"}`},
+		{"comment.resolved", `{"id":"comment","body":"Guess PRIV-1"}`},
+		{"comment.reopened", `{"id":"comment","body":"Guess PRIV-1"}`},
+		{"comment.anchor_refreshed", `{"id":"comment","body":"Guess PRIV-1"}`},
+		{"suggestion.accepted", `{"id":"comment","body":"Guess PRIV-1"}`},
+		{"suggestion.rejected", `{"id":"comment","body":"Guess PRIV-1"}`},
+		{"message.created", `{"id":"message","body":"Guess PRIV-1"}`},
+		{"message.edited", `{"id":"message","body":"Guess PRIV-1"}`},
+		{"message.deleted", `{"id":"message","body":"Guess PRIV-1"}`},
+		{"message.answered", `{"id":"message","body":"Guess PRIV-1"}`},
+		{"references.published", `{"artifact_id":"doc","version":1,"version_event_id":7}`},
+		{"handoff.recorded", `{"handoff_id":"handoff","phase":"test","version":1}`},
+		{"step.recorded", `{"issue":"PUB-1","body":"Guess PRIV-1"}`},
+		{"plan.recorded", `{"issue":"PUB-1","body":"Guess PRIV-1"}`},
+		{"workflow.task.changed", `{"task":"work","body":"Guess PRIV-1"}`},
+		{"workflow.report.accepted", `{"task":"work","body":"Guess PRIV-1"}`},
+		{"block.repaired", `{"block_id":"b1","body":"Guess PRIV-1"}`},
+	} {
+		t.Run(event.kind, func(t *testing.T) {
+			const references = `[{"kind":"issue","id":"PRIV-1","project":"PRIV"},{"kind":"ask","id":"private-ask","artifact_id":"private-doc","project":"PRIV"},{"kind":"artifact","id":"private-file","project":"PRIV"},{"kind":"block","id":"PRIV/artifact/plan#b1","artifact_id":"private-doc","project":"PRIV"},{"kind":"issue","id":"PUB-2","project":"PUB"},{"kind":"ask","id":"visible-ask","artifact_id":"visible-doc","project":"PUB"},{"kind":"artifact","id":"projectless-file","project":""}]`
+			for _, authorized := range []bool{false, true} {
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal([]byte(event.payload), &fields); err != nil {
+					t.Fatal(err)
+				}
+				fields["references_changed"] = json.RawMessage(references)
+				original, err := json.Marshal(fields)
+				if err != nil {
+					t.Fatal(err)
+				}
+				projected, err := ProjectableDispatchEvent(event.kind).Apply(fields, "PUB",
+					func(project string) bool { return project != "PRIV" || authorized }, func() bool { return authorized },
+					func(kind, id string) bool { return kind == "artifact" && id == "projectless-file" })
+				if err != nil {
+					t.Fatal(err)
+				}
+				if authorized {
+					if projected != nil {
+						t.Fatalf("authorized event changed: %s", projected)
+					}
+					continue
+				}
+				if projected == nil {
+					t.Fatalf("%s did not filter its named items: %s", event.kind, original)
+				}
+				var got map[string]json.RawMessage
+				if err := json.Unmarshal(projected, &got); err != nil {
+					t.Fatal(err)
+				}
+				var named []struct{ ID string }
+				if err := json.Unmarshal(got["references_changed"], &named); err != nil {
+					t.Fatal(err)
+				}
+				var ids []string
+				for _, item := range named {
+					ids = append(ids, item.ID)
+				}
+				if !reflect.DeepEqual(ids, []string{"PUB-2", "visible-ask", "projectless-file"}) {
+					t.Fatalf("%s references = %v: %s", event.kind, ids, projected)
+				}
+				delete(got, "references_changed")
+				var want map[string]json.RawMessage
+				if err := json.Unmarshal([]byte(event.payload), &want); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("visible payload changed: got %s, want %s", projected, event.payload)
+				}
+			}
+		})
+	}
+}
+
+func TestReferencePlacementDistinguishesUnknownAndProjectless(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name        string
+		open, every bool
+		want        []string
+	}{
+		{"full member misses a private project", true, false, []string{"known-projectless", "PUB-1"}},
+		{"restricted member misses a private project", false, false, []string{"PUB-1"}},
+		{"all public compatibility", true, true, []string{"known-projectless", "old-file", "old-ask", "PUB-1"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(`{"body":"Guess PRIV-1","references_changed":[{"kind":"artifact","id":"known-projectless","project":""},{"kind":"artifact","id":"old-file"},{"kind":"ask","id":"old-ask","artifact_id":"old-document","project":null},{"kind":"issue","id":"PUB-1"}]}`), &fields); err != nil {
+				t.Fatal(err)
+			}
+			projected, err := ProjectableDispatchEvent("message.created").Apply(fields, "PUB",
+				func(project string) bool { return project == "PUB" || project == "" && test.open },
+				func() bool { return test.every }, func(_, id string) bool { return id == "known-projectless" && test.open || test.every })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if projected == nil {
+				projected, err = json.Marshal(fields)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			var got struct {
+				Body       string
+				References []struct{ ID string } `json:"references_changed"`
+			}
+			if err := json.Unmarshal(projected, &got); err != nil {
+				t.Fatal(err)
+			}
+			var ids []string
+			for _, item := range got.References {
+				ids = append(ids, item.ID)
+			}
+			if got.Body != "Guess PRIV-1" || !reflect.DeepEqual(ids, test.want) {
+				t.Fatalf("placement projection = %s, want %v", projected, test.want)
+			}
+		})
+	}
+}
+
+func TestReferenceProjectionReadsConversationAddressesAsItems(t *testing.T) {
+	t.Parallel()
+	for _, authorized := range []bool{false, true} {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(`{"body":"Visible guess PRIV-1","references_changed":[{"kind":"artifact","id":"hidden-file","ref":"dispatch://agent/private-session/artifact/secret-file"},{"kind":"ask","id":"reserved-ask","issue_key":"PUB-1","project":""}]}`), &fields); err != nil {
+			t.Fatal(err)
+		}
+		reads := 0
+		projected, err := ProjectableDispatchEvent("message.created").Apply(fields, "PUB", func(string) bool { return true }, nil,
+			func(kind, id string) bool {
+				reads++
+				if kind != "artifact" && kind != "ask" {
+					t.Fatalf("wrong canonical item kind %q", kind)
+				}
+				return authorized
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reads != 2 || authorized && projected != nil ||
+			!authorized && (projected == nil || strings.Contains(string(projected), "private-session") || strings.Contains(string(projected), "secret-file") || strings.Contains(string(projected), "reserved-ask")) {
+			t.Fatalf("authorized=%t reads=%d projection=%s", authorized, reads, projected)
+		}
+	}
+}
+
+func TestReferenceProjectionRejectsMalformedMetadata(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{`{}`, `["not-an-item"]`, `[{"kind":"artifact","id":"file","project":[]}]`} {
+		fields := map[string]json.RawMessage{"references_changed": json.RawMessage(raw)}
+		if _, err := ProjectableDispatchEvent("message.created").Apply(fields, "PUB", func(string) bool { return true }, nil, nil); err == nil {
+			t.Fatalf("malformed references were accepted: %s", raw)
+		}
 	}
 }
 
@@ -240,7 +413,7 @@ func TestArtifactReviewEventsProjectPrivateSessionActors(t *testing.T) {
 			}
 			projected, err := ProjectableDispatchEvent(kind).Apply(fields, "PUB", func(project string) bool {
 				return authorized || project == "PUB"
-			}, nil)
+			}, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -278,7 +451,7 @@ func TestRetiredDocumentProjectsItsSupersededPrivateReviewer(t *testing.T) {
 		}
 		projected, err := ProjectableDispatchEvent("document.retired").Apply(fields, "PUB", func(project string) bool {
 			return authorized || project == "PUB"
-		}, nil)
+		}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -322,7 +495,7 @@ func TestApprovalAskEventsProjectOnlyTheirPrivateRequester(t *testing.T) {
 					t.Fatal(err)
 				}
 				projection := ProjectableDispatchEvent(kind)
-				projected, err := projection.Apply(fields, "PUB", func(project string) bool { return authorized || project == "PUB" }, nil)
+				projected, err := projection.Apply(fields, "PUB", func(project string) bool { return authorized || project == "PUB" }, nil, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -392,7 +565,7 @@ func TestFollowerEventsProjectTheirRecordedActorWithoutAskKind(t *testing.T) {
 								}
 								projected, err := projection.Apply(fields, "PUB", func(project string) bool {
 									return authorized || project == "PUB"
-								}, nil)
+								}, nil, nil)
 								if err != nil {
 									t.Fatal(err)
 								}
@@ -434,7 +607,7 @@ func TestFollowerEventProjectionRejectsMalformedBy(t *testing.T) {
 	t.Parallel()
 	for _, eventType := range []string{"ask.follower_added", "ask.follower_removed"} {
 		fields := map[string]json.RawMessage{"by": json.RawMessage(`{"kind":"session","project":[]}`)}
-		if _, err := ProjectableDispatchEvent(eventType).Apply(fields, "PUB", func(string) bool { return false }, nil); err == nil {
+		if _, err := ProjectableDispatchEvent(eventType).Apply(fields, "PUB", func(string) bool { return false }, nil, nil); err == nil {
 			t.Fatalf("%s accepted malformed follower attribution", eventType)
 		}
 	}
@@ -450,7 +623,7 @@ func TestApprovalCommentFollowerCopiesKeepVisibleAndUnknownActors(t *testing.T) 
 		}
 		projected, err := ProjectableDispatchEvent("comment.created").Apply(fields, "PUB", func(project string) bool {
 			return authorized || project == "PUB"
-		}, nil)
+		}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

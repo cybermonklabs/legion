@@ -22,9 +22,10 @@ import (
 const withdrawnAsk = `a.state = 'resolved' and a.resolution->>'kind' = '` + model.AskResolutionWithdrawn + `'`
 
 const askOfLiveDocument = `not exists (
-		select from artifact_deletions d
-		where d.deleted_at is not null and d.artifact_id = coalesce(a.block_artifact_id,
-			case when a.kind = 'approval' then (a.approval->>'artifact_id')::uuid end))`
+		select from (select coalesce(a.block_artifact_id,
+			case when a.kind = 'approval' then (a.approval->>'artifact_id')::uuid end) as id offset 0) ask_document
+		join artifact_deletions d on d.artifact_id = ask_document.id
+		where d.deleted_at is not null)`
 
 const restorableAsk = withdrawnAsk + ` and ` + askOfLiveDocument
 

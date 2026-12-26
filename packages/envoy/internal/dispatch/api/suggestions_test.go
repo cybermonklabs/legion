@@ -273,7 +273,7 @@ func suggestionsBehindLock(
 
 	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
-		answered <- srv.relatedCheck(context.Background(), relatedInput{project: project, text: text, source: source, viewer: fixedRelatedViewer(everyProjectViewer)})
+		answered <- srv.relatedCheck(withHeldViewer(context.Background(), serverViewerOf(project)), relatedInput{project: project, text: text, source: source, viewer: fixedRelatedViewer(everyProjectViewer)})
 	}()
 	if s, early := storetest.WaitForQueuedBehind(t, lockTx, callPID, answered); early {
 		t.Fatalf("the related-item check answered %+v before its query waited behind the lock on %s, want its allowance to end while it waits", s, table)

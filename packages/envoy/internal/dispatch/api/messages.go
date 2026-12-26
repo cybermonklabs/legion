@@ -264,14 +264,32 @@ func (s *server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id s
 }
 
 func planMessageNode(
-	ctx context.Context, tx pgx.Tx, id string, _, _ *string, author model.Actor, _ *string, at time.Time,
+	ctx context.Context, tx pgx.Tx, id string, issueKey, inReplyTo *string, author model.Actor, target *string, at time.Time,
 ) (graphstore.Uncaused, error) {
 	var project string
 	var parties []string
-	if err := tx.QueryRow(ctx, `
-		select coalesce(project_key, ''), coalesce(parties, '{}'::text[]) from messages where id = $1
-	`, id).Scan(&project, &parties); err != nil {
-		return graphstore.Uncaused{}, fmt.Errorf("read the protection of the message: %w", err)
+	switch {
+	case issueKey != nil:
+		var err error
+		if project, _, err = graphstore.ScopeOf(ctx, tx, issueKey, nil); err != nil {
+			return graphstore.Uncaused{}, err
+		}
+	case inReplyTo != nil:
+		var rootAuthor []byte
+		var rootTarget *string
+		if err := tx.QueryRow(ctx, messageThreadCTE+`
+			select m.author, m.target from messages m join thread t on t.id = m.id
+			where t.in_reply_to is null
+		`, *inReplyTo).Scan(&rootAuthor, &rootTarget); err != nil {
+			return graphstore.Uncaused{}, fmt.Errorf("read the thread root of a reply to message %s: %w", *inReplyTo, err)
+		}
+		var root model.Actor
+		if err := json.Unmarshal(rootAuthor, &root); err != nil {
+			return graphstore.Uncaused{}, fmt.Errorf("decode the author of the thread root of message %s: %w", *inReplyTo, err)
+		}
+		parties = graphstore.ThreadParties(root, rootTarget)
+	default:
+		parties = graphstore.ThreadParties(author, target)
 	}
 	return graphstore.PlanUncaused([]graphstore.Node{graphstore.Created(graphstore.MessageNode(id, project, parties, author, at))}, nil), nil
 }
@@ -827,9 +845,11 @@ func (s *server) readableMessageThread(w http.ResponseWriter, r *http.Request) (
 }
 
 func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, session string) (messageRead, bool) {
+	// A reader can see an answer and not the message it answers, so a thread starts at the first
+	// message that they see.
 	var rootID string
 	if err := s.deps.Store.Pool.QueryRow(r.Context(), messageThreadCTE+`
-		select id::text from thread where in_reply_to is null
+		select id::text from thread top where not exists (select from thread above where above.id = top.in_reply_to)
 	`, id).Scan(&rootID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return messageRead{}, false

@@ -59,11 +59,10 @@ type parsedStatement struct {
 	length   int
 }
 
-// Analyze parses sql with PostgreSQL's parser and walks each statement's tree, with the routine
-// bodies, DO blocks, constant EXECUTE strings, EXECUTE statements of format() over integers
-// (formatOfIntegers) or over string literals and the session's own names (formatOfSessionNames)
-// and constant ts_stat and ts_rewrite queries it holds. Findings with Safe set draw no event id;
-// every other finding is an offence for its caller to report.
+// Analyze parses SQL and its routine bodies, readable dynamic statements and nested text queries
+// with PostgreSQL's parser. Named search-generator executions require the installed-generator
+// proof in the store's migration guard. Findings with Safe set draw no event id; every other
+// finding is an offence for its caller to report.
 func Analyze(sql string) (Analysis, error) {
 	statements, err := parseStatements(sql)
 	if err != nil {
@@ -159,9 +158,11 @@ type sqlWalker struct {
 	location      int
 	findings      []Finding
 	seen          map[Finding]bool
-	// integerVars is each variable name of the PL/pgSQL routine being walked whose every
-	// declaration there is of an integer type (formatOfIntegers).
-	integerVars map[string]bool
+	integerVars   map[string]bool
+
+	routineName      string
+	uniqueRecords    map[string]bool
+	partitionRecords map[string]map[string]bool
 }
 
 func (w *sqlWalker) add(kind FindingKind, name string) {
@@ -825,6 +826,16 @@ func (w *sqlWalker) readRoutine(raw json.RawMessage, isDo bool) error {
 	if !ok {
 		return nil
 	}
+	outerRoutine := w.routineName
+	w.routineName = ""
+	if !isDo {
+		for _, name := range []string{"dispatch_search_items", "dispatch_search_condition_words"} {
+			if functionIs(fields["funcname"], "public", name) {
+				w.routineName = name
+			}
+		}
+	}
+	defer func() { w.routineName = outerRoutine }()
 	options := fields["options"]
 	if isDo {
 		options = fields["args"]
@@ -1024,22 +1035,35 @@ func (w *sqlWalker) readPLpgSQL(source, body string) error {
 	}
 	var lines []int
 	vars := map[string]bool{}
+	records := map[string]bool{}
 	for _, function := range functions {
 		lines = append(lines, function.Function.recordLines()...)
 		function.Function.integerVariables(vars)
+		for _, datum := range function.Function.Datums {
+			for _, fields := range datum {
+				if fields.Refname != "" {
+					if _, duplicate := records[fields.Refname]; duplicate {
+						records[fields.Refname] = false
+					} else {
+						records[fields.Refname] = true
+					}
+				}
+			}
+		}
 	}
 	if err := w.readRecordDefaults(lines, body); err != nil {
 		return err
 	}
-	// An ALIAS FOR binds a name to another datum and adds none, so the routine's names cannot be
-	// read from its datums: a routine whose body holds the word alias anywhere, comments and
-	// strings included, gets no integer variables.
+	disqualifyRecordLabels(json.RawMessage(tree), records)
 	if holdsWholeName(strings.ToLower(body), "alias") {
 		vars = nil
+		records = nil
 	}
-	outer := w.integerVars
-	w.integerVars = vars
-	defer func() { w.integerVars = outer }()
+	outer, outerRecords, outerPartitions := w.integerVars, w.uniqueRecords, w.partitionRecords
+	w.integerVars, w.uniqueRecords, w.partitionRecords = vars, records, nil
+	defer func() {
+		w.integerVars, w.uniqueRecords, w.partitionRecords = outer, outerRecords, outerPartitions
+	}()
 	return w.walkPLValue(json.RawMessage(tree))
 }
 
@@ -1234,6 +1258,8 @@ func (w *sqlWalker) walkPLValue(raw json.RawMessage) error {
 		for kind, body := range object {
 			var err error
 			switch kind {
+			case "PLpgSQL_stmt_fors":
+				err = w.readPartitionLoop(body)
 			case "PLpgSQL_stmt_dynexecute":
 				err = w.readDynamicField(body, "query", true)
 			case "PLpgSQL_stmt_dynfors":
@@ -1289,11 +1315,6 @@ func (w *sqlWalker) readDynamicField(raw json.RawMessage, name string, execute b
 	return nil
 }
 
-// readDynamicExpression reads the expression a dynamic statement runs as SQL text: the statement a
-// string constant holds, or, for a plain EXECUTE (execute), the one a format() call of integers
-// (formatOfIntegers) or of string literals and the session's names (formatOfSessionNames) runs.
-// PostgreSQL evaluates the expression as a whole SELECT, so each is read only where that SELECT
-// holds nothing but its one target (selectedValue); anything else is SQL the guard cannot read.
 func (w *sqlWalker) readDynamicExpression(raw json.RawMessage, execute bool) error {
 	body, ok := namedNode(raw, "PLpgSQL_expr")
 	if !ok {
@@ -1310,12 +1331,26 @@ func (w *sqlWalker) readDynamicExpression(raw json.RawMessage, execute bool) err
 		return err
 	}
 	statement, readable := plainStringConstant(value)
+	if ok && !readable && w.searchItemsStatement(value) {
+		return w.readExpressionText(rawString(fields["query"]))
+	}
 	if ok && !readable && execute {
 		statement, readable = w.formatOfIntegers(value)
 		if !readable {
 			statement, readable, err = formatOfSessionNames(value)
 			if err != nil {
 				return err
+			}
+		}
+		if !readable {
+			statement, readable, err = w.formatOfPartitionDDL(value)
+			if err != nil {
+				return err
+			}
+			if readable {
+				if err := w.readExpressionText(rawString(fields["query"])); err != nil {
+					return err
+				}
 			}
 		}
 	}

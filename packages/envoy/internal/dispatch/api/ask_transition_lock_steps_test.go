@@ -64,7 +64,7 @@ func (r *storeWriterRig) askAnswer() storeWriter {
 			},
 			askRowWrittenStep(),
 			eventAppendStep(),
-			tupleAppendStep(),
+			plainTupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			ask := decodeBody[model.Ask](t, created(t, "open the ask the run answers", dispatchRequest(t, r.handler, http.MethodPost,
@@ -167,7 +167,7 @@ func (r *storeWriterRig) decisionKeep(t *testing.T, ctx context.Context) storeWr
 				takes: []tableLock{{"decision_keeps", rowExclusiveMode}},
 			},
 			eventAppendStep(),
-			tupleAppendStep(),
+			plainTupleAppendStep(),
 		},
 		ready: func(t *testing.T, _ context.Context) storeWriterRun {
 			login := r.fresh("lock-keeper")

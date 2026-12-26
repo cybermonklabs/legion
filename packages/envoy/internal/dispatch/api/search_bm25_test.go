@@ -581,9 +581,8 @@ func TestAMeaningSearchHoldsItsHitsToTheQuerysConditions(t *testing.T) {
 
 func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	ctx := t.Context()
-	server := &server{deps: deps}
 	parameters := searchParameters{text: "sentineltoken", status: "triage", limit: searchDefaultLimit, viewer: everyProjectViewer}
 	answer := func(t *testing.T, tx pgx.Tx, key string) displaymodel.SearchResponse {
 		t.Helper()
@@ -614,7 +613,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 
 	snapshot := createInteractionIssue(t, handler, "RSNAP", "sentineltoken survey", "")
 	drainSearchItems(t, ctx, database)
-	tx, err := server.beginKeywordRead(ctx, searchParameters{limit: searchDefaultLimit, viewer: everyProjectViewer}, time.Minute)
+	tx, err := served.beginKeywordRead(served.requestContext(withRequestViewer(ctx, model.BrowserActor("alice"))), searchParameters{limit: searchDefaultLimit, viewer: everyProjectViewer}, time.Minute)
 	if err != nil {
 		t.Fatalf("begin the search's transaction: %v", err)
 	}
@@ -632,6 +631,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 		t.Fatalf("begin the control's transaction: %v", err)
 	}
 	defer func() { _ = control.Rollback(context.WithoutCancel(ctx)) }()
+	setSearchReader(t, ctx, control, parameters.viewer)
 	if _, err := control.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 		t.Fatalf("set the control's BM25 plan settings: %v", err)
 	}

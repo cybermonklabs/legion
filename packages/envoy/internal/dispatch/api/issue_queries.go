@@ -215,7 +215,7 @@ func orderedIssueListingQuery(filters, priorityTerms string, parameters int, pin
 `
 }
 
-const listingPageSeed = "subjects s join issues i on i.key = s.key"
+const listingPageSeed = "subjects i"
 
 type listingReads struct {
 	filterTerms, advancesTerms, walk, valueTerms string
@@ -275,12 +275,14 @@ func issueInheritanceChainTerm(chain, seed string) string {
 	const previous = "partition by c.start order by c.depth rows between unbounded preceding and 1 preceding"
 	const through = "partition by c.start order by c.depth rows between unbounded preceding and current row"
 	return chain + ` as (
-		select c.*, bool_and(c.project_key = origin.project_key) over (` + through + `) as in_project,
+		select c.*, bool_and(c.same_project) over (` + through + `) as in_project,
 		       coalesce(bool_and(c.repo is null) over (` + previous + `), true)
-		         and bool_and(c.project_key = origin.project_key) over (` + through + `) as repo_open,
+		         and bool_and(c.same_project) over (` + through + `) as repo_open,
 		       coalesce(bool_and(c.priority is null) over (` + previous + `), true) as priority_open
-		from dispatch_issue_inheritance(array(select i.key from ` + seed + `), ` + issueInheritanceCut + `) c
-		join issues origin on origin.key=c.start
+		from (
+			select c.*, c.project_key = first_value(c.project_key) over (partition by c.start order by c.depth) as same_project
+			from dispatch_issue_inheritance(array(select i.key from ` + seed + `), ` + issueInheritanceCut + `) c
+		) c
 	)`
 }
 
@@ -2029,7 +2031,7 @@ func issueRowSelectWithInheritance(subjects, links, where, advances, components,
 	}
 	chain, valueTerms := "", issueRowCTEsEnd
 	if inheritance {
-		chain = issueInheritanceChainTerm("read_chain", "subjects s join issues i on i.key=s.key") + `, `
+		chain = issueInheritanceChainTerm("read_chain", "subjects i") + `, `
 		advances = strings.Replace(advances, issueAdvancesWalk, `advances_chain as (select start, key as issue_key, depth from read_chain)`, 1)
 		valueTerms = `, ` + refs.IssueRepoTerms + `, ` + refs.IssuePriorityTermsOn("read_chain")
 	}

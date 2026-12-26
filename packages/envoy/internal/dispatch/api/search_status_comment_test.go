@@ -105,6 +105,50 @@ func TestStatusCommentSearchExclusionAloneKeepsOrdinaryText(t *testing.T) {
 	}
 }
 
+func TestStatusCommentSearchFindsACommentByTheWordsItsReaderSees(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, brokerTestProject, "Parent of a status change", nil)
+	hidden := rig.issue(t, privateTestProject, "Child in another project", nil)
+	onParent := storeLegacyStatusComment(t, rig, parent, "Dispatch changed the issues below.\n\n- "+hidden+" moved from `triage` to `done` (`include_children`)")
+	onHidden := storeLegacyStatusComment(t, rig, hidden, "Dispatch changed the issues below.\n\n- "+parent+" moved from `todo` to `done` (`include_children`)")
+	rig.makePrivate(t)
+
+	for _, tc := range []struct {
+		name, query          string
+		restricted, everyone []string
+	}{
+		{"the hidden issue's key", privateTestProject, nil, []string{onParent}},
+		{"a visible word", "moved", []string{onParent}, []string{onParent, onHidden}},
+		{"an exclusion alone", "-triage", []string{onParent}, []string{onHidden}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query := keywords(tc.query)
+			query.Set("kind", "comment")
+			path := "/api/v1/search/results?" + query.Encode()
+			for reader, read := range map[string]struct {
+				response *httptest.ResponseRecorder
+				want     []string
+			}{
+				"a reader of the parent's project alone": {rig.send(t, scopedToken, http.MethodGet, path, nil), tc.restricted},
+				"a reader of both projects":              {rig.asPerson(t, http.MethodGet, path, nil), tc.everyone},
+			} {
+				requireTaken(t, "search as "+reader, read.response, http.StatusOK)
+				answer := decodeBody[displaymodel.SearchResponse](t, read.response)
+				var got []string
+				for _, hit := range answer.Results {
+					got = append(got, hit.ID)
+				}
+				slices.Sort(got)
+				want := slices.Sorted(slices.Values(read.want))
+				if !slices.Equal(got, want) || answer.Total != len(want) || answer.Reachable != len(want) {
+					t.Errorf("%s finds %v, total %d, reachable %d; want %v and as many of each", reader, got, answer.Total, answer.Reachable, want)
+				}
+			}
+		})
+	}
+}
+
 func TestSearchStatusCommentSQLMatchesSharedProjection(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)

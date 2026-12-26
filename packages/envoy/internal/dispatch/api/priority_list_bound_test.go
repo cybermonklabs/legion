@@ -343,7 +343,7 @@ func (c listCorpus) planTables(t *testing.T, reading forcedPlanReading) []string
 func (p forcedPlan) readTakingShare(statement speedStatement) func() error {
 	return func() error {
 		ctx := context.Background()
-		connection, err := p.store.Pool.Acquire(ctx)
+		connection, err := p.connection(ctx)
 		if err != nil {
 			return fmt.Errorf("take the forced plan's connection: %w", err)
 		}
@@ -353,8 +353,13 @@ func (p forcedPlan) readTakingShare(statement speedStatement) func() error {
 			return fmt.Errorf("begin the planted read: %w", err)
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		if _, err := tx.Exec(ctx, "lock table issues in share mode"); err != nil {
-			return fmt.Errorf("take SHARE on issues: %w", err)
+		for _, step := range []string{"set local role none", "lock table issues in share mode"} {
+			if _, err := tx.Exec(ctx, step); err != nil {
+				return fmt.Errorf("take SHARE on issues: %s: %w", step, err)
+			}
+		}
+		if err := readAsRequest(ctx, tx); err != nil {
+			return fmt.Errorf("run the planted read as a request: %w", err)
 		}
 		rows, err := tx.Query(ctx, statement.sql, statement.arguments...)
 		if err != nil {
@@ -368,10 +373,12 @@ func (p forcedPlan) readTakingShare(statement speedStatement) func() error {
 func (c listCorpus) readWhileAWriterHolds(t *testing.T, forced forcedPlan, tables []string, key string, read func() error) string {
 	t.Helper()
 	ctx := context.Background()
-	var reader uint32
-	if err := forced.store.Pool.QueryRow(ctx, "select pg_backend_pid()").Scan(&reader); err != nil {
-		t.Fatalf("read the forced plan's backend: %v", err)
+	connection, err := forced.connection(ctx)
+	if err != nil {
+		t.Fatalf("take the forced plan's connection: %v", err)
 	}
+	reader := connection.Conn().PgConn().PID()
+	connection.Release()
 	writer, err := c.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the writer: %v", err)

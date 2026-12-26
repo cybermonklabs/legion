@@ -144,13 +144,17 @@ func seenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]strin
 	return seen, nil
 }
 
+func canonicalIDs(param string) string {
+	return `any(array(select ` + store.CanonicalUUID("named.id") + ` from unnest(` + param + `::text[]) named(id)))`
+}
+
 func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
 	viewer, held := viewerFrom(ctx)
 	if !held || viewerSeesEveryRow(viewer) {
 		return true, nil
 	}
 	var sees bool
-	err := q.QueryRow(ctx, `select true from asks a where a.id::text = $1 and $2::jsonb is not null`,
+	err := q.QueryRow(ctx, `select true from asks a where a.id = `+store.CanonicalUUID("$1::text")+` and $2::jsonb is not null`,
 		id, access.VisibilityArgument(viewer)).Scan(&sees)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -209,7 +213,7 @@ func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *s
 		return root, findings, list, nil
 	}
 	viewer, _ := viewerFrom(ctx)
-	rows, err := q.Query(ctx, `select a.id::text from artifacts a where a.id::text = any($1) and $2::jsonb is not null`,
+	rows, err := q.Query(ctx, `select a.id::text from artifacts a where a.id = `+canonicalIDs("$1")+` and $2::jsonb is not null`,
 		ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, nil, specFormList{}, fmt.Errorf("read which documents of the spec form's findings the caller sees: %w", err)

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -64,6 +65,10 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, response)
 }
 
+// A file in a session's conversation has no project page, so its ask links to the file. The ref is empty where the
+// reader still has the ask but the file's newest version is another person's, which a limited member may not read.
+const myAnswerRef = `coalesce(` + inboxsql.AskItemRefExpression + `, '/agents/' || ar.session_id || '/artifacts/' || ar.slug, '')`
+
 var myAnswerScopeColumns = askReaderScopeColumn(4) + `,
 		       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
 
@@ -85,13 +90,14 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			where c.ask_id is not null and c.author->>'kind' = 'user' and user_threads_login(c.author->>'id') = $1
 		)
 		select m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, m.act,
-		       `+inboxsql.AskItemRefExpression+` as ref,
+		       `+myAnswerRef+` as ref,
 		       a.question, a.kind, a.state, a.answer, `+asks.NodeAnswerColumn("a")+`, a.edited_at,
 		       i.key, i.title, ar.project_key, ar.slug, ar.name, `+inboxsql.AskedOfPersonExpression+` as waiting_on_person,
-		       count(*) over () as total, i.project_key, `+historyRoot("coalesce(a.issue_key, ar.issue_key)")+`,
+		       count(*) over () as total, i.project_key, `+historyRoot(store.FallbackKey("a.issue_key", "ar.issue_key"))+`,
 		       `+myAnswerScopeColumns+`
 		from mine m
-		join asks a on a.id = m.ask_id::uuid`+inboxsql.AskedOfPersonJoins+`
+		cross join lateral (select m.ask_id::uuid as id offset 0) answered_ask
+		join asks a on a.id = answered_ask.id`+inboxsql.AskedOfPersonJoins+`
 		where true `+where+`
 		order by m.at desc, m.event_id desc nulls last, m.reply_id desc nulls last
 		limit $2 offset $3
@@ -160,7 +166,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			if issueProject != nil {
 				row.Project = *issueProject
 			}
-		} else {
+		} else if project != nil {
 			row.Owner.Document = &model.OpenAskDocument{Project: *project, Slug: *slug, Name: *name}
 		}
 		if root != nil {

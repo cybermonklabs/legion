@@ -516,7 +516,7 @@ func TestCommandReversalKeepsCreatedIssueAfterAHiddenLaterWriter(t *testing.T) {
 					jsonb_build_object('id', $3::text, 'body', $4::text), false from bumped`,
 					issue, commandJSON(t, model.Actor{Kind: "user", ID: commandWitnessBob}), comment, words)
 			} else {
-				comment = createThreadComment(t, w.bob, issue, map[string]any{"body": words}, "").ID
+				comment = createdID(t, dispatchRequest(t, w.bob, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": words}, ""))
 			}
 			requests := storetest.Request(t, w.db)
 			for _, person := range []string{commandWitnessAlice, commandWitnessBob} {

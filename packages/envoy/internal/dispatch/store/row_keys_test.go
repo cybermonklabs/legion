@@ -39,6 +39,9 @@ func openKeyedStore(t *testing.T, materialized ...string) (*Store, RowSecurityLi
 				RowSecurityColumn{Name: "writer_project_known", Type: "boolean"}, RowSecurityColumn{Name: "writer_origin", Type: "text"},
 				RowSecurityColumn{Name: "recipient_project", Type: "text"})
 		}
+		if table.Recipient != "" {
+			columns = append(columns, RowSecurityColumn{Name: "recipient_person", Type: "text"}, RowSecurityColumn{Name: "recipient_decided", Type: "boolean"})
+		}
 		if table.Reader {
 			columns = append(columns, RowSecurityColumn{Name: "copied_reader_people", Type: "text[]"})
 		}

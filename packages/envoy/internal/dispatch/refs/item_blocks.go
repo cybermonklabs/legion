@@ -421,7 +421,7 @@ func QueueWholeItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndex
 		}
 		return nil
 	})
-	query, args, refsRead := heldItemBlockLinksQuery(kind, read.tables, itemID)
+	query, args, refsRead := heldItemBlockLinksQuery(kind, itemID)
 	b.Queue(query, args...).Query(func(rows pgx.Rows) error {
 		var err error
 		if read.index.held, read.index.refs, err = scanHeldItemBlockLinks(rows, kind, itemID); err != nil {
@@ -444,7 +444,7 @@ func (r *ItemIndexRead) Index(ctx context.Context, q store.Queryer) (ItemIndex, 
 	index := r.index
 	index.state = r.state
 	var err error
-	index.held, index.refs, index.refsRead, err = heldItemBlockLinks(ctx, q, r.kind, r.tables, r.itemID)
+	index.held, index.refs, index.refsRead, err = heldItemBlockLinks(ctx, q, r.kind, r.itemID)
 	if err != nil {
 		return ItemIndex{}, err
 	}
@@ -462,7 +462,7 @@ func readIndexOf(ctx context.Context, q store.Queryer, kind ItemKind, tables ite
 	if index.stored, index.excerpts, err = storedItemBlocks(ctx, q, kind, tables, itemID); err != nil {
 		return ItemIndex{}, err
 	}
-	if index.held, index.refs, index.refsRead, err = heldItemBlockLinks(ctx, q, kind, tables, itemID); err != nil {
+	if index.held, index.refs, index.refsRead, err = heldItemBlockLinks(ctx, q, kind, itemID); err != nil {
 		return ItemIndex{}, err
 	}
 	return index, nil
@@ -1078,16 +1078,37 @@ func scanItemState(row pgx.Row, kind ItemKind, tables itemTables, itemID string)
 	return state, nil
 }
 
+const (
+	heldAskBlockLinksSQL = `
+		select block_id, kind, to_kind, to_id from ask_block_refs where ask_id = $1::uuid
+		union all
+		select null, null, to_kind, to_id from refs where from_kind = 'ask' and from_id = $2 and to_kind = any($3)
+	`
+	heldCommentBlockLinksSQL = `select block_id, kind, to_kind, to_id from comment_block_refs where comment_id = $1::uuid`
+	heldMessageBlockLinksSQL = `select block_id, kind, to_kind, to_id from message_block_refs where message_id = $1::uuid`
+)
+
 // heldItemBlockLinks is the block mentions the item's blocks hold, read with the predicate the
 // reconciling delete visits them by, so the index knows what it moves before it writes. For an ask
 // the same statement reads the targets of the ask's own refs rows too, with the predicate
 // HeldTargets reads them by (refs, read true): a write of an ask's parts alone reconciles its
 // question's references after them (PlanAskParts), and plans that against these rows rather than
 // a read of its own (ItemIndex.HeldRefs).
-func heldItemBlockLinks(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) (held []itemBlockLink, refs []Target, read bool, err error) {
-	query, args, read := heldItemBlockLinksQuery(kind, tables, itemID)
+func heldItemBlockLinks(ctx context.Context, q store.Queryer, kind ItemKind, itemID string) (held []itemBlockLink, refs []Target, read bool, err error) {
+	read = kind == ItemAsk
 	err = store.AsOwnerIn(ctx, q, store.OwnerWritesTextReferences, func(q store.Queryer) error {
-		rows, err := q.Query(ctx, query, args...)
+		var rows pgx.Rows
+		var err error
+		switch kind {
+		case ItemAsk:
+			rows, err = q.Query(ctx, heldAskBlockLinksSQL, itemID, itemID, nodeKinds)
+		case ItemComment:
+			rows, err = q.Query(ctx, heldCommentBlockLinksSQL, itemID)
+		case ItemMessage:
+			rows, err = q.Query(ctx, heldMessageBlockLinksSQL, itemID)
+		default:
+			return fmt.Errorf("read the block mentions of %q %s: not an item kind", string(kind), itemID)
+		}
 		if err != nil {
 			return fmt.Errorf("read the block mentions of %s %s: %w", kind, itemID, err)
 		}
@@ -1101,17 +1122,16 @@ func heldItemBlockLinks(ctx context.Context, q store.Queryer, kind ItemKind, tab
 
 // heldItemBlockLinksQuery is heldItemBlockLinks' statement and its arguments, and whether it
 // reads the targets of the item's own references too, which it does for an ask alone.
-func heldItemBlockLinksQuery(kind ItemKind, tables itemTables, itemID string) (query string, args []any, refsRead bool) {
-	if kind == ItemAsk {
-		return `
-			select block_id, kind, to_kind, to_id from ask_block_refs where ask_id = $1::uuid
-			union all
-			select null, null, to_kind, to_id from refs where from_kind = 'ask' and from_id = $2 and to_kind = any($3)
-		`, []any{itemID, itemID, nodeKinds}, true
+func heldItemBlockLinksQuery(kind ItemKind, itemID string) (query string, args []any, refsRead bool) {
+	switch kind {
+	case ItemAsk:
+		return heldAskBlockLinksSQL, []any{itemID, itemID, nodeKinds}, true
+	case ItemComment:
+		return heldCommentBlockLinksSQL, []any{itemID}, false
+	case ItemMessage:
+		return heldMessageBlockLinksSQL, []any{itemID}, false
 	}
-	return `
-		select block_id, kind, to_kind, to_id from ` + tables.refs + ` where ` + tables.item + ` = $1::uuid
-	`, []any{itemID}, false
+	return "", nil, false
 }
 
 // scanHeldItemBlockLinks reads the rows heldItemBlockLinksQuery's statement returns: the block

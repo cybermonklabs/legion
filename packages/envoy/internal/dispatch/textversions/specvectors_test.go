@@ -379,8 +379,9 @@ const (
 // each pass runs when the test wakes the fill (Fill.Wake), and the hold, renewed on no clock that
 // moves, is planted to last a day. In each batch of the pass, once it has written and before it
 // commits (Config.sweepWritten), so while it holds every lock it takes: pg_locks shows it holding
-// no lock stronger than ROW EXCLUSIVE, on search_text_versions none but ACCESS SHARE for its reads
-// and ROW EXCLUSIVE for its update, and the cursor row's lock as ROW SHARE on
+// no lock stronger than ROW EXCLUSIVE, on search_text_versions none past ROW EXCLUSIVE (ACCESS
+// SHARE for its reads, ROW EXCLUSIVE for its update, and ROW SHARE only when its mark inserts take
+// FOR KEY SHARE on the parent row), and the cursor row's lock as ROW SHARE on
 // search_text_versions_fill; and an insert into the table and a read of the relation at the cut
 // (store.TextVersions), each on a connection of its own whose lock_timeout is 1 s, both end without
 // error, which a wait on a lock the batch holds would not. The batch runs on the fill's goroutine
@@ -506,7 +507,7 @@ func TestTheSpecVectorPassNarrowsInBatchesAndBlocksNoReadOrWrite(t *testing.T) {
 				fail("read the backend of a batch of the pass: %v", err)
 				return
 			}
-			requireNoLockPastRowExclusive(parent.Context(), fail, database, pid, result.narrowed > 0)
+			requireNoLockPastRowExclusive(parent.Context(), fail, database, pid, result.narrowed > 0, result.narrowed+result.keptWhole > 0)
 			inserted := time.Now()
 			err := insertBesideThePass(parent.Context(), writer)
 			insertTook := time.Since(inserted)
@@ -743,13 +744,7 @@ func insertBesideThePass(ctx context.Context, conn *pgx.Conn) error {
 	return err
 }
 
-// requireNoLockPastRowExclusive calls fail, from any goroutine, for a relation lock that the
-// backend pid holds in database's own database stronger than ROW EXCLUSIVE, for a lock on
-// search_text_versions but ACCESS SHARE and ROW EXCLUSIVE, the latter required where the batch
-// updated a row, and for a batch that holds no ROW SHARE lock on search_text_versions_fill, its lock
-// on the cursor row. None of those blocks a read or an insert of another transaction. It reads the
-// locks on ctx.
-func requireNoLockPastRowExclusive(ctx context.Context, fail func(format string, args ...any), database *store.Store, pid int32, updated bool) {
+func requireNoLockPastRowExclusive(ctx context.Context, fail func(format string, args ...any), database *store.Store, pid int32, updated, marked bool) {
 	rows, err := database.Pool.Query(ctx, `
 		select c.relname::text, l.mode
 		  from pg_locks l join pg_class c on c.oid = l.relation
@@ -776,9 +771,10 @@ func requireNoLockPastRowExclusive(ctx context.Context, fail func(format string,
 	for relation, modes := range held {
 		for _, mode := range modes {
 			switch {
-			case relation == "search_text_versions" && mode != "AccessShareLock" && mode != "RowExclusiveLock",
-				mode != "AccessShareLock" && mode != "RowShareLock" && mode != "RowExclusiveLock":
-				fail("a batch of the pass holds %s on %s; want no lock past ROW EXCLUSIVE, and on search_text_versions none but ACCESS SHARE and ROW EXCLUSIVE: %v", mode, relation, held)
+			case relation == "search_text_versions" && !marked && mode != "AccessShareLock" && mode != "RowExclusiveLock":
+				fail("a batch of the pass that wrote no mark holds %s on %s; want no lock past ROW EXCLUSIVE, and on search_text_versions none but ACCESS SHARE and ROW EXCLUSIVE: %v", mode, relation, held)
+			case mode != "AccessShareLock" && mode != "RowShareLock" && mode != "RowExclusiveLock":
+				fail("a batch of the pass holds %s on %s; want no lock past ROW EXCLUSIVE: %v", mode, relation, held)
 			}
 		}
 	}
@@ -1197,9 +1193,9 @@ func TestAMarkAnEarlierBuildsResetLeavesCountsAsNone(t *testing.T) {
 
 	if !t.Run("the relation reads each row under an earlier fill's mark as unmarked", func(t *testing.T) {
 		for _, row := range read.rows {
-			if !row.stored || !row.matched {
-				t.Errorf("at %s the relation answers %s/%d, under a mark an earlier fill left, with its stored vector as search: %t, and as match_search: %t; want both",
-					row.startedAt, row.id, row.seq, row.stored, row.matched)
+			if !row.stored {
+				t.Errorf("at %s the relation answers %s/%d, under a mark an earlier fill left, without its stored vector as search",
+					row.startedAt, row.id, row.seq)
 			}
 		}
 		if !slices.Equal(read.marked, read.unmarked) {
@@ -1614,25 +1610,21 @@ func requireMarksNameIssueRows(t *testing.T, database *store.Store) {
 	}
 }
 
-// requireTheRelationGivesTheWholeVector holds the relation at row's start, a cut at which row's
-// version holds, to answering row's whole vector as main writes it as its search, and its stored,
-// narrowed vector as its match_search.
 func requireTheRelationGivesTheWholeVector(t *testing.T, database *store.Store, row ruleRow) {
 	t.Helper()
-	var whole, stored bool
+	var whole bool
 	if err := database.Pool.QueryRow(t.Context(), `
 		select r.search = (select issue_search_vector(v.id, v.body, av.markdown)
 		                     from search_text_versions v
 		                     left join artifact_versions av on av.artifact_id = v.spec_artifact_id and av.number = v.spec_version
-		                    where v.kind = 'issue' and v.id = $1 and v.event_seq = $2),
-		       r.match_search = (select v.search from search_text_versions v where v.kind = 'issue' and v.id = $1 and v.event_seq = $2)
+		                    where v.kind = 'issue' and v.id = $1 and v.event_seq = $2)
 		  from `+store.TextVersions{Cut: row.startedAt}.SQL()+` r
-		 where r.kind = 'issue' and r.id = $1 and r.event_seq = $2`, row.id, row.seq).Scan(&whole, &stored); err != nil {
+		 where r.kind = 'issue' and r.id = $1 and r.event_seq = $2`, row.id, row.seq).Scan(&whole); err != nil {
 		t.Fatalf("read %s/%d through the relation at its start, %s: %v", row.id, row.seq, row.startedAt, err)
 	}
-	if !whole || !stored {
-		t.Errorf("at %s the relation answers %s/%d with its whole vector as search: %t, and its stored vector as match_search: %t; want both",
-			row.startedAt, row.id, row.seq, whole, stored)
+	if !whole {
+		t.Errorf("at %s the relation answers %s/%d without its whole vector as search",
+			row.startedAt, row.id, row.seq)
 	}
 }
 

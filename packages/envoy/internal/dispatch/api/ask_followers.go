@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,8 +12,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -77,15 +80,56 @@ func (s *server) listAskFollowers(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if viewerHidesRows(r.Context()) {
+	if viewer := projectionViewer(r.Context()); !viewerSeesEveryRow(viewer) {
 		ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, askID)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		followers = visibleApprovalFollowers(r.Context(), ask, followers)
+		if err := projectAskFollowers(r.Context(), s.deps.Store.Pool, viewer, []askFollowerList{{ask: ask, followers: &followers}}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	WriteJSON(w, http.StatusOK, askFollowersRead{Followers: followers})
+}
+
+type askFollowerList struct {
+	ask       model.Ask
+	followers *[]model.AskFollower
+}
+
+func projectAskFollowers(ctx context.Context, q store.Queryer, viewer model.Viewer, lists []askFollowerList) error {
+	var sessions []string
+	for _, list := range lists {
+		for _, follower := range *list.followers {
+			sessions = append(sessions, follower.SessionID)
+		}
+	}
+	seen, err := visibleSessions(asof.WithoutCut(ctx), q, sessions, viewer)
+	if err != nil {
+		return err
+	}
+	for _, list := range lists {
+		*list.followers = visibleFollowers(viewer, list.ask, *list.followers, seen)
+	}
+	return nil
+}
+
+func visibleFollowers(viewer model.Viewer, ask model.Ask, followers []model.AskFollower, seen map[string]bool) []model.AskFollower {
+	if viewerSeesEveryRow(viewer) {
+		return followers
+	}
+	source := approvalAskSource(ask)
+	sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
+	hidden := func(follower model.AskFollower) bool {
+		return ask.Kind == "approval" && hiddenApprovalFollower(follower, source, sees) ||
+			!seen[follower.SessionID]
+	}
+	if !slices.ContainsFunc(followers, hidden) {
+		return followers
+	}
+	return slices.DeleteFunc(slices.Clone(followers), hidden)
 }
 
 func (s *server) followAsk(w http.ResponseWriter, r *http.Request) {
@@ -106,7 +150,20 @@ func (s *server) changeAskFollower(w http.ResponseWriter, r *http.Request, follo
 	if !ok {
 		return
 	}
-	actor, ok := s.followerActor(w, r, sessionID)
+	if follow || viewerHidesRows(r.Context()) {
+		if _, err := s.loadAskOwner(r.Context(), s.deps.Store.Pool, askID); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	caller, ok := s.readFollowerCaller(w, r)
+	if !ok {
+		return
+	}
+	if !s.requireFollowerSession(w, r, caller, sessionID, follow, askNotFollowed) {
+		return
+	}
+	actor, ok := s.askFollowerActor(w, r, caller, sessionID)
 	if !ok {
 		return
 	}
@@ -131,19 +188,43 @@ func followerPathSession(w http.ResponseWriter, r *http.Request, follow bool) (s
 	return sessionID, true
 }
 
-func (s *server) askFollowerActor(
-	w http.ResponseWriter, r *http.Request, actor model.Actor, person bool, sessionID string, named *model.Actor,
-) (model.Actor, bool) {
-	asTheSession, sessionErr := s.bearerSessionActor(r, actor, named)
+const askNotFollowed = "session does not follow this ask"
+
+const followerAddScope = "The caller names a session that they can see: one that GET /agents lists for them, or one that " +
+	"has used Dispatch and that they may see. Every other id answers 400 FOLLOWER_INPUT in one fixed text, with no change, " +
+	"whether it is hidden or unknown and whether or not it already follows. While the Envoy listener does not answer, an " +
+	"id that only its session list could show answers 503 ENVOY_UNAVAILABLE or ENVOY_REFILLING. A session follows itself: " +
+	"always where the credential proves it, and where only the request's actor names it, unless Dispatch holds that " +
+	"session and the caller cannot see it, which answers the same 400. An id that Dispatch has never seen is then a new " +
+	"agent and is taken."
+
+const followerRemoveScope = "A session the caller cannot see answers 404 FOLLOWER_NOT_FOUND and stays following, also " +
+	"where only the request's actor names it. A credential's proven session always unfollows itself."
+
+type followerCaller struct {
+	actor         model.Actor
+	human, person bool
+	named         *model.Actor
+}
+
+func (caller followerCaller) names(sessionID string) bool {
+	return caller.named != nil && caller.named.Kind == "session" && caller.named.ID == sessionID
+}
+
+func (s *server) askFollowerActor(w http.ResponseWriter, r *http.Request, caller followerCaller, sessionID string) (model.Actor, bool) {
+	if caller.human {
+		return caller.actor, true
+	}
+	asTheSession, sessionErr := s.bearerSessionActor(r, caller.actor, caller.named)
 	switch {
 	case sessionErr == nil && asTheSession.ID == sessionID:
 		return asTheSession, true
-	case person:
+	case caller.person:
 		acting, ok := s.actingPerson(w, r)
 		if !ok {
 			return model.Actor{}, false
 		}
-		return s.actSessionFromBody(w, r, acting, named)
+		return s.actSessionFromBody(w, r, acting, caller.named)
 	default:
 		if sessionErr != nil {
 			s.writeHandlerError(w, r, sessionErr)
@@ -198,7 +279,7 @@ func (s *server) writeAskFollower(
 	}
 	if !changed {
 		if !follow {
-			writeError(w, r, apicode.FollowerNotFound, "session does not follow this ask")
+			writeError(w, r, apicode.FollowerNotFound, askNotFollowed)
 			return false
 		}
 		if !s.readFollowerBack(w, r, tx, readBack) {
@@ -249,25 +330,71 @@ func (s *server) readFollowerBack(w http.ResponseWriter, r *http.Request, tx que
 	return true
 }
 
-func (s *server) followerActor(w http.ResponseWriter, r *http.Request, sessionID string) (model.Actor, bool) {
+func (s *server) requireFollowerSession(
+	w http.ResponseWriter, r *http.Request, caller followerCaller, sessionID string, follow bool, missing string,
+) bool {
+	seen, err := s.seesFollower(r.Context(), caller, sessionID, follow)
+	if err != nil {
+		s.writeEnvoyError(w, r, err)
+		return false
+	}
+	if !seen {
+		if follow {
+			writeError(w, r, apicode.FollowerInput, "this id cannot be added")
+		} else {
+			writeError(w, r, apicode.FollowerNotFound, missing)
+		}
+	}
+	return seen
+}
+
+func (s *server) seesFollower(ctx context.Context, caller followerCaller, sessionID string, follow bool) (bool, error) {
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return false, err
+	}
+	itself := caller.names(sessionID)
+	switch {
+	case viewer.Session != "" && viewer.Session == sessionID:
+		return true, nil
+	case !itself && !caller.human && !caller.person:
+		// askFollowerActor refuses this caller every session but its own, so nothing here depends on the id.
+		return true, nil
+	case follow && !itself:
+		seen, err := s.seenSessions(ctx, []string{sessionID})
+		return seen[sessionID], err
+	}
+	ctx = asof.WithoutCut(ctx)
+	// Row security can hide an unplaced session from its own person, and a follower whose session has ended can have
+	// no stored row. The session list's rule shows both.
+	seen, err := s.projectVisibleSessions(ctx, []string{sessionID}, viewer)
+	if err != nil || seen[sessionID] || !follow {
+		return seen[sessionID], err
+	}
+	stored, err := s.sessionIsStored(ctx, sessionID)
+	return err == nil && !stored, err
+}
+
+func (s *server) readFollowerCaller(w http.ResponseWriter, r *http.Request) (followerCaller, bool) {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
-		return model.Actor{}, false
+		return followerCaller{}, false
 	}
-	actor = actor.Recorded()
+	caller := followerCaller{actor: actor.Recorded(), human: human}
 	if human {
-		return actor, true
+		return caller, true
 	}
 	var input actorInput
-	person := s.callerHoldsScope(r, model.ScopePerson)
-	if person {
+	caller.person = s.callerHoldsScope(r, model.ScopePerson)
+	if caller.person {
 		if !s.decodeOptionalJSON(w, r, &input) {
-			return model.Actor{}, false
+			return followerCaller{}, false
 		}
 	} else if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Actor{}, false
+		return followerCaller{}, false
 	}
-	return s.askFollowerActor(w, r, actor, person, sessionID, input.Actor)
+	caller.named = input.Actor
+	return caller, true
 }

@@ -1269,9 +1269,7 @@ func TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling(t *testing.T) {
 	embedWindowsAs(t, database, embedder, "document_block", document.ID, angledVector(0.9, 6))
 	processAllPending(t, database, embedder)
 
-	if _, err := database.Pool.Exec(context.Background(), "update embeddings set project_key = null"); err != nil {
-		t.Fatalf("unlabel the stored rows: %v", err)
-	}
+	unlabelEmbeddings(t, database, "")
 	if labelled := countRows(t, database, "select count(*) from embeddings where project_key is not null"); labelled != 0 {
 		t.Fatalf("%d embeddings rows are still labelled, so this is not the database a fill has yet to reach", labelled)
 	}
@@ -1334,9 +1332,7 @@ func unlabelledFillWindowLoggingTo(t *testing.T, project string, logger *slog.Lo
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "A message to find."}, "alice")
 	embedWindowsAs(t, database, embedder, "message_block", "message/"+message.ID, angledVector(0.9, 3))
 	processAllPending(t, database, embedder)
-	if _, err := database.Pool.Exec(context.Background(), "update embeddings set project_key = null"); err != nil {
-		t.Fatalf("unlabel the stored rows: %v", err)
-	}
+	unlabelEmbeddings(t, database, "")
 	if labelled := countRows(t, database, "select count(*) from embeddings where project_key is not null"); labelled != 0 {
 		t.Fatalf("%d embeddings rows are still labelled, so this is not the database a fill has yet to reach", labelled)
 	}

@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func (h *deliveryHub) work(g *hubGeneration) {
@@ -27,6 +26,8 @@ func (h *deliveryHub) work(g *hubGeneration) {
 		}
 	}()
 	for {
+		accessEpoch := h.server.socketAccess.Epoch()
+		renewed := h.refreshSocketReaders(g, accessEpoch)
 		for h.runDue(g) {
 		}
 		now := h.clock.Now()
@@ -34,6 +35,9 @@ func (h *deliveryHub) work(g *hubGeneration) {
 		h.judgeLocked(g, now)
 		next, ok := h.nextWakeLocked(g, now)
 		h.mu.Unlock()
+		if retry := now.Add(deliveryLiveRetry); !renewed && (!ok || retry.Before(next)) {
+			next, ok = retry, true
+		}
 		if timer != nil {
 			timer.Stop()
 			timer = nil
@@ -44,6 +48,7 @@ func (h *deliveryHub) work(g *hubGeneration) {
 		select {
 		case <-g.ctx.Done():
 			return
+		case <-accessEpoch:
 		case <-g.wakeWork:
 		}
 	}
@@ -227,18 +232,6 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	classes := spec.classes()
 	var read deliveryViewRead
 	started := time.Now()
-	if spec.reader != nil {
-		if current := h.server.socketAccess.Epoch(); spec.readerEpoch != current {
-			reader := *spec.reader
-			viewer, err := h.server.viewerOf(ctx, reader)
-			if err != nil {
-				return read, err
-			}
-			reader.Viewer = &viewer
-			spec.reader, spec.readerEpoch = &reader, current
-		}
-		ctx = model.WithSocketReader(ctx, *spec.reader)
-	}
 	head, err := delivery.ChangesHead(ctx, pool)
 	read.times.read = time.Since(started)
 	if err != nil {
@@ -248,7 +241,6 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	h.note(deliveryHubNote{what: "recompute position", view: spec.key, through: read.seq})
 	h.mu.Lock()
 	view.readingSeq, view.reading = read.seq, true
-	view.spec.reader, view.spec.readerEpoch = spec.reader, spec.readerEpoch
 	if g.epoch == epoch {
 		view.dirty, view.immediate = false, false
 		read.marks, view.marks = view.marks, nil
@@ -267,6 +259,9 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	}
 	now := h.clock.Now()
 	started = time.Now()
+	if ctx, err = h.readerContext(ctx, spec); err != nil {
+		return read, err
+	}
 	body, err := classes.read(h, ctx, spec, now, &read)
 	read.times.read += time.Since(started) - read.times.compute
 	if err != nil {
@@ -495,6 +490,11 @@ func (h *deliveryHub) sendCheckedLocked(g *hubGeneration, view *deliveryView, ch
 }
 
 func (h *deliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
+	// A view can be shared by readers whom the access change that ended this epoch tells apart.
+	if epochEnded(sub.readerEpoch) {
+		signal(g.wakeWork)
+		return false
+	}
 	sent := h.answerBodyLocked(sub)
 	if sub.needsVerdict {
 		sub.needsVerdict = false

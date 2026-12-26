@@ -1757,6 +1757,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// A scoped credential's missing-target answer belongs to the project check; other
 		// callers must be refused before the decoder reads a hidden path's body.
 		handler = s.holdToSight(route, handler)
+		handler = s.withinConversationUpload(route, handler)
 		handler = s.withinSessionScope(route, handler)
 		// Outermost of the three, so a machine's credential that names a service and no person,
 		// and that no job entry and no personless account entry minted, is told it may make no
@@ -1824,7 +1825,10 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// checks and the Idempotency-Key, none of which it reaches, so it claims no key. It is inside
 	// the drain, as the scope gate is, so a client that asked to be told to continue is handled as
 	// for every other early answer.
-	handler = s.refuseLimitedToken(route.Method+" "+route.Pattern, route, s.viewRequest(handler))
+	if route.Auth != authPublic {
+		handler = s.viewRequest(s.hideSessionActors(handler))
+	}
+	handler = s.refuseLimitedToken(route.Method+" "+route.Pattern, route, handler)
 	// One place for the whole table: every answer says its body depends on Dispatch-Trees
 	// (varyOnDisplayTrees), so no cache between a browser and Dispatch hands a reader with
 	// trees an answer written for a reader without them. It is outside the scope gate and the

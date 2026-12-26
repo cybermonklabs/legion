@@ -358,7 +358,7 @@ func settleOwedBy(t *testing.T, database *store.Store, settler *checkStatesSettl
 			t.Errorf("20 passes of the settler left %d marks due", dueCheckStateMarks(t, database))
 			break
 		}
-		settler.pass(ctx)
+		settler.pass(store.WithSystemWork(ctx))
 	}
 	return checkStateEventsAfter(t, database, after)
 }

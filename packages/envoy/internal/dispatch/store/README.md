@@ -177,8 +177,18 @@ The vacuum after a baseline sets `statement_timeout`, and `transaction_timeout` 
 The [operating-limits reference](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) owns registered values; [`pgmigrate/lock.go`](../../pgmigrate/lock.go) owns other bounds, including `MigrationStatementTimeout`.
 
 The runner takes the exclusive locks for `20261223223505_document_block_position` on `document_blocks` and `20261225194950_issue_row_security` on `issues` with `NOWAIT`.
+It does the same for each table-specific `content_columns_*` and `content_policy_*` migration named by `contentRowSecurityLockTable`.
 If a transaction holds the table, the attempt rolls back without queuing an exclusive lock and retries within the migration budget.
-The recorded SQL and schema stay unchanged.
+The content files set a 500 ms lock timeout for later statements in the attempt.
+The recorded SQL and schema of the two earlier migrations stay unchanged.
+
+Content protection columns are nullable, have no default and precede every stamper that can read them.
+Before the stampers are installed, earlier builds write their original columns and existing authorization still applies.
+The stampers and propagators are installed together after every parent has its new columns, before any content policy is enabled.
+Each policy file adds restrictions without forcing row security on the owner, and retains the compatibility policy for non-request logins.
+Named operator grants follow the policies.
+An image rollback leaves the additive columns and triggers in place.
+`TestContentMigrationBoundariesKeepOlderWritesAndNeverBroadenReads` writes and reads `comments` and `messages` after each of these files, and `TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation` refuses an exclusive lock on a held table beside any other existing relation.
 
 The Dispatch server starts serving before building the optional indexes that `deferredIndexVersion` names.
 Until each is valid, the reads it serves use a narrower index or scan their table.
@@ -314,10 +324,28 @@ Each names an `OwnerRule`, whose comment gives the reason, and a rule that the r
 An instrumented read decorator implements `OwnerReadProvider`, delegating to its underlying reader while preserving its counters, bounds and error injection around the authorized reader.
 The answer of the request names nothing of a hidden row that it reached this way.
 
+**`permission denied for table`: a request named a table that only the server's own work uses.**
+Where a table's policy admits `dispatch_app` to no row, that role also holds no `SELECT`, `INSERT`, `UPDATE` or `DELETE` on it.
+So a request's statement that names the table fails with SQLSTATE `42501`, where the policy alone would find no row and report nothing.
+Run the server's own work on the system pool.
+Where a request needs such a row, read or write it under an `OwnerRule` that the route declares, or through an owner-run function that answers only what the caller may know.
+`public.dispatch_priority_fills_done()` is one such owner-run function: it answers only the four Boolean completion flags for `priority_members_fill`, `priority_members_fields_fill`, `priority_members_order_fill` and `issue_resolved_fill` to `dispatch_app`, without exposing cursors or direct table privileges.
+A trigger that a request's write fires needs its owner's rights to use such a table.
+Never grant the right back: a request must not read the server's own work, and the policy would hide every row again without an error.
+A migration that makes such a table writes the policy and the revoke together.
+
 **A view reads as its caller, and an owner-run function is closed to `PUBLIC`.**
 A view without `security_invoker` reads its tables as its owner, past every policy, so each view sets it, also one that a later migration replaces.
 A `security definer` function reads past every policy too, and Postgres lets `PUBLIC` run each new function.
 So a migration that makes one revokes `EXECUTE` from `PUBLIC`, grants it only where required (`dispatch_app`), and pins `search_path` to `pg_catalog, public, pg_temp`.
+
+**A request finds `events` by what they hold through an owner-run function.**
+The operators that read inside an event's `payload`, `actor` or `published_destinations` are not leakproof, so the policy keeps a request's own condition on them out of the indexes of `events`.
+`RowSecurityEventKeySQL` renders one function for each of those indexes that a request needs, such as `dispatch_ask_event_keys` (migration `20261227102204_event_keys`), which gives only the ids of the events that the caller's policy admits.
+A reader names every item of its page or batch in one call, and reads `events` by the ids.
+A function reads `public.events`, which `asof.Bind` puts no shadow before, so a read at a cut still tests the time outside the call.
+A change of such an index's predicate changes its function too.
+`RowSecurityKeyLookupSQL` does the same for the expression indexes of other tables that a request searches, such as `dispatch_embedding_window_keys` (migration `20261227140000_content_key_lookups`).
 
 **Copied approvals retain the review's carried version.**
 Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `approval.approved.carries_version` from the one matching approved review.
@@ -434,6 +462,7 @@ A later redeploy of the revert runs the three down files in that order without t
 **The keyword table holds each past version of the searchable text.**
 Migration `20261120021308_search_text_versions` creates two tables, with no foreign key.
 `search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask, with the vector of that text.
+Each stored text version belongs to an issue or a project's document, so its `project_key` protects it.
 A new version is a new row, and a row is updated in three cases alone: the fill's re-read, after a fill of a lower rules version wrote (`textversions`' `rereadBatch`), writes again a post's row whose cut body that version read from another source than this build reads first, with its body, its `body_from` and its vector; the fill's spec vector pass narrows an issue version once a later version of the same issue has replaced it (below); and `envoy-dispatch keyword-versions-restore` writes a narrowed row whole again.
 `search_text_versions_fill` holds the one cursor row of the keyword fill (`internal/dispatch/textversions`): every event at or below its `event_id` has its rows.
 Its `rules` is the lowest rules version that wrote the rows up to the cursor; a batch of a higher version that finds a lower one stored reads again what that version passed over before it writes past the cursor, and only that re-read raises the column.
@@ -458,15 +487,15 @@ A version holds at the cut when it started at or before the cut, and no later ve
 So an item has at most one version at a time, and none before its first version started.
 The SQL writes the cut as a literal in UTC to the microsecond, from the time value and never from the text of a request.
 It names each table with the schema `public`, so a common table expression of the statement that joins it cannot replace them.
-Its columns, in this order, are a contract (`TestTheKeywordRelationAnswersTheContractColumns`): `kind`, `id`, `issue_key`, `project_key`, `event_id`, `event_seq`, `started_at`, `body`, `spec_artifact_id`, `spec_version`, `search`, `deleted_at` and `match_search`.
+Its columns, in this order, are a contract (`TestTheKeywordRelationAnswersTheContractColumns`): `kind`, `id`, `issue_key`, `project_key`, `event_id`, `event_seq`, `started_at`, `body`, `spec_artifact_id`, `spec_version`, `search` and `deleted_at`.
 `search` is each version's whole vector, which a reader ranks and rechecks a match on.
 For an issue row marked `'version'` by a mark that counts it is `ts_filter(search, '{a}') || setweight(av.search, 'C')`, the value the pass proved equal to the vector it replaced, or the stored vector where no `av.search` is found; for every other row it is the stored vector.
 The relation reads the cursor row's token once in each statement.
 `deleted_at` is the post's own delete mark as the post stands now, `comments.deleted_at` or `messages.deleted_at`, on every version of a deleted comment or message at every cut, and null on every other version, so a reader leaves out or marks every version of a deleted post.
 So a search at a cut hides a post deleted after the cut as soon as its delete commits, before the fill reads the delete.
-`match_search` is the vector the row stores, which the GIN index `search_text_versions_search` holds, so a reader that matches through the index names `match_search`.
+The GIN index `search_text_versions_search` holds the stored vector.
 A stored vector holds the same lexemes as its whole vector, so it answers a query's words alone, the query's querytree with each phrase operator made `&` (lexemes, `&` and `|`), as the whole vector does.
-So a search at a past time matches `match_search` through the index by the query's words alone (`searchAsOfQueryWords` in `../api/search_as_of.go`) and keeps and ranks the rows whose `search` matches the query, unless its querytree is T, which it tests on `search` with no index read.
+So a search at a past time matches the stored vector through the index by the query's words alone (`searchAsOfQueryWords` in `../api/search_as_of.go`), inside `dispatch_text_version_search_keys`, and keeps and ranks the rows whose `search` matches the query, unless its querytree is T, which it tests on `search` with no index read.
 The relation reads the mark and `av.search` each by a unique key in its select list, as it reads `deleted_at`, so a statement that never reads `search` reads neither.
 A change of a stored `artifact_versions.search` changes the `search` of each `'version'` row that names it, whether it is an update of the version's `markdown`, which the trigger `artifact_versions_search` follows, or a write of the vector past that trigger, and each first sweep of the pass logs at ERROR the marked rows whose spec vector is gone or changed size since it compared them.
 
@@ -750,6 +779,61 @@ It takes about as long as building every search index (above) plus the copy.
 Stopped mid-way, it leaves the table's rows and indexes as they were, but its trigger stays on `search_items` and copies every write into its log table until it is cleared; a later run that finds it says so (`the table "search_items" already has a trigger called repack_trigger`).
 `drop extension pg_repack cascade` then `create extension pg_repack` clears it; dropping the trigger takes `ACCESS EXCLUSIVE` on `search_items`, so run it under `set lock_timeout = '1s'` and try again until it goes through, rather than queue every search behind it.
 After it, the scores of multi-word queries on the bm25 indexes equal the scores from text, and the indexes stay so until the next build over a heap with such chains.
+
+## Key fill
+
+One background job of the server (`api.RunKeyFill`) fills the keys of rows stored before their table had key columns.
+The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md#filling-the-keys-of-stored-rows) describes its batches and the progress that `key_fills` holds.
+
+`key_fill_control` holds one row, whose `paused` says whether that job may run.
+Its migration makes the row: paused on a database where `projects`, `issues`, `events` or `agent_sessions` holds a row, and not paused on a new one.
+No server writes the row afterwards, so a restart or a later release keeps what the operator chose.
+The job reads `paused` before each batch, so a pause takes effect at the next batch.
+While the fill is paused, the job fills no row and reads the row again every five minutes, plus up to 10%; each process that runs it logs `dispatch: the key fill is paused` once for each pause.
+`store.KeyFillsDone` answers false while the fill is paused, even where every table has its `done_at`.
+If the row is missing, the job logs an error and stops until the process restarts, and `store.KeyFillsDone` answers false.
+The pause and the pace belong to the job alone: a direct call of `Store.FillKeys` reads neither.
+
+Session tuple marks are separate from that pause.
+A mark keeps `made_at`, the start of the transaction that first made it, across a repeated session change and every committed step.
+`api.RunSessionTuples` starts independently of the finite embedding and key fills, and checks `session_tuple_marks` every second for the process's lifetime.
+It drains marks while the key fill is paused and after all fills end.
+With no private project, no latest privacy preparation in `preparing` or `committed`, and no limited member, each step uses the key fill's duty and WAL pace.
+Otherwise it drains without the pace.
+`KeyFillsDone` also answers false while any mark exists.
+
+A session change counts up to 201 naming tuples under its row lock, then makes or resets its mark before it touches other tables, including its node.
+Up to 200 tuples are stamped in that commit when no mark exists; a session's node leaves those tuples to the session once the session has a row.
+Before the tuple fill starts, an existing unfilled session's first keys may pass over tuples, but a session-row insert never does.
+`StepSessionTuples` locks the mark and advances a committed cursor over `graph_tuples_as_of_in`, then `graph_tuples_as_of_out` excluding values.
+Both lists order by `kind, at desc, seq desc` after their fixed session address.
+The step updates by `seq`, waits for concurrent tuple versions, and sets the fill's lock and transaction timeouts so it gives way before a deadlock check.
+The request-side loop is owned by the session-use path; `SessionTuplesMarkedSQL` is an owner-only primary-key question and is never cached in process memory.
+
+After each batch, one that failed included, the job sleeps under `DISPATCH_KEY_FILL_DUTY` (default `0.25`) and `DISPATCH_KEY_FILL_WAL_BYTES_PER_SECOND` (default `2097152` bytes).
+WAL is measured for the whole cluster, including other writers.
+The [meaning vector fill](#meaning-vectors) has a duty and a rate of its own, and neither fill knows of the other.
+So with both running at their defaults, they can spend up to half of the time in batches and average up to 4 MiB of WAL a second between them.
+Where their batches overlap, each also counts the other's WAL and sleeps longer, so both take longer to finish.
+Run one at a time where the database has little room.
+
+To run the fill on an existing database, as the tables' owner:
+
+1. Read `select paused from key_fill_control;` and check for orphaned excerpt rows whose document is gone:
+   `select count(*) from reference_excerpt_owed o where not exists (select 1 from artifacts a where a.id = o.artifact_id);` and
+   `select count(*) from reference_excerpt_freshness f where not exists (select 1 from artifacts a where a.id = f.artifact_id);`.
+   An orphaned row never receives keys and keeps the fill open; if either count is non-zero, run the orphan sweep in `refs/rebuild.go` before starting the fill.
+
+2. If the meaning vector fill is running, pause it with `update meaning_vectors_fill set paused = true;`, which also holds back each partition's first index build.
+
+3. Start the key fill with `update key_fill_control set paused = false;`.
+   Once the embeddings project-key fill that precedes this job is done, the first batch can start up to five and a half minutes later, when the job next reads the row.
+
+4. Watch the `dispatch: key fill` log, replication lag and free storage, and read `select table_name, next_block, filled, done_at from key_fills order by table_name;`.
+   To pause the fill, run `update key_fill_control set paused = true;`.
+   Set `paused = false` to go on from the last committed batch.
+
+5. Once every table has its `done_at`, set `paused = false` on `meaning_vectors_fill` if step 2 paused it.
 
 ## Meaning vectors
 

@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "List an artifact's versions: no markdown; token is a file's or a picture's version token, which an upload replacing that version names as its precondition, and a document's version carries none. sort=number (the default, oldest first) or -number. limit 1 to 200 (default 50) and offset. GET /api/v2/artifacts/{id}/versions/{number} reads one. 404 ARTIFACT_NOT_FOUND.",
+    "description": "List an artifact's versions: no markdown; token is a file's or a picture's version token, which an upload replacing that version names as its precondition, and a document's version carries none. sort=number (the default, oldest first) or -number. limit 1 to 200 (default 50) and offset. GET /api/v2/artifacts/{id}/versions/{number} reads one. A conversation file lists only the versions the caller may read, even when its newest version belongs to another writer. 404 ARTIFACT_NOT_FOUND.",
     "operationId": "getApiV2ArtifactsByIdVersions",
     "parameters": [
       {

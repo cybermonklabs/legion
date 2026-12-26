@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -326,14 +325,9 @@ func (s *server) openAsk(
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
-	if askedOf != nil && project != "" {
-		recipient, err := access.Resolve(r.Context(), tx, model.BrowserActor(*askedOf))
-		if err != nil {
+	if askedOf != nil {
+		if err := s.requireAskRecipientReadsProject(r.Context(), tx, *input.AskedOf, *askedOf, project); err != nil {
 			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
-		}
-		if !viewerReads(recipient, project) {
-			s.writeHandlerError(w, r, errorf(apicode.AssigneeNotAllowed, "%q cannot read this project", *askedOf))
 			return model.Ask{}, nil, nil, false
 		}
 	}
@@ -945,7 +939,10 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	response.Count = len(response.Asks)
-	openAsksAtTheCut(ctx, asks)
+	if err := s.openAsksAtTheCut(ctx, asks); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
 	for index := range asks {
 		reader.text(&asks[index].QuestionTree, asks[index].Question)
@@ -1161,7 +1158,10 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		Followers: followers,
 		askReach:  reaches[ask.ID],
 	}}
-	projectApprovalThread(r.Context(), ask, &read.askThread)
+	if err := s.projectAskThreads(r.Context(), projectionViewer(r.Context()), []model.Ask{ask}, []*askThread{&read.askThread}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	read.Ask.Ask = ask
 	read.Ask.shape(r.Context(), reader)
 	reader.resolve()
@@ -1209,7 +1209,8 @@ func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []st
 		with answer_events as materialized (
 			select e.id, e.payload, e.actor
 			from events e
-			where e.type = 'ask.answered' and e.payload->>'id' = any($1::text[])
+			where e.type = 'ask.answered'
+			  and e.id = any(array(select found.id from public.dispatch_ask_event_keys($1::text[]) found))
 		)
 		select distinct on (` + answerEventKey + `) ` + columns + `
 		from answer_events e

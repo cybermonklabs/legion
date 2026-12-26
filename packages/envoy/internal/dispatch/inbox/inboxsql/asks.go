@@ -23,11 +23,14 @@ const AskRowColumns = docs.AskColumns + `, ba.id::text, ba.slug, ba.is_primary,
 // AskRowFrom is a var, not a const, because its anchor join is built from store.CastableUUID: a
 // stored anchor resolves to the document its artifact_id casts to, whatever the spelling, and one
 // whose artifact_id casts to no uuid resolves to no document instead of failing the read with
-// SQLSTATE 22P02.
+// SQLSTATE 22P02. The block ask's document is built with the other two because at a cut its id comes
+// from an event's payload, and a policy keeps a join on such a value out of the artifacts' key.
 var AskRowFrom = `from asks a
-	left join artifacts ba on ba.id = a.block_artifact_id
-	left join artifacts aa on aa.id = ` + store.CastableUUID(`a.anchor->>'artifact_id'`) + `
-	left join artifacts pa on pa.id = (a.approval->>'artifact_id')::uuid`
+	cross join lateral (select a.block_artifact_id as block_id, ` + store.CastableUUID(`a.anchor->>'artifact_id'`) + ` as anchor_id,
+		(a.approval->>'artifact_id')::uuid as approval_id offset 0) ask_documents
+	left join artifacts ba on ba.id = ask_documents.block_id
+	left join artifacts aa on aa.id = ask_documents.anchor_id
+	left join artifacts pa on pa.id = ask_documents.approval_id`
 
 // NewestReply selects the newest comment in the thread of the ask aliased a: the one that
 // committed last, since a comment's created_at is when its insert ran (migration 0065) and every
@@ -86,7 +89,7 @@ end`
 //
 // The expression requires the ask as a, its issue as i and its project as p. Build those joins
 // from AskedOfPersonJoins: an issue-owned ask has no document row and a document-owned ask has no
-// issue row, so the project must be reached through coalesce(i.project_key, ar.project_key).
+// issue row, so the project must be reached through OwnerProjectJoin's nullable key choice.
 // A missing join fails only at run time.
 //
 // It compares with = rather than wrapping either column in lower(btrim(...)): asks.asked_of,
@@ -98,8 +101,8 @@ const AskedOfPersonExpression = `coalesce(a.asked_of, i.assignee, p.default_assi
 // OwnerProjectJoin attaches the projects row as p for a row already joined to its issue as i and
 // its document as ar. Both AskedOfPersonJoins and projectOfComment (api/project_scope.go) append
 // it so the join has one spelling across the module.
-const OwnerProjectJoin = `
-	left join projects p on p.key = coalesce(i.project_key, ar.project_key)`
+var OwnerProjectJoin = `
+	left join projects p on p.key = ` + store.FallbackKey("i.project_key", "ar.project_key")
 
 // AskOwnerProject is the project of the ask's joined issue i or its artifact ar: OwnerProjectJoin's
 // key, cut from the join rather than spelled again, so the join keeps its one spelling.
@@ -122,7 +125,7 @@ var askOwnerProjectByLookup = replacedOnce(AskOwnerProject, "ar.project_key",
 // Each is an outer join: an issue-owned ask has no document row and a document-owned ask has no
 // issue row. The asks_one_owner constraint guarantees exactly one owner, but a conversation
 // artifact may have no project. The leading newline lets callers append the fragment to `from <table> a`.
-const AskedOfPersonJoins = `
+var AskedOfPersonJoins = `
 	left join issues i on i.key = a.issue_key
 	left join artifacts ar on ar.id = a.artifact_id` + OwnerProjectJoin
 

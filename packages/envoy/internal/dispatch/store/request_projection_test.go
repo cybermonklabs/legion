@@ -203,18 +203,25 @@ func TestRequestEventsKeepAHiddenSessionTitle(t *testing.T) {
 	t.Parallel()
 	system, request, viewer := openRequestProjectionStore(t)
 	ctx := context.Background()
-	execFixture(t, ctx, system, "give the title its stored project", `alter table session_titles add column project_key text`)
-	execFixture(t, ctx, system, "seed a title hidden from its next writer", `insert into session_titles (session_id, title, titled_at, project_key)
-		values ('hidden-title-session', 'Hidden title', '2026-12-25 11:00:00+00', 'PRIV')`)
-	holdProjectionRows(t, system, "session_titles", "project_key")
+	execFixture(t, ctx, system, "seed a title hidden from its next writer", `insert into session_titles (session_id, title, titled_at, writer_actor)
+		values ('hidden-title-session', 'Hidden title', '2026-12-25 11:00:00+00', '{"kind":"user","id":"alice","project":"PRIV"}')`)
 	requireProjectionKeys(t, viewer, request, `select coalesce(array_agg(session_id order by session_id), '{}') from session_titles`, nil)
 	var key string
 	if err := request.QueryRow(viewer, `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-		values ('PUB-1', 1, 'comment.created', $1::jsonb, '{}', false, '2026-12-25 12:00:00+00') returning issue_key`,
-		sessionActor("hidden-title-session", "Updated title")).Scan(&key); err != nil || key != "PUB-1" {
-		t.Fatalf("append the visible issue's titled event: key=%q, %v", key, err)
+		values ('PUB-1', 1, 'comment.created', $1::jsonb, '{}', false, '2026-12-25 10:00:00+00') returning issue_key`,
+		sessionActor("hidden-title-session", "Earlier title")).Scan(&key); err != nil || key != "PUB-1" {
+		t.Fatalf("append the visible issue's earlier titled event: key=%q, %v", key, err)
 	}
 	var title string
+	if err := system.Pool.QueryRow(ctx, `select title from session_titles where session_id = 'hidden-title-session'`).Scan(&title); err != nil || title != "Hidden title" {
+		t.Fatalf("the owner's stored title after earlier event = %q, %v; want Hidden title", title, err)
+	}
+	requireProjectionKeys(t, viewer, request, `select coalesce(array_agg(session_id order by session_id), '{}') from session_titles`, nil)
+	if err := request.QueryRow(viewer, `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		values ('PUB-1', 2, 'comment.created', $1::jsonb, '{}', false, '2026-12-25 12:00:00+00') returning issue_key`,
+		sessionActor("hidden-title-session", "Updated title")).Scan(&key); err != nil || key != "PUB-1" {
+		t.Fatalf("append the visible issue's newer titled event: key=%q, %v", key, err)
+	}
 	if err := system.Pool.QueryRow(ctx, `select title from session_titles where session_id = 'hidden-title-session'`).Scan(&title); err != nil || title != "Updated title" {
 		t.Fatalf("the owner's stored title = %q, %v; want Updated title", title, err)
 	}
@@ -222,7 +229,7 @@ func TestRequestEventsKeepAHiddenSessionTitle(t *testing.T) {
 		values ('PRIV-1', 1, 'comment.created', '{"kind":"user","id":"alice"}', '{}', false)`); !refusedByPolicy(err) {
 		t.Fatalf("an event on the hidden issue answered %v, want SQLSTATE 42501", err)
 	}
-	requireProjectionKeys(t, viewer, request, `select coalesce(array_agg(session_id order by session_id), '{}') from session_titles`, nil)
+	requireProjectionKeys(t, viewer, request, `select coalesce(array_agg(session_id order by session_id), '{}') from session_titles`, []string{"hidden-title-session"})
 	requireProjectionKeys(t, viewer, request, `select coalesce(array_agg(distinct issue_key order by issue_key), '{}') from events`, []string{"PUB-1"})
 }
 

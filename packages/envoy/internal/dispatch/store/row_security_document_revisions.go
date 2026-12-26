@@ -67,7 +67,6 @@ begin
   end if;
 end $$;
 revoke all on public.question_document_removals from public, dispatch_app;
-grant select on public.question_document_removals to dispatch_app;
 alter table public.question_document_removals enable row level security;
 create policy dispatch_row_security on public.question_document_removals to dispatch_app using (false) with check (false);
 create policy dispatch_other_roles on public.question_document_removals using (not (select public.dispatch_request_role()));

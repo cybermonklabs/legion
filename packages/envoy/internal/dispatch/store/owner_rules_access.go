@@ -12,6 +12,11 @@ const OwnerManagesProjectAccess OwnerRule = "manage a project's access as its ow
 // A hidden project must still refuse a record whose filters or omitted projects require it.
 const OwnerReadsSearchRecords OwnerRule = "judge search records against every project"
 
+// OwnerReadsSearchCandidates ranks the keyword candidates of a search. pg_textsearch scores a text only for a role that
+// may read the column its index covers, and no request may read search_items. Each candidate comes from a function that
+// applies the caller's policy, and the statement answers no score and no weight of a word.
+const OwnerReadsSearchCandidates OwnerRule = "rank the keyword candidates that a search's caller may read"
+
 // OwnerAnswersProjectMembership reads the membership answer for a verified access account.
 // The broker must learn whether a person sees a private project that the account itself cannot see.
 const OwnerAnswersProjectMembership OwnerRule = "answer a private project's membership for the broker"

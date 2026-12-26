@@ -452,35 +452,65 @@ func TestAStandInIsAlwaysMade(t *testing.T) {
 	}
 }
 
-func TestApprovalFollowerProvenanceStaysWithStandInRecipients(t *testing.T) {
+func TestApprovalReplyBusFrameOmitsApprovalFollowers(t *testing.T) {
 	t.Parallel()
-	followers := map[string]model.Actor{
-		"private-renewer": {Kind: "session", ID: "private-renewer", Project: new("PRIV"), Owner: new(strings.Repeat("owner", 80))},
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	const (
+		askID    = "7f3c9a2e-1b4d-4e8f-9a6c-2d5e8b1f4a70"
+		docID    = "7f3c9a2e-1b4d-4e8f-9a6c-2d5e8b1f4a71"
+		author   = "01a1e182-0be0-7786-b3f7-a997f855c04b"
+		follower = "01a1e182-0be0-7786-b3f7-a997f855c04c"
+	)
+	approval := `{"artifact_id":"` + docID + `","name":"spec.md","version":1,"requested_version":1,"documents":[{"artifact_id":"` + docID + `","name":"spec.md","version":1,"requested_version":1}]}`
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into asks (id, issue_key, kind, question, author, approval)
+		values ($1, 'T-1', 'approval', 'Approve this spec?', jsonb_build_object('kind', 'session', 'id', $2::text), $3::jsonb)
+	`, askID, author, approval); err != nil {
+		t.Fatalf("seed approval ask: %v", err)
 	}
-	event := model.Event{ID: 17, Type: "comment.created", Project: "PUB", Payload: map[string]any{
-		"id":                 "comment",
-		"ask_id":             "approval",
-		"body":               strings.Repeat("body", 100),
-		"ask_sessions":       []string{"private-renewer"},
-		"approval_followers": followers,
-	}}
-	encoded, err := json.Marshal(event)
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into ask_followers (ask_id, session_id) values ($1, $2)
+	`, askID, follower); err != nil {
+		t.Fatalf("seed approval follower: %v", err)
+	}
+	event := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.CommentEventPayload{
+			Comment: model.Comment{
+				ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Looks good.",
+				Author: model.Actor{Kind: "user", ID: "alice"}, AskID: new(askID),
+			},
+			AskSessions: []string{author, follower},
+		},
+	})
+	publisher := &refusingPublisher{attempts: map[string]int{}}
+	deps := withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker})
+	holding(t, deps).scan(context.Background(), unfenced{})
+
+	encoded, err := json.Marshal(event.Payload)
 	if err != nil {
 		t.Fatal(err)
 	}
-	item := standInEnvelope(contracts.Envelope{EventID: "dispatch-17", Payload: string(encoded)})
-	var got struct {
-		Payload struct {
-			Followers map[string]model.Actor `json:"approval_followers"`
-			Sessions  []string               `json:"ask_sessions"`
-			Omitted   bool                   `json:"payload_omitted"`
-		} `json:"payload"`
-	}
-	if err := json.Unmarshal([]byte(item.Payload), &got); err != nil {
+	var stored map[string]any
+	if err := json.Unmarshal(encoded, &stored); err != nil {
 		t.Fatal(err)
 	}
-	if !got.Payload.Omitted || !slices.Equal(got.Payload.Sessions, []string{"private-renewer"}) ||
-		!reflect.DeepEqual(got.Payload.Followers, followers) {
-		t.Fatalf("stand-in separated recipient identities from their provenance: %s", item.Payload)
+	event.Payload = stored
+	want, err := json.Marshal(struct {
+		model.Event
+		Quiet bool `json:"quiet"`
+	}{Event: event})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const issueTopic = "notifications.dispatch.issue.T-1.comment.created"
+	published := slices.IndexFunc(publisher.items, func(item contracts.Envelope) bool { return item.Topic == issueTopic })
+	if published < 0 {
+		t.Fatalf("the outbox published %v, want %s among them", topicsOf(publisher.items), issueTopic)
+	}
+	if got := publisher.items[published].Payload; got != string(want) {
+		t.Errorf("the frame of a reply on an approval is\n%s\nwant the stored event alone\n%s", got, want)
 	}
 }

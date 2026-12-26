@@ -54,7 +54,7 @@ func (s *server) readAdmittedShortCardStream(ctx context.Context, request goingR
 			if err := store.AsOwnerIn(ctx, tx, store.OwnerReadsGoingReplayEvidence, func(owner store.Queryer) error {
 				return owner.QueryRow(ctx, `select coalesce(`+graphstore.RunEndingSQL("r.id")+`, 0)
 					from going_requests r where r.id = $1::uuid and `+
-					graphstore.AuthorCredentialIsSQL("r.author", "$2"), request.ID, refs.VisibilityArg(reader)).Scan(&terminal)
+					graphstore.RunAuthorIsSQL("r.author", "$2"), request.ID, refs.VisibilityArg(reader)).Scan(&terminal)
 			}); err != nil {
 				return err
 			}

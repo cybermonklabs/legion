@@ -91,6 +91,7 @@ func (refusal *artifactDeletedRefusal) Error() string {
 
 func (refusal *artifactDeletedRefusal) body(ctx context.Context, code string) artifactDeletedBody {
 	projected := artifactDeletedRefusal{artifact: visibleArtifactAttribution(ctx, refusal.artifact)}
+	noteActorProjects(ctx, *projected.artifact.DeletedBy)
 	return artifactDeletedBody{
 		Code: code, DeletedAt: *projected.artifact.DeletedAt, DeletedBy: projected.artifact.DeletedBy.Recorded(),
 		Error: projected.Error(),
@@ -168,6 +169,13 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, fmt.Errorf("clear the %s of the removed document: %w", clear.what, err))
 			return
 		}
+	}
+	if err := store.AsOwner(ctx, tx, store.OwnerMaintainsDocumentWork, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `delete from doc_compaction_owed where artifact_id = $1`, artifact.ID)
+		return err
+	}); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("clear the compaction owed of the removed document: %w", err))
+		return
 	}
 	if err := refs.ForgetDocument(ctx, tx, artifact.ID); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -359,11 +367,15 @@ func artifactRemovalClears(artifact model.Artifact) []artifactClear {
 		{what: "snapshots", statement: `delete from doc_snapshots where artifact_id = $1`, args: id},
 		{what: "checkpoints", statement: `delete from doc_checkpoints where artifact_id = $1`, args: id},
 		{what: "search rows", statement: `delete from document_search where artifact_id = $1`, args: id},
-		{what: "compaction owed", statement: `delete from doc_compaction_owed where artifact_id = $1`, args: id},
 		{what: "search terms owed", statement: `delete from search_term_queue where artifact_id = $1`, args: id},
 		{what: "inbox threads", statement: `delete from user_threads where artifact_id = $1`, args: id},
-		{what: "embedding windows", statement: `delete from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1::text`, args: id},
 		{what: "whole-text embedding", statement: `delete from embeddings where kind = 'document' and id = $1::text`, args: id},
+		{what: "embedding windows", statement: `with locked as materialized (
+			select e.kind, e.id from embeddings e
+			where e.kind = 'document_block'
+				and e.id = any(array(select held.id from public.dispatch_embedding_window_keys('document_block', array[$1::text]) held))
+			order by e.kind, e.id for update of e
+		) delete from embeddings e using locked where e.kind = locked.kind and e.id = locked.id`, args: id},
 		{what: "window state", statement: `delete from embedding_window_states where kind = 'document_block' and owner_key = $1::text`, args: id},
 	}
 }

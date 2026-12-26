@@ -623,7 +623,7 @@ func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 		ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(t.Context()))
 		defer cancel()
 		rig.settler.hooks.afterCompute = func(string) { cancel() }
-		rig.settler.pass(ctx)
+		rig.settler.pass(store.WithSystemWork(ctx))
 		rig.settler.hooks.afterCompute = nil
 		if events := checkStateEventsAfter(t, rig.database, after); len(events) != 0 {
 			t.Fatalf("a settle whose transaction failed published %v, want nothing", eventLines(events))

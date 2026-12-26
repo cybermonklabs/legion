@@ -39,6 +39,12 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 			handler(w, r)
 			return
 		}
+		if id := r.PathValue("id"); route.IDs != nil && route.IDs.Kind == "ask" && id != "" {
+			if _, addressed := postgresUUID(id); !addressed {
+				handler(w, r)
+				return
+			}
+		}
 		found, sees, err := seen(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r, viewer)
 		switch {
 		case err != nil:
@@ -52,7 +58,7 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 }
 
 func viewerSeesEveryRow(viewer model.Viewer) bool {
-	return viewer.All || viewer.Open && !viewer.AnyPrivate
+	return viewer.SeesEveryRow()
 }
 
 var (

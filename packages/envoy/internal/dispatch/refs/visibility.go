@@ -257,7 +257,9 @@ func storedKindSQL(kindExpr string) string {
 // one and by ref_key where it is written at, and the store holds it under the ref_key its
 // `dispatch://` address spells.
 func artifactStoreAddress(expr string) string {
-	return `(select store_artifact.ref_key from artifacts store_artifact where store_artifact.id::text = ` + expr + `)`
+	return `(select store_artifact.ref_key from (
+			select ` + store.CanonicalUUID(`store_address.id`) + ` as id from (select ` + expr + ` as id offset 0) store_address offset 0
+		) store_key join artifacts store_artifact on store_artifact.id = store_key.id)`
 }
 
 // VisibilityMarker opens every predicate the registry renders and names the kinds that

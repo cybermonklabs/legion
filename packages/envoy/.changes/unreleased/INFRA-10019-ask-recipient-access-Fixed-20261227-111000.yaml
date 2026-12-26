@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Refused `400 ASSIGNEE_NOT_ALLOWED` without writing whenever an ask is created or handed on (`POST /api/v{1,2}/{issues,artifacts}/.../asks`, `PUT /api/v1/asks/{id}/asked-of`, `PATCH /api/v2/asks/{id}`) to a person who cannot read its project. Limited members receive the same generic unavailable-assignee refusal as for unseen people, avoiding a project-access oracle.
+time: 2026-12-27T11:10:00Z
+custom:
+  Issue: INFRA-10019

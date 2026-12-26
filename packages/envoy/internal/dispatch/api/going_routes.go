@@ -272,7 +272,7 @@ func (s *server) goingSearchForRequest(origin searchorigin.Origin, project strin
 			for _, result := range found.Results {
 				protection.add(result.Protection)
 			}
-			if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, "going_requests", requestID, protection); err != nil {
+			if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, keepGoingRequestProtection, requestID, protection); err != nil {
 				return nil, err
 			}
 		}
@@ -291,7 +291,7 @@ func (s *server) goingNamed(requestID, project string, caller model.Actor) func(
 		if err != nil {
 			return nil, err
 		}
-		if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, "going_requests", requestID, protection); err != nil {
+		if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, keepGoingRequestProtection, requestID, protection); err != nil {
 			return nil, err
 		}
 		return hits, nil
@@ -320,7 +320,7 @@ func (s *server) goingBodies(requestID string, caller model.Actor) func(context.
 		if err != nil {
 			return nil, err
 		}
-		if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, "going_requests", requestID, protection); err != nil {
+		if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, keepGoingRequestProtection, requestID, protection); err != nil {
 			return nil, err
 		}
 		if err := s.recordGoingSources(ctx, requestID, hits, texts); err != nil {

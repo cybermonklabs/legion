@@ -161,6 +161,8 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q store.Queryer, root s
 	for _, each := range approvedVersions {
 		document := each.document
 		if each.stored == nil {
+			// heldTo never reads this refusal, so its document is noted even where the caller may not see it.
+			noteRefusalItem(ctx, refusalItem{Table: "artifacts", ID: document.id})
 			return approvedSpec{}, errorf(apicode.VersionNotFound, "%s has no version %d", document.name, document.version)
 		}
 		extracted, err := specform.ExtractStoredDocument(document.name, document.version, each.markdown, each.declared)
@@ -430,11 +432,11 @@ func termKeys(terms []specform.Term) map[string]bool {
 	return keys
 }
 
-func (j *specFormJudge) governingUnder(root string, approved approvedSpec) []requestTerm {
+func (j *specFormJudge) governingUnder(root string, approved approvedSpec) []specform.Term {
 	if governing, made := j.governing[root]; made {
 		return governing
 	}
-	named := map[string][]requestTerm{}
+	named := map[string][]specform.Term{}
 	var keys []string
 	for _, term := range j.defined[root] {
 		key := specform.TermKey(term.Name)
@@ -443,7 +445,7 @@ func (j *specFormJudge) governingUnder(root string, approved approvedSpec) []req
 		}
 		named[key] = append(named[key], term)
 	}
-	governing := []requestTerm{}
+	governing := []specform.Term{}
 	listed := make(map[string]bool, len(approved.definitions))
 	for _, definitions := range approved.definitions {
 		key := specform.TermKey(definitions[0].Term)
@@ -463,19 +465,19 @@ func (j *specFormJudge) governingUnder(root string, approved approvedSpec) []req
 	return governing
 }
 
-func firstGoverning(definitions []approvedTerm, named []requestTerm, skip map[string]bool) (requestTerm, bool) {
+func firstGoverning(definitions []approvedTerm, named []specform.Term, skip map[string]bool) (specform.Term, bool) {
 	for _, definition := range definitions {
 		if !skip[definition.artifactID] {
-			return requestTerm{artifactID: definition.artifactID, Term: specform.Term{
+			return specform.Term{
 				Name: definition.Term, Definition: definition.Definition, Where: listedWhere(definition.Document, definition.Version, definition.Issue),
-				Issue: definition.Issue,
-			}}, true
+				Issue: definition.Issue, Source: definition.artifactID,
+			}, true
 		}
-		if at := slices.IndexFunc(named, func(term requestTerm) bool { return term.artifactID == definition.artifactID }); at >= 0 {
+		if at := slices.IndexFunc(named, func(term specform.Term) bool { return term.Source == definition.artifactID }); at >= 0 {
 			return named[at], true
 		}
 	}
-	return requestTerm{}, false
+	return specform.Term{}, false
 }
 
 func (f SpecForm) lockSpecTermsOfMove(ctx context.Context, tx pgx.Tx, before, after *string) error {

@@ -101,7 +101,9 @@ type DispatchEventProjection string
 
 func ProjectableDispatchEvent(kind string) DispatchEventProjection {
 	if IsDispatchIssueEvent(kind) || isDispatchResultEvent(kind) || DispatchWorkflowActorScoped(kind) ||
-		DispatchApprovalAskEvent(kind) || strings.HasPrefix(kind, "comment.") || strings.HasPrefix(kind, "suggestion.") {
+		strings.HasPrefix(kind, "ask.") || strings.HasPrefix(kind, "artifact.") ||
+		strings.HasPrefix(kind, "comment.") || strings.HasPrefix(kind, "suggestion.") ||
+		strings.HasPrefix(kind, "message.") || kind == "references.published" {
 		return DispatchEventProjection(kind)
 	}
 	return ""
@@ -121,18 +123,36 @@ func (projection DispatchEventProjection) ActorScoped(payload map[string]json.Ra
 	return json.Unmarshal(payload["kind"], &kind) == nil && kind == "approval"
 }
 
-func (projection DispatchEventProjection) NeedsPayload() bool {
+func (projection DispatchEventProjection) NeedsPayload() bool { return projection.Needed() }
+
+func (projection DispatchEventProjection) namesDetails() bool {
 	return projection == dispatchPlanRecorded || dispatchArtifactAttributionEvent(string(projection)) ||
 		dispatchAskFollowerEvent(string(projection)) ||
 		projection.Needed() && !DispatchWorkflowActorScoped(string(projection))
 }
 
 // Apply returns a replacement only when the event has details outside the reader's projects.
-// It may change the decoded fields, not the stored JSON.
-func (projection DispatchEventProjection) Apply(payload map[string]json.RawMessage, source string, sees func(project string) bool, seesUnknownReplySource func() bool) (json.RawMessage, error) {
-	if !projection.NeedsPayload() {
+// It may change the decoded fields, not the stored JSON. An event of any kind has its
+// references_changed filtered; RedactDispatchActors hides the session actors that no kind's own
+// rule names.
+func (projection DispatchEventProjection) Apply(payload map[string]json.RawMessage, source string, sees func(project string) bool, seesUnknownReplySource func() bool, readsReference func(kind, id string) bool) (json.RawMessage, error) {
+	changed, err := redactEventReferences(payload, sees, seesUnknownReplySource, readsReference)
+	if err != nil {
+		return nil, err
+	}
+	if projection.namesDetails() {
+		projected, err := projection.applyPayload(payload, source, sees, seesUnknownReplySource)
+		if err != nil || projected != nil {
+			return projected, err
+		}
+	}
+	if !changed {
 		return nil, nil
 	}
+	return json.Marshal(payload)
+}
+
+func (projection DispatchEventProjection) applyPayload(payload map[string]json.RawMessage, source string, sees func(string) bool, seesUnknownReplySource func() bool) (json.RawMessage, error) {
 	if IsDispatchIssueEvent(string(projection)) {
 		return redactDispatchIssueEvent(string(projection), payload, sees)
 	}
@@ -153,7 +173,7 @@ func (projection DispatchEventProjection) Apply(payload map[string]json.RawMessa
 		if !projection.ActorScoped(payload) {
 			return nil, nil
 		}
-		changed := redactEventReferences(payload, sees)
+		changed := false
 		for _, field := range [...]string{"author", "edited_by"} {
 			hidden, err := dispatchArtifactActorHidden(payload[field], source, sees)
 			if err != nil {
@@ -288,7 +308,6 @@ func projectDispatchApprovalFollowers(payload map[string]json.RawMessage, source
 }
 
 func projectDispatchArtifactEvent(projection DispatchEventProjection, payload map[string]json.RawMessage, source string, sees func(string) bool) (json.RawMessage, error) {
-	referencesChanged := redactEventReferences(payload, sees)
 	if projection == "document.retired" {
 		var approval map[string]json.RawMessage
 		if raw := payload["superseded_approval"]; len(raw) != 0 {
@@ -300,7 +319,7 @@ func projectDispatchArtifactEvent(projection DispatchEventProjection, payload ma
 		if err != nil {
 			return nil, err
 		}
-		if !hidden && !referencesChanged {
+		if !hidden {
 			return nil, nil
 		}
 		if hidden {
@@ -317,7 +336,7 @@ func projectDispatchArtifactEvent(projection DispatchEventProjection, payload ma
 		if err != nil {
 			return nil, err
 		}
-		changed := referencesChanged
+		changed := false
 		if hidden {
 			payload["actor"] = json.RawMessage(`{"kind":"system","id":"` + DispatchHiddenWorkflowActorID + `"}`)
 			changed = true
@@ -337,9 +356,6 @@ func projectDispatchArtifactEvent(projection DispatchEventProjection, payload ma
 			return nil, err
 		}
 		if version == nil {
-			if referencesChanged {
-				return json.Marshal(payload)
-			}
 			return nil, nil
 		}
 		payload["version"] = version
@@ -404,7 +420,7 @@ func projectDispatchArtifactEvent(projection DispatchEventProjection, payload ma
 			versionsChanged = true
 		}
 	}
-	if !actorsChanged && !versionsChanged && !referencesChanged {
+	if !actorsChanged && !versionsChanged {
 		return nil, nil
 	}
 	if versionsChanged {
@@ -509,7 +525,6 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 	for _, field := range [...]string{"ancestors", "blocked_by", "needs"} {
 		changed = redactIssueEventList(payload, field, hiddenKey) || changed
 	}
-	changed = redactEventReferences(payload, sees) || changed
 	if raw := payload["cause"]; len(raw) != 0 {
 		var cause struct{ Issue string }
 		if json.Unmarshal(raw, &cause) == nil && hidden(cause.Issue) {
@@ -534,41 +549,43 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 	return json.Marshal(payload)
 }
 
-func redactEventReferences(payload map[string]json.RawMessage, sees func(string) bool) bool {
-	hidden := func(key string) bool {
-		project, ok := IssueProject(key)
-		return ok && !sees(project)
+func redactEventReferences(payload map[string]json.RawMessage, sees func(string) bool, seesUnknownSource func() bool, readsReference func(kind, id string) bool) (bool, error) {
+	raw := payload[referencesChanged]
+	if len(raw) == 0 {
+		return false, nil
 	}
-	return redactIssueEventList(payload, "references_changed", func(value json.RawMessage) bool {
-		var reference struct {
-			Kind     string `json:"kind"`
-			ID       string `json:"id"`
-			IssueKey string `json:"issue_key"`
-			Ref      string `json:"ref"`
-		}
-		if json.Unmarshal(value, &reference) != nil {
-			return false
-		}
-		if (reference.Kind == "issue" && hidden(reference.ID)) || hidden(reference.IssueKey) {
-			return true
-		}
-		address, dispatch := strings.CutPrefix(reference.Ref, "dispatch://")
-		if dispatch && hiddenDispatchAddress(address, sees) {
-			return true
-		}
-		return reference.Kind == "block" && hiddenDispatchAddress(reference.ID, sees)
-	})
-}
-
-func hiddenDispatchAddress(address string, sees func(string) bool) bool {
-	owner, path, found := strings.Cut(address, "/")
-	if !found {
-		return false
+	var values []json.RawMessage
+	if err := json.Unmarshal(raw, &values); err != nil {
+		return false, err
 	}
-	if project, ok := IssueProject(owner); ok {
-		return !sees(project)
+	kept := values[:0]
+	for _, value := range values {
+		var reference DispatchReference
+		if err := json.Unmarshal(value, &reference); err != nil {
+			return false, err
+		}
+		if reference.Kind == "" {
+			return false, fmt.Errorf("reference change has no kind")
+		}
+		if project := reference.NamedProject(); project != "" {
+			if !sees(project) {
+				continue
+			}
+		} else if readsReference != nil {
+			kind, id := reference.Item()
+			if !readsReference(kind, id) {
+				continue
+			}
+		} else if seesUnknownSource == nil || !seesUnknownSource() {
+			continue
+		}
+		kept = append(kept, value)
 	}
-	return strings.HasPrefix(path, "artifact/") && projectKey.MatchString(owner) && !sees(owner)
+	if len(kept) == len(values) {
+		return false, nil
+	}
+	payload[referencesChanged], _ = json.Marshal(kept)
+	return true, nil
 }
 
 func redactIssueEventList(payload map[string]json.RawMessage, field string, hidden func(json.RawMessage) bool) bool {

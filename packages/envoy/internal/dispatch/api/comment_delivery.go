@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -501,13 +500,14 @@ func (s *server) loadCommentCreatedEvent(ctx context.Context, q queryer, comment
 	ownerColumn, ownerID := commentEventOwner(comment)
 	var event model.Event
 	var actor, payload []byte
-	if err := q.QueryRow(ctx, eventColumns+`, `+asof.ApprovalFollowerActorsSQL("e")+eventFrom+`
-		where e.`+ownerColumn+` = $1 and e.type = 'comment.created' and e.payload ->> 'id' = $2
+	if err := q.QueryRow(ctx, eventColumns+eventFrom+`
+		where e.`+ownerColumn+` = $1
+		  and e.id = any(array(select found.id from public.dispatch_comment_created_event_keys(array[$2::text]) found))
 		order by e.seq desc
 		limit 1
 	`, ownerID, comment.ID).Scan(
 		&event.ID, &event.IssueKey, &event.ArtifactID, &event.Project, &event.Seq, &event.Type,
-		&actor, &event.Notify, &event.CreatedAt, &payload, &event.ApprovalFollowers,
+		&actor, &event.Notify, &event.CreatedAt, &payload,
 	); err != nil {
 		return model.Event{}, err
 	}
@@ -516,11 +516,6 @@ func (s *server) loadCommentCreatedEvent(ctx context.Context, q queryer, comment
 	}
 	if err := json.Unmarshal(payload, &event.Payload); err != nil {
 		return model.Event{}, fmt.Errorf("decode comment-created event payload: %w", err)
-	}
-	if len(event.ApprovalFollowers) != 0 {
-		if fields, ok := event.Payload.(map[string]any); ok {
-			fields["approval_followers"] = event.ApprovalFollowers
-		}
 	}
 	return event, nil
 }

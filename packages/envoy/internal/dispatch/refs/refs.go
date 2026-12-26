@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -364,7 +365,7 @@ func CountedChanges(ctx context.Context, q store.Queryer, changed []Target) (mod
 	}
 	issues := make(map[string]resolvedTarget, len(issueKeys))
 	for key := range issueKeys {
-		issues[key] = resolvedTarget{reference: &model.ChangedReference{Kind: "issue", ID: key}}
+		issues[key] = resolvedTarget{reference: &model.ChangedReference{Kind: "issue", ID: key, Project: referenceIssueProject(key)}}
 	}
 	asks, err := resolveAskTargets(ctx, q, lookups["ask"])
 	if err != nil {
@@ -413,7 +414,7 @@ func CountedChanges(ctx context.Context, q store.Queryer, changed []Target) (mod
 			continue
 		}
 		issuesNamed[owner] = struct{}{}
-		references = append(references, model.ChangedReference{Kind: "issue", ID: owner})
+		references = append(references, model.ChangedReference{Kind: "issue", ID: owner, Project: referenceIssueProject(owner)})
 	}
 	named := make(map[string]int, len(countedKinds))
 	for _, reference := range references {
@@ -447,6 +448,7 @@ func blockTarget(document resolvedTarget, nodeID string) resolvedTarget {
 			ID:         nodeID,
 			ArtifactID: &artifactID,
 			Ref:        BlockRef(document.reference.Ref, blockID),
+			Project:    document.reference.Project,
 		},
 		issue: document.issue,
 	}
@@ -516,7 +518,8 @@ func resolveAskTargets(ctx context.Context, q store.Queryer, ids []string) (map[
 		return found, nil
 	}
 	rows, err := q.Query(ctx, `
-		select id::text, issue_key, artifact_id::text
+		select id::text, issue_key, artifact_id::text,
+		       case when reader_person is not null then '' else coalesce(project_key, '') end
 		from asks
 		where id = any($1)
 	`, addressable)
@@ -526,7 +529,7 @@ func resolveAskTargets(ctx context.Context, q store.Queryer, ids []string) (map[
 	defer rows.Close()
 	for rows.Next() {
 		reference := model.ChangedReference{Kind: "ask"}
-		if err := rows.Scan(&reference.ID, &reference.IssueKey, &reference.ArtifactID); err != nil {
+		if err := rows.Scan(&reference.ID, &reference.IssueKey, &reference.ArtifactID, &reference.Project); err != nil {
 			return nil, fmt.Errorf("scan changed ask reference: %w", err)
 		}
 		found[reference.ID] = askTarget(reference)
@@ -539,7 +542,7 @@ func resolveAskTargets(ctx context.Context, q store.Queryer, ids []string) (map[
 		if !queued {
 			return resolvedTarget{}, false
 		}
-		return askTarget(model.ChangedReference{Kind: "ask", ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID}), true
+		return askTarget(model.ChangedReference{Kind: "ask", ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID, Project: ask.Project}), true
 	})
 	return found, nil
 }
@@ -550,6 +553,14 @@ func askTarget(reference model.ChangedReference) resolvedTarget {
 		target.issue = *reference.IssueKey
 	}
 	return target
+}
+
+func referenceIssueProject(key string) *string {
+	project, valid := contracts.IssueProject(key)
+	if !valid {
+		return nil
+	}
+	return &project
 }
 
 func uuidsOf(ids []string) []uuid.UUID {
@@ -568,7 +579,8 @@ func resolveArtifactTargets(ctx context.Context, q store.Queryer, refKeys []stri
 		return found, nil
 	}
 	rows, err := q.Query(ctx, `
-		select id::text, ref_key, issue_key, coalesce(project_key, ''), session_id, slug, kind, is_primary
+		select id::text, ref_key, issue_key, coalesce(project_key, ''), session_id, slug, kind, is_primary,
+		       coalesce(subject_project, '')
 		from artifacts
 		where ref_key = any($1)
 	`, refKeys)
@@ -580,13 +592,15 @@ func resolveArtifactTargets(ctx context.Context, q store.Queryer, refKeys []stri
 		var id, refKey, project, slug, kind string
 		var issueKey, session *string
 		var primary bool
-		if err := rows.Scan(&id, &refKey, &issueKey, &project, &session, &slug, &kind, &primary); err != nil {
+		var placement *string
+		if err := rows.Scan(&id, &refKey, &issueKey, &project, &session, &slug, &kind, &primary, &placement); err != nil {
 			return nil, fmt.Errorf("scan changed artifact reference: %w", err)
 		}
 		artifact := resolvedTarget{reference: &model.ChangedReference{
-			Kind: "artifact",
-			ID:   id,
-			Ref:  ArtifactRef(issueKey, project, session, slug, kind, primary),
+			Kind:    "artifact",
+			ID:      id,
+			Ref:     ArtifactRef(issueKey, project, session, slug, kind, primary),
+			Project: placement,
 		}}
 		if issueKey != nil {
 			artifact.issue = *issueKey
@@ -597,11 +611,11 @@ func resolveArtifactTargets(ctx context.Context, q store.Queryer, refKeys []stri
 		return nil, err
 	}
 	mergePending(ctx, found, refKeys, func(pending Pending, refKey string) (resolvedTarget, bool) {
-		id, ref, queued := pending.PendingArtifact(refKey)
+		id, ref, project, queued := pending.PendingArtifact(refKey)
 		if !queued {
 			return resolvedTarget{}, false
 		}
-		return resolvedTarget{reference: &model.ChangedReference{Kind: "artifact", ID: id, Ref: ref}}, true
+		return resolvedTarget{reference: &model.ChangedReference{Kind: "artifact", ID: id, Ref: ref, Project: &project}}, true
 	})
 	return found, nil
 }
@@ -761,7 +775,11 @@ const outgoingTargetColumns = `e.to_kind, e.to_id,
 
 const outgoingFrom = `from graph_edges e
 		left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
-		left join artifacts a on a.ref_key = case e.to_kind when 'artifact' then e.to_id when 'block' then split_part(d.node_id, '#', 1) end`
+		cross join lateral (
+			select case e.to_kind when 'artifact' then e.to_id when 'block' then split_part(d.node_id, '#', 1) end as ref_key
+			offset 0
+		) named
+		left join artifacts a on a.ref_key = named.ref_key`
 
 type outgoingTarget struct {
 	reference  model.OutgoingReference

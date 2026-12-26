@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -161,6 +162,44 @@ func (rig *privateProjectRig) makePrivate(t *testing.T) {
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the visibility write: %v", err)
+	}
+}
+
+// A project's owner sees it whatever their member kind, so both projects change owner first.
+func (rig *privateProjectRig) limitCreator(t *testing.T, listed string) {
+	t.Helper()
+	const keeper = "project-keeper@example.com"
+	seedMember(t, rig.database, rig.deps, keeper, "full", "")
+	for _, project := range []string{brokerTestProject, privateTestProject} {
+		accessWrite(t, rig.database, "give "+project+" to another owner", func(tx pgx.Tx) error {
+			_, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, project, keeper, model.Actor{Kind: "user", ID: brokerTestPerson})
+			return err
+		})
+	}
+	seedMember(t, rig.database, rig.deps, brokerTestPerson, "restricted", listed)
+}
+
+func TestALimitedCreatorSeesItsProjectsUntilAnotherPersonOwnsThem(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	for _, owned := range []struct {
+		name  string
+		limit func()
+		want  []string
+	}{
+		{"still_the_owner", func() { seedMember(t, rig.database, rig.deps, brokerTestPerson, "restricted", "") }, []string{brokerTestProject, privateTestProject}},
+		{"no_longer_the_owner", func() { rig.limitCreator(t, "") }, []string{}},
+	} {
+		t.Run(owned.name, func(t *testing.T) {
+			owned.limit()
+			viewer, err := access.Resolve(t.Context(), rig.database.Pool, model.BrowserActor(brokerTestPerson))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !viewer.Restricted || !slices.Equal(viewer.Sees, owned.want) {
+				t.Fatalf("the limited creator is restricted=%t and sees %v, want true and %v", viewer.Restricted, viewer.Sees, owned.want)
+			}
+		})
 	}
 }
 
@@ -484,10 +523,12 @@ func TestCommittedIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
 			if lost.failed.Load() == before {
 				t.Fatal("the relationship visibility query did not encounter the injected failure")
 			}
-			stored := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+tc.issue, nil)
-			requireTaken(t, "read the committed change", stored, http.StatusOK)
-			if got := decodeBody[model.Issue](t, stored); got.Title != tc.wantTitle || got.Status != tc.wantStatus {
-				t.Fatalf("the write did not commit before the query failure: %s", stored.Body)
+			var title, status string
+			if err := rig.database.Pool.QueryRow(t.Context(), `select title, status from issues where key = $1`, tc.issue).Scan(&title, &status); err != nil {
+				t.Fatalf("read the committed change: %v", err)
+			}
+			if title != tc.wantTitle || status != tc.wantStatus {
+				t.Fatalf("the write did not commit before the query failure: title %q, status %q", title, status)
 			}
 			requireTaken(t, "answer the committed write", answer, http.StatusOK)
 			if strings.Contains(answer.Body.String(), parent) {

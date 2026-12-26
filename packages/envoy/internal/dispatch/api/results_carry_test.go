@@ -440,7 +440,7 @@ func TestACarriedPassKeepsItsSourceProjectAfterTheSourceMoves(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			t.Parallel()
-			rig, checkIssue, sourceIssue, targetIssue, sourceID := newCarryProtectionRig(t)
+			rig, checkIssue, _, targetIssue, sourceID := newCarryProtectionRig(t)
 			seedMember(t, rig.database, rig.deps, "bob", "full", "")
 			path := "/api/" + version + "/issues/" + targetIssue + "/result-carries"
 			preview := rig.asPerson(t, http.MethodPost, path+"/dry-run", carryProtectionBody(checkIssue, formerA))
@@ -457,8 +457,9 @@ func TestACarriedPassKeepsItsSourceProjectAfterTheSourceMoves(t *testing.T) {
 			if err := request.Pool.QueryRow(before, `select count(*) from check_results where id=$1`, carryID).Scan(&count); err != nil || count != 1 {
 				t.Fatalf("authorized carried result = %d: %v", count, err)
 			}
-			seedExec(t, rig.database, "move the recording issue without changing the copied words",
-				`update issues set project_key=$2, number=3 where key=$1`, sourceIssue, brokerTestProject)
+			// No write moves an issue to another project, so the source is recorded on another issue instead.
+			seedExec(t, rig.database, "move the source without changing the copied words",
+				`update check_results set issue_key=$2 where id=$1`, sourceID, checkIssue)
 			rig.makePrivate(t)
 			after := store.WithViewer(t.Context(), store.Viewer{Person: "bob", Sees: []string{brokerTestProject}, Open: true})
 			var sourceCount int

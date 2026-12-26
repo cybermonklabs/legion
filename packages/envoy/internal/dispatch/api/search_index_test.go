@@ -1177,6 +1177,23 @@ var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Ind
 // issue arm taken out of the union: the check must find the issue arm missing, so it reads the
 // union the statement ranks by and not the own-window reads beside it.
 //
+// A meaning statement tests each meaning candidate against the conditions the query writes, one
+// search_items row by the candidate's kind and id (searchBM25MeaningPage), and only for a query
+// that writes an operator: for documentSearchWord the conditions are empty, and the plan with
+// values folds the test away. Every meaning search runs its plan with values (searchMeaningScan
+// sets force_custom_plan), so each meaning statement this test reads (meaningEvery, meaningScoped
+// and meaningJoined) is also planned with its values bound, as a custom plan, for a query of each
+// operator (searchOperatorQueries), and so is its BM25 read. These plans are read under
+// searchPlanSettings, as the test's other plans are, not under searchMeaningScan's settings, and
+// held to the checks of each read's index (requireKeyed, requireSearchItemsReadThroughTheCount,
+// requireBM25ReadThroughItsIndexes).
+// meaningScoped and meaningJoined search one project and bind the same BM25 read and answer for a
+// query, so a set's read for a project and query is checked and run once. Their control is set
+// 0's meaningEvery for each of searchOperatorQueries, with the candidates' ids taken out of the
+// protected read that gives the test its rows: for each query the check must find search_items
+// read without its key, so a query that stops writing its operator fails here rather than passing
+// as a plain word does.
+//
 // Each read is planned and checked once. Every statement of a set for one project binds the same
 // BM25 read for documentSearchWord, so that read is checked once for the project, as each operator
 // query's is. The generic plan of a text is one plan whatever values it is executed with, so the
@@ -1253,6 +1270,24 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 					if missing, arms := missingArms(t, catalog, tree, []string{"issue", "ask_part", "message_block"}); len(missing) > 0 {
 						tb.Errorf("found the meaning arms %v and none of %v", slices.Sorted(maps.Keys(arms)), missing)
 					}
+				})
+		}
+	}
+	{
+		const candidateIDs = "array(select id from kinds where list = 'meaning')"
+		text := searchKinds(0).statements().meaningEvery
+		if planted := strings.Count(text, candidateIDs); planted != 1 {
+			t.Fatalf("set 0's meaningEvery reads the meaning candidates' rows by their ids %d times, want once for the control to plant", planted)
+		}
+		control := strings.Replace(text, candidateIDs, "null::text[]", 1)
+		for _, query := range searchOperatorQueries {
+			parameters := searchParameters{text: query, limit: searchDefaultLimit, viewer: everyProjectViewer}
+			plan := searchStatementPlanWithValues(t, connection, control, presentSearchArguments(t, ctx, fixture.database, parameters,
+				searchMeaningQueryArguments(ctx, parameters, queryVector(), fixture.embedder.Identity())))
+			tree := newSearchPlanTree(t, plan)
+			explaintest.RequireControlFails(t, fmt.Sprintf("set 0 meaningEvery for %s with its candidates' ids taken out, with values plan", query),
+				"the control", "a condition test read by its key from one that reads search_items whole", plan, func(tb testing.TB) {
+					requireSearchItemsReadByKeyOrWord(tb, "the control", tree)
 				})
 		}
 	}
