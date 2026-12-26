@@ -1,10 +1,11 @@
 /** @stack real: a synthetic HTML upload, the sandboxed view and fullscreen */
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 
 import { baseUrl, createIssue, createProject, e2eAgentToken } from "./api";
-import { filePage, fixtureText, uploadFixture } from "./file-kinds";
+import { filePage, fixtureText, uploadFixture, versionPath } from "./file-kinds";
 import { startRecordingServer } from "./recording-server";
 import { expect, type Page, test } from "./test";
 import { withAlice } from "./users";
@@ -59,6 +60,118 @@ test("an HTML file runs its script without reading its parent and can enter full
     await expect(control.locator("#ready")).toHaveText("Dashboard ready");
     await expect(control.locator("#parent-access")).toHaveText("synthetic marker");
   });
+});
+
+// Each engine enforces its own frame, popup, download and fullscreen behavior.
+// SLOW(>=2s): observes blocked actions for 2 s and the attachment control for 5 s.
+test("an HTML dashboard runs its scripts but cannot open a tab or export @firefox @webkit", async ({
+  browser,
+}) => {
+  test.setTimeout(60_000);
+  const recorder = await startRecordingServer();
+  try {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Dashboard interactions" });
+    const file = await uploadFixture(
+      issue.key,
+      "dashboard-interactions.html",
+      { __RECORDER__: recorder.origin },
+      "dashboard.html"
+    );
+    await withAlice(browser, async (page) => {
+      await page.goto(filePage(issue.key, file.slug));
+      const frame = page.frameLocator('iframe[title="dashboard.html"]');
+      await expect(frame.locator("#ready")).toHaveText("Dashboard ready");
+      await expect(frame.locator("#library")).toHaveText("Library loaded");
+      await expect(frame.locator("tbody tr")).toHaveCount(3);
+      expect(recorder.paths()).toContain("/lib.js");
+      await frame.getByRole("button", { name: "Tab two" }).click();
+      await expect(frame.locator("#ready")).toHaveText("Tab two shown");
+      await expect
+        .poll(() => page.frames().find((entry) => entry.url().includes(file.id))?.url() ?? "")
+        .toContain("#tab=two");
+
+      await page.getByRole("button", { name: "Full screen" }).click();
+      await expect.poll(() => page.evaluate(() => document.fullscreenElement !== null)).toBe(true);
+      await page.keyboard.press("Escape");
+      await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true);
+
+      const opened: Page[] = [];
+      const downloads: string[] = [];
+      page.context().on("page", (created) => opened.push(created));
+      page.on("download", (download) => downloads.push(download.suggestedFilename()));
+      await frame.getByRole("link", { name: "Open link" }).click({ noWaitAfter: true });
+      await frame.getByRole("button", { name: "Export CSV" }).click();
+      await sleep(2_000);
+      expect(opened).toEqual([]);
+      expect(downloads).toEqual([]);
+
+      // A user click on the same kind of link in the parent must emit the event.
+      await page.evaluate(() => {
+        const control = document.createElement("a");
+        control.href = "about:blank";
+        control.target = "_blank";
+        control.rel = "noopener";
+        control.textContent = "Open control";
+        document.body.append(control);
+      });
+      const newPage = page.context().waitForEvent("page");
+      await page.getByRole("link", { name: "Open control" }).click();
+      const pageControl = await newPage;
+      expect(opened).toEqual([pageControl]);
+      await pageControl.close();
+
+      // The ordinary Download link must save this same uploaded fixture.
+      const ordinary = page.waitForEvent("download");
+      await page.getByRole("link", { name: "Download version 1" }).click();
+      const saved = await ordinary;
+      expect(saved.suggestedFilename()).toBe("dashboard.html");
+      const savedPath = await saved.path();
+      if (savedPath === null) throw new Error("ordinary dashboard download has no local file");
+      expect(await readFile(savedPath, "utf8")).toBe(
+        fixtureText("dashboard-interactions.html").replaceAll("__RECORDER__", recorder.origin)
+      );
+      expect(downloads).toEqual(["dashboard.html"]);
+
+      // The same Blob-and-anchor action under a parent-page user click must save a file.
+      await page.evaluate(() => {
+        const control = document.createElement("button");
+        control.type = "button";
+        control.textContent = "Export CSV control";
+        control.addEventListener("click", () => {
+          const url = URL.createObjectURL(new Blob(["run,score\none,1\n"], { type: "text/csv" }));
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = "rows.csv";
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1_000);
+        });
+        document.body.append(control);
+      });
+      const csvControl = page.waitForEvent("download");
+      await page.getByRole("button", { name: "Export CSV control" }).click();
+      const csv = await csvControl;
+      expect(csv.suggestedFilename()).toBe("rows.csv");
+      const csvPath = await csv.path();
+      if (csvPath === null) throw new Error("parent CSV control has no local file");
+      expect(await readFile(csvPath, "utf8")).toBe("run,score\none,1\n");
+      expect(downloads).toEqual(["dashboard.html", "rows.csv"]);
+
+      // The version endpoint is an attachment, so an equally sandboxed frame cannot draw it.
+      await page.evaluate((src) => {
+        const control = document.createElement("iframe");
+        control.title = "attachment control";
+        control.sandbox.add("allow-scripts");
+        control.src = src;
+        document.body.append(control);
+      }, versionPath(file));
+      await sleep(5_000);
+      await expect(page.frameLocator('iframe[title="attachment control"]').locator("#ready")).toHaveCount(0);
+      expect(downloads).toEqual(["dashboard.html", "rows.csv"]);
+    });
+  } finally {
+    await recorder.stop();
+  }
 });
 
 // Each engine handles a failed frame navigation independently.

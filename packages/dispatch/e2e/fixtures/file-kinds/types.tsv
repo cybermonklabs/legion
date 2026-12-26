@@ -2,6 +2,7 @@ chart.svg	image/svg+xml	c-pictures
 chart-untyped.svg	application/octet-stream	c-pictures
 pixel.bmp	image/bmp	c-pictures
 dashboard.html	text/html	c-frame-dashboard
+dashboard-interactions.html	text/html	c-frame-dashboard
 external.html	text/html	c-frame-dashboard
 archive.bin	application/octet-stream	c-other
 not-a-picture.png	application/octet-stream	c-other

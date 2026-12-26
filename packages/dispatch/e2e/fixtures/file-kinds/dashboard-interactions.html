@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><title>Synthetic interaction dashboard</title></head>
+  <body>
+    <p id="ready">Loading</p>
+    <p id="library">Waiting for library</p>
+    <table aria-label="Synthetic runs">
+      <thead><tr><th>Run</th><th>Score</th></tr></thead>
+      <tbody><tr><td>one</td><td>1</td></tr><tr><td>two</td><td>2</td></tr><tr><td>three</td><td>3</td></tr></tbody>
+    </table>
+    <button id="tab" type="button">Tab two</button>
+    <a href="__RECORDER__/link" target="_blank" rel="noopener">Open link</a>
+    <button id="export" type="button">Export CSV</button>
+    <script src="__RECORDER__/lib.js"></script>
+    <script>
+      document.getElementById('ready').textContent = 'Dashboard ready';
+      document.getElementById('tab').addEventListener('click', () => {
+        history.replaceState(null, '', '#tab=two');
+        document.getElementById('ready').textContent = 'Tab two shown';
+      });
+      document.getElementById('export').addEventListener('click', () => {
+        const url = URL.createObjectURL(new Blob(['run,score\none,1\n'], {type: 'text/csv'}));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'rows.csv';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      });
+    </script>
+  </body>
+</html>
