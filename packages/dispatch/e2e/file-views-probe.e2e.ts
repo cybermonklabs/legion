@@ -226,9 +226,12 @@ test("an HTML file cannot read Dispatch or act as the reader @firefox @webkit", 
         );
       }
       expect(await frame.locator("body").evaluate(() => window.origin)).toBe(dispatch.origin);
-      for (const id of ["parent", "cookie", "storage", "indexeddb", "whoami", "write"]) {
+      for (const id of ["parent", "cookie", "storage", "indexeddb", "write"]) {
         await expect(frame.locator(`#${id}`)).toHaveText("readable");
       }
+      await expect.soft(frame.locator("#whoami")).toHaveText("user:alice");
+      await expect.soft(frame.locator("#doc-socket")).toHaveText("opened");
+      await expect.soft(frame.locator("#live-socket")).toHaveText("opened");
       await expect
         .poll(async () =>
           (await listIssueArtifacts(issue.key)).some((item) => item.name === "probe-wrote.txt")
