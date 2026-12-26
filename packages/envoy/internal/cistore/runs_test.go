@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -174,7 +176,7 @@ func TestRunsThatAnEarlierWriterDroppedAreNotWhole(t *testing.T) {
 		t.Fatalf("after the earlier writer's write the record holds runs %v, whole %v; want only run 9, not whole", got, st.RunsWhole)
 	}
 	h := contracts.CIHead{Owner: recordRunsOwner, Repo: recordRunsRepo, Number: recordRunsNumber, SHA: recordRunsSHA}
-	if changed, err := writer.RecordHeadRuns(ctx, h, []contracts.CIObservation{first, second, third, fourth}); err != nil || !changed {
+	if changed, err := writer.RecordHeadRuns(ctx, h, HeadListing{Runs: []contracts.CIObservation{first, second, third, fourth}}); err != nil || !changed {
 		t.Fatalf("RecordHeadRuns = %v, %v; want a change", changed, err)
 	}
 	st, _ = recordRunsStored(t, s)
@@ -201,13 +203,13 @@ func TestAWholeListingOfAHeadsRunsMakesTheRunsWhole(t *testing.T) {
 	h := contracts.CIHead{Owner: recordRunsOwner, Repo: recordRunsRepo, Number: recordRunsNumber, SHA: recordRunsSHA}
 	other := suiteRun("test", 8, contracts.GithubActionsAppID, "100")
 	other.SHA = "0123456789abcdef0123456789abcdef01234567"
-	if _, err := writer.RecordHeadRuns(ctx, h, []contracts.CIObservation{other}); err == nil {
+	if _, err := writer.RecordHeadRuns(ctx, h, HeadListing{Runs: []contracts.CIObservation{other}}); err == nil {
 		t.Fatal("RecordHeadRuns took a run of another head")
 	}
 	if st, _ := recordRunsStored(t, s); st.RunsWhole {
 		t.Fatalf("a refused listing wrote %+v", st)
 	}
-	if changed, err := writer.RecordHeadRuns(ctx, h, nil); err != nil || !changed {
+	if changed, err := writer.RecordHeadRuns(ctx, h, HeadListing{}); err != nil || !changed {
 		t.Fatalf("RecordHeadRuns of no run = %v, %v; want the mark written", changed, err)
 	}
 	if st, _ := recordRunsStored(t, s); !st.RunsWhole {
@@ -244,7 +246,7 @@ func TestHeadRunListingRecoversOnlyIncompleteCaseAliases(t *testing.T) {
 			r := newMissedRig(t)
 			run := recordRunsCheck("build", 7, "completed", "success", "2026-11-19T15:35:00Z")
 			r.record(run)
-			whole, wholeRevision := recordRunsStored(t, r.store)
+			whole, _ := recordRunsStored(t, r.store)
 			alias, aliasRevision := putRunCensusAlias(t, r.store, func(st *State) {
 				st.SettledHash, st.VerifyStopped, st.VerifyStops = st.Hash(), st.Hash(), 1
 			})
@@ -255,7 +257,7 @@ func TestHeadRunListingRecoversOnlyIncompleteCaseAliases(t *testing.T) {
 			}
 			writer := &Writer{store: r.store}
 			r.fake.Advance(time.Second)
-			if changed, err := writer.RecordHeadRuns(t.Context(), requested, []contracts.CIObservation{run}); err != nil || !changed {
+			if changed, err := writer.RecordHeadRuns(t.Context(), requested, HeadListing{Runs: []contracts.CIObservation{run}}); err != nil || !changed {
 				t.Fatalf("recover aliases = %t, %v", changed, err)
 			}
 			recovered := getState(t, r.store, alias.Owner, alias.Repo, alias.Number, alias.SHA)
@@ -271,10 +273,10 @@ func TestHeadRunListingRecoversOnlyIncompleteCaseAliases(t *testing.T) {
 				t.Fatalf("alias recovery revision = %v, %v, want past %d", entry, err, aliasRevision)
 			}
 			recoveredRevision := entry.Revision()
-			if after, revision := recordRunsStored(t, r.store); revision != wholeRevision || !reflect.DeepEqual(after, whole) {
-				t.Fatalf("complete nonrequested record changed: before %+v after %+v", whole, after)
+			if after, _ := recordRunsStored(t, r.store); !reflect.DeepEqual(after, whole) {
+				t.Fatalf("the listing changed the whole record it adds nothing to: before %+v after %+v", whole, after)
 			}
-			if changed, err := writer.RecordHeadRuns(t.Context(), requested, []contracts.CIObservation{run}); err != nil || changed {
+			if changed, err := writer.RecordHeadRuns(t.Context(), requested, HeadListing{Runs: []contracts.CIObservation{run}}); err != nil || changed {
 				t.Fatalf("repeat recovered listing = %t, %v, want unchanged", changed, err)
 			}
 			entry, err = r.store.watcher.KV().WatchHandle().Get(testnats.Context(t), aliasKey)
@@ -290,7 +292,7 @@ func TestHeadRunListingRecoversOnlyIncompleteCaseAliases(t *testing.T) {
 		whole, _ := recordRunsStored(t, r.store)
 		alias, revision := putRunCensusAlias(t, r.store, func(st *State) { st.Overflowed = true })
 		writer := &Writer{store: r.store}
-		if changed, err := writer.RecordHeadRuns(t.Context(), whole.head(), []contracts.CIObservation{run}); err != nil || changed {
+		if changed, err := writer.RecordHeadRuns(t.Context(), whole.head(), HeadListing{Runs: []contracts.CIObservation{run}}); err != nil || changed {
 			t.Fatalf("listing beside an overflowed alias = %t, %v, want unchanged", changed, err)
 		}
 		entry, err := r.store.watcher.KV().WatchHandle().Get(testnats.Context(t), Key(alias.Owner, alias.Repo, alias.Number, alias.SHA))
@@ -325,7 +327,7 @@ func TestHeadRunListingDoesNotRecreateADisappearedAlias(t *testing.T) {
 	}
 	second := recordRunsCheck("lint", 8, "completed", "success", "2026-11-19T15:36:00Z")
 	head := contracts.CIHead{Owner: first.Owner, Repo: first.Repo, Number: first.Number, SHA: first.SHA}
-	if changed, err := writer.RecordHeadRuns(t.Context(), head, []contracts.CIObservation{first, second}); err != nil || !changed || !deleted {
+	if changed, err := writer.RecordHeadRuns(t.Context(), head, HeadListing{Runs: []contracts.CIObservation{first, second}}); err != nil || !changed || !deleted {
 		t.Fatalf("listing while an alias disappears = %t, %v, deleted=%t", changed, err, deleted)
 	}
 	if _, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), aliasKey); !errors.Is(err, jetstream.ErrKeyNotFound) {
@@ -356,7 +358,7 @@ func TestHeadRunListingKeepsPartialAliasFailureVisible(t *testing.T) {
 	}
 	second := recordRunsCheck("lint", 8, "completed", "success", "2026-11-19T15:36:00Z")
 	head := contracts.CIHead{Owner: first.Owner, Repo: first.Repo, Number: first.Number, SHA: first.SHA}
-	if changed, err := writer.RecordHeadRuns(ctx, head, []contracts.CIObservation{first, second}); !changed || !errors.Is(err, context.Canceled) {
+	if changed, err := writer.RecordHeadRuns(ctx, head, HeadListing{Runs: []contracts.CIObservation{first, second}}); !changed || !errors.Is(err, context.Canceled) {
 		t.Fatalf("failed alias write hid partial recovery: changed=%t err=%v", changed, err)
 	}
 	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), aliasKey)
@@ -367,11 +369,41 @@ func TestHeadRunListingKeepsPartialAliasFailureVisible(t *testing.T) {
 		t.Fatalf("partial recovery claimed the effective head was carried: %+v, %v", carriage, err)
 	}
 	writer.store.casHook = nil
-	if changed, err := writer.RecordHeadRuns(t.Context(), head, []contracts.CIObservation{first, second}); err != nil || !changed {
+	if changed, err := writer.RecordHeadRuns(t.Context(), head, HeadListing{Runs: []contracts.CIObservation{first, second}}); err != nil || !changed {
 		t.Fatalf("later listing did not recover the failed alias: %t, %v", changed, err)
 	}
 	if carriage, err := writer.CarriesHead(head.Owner, head.Repo, head.Number, head.SHA); err != nil || !carriage.Carried {
 		t.Fatalf("recovered aliases remained uncarried: %+v, %v", carriage, err)
+	}
+}
+
+func TestARecordWithNoRoomKeepsNoListingFromTheHeadsOthers(t *testing.T) {
+	r := newMissedRig(t)
+	first := recordRunsCheck("build", 7, "completed", "success", "2026-11-19T15:35:00Z")
+	second := recordRunsCheck("lint", 8, "completed", "failure", "2026-11-19T15:36:00Z")
+	r.record(first)
+	full, _ := putRunCensusAlias(t, r.store, func(st *State) {
+		st.RunsWhole = true
+		st.Checks["deploy"] = Check{Name: "deploy", CheckRunID: 9, Status: "completed", Conclusion: "success", ObservedAt: first.ObservedAt, URL: "x"}
+		raw, err := json.Marshal(st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deploy := st.Checks["deploy"]
+		deploy.URL = strings.Repeat("x", maxRecordBytes-len(raw)-20)
+		st.Checks["deploy"] = deploy
+	})
+	rewriteAsEarlierBuild(t, r.store, func(*State) {})
+	head := contracts.CIHead{Owner: first.Owner, Repo: first.Repo, Number: first.Number, SHA: first.SHA}
+	writer := &Writer{store: r.store}
+	if changed, err := writer.RecordHeadRuns(t.Context(), head, HeadListing{Runs: []contracts.CIObservation{first, second}}); !changed || !errors.Is(err, bus.ErrTooLarge) {
+		t.Fatalf("a listing one record has no room for answered %t, %v; want the others written and the refusal told", changed, err)
+	}
+	if st := getState(t, r.store, head.Owner, head.Repo, head.Number, head.SHA); !st.RunsWhole || st.Checks["lint"].Conclusion != "failure" {
+		t.Fatalf("the requested record stayed incomplete beside the full one: %+v", st)
+	}
+	if st := getState(t, r.store, full.Owner, full.Repo, full.Number, full.SHA); len(st.Checks) != 2 {
+		t.Fatalf("the full record took part of a listing it has no room for: %d checks", len(st.Checks))
 	}
 }
 
@@ -382,11 +414,11 @@ func TestHeadRunListingRechecksAliasIdentityAndCompleteness(t *testing.T) {
 		refused bool
 		edit    func(*State)
 	}{
-		{"different_owner", false, true, func(st *State) { st.Owner = "another-org" }},
-		{"different_repository", false, true, func(st *State) { st.Repo = "another-repo" }},
-		{"different_pull_request", false, true, func(st *State) { st.Number = "43" }},
-		{"different_commit", false, true, func(st *State) { st.SHA = "another-sha" }},
-		{"stored_spelling_does_not_match_key", false, true, func(st *State) { st.Owner = recordRunsOwner }},
+		{"different_owner", false, false, func(st *State) { st.Owner = "another-org" }},
+		{"different_repository", false, false, func(st *State) { st.Repo = "another-repo" }},
+		{"different_pull_request", false, false, func(st *State) { st.Number = "43" }},
+		{"different_commit", false, false, func(st *State) { st.SHA = "another-sha" }},
+		{"stored_spelling_does_not_match_key", false, false, func(st *State) { st.Owner = recordRunsOwner }},
 		{"identity_changes_before_write", true, true, func(st *State) { st.SHA = "another-sha" }},
 		{"alias_becomes_complete_before_write", true, false, func(st *State) { st.RunsWhole = true }},
 	} {
@@ -423,8 +455,12 @@ func TestHeadRunListingRechecksAliasIdentityAndCompleteness(t *testing.T) {
 				}
 			}
 			head := contracts.CIHead{Owner: run.Owner, Repo: run.Repo, Number: run.Number, SHA: run.SHA}
-			if changed, err := writer.RecordHeadRuns(t.Context(), head, []contracts.CIObservation{run}); changed || (err != nil) != tc.refused || raced != tc.racing {
-				t.Fatalf("alias identity/completeness guard: changed=%t err=%v raced=%t", changed, err, raced)
+			added := recordRunsCheck("unit", 8, "completed", "success", "2026-11-19T15:36:00Z")
+			if changed, err := writer.RecordHeadRuns(t.Context(), head, HeadListing{Runs: []contracts.CIObservation{run, added}}); !changed || (err != nil) != tc.refused || raced != tc.racing {
+				t.Fatalf("alias identity/completeness guard: changed=%t err=%v raced=%t, want the requested record written whatever its other spelling holds", changed, err, raced)
+			}
+			if st := getState(t, s, run.Owner, run.Repo, run.Number, run.SHA); st.Checks["unit"].CheckRunID != 8 {
+				t.Fatalf("the requested record holds %+v, want the listing's run 8", st.Checks)
 			}
 			entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), aliasKey)
 			if err != nil || entry.Revision() != revision {

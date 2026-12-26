@@ -14,11 +14,11 @@ func TestRunReportRoundTripsEverySettlementLocation(t *testing.T) {
 	st, records := migratedStore(t), NewStore()
 	issue := issueFixture("LEGION-208")
 	report := &CheckRunReport{Head: "h3", Generation: 4, Snapshot: "h3-4", Details: []CheckRunDetail{
-		{Name: "test", ID: 101, Status: "completed", Conclusion: "failure", Group: "failed", Disposition: "current",
-			AppID: 15368, CheckSuiteID: "501", Workflow: "experiment-tests", WorkflowRunID: "701"},
+		{Name: "test", ID: 101, Status: "completed", Conclusion: "failure", Group: "failed", Disposition: "unresolved",
+			AppID: 15368, CheckSuiteID: "501", Workflow: "experiment-tests", WorkflowRunID: "701", RunAttempt: 2},
 		{Name: "test", ID: 102, Status: "completed", Conclusion: "success", Group: "passed", Disposition: "current",
 			AppID: 15368, CheckSuiteID: "502", Workflow: "grade-tests", WorkflowRunID: "702"},
-	}}
+	}, Superseded: []int64{91, 92}, NamedOnly: []NamedOutcome{{Name: "deploy", Conclusion: RunFailed}}}
 	pr := fencedPullRequest(issue.Key)
 	pr.CheckedHead, pr.Generation, pr.Snapshot, pr.Report = "h3", 4, "h3-4", report
 	pr.SettledHeads[2].Report = report

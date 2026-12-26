@@ -5,7 +5,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -46,9 +50,11 @@ func reportPair(conclusion, disposition string) []map[string]any {
 	}
 	return []map[string]any{
 		{"name": "test", "id": 101, "status": "completed", "conclusion": conclusion, "group": group, "disposition": disposition,
-			"app_id": 15368, "check_suite_id": "501", "workflow": "experiment-tests", "workflow_run_id": "701", "url": "https://example.test/runs/101"},
+			"app_id": 15368, "check_suite_id": "501", "workflow": "experiment-tests", "workflow_run_id": "701", "url": "https://example.test/runs/101",
+			"workflow_path": ".github/workflows/experiment-tests.yaml", "workflow_event": "pull_request"},
 		{"name": "test", "id": 102, "status": "completed", "conclusion": "success", "group": "passed", "disposition": "current",
-			"app_id": 15368, "check_suite_id": "502", "workflow": "grade-tests", "workflow_run_id": "702", "url": "https://example.test/runs/102"},
+			"app_id": 15368, "check_suite_id": "502", "workflow": "grade-tests", "workflow_run_id": "702", "url": "https://example.test/runs/102",
+			"workflow_path": ".github/workflows/grade-tests.yaml", "workflow_event": "pull_request"},
 	}
 }
 
@@ -139,8 +145,8 @@ func latestGeneratedReportNotices(t *testing.T, rig wakeRig, wantPerRole int) []
 func assertUnknownReport(t *testing.T, text string) {
 	t.Helper()
 	lower := strings.ToLower(text)
-	if !strings.Contains(lower, "unknown") || strings.Contains(lower, "passed every check") || strings.Contains(lower, "all passed") {
-		t.Fatalf("notice = %q, want an unknown complete result without any all-passed claim", text)
+	if !strings.Contains(lower, "unknown") || strings.Contains(lower, "run counts:") {
+		t.Fatalf("notice = %q, want an unknown complete result that states no run counts", text)
 	}
 }
 
@@ -205,14 +211,18 @@ func assertDetailedReport(t *testing.T, text, conclusion, disposition string) {
 		if !strings.Contains(first, "unresolved") || !strings.Contains(first, conclusion) {
 			t.Fatalf("run 101 = %q, want its unresolved membership and actual conclusion", first)
 		}
+		counted := regexp.MustCompile(`[0-9]+ (passed|failed|cancelled)`).FindStringIndex(text)
+		if said := strings.Index(text, "incomplete"); said < 0 || counted == nil || said > counted[0] || said > strings.Index(text, first) {
+			t.Fatalf("notice = %q, want it to call the result incomplete before any run or count", text)
+		}
 	} else if !strings.Contains(first, "\"test\" "+conclusion) {
 		t.Fatalf("run 101 = %q, want its actual conclusion %s rather than the successful run's", first, conclusion)
 	}
 	if !strings.Contains(found[102], `"test" success`) {
 		t.Fatalf("run 102 = %q, want its successful outcome separate from run 101", found[102])
 	}
-	if strings.Index(text, first) > strings.Index(text, found[102]) || strings.Contains(text, "passed every check") || strings.Contains(text, "all passed") {
-		t.Fatalf("notice = %q, want failed/cancelled/unresolved before success and no all-passed claim", text)
+	if strings.Index(text, first) > strings.Index(text, found[102]) {
+		t.Fatalf("notice = %q, want failed/cancelled/unresolved before success", text)
 	}
 }
 
@@ -263,8 +273,7 @@ func TestSettlementCountsPreviouslyReportedFailuresAcrossReplayAndGeneratedNotic
 	assertDetailedReport(t, architect, "failure", "current")
 	if !strings.Contains(text, "1 passed") || !strings.Contains(text, "1 failed") ||
 		!strings.Contains(text, "not listed: 1 failed") ||
-		!strings.Contains(text, "run 102") || strings.Contains(text, "run 101") ||
-		strings.Contains(text, "passed every check") || strings.Contains(text, "all passed") {
+		!strings.Contains(text, "run 102") || strings.Contains(text, "run 101") {
 		t.Fatalf("persisted settlement notice = %q, want the previously reported failure counted as omitted and retained in the complete counts", text)
 	}
 	pr := probePullRequest(t, rig.pool)
@@ -300,6 +309,68 @@ func TestSettlementNewerLegacyReportClearsDetailsAcrossReplayAndGeneratedNotices
 		if strings.Contains(message.Body, "run 101") {
 			t.Fatalf("newer unknown report retains obsolete failure: %s", message.Body)
 		}
+	}
+}
+
+func TestASettlementThatLeavesOutHeldRunsReportsThemBesideItsOwn(t *testing.T) {
+	t.Parallel()
+	rig := reportNoticeRig(t)
+	build := map[string]any{"name": "build", "id": 100, "status": "completed", "conclusion": "failure", "group": "failed", "disposition": "current",
+		"app_id": 57789, "check_suite_id": "503"}
+	whole := reportPayload(9, append(reportPair("success", "current"), build), nil)
+	whole["check_runs"] = []map[string]any{{"name": "build", "id": 100, "conclusion": "failure"}, {"name": "test", "id": 102, "conclusion": "success"}}
+	whole["failed"] = map[string]any{"count": 1, "checks": []string{"build"}}
+	replayReportPayload(t, rig, whole)
+	generatedReportNotices(t, rig, 1)
+
+	partial := func(generation, id int64, attempt int, conclusion string, superseded ...int64) map[string]any {
+		runs := reportPair(conclusion, "current")
+		runs[0]["id"], runs[0]["run_attempt"] = id, attempt
+		runs[1]["id"], runs[1]["run_attempt"] = 206, 2
+		payload := reportPayload(generation, runs, nil)
+		payload["superseded_run_ids"] = superseded
+		payload["check_runs"] = []map[string]any{{"name": "test", "id": max(id, 206), "conclusion": "success"}}
+		return payload
+	}
+	replayReportPayload(t, rig, partial(1, 205, 2, "failure", 101, 102))
+	for _, message := range latestGeneratedReportNotices(t, rig, 2) {
+		said := strings.Index(message.Body, "incomplete")
+		if said < 0 || said > strings.Index(message.Body, `"test" failure (run 205,`) || !strings.Contains(message.Body, `"build" unresolved (run 100, observed failure`) ||
+			!strings.Contains(message.Body, "1 passed, 1 failed") || !strings.Contains(message.Body, "1 unresolved") || strings.Contains(message.Body, "unknown") {
+			t.Fatalf("notice = %q, want an incomplete result that names run 205's failure and the held failure of build", message.Body)
+		}
+	}
+	replayReportPayload(t, rig, partial(2, 205, 2, "failure", 101, 102))
+	generatedReportNotices(t, rig, 2)
+	replayReportPayload(t, rig, partial(3, 305, 3, "success", 101, 102, 205))
+	for _, message := range latestGeneratedReportNotices(t, rig, 3) {
+		if !strings.Contains(message.Body, `"test" success (run 305,`) || strings.Contains(message.Body, "run 205") ||
+			!strings.Contains(message.Body, `"build" unresolved (run 100, observed failure`) {
+			t.Fatalf("notice = %q, want run 305 in place of 205 and build still held", message.Body)
+		}
+	}
+}
+
+func TestAFailureKnownByNameAloneQualifiesTheNotice(t *testing.T) {
+	t.Parallel()
+	rig := reportNoticeRig(t)
+	legacy := reportPayload(1, nil, nil)
+	legacy["failed"] = map[string]any{"count": 1, "checks": []string{"deploy"}}
+	replayReportPayload(t, rig, legacy)
+	generatedReportNotices(t, rig, 1)
+	detailed := reportPayload(2, reportPair("success", "current"), nil)
+	replayReportPayload(t, rig, detailed)
+	for _, message := range latestGeneratedReportNotices(t, rig, 2) {
+		said, named, counted := strings.Index(message.Body, "incomplete"), strings.Index(message.Body, `"deploy" failed`), strings.Index(message.Body, "2 passed")
+		if said < 0 || named < said || counted < named {
+			t.Fatalf("notice = %q, want the incomplete result and deploy's failure before any count", message.Body)
+		}
+	}
+	detailed["generation"], detailed["snapshot"] = 3, "head1-3"
+	replayReportPayload(t, rig, detailed)
+	generatedReportNotices(t, rig, 2)
+	if pr := probePullRequest(t, rig.pool); len(pr.Report.NamedOnly) != 1 || pr.Report.NamedOnly[0].Name != "deploy" || pr.Report.Generation != 3 {
+		t.Fatalf("stored report = %+v, want deploy's failure kept by name at generation 3", pr.Report)
 	}
 }
 
@@ -399,9 +470,9 @@ func TestRunReportSkippedAndNeutralNeverClaimExecutionSuccess(t *testing.T) {
 	deploy.Head = "head1"
 	pr := record.PullRequest{HeadSHA: "head1", CheckedHead: "head1", Generation: 1, Snapshot: "head1-1", Report: report,
 		Statuses: []record.CommitStatus{deploy}}
-	text := settledChecks(pr)
+	text := headChecks(pr)
 	checks, statuses := ciListed(pr, false)
-	if strings.Contains(text, "passed every check") || strings.Contains(text, "all passed") || strings.Count(text, skippedRanNothing) != 1 ||
+	if !strings.Contains(text, "1 passed") || !strings.Contains(text, "2 skipped") || strings.Count(text, skippedRanNothing) != 1 ||
 		!strings.Contains(text, `"deploy" failure`) || !strings.Contains(checks, `"advice" neutral`) ||
 		!strings.Contains(checks, `"docs" skipped`) || !strings.Contains(checks, `"build" success`) ||
 		!strings.Contains(statuses, `"deploy" failure`) || !strings.Contains(statuses, listedStatusesEnd) {
@@ -471,20 +542,136 @@ func TestSettlementReportsStayWithTheirHeadAcrossPersistenceAndReplay(t *testing
 	}
 }
 
+func TestASupersededRunsNameLevelChangeIsStoredWithoutANotice(t *testing.T) {
+	t.Parallel()
+	rig := reportNoticeRig(t)
+	settlement := func(generation int64, superseded, current string) map[string]any {
+		details := reportPair(current, "current")[:1]
+		payload := reportPayload(generation, details, nil)
+		payload["check_runs"] = []map[string]any{{"name": "test", "id": 301, "conclusion": superseded}}
+		payload["passed"] = map[string]any{"count": 0, "checks": []string{}}
+		group := "cancelled"
+		if superseded == "failure" {
+			group = "failed"
+		}
+		payload[group] = map[string]any{"count": 1, "checks": []string{"test"}}
+		return payload
+	}
+	replayReportPayload(t, rig, settlement(1, "cancelled", "success"))
+	generatedReportNotices(t, rig, 1)
+	replayReportPayload(t, rig, settlement(2, "failure", "success"))
+	generatedReportNotices(t, rig, 1)
+	pr := probePullRequest(t, rig.pool)
+	if pr.Generation != 2 || !slices.Equal(pr.Failing, []string{"test"}) || len(pr.Cancelled) != 0 ||
+		pr.CurrentReport() == nil || pr.Report.Generation != 2 || len(pr.Report.Details) != 1 || pr.Report.Details[0].Conclusion != "success" {
+		t.Fatalf("the refreshed name-level result was not stored beside the unchanged report: %+v", pr)
+	}
+	replayReportPayload(t, rig, settlement(3, "failure", "failure"))
+	for _, message := range latestGeneratedReportNotices(t, rig, 2) {
+		if !strings.Contains(message.Body, `"test" failure (run 101,`) {
+			t.Fatalf("the current run's change was told as %q", message.Body)
+		}
+	}
+}
+
+func TestTheListenersRerunOfFailedJobsReplacesTheFailureItReported(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "checks-settlement", "rerun-of-failed-jobs.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Rounds []struct {
+			Settlement map[string]any `json:"settlement"`
+		} `json:"rounds"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil || len(fixture.Rounds) != 2 {
+		t.Fatalf("the shared fixture holds %d rounds, %v, want the first attempt and its rerun", len(fixture.Rounds), err)
+	}
+	rig := reportNoticeRig(t)
+	for i, want := range []struct{ said, unsaid string }{{`"test" failure (run 102,`, "incomplete"}, {`"test" success (run 202,`, "run 102"}} {
+		payload := reportPayload(int64(i+1), nil, nil)
+		maps.Copy(payload, fixture.Rounds[i].Settlement)
+		replayReportPayload(t, rig, payload)
+		for _, message := range latestGeneratedReportNotices(t, rig, i+1) {
+			if !strings.Contains(message.Body, want.said) || strings.Contains(message.Body, want.unsaid) || strings.Contains(message.Body, "incomplete") {
+				t.Fatalf("notice of attempt %d = %q, want %s in a complete result without %q", i+1, message.Body, want.said, want.unsaid)
+			}
+		}
+	}
+	if pr := probePullRequest(t, rig.pool); pr.Report == nil || pr.Report.Incomplete() || len(pr.Report.Details) != 2 {
+		t.Fatalf("report after the rerun = %+v, want its two runs alone", pr.Report)
+	}
+}
+
+func TestAnIncompleteNoticeKeepsItsBoundAtEverySize(t *testing.T) {
+	t.Parallel()
+	outcomes := []struct {
+		status, conclusion string
+		group              record.CheckRunGroup
+		disposition        record.CheckRunDisposition
+		runs               int
+	}{
+		{"completed", "failure", record.GroupFailed, record.DispositionCurrent, 300},
+		{"completed", "failure", record.GroupFailed, record.DispositionUnresolved, 100},
+		{"completed", "cancelled", record.GroupCancelled, record.DispositionCurrent, 100},
+		{"completed", "skipped", record.GroupSkipped, record.DispositionCurrent, 100},
+		{"completed", "success", record.GroupPassed, record.DispositionCurrent, 100},
+		{"in_progress", "", record.GroupRunning, record.DispositionCurrent, 100},
+		{"queued", "", record.GroupQueued, record.DispositionCurrent, 100},
+	}
+	pr := record.PullRequest{HeadSHA: "head1", CheckedHead: "head1"}
+	fullest := 0
+	for pad := range 160 {
+		var runs []record.CheckRunDetail
+		for _, outcome := range outcomes {
+			for range outcome.runs {
+				id := int64(1000 + len(runs))
+				name := fmt.Sprintf("check-%d", id)
+				if len(runs) == 0 {
+					name += strings.Repeat("x", pad)
+				}
+				runs = append(runs, record.CheckRunDetail{Name: name, ID: id, Status: outcome.status, Conclusion: outcome.conclusion,
+					Group: outcome.group, Disposition: outcome.disposition, AppID: 15368})
+			}
+		}
+		report := &record.CheckRunReport{Head: "head1", Details: runs}
+		checks, statuses := detailedCIListed(pr, report, false, nil)
+		size := len(checks) + len(statuses) + len(reportSkippedClause(report))
+		if size > wakeChecksBytes {
+			t.Fatalf("with %d bytes of padding the notice lists %d bytes of checks, over its bound of %d", pad, size, wakeChecksBytes)
+		}
+		fullest = max(fullest, size)
+	}
+	if fullest < wakeChecksBytes-16 {
+		t.Fatalf("the fullest notice has %d bytes, so no size here reaches the bound of %d", fullest, wakeChecksBytes)
+	}
+}
+
 func TestSettlementRerunWithUnchangedOutcomesGeneratesNoRepeatNotices(t *testing.T) {
 	t.Parallel()
 	rig := reportNoticeRig(t)
 	replayReportPayload(t, rig, reportPayload(1, reportPair("failure", "current"), nil))
 	rerun := reportPair("failure", "current")
 	rerun[0]["id"], rerun[0]["run_attempt"], rerun[0]["url"] = 201, 2, "https://example.test/runs/201"
-	replayReportPayload(t, rig, reportPayload(2, rerun, nil))
+	replacing := func(generation int64, runs []map[string]any, superseded ...int64) map[string]any {
+		payload := reportPayload(generation, runs, nil)
+		payload["superseded_run_ids"] = superseded
+		return payload
+	}
+	replayReportPayload(t, rig, replacing(2, rerun, 101))
 	if pr := probePullRequest(t, rig.pool); pr.Report == nil || len(pr.Report.Details) != 2 || pr.Report.Details[1].ID != 201 {
 		t.Fatalf("report after the re-run = %+v, want its new run 201 kept", pr.Report)
 	}
 	generatedReportNotices(t, rig, 1)
-	swapped := reportPair("success", "current")
+	retriggered := reportPair("failure", "current")
+	retriggered[0]["id"], retriggered[0]["check_suite_id"], retriggered[0]["workflow_run_id"] = 301, "601", "801"
+	replayReportPayload(t, rig, replacing(3, retriggered, 101, 201))
+	generatedReportNotices(t, rig, 1)
+	swapped := retriggered
+	swapped[0]["conclusion"], swapped[0]["group"] = "success", "passed"
 	swapped[1]["conclusion"], swapped[1]["group"] = "failure", "failed"
-	replayReportPayload(t, rig, reportPayload(3, swapped, nil))
+	replayReportPayload(t, rig, replacing(4, swapped, 101, 201))
 	for _, message := range latestGeneratedReportNotices(t, rig, 2) {
 		if !strings.Contains(message.Body, `"test" failure (run 102,`) {
 			t.Fatalf("changed workflow outcome notice = %q, want the failure on run 102", message.Body)
@@ -534,6 +721,16 @@ func reviewReportRig(t *testing.T) wakeRig {
 	return wakeRig{pool: pool, engine: engine, apply: applyFacts(t, pool, engine)}
 }
 
+// unsettledReportRig is reviewReportRig without the check its pull request holds, which reportPayload does not name.
+func unsettledReportRig(t *testing.T) wakeRig {
+	t.Helper()
+	rig := reviewReportRig(t)
+	pr := recordedPR(t, rig.pool, "LEGION-208")
+	pr.CheckRuns = nil
+	seedPR(t, rig.pool, pr)
+	return rig
+}
+
 func approveReportReview(t *testing.T, rig wakeRig) string {
 	t.Helper()
 	result := rig.apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
@@ -575,7 +772,7 @@ func TestReviewStuckNoticePreservesRunEvidenceAcrossReplay(t *testing.T) {
 		{name: "newer legacy only", details: reportPair("failure", "current"), newerLegacy: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig := reviewReportRig(t)
+			rig := unsettledReportRig(t)
 			payload := reportPayload(1, tc.details, tc.counts)
 			payload["sha"], payload["snapshot"] = headOne, headOne+"-1"
 			replayReportPayload(t, rig, payload)
@@ -625,7 +822,7 @@ func TestReviewStuckNoticeRejectsMismatchedRunReportVersions(t *testing.T) {
 	t.Parallel()
 	for _, mismatch := range []string{"head", "generation", "snapshot"} {
 		t.Run(mismatch, func(t *testing.T) {
-			rig := reviewReportRig(t)
+			rig := unsettledReportRig(t)
 			payload := reportPayload(2, reportPair("failure", "current"), nil)
 			payload["sha"], payload["snapshot"] = headOne, headOne+"-2"
 			replayReportPayload(t, rig, payload)

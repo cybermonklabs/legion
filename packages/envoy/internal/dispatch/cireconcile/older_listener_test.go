@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -717,10 +718,16 @@ func (h *harness) retainIncompleteRunCensus(runs ...object) (cistore.State, uint
 	if !ok || state.RunsWhole {
 		h.t.Fatalf("the retained record has no incomplete census: %+v, found %t", state, ok)
 	}
-	if summary := cistore.SummaryOf(state); summary.RunCounts != nil || len(summary.CheckRunDetails) != 0 {
-		h.t.Fatalf("the incomplete census has a known run-level result: %+v", summary)
-	}
+	requireIncompleteRunCensus(h.t, cistore.SummaryOf(state))
 	return state, revision
+}
+
+func requireIncompleteRunCensus(t *testing.T, summary cistore.Summary) {
+	t.Helper()
+	if len(summary.CheckRunDetails) == 0 || !reflect.DeepEqual(summary.RunCounts, &cistore.RunCounts{Unresolved: len(summary.CheckRunDetails)}) ||
+		!slices.ContainsFunc(summary.CheckRunDetails, func(run cistore.CheckRunDetail) bool { return run.ID == 102 && run.Conclusion == "success" }) {
+		t.Fatalf("the incomplete census does not report its surviving runs as unresolved alone: %+v", summary)
+	}
 }
 
 func requireRecoveredRunCensus(t *testing.T, h *harness, before cistore.State, previous uint64) cistore.State {
@@ -884,8 +891,20 @@ func TestAStampedHeadRecoversRunCensusLossThroughTheListenersReadRequest(t *test
 				t.Fatalf("the earlier writer did not retain the intended incomplete record: %+v at %d, want revision %d", incomplete, storedRevision, revision)
 			}
 			before = *incomplete
-			if summary := cistore.SummaryOf(before); summary.RunCounts != nil || len(summary.CheckRunDetails) != 0 {
-				t.Fatalf("the earlier writer's incomplete census has a known run result: %+v", summary)
+			requireIncompleteRunCensus(t, cistore.SummaryOf(before))
+			emitted := before.EmittedCount
+			if !row.emitted {
+				partial := h.settlement(settlements, "after census loss on the unsettled stamped head")
+				requireIncompleteRunCensus(t, partial)
+				if partial.Generation != before.Generation || partial.Snapshot != before.Hash() {
+					t.Fatalf("the incomplete settlement names another record version: %+v, record %+v", partial, before)
+				}
+				emitted++
+				testwait.Until(t, "the incomplete settlement marked on its record", func() (cistore.State, bool) {
+					state, at := h.recordAt(targetRepository, 7, headSHA)
+					revision = at
+					return *state, state.SettledEmitted && state.Claim == nil
+				})
 			}
 			h.noSettlementAt(settlements, "after census loss on the stamped head", targetOwner, targetName, pullNumber)
 			if row.alias {
@@ -953,8 +972,8 @@ func TestAStampedHeadRecoversRunCensusLossThroughTheListenersReadRequest(t *test
 				t.Fatalf("the emitted settlement names another recovered version: %+v, record %+v", settled, recovered)
 			}
 			published, _ := h.settledRecordAt(targetRepository, 7, headSHA)
-			if published.EmittedCount != before.EmittedCount+1 {
-				t.Fatalf("recovery published %d total settlements, want exactly one after %d", published.EmittedCount, before.EmittedCount)
+			if published.EmittedCount != emitted+1 {
+				t.Fatalf("recovery published %d total settlements, want exactly one after %d", published.EmittedCount, emitted)
 			}
 			from = h.github.count()
 			h.post("check_run", webhookBody("check_run", failed), "unchanged-failed")

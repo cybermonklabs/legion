@@ -244,7 +244,7 @@ func (v settledView) line() string {
 		return ""
 	}
 	if v.report != nil {
-		return "CI settled at " + describeReport(v.report, v.head) + v.statuses
+		return "CI settled at " + v.head + v.statuses
 	}
 	if len(v.shown) == 0 {
 		return "CI settled at " + v.head + " reporting no check" + v.statuses

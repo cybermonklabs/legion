@@ -13,6 +13,12 @@ import (
 
 const runResultUnknown = "run-level check result unknown; legacy check names are not a complete run list"
 
+const (
+	reportIncomplete = ". The run-level check result is incomplete"
+	reportNamedOnly  = ". Known by name alone, with no run id: "
+	reportNamedMore  = " and %d more"
+)
+
 var reportOutcomeOrder = []string{"failed", "cancelled", "unresolved", "running", "queued", "skipped", "passed"}
 
 type reportCounts map[string]int
@@ -55,10 +61,7 @@ func sortedReport(r *record.CheckRunReport) []record.CheckRunDetail {
 }
 
 func reportEntry(run record.CheckRunDetail) string {
-	word := run.Conclusion
-	if word == "" {
-		word = run.Status
-	}
+	word := cmp.Or(run.Conclusion, run.Status, string(run.Group))
 	about := []string{"run " + strconv.FormatInt(run.ID, 10)}
 	if run.Disposition == record.DispositionUnresolved {
 		about = append(about, "observed "+word)
@@ -116,10 +119,10 @@ func reportChangesOnlySkipped(now, told *record.CheckRunReport) bool {
 }
 
 type runNews struct {
-	name, suite, path, event, status, conclusion string
-	app                                          int64
-	group                                        record.CheckRunGroup
-	disposition                                  record.CheckRunDisposition
+	name, path, event, status, conclusion string
+	app                                   int64
+	group                                 record.CheckRunGroup
+	disposition                           record.CheckRunDisposition
 }
 
 func sameReportRuns(a, b *record.CheckRunReport, omitSkipped bool) bool {
@@ -132,11 +135,11 @@ func sameReportRuns(a, b *record.CheckRunReport, omitSkipped bool) bool {
 			return false
 		}
 	}
-	return maps.Equal(reportNews(a, omitSkipped), reportNews(b, omitSkipped))
+	return slices.Equal(a.NamedOnly, b.NamedOnly) && maps.Equal(reportNews(a, omitSkipped), reportNews(b, omitSkipped))
 }
 
 func newsOfRun(run record.CheckRunDetail) runNews {
-	return runNews{name: run.Name, suite: run.CheckSuiteID, path: run.WorkflowPath, event: run.WorkflowEvent,
+	return runNews{name: run.Name, path: run.WorkflowPath, event: run.WorkflowEvent,
 		status: run.Status, conclusion: run.Conclusion, app: run.AppID, group: run.Group, disposition: run.Disposition}
 }
 
@@ -154,12 +157,16 @@ func reportNews(report *record.CheckRunReport, omitSkipped bool) map[runNews]int
 func detailedCIListed(pr record.PullRequest, report *record.CheckRunReport, statusesUnread bool, told map[int64]bool) (string, string) {
 	runs := sortedReport(report)
 	lead, notListed, countsLead := ". Check runs: ", "; not listed: ", "; run counts: "
+	incomplete := ""
+	if report.Incomplete() {
+		incomplete = reportIncomplete
+	}
 	counts := reportCountText(countReport(runs), false)
 	statuses := keptStatuses(pr, pr.CheckedHead)
 	var keptStatusesText, listed []string
 	omitted := reportCounts{}
 	budget := wakeChecksBytes - max(len(lead), len(listedNoChecks)) - len(notListed) - len(countsLead) - 2*len(counts)
-	budget -= len(listedStatusesEnd) + len(reportSkippedClause(report))
+	budget -= len(incomplete) + len(listedStatusesEnd) + len(reportSkippedClause(report))
 	if len(statuses) > 0 {
 		budget -= len(listedStatusesLead) + len(fmt.Sprintf(listedLeftOut, len(statuses)))
 	}
@@ -172,6 +179,20 @@ func detailedCIListed(pr record.PullRequest, report *record.CheckRunReport, stat
 		}
 		budget -= len(text) + 2
 		return true
+	}
+	if len(report.NamedOnly) > 0 {
+		budget -= len(reportNamedOnly) + len(fmt.Sprintf(reportNamedMore, len(report.NamedOnly)))
+		var names []string
+		more := ""
+		for i, check := range report.NamedOnly {
+			entry := strconv.Quote(check.Name) + " " + string(check.Conclusion)
+			if !fits(entry) {
+				more = fmt.Sprintf(reportNamedMore, len(report.NamedOnly)-i)
+				break
+			}
+			names = append(names, entry)
+		}
+		incomplete += reportNamedOnly + strings.Join(names, ", ") + more
 	}
 	appendRun := func(run record.CheckRunDetail) {
 		if deliveredFailureRun(run, told) {
@@ -207,7 +228,7 @@ func detailedCIListed(pr record.PullRequest, report *record.CheckRunReport, stat
 	if left := reportCountText(omitted, true); left != "" {
 		checks += notListed + left
 	}
-	checks += countsLead + counts
+	checks = incomplete + checks + countsLead + counts
 	statusText := ""
 	if len(statuses) > 0 {
 		statusText = listedStatusesLead + strings.Join(keptStatusesText, ", ")
@@ -219,26 +240,4 @@ func detailedCIListed(pr record.PullRequest, report *record.CheckRunReport, stat
 		statusText += listedStatusesUnread
 	}
 	return checks, statusText + listedStatusesEnd
-}
-
-func describeReport(report *record.CheckRunReport, head string) string {
-	counts := countReport(report.Details)
-	var result string
-	switch {
-	case counts["failed"] > 0:
-		result = fmt.Sprintf("%s has %d failed check runs", head, counts["failed"])
-	case counts["cancelled"] > 0:
-		result = fmt.Sprintf("%s has %d cancelled check runs", head, counts["cancelled"])
-	case counts["unresolved"] > 0:
-		result = head + " has unresolved current check-run membership"
-	case counts["queued"] > 0 || counts["running"] > 0:
-		result = head + " has unfinished check runs"
-	case counts["skipped"] > 0:
-		result = head + " had no failed or cancelled check"
-	case counts["passed"] > 0:
-		result = head + " passed every check"
-	default:
-		result = head + " has no current check run that ran"
-	}
-	return result + reportSkippedClause(report)
 }

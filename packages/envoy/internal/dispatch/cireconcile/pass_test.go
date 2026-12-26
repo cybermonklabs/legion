@@ -78,7 +78,7 @@ type failingWriter struct {
 	records int
 }
 
-func (w *failingWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, observations []contracts.CIObservation) (bool, error) {
+func (w *failingWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, listing cistore.HeadListing) (bool, error) {
 	w.mu.Lock()
 	failing := w.records > 0
 	if failing {
@@ -88,7 +88,7 @@ func (w *failingWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHea
 	if failing {
 		return false, errors.New("the CI record store refused the write")
 	}
-	return w.Writer.RecordHeadRuns(ctx, head, observations)
+	return w.Writer.RecordHeadRuns(ctx, head, listing)
 }
 
 // failWrites makes the pass and the verify loop bind a writer whose first records writes of check

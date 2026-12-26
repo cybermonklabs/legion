@@ -777,8 +777,9 @@ Legion uses GitHub's own review mechanisms rather than labels:
   names no pull request. A red is for those roles to decide on — re-run a check that failed on
   itself, fix code that is at fault, or wait — and for GitHub to hold the merge over, under the base
   branch's own required checks. The reviewer reads the checks on GitHub before approving,
-  and the architect reads them before accepting. Two settlements of the same head that name the same
-  checks tell nobody twice, and a lingering tree is told nothing at all.
+  and the architect reads them before accepting. A later settlement of the same head whose current and
+  unresolved runs and statuses stand as before tells nobody twice, and a lingering tree is told
+  nothing at all.
 - **A head that conflicts with its base** does not stop testing or review. The daemon reports the
   conflict after two GitHub reads, at least one minute apart. It does not ask another role to
   merge the base or hold the current role's report. A review still needs a verdict.

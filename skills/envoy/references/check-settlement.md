@@ -62,13 +62,24 @@ List failed, cancelled, and unresolved runs before successful ones within the no
 Keep commit statuses separate from the run census.
 
 Known members of an incomplete newest Actions attempt are current; other recorded runs of that suite are unresolved.
-Settlement waits for the newest attempt's completion and complete membership, including copied jobs.
+Settlement waits for the newest attempt's completion and complete membership, including copied jobs; a first attempt's membership is complete by GitHub's own run count of its suite.
+A run of no recorded attempt that did not start before the newest attempt is unresolved.
 Across workflow runs, replacement needs one workflow file and trigger event, whole groups, every replacing start strictly later than every replaced start, and no skipped replacing member.
 Missing, equal, or overlapping starts prove no replacement; workflow run ids prove no execution order.
 Missing attempt or workflow-source facts can leave runs unresolved.
+A record that lost part of its run list settles with every surviving run of every App unresolved.
+Where any run is unresolved, say that the result is incomplete before you give a count: zero current failures beside unresolved runs is not a pass.
+A later settlement at a newer `generation` can keep every detail and change only the name-level fields; store it, and tell nobody again.
+
+A readable settlement can also leave out a run that you hold for the same commit: the listener's record of a commit expires a week after its last write, and one that began again lists only what ran since.
+Keep the settlement's runs as it lists them, and keep the held run beside them as unresolved unless the settlement accounts for it.
+It accounts for a run in two ways only: `check_run_details` lists the run's id, or `superseded_run_ids` names it as replaced.
+The listener alone decides what replaced a run, from facts that a settlement does not carry, so never work a replacement out from names, attempts, workflow files or a mention in `check_runs`.
+`superseded_settlement` and a higher run id, workflow run id or generation do not account for a run.
+Keep a failed or cancelled check that came with no run id by its name, and call each later result of that commit incomplete until a settlement has no readable details.
 
 Keep the report separate from the name-level ordering fence and required-check decisions.
-Persist its head, generation, snapshot, details, and unknown state through replay into notices.
+Persist its head, generation, snapshot, details, superseded ids, and unknown state through replay into notices.
 An accepted newer settlement without readable details makes that version's report unknown: retain neither stale details nor an all-passed legacy claim.
 Never attach one head's report to another head.
 Older readers ignore these additive fields; older listeners send no run-level evidence.

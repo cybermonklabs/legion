@@ -15,16 +15,28 @@ The three share one module, which pins their dependency versions, and one image;
 - CI settlements separate a run-level census from name-level compatibility fields, because distinct workflows can use the same check name.
   One conservative current-run projection supplies reporting, readiness, waiting, and semantic publication identity.
   Known members of an incomplete newest Actions attempt are current and other recorded runs of its suite are unresolved; publication waits for completion and complete membership, including copied jobs.
+  A run of no recorded attempt counts as replaced only where it started before the newest attempt did, since a later one can be of a rerun whose facts have not arrived.
   Across workflow runs, replacement requires whole groups of one check name, workflow file, and trigger event, strictly later starts for every replacing member, and no skipped replacing member.
   Workflow run ids never order execution, and missing workflow or attempt metadata creates no GitHub read.
-  Label-only facts, unchanged redelivery, and superseded-execution news do not rearm settlement; existing record and payload bounds refuse overflow instead of truncating structured details.
+  A settlement names the ids of the runs that these rules replaced (`superseded_run_ids`), since the projection alone holds the membership and starts that prove a replacement and no consumer can repeat it.
+  Publication also needs the membership of a first attempt: GitHub's own run count of its completed suite, where an absent count is not known and holds the head, and a supplied zero is complete where the record holds no run of the suite.
+  That need belongs to publication alone: the exported readiness rule that required checks read does not have it.
+  Label-only facts, unchanged redelivery, and news of a superseded run that only retained history holds do not rearm settlement.
+  A superseded run that a name-level field still shows refreshes that field in one more settlement, whose current runs are unchanged.
+  Existing record and payload bounds refuse overflow instead of truncating structured details; the payload bound is held on the whole encoded event, since one can report the runs of several records.
   `check_runs`, the status groups, `check_runs_by_app`, and `concluded_runs` retain their name-level policy, while `check_run_details` and derived `run_counts` report distinct runs.
   Empty or unreadable run evidence proves neither zero failures nor all passed, and unreadable supplied counts do not discard readable details.
-  An incomplete run census has no readable run-level result and cannot authorize a settlement, even when a previously complete publication claim remains in flight.
-  Incomplete records cannot take the carried-head shortcut; existing successful full-head reconciler listings restore completeness.
+
+- An incomplete CI run census, which an earlier build's write leaves, proves no run of any App current: its settlement reports each surviving run as unresolved, also under a claim taken while the census was whole, and says that the result is incomplete before any count.
+  Those runs include the ones only a per-App row or the concluded run below a check still holds, and a queued or running one holds settlement like any other.
+  The records a head has under different spellings of its repository's name are one body of evidence for the run-level report: each record's settlement folds in the runs, suites and workflow facts of the others, waits for a run that any of them still runs, and is incomplete while the census of any is, or while one of them cannot be read or has overflowed.
+  Name-level fields and the snapshot stay the record's own, and one that settled as incomplete for the sake of another settles again once that census is whole.
+  Incomplete records cannot take the carried-head shortcut; an existing successful full-head reconciler listing, with the head's completed suites, goes into every record of a head that has an incomplete one, the incomplete ones last, so a write that fails leaves the listing owed.
   A webhook-owned head with an incomplete census requests that listing through the existing held-head backoff, even after a prior settlement or when the incomplete member is an unmarked case alias.
+  Dispatch's legacy CI polling answers that request; after `ci-lane serve` stops the polling, nothing restores the listing, and the head's settlements stay incomplete.
   Complete heads and standalone unmarked records owe no completeness read; verification stops and retry deadlines still apply.
   Recovery advances the publication generation and restarts the quiet period even when run evidence is unchanged, while canonical hashes and matching verified-settlement evidence remain compatible.
+  A settlement verified under the earlier name-level snapshot keeps its standing until its record changes, so an upgrade withdraws no verified result.
 
 - The webhook intake receiver (`cmd/intake-receiver`, `internal/intake/`) verifies raw GitHub and Slack webhook requests and stores each delivery in NATS JetStream before it answers, in the receipt form `internal/intake/delivery` writes and reads back; it delivers nothing to a session.
   `cmd/intake-receiver/README.md` holds its closed settings table, metrics, logs and lifecycle.

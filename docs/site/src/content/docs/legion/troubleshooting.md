@@ -2972,8 +2972,9 @@ tells nothing: that completion decides the issue.
   A published settlement with no new `CI settled` message, no drop line and no give-up line is one
   of four things:
 
-  - The daemon applied it, and the line it would tell is the line it already told for that head,
-    so it tells nobody again. The earlier `CI settled` message of that head stands for it.
+  - The daemon applied it, and the head's current and unresolved runs and statuses stand as it
+    already told, so it tells nobody again, also where a replaced run changed a name-level field.
+    The earlier `CI settled` message of that head stands for it.
 
   - The daemon applied it on a tree that lingers after its root left the workflow, where the
     daemon tells nobody.

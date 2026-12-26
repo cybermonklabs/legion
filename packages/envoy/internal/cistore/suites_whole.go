@@ -15,6 +15,7 @@ const (
 	heldSuiteMissing heldReason = "run's suite missing"
 	heldSuiteShort   heldReason = "suite short of its runs"
 	heldSuiteRunning heldReason = "suite's newest attempt running"
+	heldSuiteUnknown heldReason = "suite's run count unknown"
 )
 
 type suiteGap struct {
@@ -25,8 +26,10 @@ type suiteGap struct {
 // SettlementReady reports the legacy terminal-run and whole-suite readiness policy: every current
 // run is terminal, one has a run id, no suite holds the head (suiteHolds), every suite that can hold
 // it is whole (suitesWhole), and the record has not overflowed. It is exported for readers of the
-// bucket in other packages and does not require run-census completeness. Listener publication also
-// requires State.RunsWhole and the quiet-period and claim checks. With no verdict App, this rule
+// bucket in other packages and does not require run-census completeness, which decides only what a
+// settlement says of its runs. Listener publication also requires the membership of every suite
+// (publishable), the same of the head's records together (headReport), and the quiet-period and
+// claim checks. With no verdict App, this rule
 // can call a record not ready that a listener whose verdict App is GitHub Actions (WithVerdictApp)
 // considers ready.
 func SettlementReady(st State) bool {
@@ -38,7 +41,7 @@ func SettlementReady(st State) bool {
 // GitHub Actions suite of the head is missing, short of its runs, or of an earlier attempt.
 // It does not test run-census completeness or authorize listener publication. Dispatch's record
 // watch uses it to mark no issue for a write that still owes suite evidence. Once that evidence
-// arrives, publication still requires a complete run census and the quiet-period and claim checks.
+// arrives, publication still requires the quiet-period and claim checks.
 func HeldOnlyForSuites(st State) bool {
 	return readyButSuites(st) && !suitesWhole(st, "")
 }
@@ -48,7 +51,7 @@ func settlementReady(st State, verdictApp string) bool {
 }
 
 func readyButSuites(st State) bool {
-	return readyWithRuns(st, currentRuns(st))
+	return readyWithRuns(st, observedRuns(st, currentRuns(st)))
 }
 
 func readyWithRuns(st State, runs []projectedRun) bool {
@@ -67,8 +70,36 @@ func suitesWhole(st State, verdictApp string) bool {
 	return len(suiteGaps(st, verdictApp)) == 0
 }
 
-func suiteGaps(st State, verdictApp string) []suiteGap {
+// membershipGaps are suiteGaps and each completed suite whose first attempt is not known to be whole, since its
+// completion gave no count, or counted no run beside one the record holds. A settlement lists each run of the head, so
+// the listener publishes none before it holds them; the exported readiness does not ask it.
+func membershipGaps(st State, verdictApp string) []suiteGap {
 	runs := suiteRuns(st, verdictApp)
+	gaps := gapsOf(st, runs)
+	for id, suite := range st.Suites {
+		if suite.Status != "completed" || !contracts.GithubSuiteCanHold(suite.AppID) || verdictApp != "" && suite.AppID == verdictApp ||
+			newestAttemptOf(st, id, runs[id]) > 1 {
+			continue
+		}
+		if suite.LatestRuns == 0 && !(suite.NoRuns && heldInAttempt(st, id, 1, runs[id]) == 0) {
+			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteUnknown})
+		}
+	}
+	slices.SortFunc(gaps, func(a, b suiteGap) int { return strings.Compare(a.suite, b.suite) })
+	return gaps
+}
+
+// publishable reports whether a settlement of st can say what each run of its head came to: SettlementReady, and the
+// membership of every suite known.
+func publishable(st State, verdictApp string) bool {
+	return readyButSuites(st) && len(membershipGaps(st, verdictApp)) == 0
+}
+
+func suiteGaps(st State, verdictApp string) []suiteGap {
+	return gapsOf(st, suiteRuns(st, verdictApp))
+}
+
+func gapsOf(st State, runs map[string][]Check) []suiteGap {
 	var gaps []suiteGap
 	for id := range runs {
 		if _, held := st.Suites[id]; !held {
@@ -119,7 +150,9 @@ func keepSuiteCounts(next *Suite, current Suite) {
 	if current.ObservedAt != next.ObservedAt {
 		return
 	}
-	next.LatestRuns = cmp.Or(next.LatestRuns, current.LatestRuns)
+	if next.LatestRuns == 0 && !next.NoRuns {
+		next.LatestRuns, next.NoRuns = current.LatestRuns, current.NoRuns
+	}
 	next.CompletedAttempt = max(next.CompletedAttempt, current.CompletedAttempt)
 }
 

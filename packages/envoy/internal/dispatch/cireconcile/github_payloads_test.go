@@ -22,12 +22,13 @@ func checkRun(id int64, name, status, conclusion string, appID int, observedAt s
 
 func checkSuite(id int64, status, conclusion string, appID int, observedAt string) object {
 	return object{
-		"id":         id,
-		"status":     status,
-		"conclusion": conclusion,
-		"head_sha":   headSHA,
-		"app":        object{"id": appID},
-		"updated_at": observedAt,
+		"id":                      id,
+		"status":                  status,
+		"conclusion":              conclusion,
+		"head_sha":                headSHA,
+		"app":                     object{"id": appID},
+		"updated_at":              observedAt,
+		"latest_check_runs_count": 1,
 	}
 }
 

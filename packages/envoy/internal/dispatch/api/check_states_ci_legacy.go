@@ -284,7 +284,7 @@ func readHeadCIRecords(ctx context.Context, records delivery.CIRecords, head che
 }
 
 func verifiedCIRecord(state *cistore.State) bool {
-	return !state.Overflowed && state.SettledHash != "" && state.SettledHash == state.Hash()
+	return !state.Overflowed && state.VerifiedSettlementStands()
 }
 
 type listenerCIJob struct {

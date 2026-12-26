@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,17 +40,18 @@ func predicatesAt(st State, now int64, debounce time.Duration) predicates {
 	return predicates{due(row, now, debounce), claimFresh(row, now, debounce), heldBack(st, now, debounce), stuck(st, now)}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestScheduleMatchesThePredicates(t *testing.T) {
 	const last = int64(10_000_000)
 	grace := handoverGrace.Milliseconds()
 	ready := func(edits ...func(*State)) State {
 		st := State{
-			Owner: "example-org", Repo: "example-repo", Number: "42", SHA: "5c4ed0000000000000000000000000000000beef", RunsWhole: true,
+			Owner: "example-org", Repo: "example-repo", Number: "42", SHA: "5c4ed0000000000000000000000000000000beef",
 			Checks: map[string]Check{
 				"build": {Name: "build", CheckRunID: 700, Status: "completed", Conclusion: "success", ObservedAt: "2026-09-25T10:00:00Z"},
 			},
 			Suites: map[string]Suite{
-				"9001": {ID: "9001", AppID: "15368", Status: "completed", Conclusion: "success", ObservedAt: "2026-09-25T10:00:00Z"},
+				"9001": {ID: "9001", AppID: "15368", Status: "completed", Conclusion: "success", ObservedAt: "2026-09-25T10:00:00Z", NoRuns: true},
 			},
 			LastEventAt: last,
 			Generation:  3,
@@ -484,7 +486,6 @@ func TestARecordPastTheGraceIsCountedWithNoOtherChange(t *testing.T) {
 	now := loopStart.UnixMilli()
 	graceEnds := now + 3500
 	putHeadGatedRecord(t, store, legacyHead, graceEnds-(loopDebounce+handoverGrace).Milliseconds(), func(st *State) {
-		st.RunsWhole = true
 		st.Claim = &SettlementClaim{Hash: "claimed", Generation: st.Generation, ClaimedAt: now}
 	})
 	met := metrics.New()
@@ -526,8 +527,8 @@ func TestTheSummaryLoopSleepsWhileNothingChanges(t *testing.T) {
 	putHeadGatedRecord(t, store, head{"example-org", "example-repo", "60", "5e7713000000000000000000000000000000beef"}, now.Add(-time.Minute).UnixMilli(), settled)
 	putHeadGatedRecord(t, store, head{"example-org", "example-repo", "61", "5e7714000000000000000000000000000000beef"}, now.Add(-2*time.Minute).UnixMilli(), settled)
 	waiting := head{"example-org", "example-repo", "62", "3a171e000000000000000000000000000000beef"}
-	putHeadGatedRecord(t, store, waiting, now.UnixMilli(), func(st *State) { st.RunsWhole = true })
-	putHeadGatedRecord(t, store, head{"example-org", "example-repo", "63", "3a171f000000000000000000000000000000beef"}, now.UnixMilli(), func(st *State) { st.RunsWhole = true })
+	putHeadGatedRecord(t, store, waiting, now.UnixMilli(), nil)
+	putHeadGatedRecord(t, store, head{"example-org", "example-repo", "63", "3a171f000000000000000000000000000000beef"}, now.UnixMilli(), nil)
 
 	met := metrics.New()
 	held := met.NewGauge(gauge, "held")
@@ -654,11 +655,11 @@ func TestARecreatedBucketForgetsTheOldBucketsRecords(t *testing.T) {
 	logger := logging.New("test")
 	const debounce = time.Hour
 	z := testSummarizer(store, debounce)
-	stamped := func(st *State) { st.Schema, st.RunsWhole = recordSchema, true }
+	stamped := func(st *State) { st.Schema = recordSchema }
 	now := time.Now().UnixMilli()
 	past := now - (debounce + handoverGrace + time.Minute).Milliseconds()
-	putHeadGatedRecord(t, store, head{"example-org", "example-repo", "70", "01d070000000000000000000000000000000beef"}, past, func(st *State) { st.RunsWhole = true })
-	putHeadGatedRecord(t, store, head{"example-org", "example-repo", "71", "01d071000000000000000000000000000000beef"}, past, func(st *State) { st.RunsWhole = true })
+	putHeadGatedRecord(t, store, head{"example-org", "example-repo", "70", "01d070000000000000000000000000000000beef"}, past, nil)
+	putHeadGatedRecord(t, store, head{"example-org", "example-repo", "71", "01d071000000000000000000000000000000beef"}, past, nil)
 	queuedAt := now
 	putHeadGatedRecord(t, store, head{"example-org", "example-repo", "72", "9e0e72000000000000000000000000000000beef"}, queuedAt, stamped)
 
@@ -685,7 +686,7 @@ func TestARecreatedBucketForgetsTheOldBucketsRecords(t *testing.T) {
 		t.Fatalf("rewatch: %v", err)
 	}
 	fresh := head{"example-org", "example-repo", "73", "f2e573000000000000000000000000000000beef"}
-	putHeadGatedRecord(t, store, fresh, past, func(st *State) { st.RunsWhole = true })
+	putHeadGatedRecord(t, store, fresh, past, nil)
 	if cached := store.List(); len(cached) != 1 {
 		t.Fatalf("the cache after the recreate holds %d records, want only the new bucket's %s", len(cached), fresh.key())
 	}
@@ -703,7 +704,7 @@ func TestARecreatedBucketForgetsTheOldBucketsRecords(t *testing.T) {
 }
 
 func TestIncompleteAliasReadDebtTracksOnlyItsHeadAndKeepsItsBackoff(t *testing.T) {
-	r, _ := newHeldRigOnFake(t)
+	r, fake := newHeldRigOnFake(t)
 	h := head{"example-org", "example-repo", "64", "5e1d000000000000000000000000000000000064"}
 	r.record(h.check("test", 102, "completed", "success", "2026-11-19T15:59:00Z"))
 	complete := cachedAsStored(t, r.store, h)
@@ -753,10 +754,18 @@ func TestIncompleteAliasReadDebtTracksOnlyItsHeadAndKeepsItsBackoff(t *testing.T
 	put(otherPull, false, false)
 	put(overflowed, false, true)
 	bound := complete.LastEventAt + heldBound.Milliseconds()
+	fake.Set(time.UnixMilli(bound))
 	r.pass(bound)
+	r.pass(bound + heldDebounce.Milliseconds())
+	awaitRowAtStored(t, r.store, h)
 	none("another pull request and an overflowed alias")
+	incomplete := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+	if sum := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]; !incomplete.SettledEmitted || incomplete.Generation == complete.Generation || !reflect.DeepEqual(sum.RunCounts, &RunCounts{Unresolved: 1}) {
+		t.Fatalf("beside an alias that stopped taking runs the head's settlement counts %+v, want its run unresolved; record %+v", sum.RunCounts, incomplete)
+	}
 	put(first, false, false)
 	put(last, false, false)
+	bound = incomplete.LastEventAt + heldBound.Milliseconds()
 	r.pass(bound)
 	answer("inserting incomplete unmarked aliases beside an idle marked head")
 	put(first, true, false)
@@ -782,12 +791,13 @@ func TestIncompleteAliasReadDebtTracksOnlyItsHeadAndKeepsItsBackoff(t *testing.T
 		t.Fatal(err)
 	}
 	waitCacheStateMissing(t, r.store, last.owner, last.repo, last.number, last.sha)
+	published := r.pub.count()
 	r.pass(bound + (21 * time.Minute).Milliseconds())
 	r.pass(bound + (100 * time.Minute).Milliseconds())
 	none("removing the last repairable incomplete alias")
 	after := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-	if after.Generation != complete.Generation || after.Hash() != complete.Hash() ||
-		after.LastEventAt != complete.LastEventAt || !after.SettledEmitted || r.pub.count() != 1 {
-		t.Fatalf("alias read scheduling changed the complete marked head's published evidence: before %+v, after %+v", complete, after)
+	if after.Generation != incomplete.Generation || after.Hash() != complete.Hash() ||
+		after.LastEventAt != incomplete.LastEventAt || !after.SettledEmitted || r.pub.count() != published {
+		t.Fatalf("alias read scheduling changed the marked head's published evidence: before %+v, after %+v", incomplete, after)
 	}
 }

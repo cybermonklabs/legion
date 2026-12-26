@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func reportingCheck(id checkRunID, suite, conclusion, start string, attempt int) Check {
@@ -56,9 +59,23 @@ func reportingIDs(t *testing.T, st State) (current, unresolved []uint64) {
 			ID          uint64 `json:"id"`
 			Disposition string `json:"disposition"`
 		} `json:"check_run_details"`
+		Superseded []uint64 `json:"superseded_run_ids"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		t.Fatal(err)
+	}
+	accounted := slices.Clone(payload.Superseded)
+	for _, detail := range payload.Details {
+		accounted = append(accounted, detail.ID)
+	}
+	var recorded []uint64
+	for run := range st.eachRun() {
+		recorded = append(recorded, uint64(run.CheckRunID))
+	}
+	slices.Sort(accounted)
+	slices.Sort(recorded)
+	if !slices.IsSorted(payload.Superseded) || !slices.Equal(accounted, slices.Compact(recorded)) {
+		t.Fatalf("the settlement lists or names as superseded %v, want each recorded run %v once", accounted, recorded)
 	}
 	for _, detail := range payload.Details {
 		switch detail.Disposition {
@@ -118,19 +135,21 @@ func TestWorkflowReplacementRequiresEveryStrictlyLaterStart(t *testing.T) {
 		oldStarts, newStarts []string
 		newConclusions       []string
 		path, event          string
-		incomplete           bool
+		incomplete           string
 		want                 []uint64
 	}{
-		{"later whole group replaces cancellation", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T23:00:16Z"}, []string{"success"}, ".github/workflows/ci.yaml", "pull_request", false, []uint64{201}},
-		{"overlapping siblings preserve earlier failure", []string{"2026-12-18T21:55:12Z", "2026-12-18T23:01:00Z"}, []string{"2026-12-18T23:00:16Z", "2026-12-18T23:02:00Z"}, []string{"success", "success"}, ".github/workflows/ci.yaml", "pull_request", false, []uint64{101, 102, 201, 202}},
-		{"late partial rerun includes copied earlier sibling", []string{"2026-12-18T21:56:00Z"}, []string{"2026-12-18T21:55:12Z", "2026-12-18T23:00:16Z"}, []string{"success", "success"}, ".github/workflows/ci.yaml", "pull_request", false, []uint64{101, 201, 202}},
-		{"equal starts preserve both groups", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T21:55:12Z"}, []string{"success"}, ".github/workflows/ci.yaml", "pull_request", false, []uint64{101, 201}},
-		{"missing old start preserves both groups", []string{""}, []string{"2026-12-18T23:00:16Z"}, []string{"success"}, ".github/workflows/ci.yaml", "pull_request", false, []uint64{101, 201}},
-		{"missing new start preserves both groups", []string{"2026-12-18T21:55:12Z"}, []string{""}, []string{"success"}, ".github/workflows/ci.yaml", "pull_request", false, []uint64{101, 201}},
-		{"passed and skipped cannot hide earlier failure", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T23:00:16Z", "2026-12-18T23:00:17Z"}, []string{"success", "skipped"}, ".github/workflows/ci.yaml", "pull_request", false, []uint64{101, 201, 202}},
-		{"different file remains independent", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T23:00:16Z"}, []string{"success"}, ".github/workflows/grade.yaml", "pull_request", false, []uint64{101, 201}},
-		{"different trigger remains independent", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T23:00:16Z"}, []string{"success"}, ".github/workflows/ci.yaml", "push", false, []uint64{101, 201}},
-		{"incomplete later group cannot replace", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T23:00:16Z"}, []string{"success"}, ".github/workflows/ci.yaml", "pull_request", true, []uint64{101, 201}},
+		{"later whole group replaces cancellation", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T23:00:16Z"}, []string{"success"}, ".github/workflows/ci.yaml", "pull_request", "", []uint64{201}},
+		{"overlapping siblings preserve earlier failure", []string{"2026-12-18T21:55:12Z", "2026-12-18T23:01:00Z"}, []string{"2026-12-18T23:00:16Z", "2026-12-18T23:02:00Z"}, []string{"success", "success"}, ".github/workflows/ci.yaml", "pull_request", "", []uint64{101, 102, 201, 202}},
+		{"late partial rerun includes copied earlier sibling", []string{"2026-12-18T21:56:00Z"}, []string{"2026-12-18T21:55:12Z", "2026-12-18T23:00:16Z"}, []string{"success", "success"}, ".github/workflows/ci.yaml", "pull_request", "", []uint64{101, 201, 202}},
+		{"equal starts preserve both groups", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T21:55:12Z"}, []string{"success"}, ".github/workflows/ci.yaml", "pull_request", "", []uint64{101, 201}},
+		{"missing old start preserves both groups", []string{""}, []string{"2026-12-18T23:00:16Z"}, []string{"success"}, ".github/workflows/ci.yaml", "pull_request", "", []uint64{101, 201}},
+		{"missing new start preserves both groups", []string{"2026-12-18T21:55:12Z"}, []string{""}, []string{"success"}, ".github/workflows/ci.yaml", "pull_request", "", []uint64{101, 201}},
+		{"passed and skipped cannot hide earlier failure", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T23:00:16Z", "2026-12-18T23:00:17Z"}, []string{"success", "skipped"}, ".github/workflows/ci.yaml", "pull_request", "", []uint64{101, 201, 202}},
+		{"different file remains independent", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T23:00:16Z"}, []string{"success"}, ".github/workflows/grade.yaml", "pull_request", "", []uint64{101, 201}},
+		{"different trigger remains independent", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T23:00:16Z"}, []string{"success"}, ".github/workflows/ci.yaml", "push", "", []uint64{101, 201}},
+		{"incomplete later group cannot replace", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T23:00:16Z"}, []string{"success"}, ".github/workflows/ci.yaml", "pull_request", "502", []uint64{101, 201}},
+		{"a later group beside a run left out of its suite cannot replace", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T23:00:16Z"}, []string{"success"}, ".github/workflows/ci.yaml", "pull_request", "left out", []uint64{101, 201}},
+		{"incomplete earlier group cannot be replaced", []string{"2026-12-18T21:55:12Z"}, []string{"2026-12-18T23:00:16Z"}, []string{"success"}, ".github/workflows/ci.yaml", "pull_request", "501", []uint64{101, 201}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var runs []Check
@@ -144,10 +163,14 @@ func TestWorkflowReplacementRequiresEveryStrictlyLaterStart(t *testing.T) {
 			facts := st.SuiteFacts["502"]
 			facts.Path, facts.Event = tc.path, tc.event
 			st.SuiteFacts["502"] = facts
-			if tc.incomplete {
+			if tc.incomplete == "left out" {
 				suite := st.Suites["502"]
 				suite.LatestRuns++
-				st.Suites["502"] = suite
+				st.Suites["502"], st.DroppedRuns = suite, map[string][]checkRunID{"502": {299}}
+			} else if tc.incomplete != "" {
+				suite := st.Suites[tc.incomplete]
+				suite.LatestRuns++
+				st.Suites[tc.incomplete] = suite
 			}
 			current, unresolved := reportingIDs(t, st)
 			if !slices.Equal(current, tc.want) || len(unresolved) != 0 {
@@ -307,6 +330,51 @@ func TestReportingSnapshotPreservesUnaffectedHashes(t *testing.T) {
 	st.RunsWhole = false
 	if st.Hash() != baseline {
 		t.Fatal("census completeness changed the canonical hash")
+	}
+}
+
+// earlierRerunRecord is a record whose newest attempt replaced the run its name shows, and earlierRerunHash its
+// snapshot as computed by a build whose snapshot covered check names alone.
+const (
+	earlierRerunRecord = `{"owner":"example-org","repo":"example-repo","number":"42","sha":"abcdef1234567890","runs_whole":true,"webhook":true,"settled_emitted":true,
+		"checks":{"test":{"name":"test","check_run_id":301,"app_id":"15368","suite_id":"501","status":"completed","conclusion":"cancelled","started_at":"2026-12-18T21:00:00Z"}},
+		"runs":{"test":[{"name":"test","check_run_id":201,"app_id":"15368","suite_id":"501","status":"completed","conclusion":"success","started_at":"2026-12-18T22:01:00Z","run_attempt":2}]},
+		"suites":{"501":{"id":"501","app_id":"15368","status":"completed","conclusion":"success","observed_at":"2026-12-18T22:06:00Z","latest_runs":1}},
+		"suite_facts":{"501":{"path":".github/workflows/ci.yaml","event":"pull_request","run_id":"701","attempts":[{"number":1,"started_at":"2026-12-18T21:00:00Z"},{"number":2,"started_at":"2026-12-18T22:00:00Z"}]}}}`
+	earlierRerunHash = "8930ebb9c77b3e139358d756c7f1b65b70f8dc913b9f8e368c92b5abcdc8a401"
+)
+
+func TestASettlementTheEarlierBuildVerifiedStandsUntilItsRecordChanges(t *testing.T) {
+	for _, tc := range []struct{ name, record, settledHash string }{
+		{"two workflows share a check name", `{"owner":"example-org","repo":"example-repo","number":"42","sha":"abcdef1234567890","runs_whole":true,"webhook":true,"settled_emitted":true,
+		"checks":{"test":{"name":"test","check_run_id":102,"app_id":"15368","suite_id":"502","status":"completed","conclusion":"success","started_at":"2026-12-18T22:00:00Z"}},
+		"runs":{"test":[{"name":"test","check_run_id":101,"app_id":"15368","suite_id":"501","status":"completed","conclusion":"failure","started_at":"2026-12-18T21:00:00Z"}]},
+		"suites":{"501":{"id":"501","app_id":"15368","status":"completed","conclusion":"failure"},"502":{"id":"502","app_id":"15368","status":"completed","conclusion":"success"}}}`,
+			"a677e1c5d245c118c7f2838c0c682792d5088f4e1700933ce8d8863c3dd75d1f"},
+		{"a rerun replaced the run its name shows", earlierRerunRecord, earlierRerunHash},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var st State
+			if err := json.Unmarshal([]byte(tc.record), &st); err != nil {
+				t.Fatal(err)
+			}
+			if st.Hash() == tc.settledHash {
+				t.Fatal("the record hashes as the earlier build hashed it, so it does not exercise an upgrade")
+			}
+			st.SettledHash = tc.settledHash
+			if !st.VerifiedSettlementStands() {
+				t.Fatal("an unchanged record lost the settlement the earlier build verified")
+			}
+			run := st.Checks["test"]
+			run.Conclusion = "failure"
+			st.Checks["test"] = run
+			if st.VerifiedSettlementStands() {
+				t.Fatal("a changed record kept the settlement verified before the change")
+			}
+		})
+	}
+	if (State{}).VerifiedSettlementStands() {
+		t.Fatal("a record that names no verified settlement claims one")
 	}
 }
 
@@ -648,7 +716,7 @@ func TestMissingWorkflowSourceAndAttemptFactsRepublishWhenResolved(t *testing.T)
 	}
 }
 
-func TestSupersededPrimaryResultDoesNotRearm(t *testing.T) {
+func TestASupersededPrimaryRefreshesItsNameLevelResultOnce(t *testing.T) {
 	r, h := newMissedRig(t), missedHead(100)
 	recordWorkflowDelivery(t, r, h, "501", "ci", 701, 1)
 	old := actionsRun(h, "test", 301, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z")
@@ -666,13 +734,126 @@ func TestSupersededPrimaryResultDoesNotRearm(t *testing.T) {
 	old.Conclusion, old.CompletedAt, old.ObservedAt = "failure", "2026-11-19T16:07:00Z", "2026-11-19T16:07:00Z"
 	r.fake.Advance(time.Second)
 	r.record(old)
-	if got := r.settle(h); got != 1 {
-		t.Fatalf("superseded high-ID primary update published %d settlements, want still 1", got)
+	if sum := requireLegacyRefresh(t, r, h, before, old); sum.Failed.Count != 1 || sum.CheckRuns[0].ID != 301 {
+		t.Fatalf("the name-level result does not show run 301's failure: %+v", sum)
 	}
+}
+
+// requireLegacyRefresh requires the change of a superseded run to settle the head again once, with the name-level
+// fields refreshed and the current runs as they were reported.
+func requireLegacyRefresh(t *testing.T, r *missedRig, h head, before State, superseded contracts.CIObservation) Summary {
+	t.Helper()
+	reported, published := r.settled(), r.pub.count()
 	after := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-	if after.Hash() != before.Hash() || after.Generation != before.Generation || after.LastEventAt != before.LastEventAt || !after.SettledEmitted {
-		t.Fatalf("superseded primary changed publication: before %+v after %+v", before, after)
+	if after.Hash() != before.Hash() || after.Generation <= before.Generation || after.LastEventAt <= before.LastEventAt ||
+		after.SettledEmitted || after.SettledHash != "" {
+		t.Fatalf("a superseded run's name-level change did not invalidate its settlement: before %+v after %+v", before, after)
 	}
+	if got := r.settle(h); got != published+1 {
+		t.Fatalf("a superseded run's name-level change published %d settlements, want %d", got, published+1)
+	}
+	sum := r.settled()
+	if sum.Generation != after.Generation || !reflect.DeepEqual(sum.CheckRunDetails, reported.CheckRunDetails) ||
+		!reflect.DeepEqual(sum.RunCounts, reported.RunCounts) || len(sum.FailingChecks) != len(reported.FailingChecks) {
+		t.Fatalf("a superseded run changed the current report: before %+v after %+v", reported, sum)
+	}
+	r.fake.Advance(time.Second)
+	r.record(superseded)
+	if got := r.settle(h); got != published+1 {
+		t.Fatalf("an unchanged redelivery of the superseded run published %d settlements, want still %d", got, published+1)
+	}
+	return sum
+}
+
+func TestASupersededRunsChangeIsVerifiedAgainAfterAnUpgrade(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	fake := verifyFake()
+	store := openVerifyingStore(t, conn, fake)
+	var st State
+	if err := json.Unmarshal([]byte(earlierRerunRecord), &st); err != nil {
+		t.Fatal(err)
+	}
+	st.SettledHash, st.LastEventAt = earlierRerunHash, fake.Now().UnixMilli()
+	h := head{st.Owner, st.Repo, st.Number, st.SHA}
+	raw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.watcher.KV().WatchHandle().Put(testnats.Context(t), h.key(), raw); err != nil {
+		t.Fatal(err)
+	}
+	if !st.VerifiedSettlementStands() {
+		t.Fatal("the earlier build's settlement does not stand before the change")
+	}
+	superseded := actionsRun(h, "test", 301, "501", "2026-12-18T21:00:00Z", "2026-12-18T22:07:00Z")
+	superseded.Conclusion, superseded.ObservedAt = "failure", "2026-12-18T22:07:00Z"
+	fake.Advance(time.Second)
+	if err := record(store, superseded); err != nil {
+		t.Fatal(err)
+	}
+	changed := getState(t, store, h.owner, h.repo, h.number, h.sha)
+	if changed.Checks["test"].Conclusion != "failure" || changed.Hash() != st.Hash() || changed.VerifiedSettlementStands() {
+		t.Fatalf("the changed name-level result kept the earlier verification: %+v", changed)
+	}
+	fake.Advance(2 * heldDebounce)
+	claimed, ok, err := store.ClaimSettlement(h.key(), changed.Hash(), changed.Generation, fake.Now().UnixMilli(), heldDebounce)
+	if err != nil || !ok || !claimed.Claim.Verify {
+		t.Fatalf("the changed result was not claimed for a new verification: claimed=%t %+v err=%v", ok, claimed.Claim, err)
+	}
+}
+
+func TestAnUnplacedRunOfANewerRerunIsNeverReplaced(t *testing.T) {
+	settledSecondAttempt := func(t *testing.T, sha int) (*missedRig, head) {
+		t.Helper()
+		r, h := newMissedRig(t), missedHead(sha)
+		recordWorkflowDelivery(t, r, h, "501", "ci", 701, 1)
+		r.record(actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z"))
+		recordWorkflowDelivery(t, r, h, "501", "ci", 701, 2)
+		r.record(actionsRun(h, "test", 201, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z"))
+		r.job(h, 201, 2)
+		r.record(completedSuite(h, "501", 1, "2026-11-19T16:06:00Z"))
+		if got := r.settle(h); got != 1 || len(r.settled().CheckRunDetails) != 1 || r.settled().CheckRunDetails[0].ID != 201 {
+			t.Fatalf("whole attempt 2 published %d settlements with %+v, want run 201 alone", got, r.settled().CheckRunDetails)
+		}
+		return r, h
+	}
+
+	for _, started := range []string{"", "2026-11-19T16:20:00Z"} {
+		t.Run("a queued run started at "+strconv.Quote(started)+" holds the settlement", func(t *testing.T) {
+			r, h := settledSecondAttempt(t, 120)
+			queued := actionsRun(h, "test", 301, "501", started, "")
+			queued.Status = "queued"
+			r.record(queued)
+			if got := r.settle(h); got != 1 {
+				t.Fatalf("a queued rerun of no recorded attempt published %d settlements, want still 1: %+v", got, r.settled())
+			}
+		})
+	}
+
+	t.Run("a failed run is unresolved until its attempt is recorded", func(t *testing.T) {
+		r, h := settledSecondAttempt(t, 121)
+		failed := actionsRun(h, "test", 301, "501", "2026-11-19T16:20:00Z", "2026-11-19T16:25:00Z")
+		failed.Conclusion = "failure"
+		r.record(failed, completedSuite(h, "501", 1, "2026-11-19T16:30:00Z"))
+		if got := r.settle(h); got != 2 {
+			t.Fatalf("a failed rerun of no recorded attempt published %d settlements, want 2", got)
+		}
+		got := r.settled()
+		if len(got.CheckRunDetails) != 2 || got.CheckRunDetails[1].ID != 301 || got.CheckRunDetails[1].Disposition != dispositionUnresolved ||
+			got.CheckRunDetails[1].RunAttempt != 0 || got.RunCounts.Unresolved != 1 || got.RunCounts.Passed != 1 {
+			t.Fatalf("a failed rerun of no recorded attempt is not reported as unresolved: %+v %+v", got.CheckRunDetails, got.RunCounts)
+		}
+		recordWorkflowDelivery(t, r, h, "501", "ci", 701, 3)
+		r.job(h, 301, 3)
+		if got := r.settle(h); got != 3 {
+			t.Fatalf("placing the failed rerun published %d settlements, want 3", got)
+		}
+		got = r.settled()
+		if len(got.CheckRunDetails) != 1 || got.CheckRunDetails[0].ID != 301 || got.RunCounts.Failed != 1 || got.RunCounts.Unresolved != 0 {
+			t.Fatalf("the placed rerun is not the one current failure: %+v %+v", got.CheckRunDetails, got.RunCounts)
+		}
+	})
 }
 
 func TestRunDetailsAreNeverTrimmedToTheSettlementBound(t *testing.T) {
@@ -697,7 +878,105 @@ func TestRunDetailsAreNeverTrimmedToTheSettlementBound(t *testing.T) {
 	}
 }
 
-func TestSupersededAttemptConcludedEvidenceDoesNotRearm(t *testing.T) {
+func TestOneSettlementOfSeveralRecordsIsHeldToTheBound(t *testing.T) {
+	const each, others = 36, 20
+	named := func(prefix string, i int) string {
+		return fmt.Sprintf("%s-%d-%s", prefix, i, strings.Repeat(`"`, 1500))
+	}
+	settle := func(t *testing.T, pad int) (*missedRig, head) {
+		r := newMissedRig(t)
+		h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+		var own []contracts.CIObservation
+		for i := range each {
+			run := actionsRun(h, named("own", i), uint64(200+i), "", "", "2026-11-19T15:35:00Z")
+			run.AppID = "271000"
+			own = append(own, run)
+		}
+		r.record(own[0])
+		if _, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, HeadListing{Runs: own}); err != nil {
+			t.Fatal(err)
+		}
+		alias, _ := putRunCensusAlias(t, r.store, func(st *State) {
+			st.RunsWhole, st.Webhook, st.WebhookAt = true, false, 0
+			old := st.Checks[own[0].CheckName]
+			old.CheckRunID, old.Conclusion = 100, "failure"
+			st.Checks, st.ChecksByApp, st.Runs = map[string]Check{old.Name: old}, nil, nil
+			for i := range others {
+				st.Checks[named("other", i)] = Check{Name: named("other", i), CheckRunID: checkRunID(300 + i), AppID: "271000", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-19T15:35:00Z"}
+			}
+			last := st.Checks[named("other", others-1)]
+			last.URL = "https://example-host/runs/" + strings.Repeat("x", pad)
+			st.Checks[last.Name] = last
+		})
+		raw, err := json.Marshal(alias)
+		if err != nil {
+			t.Fatal(err)
+		}
+		size, err := settlementSize(alias)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := boundsRefusal("the other record", len(raw), size); err != nil {
+			t.Fatalf("the head's other record is not one the store would hold: %v", err)
+		}
+		awaitRowAtStored(t, r.store, head{alias.Owner, alias.Repo, alias.Number, alias.SHA})
+		r.settle(h)
+		return r, h
+	}
+	settlements := func(r *missedRig, repo string) (found []contracts.Envelope) {
+		for _, env := range r.pub.all() {
+			if strings.Contains(env.DedupeKey, "/"+repo+".pr.") {
+				found = append(found, env)
+			}
+		}
+		return found
+	}
+	only := func(t *testing.T, r *missedRig, h head) int {
+		t.Helper()
+		found := settlements(r, h.repo)
+		if len(found) != 1 {
+			t.Fatalf("the requested record published %d settlements, want 1", len(found))
+		}
+		size, err := envelopeSize(found[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return size
+	}
+	room := 0
+	t.Run("below the bound", func(t *testing.T) {
+		r, h := settle(t, 0)
+		room = maxSettlementBytes - only(t, r, h)
+	})
+	t.Run("at the bound", func(t *testing.T) {
+		r, h := settle(t, room)
+		if size := only(t, r, h); size != maxSettlementBytes {
+			t.Fatalf("the padded settlement is %d bytes, want the bound of %d", size, maxSettlementBytes)
+		}
+		sum := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]
+		if len(sum.CheckRunDetails) != each+others || !slices.Equal(sum.SupersededRunIDs, []uint64{100}) {
+			t.Fatalf("at the bound the settlement lists %d runs superseding %v, want %d and run 100", len(sum.CheckRunDetails), sum.SupersededRunIDs, each+others)
+		}
+	})
+	t.Run("one byte past the bound", func(t *testing.T) {
+		r, h := settle(t, room+1)
+		st := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+		if !st.Overflowed || st.SettledEmitted || !strings.Contains(r.logs.String(), "past its") {
+			t.Fatalf("one byte past the bound left the record overflowed %t and settled %t, want a logged refusal", st.Overflowed, st.SettledEmitted)
+		}
+		r.settle(h)
+		r.fake.Advance(time.Hour)
+		runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+		if got := len(settlements(r, h.repo)); got != 0 {
+			t.Fatalf("the refused record published %d settlements within an hour, want none", got)
+		}
+		if sum := latestSettlements(t, r.pub)["Example-Org/Example-Repo"]; !reflect.DeepEqual(sum.RunCounts, &RunCounts{Unresolved: each + others}) {
+			t.Fatalf("beside the refused record the head's other record last settled as %+v, want every run unresolved", sum.RunCounts)
+		}
+	})
+}
+
+func TestASupersededConcludedRunRefreshesItsNameLevelResultOnce(t *testing.T) {
 	r, h := newMissedRig(t), missedHead(101)
 	recordWorkflowDelivery(t, r, h, "501", "ci", 701, 1)
 	old := actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z")
@@ -724,16 +1003,10 @@ func TestSupersededAttemptConcludedEvidenceDoesNotRearm(t *testing.T) {
 	if len(sum.CheckRunDetails) != 1 || sum.CheckRunDetails[0].ID != 201 || sum.RunCounts.Skipped != 1 || sum.RunCounts.Failed != 0 {
 		t.Fatalf("superseded failure changed the current result: %+v", sum)
 	}
-	if after.Hash() != before.Hash() || after.Generation != before.Generation ||
-		after.LastEventAt != before.LastEventAt || !after.SettledEmitted {
-		t.Fatalf("superseded concluded evidence changed publication: before %+v after %+v", before, after)
-	}
-	if got := r.settle(h); got != 1 {
-		t.Fatalf("superseded concluded evidence published %d settlements, want still 1", got)
-	}
+	requireLegacyRefresh(t, r, h, before, old)
 }
 
-func TestSupersededActionsAppEvidenceDoesNotRearm(t *testing.T) {
+func TestASupersededAppRowRefreshesItsNameLevelResultOnce(t *testing.T) {
 	r, h := newMissedRig(t), missedHead(102)
 	recordWorkflowDelivery(t, r, h, "501", "ci", 701, 1)
 	old := actionsRun(h, "test", 251, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z")
@@ -765,13 +1038,7 @@ func TestSupersededActionsAppEvidenceDoesNotRearm(t *testing.T) {
 		sum.CheckRunDetails[1].ID != 301 || sum.RunCounts.Passed != 2 || sum.RunCounts.Failed != 0 {
 		t.Fatalf("superseded App row changed current results: %+v", sum)
 	}
-	if after.Hash() != before.Hash() || after.Generation != before.Generation ||
-		after.LastEventAt != before.LastEventAt || !after.SettledEmitted {
-		t.Fatalf("superseded App evidence changed publication: before %+v after %+v", before, after)
-	}
-	if got := r.settle(h); got != 1 {
-		t.Fatalf("superseded App evidence published %d settlements, want still 1", got)
-	}
+	requireLegacyRefresh(t, r, h, before, old)
 }
 
 func TestUnknownAppsPreserveSameNamedRunEvidence(t *testing.T) {
@@ -803,7 +1070,35 @@ func TestUnknownAppsPreserveSameNamedRunEvidence(t *testing.T) {
 	}
 }
 
-func TestIncompleteRunCensusWithholdsPublicationUntilHeadRecovery(t *testing.T) {
+// requireIncompleteReport requires a summary to list each observed run as unresolved, to say the result is incomplete
+// before any count, and to keep the name-level result of run 102 alone.
+func requireIncompleteReport(t *testing.T, sum Summary, observed []contracts.CIObservation) {
+	t.Helper()
+	if !reflect.DeepEqual(sum.RunCounts, &RunCounts{Unresolved: len(observed)}) || len(sum.CheckRunDetails) != len(observed) || len(sum.FailingChecks) != 0 {
+		t.Fatalf("the incomplete census reports %+v with counts %+v and failing %+v, want each of %d runs unresolved",
+			sum.CheckRunDetails, sum.RunCounts, sum.FailingChecks, len(observed))
+	}
+	headline := settledPayloadSummary(sum)
+	for i, run := range observed {
+		detail := sum.CheckRunDetails[i]
+		if detail.ID != run.CheckRunID || detail.Name != run.CheckName || detail.Status != run.Status || detail.Conclusion != run.Conclusion ||
+			strconv.FormatUint(detail.AppID, 10) != run.AppID || detail.Disposition != dispositionUnresolved {
+			t.Fatalf("detail %d = %+v, want run %+v unresolved", i, detail, run)
+		}
+		if run.Conclusion == "failure" && !strings.Contains(headline, "failing: "+run.CheckName) {
+			t.Fatalf("the headline hides the observed failure: %q", headline)
+		}
+	}
+	incomplete, counts := strings.Index(headline, "incomplete"), strings.Index(headline, "0 failed")
+	if incomplete < 0 || counts < 0 || incomplete > counts {
+		t.Fatalf("the headline gives counts before it says the result is incomplete: %q", headline)
+	}
+	if sum.Passed.Count != 1 || sum.Failed.Count != 0 || len(sum.CheckRuns) != 1 || sum.CheckRuns[0].ID != 102 {
+		t.Fatalf("the incomplete census changed the name-level result: %+v", sum)
+	}
+}
+
+func TestAnIncompleteRunCensusPublishesUnresolvedRunsUntilHeadRecovery(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		hidden    bool
@@ -823,25 +1118,24 @@ func TestIncompleteRunCensusWithholdsPublicationUntilHeadRecovery(t *testing.T) 
 			passed := actionsRun(h, "test", 102, "", "", "2026-11-19T15:36:00Z")
 			passed.AppID = "271000"
 			runs := []contracts.CIObservation{passed}
+			surviving := runs
 			wantCounts := &RunCounts{Passed: 1}
 			if tc.hidden {
 				runs = []contracts.CIObservation{failed, passed}
 				wantCounts.Failed = 1
+				if !tc.eraseApps {
+					surviving = runs
+				}
 			}
 			r.record(runs...)
 			whole, _ := recordRunsStored(t, r.store)
 			if !whole.RunsWhole || !reflect.DeepEqual(SummaryOf(whole).RunCounts, wantCounts) {
 				t.Fatalf("complete seed has the wrong census: %+v", SummaryOf(whole))
 			}
-			published := 0
-			wantSuperseded := ""
-			var previousEnv contracts.Envelope
 			if tc.published {
-				published, wantSuperseded = 1, "true"
-				if got := r.settle(h); got != published {
+				if got := r.settle(h); got != 1 {
 					t.Fatalf("complete seed published %d settlements, want one", got)
 				}
-				previousEnv = r.pub.last()
 			}
 			rewriteAsEarlierBuild(t, r.store, func(st *State) {
 				if tc.eraseApps {
@@ -869,34 +1163,23 @@ func TestIncompleteRunCensusWithholdsPublicationUntilHeadRecovery(t *testing.T) 
 			if incomplete.RunsWhole || !SettlementReady(incomplete) {
 				t.Fatal("an ordinary delivery changed completeness or legacy settlement readiness")
 			}
-			unknown := SummaryOf(incomplete)
-			if unknown.RunCounts != nil || len(unknown.CheckRunDetails) != 0 ||
-				!strings.Contains(settledPayloadSummary(unknown), "unknown") ||
-				unknown.Passed.Count != 1 || unknown.Failed.Count != 0 || len(unknown.CheckRuns) != 1 || unknown.CheckRuns[0].ID != 102 {
-				t.Fatalf("direct incomplete reporting lost its unknown boundary or legacy projection: %+v", unknown)
-			}
-			raw, err := json.Marshal(unknown)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var directWire map[string]json.RawMessage
-			if err := json.Unmarshal(raw, &directWire); err != nil {
-				t.Fatal(err)
-			}
-			if directWire["check_run_details"] != nil || directWire["run_counts"] != nil {
-				t.Fatalf("direct incomplete summary serialized complete evidence: %s", raw)
-			}
-			t.Logf("direct incomplete summary (not published): %s", raw)
+			requireIncompleteReport(t, SummaryOf(incomplete), surviving)
 			awaitRowAtStored(t, r.store, h)
-			row, held := r.store.cached(h.key())
-			if !held || row.ready || row.Hash() != incomplete.Hash() || row.Generation != incomplete.Generation {
-				t.Fatalf("cache did not withhold the incomplete snapshot: %+v", row)
+			if row, held := r.store.cached(h.key()); !held || !row.ready || row.Hash() != incomplete.Hash() || row.Generation != incomplete.Generation {
+				t.Fatalf("the cache withholds the incomplete snapshot: %+v", row)
 			}
-			if got := r.settle(h); got != published {
-				t.Fatalf("incomplete census published another settlement: got %d, want %d", got, published)
+			if got := r.settle(h); got != 1 {
+				t.Fatalf("the head published %d settlements, want one: an unsettled incomplete census publishes, a settled one is no news", got)
 			}
-			if _, claimed, err := r.store.ClaimSettlement(h.key(), incomplete.Hash(), incomplete.Generation, r.fake.Now().UnixMilli(), heldDebounce); err != nil || claimed {
-				t.Fatalf("claim an incomplete census = %t, %v, want refusal", claimed, err)
+			if !tc.published {
+				requireIncompleteReport(t, r.settled(), surviving)
+				env := r.pub.last()
+				t.Run("incomplete_envelope", func(t *testing.T) { saveEmittedEnvelope(t, env) })
+			}
+			previousEnv := r.pub.last()
+			r.record(passed)
+			if got := r.settle(h); got != 1 {
+				t.Fatalf("an unchanged redelivery to the incomplete census published %d settlements, want still 1", got)
 			}
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
@@ -906,7 +1189,7 @@ func TestIncompleteRunCensusWithholdsPublicationUntilHeadRecovery(t *testing.T) 
 			}
 			before, _ := recordRunsStored(t, r.store)
 			r.fake.Advance(time.Second)
-			if changed, err := writer.RecordHeadRuns(t.Context(), before.head(), runs); err != nil || !changed {
+			if changed, err := writer.RecordHeadRuns(t.Context(), before.head(), HeadListing{Runs: runs}); err != nil || !changed {
 				t.Fatalf("full-head recovery = %t, %v, want a change", changed, err)
 			}
 			recovered, _ := recordRunsStored(t, r.store)
@@ -916,6 +1199,8 @@ func TestIncompleteRunCensusWithholdsPublicationUntilHeadRecovery(t *testing.T) 
 				if wantSettledHash != before.Hash() {
 					t.Fatal("completeness-only recovery did not start with matching verified evidence")
 				}
+			} else if before.SettledHash != "" {
+				t.Fatalf("a settlement no read verified left verified evidence: %+v", before)
 			}
 			if !recovered.RunsWhole || recovered.Hash() != whole.Hash() || recovered.Generation <= before.Generation ||
 				recovered.SettledEmitted || recovered.SettledHash != wantSettledHash || recovered.LastEventAt != r.fake.Now().UnixMilli() {
@@ -926,29 +1211,29 @@ func TestIncompleteRunCensusWithholdsPublicationUntilHeadRecovery(t *testing.T) 
 				t.Fatal("completeness-only recovery changed the surviving run evidence or canonical hash")
 			}
 			awaitRowAtStored(t, r.store, h)
-			row, held = r.store.cached(h.key())
+			row, held := r.store.cached(h.key())
 			if !held || !row.ready || row.Hash() != recovered.Hash() || row.Generation != recovered.Generation || row.SettledEmitted {
 				t.Fatalf("cache did not observe recovery rearm: %+v", row)
 			}
 			runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
 			r.fake.Advance(heldDebounce - time.Millisecond)
 			runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
-			if got := r.pub.count(); got != published {
-				t.Fatalf("recovery published before the quiet period ended: got %d, want %d", got, published)
+			if got := r.pub.count(); got != 1 {
+				t.Fatalf("recovery published before the quiet period ended: got %d, want 1", got)
 			}
 			r.fake.Advance(time.Millisecond)
 			runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
-			if got := r.pub.count(); got != published+1 {
-				t.Fatalf("recovered census published %d settlements, want %d", got, published+1)
+			if got := r.pub.count(); got != 2 {
+				t.Fatalf("recovered census published %d settlements, want 2", got)
 			}
 			known := r.settled()
 			knownEnv := r.pub.last()
 			if !reflect.DeepEqual(known.RunCounts, wantCounts) || len(known.CheckRunDetails) != len(runs) ||
-				known.Snapshot != recovered.Hash() || known.Generation != recovered.Generation || known.SupersededSettlement != wantSuperseded ||
-				strings.Contains(knownEnv.PayloadSummary, "unknown") || !strings.Contains(knownEnv.PayloadSummary, "1 passed") {
+				known.Snapshot != recovered.Hash() || known.Generation != recovered.Generation || known.SupersededSettlement != "true" ||
+				strings.Contains(knownEnv.PayloadSummary, "incomplete") || !strings.Contains(knownEnv.PayloadSummary, "1 passed") {
 				t.Fatalf("recovery published the wrong census or version: %+v %s", known, knownEnv.PayloadSummary)
 			}
-			if tc.published && (known.Generation <= whole.Generation || knownEnv.DedupeKey == previousEnv.DedupeKey) {
+			if known.Generation <= whole.Generation || knownEnv.DedupeKey == previousEnv.DedupeKey {
 				t.Fatalf("completeness-only recovery reused the published episode: %+v", known)
 			}
 			for i, run := range runs {
@@ -966,16 +1251,16 @@ func TestIncompleteRunCensusWithholdsPublicationUntilHeadRecovery(t *testing.T) 
 				saveEmittedEnvelope(t, knownEnv)
 			})
 			settled, _ := recordRunsStored(t, r.store)
-			if changed, err := writer.RecordHeadRuns(t.Context(), recovered.head(), runs); err != nil || changed {
+			if changed, err := writer.RecordHeadRuns(t.Context(), recovered.head(), HeadListing{Runs: runs}); err != nil || changed {
 				t.Fatalf("unchanged full-head redelivery = %t, %v, want no change", changed, err)
 			}
 			r.record(runs...)
-			if got := r.settle(h); got != published+1 {
-				t.Fatalf("unchanged recovery facts published %d settlements, want still %d", got, published+1)
+			if got := r.settle(h); got != 2 {
+				t.Fatalf("unchanged recovery facts published %d settlements, want still 2", got)
 			}
 			again, _ := recordRunsStored(t, r.store)
 			if again.Generation != settled.Generation || again.Hash() != settled.Hash() ||
-				again.LastEventAt != settled.LastEventAt || !again.SettledEmitted || again.EmittedCount != uint64(published+1) {
+				again.LastEventAt != settled.LastEventAt || !again.SettledEmitted || again.EmittedCount != 2 {
 				t.Fatalf("unchanged recovery facts rearmed publication: before %+v after %+v", settled, again)
 			}
 		})
@@ -998,24 +1283,26 @@ func TestRunCensusCompletenessFencesObsoleteClaims(t *testing.T) {
 		t.Fatalf("complete census claim was not authorized: held=%t err=%v", held, err)
 	}
 	rewriteAsEarlierBuild(t, r.store, func(*State) {})
-	incomplete, _ := recordRunsStored(t, r.store)
-	awaitRowAtStored(t, r.store, h)
-	row, held := r.store.cached(h.key())
-	if incomplete.RunsWhole || !held || row.ready || row.Hash() != claimed.Hash() || incomplete.Hash() != claimed.Hash() ||
-		incomplete.Generation != claimed.Generation || len(SummaryOf(incomplete).CheckRunDetails) != 0 || SummaryOf(incomplete).RunCounts != nil {
-		t.Fatalf("claimed census loss was not withheld at the same canonical identity: %+v %+v", incomplete, row)
+	if outcome := r.z.publish(r.pub, r.logger, h.key(), h.sha, claimed.Generation, claimed.Hash(), claimed.Claim.ClaimedAt, 0, r.fake.Now().UnixMilli()); outcome != publishEnded || r.pub.count() != 1 {
+		t.Fatalf("a claim that outlived its census ended as %d with %d settlements, want one", outcome, r.pub.count())
 	}
-	if _, held, err := r.store.ClaimStillHeld(h.key(), claimed.Generation, claimed.Hash(), "", claimed.Claim.ClaimedAt, 0, r.fake.Now().UnixMilli(), heldDebounce); err != nil || held {
-		t.Fatalf("complete claim survived census loss: held=%t err=%v", held, err)
-	}
-	if outcome := r.z.publish(r.pub, r.logger, h.key(), h.sha, claimed.Generation, claimed.Hash(), claimed.Claim.ClaimedAt, 0, r.fake.Now().UnixMilli()); outcome != publishRefused || r.pub.count() != 0 {
-		t.Fatal("obsolete complete claim published an incomplete census")
+	requireIncompleteReport(t, r.settled(), []contracts.CIObservation{passed})
+
+	r.fake.Advance(time.Second)
+	lint := actionsRun(h, "lint", 103, "", "", "2026-11-19T17:05:00Z")
+	lint.AppID = "57789"
+	r.record(lint)
+	before, _ = recordRunsStored(t, r.store)
+	r.fake.Advance(2 * heldDebounce)
+	claimed, ok, err = r.store.ClaimSettlement(h.key(), before.Hash(), before.Generation, r.fake.Now().UnixMilli(), heldDebounce)
+	if err != nil || !ok || claimed.RunsWhole {
+		t.Fatalf("take a claim of the incomplete census = %t, %+v, %v", ok, claimed, err)
 	}
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	writer := dispatchWriter(t, conn, WithWriterClock(r.fake))
 	r.fake.Advance(time.Second)
-	if changed, err := writer.RecordHeadRuns(t.Context(), before.head(), []contracts.CIObservation{passed}); err != nil || !changed {
+	if changed, err := writer.RecordHeadRuns(t.Context(), before.head(), HeadListing{Runs: []contracts.CIObservation{passed, lint}}); err != nil || !changed {
 		t.Fatalf("restore the claimed census = %t, %v", changed, err)
 	}
 	recovered, _ := recordRunsStored(t, r.store)
@@ -1026,10 +1313,10 @@ func TestRunCensusCompletenessFencesObsoleteClaims(t *testing.T) {
 	if _, held, err := r.store.ClaimStillHeld(h.key(), claimed.Generation, claimed.Hash(), "", claimed.Claim.ClaimedAt, 0, r.fake.Now().UnixMilli(), heldDebounce); err != nil || held {
 		t.Fatalf("obsolete claim authorized recovered census: held=%t err=%v", held, err)
 	}
-	if outcome := r.z.publish(r.pub, r.logger, h.key(), h.sha, claimed.Generation, claimed.Hash(), claimed.Claim.ClaimedAt, 0, r.fake.Now().UnixMilli()); outcome != publishRefused || r.pub.count() != 0 {
+	if outcome := r.z.publish(r.pub, r.logger, h.key(), h.sha, claimed.Generation, claimed.Hash(), claimed.Claim.ClaimedAt, 0, r.fake.Now().UnixMilli()); outcome != publishRefused || r.pub.count() != 1 {
 		t.Fatal("obsolete claim published after completeness recovery")
 	}
-	if got := r.settle(h); got != 0 {
+	if got := r.settle(h); got != 1 {
 		t.Fatalf("reclaiming the obsolete claim published %d settlements", got)
 	}
 	reclaimed, _ := recordRunsStored(t, r.store)
@@ -1037,27 +1324,27 @@ func TestRunCensusCompletenessFencesObsoleteClaims(t *testing.T) {
 		t.Fatalf("obsolete claim was not reclaimed at the recovered snapshot: %+v", reclaimed)
 	}
 	awaitRowAtStored(t, r.store, h)
-	if got := r.settle(h); got != 1 || !reflect.DeepEqual(r.settled().RunCounts, &RunCounts{Passed: 1}) {
+	if got := r.settle(h); got != 2 || !reflect.DeepEqual(r.settled().RunCounts, &RunCounts{Passed: 2}) {
 		t.Fatalf("recovered census did not publish under a new claim: %d", got)
 	}
 	if r.settled().Generation <= claimed.Generation || r.settled().Snapshot != recovered.Hash() {
 		t.Fatalf("new claim published the obsolete census version: %+v", r.settled())
 	}
-	if got := r.settle(h); got != 1 {
+	if got := r.settle(h); got != 2 {
 		t.Fatalf("unchanged recovered claim published %d settlements", got)
 	}
 }
 
-func TestIncompleteRunCensusRemainsUnknownAfterMerge(t *testing.T) {
+func TestAnIncompleteRunCensusStaysIncompleteAfterAMerge(t *testing.T) {
 	whole := reportingState(reportingCheck(101, "501", "failure", "", 1), reportingCheck(102, "501", "success", "", 1))
 	incomplete := whole
 	incomplete.RunsWhole = false
 	for _, states := range [][]State{{whole, incomplete}, {incomplete, whole}} {
 		merged := MergeStates(states...)
 		sum := SummaryOf(merged)
-		if merged.RunsWhole || len(sum.CheckRunDetails) != 0 || sum.RunCounts != nil ||
-			!strings.Contains(settledPayloadSummary(sum), "unknown") {
-			t.Fatalf("merging an incomplete census asserted complete reporting: %+v", sum)
+		if merged.RunsWhole || len(sum.CheckRunDetails) != 2 || !reflect.DeepEqual(sum.RunCounts, &RunCounts{Unresolved: 2}) ||
+			!strings.Contains(settledPayloadSummary(sum), "incomplete") {
+			t.Fatalf("merging an incomplete census asserted complete reporting or lost a run: %+v", sum)
 		}
 	}
 	sum := SummaryOf(MergeStates(whole, whole))
@@ -1066,7 +1353,7 @@ func TestIncompleteRunCensusRemainsUnknownAfterMerge(t *testing.T) {
 	}
 }
 
-func TestEarlierWriterCensusLossWithholdsPublicationUntilHeadRecovery(t *testing.T) {
+func TestACensusAnEarlierWriterErasedSettlesAsIncompleteUntilHeadRecovery(t *testing.T) {
 	r := newMissedRig(t)
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	failed := actionsRun(h, "test", 101, "", "", "2026-11-19T15:35:00Z")
@@ -1091,36 +1378,33 @@ func TestEarlierWriterCensusLossWithholdsPublicationUntilHeadRecovery(t *testing
 		t.Fatalf("ordinary delivery repaired the lost census: %+v", incomplete)
 	}
 	awaitRowAtStored(t, r.store, h)
-	row, held := r.store.cached(h.key())
-	if !held || row.ready || row.SettledEmitted || row.Hash() != incomplete.Hash() || row.Generation != incomplete.Generation {
-		t.Fatalf("cache did not withhold the rearmed incomplete census: %+v", row)
+	if got := r.settle(h); got != 2 {
+		t.Fatalf("a new run on the erased census published %d settlements, want 2", got)
 	}
-	if got := r.settle(h); got != 1 {
-		t.Fatalf("incomplete census replaced the published report: %d settlements", got)
-	}
-	unknown := SummaryOf(incomplete)
-	if len(unknown.CheckRunDetails) != 0 || unknown.RunCounts != nil || unknown.Passed.Count != 2 ||
-		!strings.Contains(settledPayloadSummary(unknown), "unknown") {
-		t.Fatalf("direct census-loss summary retained complete reporting: %+v", unknown)
+	partial := r.settled()
+	if !reflect.DeepEqual(partial.RunCounts, &RunCounts{Unresolved: 2}) || len(partial.CheckRunDetails) != 2 ||
+		partial.CheckRunDetails[0].ID != 103 || partial.CheckRunDetails[1].ID != 102 || partial.Generation <= complete.Generation ||
+		!strings.Contains(r.pub.last().PayloadSummary, "incomplete") {
+		t.Fatalf("the erased census did not settle as the two surviving runs, unresolved: %+v", partial)
 	}
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	writer := dispatchWriter(t, conn, WithWriterClock(r.fake))
 	runs := []contracts.CIObservation{failed, passed, lint}
-	if changed, err := writer.RecordHeadRuns(t.Context(), incomplete.head(), runs); err != nil || !changed {
+	if changed, err := writer.RecordHeadRuns(t.Context(), incomplete.head(), HeadListing{Runs: runs}); err != nil || !changed {
 		t.Fatalf("recover the published census = %t, %v", changed, err)
 	}
 	rearmed, _ := recordRunsStored(t, r.store)
 	if rearmed.Generation <= incomplete.Generation || rearmed.SettledEmitted || rearmed.SettledHash != "" {
 		t.Fatalf("recovery did not rearm the previously published census: %+v", rearmed)
 	}
-	if got := r.settle(h); got != 2 {
+	if got := r.settle(h); got != 3 {
 		t.Fatalf("recovered census did not update the published report: %d settlements", got)
 	}
 	recovered := r.settled()
 	if !reflect.DeepEqual(recovered.RunCounts, &RunCounts{Passed: 2, Failed: 1}) || len(recovered.CheckRunDetails) != 3 ||
 		recovered.CheckRunDetails[0].ID != 103 || recovered.CheckRunDetails[1].ID != 101 || recovered.CheckRunDetails[2].ID != 102 ||
-		recovered.Generation <= complete.Generation || recovered.Generation != rearmed.Generation || recovered.Snapshot != rearmed.Hash() ||
+		recovered.Generation <= partial.Generation || recovered.Generation != rearmed.Generation || recovered.Snapshot != rearmed.Hash() ||
 		recovered.SupersededSettlement != "true" || r.pub.last().DedupeKey == completeEnv.DedupeKey ||
 		!strings.Contains(r.pub.last().PayloadSummary, "1 failed") {
 		t.Fatalf("recovery did not restore failed run 101: %+v", recovered)
@@ -1129,11 +1413,465 @@ func TestEarlierWriterCensusLossWithholdsPublicationUntilHeadRecovery(t *testing
 	t.Run("recovered_envelope", func(t *testing.T) {
 		saveEmittedEnvelope(t, recoveredEnv)
 	})
-	if changed, err := writer.RecordHeadRuns(t.Context(), incomplete.head(), runs); err != nil || changed {
+	if changed, err := writer.RecordHeadRuns(t.Context(), incomplete.head(), HeadListing{Runs: runs}); err != nil || changed {
 		t.Fatalf("unchanged recovered census = %t, %v", changed, err)
 	}
 	r.record(runs...)
-	if got := r.settle(h); got != 2 {
+	if got := r.settle(h); got != 3 {
 		t.Fatalf("unchanged recovered census published %d settlements", got)
+	}
+}
+
+func TestAnIncompleteCensusWaitsForAndReportsARunOnlyAnAppRowHolds(t *testing.T) {
+	r := newMissedRig(t)
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	hidden := actionsRun(h, "test", 101, "", "", "2026-11-19T15:35:00Z")
+	hidden.AppID, hidden.Status, hidden.Conclusion = "57789", "queued", ""
+	passed := actionsRun(h, "test", 102, "", "", "2026-11-19T15:36:00Z")
+	passed.AppID = "271000"
+	r.record(hidden, passed)
+	rewriteAsEarlierBuild(t, r.store, func(*State) {})
+	lost, _ := recordRunsStored(t, r.store)
+	if lost.Checks["test"].CheckRunID != 102 || len(lost.Runs) != 0 || lost.ChecksByApp["test"]["57789"].Status != "queued" {
+		t.Fatalf("the earlier build's record does not hold run 101 in its App row alone: %+v", lost)
+	}
+	if got := r.settle(h); got != 0 {
+		t.Fatalf("a queued run that only an App row holds let %d settlements publish", got)
+	}
+	hidden.Status, hidden.Conclusion, hidden.ObservedAt = "completed", "cancelled", "2026-11-19T15:40:00Z"
+	r.record(hidden)
+	if got := r.settle(h); got != 1 {
+		t.Fatalf("the finished run published %d settlements, want 1", got)
+	}
+	requireIncompleteReport(t, r.settled(), []contracts.CIObservation{hidden, passed})
+	hidden.Conclusion, hidden.ObservedAt = "failure", "2026-11-19T15:45:00Z"
+	r.record(hidden)
+	if got := r.settle(h); got != 2 {
+		t.Fatalf("a changed hidden result published %d settlements, want 2", got)
+	}
+	requireIncompleteReport(t, r.settled(), []contracts.CIObservation{hidden, passed})
+}
+
+func TestACompleteRecordReportsItsIncompleteAliasesRunsUnresolved(t *testing.T) {
+	r := newMissedRig(t)
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	passed := actionsRun(h, "test", 102, "", "", "2026-11-19T15:36:00Z")
+	passed.AppID = "271000"
+	hidden := actionsRun(h, "test", 101, "", "", "2026-11-19T15:35:00Z")
+	hidden.AppID, hidden.Status, hidden.Conclusion = "57789", "in_progress", ""
+	r.record(passed)
+	hold := func(run contracts.CIObservation) head {
+		t.Helper()
+		alias, _ := putRunCensusAlias(t, r.store, func(st *State) {
+			st.Webhook, st.WebhookAt = false, 0
+			st.Checks = map[string]Check{"test": {Name: "test", CheckRunID: checkRunID(run.CheckRunID), AppID: run.AppID, URL: run.URL,
+				Status: run.Status, Conclusion: run.Conclusion, ObservedAt: run.ObservedAt}}
+			st.Runs = nil
+		})
+		at := head{alias.Owner, alias.Repo, alias.Number, alias.SHA}
+		awaitRowAtStored(t, r.store, at)
+		return at
+	}
+	alias := hold(hidden)
+	if got := r.settle(h); got != 0 {
+		t.Fatalf("a run its alias still runs let %d settlements of the head publish", got)
+	}
+	r.fake.Advance(heldBound)
+	runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+	if _, asked := readRequestOf(t, r.store, h); !asked || r.pub.count() != 0 {
+		t.Fatalf("the head its unmarked alias holds asked no read, or published %d settlements", r.pub.count())
+	}
+	hidden.Status, hidden.Conclusion = "completed", "failure"
+	hold(hidden)
+	r.settle(h)
+	own := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]
+	requireIncompleteReport(t, own, []contracts.CIObservation{hidden, passed})
+
+	writer := &Writer{store: r.store}
+	listing := func(at head) []contracts.CIObservation {
+		runs := []contracts.CIObservation{hidden, passed}
+		for i := range runs {
+			runs[i].Owner, runs[i].Repo = at.owner, at.repo
+		}
+		return runs
+	}
+	aliasHead := contracts.CIHead{Owner: alias.owner, Repo: alias.repo, Number: alias.number, SHA: alias.sha}
+	r.fake.Advance(time.Second)
+	r.store.casHook = func(key string) {
+		if key == h.key() {
+			r.fake.Advance(RecordWait)
+		}
+	}
+	if _, err := writer.RecordHeadRuns(t.Context(), aliasHead, HeadListing{Runs: listing(alias)}); err == nil {
+		t.Fatal("the whole record's write landed past the listing's deadline, so the case tests no half-done recovery")
+	}
+	r.store.casHook = nil
+	if left := getState(t, r.store, alias.owner, alias.repo, alias.number, alias.sha); left.RunsWhole {
+		t.Fatalf("a recovery that failed left nothing for the next one to repair: %+v", left)
+	}
+	if changed, err := writer.RecordHeadRuns(t.Context(), aliasHead, HeadListing{Runs: listing(alias)}); err != nil || !changed {
+		t.Fatalf("recover the alias = %t, %v", changed, err)
+	}
+	awaitRowAtStored(t, r.store, alias)
+	r.settle(h)
+	after := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]
+	if after.Generation <= own.Generation || !reflect.DeepEqual(after.RunCounts, &RunCounts{Passed: 1, Failed: 1}) || len(after.FailingChecks) != 1 {
+		t.Fatalf("the alias's recovery left the head's settlement incomplete or without run 101's failure: before %+v after %+v", own, after)
+	}
+
+	settled := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+	hold(hidden)
+	r.fake.Advance(time.Second)
+	if changed, err := writer.RecordHeadRuns(t.Context(), settled.head(), HeadListing{Runs: listing(h)}); err != nil || !changed {
+		t.Fatalf("recover the alias again = %t, %v", changed, err)
+	}
+	if again := getState(t, r.store, h.owner, h.repo, h.number, h.sha); again.Generation != settled.Generation || !again.SettledEmitted {
+		t.Fatalf("a settlement that reported the head complete was withdrawn: before %+v after %+v", settled, again)
+	}
+}
+
+// latestSettlements are the last settlements published under each spelling of the head's repository.
+func latestSettlements(t *testing.T, pub *recPub) map[string]Summary {
+	t.Helper()
+	latest := map[string]Summary{}
+	for _, env := range pub.all() {
+		var sum Summary
+		if err := json.Unmarshal([]byte(env.Payload), &sum); err != nil {
+			t.Fatal(err)
+		}
+		latest[sum.Repo] = sum
+	}
+	return latest
+}
+
+func TestARecoveredHeadSettlesCompleteUnderEverySpelling(t *testing.T) {
+	for _, asked := range []string{"the incomplete spelling", "the whole spelling"} {
+		t.Run(asked, func(t *testing.T) {
+			r := newMissedRig(t)
+			h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+			failed := actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z")
+			failed.Conclusion = "failure"
+			passed := actionsRun(h, "test", 102, "502", "2026-11-19T15:30:00Z", "2026-11-19T15:36:00Z")
+			r.attempt(h, "502", 1, "2026-11-19T15:29:00Z")
+			r.record(passed, completedSuite(h, "502", 1, "2026-11-19T15:37:00Z"))
+			held, _ := putRunCensusAlias(t, r.store, func(st *State) {
+				st.Checks = map[string]Check{"test": {Name: "test", CheckRunID: 101, AppID: failed.AppID, SuiteID: "501", URL: failed.URL, Status: failed.Status,
+					Conclusion: failed.Conclusion, StartedAt: failed.StartedAt, CompletedAt: failed.CompletedAt, ObservedAt: failed.ObservedAt}}
+				st.Suites = map[string]Suite{"501": {ID: "501", AppID: failed.AppID, Status: "completed", Conclusion: "failure", ObservedAt: "2026-11-19T15:37:00Z", LatestRuns: 1}}
+				st.SuiteFacts = map[string]SuiteFacts{"501": {Path: ".github/workflows/other.yaml", Event: "pull_request", RunID: "701",
+					Attempts: []Attempt{{Number: 1, StartedAt: "2026-11-19T15:29:00Z"}}}}
+			})
+			alias := head{held.Owner, held.Repo, held.Number, held.SHA}
+			awaitRowAtStored(t, r.store, alias)
+			r.settle(h)
+			for repo, sum := range latestSettlements(t, r.pub) {
+				if !reflect.DeepEqual(sum.RunCounts, &RunCounts{Unresolved: 2}) {
+					t.Fatalf("%s settled as %+v before its listing, want both runs unresolved", repo, sum.RunCounts)
+				}
+			}
+
+			at := alias
+			if asked == "the whole spelling" {
+				at = h
+			}
+			runs := []contracts.CIObservation{failed, passed}
+			suites := []contracts.CIObservation{completedSuite(h, "501", 1, "2026-11-19T15:37:00Z"), completedSuite(h, "502", 1, "2026-11-19T15:37:00Z")}
+			for _, listed := range [][]contracts.CIObservation{runs, suites} {
+				for i := range listed {
+					listed[i].Owner, listed[i].Repo = at.owner, at.repo
+				}
+			}
+			r.fake.Advance(time.Second)
+			writer := &Writer{store: r.store}
+			if changed, err := writer.RecordHeadRuns(t.Context(), contracts.CIHead{Owner: at.owner, Repo: at.repo, Number: at.number, SHA: at.sha}, HeadListing{Runs: runs, Suites: suites}); err != nil || !changed {
+				t.Fatalf("record the listing = %t, %v", changed, err)
+			}
+			for _, suite := range suites {
+				if _, err := writer.RecordSuite(t.Context(), suite); err != nil {
+					t.Fatal(err)
+				}
+			}
+			awaitRowAtStored(t, r.store, alias)
+			r.settle(h)
+			latest := latestSettlements(t, r.pub)
+			for _, spelling := range []head{h, alias} {
+				sum := latest[spelling.owner+"/"+spelling.repo]
+				if !reflect.DeepEqual(sum.RunCounts, &RunCounts{Passed: 1, Failed: 1}) || len(sum.FailingChecks) != 1 || sum.FailingChecks[0].URL != failed.URL {
+					t.Fatalf("%s/%s last settled as %+v failing %+v, want the listing's one failure and one success", spelling.owner, spelling.repo, sum.RunCounts, sum.FailingChecks)
+				}
+			}
+		})
+	}
+}
+
+func TestAListingThatAddsNothingStillCompletesTheSettlementAnAliasLeftIncomplete(t *testing.T) {
+	r := newMissedRig(t)
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	passed := actionsRun(h, "test", 102, "", "", "2026-11-19T15:36:00Z")
+	passed.AppID = "271000"
+	r.record(passed)
+	held, _ := putRunCensusAlias(t, r.store, func(st *State) { st.Webhook, st.WebhookAt = false, 0 })
+	awaitRowAtStored(t, r.store, head{held.Owner, held.Repo, held.Number, held.SHA})
+	r.settle(h)
+	own := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]
+	if !reflect.DeepEqual(own.RunCounts, &RunCounts{Unresolved: 1}) {
+		t.Fatalf("the head settled as %+v beside its incomplete alias, want one unresolved run", own.RunCounts)
+	}
+	r.fake.Advance(time.Second)
+	if _, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), getState(t, r.store, h.owner, h.repo, h.number, h.sha).head(), HeadListing{Runs: []contracts.CIObservation{passed}}); err != nil {
+		t.Fatal(err)
+	}
+	awaitRowAtStored(t, r.store, head{held.Owner, held.Repo, held.Number, held.SHA})
+	r.settle(h)
+	if sum := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]; sum.Generation <= own.Generation || !reflect.DeepEqual(sum.RunCounts, &RunCounts{Passed: 1}) {
+		t.Fatalf("after its listing the head's last settlement is %+v at generation %d, want a complete one after %d", sum.RunCounts, sum.Generation, own.Generation)
+	}
+}
+
+func TestAFirstAttemptSettlesOnceTheMembershipOfItsSuiteIsKnown(t *testing.T) {
+	const at = "2026-11-19T15:37:00Z"
+	none := func(o contracts.CIObservation) contracts.CIObservation { o.SuiteNoRuns = true; return o }
+	for _, tc := range []struct {
+		name  string
+		suite func(h head) contracts.CIObservation
+		known bool
+	}{
+		{"a count of its one run", func(h head) contracts.CIObservation { return completedSuite(h, "501", 1, at) }, true},
+		{"no count", func(h head) contracts.CIObservation { return completedSuite(h, "501", 0, at) }, false},
+		{"a count past the runs held", func(h head) contracts.CIObservation { return completedSuite(h, "501", 2, at) }, false},
+		{"a count of zero beside its run", func(h head) contracts.CIObservation { return none(completedSuite(h, "501", 0, at)) }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMissedRig(t)
+			h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+			failed := actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z")
+			failed.Conclusion = "failure"
+			r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
+			r.record(failed, tc.suite(h))
+			if got := r.settle(h); (got == 1) != tc.known {
+				t.Fatalf("the head published %d settlements, want one only where its suite's runs are known: %t", got, tc.known)
+			}
+			sum := SummaryOf(getState(t, r.store, h.owner, h.repo, h.number, h.sha))
+			if !reflect.DeepEqual(sum.RunCounts, &RunCounts{Failed: 1}) || len(sum.FailingChecks) != 1 {
+				t.Fatalf("the record reports %+v failing %+v, want run 101 current and failed whatever its suite's count", sum.RunCounts, sum.FailingChecks)
+			}
+			r.fake.Advance(time.Second)
+			before := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			r.record(completedSuite(h, "501", 1, at))
+			after := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			if tc.known {
+				if after.LastEventAt != before.LastEventAt || after.Generation != before.Generation {
+					t.Fatalf("the same count again moved the settled record: before %+v after %+v", before, after)
+				}
+				return
+			}
+			if after.Hash() != before.Hash() || after.LastEventAt != r.fake.Now().UnixMilli() {
+				t.Fatalf("the count that proves the suite whole left the quiet period at %d with a changed hash %t, want it restarted alone", after.LastEventAt, after.Hash() != before.Hash())
+			}
+			if got := r.settle(h); got != 1 {
+				t.Fatalf("once its suite's runs are known the head published %d settlements, want 1", got)
+			}
+		})
+	}
+}
+
+func TestASuiteOfNoRunsHoldsNoOtherResult(t *testing.T) {
+	for _, counted := range []bool{true, false} {
+		t.Run(fmt.Sprintf("counted %t", counted), func(t *testing.T) {
+			r := newMissedRig(t)
+			h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+			empty := completedSuite(h, "502", 0, "2026-11-19T15:37:00Z")
+			empty.SuiteNoRuns = counted
+			r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
+			r.record(actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z"), completedSuite(h, "501", 1, "2026-11-19T15:37:00Z"), empty)
+			if got := r.settle(h); (got == 1) != counted {
+				t.Fatalf("beside a finished suite whose zero runs GitHub counted: %t, the head published %d settlements", counted, got)
+			}
+		})
+	}
+	r := newMissedRig(t)
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	alone := completedSuite(h, "502", 0, "2026-11-19T15:37:00Z")
+	alone.SuiteNoRuns = true
+	r.record(alone)
+	if got := r.settle(h); got != 0 {
+		t.Fatalf("a head with no run at all published %d settlements, want none", got)
+	}
+}
+
+func TestASourceThatArrivesLateNamesTheRunItShowsReplaced(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		sibling bool
+	}{{"in the record that holds the runs", false}, {"in the head's other record", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMissedRig(t)
+			h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+			failed := actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z")
+			failed.Conclusion = "failure"
+			r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
+			r.record(failed, completedSuite(h, "501", 1, "2026-11-19T15:36:00Z"),
+				actionsRun(h, "test", 201, "601", "2026-11-19T15:50:00Z", "2026-11-19T15:55:00Z"), completedSuite(h, "601", 1, "2026-11-19T15:56:00Z"))
+			at := h
+			if tc.sibling {
+				held, _ := putRunCensusAlias(t, r.store, func(st *State) {
+					st.RunsWhole, st.Webhook, st.WebhookAt = true, false, 0
+				})
+				at = head{held.Owner, held.Repo, held.Number, held.SHA}
+				awaitRowAtStored(t, r.store, at)
+			}
+			r.settle(h)
+			before := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]
+			if !reflect.DeepEqual(before.RunCounts, &RunCounts{Unresolved: 2}) || before.SupersededRunIDs != nil {
+				t.Fatalf("with no source for run 201 the head settled as %+v superseding %v, want both runs unresolved", before.RunCounts, before.SupersededRunIDs)
+			}
+			r.fake.Advance(time.Second)
+			r.attempt(at, "601", 1, "2026-11-19T15:49:00Z")
+			awaitRowAtStored(t, r.store, at)
+			runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+			r.settle(h)
+			after := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]
+			if after.Generation <= before.Generation || !reflect.DeepEqual(after.RunCounts, &RunCounts{Passed: 1}) || !slices.Equal(after.SupersededRunIDs, []uint64{101}) {
+				t.Fatalf("once run 201's source arrived the head settled at generation %d after %d as %+v superseding %v, want run 201 alone and 101 named", after.Generation, before.Generation, after.RunCounts, after.SupersededRunIDs)
+			}
+		})
+	}
+}
+
+func TestAHeadWithARecordThatCannotBeReadIsNeverReportedComplete(t *testing.T) {
+	r := newMissedRig(t)
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	passed := actionsRun(h, "test", 102, "", "", "2026-11-19T15:36:00Z")
+	passed.AppID = "271000"
+	r.record(passed)
+	damaged := Key("Example-Org", "Example-Repo", h.number, h.sha)
+	if _, err := r.store.watcher.KV().WatchHandle().Put(testnats.Context(t), damaged, []byte(`{"checks":[`)); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the copy to note the damaged record", func() ([]string, bool) {
+		siblings := r.store.siblings(h.key(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha})
+		return siblings, slices.Equal(siblings, []string{damaged})
+	})
+	r.settle(h)
+	before := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]
+	if !reflect.DeepEqual(before.RunCounts, &RunCounts{Unresolved: 1}) {
+		t.Fatalf("beside a record that cannot be read the head settled as %+v, want its run unresolved", before.RunCounts)
+	}
+	listed := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
+	if _, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), listed, HeadListing{Runs: []contracts.CIObservation{passed}}); err != nil {
+		t.Fatalf("a record that cannot be read refused the healthy one its listing: %v", err)
+	}
+	if err := r.store.watcher.KV().WatchHandle().Delete(testnats.Context(t), damaged); err != nil {
+		t.Fatal(err)
+	}
+	if report, shared, err := r.store.headReport(h.key(), getState(t, r.store, h.owner, h.repo, h.number, h.sha)); err != nil || shared {
+		t.Fatalf("once the damaged record is gone the head still shares a report: %+v, %v", report, err)
+	}
+}
+
+func TestAWriteToOneRecordOfAHeadWakesTheOthers(t *testing.T) {
+	r := newMissedRig(t)
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	passed := actionsRun(h, "test", 102, "", "", "2026-11-19T15:36:00Z")
+	passed.AppID = "271000"
+	r.record(passed)
+	running := func(status, conclusion string) {
+		t.Helper()
+		held, _ := putRunCensusAlias(t, r.store, func(st *State) {
+			st.RunsWhole, st.Webhook, st.WebhookAt = true, false, 0
+			st.Checks = map[string]Check{"test": {Name: "test", CheckRunID: 101, AppID: "57789", Status: status, Conclusion: conclusion, ObservedAt: "2026-11-19T15:35:00Z"}}
+		})
+		awaitRowAtStored(t, r.store, head{held.Owner, held.Repo, held.Number, held.SHA})
+	}
+	running("in_progress", "")
+	if got := r.settle(h); got != 0 {
+		t.Fatalf("a run of the head's other whole record still runs, and %d settlements published", got)
+	}
+	running("completed", "failure")
+	r.settle(h)
+	if sum, settled := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]; !settled || !reflect.DeepEqual(sum.RunCounts, &RunCounts{Passed: 1, Failed: 1}) {
+		t.Fatalf("once the run ended the head settled %t as %+v, want the failure its other record holds beside its own success before the held bound", settled, sum.RunCounts)
+	}
+}
+
+func TestAClaimPublishesNothingWhileAnAliasRunsOn(t *testing.T) {
+	r := newMissedRig(t)
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	passed := actionsRun(h, "test", 102, "", "", "2026-11-19T15:36:00Z")
+	passed.AppID = "271000"
+	r.record(passed)
+	r.fake.Advance(2 * heldDebounce)
+	before, _ := recordRunsStored(t, r.store)
+	claimed, ok, err := r.store.ClaimSettlement(h.key(), before.Hash(), before.Generation, r.fake.Now().UnixMilli(), heldDebounce)
+	if err != nil || !ok {
+		t.Fatalf("claim the head = %t, %v", ok, err)
+	}
+	alias, _ := putRunCensusAlias(t, r.store, func(st *State) {
+		st.Checks = map[string]Check{"test": {Name: "test", CheckRunID: 101, AppID: "57789", Status: "queued", ObservedAt: "2026-11-19T15:37:00Z"}}
+	})
+	awaitRowAtStored(t, r.store, head{alias.Owner, alias.Repo, alias.Number, alias.SHA})
+	if outcome := r.z.publish(r.pub, r.logger, h.key(), h.sha, claimed.Generation, claimed.Hash(), claimed.Claim.ClaimedAt, 0, r.fake.Now().UnixMilli()); outcome == publishEnded || r.pub.count() != 0 {
+		t.Fatalf("a claim taken before the alias appeared published over its queued run: outcome %d, %d settlements", outcome, r.pub.count())
+	}
+}
+
+func TestAnIncompleteCensusReportsTheFailureASkippedRunHides(t *testing.T) {
+	r := newMissedRig(t)
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	failed := actionsRun(h, "test", 101, "", "", "2026-11-19T15:35:00Z")
+	failed.Conclusion = "failure"
+	skipped := actionsRun(h, "test", 102, "", "", "2026-11-19T15:36:00Z")
+	skipped.Conclusion = "skipped"
+	r.record(failed, skipped)
+	rewriteAsEarlierBuild(t, r.store, func(*State) {})
+	lost, _ := recordRunsStored(t, r.store)
+	if lost.Checks["test"].Concluded.CheckRunID != 101 || len(lost.Runs) != 0 || len(lost.ChecksByApp) != 0 {
+		t.Fatalf("the earlier build's record does not hold run 101 below its check alone: %+v", lost)
+	}
+	if got := r.settle(h); got != 1 {
+		t.Fatalf("the incomplete census published %d settlements, want 1", got)
+	}
+	sum := r.settled()
+	if len(sum.CheckRunDetails) != 2 || sum.CheckRunDetails[0].ID != 101 || sum.CheckRunDetails[0].Conclusion != "failure" ||
+		sum.CheckRunDetails[0].URL != failed.URL || !reflect.DeepEqual(sum.RunCounts, &RunCounts{Unresolved: 2}) ||
+		!strings.Contains(r.pub.last().PayloadSummary, "failing: test") {
+		t.Fatalf("the skipped run hides the failure below it: %+v %s", sum.CheckRunDetails, r.pub.last().PayloadSummary)
+	}
+}
+
+func TestAHeadWaitsForARunOnlyItsAliasesAppRowNames(t *testing.T) {
+	r := newMissedRig(t)
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	r.record(actionsRun(h, "test", 104, "", "", "2026-11-19T15:36:00Z"))
+	hold := func(status, conclusion string) {
+		t.Helper()
+		held, _ := putRunCensusAlias(t, r.store, func(st *State) {
+			st.Webhook, st.WebhookAt = false, 0
+			st.Checks = map[string]Check{"test": {Name: "test", CheckRunID: 103, AppID: "57789", Status: "completed", Conclusion: "success"}}
+			st.ChecksByApp = map[string]map[string]AppRun{"test": {contracts.GithubActionsAppID: {CheckRunID: 101, Status: status, Conclusion: conclusion}}}
+		})
+		awaitRowAtStored(t, r.store, head{held.Owner, held.Repo, held.Number, held.SHA})
+	}
+	hold("queued", "")
+	r.settle(h)
+	if sum, settled := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]; settled {
+		t.Fatalf("the head settled as %+v while run 101 of its alias's App row is queued", sum.CheckRunDetails)
+	}
+	hold("completed", "failure")
+	r.settle(h)
+	sum := latestSettlements(t, r.pub)[h.owner+"/"+h.repo]
+	if !slices.ContainsFunc(sum.CheckRunDetails, func(run CheckRunDetail) bool {
+		return run.ID == 101 && run.Conclusion == "failure" && run.Disposition == dispositionUnresolved
+	}) {
+		t.Fatalf("the head settled as %+v, want the App row's failed run 101 beside its own", sum.CheckRunDetails)
+	}
+}
+
+func TestAnIncompleteCensusReportsTheRunTheCIOKEvidenceEndLeftBelowItsCheck(t *testing.T) {
+	sum := SummaryOf(State{Checks: map[string]Check{"ci-ok": {Name: "ci-ok", CheckRunID: 95, AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success",
+		BeforeCIOKEnd: CIOKRun{ConcludedRun: ConcludedRun{CheckRunID: 90, Conclusion: "failure", URL: "https://example-host/runs/90"}, StartedAt: "2026-11-19T15:30:00Z"}}}})
+	if len(sum.CheckRunDetails) != 2 || sum.CheckRunDetails[0].ID != 90 || sum.CheckRunDetails[0].Conclusion != "failure" ||
+		sum.CheckRunDetails[0].Disposition != dispositionUnresolved {
+		t.Fatalf("the incomplete census reports %+v, want the failed run 90 below its check too", sum.CheckRunDetails)
 	}
 }

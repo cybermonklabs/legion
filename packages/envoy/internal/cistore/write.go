@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -81,12 +82,12 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		if err != nil {
 			return err
 		}
-		beforeHash := st.Hash()
+		beforeHash, beforeProven := st.Hash(), s.membershipProven(st)
 		generation := st.Generation
 		if !b.apply(&st, true, rev != 0) {
 			return nil
 		}
-		s.rearmChangedReport(&st, beforeHash)
+		s.rearmChangedReport(&st, beforeHash, beforeProven)
 		checks = len(st.Checks)
 		buf, err := sealRecord(key, &st, rev != 0, beforeHash, generation)
 		var bounded boundWrite
@@ -155,12 +156,22 @@ func sealRecord(key string, st *State, existing bool, hash string, generation ui
 	return buf, nil
 }
 
-func (s *Store) rearmChangedReport(st *State, before string) {
-	if st.Hash() != before {
-		rearm(st)
-		st.SettledHash = ""
-		st.LastEventAt = s.clock.Now().UnixMilli()
+func (s *Store) membershipProven(st State) bool {
+	return len(membershipGaps(st, s.verdictApp)) == 0
+}
+
+// rearmChangedReport settles st again where a write changed its snapshot, or whether the membership of its suites is
+// known. The latter leaves its verified snapshot standing.
+func (s *Store) rearmChangedReport(st *State, before string, proven bool) {
+	changed := st.Hash() != before
+	if !changed && s.membershipProven(*st) == proven {
+		return
 	}
+	rearm(st)
+	if changed {
+		st.SettledHash = ""
+	}
+	st.LastEventAt = s.clock.Now().UnixMilli()
 }
 
 type boundWrite struct {
@@ -204,14 +215,14 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 		if err != nil {
 			return nil, err
 		}
-		hash, generation := st.Hash(), st.Generation
+		hash, proven, generation := st.Hash(), s.membershipProven(st), st.Generation
 		if drop {
 			st.Statuses = nil
 		}
 		if !b.apply(&st, false, existing) {
 			return nil, nil
 		}
-		s.rearmChangedReport(&st, hash)
+		s.rearmChangedReport(&st, hash, proven)
 		return sealRecord(key, &st, existing, hash, generation)
 	}
 	if len(bounded.refusedStatuses) > 0 || len(bounded.refusedNotes) > 0 {
@@ -271,11 +282,22 @@ func settlementSize(st State) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	return envelopeSize(env)
+}
+
+func envelopeSize(env contracts.Envelope) (int, error) {
 	data, err := json.Marshal(env)
+	return len(data), err
+}
+
+// envelopeBound refuses a settlement past its bound. Each record is held to it as it is written, but one settlement can
+// report the runs of several records of a head.
+func envelopeBound(key string, env contracts.Envelope) error {
+	size, err := envelopeSize(env)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	return len(data), nil
+	return boundsRefusal(key, 0, size)
 }
 
 var errKVRewatched = errors.New("cistore: store rewatched before the KV call was answered")

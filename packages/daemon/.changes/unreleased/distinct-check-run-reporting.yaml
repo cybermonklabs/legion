@@ -8,8 +8,15 @@ body: |-
   run counts when a notice omits their repeated details.
   Review-stuck notices also qualify legacy observations as an unknown complete
   run-level result when detailed evidence is absent or stale.
-  Single-role launchers refresh credentials in the configured GitHub directory,
-  matching the directory used to validate a launch.
+  A notice with an unresolved run says the result is incomplete before its runs
+  and counts.
+  A settlement that leaves out a run the daemon holds for the head keeps its own
+  runs as reported, and the held run stays beside them as unresolved until a
+  settlement lists its id or names it as superseded. A failure that came with no run id
+  is kept by name and qualifies each later report of the head, until a settlement
+  without readable details.
+  A launcher given a GitHub directory refreshes credentials there, where it checks
+  them; the shipped launcher sets none.
   Historical session fixtures copy their completed event and output-chunk history
   in bounded batches before the driver starts, preserving checkpoint coverage and
   released session metadata without per-event database round trips.

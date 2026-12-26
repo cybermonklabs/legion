@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -659,19 +661,8 @@ func settledBridgeFixture(conclusion string) cistore.State {
 	return state
 }
 
-func TestLegacyVerifiedSnapshotRemainsReadableWithoutRunCensus(t *testing.T) {
-	t.Parallel()
-	const snapshot = `{
-		"owner":"acme","repo":"widgets","number":"70","sha":"0123456789abcdef0123456789abcdef01234567",
-		"checks":{
-			"build":{"name":"build","check_run_id":11,"app_id":"15368","url":"https://github.com/acme/widgets/runs/11","status":"completed","conclusion":"success","observed_at":"2026-11-17T06:00:00Z"},
-			"go-tests":{"name":"go-tests","check_run_id":300,"app_id":"15368","url":"https://github.com/acme/widgets/runs/300","status":"completed","conclusion":"skipped","observed_at":"2026-11-17T06:02:00Z"},
-			"lint":{"name":"lint","check_run_id":12,"url":"https://github.com/acme/widgets/runs/12","status":"in_progress","observed_at":"2026-11-17T06:01:00Z"}
-		},
-		"suites":{"900":{"id":"900","app_id":"15368","status":"completed","conclusion":"failure","observed_at":"2026-11-17T06:00:00Z"}},
-		"statuses":{"ci/x":{"context":"ci/x","state":"failure","created_at":"2026-11-17T06:00:00Z"}},
-		"generation":3,"settled_hash":"cad568f917434a8b622f4ceb0d1717189c656f10a9d5fc42bec834e394b6a625"
-	}`
+func openCIRecords(t *testing.T) (context.Context, nats.KeyValue, *cistore.Reader, *cistore.Writer) {
+	t.Helper()
 	_, uri := testnats.Start(t)
 	conn := bustest.Fixture(testnats.Connect(t, uri))
 	t.Cleanup(conn.Close)
@@ -699,6 +690,23 @@ func TestLegacyVerifiedSnapshotRemainsReadableWithoutRunCensus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return ctx, bucket, reader, writer
+}
+
+func TestLegacyVerifiedSnapshotRemainsReadableWithoutRunCensus(t *testing.T) {
+	t.Parallel()
+	const snapshot = `{
+		"owner":"acme","repo":"widgets","number":"70","sha":"0123456789abcdef0123456789abcdef01234567",
+		"checks":{
+			"build":{"name":"build","check_run_id":11,"app_id":"15368","url":"https://github.com/acme/widgets/runs/11","status":"completed","conclusion":"success","observed_at":"2026-11-17T06:00:00Z"},
+			"go-tests":{"name":"go-tests","check_run_id":300,"app_id":"15368","url":"https://github.com/acme/widgets/runs/300","status":"completed","conclusion":"skipped","observed_at":"2026-11-17T06:02:00Z"},
+			"lint":{"name":"lint","check_run_id":12,"url":"https://github.com/acme/widgets/runs/12","status":"in_progress","observed_at":"2026-11-17T06:01:00Z"}
+		},
+		"suites":{"900":{"id":"900","app_id":"15368","status":"completed","conclusion":"failure","observed_at":"2026-11-17T06:00:00Z"}},
+		"statuses":{"ci/x":{"context":"ci/x","state":"failure","created_at":"2026-11-17T06:00:00Z"}},
+		"generation":3,"settled_hash":"cad568f917434a8b622f4ceb0d1717189c656f10a9d5fc42bec834e394b6a625"
+	}`
+	ctx, bucket, reader, writer := openCIRecords(t)
 	for _, raw := range []string{snapshot, strings.Replace(snapshot, `"generation":3`, `"runs_whole":false,"generation":3`, 1)} {
 		var state cistore.State
 		if err := json.Unmarshal([]byte(raw), &state); err != nil {
@@ -728,7 +736,7 @@ func TestLegacyVerifiedSnapshotRemainsReadableWithoutRunCensus(t *testing.T) {
 			t.Fatal("the frozen record unexpectedly has a complete census")
 		}
 		identity := contracts.CIHead{Owner: state.Owner, Repo: state.Repo, Number: state.Number, SHA: state.SHA}
-		if changed, err := writer.RecordHeadRuns(ctx, identity, nil); err != nil || !changed {
+		if changed, err := writer.RecordHeadRuns(ctx, identity, cistore.HeadListing{}); err != nil || !changed {
 			t.Fatalf("recover frozen legacy census: changed=%t err=%v", changed, err)
 		}
 		recovered, held, err := reader.Head(ctx, state.Owner, state.Repo, state.Number, state.SHA)
@@ -741,7 +749,7 @@ func TestLegacyVerifiedSnapshotRemainsReadableWithoutRunCensus(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if changed, err := writer.RecordHeadRuns(ctx, identity, nil); err != nil || changed {
+		if changed, err := writer.RecordHeadRuns(ctx, identity, cistore.HeadListing{}); err != nil || changed {
 			t.Fatalf("unchanged recovered listing: changed=%t err=%v", changed, err)
 		}
 		after, err := bucket.Get(key)
@@ -765,6 +773,43 @@ func TestLegacyVerifiedSnapshotRemainsReadableWithoutRunCensus(t *testing.T) {
 		if changed.settled || changed.job("build", false).problem == "" {
 			t.Fatal("an outcome change retained the earlier verified settlement")
 		}
+	}
+}
+
+func TestAnEarlierBuildsVerifiedSettlementStandsBesideAHiddenRun(t *testing.T) {
+	t.Parallel()
+	const record = `{
+		"owner":"acme","repo":"widgets","number":"70","sha":"0123456789abcdef0123456789abcdef01234567","runs_whole":true,"webhook":true,
+		"checks":{"test":{"name":"test","check_run_id":102,"app_id":"15368","suite_id":"502","status":"completed","conclusion":"success","started_at":"2026-12-18T22:00:00Z"}},
+		"runs":{"test":[{"name":"test","check_run_id":101,"app_id":"15368","suite_id":"501","status":"completed","conclusion":"failure","started_at":"2026-12-18T21:00:00Z"}]},
+		"suites":{"501":{"id":"501","app_id":"15368","status":"completed","conclusion":"failure"},"502":{"id":"502","app_id":"15368","status":"completed","conclusion":"success"}},
+		"generation":3,"settled_emitted":true,"settled_hash":"a677e1c5d245c118c7f2838c0c682792d5088f4e1700933ce8d8863c3dd75d1f"
+	}`
+	ctx, bucket, reader, writer := openCIRecords(t)
+	var state cistore.State
+	if err := json.Unmarshal([]byte(record), &state); err != nil {
+		t.Fatal(err)
+	}
+	if state.Hash() == state.SettledHash {
+		t.Fatal("the record hashes as the earlier build hashed it, so the read below does not depend on the earlier snapshot")
+	}
+	if _, err := bucket.Put(cistore.Key(state.Owner, state.Repo, state.Number, state.SHA), []byte(record)); err != nil {
+		t.Fatal(err)
+	}
+	head := checkStateHead{repo: "acme/widgets", sha: state.SHA, pullRequests: []checkStatePullRequest{{number: 70}}}
+	read := readHeadCIRecords(ctx, reader, head)
+	if job := read.job("test", false); read.err != nil || !read.settled || read.problem != "" || job.problem != "" || job.run == nil || job.run.id != 102 {
+		t.Fatalf("the settlement the earlier build verified lost its standing: %+v", read)
+	}
+	identity := contracts.CIHead{Owner: state.Owner, Repo: state.Repo, Number: state.Number, SHA: state.SHA}
+	if changed, err := writer.RecordHeadRuns(ctx, identity, cistore.HeadListing{Runs: []contracts.CIObservation{{
+		Owner: state.Owner, Repo: state.Repo, Number: state.Number, SHA: state.SHA, CheckName: "test", CheckRunID: 102, AppID: "15368", SuiteID: "502",
+		Status: "completed", Conclusion: "failure", StartedAt: "2026-12-18T22:00:00Z", ObservedAt: "2026-12-18T22:10:00Z",
+	}}}); err != nil || !changed {
+		t.Fatalf("record run 102's new conclusion: changed=%t err=%v", changed, err)
+	}
+	if read := readHeadCIRecords(ctx, reader, head); read.settled || read.job("test", false).problem == "" {
+		t.Fatalf("a changed name-level result kept the earlier verification: %+v", read)
 	}
 }
 

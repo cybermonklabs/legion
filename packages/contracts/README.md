@@ -296,10 +296,12 @@ Each entry carries `name`, `id`, `status`, result `group`, and `disposition` (`c
 Other recorded metadata includes `app_id`, `check_suite_id`, `url`, `workflow`, `workflow_path`, `workflow_run_id`, `workflow_event`, and `run_attempt`.
 `workflow` is the recorded workflow name; `workflow_path` is the file path.
 A renderer falls back to the path, then App and suite ids, without inventing a workflow name.
-Missing metadata is not inferred from ids or timestamps.
+Missing metadata is not inferred from ids or timestamps: a run whose attempt was not recorded carries no `run_attempt`, as a first-attempt job's delivery records none.
 
 `run_counts` counts current runs in `passed`, `failed`, `cancelled`, `skipped`, `running`, and `queued`, and counts unresolved membership separately in `unresolved`.
-The short summary uses this census, and `failing_checks` links each current failed run.
+The short summary uses this census, says that the result is incomplete before any count where a run is unresolved, and names the observed failures among those runs.
+`failing_checks` links each current failed run.
+`superseded_run_ids` names, in ascending order, each recorded run that the rules below replaced, so every run in the settlement's record is either in `check_run_details` or in this list; it is absent when none was replaced, and an incomplete census names none.
 A consumer derives counts from complete, readable, nonempty details rather than trusting supplied counts.
 Absent, empty, null, or unreadable details leave run-level counts and the complete result unknown, even beside green legacy fields or positive supplied counts.
 Unreadable `run_counts` does not invalidate readable details.
@@ -309,19 +311,28 @@ Skipped, neutral, and unresolved runs do not prove successful execution.
 For Actions, recorded members of the newest attempt are current.
 While that attempt's membership or completion is incomplete, other recorded runs of its suite are unresolved and settlement waits.
 Once the attempt is complete and whole, its members include copied jobs from a partial rerun and exclude earlier attempts.
+A run of no recorded attempt is excluded only where it started before the newest attempt did; any other is unresolved, and holds the settlement while it is queued or running.
+A first attempt settles only once GitHub's own run count for its completed suite says that the record holds every member; a completed suite with no recorded count holds the settlement, and a supplied count of zero is complete where the record holds no run of it.
 When recorded facts show only attempt 1, every distinct run id remains current.
 Across workflow runs of one file and trigger event, a whole group of one check name replaces another only when every replacing start is strictly later than every replaced start and the replacing group has no skipped member.
 Missing, equal, or overlapping starts do not establish replacement; workflow run ids never establish execution order.
 Missing attempt or workflow-source facts leave ambiguous runs unresolved until later observations supply them.
 For other Apps, the newest run per check name and App is current.
 Missing workflow or attempt metadata creates no GitHub read.
-An incomplete stored run census withholds publication until a full-head listing restores it.
-Webhook-owned heads request that listing through the existing held-head backoff, including after a prior settlement or when an unmarked case alias is incomplete.
+A record that an earlier listener wrote can lack part of its run census.
+Such a settlement lists each surviving run of every App as `unresolved`, with its observed status and conclusion, so `run_counts` counts no current run and `failing_checks` is empty.
+This case is apart from the missing Actions attempt or workflow facts above, and an erased run is not invented.
+A later full-head listing settles the commit again with its complete, current runs at a newer `generation`.
+Dispatch reads that listing only until `ci-lane serve`; after it, the settlements of such a record stay incomplete.
 
 Current-result and membership changes rearm settlement and change its snapshot and generation.
-Unchanged redelivery, label-only improvements, and superseded-execution news create no new settlement.
-The existing record and settlement bounds refuse overflow rather than truncating structured details.
-`fixtures/checks-settlement/distinct-workflow-runs.json` holds an emitted settlement with a same-named failed and successful run.
+Unchanged redelivery, label-only improvements, and news of a superseded run that no name-level field shows create no new settlement.
+A superseded run that a name-level field still shows, such as the newest id of its name, refreshes that field in a settlement whose `check_run_details` are unchanged.
+A settlement lists what its record holds, and a record of a commit expires a week after its last write, so one that began again can leave out a run an earlier settlement listed.
+A consumer that holds such a run keeps it, unresolved, until a settlement lists its id or names it in `superseded_run_ids`; leaving it out, a higher id, and `superseded_settlement` prove no replacement.
+The existing record and settlement bounds refuse overflow rather than truncating `check_run_details` or `superseded_run_ids`.
+A settlement reports the runs of each record that a commit has, one per case spelling of its repository's name, and lists every run as unresolved while one of those records cannot be read or overflowed.
+`fixtures/checks-settlement/distinct-workflow-runs.json` holds an emitted settlement with a same-named failed and successful run, and `rerun-of-failed-jobs.json` the settlements of a first attempt and of the rerun that replaced its failure.
 
 `check_runs`, the six status groups, `check_runs_by_app`, and `concluded_runs` remain name-level compatibility fields.
 Their ordering and required-check policy do not use the run-level report, and they do not prove that every current run passed.

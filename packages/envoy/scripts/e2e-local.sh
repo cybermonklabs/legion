@@ -1382,14 +1382,14 @@ printf 'consumer offers: the transport offered %s frames to %s, %s of them a sec
           name: "test", id: 101, status: "completed", conclusion: "failure", group: "failed",
           disposition: "current", app_id: 15368, check_suite_id: "501",
           workflow: "experiment-tests", workflow_path: ".github/workflows/experiment-tests.yaml",
-          workflow_event: "pull_request", workflow_run_id: "701", run_attempt: 1,
+          workflow_event: "pull_request", workflow_run_id: "701",
           url: "https://example.invalid/example-org/example-repo/runs/101",
         },
         {
           name: "test", id: 102, status: "completed", conclusion: "success", group: "passed",
           disposition: "current", app_id: 15368, check_suite_id: "502",
           workflow: "grade-tests", workflow_path: ".github/workflows/grade-tests.yaml",
-          workflow_event: "pull_request", workflow_run_id: "702", run_attempt: 1,
+          workflow_event: "pull_request", workflow_run_id: "702",
           url: "https://example.invalid/example-org/example-repo/runs/102",
         },
       ], "published details must retain both same-named workflow results");

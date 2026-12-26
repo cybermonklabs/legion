@@ -701,13 +701,14 @@ func ApplySettlement(pr record.PullRequest, candidate SettlementCandidate) (reco
 	if classified != SettlementNewer {
 		return pr, false
 	}
+	report := acceptedReport(pr, candidate)
 	fence := mergeAttemptSets(pr.CheckRuns, stampedRuns(candidate))
 	outcome := concludedBy(fence, EffectiveOutcome(pr, candidate))
 	pr.CheckRuns = fence
 	if candidate.Head == pr.CheckedHead {
 		pr.Generation = candidate.Generation
 		pr.Snapshot = candidate.Snapshot
-		pr.Report = acceptedReport(candidate, pr.Report)
+		pr.Report = report
 		pr.Statuses = mergedStatuses(pr, candidate, SettlementNewer)
 	}
 	pr.Failing = append([]string(nil), outcome.Failing...)

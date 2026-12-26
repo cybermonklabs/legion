@@ -340,6 +340,8 @@ func TestRenderSummaryCancelledAndFailingChecks(t *testing.T) {
 		Repo:   "example-repo",
 		Number: "42",
 		SHA:    "abcdef1234567",
+
+		RunsWhole: true,
 		Checks: map[string]Check{
 			"cancelled-check": {CheckRunID: 1, Status: "completed", Conclusion: "cancelled"},
 			"failed-check":    {CheckRunID: 2, Status: "completed", Conclusion: "failure", URL: "https://example.test/checks/failed"},

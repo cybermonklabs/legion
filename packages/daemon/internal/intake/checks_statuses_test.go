@@ -422,6 +422,38 @@ func TestDecodeChecksRetainsUnresolvedRunIdentity(t *testing.T) {
 	}
 }
 
+func TestDecodeChecksTakesSupersededRunsAllOrNone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		given  any
+		want   []int64
+		unread bool
+	}{
+		{"ids", []any{92, 91, 92}, []int64{91, 92}, false},
+		{"absent", nil, nil, false},
+		{"empty", []any{}, nil, false},
+		{"no list", "91", nil, true},
+		{"an id that is text", []any{91, "92"}, nil, true},
+		{"an id that is no id", []any{91, 0}, nil, true},
+		{"a run it also lists", []any{91, 101}, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := settlementPayload([]record.AttemptRun{{Name: "test", ID: 102}}, nil, nil)
+			payload["check_run_details"] = contradictoryRunDetails()
+			payload["superseded_run_ids"] = tc.given
+			decoded := decodeSettlement(t, payload)
+			report := settledChecks(t, decoded).Report
+			if report == nil || report.Unknown || len(report.Details) != 2 || !slices.Equal(report.Superseded, tc.want) {
+				t.Fatalf("report = %+v, want both runs listed and %v superseded", report, tc.want)
+			}
+			if told := strings.Contains(strings.Join(decoded.Unread, " "), "superseded_run_ids"); told != tc.unread {
+				t.Fatalf("unread fields = %v, want superseded_run_ids named: %t", decoded.Unread, tc.unread)
+			}
+		})
+	}
+}
+
 func TestDecodeChecksReadsAnUnknownConclusionAsFailedAsTheListenerGroupsIt(t *testing.T) {
 	t.Parallel()
 	payload := settlementPayload([]record.AttemptRun{{Name: "test", ID: 102}}, nil, nil)
@@ -487,7 +519,7 @@ func TestEmittedDistinctRunFixtureKeepsTheLegacyDecoderCompatible(t *testing.T) 
 	if _, _, defect := rawCheckRuns(duplicateNames); defect == "" {
 		t.Fatal("the legacy decoder accepted repeated names; the compatibility proof no longer exercises its deployed refusal")
 	}
-	report, unread := rawCheckReport(fixture.Settlement["check_run_details"], statusesHead, 1, "emitted")
+	report, unread := rawCheckReport(fixture.Settlement["check_run_details"], fixture.Settlement["superseded_run_ids"], statusesHead, 1, "emitted")
 	if report.Unknown || len(report.Details) != 2 || len(unread) != 0 || report.Details[0].ID != 101 ||
 		report.Details[0].WorkflowRunID != "701" || report.Details[1].ID != 102 || report.Details[1].WorkflowRunID != "702" {
 		t.Fatalf("the emitted run-level view = %+v, unread %v, want failed 101/701 and passed 102/702 alongside its compatible projection", report, unread)

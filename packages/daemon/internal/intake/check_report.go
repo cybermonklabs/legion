@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func rawCheckReport(value json.RawMessage, head string, generation int64, snapshot string) (*record.CheckRunReport, []string) {
+func rawCheckReport(value, superseded json.RawMessage, head string, generation int64, snapshot string) (*record.CheckRunReport, []string) {
 	report := &record.CheckRunReport{Head: head, Generation: generation, Snapshot: snapshot, Unknown: true}
 	if value == nil || string(value) == "null" {
 		return report, nil
@@ -43,7 +43,34 @@ func rawCheckReport(value json.RawMessage, head string, generation int64, snapsh
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
 	})
 	report.Unknown, report.Details = false, details
+	ids, defect := rawSuperseded(superseded, seen)
+	if defect != "" {
+		return report, []string{"superseded_run_ids " + defect + ": no run of " + head + " is taken as replaced"}
+	}
+	report.Superseded = ids
 	return report, nil
+}
+
+// rawSuperseded reads the ids a settlement says were replaced. It takes all of them or none: a list that cannot be read,
+// or that also names a run the settlement lists, proves nothing of any run.
+func rawSuperseded(value json.RawMessage, listed map[int64]bool) ([]int64, string) {
+	if value == nil || string(value) == "null" {
+		return nil, ""
+	}
+	var ids []int64
+	if err := json.Unmarshal(value, &ids); err != nil {
+		return nil, "is not a list of run ids"
+	}
+	for _, id := range ids {
+		if id <= 0 {
+			return nil, "holds an id that is not positive"
+		}
+		if listed[id] {
+			return nil, fmt.Sprintf("names run %d, which the settlement lists", id)
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids), ""
 }
 
 func rawCheckDetail(value json.RawMessage) (record.CheckRunDetail, string) {

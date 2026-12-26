@@ -129,7 +129,7 @@ run: it stays in the settlement's `statuses` as an entry of its own.
 The payload's `check_run_details` lists distinct current or unresolved check runs, including runs with the same name.
 Each detail keeps its own outcome, check-run id, App, suite, URL, and recorded workflow identity.
 `run_counts` counts current outcomes and unresolved membership; `failing_checks` links current failed runs.
-The short summary uses the run-level census.
+The short summary uses the run-level census, and says that the result is incomplete before any count where a run is unresolved.
 The existing `check_runs`, status groups, `check_runs_by_app`, and `concluded_runs` remain name-level compatibility data, not evidence that every run passed.
 
 Derive counts from complete readable nonempty details, even when supplied counts are unreadable.

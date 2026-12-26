@@ -22,7 +22,7 @@ const (
 func suiteObservation(h head, id, appID, status, conclusion, observedAt string) contracts.CIObservation {
 	return contracts.CIObservation{
 		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
-		SuiteID: id, AppID: appID, Status: status, Conclusion: conclusion, ObservedAt: observedAt,
+		SuiteID: id, AppID: appID, Status: status, Conclusion: conclusion, ObservedAt: observedAt, SuiteNoRuns: status == "completed",
 	}
 }
 
@@ -207,7 +207,7 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 			name: "a head-gated listener's ready record held back past its handover band",
 			h:    head{"example-org", "example-repo", "45", "5e1d000000000000000000000000000000000005"},
 			record: func(r *heldRig, h head) {
-				putHeadGatedRecord(r.t, r.store, h, time.Now().UnixMilli(), func(st *State) { st.RunsWhole = true })
+				putHeadGatedRecord(r.t, r.store, h, time.Now().UnixMilli(), nil)
 			},
 			level:  "WARN",
 			held:   1,

@@ -15,22 +15,57 @@ type projectedRun struct {
 	unresolved bool
 }
 
+// runView is what a record's settlement says of its runs: the ones it reports, and the recorded ones that the rules for
+// attempts, workflow runs and Apps replaced. An incomplete run list proves no run replaced.
+type runView struct {
+	runs       []projectedRun
+	superseded []checkRunID
+}
+
+func viewOf(st State) runView {
+	return observed(st, projectRuns(st))
+}
+
+func observed(st State, view runView) runView {
+	if st.RunsWhole {
+		return view
+	}
+	return runView{runs: observedRuns(st, view.runs)}
+}
+
 type actionsSuite struct {
 	path, event string
 	attempt     int
+	began       time.Time
 	known       bool
 	whole       bool
+	excluded    bool
 }
 
 func (s actionsSuite) sourced() bool {
 	return s.path != "" && s.event != ""
 }
 
+// follows reports whether the suite's newest recorded attempt replaced run, one that is not its own. A run of no
+// recorded attempt that began later can be of a rerun whose facts have not arrived, so only an earlier one was.
+func (s actionsSuite) follows(st State, run Check) bool {
+	if placedAttempt(st, run) > 0 {
+		return true
+	}
+	at, read := readTime(cmp.Or(run.StartedAt, run.CompletedAt))
+	return read && at.Before(s.began)
+}
+
 func currentRuns(st State) []projectedRun {
+	return projectRuns(st).runs
+}
+
+func projectRuns(st State) runView {
 	all := distinctRuns(st)
 	suites := reportingSuites(st, all)
 	selected := make([]projectedRun, 0, len(all))
 	newest := map[[2]string]int{}
+	var superseded []checkRunID
 	for _, run := range all {
 		if run.AppID == "" {
 			selected = append(selected, projectedRun{Check: run})
@@ -39,6 +74,7 @@ func currentRuns(st State) []projectedRun {
 		if run.AppID != contracts.GithubActionsAppID {
 			key := [2]string{run.Name, run.AppID}
 			if i, held := newest[key]; held {
+				superseded = append(superseded, selected[i].CheckRunID)
 				selected[i].Check = run
 				continue
 			}
@@ -48,24 +84,76 @@ func currentRuns(st State) []projectedRun {
 		}
 		suite := suites[run.SuiteID]
 		outside := suite.attempt > 1 && placedAttempt(st, run) != suite.attempt
-		if outside && suite.whole {
+		if outside && suite.whole && suite.follows(st, run) {
+			superseded = append(superseded, run.CheckRunID)
 			continue
 		}
 		selected = append(selected, projectedRun{Check: run, unresolved: outside})
 	}
-	slices.SortFunc(selected, func(a, b projectedRun) int {
-		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.CheckRunID, b.CheckRunID))
-	})
+	sortRuns(selected)
 	kept := selected[:0]
 	for start := 0; start < len(selected); {
 		end := start + 1
 		for end < len(selected) && selected[end].Name == selected[start].Name {
 			end++
 		}
-		kept = append(kept, currentOfName(suites, selected[start:end])...)
+		current, replaced := currentOfName(suites, selected[start:end])
+		kept, superseded = append(kept, current...), append(superseded, replaced...)
 		start = end
 	}
-	return kept
+	slices.Sort(superseded)
+	return runView{runs: kept, superseded: superseded}
+}
+
+// observedRuns is what a settlement says of runs, the record's current-run projection. An incomplete census proves
+// no run current, so each is unresolved, beside the runs that the record holds outside its run lists (looseRuns).
+func observedRuns(st State, runs []projectedRun) []projectedRun {
+	if st.RunsWhole {
+		return runs
+	}
+	loose := looseRuns(st)
+	observed := make([]projectedRun, 0, len(runs)+len(loose))
+	for _, run := range runs {
+		observed = append(observed, projectedRun{Check: run.Check, unresolved: true})
+	}
+	for _, run := range loose {
+		observed = append(observed, projectedRun{Check: run, unresolved: true})
+	}
+	sortRuns(observed)
+	return observed
+}
+
+// looseRuns are the runs an incomplete record names in neither Checks nor Runs: in a per-App row, or as a concluded
+// run kept below its check, each with the facts that place holds.
+func looseRuns(st State) []Check {
+	held := map[checkRunID]bool{0: true}
+	for run := range st.eachRun() {
+		held[run.CheckRunID] = true
+	}
+	var loose []Check
+	add := func(run Check) {
+		if !held[run.CheckRunID] {
+			held[run.CheckRunID] = true
+			loose = append(loose, run)
+		}
+	}
+	for name, apps := range st.ChecksByApp {
+		for app, run := range apps {
+			add(Check{Name: name, CheckRunID: run.CheckRunID, Status: run.Status, Conclusion: run.Conclusion, ObservedAt: run.ObservedAt, AppID: app})
+		}
+	}
+	for name, check := range st.Checks {
+		for _, run := range [2]ConcludedRun{check.Concluded, check.BeforeCIOKEnd.ConcludedRun} {
+			add(Check{Name: name, CheckRunID: run.CheckRunID, URL: run.URL, Status: "completed", Conclusion: run.Conclusion, ObservedAt: run.ObservedAt})
+		}
+	}
+	return loose
+}
+
+func sortRuns(runs []projectedRun) {
+	slices.SortFunc(runs, func(a, b projectedRun) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.CheckRunID, b.CheckRunID))
+	})
 }
 
 func distinctRuns(st State) []Check {
@@ -113,8 +201,9 @@ func reportingSuites(st State, all []Check) map[string]actionsSuite {
 		known := n > 1 || len(facts.Attempts) > 0 ||
 			slices.ContainsFunc(members, func(run Check) bool { return placedAttempt(st, run) > 0 })
 		suite, held := st.Suites[id]
+		began, _ := attemptStart(facts, n)
 		suites[id] = actionsSuite{
-			path: facts.Path, event: facts.Event, attempt: n, known: known,
+			path: facts.Path, event: facts.Event, attempt: n, began: began, known: known, excluded: len(st.DroppedRuns[id]) > 0,
 			whole: known && held && suite.Status == "completed" && !suiteHolds(suite) && suite.LatestRuns > 0 &&
 				(n == 1 || completionCurrent(st, suite, n, members)) &&
 				heldInAttempt(st, id, n, members) >= suite.LatestRuns,
@@ -123,9 +212,9 @@ func reportingSuites(st State, all []Check) map[string]actionsSuite {
 	return suites
 }
 
-func currentOfName(suites map[string]actionsSuite, runs []projectedRun) []projectedRun {
+func currentOfName(suites map[string]actionsSuite, runs []projectedRun) (current []projectedRun, superseded []checkRunID) {
 	if len(runs) == 1 {
-		return runs
+		return runs, nil
 	}
 	groups := map[string][]int{}
 	for i, run := range runs {
@@ -162,17 +251,21 @@ func currentOfName(suites map[string]actionsSuite, runs []projectedRun) []projec
 			}
 		}
 	}
-	kept := make([]projectedRun, 0, len(runs))
+	current = make([]projectedRun, 0, len(runs))
 	for i, run := range runs {
-		if !replaced[i] {
-			kept = append(kept, run)
+		if replaced[i] {
+			superseded = append(superseded, run.CheckRunID)
+		} else {
+			current = append(current, run)
 		}
 	}
-	return kept
+	return current, superseded
 }
 
+// replaces reports whether next's group of a check name can replace old's. A run the record left out of either suite
+// can be a member whose start and result it does not know.
 func replaces(next, old actionsSuite) bool {
-	return next.whole && old.whole && next.sourced() && next.path == old.path && next.event == old.event
+	return next.whole && old.whole && !next.excluded && !old.excluded && next.sourced() && next.path == old.path && next.event == old.event
 }
 
 func startsAfter(runs []projectedRun, next, old []int) bool {
@@ -239,15 +332,4 @@ func supersededActionRuns(st State, reported map[checkRunID]bool) map[checkRunID
 		}
 	}
 	return superseded
-}
-
-func supersededActionRun(st State, id checkRunID) bool {
-	actions := false
-	for run := range st.eachRun() {
-		if run.CheckRunID == id && run.AppID == contracts.GithubActionsAppID {
-			actions = true
-			break
-		}
-	}
-	return actions && !slices.ContainsFunc(currentRuns(st), func(run projectedRun) bool { return run.CheckRunID == id })
 }

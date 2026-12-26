@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-github/v93/github"
+
 	"github.com/sjawhar/envoy/internal/cistore"
 )
 
@@ -190,6 +192,53 @@ func TestOnlyTheVerdictAppsVerdictIsRecorded(t *testing.T) {
 				t.Fatalf("tester held=%v run=%+v, want trusted run 2 present=%v", held, tester, tc.wantTester)
 			}
 			requireVerdictWarning(t, h, "tester", otherApp, tc.appID)
+		})
+	}
+}
+
+func TestARunTheVerdictRuleLeavesOutStillCountsInItsSuite(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, strconv.Itoa(verdictApp))
+	h.listHead()
+	h.github.setCheckRuns(gitHubRepository, headSHA,
+		checkRun(1, "build", "completed", "success", actionsApp, "2026-11-05T03:01:00Z"),
+		checkRun(2, "tester", "completed", "skipped", actionsApp, "2026-11-05T03:01:01Z"))
+	suite := checkSuite(900, "completed", "success", actionsApp, "2026-11-05T03:01:05Z")
+	suite["latest_check_runs_count"] = 2
+	h.github.setCheckSuites(gitHubRepository, headSHA, suite)
+	settlements := h.subscribe()
+
+	h.pass()
+
+	settled := h.settlement(settlements, "after the pass read a suite of one recorded and one left-out run")
+	if len(settled.CheckRunDetails) != 1 || settled.CheckRunDetails[0].Name != "build" {
+		t.Fatalf("settlement = %+v, want build alone", settled.CheckRunDetails)
+	}
+	state, _, _ := h.record()
+	if got := state.Suites["900"].LatestRuns; got != 2 || len(state.DroppedRuns["900"]) != 1 {
+		t.Fatalf("the record counts %d runs of the suite with %v left out, want GitHub's 2 with run 2", got, state.DroppedRuns)
+	}
+}
+
+func TestAListedSuiteKeepsTheRunCountGitHubGives(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		count *int64
+		runs  int
+		none  bool
+	}{
+		{"absent", nil, 0, false},
+		{"zero", new(int64), 0, true},
+		{"three", github.Ptr(int64(3)), 3, false},
+		{"negative", github.Ptr(int64(-1)), 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, mapped := githubCheckSuiteObservation(&github.CheckSuite{ID: github.Ptr(int64(900)), HeadSHA: github.Ptr(headSHA), Status: github.Ptr("completed"),
+				App: &github.App{ID: github.Ptr(int64(actionsApp))}, LatestCheckRunsCount: tc.count}, "acme", "widgets", "7")
+			if !mapped || got.SuiteLatestRuns != tc.runs || got.SuiteNoRuns != tc.none {
+				t.Fatalf("the suite maps to %d runs, none %t, want %d, %t", got.SuiteLatestRuns, got.SuiteNoRuns, tc.runs, tc.none)
+			}
 		})
 	}
 }

@@ -154,13 +154,13 @@ func heldBeforeTheChange(now time.Time) func(st *State) {
 func putRecord(t *testing.T, s *Store, h head, edit func(st *State)) {
 	t.Helper()
 	st := State{
-		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, RunsWhole: true,
+		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
 		Checks: map[string]Check{
 			"build": {Name: "build", CheckRunID: 801, URL: "https://example-host/runs/801", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z"},
 			"test":  {Name: "test", CheckRunID: 802, URL: "https://example-host/runs/802", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z"},
 		},
 		Suites: map[string]Suite{
-			"100": {ID: "100", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z"},
+			"100": {ID: "100", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z", NoRuns: true},
 		},
 		Generation: 1,
 		Schema:     recordSchema,

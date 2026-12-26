@@ -1,6 +1,9 @@
 package record
 
-import "slices"
+import (
+	"cmp"
+	"slices"
+)
 
 // CheckRunReport is a settlement's run-level view: each current or unresolved check run by its own id, for CI notices.
 // Ordering and workflow decisions read the name-level AttemptRun fence, never this.
@@ -9,8 +12,30 @@ type CheckRunReport struct {
 	Generation int64  `json:"generation"`
 	Snapshot   string `json:"snapshot"`
 	// Unknown says the settlement carried no readable run details, so no run-level result, a pass included, is known.
+	// A settlement whose details are readable but leave out a run the daemon holds is not unknown: Details keeps
+	// that run, unresolved.
 	Unknown bool             `json:"unknown,omitempty"`
 	Details []CheckRunDetail `json:"details,omitempty"`
+	// Superseded are the ids the listener says its rules replaced. A run the daemon holds ends by one of them, or by a
+	// settlement that lists it, and by nothing else.
+	Superseded []int64 `json:"superseded,omitempty"`
+	// NamedOnly are the failed and cancelled checks reported with no run id, which no listed run can account for.
+	NamedOnly []NamedOutcome `json:"named_only,omitempty"`
+}
+
+// NamedOutcome is a check known by its name and outcome alone.
+type NamedOutcome struct {
+	Name       string        `json:"name"`
+	Conclusion RunConclusion `json:"conclusion"`
+}
+
+func (o NamedOutcome) Compare(other NamedOutcome) int {
+	return cmp.Or(cmp.Compare(o.Name, other.Name), cmp.Compare(o.Conclusion, other.Conclusion))
+}
+
+// Incomplete says the report holds a run or a name whose place in the current result no evidence settles.
+func (r *CheckRunReport) Incomplete() bool {
+	return len(r.NamedOnly) > 0 || slices.ContainsFunc(r.Details, func(run CheckRunDetail) bool { return run.Disposition == DispositionUnresolved })
 }
 
 // CheckRunDetail is one run of a settlement's check_run_details, as the listener reported it.
@@ -55,7 +80,7 @@ func (r *CheckRunReport) Clone() *CheckRunReport {
 		return nil
 	}
 	clone := *r
-	clone.Details = slices.Clone(r.Details)
+	clone.Details, clone.Superseded, clone.NamedOnly = slices.Clone(r.Details), slices.Clone(r.Superseded), slices.Clone(r.NamedOnly)
 	return &clone
 }
 
@@ -64,7 +89,8 @@ func (r *CheckRunReport) Equal(other *CheckRunReport) bool {
 		return r == other
 	}
 	return r.Head == other.Head && r.Generation == other.Generation && r.Snapshot == other.Snapshot &&
-		r.Unknown == other.Unknown && slices.Equal(r.Details, other.Details)
+		r.Unknown == other.Unknown && slices.Equal(r.Details, other.Details) &&
+		slices.Equal(r.Superseded, other.Superseded) && slices.Equal(r.NamedOnly, other.NamedOnly)
 }
 
 // CurrentReport is the readable run report of the settlement the fence stands at, or nil where the run-level result is

@@ -8,8 +8,9 @@ const (
 )
 
 // CheckRunDetail is one check run a settlement reports by its own id. Its disposition is "current",
-// or "unresolved" where the record lacks the facts that say whether another run replaced it. A fact
-// the record does not hold is left out.
+// or "unresolved" where the record lacks the facts that say whether another run replaced it, as it
+// does for every run while its run census is incomplete (State.RunsWhole). A fact the record does
+// not hold is left out.
 type CheckRunDetail struct {
 	Name          string `json:"name"`
 	ID            uint64 `json:"id"`
@@ -40,30 +41,29 @@ type RunCounts struct {
 }
 
 func runDetails(st State, runs []projectedRun) []CheckRunDetail {
-	if !st.RunsWhole || len(runs) == 0 {
-		return nil
-	}
-	details := make([]CheckRunDetail, len(runs))
-	for i, run := range runs {
+	details := make([]CheckRunDetail, 0, len(runs))
+	for _, run := range runs {
 		if run.CheckRunID == 0 {
-			return nil
+			if st.RunsWhole {
+				return nil
+			}
+			continue
 		}
 		facts := st.SuiteFacts[run.SuiteID]
-		attempt := placedAttempt(st, run.Check)
-		if attempt == 0 && len(facts.Attempts) == 1 && facts.Attempts[0].Number == 1 {
-			attempt = 1
-		}
 		disposition := dispositionCurrent
 		if run.unresolved {
 			disposition = dispositionUnresolved
 		}
-		details[i] = CheckRunDetail{
+		details = append(details, CheckRunDetail{
 			Name: run.Name, ID: uint64(run.CheckRunID), Status: run.Status, Conclusion: run.Conclusion,
 			Group: classify(run.Check).name(), Disposition: disposition,
 			AppID: checkAppID(run.Check), CheckSuiteID: run.SuiteID, URL: run.URL,
 			Workflow: facts.Name, WorkflowPath: facts.Path, WorkflowRunID: facts.RunID, WorkflowEvent: facts.Event,
-			RunAttempt: attempt,
-		}
+			RunAttempt: placedAttempt(st, run.Check),
+		})
+	}
+	if len(details) == 0 {
+		return nil
 	}
 	return details
 }

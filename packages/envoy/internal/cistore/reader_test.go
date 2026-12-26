@@ -453,10 +453,10 @@ func TestCarriesHeadDoesNotHideAnIncompleteAliasBehindACompleteRecord(t *testing
 			if !tc.overflowed {
 				if changed, err := r.writer.RecordHeadRuns(testnats.Context(t), contracts.CIHead{
 					Owner: upper.owner, Repo: upper.repo, Number: upper.number, SHA: upper.sha(),
-				}, []contracts.CIObservation{
+				}, cistore.HeadListing{Runs: []contracts.CIObservation{
 					upper.run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"),
 					upper.run(run.CheckName, run.CheckRunID, run.Status, run.Conclusion, run.ObservedAt),
-				}); err != nil || !changed {
+				}}); err != nil || !changed {
 					t.Fatalf("restore the incomplete alias = %t, %v", changed, err)
 				}
 				for _, asked := range spellings {

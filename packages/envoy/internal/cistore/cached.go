@@ -35,6 +35,7 @@ type cachedRecord struct {
 func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 	runs := currentRuns(st)
 	snapshot := st.snapshotOf(runs)
+	runs = observedRuns(st, runs)
 	return cachedRecord{
 		CIHead:           st.head(),
 		Revision:         revision,
@@ -49,7 +50,7 @@ func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 		VerifyHeldRev:    st.VerifyHeldRev,
 		VerifyHeldStream: st.VerifyHeldStream,
 		VerifyHeldAt:     st.VerifyHeldAt,
-		ready:            st.RunsWhole && readyWithRuns(st, runs) && suitesWhole(st, verdictApp),
+		ready:            readyWithRuns(st, runs) && len(membershipGaps(st, verdictApp)) == 0,
 		waiting:          waitsWithRuns(st, runs) && st.Webhook,
 		stopped:          st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
 		webhook:          st.Webhook,
@@ -76,7 +77,7 @@ func decodeRecord(entry kvwatch.Entry, verdictApp string) (cachedRecord, bool, e
 }
 
 func waitsOnAnEnd(st State) bool {
-	return waitsWithRuns(st, currentRuns(st))
+	return waitsWithRuns(st, observedRuns(st, currentRuns(st)))
 }
 
 func waitsWithRuns(st State, runs []projectedRun) bool {

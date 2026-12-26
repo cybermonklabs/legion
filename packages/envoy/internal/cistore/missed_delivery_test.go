@@ -42,7 +42,7 @@ func actionsRun(h head, name string, id uint64, suite, started, ended string) co
 
 func completedSuite(h head, suite string, count int, updated string) contracts.CIObservation {
 	observation := suiteObservation(h, suite, contracts.GithubActionsAppID, "completed", "success", updated)
-	observation.SuiteLatestRuns = count
+	observation.SuiteLatestRuns, observation.SuiteNoRuns = count, false
 	return observation
 }
 
@@ -541,8 +541,8 @@ func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 }
 
 // A repair answer moves no quiet period of its own beyond what its run or suite changes, and a job's
-// or a dropped run's note changes no snapshot: the notes hold a head back or let it go, and move
-// nothing the settlement names.
+// or a dropped run's note that leaves the current runs as they were changes no snapshot: the notes hold
+// a head back or let it go.
 func TestANoteMovesNoSnapshot(t *testing.T) {
 	r, h := newMissedRig(t), missedHead(20)
 	rerunNote(r, h)

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -32,6 +33,7 @@ type releasedReportWant struct {
 	disposition record.CheckRunDisposition
 	counts      [7]int
 	overBudget  bool
+	censusLost  bool
 }
 
 type releasedReportObservation struct {
@@ -40,12 +42,23 @@ type releasedReportObservation struct {
 	details    any
 	counts     any
 	want       releasedReportWant
+
+	// kept is what the daemon stores where it adds runs the settlement leaves out.
+	kept []record.CheckRunDetail
+
+	// superseded is the conclusion of run 301, a replaced run that still holds the check's name-level result.
+	superseded string
+	silent     bool
 }
 
 type releasedReportCase struct {
 	name         string
 	number       int
 	observations []releasedReportObservation
+}
+
+func toldReports(observations []releasedReportObservation) []releasedReportObservation {
+	return slices.DeleteFunc(slices.Clone(observations), func(observation releasedReportObservation) bool { return observation.silent })
 }
 
 func releasedReportPair(conclusion string, disposition record.CheckRunDisposition) []record.CheckRunDetail {
@@ -97,6 +110,8 @@ func releasedReportCases() []releasedReportCase {
 	cancelled := releasedReportWant{conclusion: "cancelled", disposition: record.DispositionCurrent, counts: [7]int{1, 0, 1, 0, 0, 0, 0}}
 	unresolved := releasedReportWant{conclusion: "failure", disposition: record.DispositionUnresolved, counts: [7]int{1, 0, 0, 0, 0, 0, 1}}
 	unknown := releasedReportWant{unknown: true}
+	lost := releasedReportPair("failure", record.DispositionUnresolved)
+	lost[1].Disposition = record.DispositionUnresolved
 	return []releasedReportCase{
 		{name: "settled before release", observations: []releasedReportObservation{
 			{generation: 1, details: releasedReportPair("failure", record.DispositionCurrent), counts: green, want: mixed},
@@ -135,6 +150,24 @@ func releasedReportCases() []releasedReportCase {
 			{generation: 1, details: releasedReportPair("success", record.DispositionCurrent), counts: green, want: passed},
 			{generation: 2, details: releasedReportPair("failure", record.DispositionCurrent), counts: green, want: mixed},
 		}},
+		{name: "incomplete run census then its recovery", observations: []releasedReportObservation{
+			{generation: 1, details: lost, counts: green,
+				want: releasedReportWant{conclusion: "failure", disposition: record.DispositionUnresolved, counts: [7]int{0, 0, 0, 0, 0, 0, 2}, censusLost: true}},
+			{generation: 2, details: releasedReportPair("failure", record.DispositionCurrent), counts: green, want: mixed},
+		}},
+		{name: "name-level refresh of a superseded run", observations: []releasedReportObservation{
+			{generation: 1, details: releasedReportPair("success", record.DispositionCurrent), counts: green, want: passed, superseded: "cancelled"},
+			{generation: 2, details: releasedReportPair("success", record.DispositionCurrent), counts: green, want: passed, superseded: "failure", silent: true},
+			{generation: 3, details: releasedReportPair("failure", record.DispositionCurrent), counts: green, want: mixed, superseded: "failure"},
+		}},
+		{name: "settlement that leaves out a held failure", observations: []releasedReportObservation{
+			{generation: 1, details: releasedReportPair("failure", record.DispositionCurrent), counts: green, want: mixed},
+			{generation: 2, details: releasedReportPair("failure", record.DispositionCurrent)[1:], counts: green, want: unresolved,
+				kept: releasedReportPair("failure", record.DispositionUnresolved)},
+			{generation: 3, details: releasedReportPair("failure", record.DispositionCurrent)[1:], counts: green, want: unresolved, silent: true,
+				kept: releasedReportPair("failure", record.DispositionUnresolved)},
+			{generation: 4, details: releasedReportPair("cancelled", record.DispositionCurrent), counts: green, want: cancelled},
+		}},
 		{name: "newer legacy-only downgrade", observations: []releasedReportObservation{
 			{generation: 1, details: releasedReportPair("failure", record.DispositionCurrent), counts: green, want: mixed},
 			{generation: 2, counts: green, want: unknown},
@@ -161,6 +194,11 @@ func releasedReportPayload(number int, observation releasedReportObservation) ma
 		"generation": observation.generation, "snapshot": fmt.Sprintf("%s-%d", observation.head, observation.generation),
 		"check_runs": []map[string]any{{"name": "test", "id": 102, "conclusion": "success", "app_id": 15368}},
 		"passed":     group("test"), "failed": group(), "cancelled": group(), "skipped": group(), "queued": group(), "running": group(),
+	}
+	if observation.superseded != "" {
+		payload["check_runs"] = []map[string]any{{"name": "test", "id": 301, "conclusion": observation.superseded, "app_id": 15368}}
+		payload["passed"], payload["superseded_run_ids"] = group(), []int64{301}
+		payload[map[string]string{"failure": "failed", "cancelled": "cancelled"}[observation.superseded]] = group("test")
 	}
 	if observation.details != nil {
 		payload["check_run_details"] = observation.details
@@ -280,9 +318,16 @@ func assertReleasedReportStored(t *testing.T, rig *idleWakeRig, issue string, nu
 		t.Errorf("stored pull request #%d = %+v, want head %s generation %d snapshot %s with its own persisted report", number, pr, observation.head, observation.generation, snapshot)
 		return
 	}
-	if len(pr.CheckRuns) != 1 || pr.CheckRuns[0].Name != "test" || pr.CheckRuns[0].ID != 102 ||
-		pr.CheckRuns[0].Conclusion != record.RunSucceeded || len(pr.Failing) != 0 || len(pr.Cancelled) != 0 {
-		t.Fatalf("stored legacy projection of #%d = runs %+v, failed %v, cancelled %v; want the unchanged successful singleton", number, pr.CheckRuns, pr.Failing, pr.Cancelled)
+	runID, conclusion, failing, cancelled := int64(102), record.RunSucceeded, 0, 0
+	switch observation.superseded {
+	case "failure":
+		runID, conclusion, failing = 301, record.RunFailed, 1
+	case "cancelled":
+		runID, conclusion, cancelled = 301, record.RunCancelled, 1
+	}
+	if len(pr.CheckRuns) != 1 || pr.CheckRuns[0].Name != "test" || pr.CheckRuns[0].ID != runID ||
+		pr.CheckRuns[0].Conclusion != conclusion || len(pr.Failing) != failing || len(pr.Cancelled) != cancelled {
+		t.Fatalf("stored legacy projection of #%d = runs %+v, failed %v, cancelled %v; want run %d alone as %s", number, pr.CheckRuns, pr.Failing, pr.Cancelled, runID, conclusion)
 	}
 	if pr.Report.Unknown != observation.want.unknown {
 		t.Errorf("stored report of #%d = %+v, want unknown=%t", number, pr.Report, observation.want.unknown)
@@ -293,7 +338,10 @@ func assertReleasedReportStored(t *testing.T, rig *idleWakeRig, issue string, nu
 			t.Errorf("unknown report of #%d retained stale details: %+v", number, pr.Report)
 		}
 	} else {
-		details := observation.details.([]record.CheckRunDetail)
+		details := observation.kept
+		if details == nil {
+			details = observation.details.([]record.CheckRunDetail)
+		}
 		if len(pr.Report.Details) != len(details) {
 			t.Errorf("stored report of #%d has %d distinct runs, want %d", number, len(pr.Report.Details), len(details))
 			return
@@ -356,13 +404,8 @@ func assertReleasedReportNotice(t *testing.T, text string, number int, observati
 		t.Fatalf("notice = %q, want pull request #%d at its own head %s", text, number, observation.head)
 	}
 	lower := strings.ToLower(text)
-	if observation.want.unknown || observation.want.conclusion != "success" || observation.want.overBudget {
-		if strings.Contains(lower, "passed every check") || strings.Contains(lower, "all passed") || strings.Contains(lower, "all checks passed") {
-			t.Fatalf("notice claims all passed without complete successful evidence: %s", text)
-		}
-	}
 	if observation.want.unknown {
-		if !strings.Contains(lower, "unknown") || strings.Contains(text, "experiment-tests") || strings.Contains(text, "workflow run 701") || strings.Contains(text, "run 101,") {
+		if !strings.Contains(lower, "unknown") || strings.Contains(lower, "run counts:") || strings.Contains(text, "experiment-tests") || strings.Contains(text, "workflow run 701") || strings.Contains(text, "run 101,") {
 			t.Fatalf("notice = %q, want unknown without another version's detailed failed run", text)
 		}
 		return
@@ -383,7 +426,11 @@ func assertReleasedReportNotice(t *testing.T, text string, number int, observati
 		}
 	}
 	first, second := found[101], found[102]
-	if len(first) == 0 || len(second) == 0 || first[1] != "test" || second[1] != "test" || second[2] != "success" ||
+	other := "success"
+	if observation.want.censusLost {
+		other = "unresolved"
+	}
+	if len(first) == 0 || len(second) == 0 || first[1] != "test" || second[1] != "test" || second[2] != other ||
 		!strings.Contains(first[3], `"experiment-tests"`) || !strings.Contains(first[3], "workflow run 701") ||
 		!strings.Contains(second[3], `"grade-tests"`) || !strings.Contains(second[3], "workflow run 702") {
 		t.Fatalf("notice = %q, want both same-named runs 101/102 with their own workflow names, workflow run ids, and outcomes", text)
@@ -403,6 +450,10 @@ func assertReleasedReportNotice(t *testing.T, text string, number int, observati
 		t.Fatalf("notice has no derived run counts: %s", text)
 	}
 	got := releasedReportCounts(t, summary)
+	if said := strings.Index(text, "incomplete"); (observation.want.counts[6] > 0) != (said >= 0) ||
+		said > strings.Index(text, first[0]) || said > releasedReportCount.FindStringIndex(text)[0] {
+		t.Fatalf("notice = %q, want it to call the result incomplete, before any run or count, only beside an unresolved run", text)
+	}
 	outcomes := []string{"passed", "failed", "cancelled", "skipped", "queued", "running", "unresolved"}
 	if len(got) != len(outcomes) {
 		t.Fatalf("notice counts = %v, want all seven outcomes: %s", got, text)
@@ -567,7 +618,7 @@ func TestRunReportsReachAProjectReleasedWorkerAfterBoot(t *testing.T) {
 				replayReleasedReport(t, rig, seq, releasedReportSubject(tc.number), eventID, payload, intake.ReplayApplied)
 			}
 			assertReleasedReportStored(t, rig, issue.key, tc.number, observation)
-			checkQueued(tc, j+1)
+			checkQueued(tc, len(toldReports(tc.observations[:j+1])))
 			checkUnmoved()
 		}
 		if len(tc.observations) > 1 {
@@ -580,14 +631,14 @@ func TestRunReportsReachAProjectReleasedWorkerAfterBoot(t *testing.T) {
 				releasedReportPayload(tc.number, older), intake.ReplayApplied)
 			last := tc.observations[len(tc.observations)-1]
 			assertReleasedReportStored(t, rig, issue.key, tc.number, last)
-			checkQueued(tc, len(tc.observations))
+			checkQueued(tc, len(toldReports(tc.observations)))
 			if last.generation > 1 {
 				older.head, older.generation = last.head, last.generation-1
 				seq++
 				replayReleasedReport(t, rig, seq, releasedReportSubject(tc.number), fmt.Sprintf("released-report-older-version-%d", tc.number),
 					releasedReportPayload(tc.number, older), intake.ReplayApplied)
 				assertReleasedReportStored(t, rig, issue.key, tc.number, last)
-				checkQueued(tc, len(tc.observations))
+				checkQueued(tc, len(toldReports(tc.observations)))
 			}
 		}
 	}
@@ -620,7 +671,7 @@ func TestRunReportsReachAProjectReleasedWorkerAfterBoot(t *testing.T) {
 
 	rig.stopDaemon()
 	for _, tc := range cases {
-		checkQueued(tc, len(tc.observations))
+		checkQueued(tc, len(toldReports(tc.observations)))
 	}
 	restarted := time.Now().UTC()
 	rig.restart()
@@ -647,7 +698,7 @@ func TestRunReportsReachAProjectReleasedWorkerAfterBoot(t *testing.T) {
 	}
 	wantMessages := 0
 	for _, tc := range cases {
-		wantMessages += len(tc.observations)
+		wantMessages += len(toldReports(tc.observations))
 	}
 	for _, role := range issue.roles {
 		idleRigEventually(t, "all retained CI reports reaching the restarted "+string(role)+" inbox", func() bool {
@@ -676,14 +727,15 @@ func TestRunReportsReachAProjectReleasedWorkerAfterBoot(t *testing.T) {
 						messages = append(messages, message)
 					}
 				}
-				if len(messages) != len(tc.observations) {
-					t.Fatalf("%s received %d reports, want exactly %d across redelivery and stale observations: %+v", role, len(messages), len(tc.observations), messages)
+				told := toldReports(tc.observations)
+				if len(messages) != len(told) {
+					t.Fatalf("%s received %d reports, want exactly %d across redelivery and stale observations: %+v", role, len(messages), len(told), messages)
 				}
 				for i, message := range messages {
 					if message.At.Before(restarted) || message.At.Before(seen.RegisteredAt) || message.Session != seen.Session {
 						t.Fatalf("%s received report at %s on session %q, before boot %s or registration %s on %q", role, message.At, message.Session, restarted, seen.RegisteredAt, seen.Session)
 					}
-					assertReleasedReportNotice(t, releasedReportInboxText(t, message.Text), tc.number, tc.observations[i])
+					assertReleasedReportNotice(t, releasedReportInboxText(t, message.Text), tc.number, told[i])
 				}
 			}
 		})
@@ -709,6 +761,7 @@ func TestRunReportsReachAProjectReleasedWorkerAfterBoot(t *testing.T) {
 }
 
 func TestRunReportsReachContinuouslyWorkingRecipients(t *testing.T) {
+	t.Parallel()
 	cases := releasedReportCases()
 	for i := range cases {
 		cases[i].number = 5200 + i
@@ -793,6 +846,7 @@ func TestRunReportsReachContinuouslyWorkingRecipients(t *testing.T) {
 				seq++
 				replayReleasedReport(t, rig, seq, releasedReportSubject(tc.number), eventID, payload, intake.ReplayApplied)
 			}
+			told := len(toldReports(tc.observations[:j+1]))
 			for _, role := range issue.roles {
 				var matching []idleRigMessage
 				idleRigEventually(t, "the generated CI notice reaching the original "+string(role)+" inbox", func() bool {
@@ -803,12 +857,12 @@ func TestRunReportsReachContinuouslyWorkingRecipients(t *testing.T) {
 							matching = append(matching, message)
 						}
 					}
-					return len(matching) >= j+1
+					return len(matching) >= told
 				})
-				if len(matching) != j+1 {
-					t.Fatalf("%s received %d reports for %s, want %d: %+v", role, len(matching), tc.name, j+1, matching)
+				if len(matching) != told {
+					t.Fatalf("%s received %d reports for %s, want %d: %+v", role, len(matching), tc.name, told, matching)
 				}
-				message := matching[j]
+				message := matching[told-1]
 				if message.Session != claims[role].Session || message.At.Before(claims[role].LastTurnStart) ||
 					message.At.Before(recipients[role].RegisteredAt) {
 					t.Fatalf("%s received the report outside its original registered session or turn: %+v", role, message)
@@ -869,8 +923,8 @@ func TestRunReportsReachContinuouslyWorkingRecipients(t *testing.T) {
 					count++
 				}
 			}
-			if count != len(tc.observations) {
-				t.Fatalf("%s received %d notices for %s, want %d", role, count, tc.name, len(tc.observations))
+			if want := len(toldReports(tc.observations)); count != want {
+				t.Fatalf("%s received %d notices for %s, want %d", role, count, tc.name, want)
 			}
 		}
 	}

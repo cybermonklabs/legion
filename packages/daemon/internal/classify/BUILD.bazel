@@ -7,6 +7,7 @@ go_library(
         "decisions.go",
         "hash_gate.go",
         "run.go",
+        "run_coverage.go",
         "settlement.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/classify",

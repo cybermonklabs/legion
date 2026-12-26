@@ -174,10 +174,14 @@ func TestATerminalIncompleteRunCensusAsksDispatchOnTheHeldReadBackoff(t *testing
 				t.Fatalf("a pending incomplete-census read was replaced: got %v, want revision %d", again, pending.Revision())
 			}
 			answer("the still-pending read")
-			if r.pub.count() != 0 {
-				t.Fatalf("the incomplete census published settlements: %+v", r.pub.all())
+			published := 1
+			if emitted {
+				published = 0
 			}
-			if _, err := writer.RecordHeadRuns(t.Context(), head, []contracts.CIObservation{run}); err != nil {
+			if got := r.pub.count(); got != published {
+				t.Fatalf("the incomplete census published %d settlements, want %d: %+v", got, published, r.pub.all())
+			}
+			if _, err := writer.RecordHeadRuns(t.Context(), head, HeadListing{Runs: []contracts.CIObservation{run}}); err != nil {
 				t.Fatalf("restore the complete run census: %v", err)
 			}
 			awaitRowAtStored(t, r.store, h)
@@ -188,8 +192,8 @@ func TestATerminalIncompleteRunCensusAsksDispatchOnTheHeldReadBackoff(t *testing
 			}
 			r.pass(bound + (300 * time.Minute).Milliseconds())
 			none("after full-head recovery")
-			if r.pub.count() != 1 {
-				t.Fatalf("full-head recovery published %d settlements, want one", r.pub.count())
+			if got := r.pub.count(); got != published+1 {
+				t.Fatalf("full-head recovery left %d settlements, want one more than %d", got, published)
 			}
 		})
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	natsgo "github.com/nats-io/nats.go"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -401,20 +402,32 @@ func TestARejectedVerdictRunGivesTheRecordTheRepositoryIDsOfItsDelivery(t *testi
 	}
 }
 
-func TestTheListenerPublishesDistinctWorkflowRunsAsTheSharedFixtureSays(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "checks-settlement", "distinct-workflow-runs.json"))
+type fixtureRound struct {
+	CheckRuns    []map[string]any           `json:"checkRuns"`
+	WorkflowRuns []map[string]any           `json:"workflowRuns"`
+	WorkflowJobs []map[string]any           `json:"workflowJobs"`
+	CheckSuites  []map[string]any           `json:"checkSuites"`
+	Settlement   map[string]json.RawMessage `json:"settlement"`
+}
+
+// publishSharedRounds posts each round of the shared fixture as signed webhooks and returns the settlement the listener
+// published for it, whose fields it holds to the round's.
+func publishSharedRounds(t *testing.T, name string) []*natsgo.Msg {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "checks-settlement", name))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var fixture struct {
-		VerdictAppID string                     `json:"verdictAppId"`
-		CheckRuns    []map[string]any           `json:"checkRuns"`
-		WorkflowRuns []map[string]any           `json:"workflowRuns"`
-		CheckSuites  []map[string]any           `json:"checkSuites"`
-		Settlement   map[string]json.RawMessage `json:"settlement"`
+		VerdictAppID string `json:"verdictAppId"`
+		fixtureRound
+		Rounds []fixtureRound `json:"rounds"`
 	}
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatal(err)
+	}
+	if len(fixture.Rounds) == 0 {
+		fixture.Rounds = []fixtureRound{fixture.fixtureRound}
 	}
 	_, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -435,8 +448,10 @@ func TestTheListenerPublishesDistinctWorkflowRunsAsTheSharedFixtureSays(t *testi
 	defer sub.Unsubscribe()
 	const secret = "s"
 	handler := webhook.GitHubHandler(secret, "@legion", fixture.VerdictAppID, client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
-	post := func(event string, object map[string]any, delivery int) {
+	delivery := 0
+	post := func(event string, object map[string]any) {
 		t.Helper()
+		delivery++
 		object["head_sha"] = sha
 		object["pull_requests"] = []any{map[string]any{"number": 42}}
 		body := map[string]any{
@@ -452,7 +467,7 @@ func TestTheListenerPublishesDistinctWorkflowRunsAsTheSharedFixtureSays(t *testi
 			t.Fatal(err)
 		}
 		req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(string(raw)))
-		req.Header.Set("X-GitHub-Delivery", fmt.Sprintf("distinct-%d", delivery))
+		req.Header.Set("X-GitHub-Delivery", fmt.Sprintf("shared-%d", delivery))
 		req.Header.Set("X-GitHub-Event", event)
 		req.Header.Set("X-Hub-Signature-256", sign(secret, raw))
 		result := httptest.NewRecorder()
@@ -461,36 +476,54 @@ func TestTheListenerPublishesDistinctWorkflowRunsAsTheSharedFixtureSays(t *testi
 			t.Fatalf("%s delivery: %d %s", event, result.Code, result.Body.String())
 		}
 	}
-	for i, run := range fixture.CheckRuns {
-		post("check_run", run, i)
+	key := cistore.Key("example-org", "example-repo", "42", sha)
+	var published []*natsgo.Msg
+	for i, round := range fixture.Rounds {
+		wrote := c.fake.Now()
+		for _, of := range []struct {
+			event   string
+			objects []map[string]any
+		}{{"check_run", round.CheckRuns}, {"workflow_run", round.WorkflowRuns}, {"workflow_job", round.WorkflowJobs}, {"check_suite", round.CheckSuites}} {
+			for _, object := range of.objects {
+				post(of.event, object)
+			}
+		}
+		if i == 0 {
+			c.settle(t, store, client.Conn, key)
+		} else {
+			c.settleAt(t, store, client.Conn, key, wrote)
+		}
+		msg := nextMsg(t, sub, fmt.Sprintf("the settlement of round %d of %s", i, name))
+		var env contracts.Envelope
+		if err := json.Unmarshal(msg.Data, &env); err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(env.Payload), &payload); err != nil {
+			t.Fatal(err)
+		}
+		for field, expected := range round.Settlement {
+			var got, want any
+			if err := json.Unmarshal(payload[field], &got); err != nil {
+				t.Fatalf("emitted field %s of round %d: %v", field, i, err)
+			}
+			if err := json.Unmarshal(expected, &want); err != nil {
+				t.Fatalf("fixture field %s of round %d: %v", field, i, err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("round %d published %s = %s, fixture says %s", i, field, payload[field], expected)
+			}
+		}
+		published = append(published, msg)
 	}
-	for i, run := range fixture.WorkflowRuns {
-		post("workflow_run", run, 10+i)
-	}
-	for i, suite := range fixture.CheckSuites {
-		post("check_suite", suite, 20+i)
-	}
-	c.settle(t, store, client.Conn, cistore.Key("example-org", "example-repo", "42", sha))
-	msg := nextMsg(t, sub, "the contradictory same-name workflow settlement")
+	return published
+}
+
+func TestTheListenerPublishesDistinctWorkflowRunsAsTheSharedFixtureSays(t *testing.T) {
+	msg := publishSharedRounds(t, "distinct-workflow-runs.json")[0]
 	var env contracts.Envelope
 	if err := json.Unmarshal(msg.Data, &env); err != nil {
 		t.Fatal(err)
-	}
-	var payload map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(env.Payload), &payload); err != nil {
-		t.Fatal(err)
-	}
-	for field, expected := range fixture.Settlement {
-		var got, want any
-		if err := json.Unmarshal(payload[field], &got); err != nil {
-			t.Fatalf("emitted field %s: %v", field, err)
-		}
-		if err := json.Unmarshal(expected, &want); err != nil {
-			t.Fatalf("fixture field %s: %v", field, err)
-		}
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("published %s = %s, fixture says %s", field, payload[field], expected)
-		}
 	}
 	if !strings.Contains(env.PayloadSummary, "1 passed") || !strings.Contains(env.PayloadSummary, "1 failed") {
 		t.Fatalf("contradictory outcomes missing from headline: %s", env.PayloadSummary)
@@ -505,4 +538,8 @@ func TestTheListenerPublishesDistinctWorkflowRunsAsTheSharedFixtureSays(t *testi
 			t.Fatal(err)
 		}
 	}
+}
+
+func TestTheListenerPublishesARerunOfFailedJobsAsTheSharedFixtureSays(t *testing.T) {
+	publishSharedRounds(t, "rerun-of-failed-jobs.json")
 }

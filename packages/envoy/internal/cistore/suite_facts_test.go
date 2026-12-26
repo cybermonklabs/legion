@@ -60,8 +60,8 @@ func TestARecordHoldsEverySuiteOnlyWithEachActionsSuitesFactsOrListing(t *testin
 
 // A workflow_run delivery folds its suite's facts into the record of the pull request it lists:
 // the workflow file, cut to 1,000 bytes on a UTF-8 boundary, the event, the run's id and the
-// attempt with its start. The fold moves neither the listener's settlement nor its quiet period,
-// which Checks alone decides, and a delivery whose facts the record holds writes nothing.
+// attempt with its start. Facts that change no run's standing move neither the listener's settlement
+// nor its quiet period, and a delivery whose facts the record holds writes nothing.
 func TestAWorkflowRunFoldsItsSuitesFactsIntoTheRecord(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -101,8 +101,8 @@ func TestAWorkflowRunFoldsItsSuitesFactsIntoTheRecord(t *testing.T) {
 	}
 }
 
-// A suite's facts folded into a record its listener has settled leave it settled: the facts move
-// neither the settlement nor its generation, which Checks alone decides.
+// A suite's facts folded into a record its listener has settled leave it settled, generation and
+// all, where they change no run's standing.
 func TestAFoldOfSuiteFactsLeavesASettledRecordSettled(t *testing.T) {
 	st := &State{Checks: map[string]Check{"test": {Name: "test", CheckRunID: 7, AppID: contracts.GithubActionsAppID, SuiteID: "100", Status: "completed", Conclusion: "success"}}}
 	st.SettledEmitted, st.SettledHash = true, st.Hash()
