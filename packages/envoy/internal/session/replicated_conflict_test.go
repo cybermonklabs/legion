@@ -16,12 +16,23 @@ func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *SessionRegistry) 
 	cluster := testnats.StartCluster(t, 3)
 	client := bustest.Client(t, cluster.Servers[0].URL(), bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)), bus.WithStartHangGuard(untilGiveUp(t)))
 	conn := bustest.Fixture(client.Conn)
+	js, err := jetStreamUntilGiveUp(t, conn)
+	if err != nil {
+		t.Fatalf("JetStream: %v", err)
+	}
+	if _, err := bus.EnsureKeyValue(t.Context(), conn, js, &natsgo.KeyValueConfig{
+		Bucket:   bus.SessionBucket,
+		Replicas: 3,
+		Storage:  natsgo.FileStorage,
+	}); err != nil {
+		t.Fatalf("EnsureKeyValue: %v", err)
+	}
+	cluster.MoveStreamLeader(t, "KV_"+bus.SessionBucket, 0)
 	reg, err := OpenSessionRegistry(t.Context(), conn, append(givenUpRegistryOptions(t), WithSessionReplicas(3))...)
 	if err != nil {
 		t.Fatalf("OpenSessionRegistry: %v", err)
 	}
 	t.Cleanup(reg.StopWatch)
-	cluster.MoveStreamLeader(t, "KV_"+bus.SessionBucket, 0)
 	cacheReady(t, reg)
 	return cluster, reg
 }
