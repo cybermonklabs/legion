@@ -28,12 +28,17 @@ case "${1:-}" in
     export DISPATCH_E2E_DASHBOARD_SHARD=1
     run=(bun run e2e:multiprocess:run -- --project=chromium --output "$output" "$2")
     ;;
-  define-recovery|define-repeated-recovery)
+  define-recovery|define-committed-answer|define-repeated-recovery)
     [[ $# == 1 ]] || exit 2
-    filter=--grep-invert
-    if [[ $1 == define-repeated-recovery ]]; then filter=--grep; fi
-    run=(bun run e2e:multiprocess:run -- --project=chromium --output "$output" "$filter"
-      'Define ends after 3 model processes stop$' e2e/define-lost-answer.multiprocess.e2e.ts)
+    committed='Define ends \(g\): '
+    repeated='Define ends after 3 model processes stop$'
+    case "$1" in
+      define-recovery) select=(--grep-invert "$committed|$repeated") ;;
+      define-committed-answer) select=(--grep "$committed") ;;
+      define-repeated-recovery) select=(--grep "$repeated") ;;
+    esac
+    run=(bun run e2e:multiprocess:run -- --project=chromium --output "$output" "${select[@]}"
+      e2e/define-lost-answer.multiprocess.e2e.ts)
     ;;
   sign-in)
     [[ $# == 1 ]] || exit 2
@@ -56,7 +61,7 @@ case "${1:-}" in
       e2e/two-builds.multiprocess.e2e.ts)
     ;;
   *)
-    echo 'usage: multiprocess-run.sh <dashboard --shard=N/M|define-recovery|define-repeated-recovery|sign-in|two-builds --shard=N/M>' >&2
+    echo 'usage: multiprocess-run.sh <dashboard --shard=N/M|define-recovery|define-committed-answer|define-repeated-recovery|sign-in|two-builds --shard=N/M>' >&2
     exit 2
     ;;
 esac
@@ -65,7 +70,7 @@ if [[ $(stat -f -c %T -- "${TMPDIR:?}") == tmpfs ]]; then
   echo "e2e/multiprocess-run.sh: this test's scratch files are in memory, in $TMPDIR"
   exec "${run[@]}"
 fi
-need_mib=1024
+need_mib=1280
 memory=$(bun -e "import { memoryRoot } from '@legion/test-fixtures/memory-root'; console.log(memoryRoot({ need: $need_mib * 2 ** 20 }))")
 if [[ $memory == "$TMPDIR" ]]; then
   echo "e2e/multiprocess-run.sh: /dev/shm is no writable tmpfs with $need_mib MiB free here, so this test's scratch files stay in $TMPDIR, where a stalled disk can hold them" >&2

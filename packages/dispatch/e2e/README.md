@@ -582,8 +582,8 @@ The reset before each row (`resetDatabase`, `e2e/reset.ts`) restores both proces
 Both tell the proxy to route around the process before signaling it, and both leave its kept socket available for `startProcess` or the next reset's restore.
 A SIGKILLed process runs no deregister, so its registry row would stay for the prune loop's ten minutes; a row that kills a process deletes its registry rows as its own deregister would, so the next multiprocess row finds two registered live processes: `deregisterKilledProcess` (`e2e/process-control.ts`) names the killed process from its last registration line, and the Define row's `forgetKilledProcess` (`e2e/define-faults.ts`) from the heartbeat that stopped.
 `e2e/define-lost-answer.multiprocess.e2e.ts` pins a Define to one of two processes and stops it before the POST answer or while the model call is held. A surviving process can finish the same definition; a third stopped attempt produces a saved failure. Neither case records a second Define use.
-`//packages/dispatch:e2e_multiprocess_define_recovery` runs the committed-answer and single-loss cases.
-`//packages/dispatch:e2e_multiprocess_define_repeated_recovery` runs the three-loss case under its own 60-second guard.
+`//packages/dispatch:e2e_multiprocess_define_recovery` runs the single-loss case and any case of the file that no other target names.
+`//packages/dispatch:e2e_multiprocess_define_committed_answer` runs the committed-answer case, and `//packages/dispatch:e2e_multiprocess_define_repeated_recovery` the three-loss case, each under its own 60-second guard.
 Only the three-loss case ages the dead process's model run. It advances the browser clock by the same 17 seconds after each kill and charges all advanced time to its end-to-end bound.
 To run the file over an already-built dashboard outside Bazel: `bun run e2e:multiprocess:run -- --project=chromium --workers=1 --retries=0 define-lost-answer.multiprocess`.
 The committed-answer case attaches a timeline and final screenshot, and observes the same 150-second answer bound and post-answer send window as the one-process rows.
