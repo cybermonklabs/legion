@@ -26,8 +26,29 @@ case "${1:-}" in
     export DISPATCH_E2E_PG_TEMPLATE="${TEST_SRCDIR:?}/${BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE:?the target must declare the empty PostgreSQL cluster}"
     export DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall"
     export DISPATCH_E2E_DASHBOARD_SHARD=1
-    exec bun run e2e:multiprocess:run -- \
-      --project=chromium --output "$output" "$2"
+    run=(bun run e2e:multiprocess:run -- --project=chromium --output "$output" "$2")
+    if [[ $(stat -f -c %T -- "${TMPDIR:?}") == tmpfs ]]; then
+      echo "e2e/multiprocess-run.sh: this shard's scratch files are in memory, in $TMPDIR"
+      exec "${run[@]}"
+    fi
+    need_mib=1024
+    memory=$(bun -e "import { memoryRoot } from '@legion/test-fixtures/memory-root'; console.log(memoryRoot({ need: $need_mib * 2 ** 20 }))")
+    if [[ $memory == "$TMPDIR" ]]; then
+      echo "e2e/multiprocess-run.sh: /dev/shm is no writable tmpfs with $need_mib MiB free here, so this shard's scratch files stay in $TMPDIR, where a stalled disk can hold them" >&2
+      exec "${run[@]}"
+    fi
+    scratch=$(mktemp -d "$memory/dispatch-e2e.XXXXXX")
+    echo "e2e/multiprocess-run.sh: this shard's scratch files are in memory, in $scratch"
+    trap '' TERM INT HUP
+    status=0
+    TMPDIR=$scratch PWTEST_CACHE_DIR=$scratch/playwright-transform-cache \
+      env --default-signal=TERM,INT,HUP "${run[@]}" || status=$?
+    for ((tenths = 0; tenths < 100; tenths++)); do
+      compgen -G "$scratch/dispatch-e2e-reaper-*" >/dev/null || break
+      sleep 0.1
+    done
+    rm -rf -- "$scratch"
+    exit "$status"
     ;;
   define-recovery|define-repeated-recovery)
     [[ $# == 1 ]] || exit 2
