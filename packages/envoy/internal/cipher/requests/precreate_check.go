@@ -75,6 +75,14 @@ func (m *Machine) checkBeforeCreate(ctx context.Context, principal SessionPrinci
 		}
 	}
 	if sessions && e.state != "denied" {
+		// An ended context is the REQUEST's failure, not this secret's, and only a live one may
+		// reach the check. checkMint answers an ended context as a failed mint, so without this
+		// the caller would read ErrMintFailed, and the operator a MintFailedMessage line, for a
+		// mint that nothing attempted. A live context reaches checkMint as always, so a real mint
+		// failure is still answered and still logged.
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 		if err := m.checkGoogleSessionGrants(ctx, set, e); err != nil {
 			return false, err
 		}
