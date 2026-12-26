@@ -311,6 +311,62 @@ func roomTermsCopiedAskState(t *testing.T, document *crdt.Doc, source string) pm
 	return state
 }
 
+func roomTermsAdvanceBehindResident(t *testing.T, database *store.Store, artifact, ask string, resident, advancing *syncedPeer, pid uint32) int64 {
+	t.Helper()
+	persisted := docs.NewPgVersioned(database)
+	closed, err := persisted.LoadDocument(t.Context(), artifact)
+	if err != nil || closed.Doc == nil {
+		t.Fatalf("load the closed copy: %v (stamp %+v)", err, closed.Stamp)
+	}
+	defer closed.Doc.Destroy()
+	if state := roomTermsCopiedAskState(t, closed.Doc, ask); state != pmdoc.AskStateResolved {
+		t.Fatalf("the closed copy's question is %q, want resolved before restoration", state)
+	}
+	replacement, err := pmdoc.Read(closed.Doc.GetXmlFragment("prosemirror"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	advancing.transact(t, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+		fragment.Delete(txn, 0, len(fragment.Children()))
+		return pmdoc.Update(txn, fragment, replacement)
+	})
+	advancing.appendParagraph(t, "Live browser text survives restoration.")
+	advancing.barrier(t)
+	head := testwait.Until(t, "the other process's browser edit to advance the stored head (head)", func() (int64, bool) {
+		stored, err := persisted.LoadDocument(t.Context(), artifact)
+		if err != nil || stored.Doc == nil {
+			t.Fatalf("load the browser edit: %v (stamp %+v)", err, stored.Stamp)
+		}
+		defer stored.Doc.Destroy()
+		if stored.Stamp.Version <= closed.Stamp.Version ||
+			!strings.Contains(renderDocument(t, stored.Doc), "Live browser text survives restoration.") {
+			return stored.Stamp.Version, false
+		}
+		if state := roomTermsCopiedAskState(t, stored.Doc, ask); state != pmdoc.AskStateResolved {
+			t.Fatalf("the browser's replacement question is %q, want resolved before restoration", state)
+		}
+		return stored.Stamp.Version, true
+	})
+	resident.barrier(t)
+	if err := resident.connection().AskForDocument(); err != nil {
+		t.Fatal(err)
+	}
+	room, err := docspeer.AnswerDoc(testwait.Receive(t, "the writer's resident room before reservation", resident.connection().Answers))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer room.Destroy()
+	if strings.Contains(renderDocument(t, room), "Live browser text survives restoration.") {
+		t.Fatal("the writer's resident room already holds the other process's browser edit")
+	}
+	if state := roomTermsCopiedAskState(t, room, ask); state != pmdoc.AskStateResolved {
+		t.Fatalf("the writer's resident question is %q, want resolved before restoration", state)
+	}
+	t.Logf("writerPID=%d discoveryArtifact=%s previousHead=%d advancedHead=%d residentBehind=true",
+		pid, artifact, closed.Stamp.Version, head)
+	return head
+}
+
 func TestReopenAcquiresEveryLaterRoomBeforeSpecTerms(t *testing.T) {
 	t.Parallel()
 	for _, door := range []string{"PATCH", "status-writes", "status-change", "boot"} {
@@ -376,8 +432,9 @@ func TestReopenAcquiresEveryLaterRoomBeforeSpecTerms(t *testing.T) {
 				pid = backend
 				run = func() { answered <- roomTermsReopen(t, handler, tree.database, leaf.issue.Key, door) }
 			}
-			browserWritten := false
-			var discoveredHead int64
+			discovered := make(chan struct{}, 1)
+			release := make(chan struct{})
+			releaseDiscovery := sync.OnceFunc(func() { close(release) })
 			if door == "PATCH" {
 				var once sync.Once
 				trace.mu.Lock()
@@ -387,64 +444,35 @@ func TestReopenAcquiresEveryLaterRoomBeforeSpecTerms(t *testing.T) {
 						return
 					}
 					once.Do(func() {
-						persisted := docs.NewPgVersioned(tree.database)
-						closed, err := persisted.LoadDocument(t.Context(), ancestor.notes.ID)
-						if err != nil || closed.Doc == nil {
-							t.Fatalf("load the closed copy: %v (stamp %+v)", err, closed.Stamp)
-						}
-						defer closed.Doc.Destroy()
-						if state := roomTermsCopiedAskState(t, closed.Doc, ancestor.ask); state != pmdoc.AskStateResolved {
-							t.Fatalf("the closed copy's question is %q, want resolved before restoration", state)
-						}
-						replacement, err := pmdoc.Read(closed.Doc.GetXmlFragment("prosemirror"))
-						if err != nil {
-							t.Fatal(err)
-						}
-						advancingPeer.transact(t, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
-							fragment.Delete(txn, 0, len(fragment.Children()))
-							return pmdoc.Update(txn, fragment, replacement)
-						})
-						advancingPeer.appendParagraph(t, "Live browser text survives restoration.")
-						advancingPeer.barrier(t)
-						testwait.Until(t, "the other process's browser edit to advance the stored head (head)", func() (int64, bool) {
-							stored, err := persisted.LoadDocument(t.Context(), ancestor.notes.ID)
-							if err != nil || stored.Doc == nil {
-								t.Fatalf("load the browser edit: %v (stamp %+v)", err, stored.Stamp)
-							}
-							defer stored.Doc.Destroy()
-							if stored.Stamp.Version <= closed.Stamp.Version ||
-								!strings.Contains(renderDocument(t, stored.Doc), "Live browser text survives restoration.") {
-								return stored.Stamp.Version, false
-							}
-							if state := roomTermsCopiedAskState(t, stored.Doc, ancestor.ask); state != pmdoc.AskStateResolved {
-								t.Fatalf("the browser's replacement question is %q, want resolved before restoration", state)
-							}
-							discoveredHead = stored.Stamp.Version
-							return discoveredHead, true
-						})
-						peer.barrier(t)
-						if err := peer.connection().AskForDocument(); err != nil {
-							t.Fatal(err)
-						}
-						resident, err := docspeer.AnswerDoc(testwait.Receive(t, "the writer's resident room before reservation", peer.connection().Answers))
-						if err != nil {
-							t.Fatal(err)
-						}
-						defer resident.Destroy()
-						if strings.Contains(renderDocument(t, resident), "Live browser text survives restoration.") {
-							t.Fatal("the writer's resident room already holds the other process's browser edit")
-						}
-						if state := roomTermsCopiedAskState(t, resident, ancestor.ask); state != pmdoc.AskStateResolved {
-							t.Fatalf("the writer's resident question is %q, want resolved before restoration", state)
-						}
-						browserWritten = true
-						t.Logf("writerPID=%d discoveryArtifact=%s previousHead=%d advancedHead=%d residentBehind=true",
-							backend, ancestor.notes.ID, closed.Stamp.Version, discoveredHead)
+						discovered <- struct{}{}
+						<-release
 					})
 				}
 				trace.mu.Unlock()
 			}
-			go run()
+			requestDone := make(chan struct{})
+			t.Cleanup(func() {
+				releaseDiscovery()
+				_ = holder.Rollback(context.Background())
+				testwait.Receive(t, "the reopen request to finish", requestDone)
+			})
+			go func() {
+				defer close(requestDone)
+				run()
+			}()
+			var discoveredHead int64
+			if door == "PATCH" {
+				testwait.UntilBeforeAnswer(t, "active-document discovery", "reopen", answered, func() (struct{}, bool) {
+					select {
+					case <-discovered:
+						return struct{}{}, true
+					default:
+						return struct{}{}, false
+					}
+				})
+				discoveredHead = roomTermsAdvanceBehindResident(t, tree.database, ancestor.notes.ID, ancestor.ask, peer, advancingPeer, pid)
+				releaseDiscovery()
+			}
 			if response, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
 				t.Fatalf("reopen answered %d before terms: %s", response.Code, response.Body.String())
 			}
@@ -487,10 +515,10 @@ func TestReopenAcquiresEveryLaterRoomBeforeSpecTerms(t *testing.T) {
 				previousEvent = eventID
 			}
 			trace.requireNoLaterRoom(t, pid)
-			if door == "PATCH" && (!browserWritten || !strings.Contains(documentMarkdown(t, tree.handler, ancestor.notes.ID), "Live browser text survives restoration.")) {
-				t.Error("the discovery-time browser append did not run or its content was lost")
-			}
 			if door == "PATCH" {
+				if !strings.Contains(documentMarkdown(t, tree.handler, ancestor.notes.ID), "Live browser text survives restoration.") {
+					t.Error("the served document lost the discovery-time browser text")
+				}
 				stored, err := docs.NewPgVersioned(tree.database).LoadDocument(t.Context(), ancestor.notes.ID)
 				if err != nil || stored.Doc == nil {
 					t.Fatalf("load the restored copy: %v (stamp %+v)", err, stored.Stamp)
