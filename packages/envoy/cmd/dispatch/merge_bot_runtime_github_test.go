@@ -52,6 +52,10 @@ func (h *mergeBotRuntime) jobID(run runtimeRun, name string) int64 {
 }
 
 func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
+	if run.Event == "pull_request" {
+		id := run.ID * 100
+		return []any{map[string]any{"id": id, "run_id": run.ID, "run_attempt": run.Attempt, "name": mergebot.CICheck, "head_sha": run.SHA, "check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", h.githubURL, runtimeRepo, id), "status": run.Status, "conclusion": run.Conclusion, "started_at": h.day.Add(2 * time.Hour), "completed_at": h.day.Add(2*time.Hour + time.Minute), "steps": []any{map[string]any{"name": runner.BazelBuildStep, "status": run.Status, "conclusion": run.Conclusion}}}}
+	}
 	jobs := []any{}
 	for _, name := range h.jobNames {
 		conclusion := "success"
