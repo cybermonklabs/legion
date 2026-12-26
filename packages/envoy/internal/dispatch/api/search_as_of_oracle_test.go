@@ -236,7 +236,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // window and fails unless that arm then reads more blocks than under the head's own statement
 // (cutControlReadsDoubledCheck).
 //
-// It runs two scenarios of newCutReadsCorpus's fixture: original, whose forty tied windows of each
+// It runs two scenarios of buildCutReadsCorpus's fixture: original, whose forty tied windows of each
 // kind stand at the front of each arm's list, and one_message_crosses_cap, where one message holds
 // more windows at one vector than the window limit (cutReadsCrossingFixture). Each adds an ask of
 // no issue on a document of the project searched (cutReadsDocumentAsk), original adds an issue row
@@ -469,9 +469,9 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 	counts.issues, counts.issueWindows = 700, 700
 	counts.documents, counts.issueComments = 400, 600
 	counts.documentWindows, counts.commentWindows = 320, 320
-	corpus := cutReadsCorpusFilled(t, counts, true)
-	return storetest.Filled{Key: fmt.Sprintf("%s, one_message_crosses_cap %t (cutScenarioFilled)", corpus.Key, crossing), From: &corpus,
+	return storetest.Filled{Key: fmt.Sprintf("search at a cut of %+v, one_message_crosses_cap %t (cutScenarioFilled)", counts, crossing),
 		Fill: func(_ context.Context, database *store.Store) error {
+			buildCutReadsCorpus(t, database, counts, true)
 			project := readCutReadsCorpus(t, database).project
 			embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
 			handler, _, served, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
@@ -1209,14 +1209,18 @@ func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut a
 		page := cutRoutedPage{stage: fmt.Sprintf("routed page at offset %d", offset)}
 		capture.last = nil
 		routes.scans.reset()
+		var answered displaymodel.SearchResponse
+		check := cutRoutedPageCheck(offset)
 		routed := searchStatementSent(t, routes.statements, capture, withAsOf(t, "/api/v1/search/results?"+paged.Encode(), cut), cut.String(), "meaning statements",
 			func(sql string) bool { return strings.Contains(sql, "meaning_message_candidates") },
-			cutRoutedPageCheck(offset))
+			func(response displaymodel.SearchResponse) string {
+				answered = response
+				return check(response)
+			})
 		if capture.last == nil {
 			t.Fatalf("%s %s: the routed answer was not recorded", label, page.stage)
 		}
 		cutRoutedStatement(t, routed, live, offset, label+" "+page.stage)
-		answered := decodeBody[displaymodel.SearchResponse](t, capture.last)
 		cutHitsVisible(t, database, answered.Results, routed.Args[searchMeaningSeenParam-1], label+" "+page.stage)
 		page.head = routes.scans.one(t, label+" "+page.stage)
 		page.main = cutPageOf(mainRows, offset)
@@ -1686,16 +1690,8 @@ func cutArmProblems(stage string, arm cutWalkArm) []cutRuleProblem {
 
 func cutReadsCutNow(t *testing.T, database *store.Store) asof.Cut {
 	t.Helper()
-	ctx := t.Context()
-	var now time.Time
-	if err := database.Pool.QueryRow(ctx, "select clock_timestamp()").Scan(&now); err != nil {
-		t.Fatal(err)
-	}
-	cut := asof.CutAt(now)
-	fillTextVersionsPast(t, database, cut)
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
-		t.Fatal(err)
-	}
+	cut := databaseCut(t, database)
+	finishCutReadsCorpus(t, database, cut)
 	return cut
 }
 

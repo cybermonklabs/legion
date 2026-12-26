@@ -918,17 +918,8 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 	requireWithdrawn(t, f.handler, issue.Key, ask, closer)
 	requireLiveText(t, f.handler, issue.PrimaryArtifactID, `#close-decision state="resolved"`)
 
-	leases := storetest.Leases(t, f.database.Pool)
-	loopCtx, stopLoop := context.WithCancel(ctx)
-	loopDone := make(chan struct{})
-	go func() {
-		defer close(loopDone)
-		f.documents.RunBlockIndexReconciliation(loopCtx, leases)
-	}()
-	defer func() {
-		stopLoop()
-		<-loopDone
-	}()
+	wake, stop := runBlockIndexes(t, f.database, f.documents)
+	defer stop()
 	testwait.UntilPolling(t, 20*time.Millisecond, "the block-index loop to index the closed issue's document, with no document owed (its indexed version and the count owed)", func() (string, bool) {
 		var indexed *int
 		var owed int
@@ -938,10 +929,14 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 		`, issue.PrimaryArtifactID).Scan(&indexed, &owed); err != nil {
 			t.Fatalf("read the block index: %v", err)
 		}
+		done := indexed != nil && owed == 0
+		if !done {
+			wake()
+		}
 		if indexed == nil {
 			return fmt.Sprintf("not indexed, %d owed", owed), false
 		}
-		return fmt.Sprintf("indexed at %d, %d owed", *indexed, owed), owed == 0
+		return fmt.Sprintf("indexed at %d, %d owed", *indexed, owed), done
 	})
 	awaitSettled(t, f.database, issue.PrimaryArtifactID)
 	settled := latest + 1

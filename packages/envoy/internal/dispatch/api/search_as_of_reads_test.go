@@ -448,8 +448,19 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 	if _, err := tx.Exec(ctx, `truncate public.embeddings`); err != nil {
 		t.Fatalf("truncate embeddings before the load of the windows: %v", err)
 	}
+	var labelTrigger string
+	if err := tx.QueryRow(ctx, `select pg_get_triggerdef(oid) from pg_trigger
+		where tgrelid = 'public.embeddings'::regclass and tgname = 'embeddings_project_key_label' and tgenabled = 'O'`).Scan(&labelTrigger); err != nil {
+		t.Fatalf("read the project-key label trigger: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `drop trigger embeddings_project_key_label on public.embeddings`); err != nil {
+		t.Fatalf("remove the project-key label trigger before copying labeled fixture rows: %v", err)
+	}
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"public", "embeddings"}, asOfSyntheticWindowColumns, rows); err != nil {
 		t.Fatalf("load the windows: %v", err)
+	}
+	if _, err := tx.Exec(ctx, labelTrigger); err != nil {
+		t.Fatalf("restore the project-key label trigger after copying fixture rows: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the load of the windows: %v", err)
@@ -475,7 +486,8 @@ func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties bool) s
 	return storetest.Filled{
 		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, ties %t (buildCutReadsCorpus)", counts, ties),
 		Fill: func(_ context.Context, database *store.Store) error {
-			buildCutReadsCorpus(t, database, counts, ties)
+			cut := buildCutReadsCorpus(t, database, counts, ties)
+			finishCutReadsCorpus(t, database, cut)
 			return nil
 		},
 	}
@@ -484,7 +496,8 @@ func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties bool) s
 func newUnsharedCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts) cutReadsCorpus {
 	t.Helper()
 	database := storetest.Open(t)
-	buildCutReadsCorpus(t, database, counts, false)
+	cut := buildCutReadsCorpus(t, database, counts, false)
+	finishCutReadsCorpus(t, database, cut)
 	return readCutReadsCorpus(t, database)
 }
 
@@ -501,7 +514,7 @@ func readCutReadsCorpus(t *testing.T, database *store.Store) cutReadsCorpus {
 	return cutReadsCorpus{database: database, cut: asof.CutAt(newest.Add(time.Hour)), project: project, issues: issues}
 }
 
-func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties bool) {
+func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties bool) asof.Cut {
 	t.Helper()
 	ctx := t.Context()
 	database.TextVersionsReachMargin = asOfReachMargin
@@ -514,8 +527,10 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	if err := database.Pool.QueryRow(ctx, `select project_key from public.issues group by 1 order by count(*) desc, 1 limit 1`).Scan(&project); err != nil {
 		t.Fatalf("read the project with the most issues: %v", err)
 	}
-	cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
 	dropAsOfSyntheticVectorIndexes(t, database)
+	if _, err := database.Pool.Exec(ctx, `alter table public.embeddings set unlogged`); err != nil {
+		t.Fatalf("set the fixture's embeddings table unlogged: %v", err)
+	}
 	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsMirrorTriggers...)
 	loadCutReadsWindows(t, database, corpus, (&fakeEmbedder{}).Identity())
 	if ties {
@@ -529,8 +544,6 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		}
 	}
 	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
-	// Nothing serves the template while it fills, so the production rest would protect no readers.
-	fillOfflineTextVersionsPast(t, database, cut)
 	asOfSyntheticFinish(t, database, "128MB", 0)
 	var retiredGraphPresent bool
 	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_index
@@ -546,7 +559,7 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 			r record;
 		begin
 			for r in select c.oid::regclass as rel from pg_class c
-				where c.relkind = 'r' and c.relpersistence = 'p'
+				where c.relkind = 'r' and c.relpersistence in ('p', 'u')
 				  and c.relnamespace::regnamespace::text !~ '^pg_' and c.relnamespace <> 'information_schema'::regnamespace
 			loop
 				execute format('alter table %s set (autovacuum_enabled = false, toast.autovacuum_enabled = false)', r.rel);
@@ -554,7 +567,14 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		end $$`); err != nil {
 		t.Fatalf("turn autovacuum off for the corpus database's tables: %v", err)
 	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
+	return asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
+}
+
+func finishCutReadsCorpus(t *testing.T, database *store.Store, cut asof.Cut) {
+	t.Helper()
+	// Nothing serves the template while it fills, so the production rest would protect no readers.
+	fillOfflineTextVersionsPast(t, database, cut)
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("vacuum the corpus database: %v", err)
 	}
 }
