@@ -4932,3 +4932,191 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 		stopRepairBoot(t, d)
 	})
 }
+
+//nolint:paralleltest // the subprocess gates and role phases use the case's wall-clock bound.
+func TestNoAPIProcessStartsABM25PassWhileTheSearchItemsFillIsOwed(t *testing.T) {
+	dispatchSlots.reserve(t, 4)
+	database := storetest.Open(t)
+	ctx := testwait.Context(t)
+	for _, statement := range []string{
+		`insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+		 select 'document', 'bm25-' || i, now(), 'document', 'bm25-' || i, repeat('orchard ', 600), ''::tsvector
+		 from generate_series(1, 2) i`,
+		`delete from search_items_bm25_terms where kind = 'document' and id in ('bm25-1', 'bm25-2')`,
+		`update search_items_fill set kind = '', id = '', done = false, completed_at = null`,
+		`update search_items_bm25_terms_fill set kind = '', id = '', done = false, force = false, completed_at = null`,
+		bootRepairUpdateWitness + `
+			create trigger record_bm25_count_writer after insert or update on search_items_bm25_terms
+				for each row execute function record_boot_repair_update('id')`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	searchGate, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = searchGate.Rollback(context.Background()) }()
+	var searchBlocker int32
+	if err := searchGate.QueryRow(ctx, `select pg_backend_pid() from search_items_fill for update`).Scan(&searchBlocker); err != nil {
+		t.Fatal(err)
+	}
+	countsGate, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = countsGate.Rollback(context.Background()) }()
+	if _, err := countsGate.Exec(ctx, `select 1 from search_items_bm25_terms_fill for update`); err != nil {
+		t.Fatal(err)
+	}
+
+	const interval = 2 * time.Second
+	options := dispatchOptions{SigningKey: multiprocessSigningKey, Env: map[string]string{
+		"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_LEASE_INTERVAL": interval.String(),
+	}}
+	apiTags := []string{"bm25-a", "bm25-b"}
+	workerTags := []string{"bm25-c", "bm25-d"}
+	var apis, workers []*dispatchProcess
+	searchReleased := false
+	checkPasses := func() {
+		t.Helper()
+		for i, p := range apis {
+			if began := p.logLines(bm25CountsFillBeganLine); len(began) != 0 {
+				t.Fatalf("api process %s started a BM25 pass: %s", apiTags[i], began[0])
+			}
+			if began := p.logLines(`msg="dispatch: the search items fill `); len(began) != 0 {
+				t.Fatalf("api process %s started a search-items pass: %s", apiTags[i], began[0])
+			}
+		}
+		for i, p := range workers {
+			confirmed := false
+			for _, line := range p.logLines() {
+				if holdsAll(line, `msg="dispatch: the search items fill finished"`) ||
+					holdsAll(line, `msg="dispatch: the search items fill has nothing to do: every searchable item has its row"`) {
+					confirmed = true
+				}
+				if holdsAll(line, bm25CountsFillBeganLine) && (!searchReleased || !confirmed) {
+					t.Fatalf("worker process %s started a BM25 pass before the search items fill's record was done: %s", workerTags[i], line)
+				}
+			}
+		}
+	}
+	for _, tag := range apiTags {
+		apis = append(apis, startTaggedRole(t, database, tag, "api,rooms", options))
+	}
+	for _, p := range apis {
+		p.waitHealthy(t)
+		checkPasses()
+	}
+	var kind, id string
+	var done bool
+	var counted int
+	readProgress := func() {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `select f.kind, f.id, f.done,
+			(select count(*) from search_items_bm25_terms
+				where kind = 'document' and id in ('bm25-1', 'bm25-2'))
+			from search_items_bm25_terms_fill f`).Scan(&kind, &id, &done, &counted); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireNoCounts := func() {
+		t.Helper()
+		readProgress()
+		if kind != "" || id != "" || done || counted != 0 {
+			t.Fatalf("before search-items finishes, BM25 progress = (%q, %q), done=%t, counted=%d; want its first key, not done and no counts",
+				kind, id, done, counted)
+		}
+	}
+	noWorkerUntil := time.Now().Add(2 * interval)
+	testwait.Until(t, "A/B to leave both fills untouched across two lease intervals without a worker; an excluded job has no pass-completion barrier", func() (string, bool) {
+		checkPasses()
+		requireNoCounts()
+		holder, _ := roleSweepLeaseHolder(t, ctx, database, "search-items-fill")
+		checkPasses()
+		return holder, !time.Now().Before(noWorkerUntil) && holder == ""
+	})
+	if done, err := database.SearchItemsFillDone(ctx); err != nil || done {
+		t.Fatalf("with A/B serving and no worker, search-items done = %t, error %v; want not done", done, err)
+	}
+	requireNoCounts()
+	checkPasses()
+
+	for _, tag := range workerTags {
+		workers = append(workers, startTaggedRole(t, database, tag, "worker", options))
+	}
+	for _, p := range workers {
+		p.waitHealthy(t)
+		checkPasses()
+	}
+	holder := testwait.Until(t, "C/D's search-items pass to hold its lease and wait on the unfinished cursor", func() (string, bool) {
+		checkPasses()
+		requireNoCounts()
+		holder, _ := roleSweepLeaseHolder(t, ctx, database, "search-items-fill")
+		var waiting bool
+		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
+			where datname = current_database() and application_name || '/dispatch-leases' = $1
+				and $2 = any(pg_blocking_pids(pid)))`, holder, searchBlocker).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		for i, tag := range workerTags {
+			if holder == tag+"/dispatch-leases" {
+				return holder, waiting && workers[i].logged(`msg="dispatch: the search items fill began"`)
+			}
+		}
+		return holder, false
+	})
+	first, standby := workers[0], workers[1]
+	if holder == workerTags[1]+"/dispatch-leases" {
+		first, standby = standby, first
+	}
+	testwait.Until(t, "the other worker to attempt the held search-items-fill lease", func() (string, bool) {
+		checkPasses()
+		return standby.Output.String(), standby.logged(`msg="dispatch duty: leased pass skipped"`, "lease=search-items-fill")
+	})
+	standby.signal(t, syscall.SIGSTOP)
+	defer func() { _ = standby.Cmd.Process.Signal(syscall.SIGCONT) }()
+	waitFrozen(t, standby, time.Second)
+	checkPasses()
+	if done, err := database.SearchItemsFillDone(ctx); err != nil || done {
+		t.Fatalf("while the search-items cursor is held, search-items done = %t, error %v; want not done", done, err)
+	}
+	requireNoCounts()
+	if err := searchGate.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	searchReleased = true
+	testwait.Until(t, "the search-items holder to finish search-items before starting BM25", func() (string, bool) {
+		checkPasses()
+		return first.Output.String(), first.logged(bm25CountsFillBeganLine)
+	})
+	if done, err := database.SearchItemsFillDone(ctx); err != nil || !done {
+		t.Fatalf("when the worker starts BM25, search-items done = %t, error %v; want done", done, err)
+	}
+	checkPasses()
+	if err := countsGate.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "C/D to finish BM25 and count both long items", func() (string, bool) {
+		checkPasses()
+		readProgress()
+		return fmt.Sprintf("cursor=(%s, %s) done=%t counted=%d", kind, id, done, counted), done && counted == 2
+	})
+	standby.signal(t, syscall.SIGCONT)
+	for _, p := range append(apis, workers...) {
+		checkPasses()
+		stopRepairBoot(t, p)
+	}
+	checkPasses()
+	var writers int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from search_items_bm25_terms c
+		join boot_repair_updates w on w.relation = 'search_items_bm25_terms' and w.row_key = c.id
+		where c.kind = 'document' and c.id in ('bm25-1', 'bm25-2')
+			and w.writer = any($1::text[]) and w.writes > 0`, workerTags).Scan(&writers); err != nil {
+		t.Fatal(err)
+	}
+	if writers != 2 {
+		t.Fatalf("the long items have %d BM25 count rows written by C or D, want 2", writers)
+	}
+}
