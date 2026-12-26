@@ -1136,13 +1136,15 @@
         { "name": "mailboxSeqKept", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
-        { "name": "storeLossGapSeen", "kind": "witness" }
+        { "name": "storeLossGapSeen", "kind": "witness" },
+        { "name": "restoredNSettled", "kind": "witness" },
+        { "name": "recoverySettles", "kind": "hold", "temporal": true }
       ],
       "faults": [
         {
           "name": "activation-at-kept-marker",
           "patch": "tests/models/delivery-promise/faults/activation-at-kept-marker.patch",
-          "violates": "deliveredOrGap"
+          "violates": "recoverySettles"
         },
         {
           "name": "rebuild-skips-standing-marker",
@@ -1159,11 +1161,11 @@
         "ci": {
           "limit": "5m",
           "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
-          "exhaustive": { "workers": 4, "heap": "2G" }
+          "exhaustive": { "workers": 4, "heap": "2G", "temporal_module": "restoreStreamsDirectRegisteredK3UpTemporal" }
         },
         "deep": {
           "simulate": { "samples": 200000, "steps": 40 },
-          "exhaustive": { "workers": 2, "heap": "4G" }
+          "exhaustive": { "workers": 2, "heap": "4G", "temporal_module": "restoreStreamsDirectRegisteredK3UpTemporal" }
         }
       },
       "inputs": []
@@ -2652,11 +2654,6 @@
         {
           "name": "rebuild-from-newer-checkpoint",
           "patch": "tests/models/delivery-promise/faults/rebuild-from-newer-checkpoint.patch",
-          "violates": "deliveredOrGap"
-        },
-        {
-          "name": "activation-at-kept-marker",
-          "patch": "tests/models/delivery-promise/faults/activation-at-kept-marker.patch",
           "violates": "deliveredOrGap"
         }
       ],

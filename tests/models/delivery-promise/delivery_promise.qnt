@@ -934,6 +934,36 @@ module promise {
 
   action systemStep: bool = any { environmentStep, fanoutStep, clientStep }
 
+  val progressVars = (env, stream, mailbox, fanout, clients, fate)
+
+  action forcedRestart: bool = all { fencedOut, restartOwner }
+  action requiredPass(t: int): bool = all {
+    passRequired,
+    any { writerPass(t, false), writerPass(t, true) },
+  }
+
+  temporal fairFanout = and {
+    TERMS.forall(t =>
+      weakFair(copyStep(t), progressVars) and
+      weakFair(commitStep(t), progressVars) and
+      weakFair(acquireStep(t), progressVars) and
+      weakFair(rebuildStep(t), progressVars) and
+      weakFair(requiredPass(t), progressVars)),
+    weakFair(forcedRestart, progressVars),
+  }
+
+  temporal fairClients = and {
+    CONTEXTS.forall(c =>
+      weakFair(readNext(c), progressVars) and
+      weakFair(handleLive(c), progressVars) and
+      weakFair(heartbeat(c), progressVars) and
+      weakFair(connect(c), progressVars) and
+      weakFair(unstall(c), progressVars)),
+    weakFair(startN, progressVars),
+  }
+
+  temporal fairDelivery = fairFanout and fairClients
+
 
   val fanoutBusy: bool =
     TERMS.exists(t => copyEnabled(t) or commitEnabled(t) or acquireEnabled(t) or rebuildEnabled(t)) or passRequired or
