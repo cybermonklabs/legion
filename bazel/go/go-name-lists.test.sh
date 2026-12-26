@@ -922,6 +922,9 @@ def value(depth):
 named = [
     {'.': './i.ts', './x': None},
     {'.': {'bun': './i.ts', 'types': True}},
+    # r35: the manifest declares default before bun, and the runtime takes the first that
+    # matches, so a reader with a preference of its own reads the wrong file.
+    {'.': {'default': './runtime.ts', 'bun': './other.ts'}},
 ]
 deep = './i.ts'
 for _ in range(9000):
@@ -954,11 +957,23 @@ for exports in exports_values:
         continue
     if problems or not commands:
         lost += 1
-print(len(exports_values), raised, refused_over_exports, lost, sep='|')
+# Order, against what the runtime resolves: the first condition the manifest declares that the
+# reader matches, never a preference of this reader's own.
+order = [
+    ("default before bun", {'default': './runtime.ts', 'bun': './other.ts'}, './runtime.ts'),
+    ("bun before default", {'bun': './other.ts', 'default': './runtime.ts'}, './other.ts'),
+    ("a condition this reader does not match, then default",
+     {'node': './node.js', 'default': './runtime.ts'}, './runtime.ts'),
+    ("a fallback array keeps its own order", [None, './first.ts', './second.ts'], './first.ts'),
+    ("nested: the declared order inside a fallback",
+     [{'default': './runtime.ts', 'bun': './other.ts'}], './runtime.ts'),
+]
+in_order = [which for which, exports, want in order if export_target(exports) != want]
+print(len(exports_values), raised, refused_over_exports, lost, in_order, sep='|')
 INNER
 ) || status=$?
-check "over 1003 exports values of every shape, none raises, none refuses over exports, none loses a finding" \
-  "$(is "$status:$out" '0:1003|0|0|0')"
+check "over 1004 exports values of every shape, none raises or refuses, and each resolves in the manifest's order" \
+  "$(is "$status:$out" '0:1004|0|0|0|[]')"
 
 echo "case: two group files read end to end, framed as the inventory reads them, with a NUL in one file's bytes"
 printf 'GROUPS = [\n    "TestGoneCarried",\n]\nX = "a\000b" + unread\n' > "$root/$dir/test_groups.bzl"

@@ -123,13 +123,22 @@ def shaped_manifests(files, problems, where):
     return kept
 
 
-def export_target(value):
-    """The first `./` string target a package export's value resolves to, or None. An explicit
-    stack walks it, so no nesting can overflow a call stack, and a value the reader does not use,
-    a null, a boolean, a number, a target that is no relative path or a condition it does not
-    name, is skipped, never a refusal: the rule is strict only in what it reads. A condition
-    object is followed by the reader's preference (bun, then import, then default); a fallback
-    array is tried in order, as Node and Bun resolve it."""
+# The conditions a Bun test resolving an import matches, beside "default", which always matches.
+BUN_CONDITIONS = frozenset(("bun", "import", "module-sync"))
+
+
+def export_target(value, conditions=BUN_CONDITIONS):
+    """The `./` string target a package export's value resolves to for a reader whose active
+    conditions are `conditions`, or None.
+
+    Order is the manifest's own, as Node and Bun resolve it: the keys of a condition object are
+    tried in the order the manifest declares them and the first whose name the reader matches
+    wins, with "default" always matching; a fallback array is tried in its own order. A fixed
+    preference of this reader's own would take a target the runtime does not.
+
+    An explicit stack walks it, so no nesting can overflow a call stack, and a value the reader
+    does not use, a null, a boolean, a number, a target that is no relative path or a condition
+    it does not match, is skipped, never a refusal: the rule is strict only in what it reads."""
     stack = [value]
     while stack:
         current = stack.pop(0)
@@ -137,10 +146,9 @@ def export_target(value):
             if current.startswith("./"):
                 return current
         elif isinstance(current, dict):
-            chosen = next((current[condition] for condition in ("bun", "import", "default") if condition in current),
-                          None)
-            if chosen is not None:
-                stack.insert(0, chosen)
+            matched = [held for name, held in current.items()
+                       if isinstance(name, str) and (name == "default" or name in conditions)]
+            stack[0:0] = matched
         elif isinstance(current, list):
             stack[0:0] = current
     return None
