@@ -356,7 +356,7 @@ def keyed_execution(step: Mapping, job: Mapping, workflow: Mapping) -> bool:
             if not isinstance(name, str):
                 return False
             if name in KEYED_DATA_ENV:
-                if any_secret_read(value):
+                if any_credential_read(value):
                     return False
             elif not (
                 name == "DEPLOY_KEY" and isinstance(value, str)
@@ -614,13 +614,38 @@ def unresolved_secrets(text: str, condition: bool = False) -> bool:
     return False
 
 
-def any_secret_read(value) -> bool:
+def any_credential_read(value) -> bool:
     for _, _, text in texts_of(value):
         for expression in secret_expressions(text):
             tokens = re.findall(r"""'(?:[^']|'')*'|"[^"]*"|[A-Za-z_][A-Za-z0-9_-]*|[^\s]""", expression)
-            if any(token.lower() == "secrets" and (index == 0 or tokens[index - 1] != ".")
-                   for index, token in enumerate(tokens)):
-                return True
+            for index, token in enumerate(tokens):
+                if index and tokens[index - 1] == ".":
+                    continue
+                if token.lower() == "secrets":
+                    return True
+                if token.lower() != "github":
+                    continue
+                cursor = index + 1
+                first = None
+                while cursor < len(tokens) and tokens[cursor] in (".", "["):
+                    if (tokens[cursor] == "." and cursor + 1 < len(tokens)
+                            and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", tokens[cursor + 1])):
+                        field = tokens[cursor + 1]
+                        cursor += 2
+                    elif (tokens[cursor] == "[" and cursor + 2 < len(tokens)
+                          and tokens[cursor + 2] == "]"
+                          and tokens[cursor + 1][:1] in ("'", '"')
+                          and tokens[cursor + 1][-1:] == tokens[cursor + 1][:1]
+                          and re.fullmatch(r"[\w-]+", tokens[cursor + 1][1:-1])):
+                        field = tokens[cursor + 1][1:-1]
+                        cursor += 3
+                    else:
+                        return True
+                    if first is None:
+                        first = field.lower()
+                if first is None or first == "token" or (
+                        cursor < len(tokens) and tokens[cursor] == "("):
+                    return True
     return False
 
 

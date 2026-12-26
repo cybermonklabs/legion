@@ -749,7 +749,7 @@ PY
 fi
 
 boundary_root=$(fixture keyed-boundary)
-python3 - "$boundary_root" <<'PY'
+python3 - "$boundary_root" "${1:-}" <<'PY'
 import copy
 from pathlib import Path
 import subprocess
@@ -763,13 +763,17 @@ original = yaml.safe_load(path.read_text().replace("\non:", "\n'on':"))
 cases = 0
 
 
-def check(label, doc, accepted):
+def check(label, doc, accepted, refused=()):
     global cases
     cases += 1
     path.write_text(yaml.safe_dump(doc, sort_keys=False))
     result = subprocess.run(["bash", ".github/scripts/check-release-credentials.sh"], cwd=root, capture_output=True, text=True)
     if result.returncode != (0 if accepted else 1) or "Traceback" in result.stderr:
         sys.exit(f"{label}: expected accepted={accepted}, exit={result.returncode}\n{result.stdout}{result.stderr}")
+    for job_name, step_name in refused:
+        expected = f"job '{job_name}' names secrets.DEPLOY_KEY at step '{step_name}' env.DEPLOY_KEY;"
+        if expected not in result.stdout:
+            sys.exit(f"{label}: missing refusal for {job_name}/{step_name}\n{result.stdout}{result.stderr}")
 
 
 def keyed(command):
@@ -791,8 +795,26 @@ def shell_at(doc, job, step, scope, shell):
         {"workflow": doc, "job": job}[scope].setdefault("defaults", {}).setdefault("run", {})["shell"] = shell
 
 
-for command in ("reserve-tag", "push-pin"):
+github_data = {
+    "RELEASE_SHA": "${{ github.sha }}", "PI_ENVOY": "${{ github['sha'] }}",
+    "PI_LEGION": "${{ github.ref }}", "CLAUDE": "${{ github.event_name }}",
+    "LEGION": "${{ github.event.workflow_run.head_sha }}",
+    "WORKER_IMAGE": "${{ github.repository }}", "WORKER_DIGEST": "${{ github.actor }}",
+    "ACCEPTED_PI_ENVOY": "${{ github.workflow }}", "ACCEPTED_PI_LEGION": "${{ github.run_id }}",
+    "AWS_VERSION": "${{ github.env }}", "AWS_IDENTITY": "${{ inputs.github }}",
+    "NATS_IMAGE": "${{ 'github' }}", "NATS_DIGEST": "${{ 'token' }}",
+    "GOPROXY": "github.token", "PI_ENVOY_VERSION_ARGS": "${{ 'github.token' }}",
+    "PI_LEGION_VERSION_ARGS": "${{ 'github[''token'']' }}",
+    "CLAUDE_ENVOY_VERSION_ARGS": "${{ toJSON(github.event) }}",
+    "LEGION_VERSION_ARGS": "${{ github['event']['repository'].default_branch }}",
+    "LEGION_ENVOY_VERSION_ARGS": "${{ GiThUb [ 'ShA' ] }}-${{ github.event.token }}",
+}
+
+
+for command in (() if sys.argv[2] == "github-data" else ("reserve-tag", "push-pin")):
     doc, job, step = keyed(command)
+    publication = next(step for step in job["steps"] if step.get("name") == "Create GitHub release")
+    publication["env"]["GH_TOKEN"] = "${{ github.token }}"
     check(f"{command}: Linux default", doc, True)
     scopes = ("workflow", "job", "step")
     secrets = ("${{ secrets.NPM_TOKEN }}", "${{ secrets.GITHUB_TOKEN }}", "${{ secrets['DEPLOY_KEY'] }}")
@@ -860,7 +882,7 @@ for command in ("reserve-tag", "push-pin"):
         doc, job, step = keyed(command)
         scope_env(doc, job, step, scope).update(
             VERSION="${{ inputs.version }}", DIGEST="${{ needs.build.outputs.digest }}",
-            IMAGE="example.invalid/image", RELEASE_SHA="${{ github.sha }}")
+            IMAGE="example.invalid/image", **github_data)
         check(f"{command}: {scope} ordinary data", doc, True)
     doc, job, step = keyed(command)
     doc["env"] = {"VERSION": "1.0.0"}
@@ -886,6 +908,57 @@ for command in ("reserve-tag", "push-pin"):
     doc, job, step = keyed(command)
     job["container"] = "example.invalid/image"
     check(f"{command}: job container changes execution context", doc, False)
+
+github_reads = (
+    "${{ github.token }}",
+    "${{ GiThUb [ 'ToKeN' ] }}",
+    '${{ toJSON(github["token"]) }}',
+    "${{ github }}",
+    "${{ toJSON(github) }}",
+    "${{ github.* }}",
+    "${{ github[inputs.field] }}",
+    "${{ github.sha() }}",
+)
+for scope in ("workflow", "job", "step"):
+    doc = copy.deepcopy(original)
+    refused = []
+    for index, expression in enumerate(github_reads):
+        if scope == "workflow":
+            doc = copy.deepcopy(original)
+            refused = []
+        job_name = f"github_data_{index}"
+        job = copy.deepcopy(original["jobs"]["pi_envoy_publish"])
+        template = next(step for step in job["steps"] if step.get("name") == "Advance pin")
+        job["steps"] = [job["steps"][0]]
+        doc["jobs"][job_name] = job
+        for command in ("reserve-tag", "push-pin"):
+            step = copy.deepcopy(template)
+            step["name"] = command
+            step["run"] = f'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" {command} "$TAG"'
+            scope_env(doc, job, step, scope)["PI_ENVOY"] = expression
+            if scope != "step":
+                step["env"]["PI_ENVOY"] = "1.2.3"
+            job["steps"].append(step)
+            refused.append((job_name, command))
+        if scope == "workflow":
+            check(f"{scope}: keyed data refuses {expression}", doc, False, refused)
+    if scope != "workflow":
+        check(f"{scope}: keyed data refuses credential-bearing GitHub reads", doc, False, refused)
+
+if sys.argv[2] == "github-data":
+    for scope in ("workflow", "job", "step"):
+        doc = copy.deepcopy(original)
+        for command in ("reserve-tag", "push-pin"):
+            job = copy.deepcopy(original["jobs"]["pi_envoy_publish"])
+            doc["jobs"][f"github_data_{command}"] = job
+            step = next(step for step in job["steps"] if step.get("name") == "Advance pin")
+            step["run"] = f'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" {command} "$TAG"'
+            scope_env(doc, job, step, scope).update(github_data)
+            publication = next(step for step in job["steps"] if step.get("name") == "Create GitHub release")
+            publication["env"]["GH_TOKEN"] = "${{ github.token }}"
+        check(f"{scope}: named GitHub data and ordinary publication token", doc, True)
+    print(f"PASS: {cases} keyed GitHub data cases")
+    sys.exit(0)
 
 for expression in ("${{ secrets }}", "${{ toJSON(secrets) }}", "${{ secrets.* }}",
                    "${{ secrets[inputs.secret_name] }}", "${{ secrets[format('DEPLOY_{0}', 'KEY')] }}",
@@ -928,7 +1001,7 @@ for command in ("reserve-tag", "push-pin"):
     check(f"review exact wrapper: {command}", doc, False)
 print(f"PASS: {cases} effective keyed shell/env and secret-context cases")
 PY
-if [ "${1:-}" = keyed-boundary ]; then
+if [ "${1:-}" = keyed-boundary ] || [ "${1:-}" = github-data ]; then
   summary "check-release-credentials.sh keyed boundary"
   exit 0
 fi

@@ -21,13 +21,11 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/check-release-credentials.sh",
     data = [
-        ".github/actions/private-names-packed-plugin/action.yml",
-        ".github/actions/private-names-release-notes/action.yml",
         ".github/scripts/shell_commands.py",
         ".github/scripts/verify-aws-provider.sh",
         ".github/scripts/workflow_conditions.py",
         ":workflows",
-    ],
+    ] + glob([".github/actions/**/action.y*ml"]),
     tools = ["pyyaml"],
 )
 

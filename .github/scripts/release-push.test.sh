@@ -1390,9 +1390,9 @@ refused "a version with a command substitution"
 check "a version with a command substitution: is refused as not X.Y.Z" "$(contains "$err" 'is not X.Y.Z')"
 check "a version with a command substitution: never runs" \
   "$([ ! -e "$hd/pwned-version" ] && [ ! -e "$hd/substitution/pwned-version" ] && echo true || echo false)"
-handed_run leading-zero 0.01.0
+handed_run leading-zero 0.01.0 'for file in *.tar.gz; do mv "$file" "${file/v0.1.0-/v0.01.0-}"; done'
 refused "a version with a leading zero"
-handed_run two-fields 0.1
+handed_run two-fields 0.1 'for file in *.tar.gz; do mv "$file" "${file/v0.1.0-/v0.1-}"; done'
 refused "a version of two fields"
 handed_run trailing-newline $'0.1.0\n'
 refused "a version with a trailing newline"

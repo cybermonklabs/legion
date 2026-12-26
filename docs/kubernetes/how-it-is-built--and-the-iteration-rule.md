@@ -18,9 +18,11 @@ The credential guard accepts only a complete checkout-anchored keyed helper comm
 It resolves the full shell from the step, then job defaults, then workflow defaults, then the supported Ubuntu runner default.
 Authored shells are limited to literal `bash`; shell templates, wrappers, expressions and job containers are refused.
 It overlays workflow, job and step environment mappings and refuses names outside its closed set of release data variables and the canonical step-local `DEPLOY_KEY` binding.
+Release-data bindings cannot read secrets, `github.token` or an unresolved `github` context.
 It scans job text and inherited workflow environment separately for unresolved secret access, so copying or serializing the entire `secrets` context cannot bypass the deploy-key restriction.
 YAML keys retain their scalar string spelling; duplicate, merged, compound or typed keys and recursive aliases are refused before they can hide policy input.
 Every reusable-workflow call forwards only literal named secrets; implicit inheritance is refused, and the deploy key reaches only the authorized publisher calls under its own name.
+The Bazel check receives every authored workflow and local action manifest that its policy reader can inspect.
 This is a check of the static authored workflow boundary, not a sandbox against earlier trusted steps or actions changing the runner.
 
 The final build tripwire, `release-push.sh no-credential`, runs under Bash 3.2 or newer before the helper initializes modern Bash features.
