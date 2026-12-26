@@ -7,7 +7,7 @@ A microVM issue pod whose workspace is a virtual one carries `legion.dev/workspa
 Each project controller pod always, and each issue pod whose record resolves to P0, also carries `legion.dev/gateway-class: high` beside the fencing counter annotation `legion.dev/gateway-class-seq` on the pod template alone — never on the Sandbox, its Secrets or any volume claim template ([The gateway-class mark](#the-gateway-class-mark)).
 The pod template (`manifest.go`) has one init container, `workspace-init`, and one container,
 `roles`, which runs every role of the issue: each of `claim.Roles` (architect, planner,
-implementer, tester, reviewer, merger) and each agent of the issue's plan whose name none of those six has, the agent of a role the plan defines among them:
+implementer, tester, reviewer, merger) and each other agent the issue's plan in force names or an unretired claim of the issue holds, whether or not that plan still steps it, whose role (one the plan defines among them) names a GitHub App on the issue:
 
 1. `workspace-init` mounts the provisioning Secret read-only, its in-memory `TMPDIR`, the issue
    volume at `/legion`, and the config home.
@@ -84,7 +84,7 @@ implementer, tester, reviewer, merger) and each agent of the issue's plan whose 
 2. The `roles` container's PID 1 is one `legion launcher` in multi-role mode:
    `/opt/legion/bin/legion launcher --connect tcp://<advertise_host, or bind with none
    set>:<worker_stream_port> --sandbox <name> --roles-dir /var/run/legion/roles --role architect
-   --role planner --role implementer --role tester --role reviewer --role merger --stop-grace <d>`, with one `--role <slot>` more after `--role merger` for each agent of the issue's plan in force whose name none of the six has, sorted by name, then the launching claim's own slot where the pod lacks it, and the pod's uid from `POD_UID` (the downward API).
+   --role planner --role implementer --role tester --role reviewer --role merger --stop-grace <d>`, with one `--role <slot>` more after `--role merger` for each other agent above, sorted by name, so the pod an update round builds holds the slot of every claim that may start in it; then the launching claim's own slot where the pod lacks it, and the pod's uid from `POD_UID` (the downward API).
    A microVM issue pod's command adds `--microvm`, and, where the deployment sets `runtime.kubernetes.sandbox.microvm.metadata`, `--metadata-workload-pool <pool> --metadata-identity-provider <provider>` after it, all before `--stop-grace` ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
    It holds one authenticated worker-stream connection per role, each with that role's own launcher token, read from `/var/run/legion/roles/<role>/launcher/LAUNCHER_TOKEN`, and starts and stops each role's `legion worker-shim` (Oh My Pi) child on the daemon's command, never a worker process of its own.
    Its log has one line for each connection the daemon accepted, `launcher: connected to the

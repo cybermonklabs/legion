@@ -75,8 +75,3 @@ sh_binary(
     srcs = ["//bazel/go:gofmt-check.sh"],
     visibility = ["//tools:__subpackages__"],
 )
-
-test_suite(
-    name = "gofmt",
-    tests = [":tools_gofmt_subtree"],
-)

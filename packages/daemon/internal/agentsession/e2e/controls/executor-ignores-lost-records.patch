@@ -1,0 +1,44 @@
+--- a/packages/daemon/internal/agentsession/executor/executor.go
++++ b/packages/daemon/internal/agentsession/executor/executor.go
+@@ -290,23 +290,7 @@ func (e *Executor) lose(reason string) error {
+ }
+ 
+ func (e *Executor) checkIdentity() error {
+-	if err := e.Err(); err != nil {
+-		return err
+-	}
+-	data, err := os.ReadFile(e.identityPath)
+-	switch {
+-	case errors.Is(err, fs.ErrNotExist):
+-		return e.lose(".identity is missing")
+-	case errors.Is(err, syscall.ENOTDIR):
+-		return e.lose("the record directory is no longer a directory")
+-	case errors.Is(err, syscall.EISDIR):
+-		return e.lose(".identity is no longer a file")
+-	case err != nil:
+-		return fmt.Errorf("executor: read identity: %w", err)
+-	case string(data) != e.identity:
+-		return e.lose(".identity changed")
+-	}
+-	return e.Err()
++	return nil
+ }
+ 
+ func toolwrapBeside(self string) string {
+--- a/packages/daemon/internal/agentsession/executor/watch.go
++++ b/packages/daemon/internal/agentsession/executor/watch.go
+@@ -70,13 +70,7 @@ func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}
+ 			return err
+ 		}
+ 		if rec == nil {
+-			e.mu.Lock()
+-			removed := e.watching[callKey{sid, call}]
+-			e.mu.Unlock()
+-			if removed {
+-				return nil
+-			}
+-			return e.lose(fmt.Sprintf("record of call %s/%s is missing", sid, call))
++			return nil
+ 		}
+ 		out.path = rec.Output
+ 		out.epoch = rec.Epoch

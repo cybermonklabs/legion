@@ -59,6 +59,12 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if len(ready) == 0 {
 		return nil
 	}
+	if issue.OwnState == record.IssueVerifying {
+		verifies, err := e.coreEvents.TaskVerifies(ctx, tx, issue.Key)
+		if err != nil || verifies {
+			return err
+		}
+	}
 	opening := trigger == TriggerGateOpened
 	carried, err := e.carriedByChange(ctx, tx, trigger, issue)
 	if err != nil {

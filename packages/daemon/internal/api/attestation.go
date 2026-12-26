@@ -33,7 +33,7 @@ func (p completionPosition) attestationPlace() record.TaskPlace {
 
 const AttestationCaller = "attestation"
 
-func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, req HandoffCompleteRequest, role claim.Role, entry int64) (*intake.AttestationRead, bool) {
+func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, req HandoffCompleteRequest, role claim.Role, entry int64, completionKey func(pass int) string) (*intake.AttestationRead, bool) {
 	head := req.Commit
 	if p.plan == nil || !p.plan.TaskAttestations || p.at.Kind != record.PlaceStep {
 		return nil, true
@@ -52,6 +52,34 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 	row, run := p.roleRow(role), p.roleEntry(role)
 	if intake.LateAttestationReport(p.plan, p.task, place.Position, row, run, head) {
 		return nil, true
+	}
+	if task.StepWait == record.StepWaitNone && record.AttestingStep(step) && !row.CompletedAt.IsZero() {
+		earlier := make([]string, 0, p.pass)
+		for pass := range p.pass {
+			earlier = append(earlier, completionKey(pass))
+		}
+		applied, err := intake.Applied(r.Context(), s.pool, "api", earlier)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: read whether an earlier pass took this completion", "issue", p.issue.Key)
+			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
+			return nil, false
+		}
+		for _, key := range earlier {
+			if !applied[key] {
+				continue
+			}
+			refused, err := s.spentOnRefusal(r.Context(), p.issue.Key, key)
+			if err != nil {
+				s.logRequestFailure(r, err, "api: read whether the workflow core refused a completion", "issue", p.issue.Key)
+				s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
+				return nil, false
+			}
+			if !refused {
+				s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_WAITING", "this step started again after it took this completion; "+
+					"the completion its earlier run sent stands; this call recorded nothing")
+				return nil, false
+			}
+		}
 	}
 	switch {
 	case task.StepWait == record.StepWaitNone:
@@ -131,7 +159,10 @@ func attestationWaitingMessage(stored *record.StoredPlan, task record.PlanTask) 
 	if task.StepWait != record.StepWaitVerifying {
 		return "this step waits for its inputs or its gate and accepts no completion; nothing was recorded"
 	}
-	merging, _ := stored.MergingTask()
-	return fmt.Sprintf("task %s waits for the verifying of task %s, while which nothing re-attests, "+
-		"and accepts no completion until that verifying ends; nothing was recorded", task.Task, merging)
+	of := "its issue"
+	if over, ok := stored.VerifyingTask(); ok {
+		of = "task " + over
+	}
+	return fmt.Sprintf("task %s waits for the verifying of %s, while which nothing re-attests, "+
+		"and accepts no completion until that verifying ends; nothing was recorded", task.Task, of)
 }

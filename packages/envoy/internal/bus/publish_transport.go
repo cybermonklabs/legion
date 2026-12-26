@@ -80,11 +80,11 @@ func (c *Client) PublishAckOn(ctx context.Context, item contracts.Envelope, jetS
 }
 
 func (c *Client) PublishAckByKeyWithinKeptFor(ctx context.Context, item contracts.Envelope, keep Keep) (StoredAck, error) {
-	return c.publishAckOnAs(ctx, item, c.PublishTakesJetStream(ctx, item.Topic), keep.header(), ForwardMsgID(item.DedupeKey, item.Topic))
+	return c.publishAckOnAs(ctx, item, c.PublishTakesJetStream(ctx, item.Topic), keep.header(), KeyedMsgID(item, item.Topic))
 }
 
 func (c *Client) PublishAckByKeyOn(ctx context.Context, item contracts.Envelope, jetStream bool) (StoredAck, error) {
-	return c.publishAckOnAs(ctx, item, jetStream, nil, ForwardMsgID(item.DedupeKey, item.Topic))
+	return c.publishAckOnAs(ctx, item, jetStream, nil, KeyedMsgID(item, item.Topic))
 }
 
 func (c *Client) publishAckOn(ctx context.Context, item contracts.Envelope, jetStream bool, header nats.Header) (StoredAck, error) {

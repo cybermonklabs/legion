@@ -99,7 +99,7 @@ func newLookEndsRig(t *testing.T, base time.Time) *lookEndsRig {
 	sup.deps.LookHolds = r.answers.lookHolds
 	sup.deps.RootHears = r.answers.rootHears
 	sup.deps.RootTask = r.answers.rootTask
-	sup.OnDurableState(r.answers.terminal)
+	sup.OnDurableState(r.answers.claimDurableState)
 	r.sup, r.rt, r.conns = sup, rt, conns
 
 	r.runner = &outbox{

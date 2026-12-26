@@ -131,3 +131,8 @@ each of the six faults is caught in simulation within 4.7 s.
 `models run dispatch-intake --depth deep` with `MODELS_JAVA=1`: all 13 checks pass in 1440.5 s.
 TLC decides both holds over 34,408,004 states in 1080.5 s, simulation of 200,000 samples reaches
 both witnesses, and each of the six faults is caught within 3.5 s.
+
+The `deep` run bounds each transpile at 2 minutes and each fault's TLC search at 15 minutes, so the
+run fits the hosted deep runner when every command takes its full bound (272.5 of the 273 minutes
+the fit rule allows, at `--jobs 4`). The holds and witnesses keep the 30-minute default. A fault
+that simulation misses gets 15 minutes of TLC, about half the 30 minutes the default allowed.

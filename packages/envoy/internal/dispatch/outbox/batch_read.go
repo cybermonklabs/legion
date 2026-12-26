@@ -39,6 +39,10 @@ type recordIssue struct {
 
 const recordLanePrefix = "record-event:"
 
+const controllerFeedOwnerPrefix = "controller-feed:"
+const controllerFeedSQL = `type = '` + model.ControllerFeedEventType + `'`
+const inFlightOwnerSQL = `(case when ` + controllerFeedSQL + ` then $5 else '' end || coalesce(issue_key, artifact_id::text, project_key, ''))`
+
 type routing struct {
 	route    *string
 	claimant string
@@ -46,33 +50,33 @@ type routing struct {
 
 const readBatchSQL = `
 	with fresh as (
-		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at
+		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at, ` + controllerFeedSQL + ` as feed
 		from events
 		where published_at is null and next_attempt_at is null
 		  and (payload ->> 'pending') is distinct from 'true'
-		  and coalesce(issue_key, artifact_id::text, project_key, '') <> all($2::text[])
+		  and ` + inFlightOwnerSQL + ` <> all($2::text[])
 		  and ($4 || id::text) <> all($2::text[])
 		order by id
 		limit $1
 	), retried as (
-		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at
+		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at, ` + controllerFeedSQL + ` as feed
 		from events
 		where published_at is null and next_attempt_at is not null
 		  and (payload ->> 'pending') is distinct from 'true'
-		  and coalesce(issue_key, artifact_id::text, project_key, '') <> all($2::text[])
+		  and ` + inFlightOwnerSQL + ` <> all($2::text[])
 		  and ($4 || id::text) <> all($2::text[])
 		  and next_attempt_at <= now()
 		order by next_attempt_at, id
 		limit $1
 	), due as (
-		select id, owner, next_attempt_at from fresh
+		select id, owner, next_attempt_at, feed from fresh
 		union all
-		select id, owner, next_attempt_at from retried
+		select id, owner, next_attempt_at, feed from retried
 	), owners as (
-		select owner, min(id) as first, array_agg(id order by id) as candidates
+		select owner, feed, min(id) as first, array_agg(id order by id) as candidates
 		from due
 		where owner is not null
-		group by owner
+		group by owner, feed
 		order by first
 		limit $1
 	), chosen as (
@@ -82,6 +86,7 @@ const readBatchSQL = `
 			select e.id, e.next_attempt_at
 			from events e
 			where coalesce(e.issue_key, e.artifact_id::text, e.project_key) = o.owner
+			  and (e.` + controllerFeedSQL + `) = o.feed
 			  and e.published_at is null
 			  and (e.payload ->> 'pending') is distinct from 'true'
 			order by e.id
@@ -127,7 +132,7 @@ func readBatch(ctx context.Context, deps Deps) (pending []pendingEvent, stopped,
 func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pendingEvent, stopped bool, err error) {
 	deps.lanes.lock()
 	defer deps.lanes.unlock()
-	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix)
+	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, controllerFeedOwnerPrefix)
 	if err != nil {
 		return nil, false, fmt.Errorf("read the outbox's batch: %w", err)
 	}
@@ -172,6 +177,9 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 		}
 		if owner != nil {
 			item.owner = *owner
+			if item.event.Type == model.ControllerFeedEventType {
+				item.owner = controllerFeedOwnerPrefix + item.owner
+			}
 		}
 		if recordKey != nil && recordProject != nil {
 			item.record = &recordIssue{key: *recordKey, project: *recordProject}

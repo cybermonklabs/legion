@@ -115,7 +115,7 @@ Without the grant the join answers `403 ISSUE_CREATE_SCOPE_REQUIRED` and release
 The grant allows no other create, and the daemon's create on either issue API is refused.
 The pod the broker's `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names for its account, such as a project's controller pod, gets `issue-create` alone when its trade proves the key bound to its live registration and does not ask for `read`.
 With `DISPATCH_ISSUE_CREATE_SCOPE` on, it creates issues only in the one project it names.
-See [read-only tokens](#read-only-tokens), [results tokens](#results-tokens), [approve-only tokens](#approve-only-tokens) and [delegated tokens](#delegated-tokens) for credentials limited to specific operations.
+See [read-only tokens](#read-only-tokens), [results tokens](#results-tokens), [deploy tokens](#deploy-tokens), [approve-only tokens](#approve-only-tokens) and [delegated tokens](#delegated-tokens) for credentials limited to specific operations.
 
 On a broker that serves no approve capability, a box sign-in approves only after its person confirms it as Dispatch's human caller.
 Only that caller decides whether to give a box sign-in `approve`.
@@ -299,7 +299,7 @@ That includes the computations that store nothing which a session's token calls:
 A dry run records no result and appends no event, and the delivery rank still answers only for the token's own project (`403 PROJECT_SCOPE` for another).
 The delivery rank across projects reads only the issues of the projects the subject may see, as it does for any caller.
 The write restriction does not narrow those reads to the delegated project.
-State-writing GETs remain closed, because each writes a row a read may not: the going-request stream (`GET /api/v1/going/requests/{id}/stream`, `GET /api/v2/going-requests/{id}/stream`) and `GET /api/v1/delivery/{timeline,measures,pipeline}` with their `/api/v2` twins.
+State-writing GETs remain closed, because each writes a row a read may not: `GET /api/v2/going-requests/{id}/stream` and `GET /api/v1/delivery/{timeline,measures,pipeline}` with their `/api/v2` twins.
 The live socket and document-editing sockets remain closed too.
 It may make only these text answer writes:
 
@@ -348,6 +348,17 @@ Every other route of the table, every other `/api/v2` route among them, `GET /ws
 The refusal's message names the routes of the results list and the caller-introspection routes the server mounts, one text on every route that gives it, `/api/v1` and both sockets included.
 A service whose verifier does not set that switch, the Envoy listener among them, answers a results token `401`.
 
+## Deploy tokens
+
+The broker issues a deploy token only to the reusable recorder named by a `BROKER_EXCHANGE_DEPLOY_WORKFLOWS` entry.
+The signed repository name and ID, caller workflow, branch ref and recorder workflow at that ref must all match.
+The token names the caller workflow as its service and uses the entry's fixed session, with no person or project.
+Its OAuth scope and project scope are both `deploys`.
+Dispatch accepts the token only on `POST /api/v1/deploys`, `POST /api/v2/deploys`, `GET /api/v1/whoami` and `GET /api/v2/me`.
+The deploy record names the session and service from the token, and the identity reads return those same values.
+Other mounted routes and `GET /ws/live` answer `403 DEPLOYS_ONLY_TOKEN` before the handler runs.
+A verifier without `ServesDeploys`, including the Envoy listener, refuses the token.
+
 ## Approve-only tokens
 
 An approve-only token is the token the secrets broker mints for a person's approve grant.
@@ -383,13 +394,15 @@ A service whose verifier does not set the switch answers such a token `401`, and
 
 ## Caller introspection
 
-A caller-introspection route tells a caller what its own credential may do, so every credential class reaches it: its row states `CallerIntrospection` (`routeRow.CallerIntrospection`, in its file under `internal/dispatch/api`).
-`refuseLimitedToken` resolves a personal token as on every route and then runs the route for every caller, so a delegated token, a results token, an approve-only token, a read-only token and one that carries a cut each reach its handler, which applies the credential's own limits inside its answer.
+A caller-introspection route tells a caller what its own credential may do.
+Its row states `CallerIntrospection` (`routeRow.CallerIntrospection`).
+Delegated, results, approve-only and read-only tokens, including those with a cut, reach its handler.
+A deploy token does not: it has [its own route list](#deploy-tokens).
 Such a route answers a token that carries a cut with no cut, and refuses an `as_of` key `400 QUERY_KEY_UNKNOWN`, as every `/api/v2` route that declares none does.
 The mark changes neither the route's authentication requirement nor its resource kind, so such a route that is not public still answers a request with no credential `401`.
 [`callerIntrospectionRoutes`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/read_classes.go) defines which routes may state it, and `readClassRefusals` refuses any such route that also declares `CreatesCredential` or `CreatesCredentialStates`.
 The mounted routes and their refusal codes are generated in the [HTTP API reference](/legion/dispatch/reference/api/).
-The `/api/v2` document lists none of the limited-token codes on such a route's operation (`openAPIOperationCodes`).
+The `/api/v2` document lists `DEPLOYS_ONLY_TOKEN` for `GET /api/v2/openapi`, but none of the other limited-token codes (`openAPIOperationCodes`).
 
 ## Job tokens
 
@@ -462,7 +475,7 @@ a credential that names one project may not create another or change a setting t
 — before the ref is resolved to an issue already imported, and before anything is written.
 The checks before it read no project, so a credential that names one project gets one answer for a private project that it does not name and for a project that does not exist, whatever else the body holds: at that check, `404 NOT_FOUND`, and a create with no title gets it too.
 A project key that is empty or is not a project key keeps its `400`, and a credential that names no project is answered as before.
-`POST /api/v1/going/requests` takes its project from the body too, and its handler makes the same check before it records the question.
+`POST /api/v2/going-requests` takes its project from the body too, and its handler makes the same check before it records the question.
 A credential that names one project may ask of any project, and of every project at once.
 Such a credential gets `404 PROJECT_NOT_FOUND` for a private project that it does not name and for a project that does not exist, with one body for both.
 A credential that names no project is answered as before: its question of a project that does not exist is recorded.
@@ -570,8 +583,10 @@ a cookie, a personal token, a Kubernetes service-account token and the shared to
 
 ## Sign-in required
 
-The sign-in check refuses writes by broker tokens that name a service but no person, unless their project scope is `named` or `public`.
-This exception admits both kinds of [job token](#job-tokens), the `named` exchange account token that names no person, and a [delegated token](#delegated-tokens) whose subject names a service and no person, since Dispatch reads every broker project scope as its base (`oauthwire.BaseProjectScope`), `delegated` and `read-named` as `named`.
+The sign-in check admits service writes under `named` and `public`.
+It also admits `deploys` on routes that declare `DeploysScope`, which limits that token to the two deploy writes.
+The `named` and `public` exceptions admit both kinds of [job token](#job-tokens) and the `named` exchange account token that names no person.
+A [delegated token](#delegated-tokens) whose subject names a service and no person can also write because Dispatch reads its base scope as `named` (`oauthwire.BaseProjectScope`).
 So it refuses an access token the broker issued to a machine nobody has signed in on, whose project scope is `person`, with `403 SIGN_IN_REQUIRED`, naming that service and `agent-secrets login`, the command that signs a person in on the machine.
 The rule names the project scopes that write (`writingServiceScopes` in `internal/dispatch/api/project_scope.go`) and refuses every other, so it fails closed: a project scope the broker answers later is refused until this rule names it or `oauthwire.BaseProjectScope` reads it as one this rule names.
 It stands in front of every mutating route whatever its class, and outermost of the three, so such a caller is told it may make no write at all rather than which project the write it tried belongs to.

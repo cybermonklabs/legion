@@ -7,6 +7,7 @@ go_library(
         "design_gate.go",
         "discard.go",
         "doc.go",
+        "fork_departures.go",
         "judgements.go",
         "landing.go",
         "outcome_claims.go",

@@ -521,17 +521,19 @@ func TestAscendingStatusWritesKeepTheEarlierPersonsRequest(t *testing.T) {
 }
 
 type causalStore struct {
-	pool      *store.Pool
-	empty     []string
-	seeded    map[string]int64
-	held      string
-	sequences []string
-	owners    []int32
+	pool        *store.Pool
+	empty       []string
+	seeded      []string
+	seededRows  []int64
+	seededCount string
+	held        string
+	sequences   []string
+	owners      []int32
 }
 
 func newCausalStore(t *testing.T) *causalStore {
 	t.Helper()
-	s := &causalStore{pool: isolatedOutboxPool(t), seeded: map[string]int64{}}
+	s := &causalStore{pool: isolatedOutboxPool(t)}
 	rows, err := s.pool.Query(t.Context(), `select tablename from pg_tables where schemaname = current_schema() order by tablename`)
 	if err != nil {
 		t.Fatalf("list the store's tables: %v", err)
@@ -549,12 +551,17 @@ func newCausalStore(t *testing.T) *causalStore {
 		t.Fatalf("count the rows the migration left: %v", err)
 	}
 	empty := map[string]bool{}
+	var seededCounts []string
 	for i, table := range tables {
 		if count := sizes[i]; count != 0 {
-			s.seeded[table] = count
+			s.seeded, s.seededRows = append(s.seeded, table), append(s.seededRows, count)
+			seededCounts = append(seededCounts, counts[i])
 		} else {
 			empty[table] = true
 		}
+	}
+	if len(seededCounts) != 0 {
+		s.seededCount = `select array[` + strings.Join(seededCounts, ",") + `]`
 	}
 	if len(empty) == 0 {
 		t.Fatal("the migration left no table empty, so no schedule's rows can be told from its rows")
@@ -591,15 +598,6 @@ func newCausalStore(t *testing.T) *causalStore {
 	return s
 }
 
-func (s *causalStore) count(t *testing.T, table string) int64 {
-	t.Helper()
-	var count int64
-	if err := s.pool.QueryRow(t.Context(), `select count(*) from `+pgx.Identifier{table}.Sanitize()).Scan(&count); err != nil {
-		t.Fatalf("count the rows of %s: %v", table, err)
-	}
-	return count
-}
-
 func (s *causalStore) reset(t *testing.T) {
 	t.Helper()
 	rows, err := s.pool.Query(t.Context(), s.held, s.sequences, s.owners)
@@ -624,80 +622,77 @@ func (s *causalStore) reset(t *testing.T) {
 			t.Fatalf("restart the store's sequences between schedules: %v", err)
 		}
 	}
-	for table, want := range s.seeded {
-		if got := s.count(t, table); got != want {
-			t.Fatalf("the table %s, which the migration filled with %d rows, holds %d: a schedule changed it", table, want, got)
+	if s.seededCount == "" {
+		return
+	}
+	var counts []int64
+	if err := s.pool.QueryRow(t.Context(), s.seededCount).Scan(&counts); err != nil {
+		t.Fatalf("count the rows of the tables the migration filled: %v", err)
+	}
+	for i, table := range s.seeded {
+		if counts[i] != s.seededRows[i] {
+			t.Fatalf("the table %s, which the migration filled with %d rows, holds %d: a schedule changed it", table, s.seededRows[i], counts[i])
 		}
 	}
 }
 
-func TestEveryOrderOfTwoStatusRequestsKeepsItsInitiatingRequest(t *testing.T) {
+func TestEveryOrderOfStatusRequestsFromAPersonThenAPersonKeepsTheInitiatingRequestWhenBothWritesLand(t *testing.T) {
 	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func exploreStatusOrders(t *testing.T) {
+	t.Helper()
 	started := time.Now()
-	roles := []claim.Role{record.RequesterPerson, claim.RoleController, claim.RoleArchitect}
-	var schedules atomic.Int64
-	var resets, routes, checks atomic.Int64
-	rows := 0
-	var pairs sync.WaitGroup
-	for _, first := range roles {
-		for _, second := range roles {
-			askers := [2]claim.Role{first, second}
-			var pairRows [][2]causalWriteOutcome
-			for _, firstOutcome := range causalWriteOutcomes {
-				for _, secondOutcome := range causalWriteOutcomes {
-					rows++
-					pairRows = append(pairRows, [2]causalWriteOutcome{firstOutcome, secondOutcome})
+	part, ok := statusOrderParts[t.Name()]
+	if !ok {
+		t.Fatalf("statusOrderParts holds no part for %s", t.Name())
+	}
+	askers := part.askers
+	rows := part.matrix()
+	if len(rows) != part.rows {
+		t.Fatalf("the matrix holds %d rows, want this part's share of every pair of the 5 outcomes: %d", len(rows), part.rows)
+	}
+	var schedules, resets, routes, checks atomic.Int64
+	count := 2
+	if askers[1] == claim.RoleArchitect {
+		count = 4
+	}
+	fixtures := make(chan *causalRig, count)
+	for range cap(fixtures) {
+		fixtures <- newCausalFixture(t)
+	}
+	var cases sync.WaitGroup
+	for _, outcomes := range rows {
+		cases.Go(func() {
+			t.Run(fmt.Sprintf("%s-%s", outcomes[0], outcomes[1]), func(t *testing.T) {
+				pending := [][]causalRouteAction{nil}
+				explored := 0
+				for len(pending) != 0 {
+					prefix := pending[len(pending)-1]
+					pending = pending[:len(pending)-1]
+					explored++
+					schedules.Add(1)
+					t.Run(fmt.Sprintf("schedule-%d", explored), func(t *testing.T) {
+						r := <-fixtures
+						t.Cleanup(func() { fixtures <- r })
+						start := time.Now()
+						r.reset(t)
+						afterReset := time.Now()
+						resets.Add(int64(afterReset.Sub(start)))
+						calls, trace := r.runCausalSchedule(t, askers, outcomes, prefix, &pending)
+						afterRoutes := time.Now()
+						routes.Add(int64(afterRoutes.Sub(afterReset)))
+						t.Logf("trace %v", trace)
+						r.assertCausalRequests(t, calls, trace)
+						checks.Add(int64(time.Since(afterRoutes)))
+					})
 				}
-			}
-			pairs.Go(func() {
-				t.Run(fmt.Sprintf("%s-%s", first, second), func(t *testing.T) {
-					size := 2
-					if second == claim.RoleArchitect {
-						size = 1
-					}
-					fixtures := make(chan *causalRig, size)
-					for range size {
-						fixtures <- newCausalFixture(t)
-					}
-					var cases sync.WaitGroup
-					for _, outcomes := range pairRows {
-						cases.Go(func() {
-							t.Run(fmt.Sprintf("%s-%s", outcomes[0], outcomes[1]), func(t *testing.T) {
-								pending := [][]causalRouteAction{nil}
-								explored := 0
-								for len(pending) != 0 {
-									prefix := pending[len(pending)-1]
-									pending = pending[:len(pending)-1]
-									explored++
-									schedules.Add(1)
-									t.Run(fmt.Sprintf("schedule-%d", explored), func(t *testing.T) {
-										r := <-fixtures
-										t.Cleanup(func() { fixtures <- r })
-										start := time.Now()
-										r.reset(t)
-										afterReset := time.Now()
-										resets.Add(int64(afterReset.Sub(start)))
-										calls, trace := r.runCausalSchedule(t, askers, outcomes, prefix, &pending)
-										afterRoutes := time.Now()
-										routes.Add(int64(afterRoutes.Sub(afterReset)))
-										t.Logf("trace %v", trace)
-										r.assertCausalRequests(t, calls, trace)
-										checks.Add(int64(time.Since(afterRoutes)))
-									})
-								}
-							})
-						})
-					}
-					cases.Wait()
-				})
 			})
-		}
+		})
 	}
-	if rows != 225 {
-		t.Fatalf("the matrix holds %d rows, want every pair of the 3 askers and the 5 outcomes: 225", rows)
-	}
-	pairs.Wait()
-	t.Logf("explored %d schedules over %d asker and outcome rows in %s", schedules.Load(), rows, time.Since(started))
+	cases.Wait()
+	t.Logf("explored %d schedules over %d outcome rows in %s", schedules.Load(), len(rows), time.Since(started))
 	t.Logf("time across fixtures: reset and seed %s; status routes and event application %s; assertions and withdrawals %s",
 		time.Duration(resets.Load()), time.Duration(routes.Load()), time.Duration(checks.Load()))
 }

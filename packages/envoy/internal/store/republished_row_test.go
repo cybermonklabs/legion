@@ -2,10 +2,7 @@ package store
 
 import (
 	"context"
-	"errors"
 	"testing"
-
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -36,26 +33,24 @@ func TestAWriteOverARepublishedRecordReplacesItAtItsTrueSequence(t *testing.T) {
 		return stored
 	}
 	own := Interest{MachineID: "edge-a", Dir: "/priv"}
-	for _, write := range rowWrites {
-		t.Run(write.name, func(t *testing.T) {
-			victim := "ses_republished_" + write.suffix
-			own.SessionID = victim
-			if _, err := write.write(ctx, reg, own, []string{bindingPrivTopic}); err != nil {
-				t.Fatalf("register %s: %v", victim, err)
-			}
-			stored := forge(t, victim)
-			row, err := write.write(ctx, reg, own, []string{bindingPrivTopic})
-			if err != nil {
-				t.Fatalf("%s for %s over the record republished at %d: %v", write.name, victim, stored, err)
-			}
-			requireOwnRow(t, row, victim, write.name)
-			bucket, revision, err := reg.RefreshAt(ctx, victim)
-			if err != nil || revision <= stored {
-				t.Fatalf("the bucket's row of %s is %+v at revision %d (%v), want one written after the record republished at %d", victim, bucket, revision, err, stored)
-			}
-			requireOwnRow(t, bucket, victim, "the bucket's row of "+victim)
-		})
-	}
+	t.Run(plannedWrite, func(t *testing.T) {
+		victim := "ses_republished_planned"
+		own.SessionID = victim
+		if _, err := reg.UpsertWithin(ctx, own, []string{bindingPrivTopic}, nil); err != nil {
+			t.Fatalf("register %s: %v", victim, err)
+		}
+		stored := forge(t, victim)
+		row, err := reg.UpsertWithin(ctx, own, []string{bindingPrivTopic}, nil)
+		if err != nil {
+			t.Fatalf("%s for %s over the record republished at %d: %v", plannedWrite, victim, stored, err)
+		}
+		requireOwnRow(t, row, victim, plannedWrite)
+		bucket, revision, err := reg.RefreshAt(ctx, victim)
+		if err != nil || revision <= stored {
+			t.Fatalf("the bucket's row of %s is %+v at revision %d (%v), want one written after the record republished at %d", victim, bucket, revision, err, stored)
+		}
+		requireOwnRow(t, bucket, victim, "the bucket's row of "+victim)
+	})
 	t.Run("the deregistration", func(t *testing.T) {
 		victim := "ses_republished_deregistered"
 		own.SessionID = victim
@@ -66,8 +61,6 @@ func TestAWriteOverARepublishedRecordReplacesItAtItsTrueSequence(t *testing.T) {
 		if _, err := reg.Remove(ctx, victim, nil, releasedByItsProcess, nil); err != nil {
 			t.Fatalf("deregister %s over the record republished at %d: %v", victim, stored, err)
 		}
-		if _, err := kv.Get(victim); !errors.Is(err, natsgo.ErrKeyNotFound) {
-			t.Fatalf("Get(%s) after the deregistration = %v, want %v", victim, err, natsgo.ErrKeyNotFound)
-		}
+		requireRowWithNoTopics(t, kv, victim, "edge-a", "the deregistration")
 	})
 }

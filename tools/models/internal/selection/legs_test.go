@@ -89,3 +89,43 @@ func TestRunLegRefusals(t *testing.T) {
 		t.Fatalf("sim: %v", err)
 	}
 }
+
+func TestCIPartsSelectEachFaultOnlyInItsOwningPart(t *testing.T) {
+	m := manifest.Model{
+		ID: "session", Kind: "quint",
+		Properties: []manifest.Property{{Name: "holds", Kind: "hold", Stage: "inductive"}},
+		Faults: []manifest.Fault{
+			{Name: "missing-fence", Violates: "holds"},
+			{Name: "early-ack", Violates: "holds"},
+			{Name: "missing-result", Violates: "holds", Tests: []string{"expectResult"}},
+		},
+		Depths: map[string]manifest.Depth{"ci": {Legs: []manifest.Leg{
+			{Name: "proof", Part: manifest.PartInductive, Stages: []string{"inductive"}, Members: []string{"holds"}},
+			{Name: "scripted", Part: manifest.PartScripted, Stages: []string{"typecheck", "test"}},
+			{Name: "fence", Part: manifest.PartFaults, Stages: []string{"simulate"}, Members: []string{"missing-fence"}},
+			{Name: "ack", Part: manifest.PartFaults, Stages: []string{"simulate"}, Members: []string{"early-ack"}},
+		}}},
+	}
+	for _, tc := range []struct {
+		leg  string
+		want []string
+	}{
+		{"proof", nil},
+		{"scripted", []string{"missing-result"}},
+		{"fence", []string{"missing-fence"}},
+		{"ack", []string{"early-ack"}},
+		{"", []string{"missing-fence", "early-ack", "missing-result"}},
+	} {
+		got, err := Select(t.Context(), t.TempDir(), []manifest.Model{m}, Options{Models: []string{m.ID}, Depth: "ci", Leg: tc.leg, Jobs: 1}, nil, io.Discard)
+		if err != nil || len(got) != 1 {
+			t.Fatalf("leg %q: got %v (%v), want one model", tc.leg, got, err)
+		}
+		var names []string
+		for _, f := range got[0].Faults {
+			names = append(names, f.Name)
+		}
+		if !slices.Equal(names, tc.want) {
+			t.Errorf("leg %q: selected faults %v, want %v", tc.leg, names, tc.want)
+		}
+	}
+}

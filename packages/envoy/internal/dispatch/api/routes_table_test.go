@@ -427,6 +427,13 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 						t.Errorf("token answered %d %s, want 403 BROWSER_SIGN_IN_REQUIRED", response.Code, response.Body)
 					}
 				}
+			case authSignIn:
+				expectRefused(t, route, "anonymous")
+				expectAdmitted(t, route, "cookie")
+				expectScopeRefusal(t, route, "bearer")
+				expectScopeRefusal(t, route, personOnly)
+				expectScopeRefusal(t, route, personal)
+				expectScopeRefusal(t, route, withP0)
 			default:
 				t.Fatalf("route %s %s has auth %q", route.Method, route.Pattern, route.Auth)
 			}

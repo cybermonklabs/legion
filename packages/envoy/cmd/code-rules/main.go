@@ -17,10 +17,10 @@ func main() {
 	if len(os.Args) == 2 && strings.HasSuffix(os.Args[1], ".cfg") && vetxOnly(os.Args[1]) {
 		log.SetFlags(0)
 		log.SetPrefix(filepath.Base(os.Args[0]) + ": ")
-		unitchecker.Run(os.Args[1], lint.FactAnalyzers)
+		unitchecker.Run(os.Args[1], lint.FactAnalyzers())
 		return
 	}
-	multichecker.Main(lint.Analyzers...)
+	multichecker.Main(lint.Analyzers()...)
 }
 
 func vetxOnly(path string) bool {

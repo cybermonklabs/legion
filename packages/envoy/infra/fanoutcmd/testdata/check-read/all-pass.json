@@ -1,0 +1,5 @@
+{
+  "args": ["--owner-serves-label", "example.com/owner-serves", "example-project/us-central1/example-cluster/example-namespace/example-owner"],
+  "exit_code": 0,
+  "stdout": "{\"mode\":\"check-read\",\"target\":\"example-project/us-central1/example-cluster/example-namespace/example-owner\",\"ok\":true,\"steps\":[{\"name\":\"get_cluster\",\"ok\":true,\"http_status\":200},{\"name\":\"get_deployment\",\"ok\":true,\"http_status\":200},{\"name\":\"label\",\"ok\":true},{\"name\":\"other_refused\",\"ok\":true,\"http_status\":403}]}\n"
+}

@@ -132,6 +132,7 @@ interface ProbedMargin {
   focusRequest: { markId: string; seq: number } | undefined;
   hoveredMarkId: string | undefined;
   markPlacements: ReadonlyMap<string, MarkPlacement>;
+  placementsReported: boolean;
   composes: ReadonlyMap<
     string,
     {

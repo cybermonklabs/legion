@@ -1,0 +1,5 @@
+kind: Fixed
+body: '`dispatch-migrate --migrations-dir` now records each edited migration''s earlier text, as the server''s own migration does.'
+time: 2026-12-24T17:46:15.384857207Z
+custom:
+    Issue: pr13507
