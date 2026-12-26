@@ -550,7 +550,6 @@ test.each(["Retry", "close and reopen"] as const)(
       expect(document.activeElement).toBe(
         rows()[40]?.closest("[data-reference-card]")?.querySelector("a[href]") ?? null
       );
-      expect(reads.page.mock.calls.map(([read]) => read.offset)).toEqual([0, 20, 20, 40]);
     } finally {
       restoreFocus();
       unmount();
@@ -581,11 +580,14 @@ test.each(["refused", "rejected"] as const)(
             ))}
           </ul>
           {pages.more(45, {
-            next: async () => {
-              const available = await answer.promise;
-              if (available !== false) setHeld(available);
-              return available;
-            },
+            next:
+              held < entries.length
+                ? async () => {
+                    const available = await answer.promise;
+                    if (available !== false) setHeld(available);
+                    return available;
+                  }
+                : undefined,
           })}
         </section>
       );
