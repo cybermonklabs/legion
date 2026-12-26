@@ -11,6 +11,9 @@ import { readFailedLine, useFileBytes } from "./useFileBytes";
 import { artifactVersionUrl } from "./version-address";
 
 const FileText = lazy(() => import("./FileText").then((module) => ({ default: module.FileText })));
+const MediaView = lazy(() =>
+  import("./MediaView").then((module) => ({ default: module.MediaView }))
+);
 
 const PICTURE_TYPE: ReadonlyMap<string, string> = new Map([
   ["bmp", "image/bmp"],
@@ -76,7 +79,8 @@ export function FileView({
   elementTiming?: string | undefined;
   version: Version;
 }): ReactNode {
-  switch (fileKind(artifact, version)) {
+  const kind = fileKind(artifact, version);
+  switch (kind) {
     case "picture":
       return artifact.kind === "image" ? (
         <img
@@ -87,6 +91,13 @@ export function FileView({
         />
       ) : (
         <TypedPicture artifact={artifact} version={version} />
+      );
+    case "audio":
+    case "video":
+      return (
+        <Suspense fallback={<FileLine words={loading(artifact.name)} />}>
+          <MediaView key={`${artifact.id}:${version.number}`} artifact={artifact} kind={kind} version={version} />
+        </Suspense>
       );
     case "text":
     case "json":

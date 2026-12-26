@@ -1,0 +1,81 @@
+import { type ReactNode, useEffect, useState } from "react";
+
+import type { Artifact, Version } from "../../api/types";
+import { FileLine } from "./FileLine";
+import { nameExtension, storedType } from "./file-kind";
+import { loading, unplayable } from "./file-words";
+import { readFailedLine, useFileBytes } from "./useFileBytes";
+
+const MEDIA_TYPE: Readonly<Record<string, string>> = {
+  aac: "audio/aac",
+  avi: "video/x-msvideo",
+  flac: "audio/flac",
+  m4a: "audio/mp4",
+  m4v: "video/mp4",
+  mkv: "video/x-matroska",
+  mov: "video/quicktime",
+  mp3: "audio/mpeg",
+  mp4: "video/mp4",
+  oga: "audio/ogg",
+  ogg: "audio/ogg",
+  ogv: "video/ogg",
+  opus: "audio/opus",
+  wav: "audio/wav",
+  webm: "video/webm",
+  wma: "audio/x-ms-wma",
+};
+
+export function MediaView({
+  artifact,
+  kind,
+  version,
+}: {
+  artifact: Artifact;
+  kind: "audio" | "video";
+  version: Version;
+}): ReactNode {
+  const bytes = useFileBytes(artifact, version, { enabled: true });
+  const blob = bytes.data?.blob;
+  const extension = nameExtension(artifact.name);
+  const type = (Object.hasOwn(MEDIA_TYPE, extension) ? MEDIA_TYPE[extension] : undefined) ?? storedType(version);
+  const [source, setSource] = useState<{ blob: Blob; type: string; url: string }>();
+  const [failed, setFailed] = useState<string>();
+  const [ready, setReady] = useState<string>();
+
+  useEffect(() => {
+    if (blob === undefined) return;
+    const url = URL.createObjectURL(new Blob([blob], { type }));
+    setSource({ blob, type, url });
+    return () => URL.revokeObjectURL(url);
+  }, [blob, type]);
+
+  const url = source?.blob === blob && source.type === type ? source.url : undefined;
+  if (url === undefined) {
+    if (bytes.isError && blob === undefined) return <FileLine failed words={readFailedLine(bytes.error)} />;
+    return <FileLine words={loading(artifact.name)} />;
+  }
+  if (failed === url) return <FileLine words={unplayable} />;
+  const events = {
+    onError: () => setFailed(url),
+    onLoadedMetadata: () => setReady(url),
+  };
+  return kind === "video" ? (
+    <video
+      {...events}
+      className="w-full rounded-lg"
+      controls
+      data-file-view-drawn={ready === url ? "" : undefined}
+      preload="metadata"
+      src={url}
+    />
+  ) : (
+    <audio
+      {...events}
+      className="w-full"
+      controls
+      data-file-view-drawn={ready === url ? "" : undefined}
+      preload="metadata"
+      src={url}
+    />
+  );
+}

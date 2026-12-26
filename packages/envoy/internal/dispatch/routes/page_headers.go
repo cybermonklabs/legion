@@ -68,7 +68,7 @@ func pageReportPolicy(scripts []byte) string {
 		policy.WriteByte(' ')
 		policy.Write(scripts)
 	}
-	policy.WriteString("; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; " +
+	policy.WriteString("; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; font-src 'self'; connect-src 'self'; " +
 		"worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; report-uri " + cspReportsRoute)
 	return policy.String()
 }
