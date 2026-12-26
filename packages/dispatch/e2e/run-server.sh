@@ -332,7 +332,7 @@ fi
 
 nats_urls="${DISPATCH_E2E_NATS_URLS:-}"
 if [ -n "$nats_urls" ]; then
-  nats_env=(NATS_URLS="$nats_urls")
+  nats_env=(NATS_URLS="$nats_urls" ENVOY_MACHINE_ID=dispatch-local)
 else
   nats_env=(DISPATCH_NATS_DISABLED=1)
 fi

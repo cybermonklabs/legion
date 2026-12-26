@@ -140,6 +140,9 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 				case when $4 = 'message.withdrawn' then now() end)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision
+		), message_id as (
+			insert into event_message_ids (event_id, message_id_value)
+			select id, gen_random_uuid() from appended
 		), issue as (
 			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
 				updated_at = greatest(issues.updated_at, appended.created_at)

@@ -75,13 +75,21 @@ const (
 	// same holder that TryHold gave up on can reach the database after a later take and record its
 	// own write id over the later one's; with CompareToken, as a delivery intake takes, it takes
 	// only a row that still records the token it read, so the token stays, and the live hold then
-	// loses its next SetToken, and so its hold, and no start it recorded.
+	// loses its next SetToken, and so its hold, and no start it recorded. The take carries the build
+	// the row names to the new holder (Hold.BuildNamed), reading it from the row the upsert locked,
+	// not from a snapshot taken before it waited, and answers whether it did.
 	takeHold = `insert into duty_holds (name, holder, token, expires_at, token_write)
 		values ($1, $2, $3, now() + make_interval(secs => $4), $6)
 		on conflict (name) do update
-			set holder = excluded.holder, token = excluded.token, expires_at = excluded.expires_at, token_write = excluded.token_write
+			set holder = excluded.holder, token = excluded.token, expires_at = excluded.expires_at, token_write = excluded.token_write,
+				build_holder = case when duty_holds.build_holder = duty_holds.holder then excluded.holder end
 			where (duty_holds.expires_at <= now() or duty_holds.holder = excluded.holder)
-				and (not $5::boolean or duty_holds.token = excluded.token)`
+				and (not $5::boolean or duty_holds.token = excluded.token)
+		returning coalesce(build_holder = holder, false)`
+	// nameBuild reads the row as renewHold does, on clock_timestamp(), so a holder stalled past its
+	// expiry names nothing on a row another holder may take.
+	nameBuild = `update duty_holds set build_holder = holder
+		where name = $1 and holder = $2 and expires_at > clock_timestamp()`
 	// renewHold extends the row only while it is this holder's and still live at the moment the
 	// statement reads it (clock_timestamp(), not now(), its transaction's start, which can come
 	// before a lapse the statement then finds committed): a renewal the hold gave up on that the
@@ -144,10 +152,11 @@ const (
 // ended; a live row it extends only to its own send time plus the TTL, which delays a take-over and
 // never lets two processes hold the name.
 type Hold struct {
-	db     Holds
-	name   string
-	holder uuid.UUID
-	opts   HoldOptions
+	db         Holds
+	name       string
+	holder     uuid.UUID
+	opts       HoldOptions
+	buildNamed bool
 
 	// stop ends the renewal goroutine, which closes done when it returns.
 	stop context.CancelFunc
@@ -172,8 +181,9 @@ type Hold struct {
 // TryHold takes name for holder, and returns nil, nil when another holder holds it live, or when
 // opts.CompareToken is set and the row records another token than opts.Token. It takes the name
 // when its row is absent, lapsed or already holder's, in one statement that sets the expiry to the
-// database's now() plus opts.TTL and records opts.Token. On success it starts the renewal, which
-// runs until Release or until the hold is lost. ctx bounds the take alone.
+// database's now() plus opts.TTL, records opts.Token and carries the build the row names
+// (Hold.BuildNamed). On success it starts the renewal, which runs until Release or until the hold
+// is lost. ctx bounds the take alone.
 func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts HoldOptions) (*Hold, error) {
 	if opts.Margin < 0 || opts.TTL <= opts.Margin || opts.Renew <= 0 || opts.Renew >= opts.TTL-opts.Margin {
 		return nil, fmt.Errorf("hold %q: options TTL %s, Renew %s, Margin %s: need 0 <= Margin < TTL and 0 < Renew < TTL - Margin",
@@ -182,30 +192,60 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 	opts.Clock = orReal(opts.Clock)
 	sent := opts.Clock.Now()
 	write := uuid.New()
-	tag, err := db.Exec(ctx, takeHold, name, holder, opts.Token, opts.TTL.Seconds(), opts.CompareToken, write)
+	var buildNamed bool
+	err := db.QueryRow(ctx, takeHold, name, holder, opts.Token, opts.TTL.Seconds(), opts.CompareToken, write).Scan(&buildNamed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("take hold %q: %w", name, err)
 	}
-	if tag.RowsAffected() == 0 {
-		return nil, nil
-	}
 	renewing, stop := context.WithCancel(context.Background())
 	h := &Hold{
-		db:       db,
-		name:     name,
-		holder:   holder,
-		opts:     opts,
-		stop:     stop,
-		done:     make(chan struct{}),
-		deadline: sent.Add(opts.TTL - opts.Margin),
-		lost:     make(chan struct{}),
-		write:    write,
+		db:         db,
+		name:       name,
+		holder:     holder,
+		opts:       opts,
+		buildNamed: buildNamed,
+		stop:       stop,
+		done:       make(chan struct{}),
+		deadline:   sent.Add(opts.TTL - opts.Margin),
+		lost:       make(chan struct{}),
+		write:      write,
 	}
 	h.mu.Lock()
 	h.timer = opts.Clock.AfterFunc(h.deadline.Sub(opts.Clock.Now()), h.expire)
 	h.mu.Unlock()
 	go h.renew(renewing)
 	return h, nil
+}
+
+// BuildNamed reports whether the take found the row naming its holder's build and carried it to
+// this holder. It is false for the insert of a free name and for a row that named no build or
+// another holder's, and it answers what the take found: a later NameBuild does not change it.
+func (h *Hold) BuildNamed() bool { return h.buildNamed }
+
+// NameBuild names holder's build on name's row, only while the row is holder's and live: it
+// answers ErrHoldLost where it changed no row. The row names the build until a process of an
+// earlier build takes it, whose take moves the row to its holder and leaves build_holder naming
+// the one before, or Release deletes it. db can be the caller's transaction, so the naming commits
+// with the caller's own writes.
+func NameBuild(ctx context.Context, db Holds, name string, holder uuid.UUID) error {
+	tag, err := db.Exec(ctx, nameBuild, name, holder)
+	if err != nil {
+		return fmt.Errorf("name the build on hold %q: %w", name, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("name the build on hold %q: %w", name, ErrHoldLost)
+	}
+	return nil
+}
+
+// HoldNamesBuildSQL is a SQL expression, true while the hold whose name the statement passes as
+// nameParam (such as "$1") names its current holder's build (NameBuild, TryHold).
+// A hold with no row names none.
+func HoldNamesBuildSQL(nameParam string) string {
+	return `exists (select from duty_holds where name = ` + nameParam + ` and build_holder = holder)`
 }
 
 // Lost is closed when the hold is no longer this process's to act on: its loss deadline passed, a

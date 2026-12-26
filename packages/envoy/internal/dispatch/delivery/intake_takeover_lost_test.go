@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -230,6 +231,9 @@ type leaseExec struct {
 }
 
 func (r *holdReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if strings.HasPrefix(sql, holdTake) {
+		return notedTake{row: r.DurableLeases.QueryRow(ctx, sql, args...), reads: r}
+	}
 	sent := time.Now()
 	r.mu.Lock()
 	index := len(r.reads)
@@ -247,10 +251,32 @@ func (r *holdReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.R
 
 func (r *holdReads) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
 	tag, err := r.DurableLeases.Exec(ctx, sql, arguments...)
-	r.mu.Lock()
-	r.execs = append(r.execs, leaseExec{rows: tag.RowsAffected(), err: err})
-	r.mu.Unlock()
+	r.noteExec(leaseExec{rows: tag.RowsAffected(), err: err})
 	return tag, err
+}
+
+func (r *holdReads) noteExec(exec leaseExec) {
+	r.mu.Lock()
+	r.execs = append(r.execs, exec)
+	r.mu.Unlock()
+}
+
+type notedTake struct {
+	row   pgx.Row
+	reads *holdReads
+}
+
+func (n notedTake) Scan(dest ...any) error {
+	err := n.row.Scan(dest...)
+	switch {
+	case err == nil:
+		n.reads.noteExec(leaseExec{rows: 1})
+	case errors.Is(err, pgx.ErrNoRows):
+		n.reads.noteExec(leaseExec{})
+	default:
+		n.reads.noteExec(leaseExec{err: err})
+	}
+	return err
 }
 
 func (r *holdReads) failWhile(fail func(sent time.Time) bool) {

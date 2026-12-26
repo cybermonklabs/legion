@@ -55,13 +55,13 @@ func holdRow(t *testing.T, database *store.Store, holder uuid.UUID) {
 }
 
 // writePublisherHold writes the publisher hold's row naming holder, lapsing an hour from now on the
-// database's clock, as duty's takeHold writes it, and answers the write's error: a test makes its
-// own outbox the holder with it (holdRow), and another process the holder - a takeover - with a
-// fresh holder.
+// database's clock, as this build's take writes it - the row names the build (build_holder =
+// holder) - and answers the write's error: a test makes its own outbox the holder with it
+// (holdRow), and another process of this build the holder - a takeover - with a fresh holder.
 func writePublisherHold(ctx context.Context, database *store.Store, holder uuid.UUID) error {
 	_, err := database.Pool.Exec(ctx, `
-		insert into duty_holds (name, holder, expires_at) values ($1, $2, now() + interval '1 hour')
-		on conflict (name) do update set holder = excluded.holder, expires_at = excluded.expires_at
+		insert into duty_holds (name, holder, expires_at, build_holder) values ($1, $2, now() + interval '1 hour', $2)
+		on conflict (name) do update set holder = excluded.holder, expires_at = excluded.expires_at, build_holder = excluded.build_holder
 	`, publisherHold, holder)
 	return err
 }
@@ -116,7 +116,8 @@ func (s *statementTracer) matching(fragments ...string) []tracedStatement {
 }
 
 // tracedStore opens a store on database's database whose every statement tracer sees: one that
-// records them (statementTracer), or one that holds one of them up (heldRelease).
+// records them (statementTracer), or one that records the backend running a matching statement
+// (backendPIDTrace).
 func tracedStore(t *testing.T, database *store.Store, tracer pgx.QueryTracer) *store.Store {
 	t.Helper()
 	config := database.Pool.Config().Copy()
@@ -791,8 +792,7 @@ func TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch(t *testing.T) {
 }
 
 // In one batch, an owner's send to a session waits for the answers to the owner's earlier topic
-// sends (chainSend.after). The first event goes to both issue subjects in order. The second
-// event's topic and session sends wait until NATS has answered both first-event sends.
+// sends (chainSend.after), there the fast batch that carries both events' topic sends.
 func TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -808,40 +808,28 @@ func TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch(t *testi
 	first := write(model.Actor{Kind: "session", ID: "agent-other"}, "first, by an agent")
 	second := write(model.Actor{Kind: "user", ID: "alice"}, "second, by a person")
 	publisher := &heldPublisher{}
+	leaveLapsedHoldOfThisBuild(t, database)
 	stop := run(t, database, publisher, broker)
 	defer stop()
 
 	topic := "notifications.dispatch.issue.T-1.message.created"
 	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
 	session := contracts.LegacyAgentSubject("S")
-	publisher.waitFor(t, "the first event's topic sent", func() bool { return len(publisher.sent()) >= 1 })
-	if got := publisher.sent()[0]; got != topic {
-		t.Fatalf("sent %s first, want the first event's topic %s", got, topic)
+	publisher.waitFor(t, "the topic family's batch", func() bool { return len(publisher.batched()) == 1 })
+	if got, want := publisher.batched()[0], []string{topic, projectTopic, topic, projectTopic}; !slices.Equal(got, want) {
+		t.Fatalf("the batch holds %v, want both events' topic sends in order %v", got, want)
+	}
+	publisher.cover(0)
+	publisher.waitFor(t, "the second event's session send", func() bool { return len(publisher.sent()) >= 1 })
+	if got, after := publisher.sent(), publisher.answeredBefore(); !slices.Equal(got, []string{session}) || after[0] != 4 {
+		t.Fatalf("sent %v with %v answers before each, want the second event's session send after the batch's four answers", got, after)
 	}
 	publisher.accept(0, 1)
-	publisher.waitFor(t, "the first event's project subject sent", func() bool { return len(publisher.sent()) >= 2 })
-	if got := publisher.sent(); !slices.Equal(got, []string{topic, projectTopic}) {
-		t.Fatalf("sent %v before the first event's project subject was answered, want only its two issue subjects", got)
-	}
-	publisher.accept(1, 2)
-	publisher.waitFor(t, "the second event's topic and session sends", func() bool { return len(publisher.sent()) >= 4 })
-	if after := publisher.answeredBefore(); after[2] != 2 || after[3] != 2 {
-		t.Fatalf("the second event's first sends saw %v answers, want both after both first-event topic answers", after[2:4])
-	}
-	if got := publisher.sent()[2:]; !slices.Contains(got, topic) || !slices.Contains(got, session) {
-		t.Fatalf("sent %v after the first event was answered, want the second event's legacy subject and %s", got, session)
-	}
-	publisher.accept(2, 4)
-	publisher.waitFor(t, "the second event's project subject sent", func() bool { return len(publisher.sent()) >= 5 })
-	if got := publisher.sent()[4]; got != projectTopic {
-		t.Fatalf("sent %s last, want the second event's project subject %s", got, projectTopic)
-	}
-	publisher.accept(4, 5)
 	waitFor(t, "both events marked published", func() bool {
 		return publishedAt(t, database, first.ID) != nil && publishedAt(t, database, second.ID) != nil
 	})
-	if got := publisher.sent(); len(got) != 5 {
-		t.Fatalf("the batch sent %v, want the five destinations once each", got)
+	if got := publisher.sent(); len(got) != 1 {
+		t.Fatalf("sent %v beside the batch, want the session send once", got)
 	}
 	if again := publisher.sentAgain(); len(again) > 0 {
 		t.Logf("a batch read again after this one sent %v: the batch's record did not land in time (recordTimeout)", again)
@@ -1320,10 +1308,11 @@ func eventUpdates(t *testing.T, database *store.Store) int64 {
 	return count
 }
 
-// An event is written once, when its batch records it: reading the batch writes nothing, so however
-// many destinations it has, a published event costs its row exactly one update. Each event goes to
-// both of T-1's issue subjects first, then to its routes.
-func TestAPublishedEventIsWrittenOnce(t *testing.T) {
+// An event is written twice, when its batch records the form of its first topic send before the
+// window opens and when the batch records what its sends came to: reading the batch writes
+// nothing, so however many destinations it has, a published event costs its row exactly two
+// updates. Each event goes to both of T-1's issue subjects first, then to its routes.
+func TestAPublishedEventIsWrittenTwiceWhateverItsDestinations(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	for _, tc := range []struct {
@@ -1384,9 +1373,9 @@ func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 					t.Fatalf("event %d reached %v, want %d destinations, T-1's issue subjects %v first", event.ID, destinations, tc.destinations, issue)
 				}
 			}
-			if written := eventUpdates(t, database) - before; written != published {
-				t.Fatalf("publishing %d events of %d destinations each updated events %d times, want %d: one write per event",
-					published, tc.destinations, written, published)
+			if written := eventUpdates(t, database) - before; written != 2*published {
+				t.Fatalf("publishing %d events of %d destinations each updated events %d times, want %d: the form's write and the record's per event",
+					published, tc.destinations, written, 2*published)
 			}
 		})
 	}
@@ -1864,7 +1853,8 @@ func TestARecordFromAProcessThatLostTheHoldWritesNoBackOff(t *testing.T) {
 	done, failing, behind := message("T-1"), message("T-2"), message("T-2")
 	publisher := &recordingPublisher{failTopic: roleTopic}
 	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher}))
-	// Another process holds the hold now.
+	holdRow(t, database, outbox.instance)
+	recordFormsAs(t, outbox.deps, outbox.instance, database, done, failing, behind)
 	holdRow(t, database, uuid.New())
 
 	end := outbox.scan(ctx, unfenced{})

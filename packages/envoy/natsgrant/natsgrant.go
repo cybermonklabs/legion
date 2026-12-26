@@ -140,6 +140,15 @@ func EdgeInboxPrefix(machineID string) string {
 	return edgeInboxPrefix + bus.ListenerSpelling(machineID)
 }
 
+// DispatchReplyPrefix is the reply prefix of the Dispatch whose user holds Dispatch(machineID):
+// ReplyRoot.dispatch.<machine id>, the machine id in the listener's spelling (bus.ListenerSpelling),
+// so a dotted id, such as a fully qualified host name, is one subject token. Dispatch's grant
+// subscribes every subject under it, and no other grant's allow entry reaches its outbox token
+// (<prefix>.outbox).
+func DispatchReplyPrefix(machineID string) string {
+	return ReplyRoot + ".dispatch." + bus.ListenerSpelling(machineID)
+}
+
 func EdgeRelayReplyPrefix(machineID string) string {
 	return bus.RelayReplyPrefix + bus.ListenerSpelling(machineID)
 }
@@ -483,6 +492,19 @@ func DispatchReservedDurables() []string {
 	return append(DispatchDurables(), bus.DispatchCIDurable, bus.DispatchCINotificationsDurable, bus.DispatchMergeBotRunnerDurable)
 }
 
+// DispatchOutboxInbox is the inbox prefix of the one connection envoy-dispatch's outbox sends on,
+// for the Dispatch whose user holds Dispatch(machineID) (cmd/dispatch's dispatch-outbox client,
+// bus.WithInboxPrefix), so every answer its sends wait for arrives under it: the stream's
+// acknowledgement of each topic send and role forward, a fast batch's flow acknowledgements and
+// commit, and the answers to that connection's JetStream API calls. It is the outbox token of
+// Dispatch's reply prefix (DispatchReplyPrefix), outside _INBOX., where a session's grant
+// publishes, and no grant but Dispatch's reaches it. Under a grant without that prefix the server
+// refuses the connection's subscriptions, and that Dispatch reports itself not ready and its outbox
+// sends nothing.
+func DispatchOutboxInbox(machineID string) string {
+	return DispatchReplyPrefix(machineID) + ".outbox"
+}
+
 // Dispatch is the grant of Dispatch's one NATS user, which envoy-dispatch and the envoy-listener
 // beside it share: the listener grant (listenerGrant) of the listener's machine id, then what
 // Dispatch itself needs. It holds no session-consumer call (sessionConsumerCalls), so the listener
@@ -504,7 +526,8 @@ func DispatchReservedDurables() []string {
 // envoy-dispatch's own start owns no stream. This user reads no consumer but Dispatch's durables and
 // its listener's, so that start is refused the read of the first other consumer it lists, and
 // returns the refusal.
-// Subscribe: every session's agent stream frames, and the document-room subjects.
+// Subscribe: every session's agent stream frames, the document-room subjects, and every subject
+// under Dispatch's reply prefix (DispatchReplyPrefix).
 //
 // The topology declares dispatch-ci on ENVOY_CI_COPIES and dispatch-ci-receipts on
 // ENVOY_CI_RECEIPTS, and Dispatch's CI intake only binds them, so the grant holds no create of
@@ -603,7 +626,7 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
 	return Permissions{
 		Publish:     publish,
-		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
+		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", DispatchReplyPrefix(machineID)+".>"),
 		PublishDeny: append(listener.PublishDeny, resumeLane),
 	}
 }
@@ -641,6 +664,13 @@ func MachineIDToken(id string) bool {
 
 func ServiceMachineID(id string) bool {
 	return MachineIDToken(id) && !strings.ContainsAny(id, "/=") && id != "-"
+}
+
+// DispatchMachineID reports whether id is a machine id Dispatch can run as (ENVOY_MACHINE_ID): an
+// id MachineIDToken takes whose outbox inbox (DispatchOutboxInbox) bus.QuotedAsItIs holds, as
+// bus.DialReplyPath requires. The reason is bus.QuotedAsItIs's.
+func DispatchMachineID(id string) bool {
+	return MachineIDToken(id) && bus.QuotedAsItIs(DispatchOutboxInbox(id))
 }
 
 func Daemon() Permissions {

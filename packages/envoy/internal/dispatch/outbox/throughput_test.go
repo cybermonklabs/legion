@@ -411,6 +411,12 @@ type outstandingWindow struct {
 	sends *outstandingSends
 }
 
+// The backlog's gate counts sends outstanding one at a time, so this rig keeps each lane's sends one
+// at a time.
+func (s outstandingWindow) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) bus.BatchSends {
+	return (publishOnly{}).PublishBatchAsync(ctx, items)
+}
+
 func (s outstandingWindow) PublishAsync(item contracts.Envelope) <-chan error {
 	return s.count(s.Sender.PublishAsync(item))
 }

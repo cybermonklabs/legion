@@ -1032,6 +1032,11 @@ while `HostPermissions`, `SessionPermissions` and `DaemonPermissions` gain nothi
 rendered users of every hub with a `listener`, `listenerMachineId` or `dispatchMachineId` user
 and replaces such a hub's VM once, and a hub with none of them keeps its VM. A clustered hub
 reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release that grants Dispatch its reply prefix adds the subscribe
+`_INBOX_envoy.dispatch.<machine id>.>` (`natsgrant.DispatchReplyPrefix`) to `DispatchPermissions`
+alone; it changes the rendered user of every hub with a `dispatchMachineId` user and replaces such
+a hub's VM once, with the outage below, and a hub without one keeps its VM. A clustered hub reloads
+its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no

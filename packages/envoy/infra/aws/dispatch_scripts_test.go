@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	envoyaws "github.com/sjawhar/envoy/infra/aws"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
@@ -146,5 +147,20 @@ func TestTheStartCommandStartsOnlyAStoppedDispatchWithNothingHoldingIt(t *testin
 			require.Contains(t, updates[0], "--service dispatch-service --desired-count 1 --force-new-deployment")
 			require.Len(t, callsTo(calls, "ecs", "list-tasks"), 2, "both holding families are read first")
 		})
+	}
+}
+
+func TestDispatchRunsAsItsComponentNamesMachine(t *testing.T) {
+	t.Parallel()
+	env := renderedContainerOf(t, renderedDispatch(t), "dispatch-task", "dispatch").env()
+	require.Equal(t, "dispatch", env["ENVOY_MACHINE_ID"], "the component named dispatch runs as the machine dispatch")
+}
+
+func TestDispatchRefusesANameNoMachineIDTakes(t *testing.T) {
+	t.Parallel()
+	args := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
+	require.NoError(t, envoyaws.ResolveDispatch("dispatch", args), "control: the oracle's name is taken")
+	for _, name := range []string{"", "dispatch one", "dispatch*", "dispatch>", "dispatch\tone", "dispatch\x00", `dispatch"1`, "dispatch\u200b1"} {
+		requireInputError(t, envoyaws.ResolveDispatch(name, args), "name")
 	}
 }

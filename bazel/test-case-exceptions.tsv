@@ -23906,7 +23906,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAPersonsSpecEditReachesEachSessionThatWroteTheSpecOnce"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAProjectDocumentsEventReachesNoRole"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestAProjectDocumentsEventReachesNoRole"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAPublishFailureThatEndsTheAttemptIsCountedOnce"]	300	-
-//packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAPublishedEventIsWrittenOnce"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAQuietAskResolutionReachesOnlyItsIssuesTopic"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestAQuietAskResolutionReachesOnlyItsIssuesTopic"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestARecordFromAProcessThatLostTheHoldWritesNoBackOff"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestARecordOfAKeptDeliverysEndIsPrunedOnceItIsPastItsRetention"]	300	-

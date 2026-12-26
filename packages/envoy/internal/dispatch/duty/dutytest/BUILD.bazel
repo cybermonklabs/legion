@@ -2,11 +2,15 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "dutytest",
-    srcs = ["dutytest.go"],
+    srcs = [
+        "dutytest.go",
+        "hold.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/duty/dutytest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/testwait",
+        "@com_github_google_uuid//:uuid",
     ],
 )

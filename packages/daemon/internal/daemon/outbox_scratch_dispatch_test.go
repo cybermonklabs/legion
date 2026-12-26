@@ -834,16 +834,18 @@ func (d *scratchDispatch) start() {
 			command.Env = append(command.Env, entry)
 		}
 	}
-	bus := "DISPATCH_NATS_DISABLED=1"
+	bus := []string{"DISPATCH_NATS_DISABLED=1"}
 	if d.natsURL != "" {
-		bus = "NATS_URLS=" + d.natsURL
+		bus = []string{"NATS_URLS=" + d.natsURL, "ENVOY_MACHINE_ID=dispatch-local"}
 	}
 	command.Env = append(command.Env,
 		"DATABASE_URL="+d.database,
 		"DISPATCH_AGENT_TOKEN="+d.token,
 		"DISPATCH_IDENTITY=header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED=1",
-		bus,
+	)
+	command.Env = append(command.Env, bus...)
+	command.Env = append(command.Env,
 		"DISPATCH_LISTEN_FD=3",
 		"DISPATCH_LISTEN_HOST=127.0.0.1",
 		fmt.Sprintf("DISPATCH_PORT=%d", d.port),

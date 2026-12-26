@@ -11,7 +11,7 @@ set local statement_timeout = 0;
 -- subject to error, empty when there is none). Events of one transaction share their owner and
 -- their created_at (now(), the transaction's start: events.Broker.Append).
 with created as (
-    select e.*
+    select e.created_at, e.issue_key, e.artifact_id, e.project_key
     from events e
     where e.type = 'comment.created' and e.payload ->> 'id' = :'comment'::uuid::text
     order by e.id
