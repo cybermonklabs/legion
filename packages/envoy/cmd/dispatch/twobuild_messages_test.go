@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -691,12 +692,59 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 		waitForEveryEventPublished(t, builds.database)
 		events := publishedEventIDs(t, builds)
 		maps.DeleteFunc(events, func(id string, _ bool) bool { return lane[id] })
+		at := time.Now().UTC()
+		identity := githubrateevents.Identity{Program: githubrateevents.ProgramDispatch, Deployment: "census-proof", Process: "census-proof/1", StartedAt: at}
+		rate, err := githubrateevents.Envelope(identity, githubrateevents.NoneScope(githubrateevents.ProgramDispatch), 1, at, nil, false, nil, nil, nil)
+		if err != nil {
+			t.Fatalf("make the census rate envelope: %v", err)
+		}
+		if err := rate.Validate(); err != nil {
+			t.Fatalf("validate the census rate envelope: %v", err)
+		}
+		publisher, err := bus.Connect([]string{builds.nats})
+		if err != nil {
+			t.Fatalf("connect the census rate publisher: %v", err)
+		}
+		t.Cleanup(publisher.Close)
+		if err := publisher.ClickHouseDurableReads(testwait.Context(t)); err != nil {
+			t.Fatalf("the census rate reader is not ready: %v", err)
+		}
+		ack, err := publisher.PublishGithubRate(testwait.Context(t), rate)
+		if err != nil {
+			t.Fatalf("publish the census rate envelope: %v", err)
+		}
+		if ack.Duplicate || ack.Sequence <= head {
+			t.Fatalf("the census rate publication = %+v, want a fresh sequence after baseline %d", ack, head)
+		}
+		storedRate, err := js.GetMsg(bus.Stream, ack.Sequence)
+		if err != nil {
+			t.Fatalf("read the census rate publication: %v", err)
+		}
+		var decodedRate contracts.Envelope
+		if err := json.Unmarshal(storedRate.Data, &decodedRate); err != nil {
+			t.Fatalf("decode the stored census rate envelope: %v", err)
+		}
+		if decodedRate.SourceEventID != rate.SourceEventID || storedRate.Subject != rate.Topic || lane[rate.SourceEventID] || events[rate.SourceEventID] {
+			t.Fatalf("the stored census rate envelope is outside the intended census: %+v subject=%s baselineContains=%v sqlContains=%v", decodedRate, storedRate.Subject, lane[rate.SourceEventID], events[rate.SourceEventID])
+		}
+		if err := decodedRate.Validate(); err != nil {
+			t.Fatalf("validate the stored census rate envelope: %v", err)
+		}
+		t.Logf("CENSUS35 rate baseline=%d sequence=%d subject=%s envelope=%s", head, ack.Sequence, storedRate.Subject, storedRate.Data)
+		rateSeen := false
 		streamed := map[string]bool{}
 		for _, item := range readStreamFrom(t, js, head) {
-			if item.Source == "dispatch" && !strings.HasPrefix(item.Topic, contracts.GithubRateTopicPrefix) && !lane[item.SourceEventID] {
+			if item.SourceEventID == rate.SourceEventID {
+				rateSeen = true
+			}
+			if item.Source == "dispatch" && !lane[item.SourceEventID] {
 				streamed[item.SourceEventID] = true
 			}
 		}
+		if !rateSeen {
+			t.Fatal("the existing census read did not observe the injected rate envelope")
+		}
+		t.Logf("CENSUS35 sets injected=%s streamed=%v sql=%v", rate.SourceEventID, slices.Sorted(maps.Keys(streamed)), slices.Sorted(maps.Keys(events)))
 		if got, want := slices.Sorted(maps.Keys(streamed)), slices.Sorted(maps.Keys(events)); !slices.Equal(got, want) {
 			t.Errorf("the stream holds the events\n%v\nwant exactly the events both builds wrote\n%v", got, want)
 		}
