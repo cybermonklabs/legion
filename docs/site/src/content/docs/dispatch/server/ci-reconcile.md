@@ -59,7 +59,9 @@ title: Legacy CI reconcile
   GitHub can require a maintainer to [approve a fork's workflow run](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks) before it runs.
   That wait is unfinished CI: the workflows already completed on the head do not prove the held workflow ran.
   Inspect the run on GitHub and, after reviewing its changes, use **Approve workflows to run** if approval is appropriate.
-  An `action_required` result alone does not establish this wait; otherwise a failed action could leave a head unsettled indefinitely.
+  The Checks API returns an empty `pull_requests` array for pushes to a fork's branch ([GitHub's check-suite API](https://docs.github.com/en/rest/checks/suites)).
+  Dispatch uses that missing association to distinguish a fork approval wait from an `action_required` suite that lists its pull request.
+  If a closed pull request's head remains held, reopening at that head permits another read; a later observation must clear the approval wait before it can settle.
 
 - A run GitHub has not finished (queued, in progress, waiting) is recorded too, as its own webhook would have been: a read that recorded a head's finished runs alone would leave the CI store a record of finished checks, and the store would announce `checks settled` for a head whose CI GitHub was still running.
   A head's runs are one write of its record, one compare-and-swap (`cistore.Writer.RecordRuns`), so they land together or not at all; a failed write is named at WARN, `ci reconcile did not record the check runs of a head`.

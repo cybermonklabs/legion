@@ -60,7 +60,7 @@ title: Identity
   A request with no assertion, one that fails a check, or one whose person the domain sign-in's rule refuses is `401 NO_IDENTITY`;
   a refused assertion logs `msg="dispatch: IAP assertion refused" reason=<class>` and nothing else, since the error of an assertion nobody signed quotes its own unverified `iss` or `aud`, which its sender chose; a refused person logs `msg="dispatch: IAP person refused" email=<email> hd=<hd> reason=<reason>`, read from an assertion IAP signed; both at WARN.
   An IAP assertion is not evidence of same-origin browser intent: a browser can send IAP's cookie with another site's request, and IAP adds the assertion before forwarding it.
-  Dispatch's browser-origin guard therefore also covers IAP-authenticated browser writes (`enforceCookieOrigin`, `403 ORIGIN_REFUSED`).
+  For ordinary browser API writes with no `Authorization` credential, Dispatch applies the same origin protection to IAP assertions as to session cookies; CSP reports are exempt (`enforceCookieOrigin`, `403 ORIGIN_REFUSED`).
   Dispatch runs no sign-in of its own, so `/auth/start` answers `503 SIGNIN_UNCONFIGURED`, and `POST /auth/logout` signs nobody out of IAP: the next request carries IAP's next assertion.
 
 To dev sign-in (`DISPATCH_DEV_SIGNIN`), a request that reaches the process looking local (`ssh -L`, `socat`, a proxy that rewrites `Host` and adds nothing) is indistinguishable from one that is.

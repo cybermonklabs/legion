@@ -236,7 +236,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **Messages.**
   Envelope and payload members are additive:
   the members of the Dispatch events the outbox publishes (`internal/dispatch/outbox/publisher.go`, `envelope`), of `server.started` (`internal/dispatch/startup`), of the GitHub envelopes the delivery intakes read (`internal/contracts/normalize.go`) and of the checks settlement they route beside them (`internal/cistore/loop.go`, `settlementEnvelope`).
-  Every consumer ignores a member it does not know.
+  A consumer can ignore or merely display a member it does not know.
   So a member whose loss changes what a message means ships as a new type or kind, never as a new member:
   a consumer that does not know the member would act on the message without it.
   A member or a kind is removed only after no running build reads it.
