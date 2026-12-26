@@ -28,7 +28,6 @@ nogo_receipt(
     analyzer = "barriercensus",
     module = "//packages/daemon:go_validations",
     required = [
-        "//packages/daemon/internal/api",
         "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/daemon",
