@@ -127,8 +127,8 @@ func newStoredNoticeRigWithin(t *testing.T, ackWait time.Duration) *storedNotice
 	logs := &syncBuffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
 	r := &storedNoticeRig{t: t, pool: claims.Pool(), claims: claims, sup: sup, url: url, admin: admin, stream: stream, logs: logs, clock: time.Now()}
-	if _, _, _, err := sup.Create(t.Context(), supervise.Claim{Token: storedArchitect(t, "INFRA-12"), Project: "infra", Tree: "INFRA-12", Issue: "INFRA-12",
-		Role: claim.RoleArchitect, State: supervise.StateWorking, Session: "ses_infra_architect"}, ""); err != nil {
+	if _, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{Token: storedArchitect(t, "INFRA-12"), Project: "infra", Tree: "INFRA-12", Issue: "INFRA-12",
+		Role: claim.RoleArchitect, State: supervise.StateWorking, Session: "ses_infra_architect"}); err != nil {
 		t.Fatalf("create the architect claim of INFRA-12: %v", err)
 	}
 	r.runner = &outbox{log: log, pool: r.pool, dispatchProject: storedNoticeProject, project: "infra", records: record.NewStore(),
@@ -846,7 +846,7 @@ func TestAStoredLostNoticeReadsItsArchitectInsideItsFact(t *testing.T) {
 		putOutboxIssue(t, r.pool, r.runner.records, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: storedNoticeProject, Tree: root, Parent: new(root), Title: "Member", Phase: phase.Planning, Generation: 1, Status: "in_progress"})
 		if _, _, err := createPinnedForTest(t, r.sup, t.Context(), supervise.Claim{Token: storedArchitect(t, issue), Project: "infra", Tree: root, Issue: issue,
-			Role: claim.RoleArchitect, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByProjectRelease}, ""); err != nil {
+			Role: claim.RoleArchitect, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByProjectRelease}); err != nil {
 			t.Fatalf("create the project-released architect claim of %s: %v", issue, err)
 		}
 	}

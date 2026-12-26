@@ -289,7 +289,6 @@ func countedPackages(listed []byte) ([]string, map[string]string, error) {
 	return packages, modules, nil
 }
 
-// readCountedProfile reads the text file that testing writes when the child finishes.
 func readCountedProfile(profile, what string) (countedProfile, error) {
 	file, err := os.Open(profile)
 	if err != nil {
@@ -516,7 +515,8 @@ func TestHeavyBodiesCountedHelper(t *testing.T) {
 		units, characters, run := prepare(t, size)
 		measured := countedMeasurement{Size: size, Units: units, Characters: characters}
 		if mode != "prepare" && mode != "prepare-walks" {
-			measured = measureCountedOperation(t, measured, run)
+			exactBytes := leaf.fixedSize || size != leaf.sizes[1]
+			measured = measureCountedOperation(t, measured, run, exactBytes)
 		}
 		printCountedMeasurement(t, measured)
 		return
@@ -527,27 +527,17 @@ func TestHeavyBodiesCountedHelper(t *testing.T) {
 // countedWindowMemoryLimit bounds a counted window's memory while its collector is off.
 const countedWindowMemoryLimit = 256 << 20
 
-// measureCountedOperation measures allocation and stage counters only around the operation.
 // A collection inside the window empties pools the operation reads, so the window starts
 // with empty pools and runs without collection up to countedWindowMemoryLimit.
 // The window runs on one P because a pool keeps a private object on the P that puts it.
-//
-// The bytes leave out what the runtime allocates for its own bookkeeping (runtimeBookkeeping),
-// whose amount a fixed input does not fix, so it would make the count vary from run to run:
-//   - It builds a call site's cache of a type assertion or an interface switch on about one miss
-//     in 1024, chosen at random (runtime.typeAssert, runtime.interfaceSwitch).
-//   - It grows a P's timer heap when a timer is added past the heap's capacity
-//     (runtime.(*timers).addHeap), and that capacity is whatever the timers before the window left.
-//     Minting a block ID starts no timer: the ids draw on a buffer that reads crypto/rand once
-//     per blockIDEntropyIDs ids, and crypto/rand starts its one timer only on the process's
-//     first read (crypto/internal/sysrand.Read).
-//
-// The operation asks for none of these bytes. A timer it starts is still counted; only the
-// heap's growth is left out.
-func measureCountedOperation(t *testing.T, measured countedMeasurement, run func() countedResult) countedMeasurement {
+func measureCountedOperation(t *testing.T, measured countedMeasurement, run func() countedResult, exactBytes bool) countedMeasurement {
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	defer func(rate int) { runtime.MemProfileRate = rate }(runtime.MemProfileRate)
-	runtime.MemProfileRate = 1
+	if exactBytes {
+		runtime.MemProfileRate = 1
+	} else {
+		runtime.MemProfileRate = 0
+	}
 	runtime.GC()
 	runtime.GC()
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
@@ -559,15 +549,16 @@ func measureCountedOperation(t *testing.T, measured countedMeasurement, run func
 	result := callCountedOperation(run)
 	end := readCountedStages()
 	runtime.ReadMemStats(&after)
-	// The memory profile shows an allocation once a collection has completed after it.
-	runtime.GC()
-	runtime.GC()
-	bookkeeping := runtimeBookkeepingBytes()
-	allocated := after.TotalAlloc - before.TotalAlloc
-	if bookkeeping > allocated {
-		t.Fatalf("the runtime's bookkeeping took %d bytes of a window that allocated %d", bookkeeping, allocated)
+	measured.Bytes = after.TotalAlloc - before.TotalAlloc
+	if exactBytes {
+		runtime.GC()
+		runtime.GC()
+		bookkeeping := runtimeBookkeepingBytes()
+		if bookkeeping > measured.Bytes {
+			t.Fatalf("the runtime's bookkeeping took %d bytes of a window that allocated %d", bookkeeping, measured.Bytes)
+		}
+		measured.Bytes -= bookkeeping
 	}
-	measured.Bytes = allocated - bookkeeping
 	measured.Stages = countedStages{Parse: end.Parse - start.Parse, Render: end.Render - start.Render,
 		Update: end.Update - start.Update, Scan: end.Scan - start.Scan}
 	measured.Outcome = result.outcome(t)
@@ -583,7 +574,6 @@ func callCountedOperation(run func() countedResult) countedResult {
 	return run()
 }
 
-// runtimeBookkeeping are the runtime functions whose allocations measureCountedOperation leaves out.
 var runtimeBookkeeping = []string{"runtime.buildTypeAssertCache", "runtime.buildInterfaceSwitchCache", "runtime.(*timers).addHeap"}
 
 // runtimeBookkeepingBytes counts bookkeeping on the operation's stack, not on
@@ -620,7 +610,6 @@ func runtimeBookkeepingBytes() uint64 {
 	return total
 }
 
-// printCountedMeasurement reports the result before testing writes the coverage profile.
 func printCountedMeasurement(t *testing.T, result countedMeasurement) {
 	t.Helper()
 	encoded, err := json.Marshal(result)
