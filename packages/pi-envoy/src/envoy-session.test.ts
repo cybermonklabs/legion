@@ -455,11 +455,11 @@ test("on a worker thread, a subagent reports no session when the main thread kee
 test("on a worker thread, no thread but the main one answers, whatever a worker recorded", async () => {
   const request: WorkerTask = { kind: "resolve", transcript: scout.file, sessionID: scout.id };
   try {
-    await onWorkerThread({ kind: "clock-start" });
     recordOnMainThread([], twoRunning);
     await onWorkerThread({ kind: "record", sessionFile: undefined, sessionID: "" });
     expect(await onWorkerThread(request)).toBe(A.id);
     resetEnvoySessionsForTests();
+    await onWorkerThread({ kind: "clock-start" });
     await onWorkerThread({ kind: "record", sessionFile: A.file, sessionID: A.id });
     const address = await expireWorkerClock(request);
     expect(address).toBe("");
