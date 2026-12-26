@@ -1,0 +1,11 @@
+--- a/skip-append.py
++++ b/skip-append.py
+@@ -38,7 +38,7 @@
+ inner = []
+ if not value or not scan(value.group(2), inner) or inner:
+     refuse(f"line {n + 2}: the value after \"-test.skip\" is not one anchored(<list expression>) on its line")
+-if n + 2 >= len(lines) or not CLOSE.match(lines[n + 2]):
++if False:
+     refuse(f"line {n + 3}: the args list holds more than \"-test.skip\" and its one anchored value")
+ if not n or not re.search(r"args\s*=\s*\[\s*(#.*)?$", lines[n - 1].rstrip("\n")):
+     refuse(f"line {n + 1}: the args list holds something before \"-test.skip\"")

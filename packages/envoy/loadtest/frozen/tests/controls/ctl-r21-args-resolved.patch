@@ -1,0 +1,11 @@
+--- a/resolve-build-list.py
++++ b/resolve-build-list.py
+@@ -46,7 +46,7 @@
+         refuse(f"line {start}: the conflict is not inside a list")
+     if stack[-1][1] is None:
+         refuse(f"line {start}: the conflict's list is inside an expression, not the value of a keyword")
+-    if stack[-1][1] not in LISTS:
++    if stack[-1][1] not in LISTS + ("args",):
+         refuse(f"line {start}: the conflict is in {stack[-1][1]}, not in a srcs, deps, data or embed list")
+     if len(stack) < 2 or stack[-2][0] != "(" or stack[-2][1] is None:
+         refuse(f"line {start}: the {stack[-1][1]} list is no keyword of a call")

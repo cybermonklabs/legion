@@ -1,0 +1,17 @@
+HEAD_SHA=3759b37539be166c9478e33f63cd391d41f450c6
+BASE_SHA=ccd91893fa34555c182f7d76a900ce083359971d
+CTL_SERVER=$(cat <<'CTL_EOF'
+ctl2 ab367909b2f308772462648982667d084428a304 head
+CTL_EOF
+)
+CTL_WEB=$(cat <<'CTL_EOF'
+ctl4 421659d28872ce95768683f97130a3f20645ebe4
+CTL_EOF
+)
+HELD=
+PLAN=$(cat <<'PLAN_EOF'
+pair|c_n_request|AwaitedSave/new/Request changes on an open approval request with a reason that cites an issue|chromium|head|cpage|
+pair|c_ctl2|AwaitedSave/new/Request changes on an open approval request with a reason that cites an issue|chromium|ctl2|cpage|
+pair|c_ctl4|AwaitedSave/today/Set or clear the parent|chromium|head|cpage|WEB=ctl4
+PLAN_EOF
+)

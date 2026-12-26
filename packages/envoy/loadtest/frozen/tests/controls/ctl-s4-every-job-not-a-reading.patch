@@ -1,0 +1,11 @@
+--- a/submitter.sh
++++ b/submitter.sh
+@@ -121,7 +121,7 @@
+         | .spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution = [
+             {labelSelector: {matchLabels: {"infra-7290-freeze": "timed"}}, topologyKey: "kubernetes.io/hostname"}]
+       else . end
+-    | if $nar then
++    | if true then
+         .metadata.labels["infra-7290-reading"] = "not-a-reading" | .spec.template.metadata.labels["infra-7290-reading"] = "not-a-reading"
+       else . end' "$rendered" > "$spec" || { say "labels of $id failed"; return 1; }
+   echo "$spec"

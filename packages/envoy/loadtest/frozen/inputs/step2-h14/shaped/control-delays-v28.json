@@ -1,0 +1,155 @@
+{
+  "source": "Verification v28 (dispatch://INFRA-7290/artifact/verification-md@v28, the c-shaped check, ver28.md line 69): each kind's delay at H6 / b00709fd for INFRA-481, INFRA-1196, INFRA-1098 (the plan's three issues in that order); the control takes the larger per issue; the same values as v27's table",
+  "m": {
+    "30": {
+      "max_passing": 3,
+      "delays": {
+        "first": [
+          [
+            8,
+            36
+          ],
+          [
+            6,
+            40
+          ],
+          [
+            4,
+            44
+          ]
+        ],
+        "until": [
+          [
+            7,
+            30
+          ],
+          [
+            5,
+            28
+          ],
+          [
+            4,
+            46
+          ]
+        ],
+        "comment": [
+          [
+            10,
+            34
+          ],
+          [
+            9,
+            40
+          ],
+          [
+            4,
+            44
+          ]
+        ],
+        "warm": [
+          [
+            6,
+            26
+          ],
+          [
+            5,
+            24
+          ],
+          [
+            4,
+            38
+          ]
+        ],
+        "minute": [
+          [
+            9,
+            32
+          ],
+          [
+            8,
+            36
+          ],
+          [
+            4,
+            44
+          ]
+        ]
+      }
+    },
+    "45": {
+      "max_passing": 4,
+      "delays": {
+        "first": [
+          [
+            8,
+            34
+          ],
+          [
+            6,
+            40
+          ],
+          [
+            4,
+            46
+          ]
+        ],
+        "until": [
+          [
+            7,
+            30
+          ],
+          [
+            5,
+            28
+          ],
+          [
+            4,
+            46
+          ]
+        ],
+        "comment": [
+          [
+            10,
+            34
+          ],
+          [
+            10,
+            42
+          ],
+          [
+            4,
+            46
+          ]
+        ],
+        "warm": [
+          [
+            7,
+            26
+          ],
+          [
+            5,
+            24
+          ],
+          [
+            4,
+            40
+          ]
+        ],
+        "minute": [
+          [
+            10,
+            32
+          ],
+          [
+            9,
+            42
+          ],
+          [
+            4,
+            42
+          ]
+        ]
+      }
+    }
+  }
+}

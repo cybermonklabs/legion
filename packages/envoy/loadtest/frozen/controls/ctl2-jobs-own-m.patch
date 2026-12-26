@@ -1,0 +1,16 @@
+--- a/cshaped_split.go
++++ b/cshaped_split.go
+@@ -195,7 +195,12 @@
+ 			return cshapedJudgement{}, fmt.Errorf("%s: its plan holds m = %d, and the check %d", job.Dir, job.Plan.M, m)
+ 		}
+ 		plan := job.Plan
+-		plan.M, plan.Alpha = m, alpha
++		own := len(job.Plan.Kinds)
++		if slices.Contains(job.Plan.Kinds, cshapedFirst) {
++			own++
++		}
++		own *= len(job.Plan.Issues) * len(job.Plan.Forms)
++		plan.M, plan.Alpha = own, cshapedFamilyAlpha/float64(own)
+ 		pj := cshapedJudge(plan, job.Starts, job.Reads)
+ 		for _, s := range pj.Sets {
+ 			key := cshapedSetKey{s.Kind, s.Issue, s.Form}

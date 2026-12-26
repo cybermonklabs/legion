@@ -1,0 +1,11 @@
+--- a/submitter.sh
++++ b/submitter.sh
+@@ -107,7 +107,7 @@
+   spec=$RUN/specs/$id.json
+   rendered=$RUN/specs/$id.rendered.json
+   gen=infra-7290-$LABEL-$id
+-  if [ "$nar" = true ]; then gen=${gen:0:42}-not-a-reading-; else gen=${gen:0:56}-; fi
++  gen=${gen:0:56}-
+   if ! OUT=$rendered bash -c "$render" > "$RUN/specs/$id.render.log" 2>&1 || [ ! -s "$rendered" ]; then
+     say "render of $id failed: $(tail -3 "$RUN/specs/$id.render.log" | tr '\n' ' ' | cut -c1-400)"
+     return 1

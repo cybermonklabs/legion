@@ -1,0 +1,267 @@
+package refs
+
+// reset-test.sh copies this file into the tested head's refs package, whose seed, fill and sweep
+// make the state the reset meets in the Job.
+
+import (
+	"context"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+var cshapedResetTables = []string{"issue_backlink_count_definitions", "issue_backlink_mark_queue", "issue_backlink_count_reports",
+	"issue_backlink_counts", "issue_backlink_issue_marks", "issue_backlink_count_claims", "issue_backlink_marks"}
+
+const cshapedSweepPasses = `select count(*) from duty_passes where lease = 'backlink-count-sweep' or lease like 'backlink-count-sweep/%'`
+
+func cshapedCount(t *testing.T, database *store.Store, sql string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := database.Pool.QueryRow(context.Background(), sql, args...).Scan(&n); err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+	return n
+}
+
+// cshapedPsql runs one of the harness's SQL files as the Job runs it, and answers its output.
+func cshapedPsql(t *testing.T, database *store.Store, file string) (string, error) {
+	t.Helper()
+	dir := os.Getenv("CSHAPED_SQL_DIR")
+	if dir == "" {
+		t.Fatal("CSHAPED_SQL_DIR names the harness's SQL files")
+	}
+	out, err := exec.Command("psql", "-X", "-q", "-tA", "-v", "ON_ERROR_STOP=1", "-d", database.Pool.Config().ConnString(),
+		"-f", filepath.Join(dir, file)).CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+func cshapedSweepLeased(t *testing.T, database *store.Store, identity *BacklinkIdentity, definition string, after func(backlinkSweepRecord) bool) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		RunBacklinkSweep(ctx, identity, storetest.Leases(t, database.Pool))
+	}()
+	testwait.Eventually(t, "the sweep under its lease to end and record its day", func() bool {
+		return after(readBacklinkSweepRecord(t, database.Pool, definition)) && cshapedCount(t, database, cshapedSweepPasses) > 0
+	})
+	cancel()
+	<-done
+}
+
+// TestCshapedResetMakesACutoverState runs the harness's reset.sql through psql, as the Job runs it
+// between two starts of the head, over a definition that filled, swept under its lease and holds
+// a row in each of its tables. After it the database holds no definition, stored count, issue
+// mark, queue row, report, claim, raw mark or record of the sweep's day, and keeps another lease's
+// day; reset-state.sql shows that; and a process that starts there registers the definition anew,
+// fills every issue from the start, Q for each, and sweeps at once. sweep-lease.sql, which the Job
+// reads before each start over the counts stored, shows today's day served after a sweep and none
+// after the reset. A second definition makes the reset refuse, and change nothing.
+func TestCshapedResetMakesACutoverState(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	newBacklinkSeed(t, database)
+	identity := newBacklinkIdentity(database.Pool, "cshaped-reset-before", slog.New(slog.DiscardHandler), thisBacklinkBuild())
+	if err := identity.Refresh(ctx); err != nil {
+		t.Fatalf("register the definition: %v", err)
+	}
+	definition, ok := identity.Current()
+	if !ok {
+		t.Fatal("the process holds no definition")
+	}
+	worker := identity.worker(definition)
+	fillToTheEnd(t, worker)
+	settleBacklinks(t, database, worker)
+	cshapedSweepLeased(t, database, identity, definition.ID, func(r backlinkSweepRecord) bool { return !r.lastEnded.IsZero() })
+	if lease, err := cshapedPsql(t, database, "sweep-lease.sql"); err != nil || !strings.HasPrefix(lease, "backlink-count-sweep") || !strings.HasSuffix(lease, " served_today=true") {
+		t.Errorf("sweep-lease.sql after a sweep that served today: %q (%v), want the lease's rows and served_today=true", lease, err)
+	}
+	for _, fixture := range []string{
+		`insert into issue_backlink_mark_queue (definition_id, mark_id, at, issues, nodes) values ($1, 900001, now(), '{ACME-1}', '[]')`,
+		`insert into issue_backlink_issue_marks (definition_id, issue_key, mark_id, at) values ($1, 'ACME-1', 900001, now())`,
+		`insert into issue_backlink_count_reports (definition_id, process, reported_at, worker_age_ms, query_age_ms, issue_marks, marks_untaken)
+			values ($1, 'cshaped', now(), 0, 0, 1, 1)`,
+		`select issue_backlink_mark_issues(array['ACME-2'], $1)`,
+		`insert into duty_passes (lease, boundary, period_ns) values ('cshaped-other-' || $1, now(), 1)`,
+	} {
+		if _, err := database.Pool.Exec(ctx, fixture, definition.ID); err != nil {
+			t.Fatalf("%s: %v", fixture, err)
+		}
+	}
+	for _, table := range cshapedResetTables {
+		if n := cshapedCount(t, database, "select count(*) from "+table); n == 0 {
+			t.Fatalf("before the reset %s holds no row, so the check would hold nothing the reset removed", table)
+		}
+	}
+	if n := cshapedCount(t, database, cshapedSweepPasses); n == 0 {
+		t.Fatal("before the reset duty_passes records no day of the sweep")
+	}
+
+	if out, err := cshapedPsql(t, database, "reset.sql"); err != nil {
+		t.Fatalf("reset.sql: %v\n%s", err, out)
+	}
+	for _, table := range cshapedResetTables {
+		if n := cshapedCount(t, database, "select count(*) from "+table); n != 0 {
+			t.Errorf("after the reset %s holds %d rows, want none", table, n)
+		}
+	}
+	if n := cshapedCount(t, database, cshapedSweepPasses); n != 0 {
+		t.Errorf("after the reset duty_passes records %d rows of the sweep's lease, want none", n)
+	}
+	if n := cshapedCount(t, database, `select count(*) from duty_passes where lease = 'cshaped-other-' || $1`, definition.ID); n != 1 {
+		t.Errorf("after the reset another lease holds %d rows of duty_passes, want its one", n)
+	}
+	state, err := cshapedPsql(t, database, "reset-state.sql")
+	if err != nil {
+		t.Fatalf("reset-state.sql: %v\n%s", err, state)
+	}
+	for _, want := range []string{"issue_backlink_count_definitions=0 ", "issue_backlink_mark_queue=0 ", "issue_backlink_count_reports=0 ",
+		"issue_backlink_counts=0 ", "issue_backlink_issue_marks=0 ", "issue_backlink_count_claims=0 ", "issue_backlink_marks=0 ",
+		"duty_passes_of_the_sweep=0 ", "definition=absent ", "sweep_lease=absent"} {
+		if !strings.Contains(state, want) {
+			t.Errorf("reset-state.sql shows %q, with no %q", state, want)
+		}
+	}
+	if vacuum, err := cshapedPsql(t, database, "autovacuum.sql"); err != nil || !strings.Contains(vacuum, " counts=") || !strings.HasPrefix(vacuum, "worker=") {
+		t.Errorf("autovacuum.sql: %q (%v)", vacuum, err)
+	}
+	if lease, err := cshapedPsql(t, database, "sweep-lease.sql"); err != nil || lease != "absent served_today=false" {
+		t.Errorf("sweep-lease.sql after the reset: %q (%v), want %q", lease, err, "absent served_today=false")
+	}
+
+	next := newBacklinkIdentity(database.Pool, "cshaped-reset-after", slog.New(slog.DiscardHandler), thisBacklinkBuild())
+	if err := next.Refresh(ctx); err != nil {
+		t.Fatalf("register the definition after the reset: %v", err)
+	}
+	again, ok := next.Current()
+	if !ok || again.ID != definition.ID {
+		t.Fatalf("after the reset the process holds %q (%t), want the build's definition %q again", again.ID, ok, definition.ID)
+	}
+	if started, ended := fillTimes(t, database, again.ID); !started.IsZero() || !ended.IsZero() {
+		t.Fatalf("after the reset the fill started at %s and ended at %s, want neither", started, ended)
+	}
+	if n := cshapedCount(t, database, `select count(*) from issue_backlink_counts where definition_id = $1`, again.ID); n != 0 {
+		t.Fatalf("after the reset and the registration the definition stores %d counts", n)
+	}
+	refilled := next.worker(again)
+	fillToTheEnd(t, refilled)
+	if started, ended := fillTimes(t, database, again.ID); started.IsZero() || ended.IsZero() {
+		t.Errorf("the fill after the reset started at %s and ended at %s, want both", started, ended)
+	}
+	if counted, issues := cshapedCount(t, database, `select count(distinct issue_key) from issue_backlink_counts where definition_id = $1 and part = ''`, again.ID),
+		cshapedCount(t, database, `select count(*) from issues`); counted != issues {
+		t.Errorf("the fill after the reset counted %d issues of %d", counted, issues)
+	}
+	requireBacklinkCountsAreQ(t, database, again.ID, backlinkReaders)
+	cshapedSweepLeased(t, database, next, again.ID, func(r backlinkSweepRecord) bool { return !r.lastEnded.IsZero() })
+
+	registerBacklinkTestDefinition(t, database, backlinkTestBuild("cshaped-another-build"))
+	before := cshapedCount(t, database, `select count(*) from issue_backlink_counts`)
+	if out, err := cshapedPsql(t, database, "reset.sql"); err == nil || !strings.Contains(out, "want at most one") {
+		t.Errorf("reset.sql over two definitions: %v\n%s\nwant its refusal", err, out)
+	}
+	if after := cshapedCount(t, database, `select count(*) from issue_backlink_counts`); after != before {
+		t.Errorf("the refused reset left %d stored counts of %d", after, before)
+	}
+}
+
+// TestCshapedStoredStartReadersAndDay holds the two things a stored start of the Job reads of the
+// head: each issue's candidate readers (R), counted by readers.sql through psql with the issue and
+// the build's node kinds bound, as many as the head's own backlinkReadersSQL names, R > 0 for an
+// issue with a node reserved for its author; and a day served, after which a process's sweep loop
+// starts no sweep.
+func TestCshapedStoredStartReadersAndDay(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	newBacklinkSeed(t, database)
+	identity := newBacklinkIdentity(database.Pool, "cshaped-stored", slog.New(slog.DiscardHandler), thisBacklinkBuild())
+	if err := identity.Refresh(ctx); err != nil {
+		t.Fatalf("register the definition: %v", err)
+	}
+	definition, ok := identity.Current()
+	if !ok {
+		t.Fatal("the process holds no definition")
+	}
+	worker := identity.worker(definition)
+	fillToTheEnd(t, worker)
+	settleBacklinks(t, database, worker)
+
+	dir := t.TempDir()
+	if err := cshapedWriteReadersSQL(dir); err != nil {
+		t.Fatal(err)
+	}
+	sql, err := os.ReadFile(filepath.Join(dir, "readers.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds, err := os.ReadFile(filepath.Join(dir, "node-kinds.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := database.Pool.Query(ctx, `select key from issues order by key`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var issues []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			t.Fatal(err)
+		}
+		issues = append(issues, key)
+	}
+	rows.Close()
+	someReader := false
+	for _, issue := range issues {
+		readers, err := database.Pool.Query(ctx, backlinkReadersSQL(), issue, thisBacklinkBuild().nodeKinds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := 0
+		for readers.Next() {
+			want++
+		}
+		readers.Close()
+		psql := exec.Command("psql", "-X", "-q", "-tA", "-v", "ON_ERROR_STOP=1", "-d", database.Pool.Config().ConnString())
+		psql.Stdin = strings.NewReader(strings.TrimSpace(string(sql)) + "\n\\bind '" + issue + "' '" + strings.TrimSpace(string(kinds)) + "'\n\\g\n")
+		out, err := psql.CombinedOutput()
+		if err != nil || strings.TrimSpace(string(out)) != strconv.Itoa(want) {
+			t.Errorf("readers.sql for %s answered %q (%v), the head's backlinkReadersSQL names %d readers", issue, out, err, want)
+		}
+		someReader = someReader || want > 0
+	}
+	if !someReader {
+		t.Fatal("no issue of the seed has a candidate reader, so the check holds R = 0 alone")
+	}
+
+	cshapedSweepLeased(t, database, identity, definition.ID, func(r backlinkSweepRecord) bool { return !r.lastEnded.IsZero() })
+	served := readBacklinkSweepRecord(t, database.Pool, definition.ID)
+	if lease, err := cshapedPsql(t, database, "sweep-lease.sql"); err != nil || !strings.HasSuffix(lease, " served_today=true") {
+		t.Fatalf("sweep-lease.sql after the sweep: %q (%v)", lease, err)
+	}
+	again, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		RunBacklinkSweep(again, identity, storetest.Leases(t, database.Pool))
+	}()
+	testwait.Span(t, 2*time.Second, "a process's sweep loop on a served day starts no sweep and writes nothing a check could wait for: the span gives its first attempt time to find the day served")
+	cancel()
+	<-done
+	if after := readBacklinkSweepRecord(t, database.Pool, definition.ID); !after.equal(served) {
+		t.Errorf("a sweep loop started on a served day moved the sweep record from %+v to %+v", served, after)
+	}
+}

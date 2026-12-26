@@ -1,0 +1,17 @@
+HEAD_SHA=3759b37539be166c9478e33f63cd391d41f450c6
+BASE_SHA=ccd91893fa34555c182f7d76a900ce083359971d
+CTL_SERVER=$(cat <<'CTL_EOF'
+CTL_EOF
+)
+CTL_WEB=$(cat <<'CTL_EOF'
+CTL_EOF
+)
+HELD=
+PLAN=$(cat <<'PLAN_EOF'
+pair|c_t_version|AwaitedSave/today/New version or rebuild|chromium|head|cpage|SETTLE=2s
+pair|c_n_parent|AwaitedSave/new/Set or clear the parent|chromium|head|cpage|
+pair|c_n_blocked|AwaitedSave/new/Save blocked by|chromium|head|cpage|
+pair|c_n_post|AwaitedSave/new/Post a comment, reply, suggestion, ask or message that cites an issue|chromium|head|cpage|
+pair|c_n_edit|AwaitedSave/new/Edit a comment that adds or removes a citation|chromium|head|cpage|
+PLAN_EOF
+)

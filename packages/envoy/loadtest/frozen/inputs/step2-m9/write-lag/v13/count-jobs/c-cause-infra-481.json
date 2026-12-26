@@ -1,0 +1,20 @@
+{
+  "source": "INFRA-481 on production, 2026-11-30: c-cause's record (dispatch://INFRA-6683/comment/e3de6a6c-3990-4ad3-82d2-3643b930f561) for 124 documents and files, 1,358 versions with 778 on one, 65 children, 1 open ask, and the count's arms (3,021 current block tuples of 4,680 tuples, 2,454 held mentions, 1,699 comment block links, 106 message block links, 69 ask block links); the read-only login of the same morning for the split of sources by kind",
+  "docs": 86,
+  "files": 37,
+  "images": 1,
+  "versions": 1358,
+  "largest_versions": [778, 180, 133, 57, 23],
+  "version_bytes": 155397,
+  "children": 65,
+  "blocked_issues": 1,
+  "open_asks": 1,
+  "citing_documents": 970,
+  "block_relations": 3863,
+  "current_relations": 3021,
+  "tuple_rows": 4680,
+  "document_mentions": 953,
+  "comments": {"items": 1353, "links": 1699},
+  "messages": {"items": 96, "links": 106},
+  "asks": {"items": 52, "links": 69}
+}
