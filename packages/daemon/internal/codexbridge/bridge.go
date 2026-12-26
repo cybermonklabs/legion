@@ -46,13 +46,14 @@ type pendingStart struct {
 }
 
 type activeTurn struct {
-	id               string
-	promptID         string
-	failure          *nativeTurnError
-	assistantText    string
-	promptText       string
-	tools            map[string]nativeTool
-	lastToolProgress time.Time
+	id                   string
+	promptID             string
+	failure              *nativeTurnError
+	assistantText        string
+	promptText           string
+	tools                map[string]nativeTool
+	lastToolProgress     time.Time
+	reportedToolActivity bool
 }
 
 type pendingInterrupt struct {
@@ -452,7 +453,7 @@ func (b *bridge) startTool(event turnEvent) error {
 		b.active.tools = make(map[string]nativeTool)
 	}
 	b.active.tools[event.toolID] = event.tool
-	return b.shim.WriteFrame(shimwire.ToolExecutionStart{ToolCallID: event.toolID, ToolName: event.tool.name})
+	return b.toolActivity(shimwire.ToolExecutionStart{ToolCallID: event.toolID, ToolName: event.tool.name})
 }
 
 func (b *bridge) endTool(event turnEvent) error {
@@ -461,7 +462,7 @@ func (b *bridge) endTool(event turnEvent) error {
 		return nil
 	}
 	delete(b.active.tools, event.toolID)
-	return b.shim.WriteFrame(shimwire.ToolExecutionEnd{ToolCallID: event.toolID, ToolName: tool.name, IsError: event.toolFailed})
+	return b.toolActivity(shimwire.ToolExecutionEnd{ToolCallID: event.toolID, ToolName: tool.name, IsError: event.toolFailed})
 }
 
 func (b *bridge) toolProgress(event turnEvent) error {
@@ -474,8 +475,18 @@ func (b *bridge) toolProgress(event turnEvent) error {
 		return nil
 	}
 	b.active.lastToolProgress = now
-	// An empty call ID updates the last step without replacing the recorded tool start.
-	return b.shim.WriteFrame(shimwire.ToolExecutionStart{ToolName: tool.name})
+	return b.toolActivity(shimwire.ToolExecutionStart{ToolName: tool.name})
+}
+
+func (b *bridge) toolActivity(frame shimwire.Frame) error {
+	if err := b.shim.WriteFrame(frame); err != nil {
+		return err
+	}
+	if !b.active.reportedToolActivity {
+		b.active.reportedToolActivity = true
+		b.lifecycle(roleEvent{Event: "tool-call"})
+	}
+	return nil
 }
 
 func (b *bridge) begin(turnID string, prompt shimwire.Prompt) error {

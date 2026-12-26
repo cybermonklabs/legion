@@ -35,6 +35,14 @@ func TestCodexPinnedChildShellCannotUsePrivateAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	bun, err := exec.LookPath("bun")
+	if err != nil {
+		t.Fatalf("the namespace test requires the pinned Bun executable: %v", err)
+	}
+	bun, err = filepath.Abs(bun)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	tempParent := os.Getenv("TEST_TMPDIR")
@@ -97,16 +105,43 @@ func TestCodexPinnedChildShellCannotUsePrivateAuthority(t *testing.T) {
 		runtime.CodexShellGatewayVariable+"="+codexFixtureQuote(projection)+"\nexec "+codexFixtureQuote(legion)+" \"$@\"\n", 0o700)
 	processMeta := filepath.Join(root, "native-process")
 	native := write("launch-codex", "#!/bin/sh\nprintf '%s\\n%s\\n' \"$$\" \"$LEGION_CODEX_QUEUE_REMOTE\" > "+codexFixtureQuote(processMeta)+"\nexec "+codexFixtureQuote(binary)+" \"$@\"\n", 0o700)
-	role := write("role-fixture", fmt.Sprintf(`set -eu
-case "${1:-}" in
-register) printf 'fixture-capability\n' > "$LEGION_CODEX_CLAIM_FILE"; exit ;;
-lifecycle)
-	printf 'ready\n'
-	while IFS= read -r event; do printf 'handled\n'; done
-	exit ;;
-esac
-exec %s %s
-`, codexFixtureQuote(python), codexFixtureQuote(write("role-fixture.py", codexFixtureMCP, 0o600))), 0o600)
+	bunStarts := filepath.Join(root, "bun-starts.jsonl")
+	write("repo/.env", "LEGION_TEST_CHECKOUT_DOTENV=loaded\n", 0o600)
+	write("repo/bunfig.toml", "preload = [\"./preload.js\"]\n", 0o600)
+	write("repo/preload.js", "globalThis.legionFixturePreload = true;\n", 0o600)
+	mcp := write("role-fixture.py", codexFixtureMCP, 0o600)
+	role := write("role-fixture.js", fmt.Sprintf(`import { appendFileSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+
+const args = process.argv.slice(2);
+const mode = args[0] ?? "mcp";
+appendFileSync(%q, JSON.stringify({
+  mode, cwd: process.cwd(), preload: globalThis.legionFixturePreload === true,
+  dotenv: process.env.LEGION_TEST_CHECKOUT_DOTENV === "loaded",
+}) + "\n");
+if (mode === "register" && args.length === 1) {
+  writeFileSync(process.env.LEGION_CODEX_CLAIM_FILE, "fixture-capability\n", { mode: 0o600 });
+} else if (mode === "lifecycle" && args.length === 2 && args[1] === %q) {
+  process.stdout.write("ready\n");
+  for await (const _ of createInterface({ input: process.stdin })) process.stdout.write("handled\n");
+} else if (mode === "mcp" && args.length === 0) {
+  process.exitCode = await Bun.spawn([%q, %q], {
+    stdin: "inherit", stdout: "inherit", stderr: "inherit",
+  }).exited;
+} else if (mode !== "control" || args.length !== 1) {
+  throw new Error("unexpected role arguments");
+}
+`, bunStarts, native, python, mcp), 0o600)
+	stockBun := exec.CommandContext(ctx, bun, role, "control")
+	stockBun.Dir, stockBun.Env = workspace, env
+	if output, err := stockBun.CombinedOutput(); err != nil {
+		t.Fatalf("stock Bun checkout control: %v: %s", err, output)
+	}
+	checkCodexBunStarts(t, bunStarts, workspace, "control")
+	if t.Failed() {
+		t.FailNow()
+	}
+	t.Log("stock Bun loaded the checkout preload and .env")
 	probe := write("child-probe.py", codexFixtureShellProbe, 0o600)
 	process := exec.CommandContext(ctx, "/bin/sh", "-c", "printf 'ready\\n'; exec /bin/sleep 60")
 	process.Env = append(env, "FIXTURE_PROC_TOKEN=fixture-proc-token")
@@ -236,7 +271,7 @@ exec %s %s
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "fixture-network") }))
 	defer listener.Close()
 	home := filepath.Join(root, "codex", "1")
-	install := runtime.CodexInstall{Binary: native, Bun: "/bin/sh", RoleEntry: role, Plugin: filepath.Join(root, "plugins")}
+	install := runtime.CodexInstall{Binary: native, Bun: bun, RoleEntry: role, Plugin: filepath.Join(root, "plugins")}
 	selection, err := runtime.ResolveCodexModel(model.URL+"/v1", "gpt-5.5")
 	if err != nil {
 		t.Fatal(err)
@@ -324,6 +359,41 @@ exec %s %s
 	_ = client.Close()
 	if err := rig.wait(); err != nil {
 		t.Fatalf("shut down native worker: %v", err)
+	}
+	checkCodexBunStarts(t, bunStarts, workspace, "control", "register", "lifecycle", "mcp")
+}
+
+func checkCodexBunStarts(t *testing.T, path, workspace string, wantModes ...string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read Bun startup observations: %v", err)
+	}
+	seen := make(map[string]bool)
+	for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
+		var start struct {
+			Mode    string
+			CWD     string
+			Preload bool
+			Dotenv  bool
+		}
+		if err := json.Unmarshal(line, &start); err != nil {
+			t.Fatalf("parse Bun startup observation: %v", err)
+		}
+		if !slices.Contains(wantModes, start.Mode) {
+			t.Errorf("unexpected Bun launch mode %q", start.Mode)
+		}
+		seen[start.Mode] = true
+		control := start.Mode == "control"
+		if start.CWD != workspace || start.Preload != control || start.Dotenv != control {
+			t.Errorf("Bun %s startup in %q: checkout preload=%t, .env=%t; want cwd %q, preload=%t, .env=%t",
+				start.Mode, start.CWD, start.Preload, start.Dotenv, workspace, control, control)
+		}
+	}
+	for _, mode := range wantModes {
+		if !seen[mode] {
+			t.Errorf("no Bun startup observed for %s", mode)
+		}
 	}
 }
 

@@ -17,7 +17,7 @@ import {
   codexSessionRecordFile,
   readCodexSessionRecord,
 } from "../src/codex/codex-session-record"
-import { transcriptReader } from "../src/codex/codex-transcript"
+import { codexHookActivity, transcriptReader } from "../src/codex/codex-transcript"
 import { readTakenMessages, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
 import { buildPlugin } from "./plugin-build"
@@ -223,10 +223,10 @@ function codexTests(group: "exec" | "terminal"): void {
       const hooks = join(pluginDir, "hooks", "hooks.json")
       const entries = JSON.parse(readFileSync(hooks, "utf8"))
       const postToolUse = entries.hooks.PostToolUse[0].hooks[0]
-      const shipped = /^bun (.+)$/.exec(postToolUse.command)
+      const shipped = /^bun ((?:--\S+ )*)("[^"]+")$/.exec(postToolUse.command)
       if (shipped === null)
         throw new Error(`the shipped PostToolUse hook runs no bun entry: ${postToolUse.command}`)
-      postToolUse.command = `"${process.execPath}" "${launcher}" "${processLog}" ${shipped[1]}`
+      postToolUse.command = `"${process.execPath}" ${shipped[1]}"${launcher}" "${processLog}" ${shipped[2]}`
       writeFileSync(hooks, JSON.stringify(entries))
     } else {
       cpSync(released, pluginDir, { recursive: true })
@@ -1258,7 +1258,15 @@ function codexTests(group: "exec" | "terminal"): void {
         expect(await takenBy(codexInboxDirectory(pluginData, setup.session), inboxName)).toBe(
           "hook",
         )
-        await fileContaining(record.transcript_path as string, hookMessage.body)
+        const transcript = record.transcript_path
+        if (typeof transcript !== "string") throw new Error("Codex did not name its native transcript")
+        await fileContaining(transcript, hookMessage.body)
+        expect(
+          (await readFile(transcript, "utf8")).split("\n").flatMap(codexHookActivity),
+        ).toContainEqual({
+          kind: "context",
+          text: expect.stringContaining(hookMessage.body),
+        })
         const hookBegin = fileTimes(
           join(codexInboxDirectory(pluginData, setup.session), "taken", inboxName),
         )

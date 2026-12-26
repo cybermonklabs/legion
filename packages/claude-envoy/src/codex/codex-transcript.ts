@@ -572,6 +572,43 @@ function contextEvents(
   const rows = carried.filter((item): item is CodexTranscriptEvent => item.kind !== "note")
   return rows.length === carried.length ? rows : [{ at, items: carried, kind: "attachment-notes" }]
 }
+export type CodexHookActivity =
+  | { readonly kind: "context"; readonly text: string }
+  | { readonly kind: "turn-ended"; readonly turnId: string }
+
+export function codexHookActivity(raw: string): CodexHookActivity[] {
+  if (
+    !raw.includes("hooks.additional_context") &&
+    !raw.includes('"task_complete"') &&
+    !raw.includes('"turn_aborted"')
+  ) return []
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return []
+  }
+  const line = record(parsed)
+  const payload = record(line?.["payload"])
+  if (payload === undefined) return []
+  if (line?.["type"] === "event_msg" &&
+      (payload["type"] === "task_complete" || payload["type"] === "turn_aborted")) {
+    const turnId = text(payload["turn_id"])
+    return turnId === undefined ? [] : [{ kind: "turn-ended", turnId }]
+  }
+  if (line?.["type"] !== "response_item" || payload["type"] !== "message" || payload["role"] !== "developer") {
+    return []
+  }
+  const kinds = contentKinds(payload)
+  const items: readonly unknown[] = Array.isArray(payload["content"]) ? payload["content"] : []
+  return items.flatMap((item, index): CodexHookActivity[] => {
+    const words = text(record(item)?.["text"])
+    return kinds?.[index] === "hooks.additional_context" && words !== undefined
+      ? [{ kind: "context", text: words }]
+      : []
+  })
+}
+
 
 export function transcriptReader(
   deliveries: CodexDeliveries = NO_DELIVERIES,

@@ -1,7 +1,11 @@
 package supervise
 
 import (
+	"context"
+	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -242,6 +246,207 @@ func TestLateCodexCarriedRefusalRecoversTheTaskAfterTheNextStart(t *testing.T) {
 	h.advance(promptRetryFirst)
 	if got := h.wantPrompts(2)[1].DeliveryID; got != askedDelivery.ID {
 		t.Fatalf("the retry sends %s, want %s", got, askedDelivery.ID)
+	}
+}
+
+func TestLateCodexCarriedRefusalAfterNewsRecoversTheExactTask(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wake RequestDeliver
+	}{
+		{"design news", newsAloneTask(testToken, 8, askedDelivery.Generation, askedDelivery.Phase)},
+		{"wait expiry", RequestDeliver{Claim: testToken, ID: "outbox:8", Row: 8, Generation: askedDelivery.Generation,
+			Task: "Your declared wait has elapsed.", WaitID: "wait-1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := carriedTaskEnded(t, runtime.BackendCodex)
+			wakeErr := h.handle(tc.wake)
+			if wakeErr != nil && !errors.Is(wakeErr, ErrDeliveryPending) {
+				t.Fatalf("deliver %s: %v", tc.wake.ID, wakeErr)
+			}
+
+			refusal := RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 2,
+				Unprompted: true, Carried: askedDelivery.ID, Refused: true, HTTPStatus: 429}
+			for range 2 {
+				answer, err := h.m.HandleTurnOutcome(h.ctx, refusal)
+				if err != nil || answer.Failed || answer.RefusedRun != 1 {
+					t.Fatalf("the numbered 429 and its replay: %+v, %v; want one refused turn and no failure", answer, err)
+				}
+			}
+			p := h.store.load(h.token).Pending
+			if p == nil || p.ID != askedDelivery.ID || p.Task != askedDelivery.Task || p.Entry != askedDelivery.Entry ||
+				p.Generation != askedDelivery.Generation || p.Phase != askedDelivery.Phase || !p.ConfirmedAt.IsZero() ||
+				p.Ran || p.ProviderErrorRetries != 1 || p.ProviderErrorNote == "" {
+				t.Fatalf("after the late 429 and its replay the store holds %+v, want the carried assignment recovered under %s with one retry", p, askedDelivery.ID)
+			}
+			if !errors.Is(wakeErr, ErrDeliveryPending) {
+				t.Fatalf("initial delivery of %s returned %v, want it deferred", tc.wake.ID, wakeErr)
+			}
+			if err := h.handle(tc.wake); !errors.Is(err, ErrDeliveryPending) {
+				t.Fatalf("delivery of %s during backoff returned %v, want it deferred", tc.wake.ID, err)
+			}
+			h.wantNoFailure()
+			h.wantBudgets(Budgets{})
+			h.advance(29 * time.Second)
+			h.wantPrompts(1)
+			h.advance(time.Second)
+			sent := h.wantPrompts(2)[1]
+			if sent.DeliveryID != askedDelivery.ID || !strings.Contains(sent.Message, askedDelivery.Task) {
+				t.Fatalf("the timer sent %+v, want the carried assignment %s", sent, askedDelivery.ID)
+			}
+			h.must(StreamTurnStart{Claim: h.token, DeliveryID: sent.DeliveryID})
+			h.must(StreamTurnEnd{Claim: h.token})
+			h.must(tc.wake)
+			if sent := h.wantPrompts(3)[2]; sent.DeliveryID != tc.wake.ID {
+				t.Fatalf("after the retry's turn the prompt names %s, want deferred delivery %s", sent.DeliveryID, tc.wake.ID)
+			}
+		})
+	}
+}
+
+func TestCodexNewsCanProceedAfterCarriedRecoveryEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		settle func(*harness, RequestTurnOutcome) int
+	}{
+		{"the exact clean outcome", func(h *harness, r RequestTurnOutcome) int {
+			h.must(RequestTurnOutcome{Claim: h.token, Generation: r.Generation, Sequence: 1,
+				Unprompted: true, Carried: r.Carried})
+			return 1
+		}},
+		{"a later clean outcome before the 429", func(h *harness, r RequestTurnOutcome) int {
+			h.must(RequestTurnOutcome{Claim: h.token, Generation: r.Generation, Sequence: r.Sequence + 1, Unprompted: true})
+			h.must(r)
+			return 1
+		}},
+		{"genuine newer assignment", func(h *harness, _ RequestTurnOutcome) int {
+			replacement := askedDelivery
+			replacement.ID, replacement.Task, replacement.Entry = "outbox:9", "Implement the revised change.", askedDelivery.Entry+1
+			h.must(replacement)
+			if sent := h.wantPrompts(2)[1]; sent.DeliveryID != replacement.ID {
+				h.t.Fatalf("the second prompt names %s, want the newer assignment %s", sent.DeliveryID, replacement.ID)
+			}
+			h.must(StreamTurnStart{Claim: h.token, DeliveryID: replacement.ID})
+			h.must(StreamTurnEnd{Claim: h.token})
+			return 2
+		}},
+		{"the live phase ended", func(h *harness, _ RequestTurnOutcome) int {
+			h.m.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+				return d.ID != askedDelivery.ID, nil
+			}
+			return 1
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := carriedTaskEnded(t, runtime.BackendCodex)
+			news := newsAloneTask(h.token, 8, askedDelivery.Generation, askedDelivery.Phase)
+			if err := h.handle(news); !errors.Is(err, ErrDeliveryPending) {
+				t.Fatalf("initial news delivery returned %v, want it deferred until the carried task settles", err)
+			}
+			r := RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 2,
+				Unprompted: true, Carried: askedDelivery.ID, Refused: true, HTTPStatus: 429}
+			sent := tc.settle(h, r)
+			h.must(r)
+			if h.armed(TimerPromptRetry) || h.claim().Pending != nil {
+				t.Fatalf("after %s and the late 429 the claim holds %+v, retry armed %t; want no revived assignment",
+					tc.name, h.claim().Pending, h.armed(TimerPromptRetry))
+			}
+			h.must(news)
+			if got := h.wantPrompts(sent + 1)[sent].DeliveryID; got != news.ID {
+				t.Fatalf("news went as %s, want %s", got, news.ID)
+			}
+		})
+	}
+}
+
+func TestCodexNewsProceedsWhenTheCarriedOutcomeNeverArrives(t *testing.T) {
+	h := carriedTaskEnded(t, runtime.BackendCodex)
+	news := newsAloneTask(h.token, 8, askedDelivery.Generation, askedDelivery.Phase)
+	if err := h.handle(news); !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("initial news delivery returned %v, want it deferred", err)
+	}
+	h.advance(29 * time.Second)
+	if err := h.handle(news); !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("news at 29 seconds returned %v, want the carried outcome still awaited", err)
+	}
+	h.wantPrompts(1)
+	h.advance(time.Second)
+	h.must(news)
+	if got := h.wantPrompts(2)[1].DeliveryID; got != news.ID {
+		t.Fatalf("after 30 seconds the second prompt names %s, want the news %s", got, news.ID)
+	}
+	h.must(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 2,
+		Unprompted: true, Carried: askedDelivery.ID, Refused: true, HTTPStatus: 429})
+	if p := h.pending(); p.ID != news.ID || h.armed(TimerPromptRetry) {
+		t.Fatalf("after the expired 429 the claim holds %s, retry armed %t; want the news and no retry", p.ID, h.armed(TimerPromptRetry))
+	}
+}
+
+func TestACodexCarriedRefusalCanRetryAfterTheLivePhaseReadFails(t *testing.T) {
+	h := carriedTaskEnded(t, runtime.BackendCodex)
+	readErr := errBoom
+	h.m.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+		if d.ID != askedDelivery.ID {
+			t.Fatalf("the live phase was checked for %s, want %s", d.ID, askedDelivery.ID)
+		}
+		return readErr == nil, readErr
+	}
+	r := RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 2,
+		Unprompted: true, Carried: askedDelivery.ID, Refused: true, HTTPStatus: 429}
+	if _, err := h.m.HandleTurnOutcome(h.ctx, r); !errors.Is(err, errBoom) {
+		t.Fatalf("the first outcome report returned %v, want the live phase read error", err)
+	}
+	if c := h.claim(); c.Pending != nil || c.RefusedRun() != 0 || c.ProviderErrorRun != 0 {
+		t.Fatalf("the report with a failed phase read left %+v, refusal run %d, provider error run %d; want nothing applied",
+			c.Pending, c.RefusedRun(), c.ProviderErrorRun)
+	}
+	readErr = nil
+	h.must(r)
+	h.must(r)
+	if c := h.store.load(h.token); c.Pending == nil || c.Pending.ID != askedDelivery.ID || c.Pending.ProviderErrorRetries != 1 ||
+		c.RefusedRun() != 1 || c.ProviderErrorRun != 1 {
+		t.Fatalf("the retried report left %+v, refusal run %d, provider error run %d; want %s recovered once",
+			c.Pending, c.RefusedRun(), c.ProviderErrorRun, askedDelivery.ID)
+	}
+}
+
+func TestACodexCarriedRefusalKeepsItsBackoffWhenTheDeliveryWriteFails(t *testing.T) {
+	h := carriedTaskEnded(t, runtime.BackendCodex)
+	refusal := RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 2,
+		Unprompted: true, Carried: askedDelivery.ID, Refused: true, HTTPStatus: 429}
+
+	cut := brokenConnection()
+	h.store.fail("PutDelivery", cut)
+	for range 2 {
+		if _, err := h.m.HandleTurnOutcome(h.ctx, refusal); !errors.Is(err, cut) {
+			t.Fatalf("a report with the delivery write still failing returned %v, want %v", err, cut)
+		}
+		if c := h.store.load(h.token); c.Pending != nil || c.RefusedRun() != 0 {
+			t.Fatalf("the failed write left %+v and refusal run %d, want neither stored", c.Pending, c.RefusedRun())
+		}
+	}
+	h.store.fail("PutDelivery", nil)
+	h.must(refusal)
+	h.must(refusal)
+	if c := h.store.load(h.token); c.Pending == nil || c.Pending.ID != askedDelivery.ID || c.Pending.ProviderErrorRetries != 1 ||
+		c.RefusedRun() != 1 || c.ProviderErrorRun != 1 {
+		t.Fatalf("after the write recovered the store holds %+v, refusal run %d, provider error run %d; want %s recovered once",
+			c.Pending, c.RefusedRun(), c.ProviderErrorRun, askedDelivery.ID)
+	}
+	h.advance(29 * time.Second)
+	h.wantPrompts(1)
+	h.advance(time.Second)
+	if got := h.wantPrompts(2)[1].DeliveryID; got != askedDelivery.ID {
+		t.Fatalf("the timer sent %s, want %s", got, askedDelivery.ID)
+	}
+}
+
+func TestAnOhMyPiCarriedAssignmentDoesNotDeferNewsAfterItsTurn(t *testing.T) {
+	h := carriedTaskEnded(t, runtime.BackendOmp)
+	news := newsAloneTask(h.token, 8, askedDelivery.Generation, askedDelivery.Phase)
+	h.must(news)
+	if got := h.wantPrompts(2)[1].DeliveryID; got != news.ID {
+		t.Fatalf("the second prompt names %s, want news %s", got, news.ID)
 	}
 }
 

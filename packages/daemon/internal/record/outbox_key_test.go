@@ -89,8 +89,8 @@ func TestAnUpdateAskKeyNamesItsClaimItsRowAndItsCreatedAt(t *testing.T) {
 		{"legion-update-ask:" + string(own) + ":71:" + micros + ":8", own, false},
 		{"legion-update-ask:" + string(own) + ":x", own, false},
 	} {
-		if got := IsUpdateAskKey(tc.token, tc.key); got != tc.want {
-			t.Errorf("IsUpdateAskKey(%q, %q) = %t, want %t", tc.token, tc.key, got, tc.want)
+		if _, got := CanonicalUpdateAskKey(tc.token, tc.key); got != tc.want {
+			t.Errorf("CanonicalUpdateAskKey(%q, %q) accepted = %t, want %t", tc.token, tc.key, got, tc.want)
 		}
 	}
 }

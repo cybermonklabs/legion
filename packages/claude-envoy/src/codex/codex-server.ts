@@ -178,8 +178,7 @@ export function codexSessionDispatch(
 }
 
 export function codexCardNotifier(
-  deliver: (item: CodexInboxItem) => Promise<void>,
-  queueRelay?: (item: CodexInboxItem, deliveryKey: string) => Promise<void>,
+  deliver: (item: CodexInboxItem, deliveryKey?: string) => Promise<void>,
 ): ChannelNotifier {
   return {
     notification({ content, eventId, dispatchMessageId, take }, deliveryKey) {
@@ -189,9 +188,7 @@ export function codexCardNotifier(
         ...(dispatchMessageId === undefined ? {} : { cardDispatchMessageId: dispatchMessageId }),
         ...(take === undefined ? {} : { take }),
       }
-      return queueRelay !== undefined && deliveryKey !== undefined
-        ? queueRelay(item, deliveryKey)
-        : deliver(item)
+      return deliver(item, deliveryKey)
     },
   }
 }
@@ -1445,6 +1442,7 @@ function startCodexThreadRuntime(
     }
     const codexDelivery = createCodexDelivery({
       inboxDirectory: (sessionId) => codexInboxDirectory(stateDirectory, sessionId),
+      managedHookTakeStateDirectory: marker === undefined ? undefined : stateDirectory,
       synchronize: async () => {
         const timer = new AbortController()
         const signal = AbortSignal.any([stopping.signal, timer.signal])
@@ -1589,7 +1587,7 @@ function startCodexThreadRuntime(
         await requireActive()
       }
       const sessionDispatch = codexSessionDispatch(configFile, bound.cwd, () => id.id)
-      const notifier = codexCardNotifier(deliver, marker === undefined ? undefined : deliver)
+      const notifier = codexCardNotifier((item, key) => deliver(item, marker === undefined ? undefined : key))
       const started = await startChannelSession({
         capabilities: () => CODEX_CAPABILITIES,
         client,

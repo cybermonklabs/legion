@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -1131,7 +1132,19 @@ func TestBridgePreservesOnePromptResultWhenLifecycleQueueFills(t *testing.T) {
 }
 
 func TestBridgeReportsOnlyActiveParentToolActivity(t *testing.T) {
-	r := bridgeFixture(t, nil)
+	synctest.Test(t, testBridgeReportsOnlyActiveParentToolActivity)
+}
+
+func testBridgeReportsOnlyActiveParentToolActivity(t *testing.T) {
+	role, input := net.Pipe()
+	t.Cleanup(func() { _ = role.Close(); _ = input.Close() })
+	if err := role.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	r := bridgeFixture(t, func(cfg *Config) {
+		cfg.Lifecycle = func(context.Context, []string) (io.WriteCloser, error) { return input, nil }
+	})
+	events := json.NewDecoder(role)
 	r.start()
 	req := r.prompt()
 	const shellStart = `{"type":"commandExecution","id":"shell-call","command":"make check","cwd":"/workspace","processId":"1000","source":"unifiedExecStartup","status":"inProgress","commandActions":[],"aggregatedOutput":null,"exitCode":null,"durationMs":null}`
@@ -1142,32 +1155,79 @@ func TestBridgeReportsOnlyActiveParentToolActivity(t *testing.T) {
 	delta := func(thread, turn, id string) string {
 		return `{"method":"item/commandExecution/outputDelta","params":{"threadId":"` + thread + `","turnId":"` + turn + `","itemId":"` + id + `","delta":"compiling\n"}}`
 	}
+	checkRoleInput := func(checkpoint string, activity bool) {
+		t.Helper()
+		r.send(r.native, item("completed", rootThread, "turn-1",
+			`{"type":"userMessage","id":"`+checkpoint+`","clientId":null,"content":[{"type":"text","text":"`+checkpoint+`"}]}`))
+		if activity {
+			if got := r.read(events, "event", "tool-call"); len(got) != 1 {
+				t.Fatalf("role activity event = %v, want only the tool-call event name", got)
+			}
+		}
+		if got := r.read(events, "event", "turn-input"); got["text"] != checkpoint {
+			t.Fatalf("role input event = %v, want checkpoint %q", got, checkpoint)
+		}
+	}
+	const childActivity = `{"type":"subAgentActivity","id":"child-event","kind":"completed","agentThreadId":"child-thread","agentPath":"/root/worker","model":null,"reasoningEffort":null}`
+	childShell := strings.Replace(shellStart, `"shell-call"`, `"child-shell-call"`, 1)
+	r.send(r.native, strings.Join([]string{
+		item("started", "child-thread", "turn-1", childShell),
+		item("started", rootThread, "old-turn", shellStart),
+		item("completed", rootThread, "turn-1", childActivity),
+		delta(rootThread, "turn-1", "unknown-call"),
+	}, "\n"))
 	r.send(r.native, item("started", rootThread, "turn-1", shellStart))
 	r.accepted(req)
 	if frame := r.read(r.shimRead, "type", "tool_execution_start"); frame["toolCallId"] != "shell-call" || frame["toolName"] != "commandExecution" {
 		t.Fatalf("parent tool start = %v", frame)
 	}
+	r.read(events, "event", "turn-started")
+	checkRoleInput("after-tool-start", true)
 
-	const childActivity = `{"type":"subAgentActivity","id":"child-event","kind":"completed","agentThreadId":"child-thread","agentPath":"/root/worker","model":null,"reasoningEffort":null}`
 	r.send(r.native, strings.Join([]string{
-		item("started", "child-thread", "turn-1", shellStart),
+		item("started", "child-thread", "turn-1", childShell),
+		item("started", rootThread, "turn-1", shellStart),
 		item("completed", rootThread, "old-turn", shellEnd),
 		item("completed", rootThread, "turn-1", childActivity),
 		delta("child-thread", "turn-1", "shell-call"),
 		delta(rootThread, "old-turn", "shell-call"),
 		delta(rootThread, "turn-1", "unknown-call"),
+		`{"method":"item/mcpToolCall/progress","params":{"threadId":"` + rootThread + `","turnId":"turn-1","itemId":"shell-call","message":"unrelated"}}`,
 		`{"id":"activity-fence","method":"fixture/unsupported","params":{}}`,
 	}, "\n"))
 	r.read(r.nativeRead, "id", "activity-fence")
-	r.send(r.native, delta(rootThread, "turn-1", "shell-call"))
+	progress := delta(rootThread, "turn-1", "shell-call")
+	r.send(r.native, progress+"\n"+progress)
 	if frame := r.read(r.shimRead, "type", "tool_execution_start"); frame["toolCallId"] != "" || frame["toolName"] != "commandExecution" {
 		t.Fatalf("parent command progress = %v, want an activity frame without a new tool call", frame)
 	}
+	checkRoleInput("after-first-progress", false)
+
+	time.Sleep(time.Second)
+	r.send(r.native, progress)
+	if frame := r.read(r.shimRead, "type", "tool_execution_start"); frame["toolCallId"] != "" || frame["toolName"] != "commandExecution" {
+		t.Fatalf("continued parent command progress = %v, want an activity frame without a new tool call", frame)
+	}
+	checkRoleInput("after-continued-progress", false)
+
 	r.send(r.native, item("completed", rootThread, "turn-1", shellEnd))
 	if frame := r.read(r.shimRead, "type", "tool_execution_end"); frame["toolCallId"] != "shell-call" || frame["toolName"] != "commandExecution" || frame["isError"] != true {
 		t.Fatalf("parent tool end = %v", frame)
 	}
-	r.send(r.native, item("completed", rootThread, "turn-1", shellEnd)+"\n"+
+	for range 16 {
+		r.send(r.native, item("started", rootThread, "turn-1", shellStart))
+		r.read(r.shimRead, "type", "tool_execution_start")
+		r.send(r.native, item("completed", rootThread, "turn-1", shellEnd))
+		r.read(r.shimRead, "type", "tool_execution_end")
+	}
+	checkRoleInput("after-tool-burst", false)
+	time.Sleep(time.Second)
+	r.send(r.native, item("completed", rootThread, "turn-1", shellEnd)+"\n"+progress+"\n"+
 		`{"method":"turn/completed","params":{"threadId":"`+rootThread+`","turn":{"id":"turn-1","status":"completed"}}}`)
 	r.finished("completed")
+	r.read(events, "event", "turn-ended")
+	r.send(r.shim, `{"type":"shutdown"}`)
+	if err := r.wait(); err != nil {
+		t.Fatalf("bridge shutdown = %v", err)
+	}
 }
