@@ -7091,6 +7091,33 @@ test("bulk Snooze select hands the focus on once its write lands", async () => {
   }
 });
 
+function stubScheduler(): {
+  posted: Array<{ run: () => void; priority?: string; signal: AbortSignal }>;
+  restore: () => void;
+} {
+  const saved = Object.getOwnPropertyDescriptor(window, "scheduler");
+  const posted: Array<{ run: () => void; priority?: string; signal: AbortSignal }> = [];
+  Object.defineProperty(window, "scheduler", {
+    configurable: true,
+    value: {
+      postTask: (
+        run: () => void,
+        { priority, signal }: { priority?: string; signal: AbortSignal }
+      ) => {
+        posted.push({ priority, run, signal });
+        return Promise.resolve();
+      },
+    },
+  });
+  return {
+    posted,
+    restore: () => {
+      if (saved === undefined) Reflect.deleteProperty(window, "scheduler");
+      else Object.defineProperty(window, "scheduler", saved);
+    },
+  };
+}
+
 test("a burst selects its landing before the pane and address change", async () => {
   const narrow = widenToReadingPane();
   const rows = ["a", "b", "c", "d"].map((id, index) =>
@@ -7102,17 +7129,7 @@ test("a burst selects its landing before the pane and address change", async () 
     mockIssueReads(),
   ];
   const { unmount } = renderInbox("/?item=ask-a");
-  const savedScheduler = Object.getOwnPropertyDescriptor(window, "scheduler");
-  const posted: Array<{ run: () => void; priority: string; signal: AbortSignal }> = [];
-  Object.defineProperty(window, "scheduler", {
-    configurable: true,
-    value: {
-      postTask: (run: () => void, options: { priority: string; signal: AbortSignal }) => {
-        posted.push({ run, ...options });
-        return Promise.resolve();
-      },
-    },
-  });
+  const { posted, restore: restoreScheduler } = stubScheduler();
   try {
     const pane = within(await screen.findByTestId("inbox-pane"));
     await pane.findByTestId("ask-ask-a");
@@ -7147,8 +7164,7 @@ test("a burst selects its landing before the pane and address change", async () 
     expect(document.body).toHaveFocus();
   } finally {
     unmount();
-    if (savedScheduler === undefined) Reflect.deleteProperty(window, "scheduler");
-    else Object.defineProperty(window, "scheduler", savedScheduler);
+    restoreScheduler();
     narrow();
     for (const mock of mocks) mock.mockRestore();
   }
@@ -7188,17 +7204,7 @@ test("Dismiss pressed from the keyboard on the drawn pane before a j move's pane
   const narrow = widenToReadingPane();
   const restore = listThreads(2);
   const dismiss = answerInboxDismisses();
-  const savedScheduler = Object.getOwnPropertyDescriptor(window, "scheduler");
-  const posted: Array<{ run: () => void; signal: AbortSignal }> = [];
-  Object.defineProperty(window, "scheduler", {
-    configurable: true,
-    value: {
-      postTask: (run: () => void, options: { signal: AbortSignal }) => {
-        posted.push({ run, signal: options.signal });
-        return Promise.resolve();
-      },
-    },
-  });
+  const { posted, restore: restoreScheduler } = stubScheduler();
   const stopFixup = emulateChromiumFocusFixup();
   const { unmount } = renderInbox("/?group=none&item=reply%3Ac1");
   try {
@@ -7227,8 +7233,7 @@ test("Dismiss pressed from the keyboard on the drawn pane before a j move's pane
   } finally {
     disarm();
     unmount();
-    if (savedScheduler === undefined) Reflect.deleteProperty(window, "scheduler");
-    else Object.defineProperty(window, "scheduler", savedScheduler);
+    restoreScheduler();
     stopFixup();
     dismiss.mockRestore();
     restore();
@@ -10998,6 +11003,57 @@ function mockReviewColumnReads(rows: readonly InboxRow[] = REVIEWED_ROWS): () =>
     for (const mock of mocks) mock.mockRestore();
   };
 }
+
+test("Inbox list summaries are batched while the selected approval's document is pending", async () => {
+  const restoreWidth = widenToReadingPane();
+  const ask = inboxIssue("ask-a", "CORE-1", "Original question");
+  const approval = approvalRow("ask-c", "CORE-3");
+  const rows = [ask, approval];
+  const keys = Array.from({ length: 16 }, (_, index) => `CORE-${index + 10}`);
+  const changed = { ...ask, question: `Read ${keys.join(" ")}` };
+  const getInbox = spyOn(api, "getInbox")
+    .mockResolvedValueOnce(rows)
+    .mockResolvedValue([changed, approval]);
+  const restoreReads = mockReviewColumnReads(rows);
+  const getSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+    documents: [],
+    key,
+    project: "CORE",
+    status: "in_progress",
+    title: `Issue ${key}`,
+  }));
+  const getBatches = spyOn(api, "getReferenceReads");
+  const { queryClient, unmount } = renderInbox("/?group=none", { pageReads: true });
+  try {
+    await waitFor(() => expect(rowIds()).toContain(approval.id));
+    await userEvent.setup().click(shortRow(approval.id));
+    expect(await screen.findByText("Loading version…")).toBeVisible();
+    await act(async () => queryClient.refetchQueries({ exact: true, queryKey: ["inbox"] }));
+    const paths = keys.map((key) => `/api/v1/issues/${key}/summary`);
+    await waitFor(
+      () => {
+        const batches = getBatches.mock.calls
+          .map(([reads]) => reads.filter((path) => paths.includes(path)))
+          .filter((reads) => reads.length > 0);
+        expect(batches).toEqual([paths]);
+      },
+      { timeout: 1_000 }
+    );
+    await waitFor(() =>
+      expect(
+        shortRow(ask.id).querySelector('[data-dispatch-ref="dispatch://CORE-10"]')
+      ).not.toBeNull()
+    );
+    expect(screen.getByText("Loading version…")).toBeVisible();
+  } finally {
+    unmount();
+    restoreWidth();
+    getBatches.mockRestore();
+    getSummary.mockRestore();
+    restoreReads();
+    getInbox.mockRestore();
+  }
+});
 
 const LIST_COLUMN_PX = 600;
 

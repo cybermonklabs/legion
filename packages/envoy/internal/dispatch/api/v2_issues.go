@@ -1019,14 +1019,14 @@ func (s *server) recordIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.recordCheckResultFrom(w, r, v2Body[checkResultInput](r))
+	s.recordCheckResultFrom(w, r, resultWrite{checkResultInput: v2Body[checkResultInput](r)})
 }
 
 func (s *server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.dryRunCheckResultFrom(w, r, v2Body[checkResultInput](r))
+	s.dryRunCheckResultFrom(w, r, resultWrite{checkResultInput: v2Body[checkResultInput](r)})
 }
 
 func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {

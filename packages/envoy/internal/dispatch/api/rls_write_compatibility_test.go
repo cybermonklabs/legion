@@ -462,6 +462,24 @@ func compatibilityLegacyRequest(t *testing.T, route apiRoute, sent tourRequest) 
 	return sent
 }
 
+func compatibilityStepSetup(t *testing.T, step tourStep) func(*testing.T, *routeTour) tourRequest {
+	t.Helper()
+	if step.SetupIsolated != nil {
+		switch step.Method + " " + step.Pattern {
+		case "PUT /going-runs/{id}/plan-review":
+			return compatibilityCommandRun(false)
+		case "PUT /going-runs/{id}/reversal":
+			return compatibilityCommandRun(true)
+		default:
+			t.Fatalf("%s has no compatibility setup for its isolated tour", step.name())
+		}
+	}
+	if step.Setup == nil {
+		t.Fatalf("%s has no compatibility setup", step.name())
+	}
+	return step.Setup
+}
+
 func compatibilityDrives(t *testing.T) map[string][]compatibilityDrive {
 	t.Helper()
 	steps := tourSteps()
@@ -489,7 +507,8 @@ func compatibilityDrives(t *testing.T) map[string][]compatibilityDrive {
 			if !direct && !legacy {
 				continue
 			}
-			drive := compatibilityDrive{route: route, name: name, setup: step.Setup, status: step.Status}
+			setup := compatibilityStepSetup(t, step)
+			drive := compatibilityDrive{route: route, name: name, setup: setup, status: step.Status}
 			if step.Name != "" {
 				drive.name += ": " + step.Name
 			}
@@ -499,7 +518,7 @@ func compatibilityDrives(t *testing.T) map[string][]compatibilityDrive {
 			}
 			if legacy {
 				drive.setup = func(t *testing.T, tour *routeTour) tourRequest {
-					return compatibilityLegacyRequest(t, route, step.Setup(t, tour))
+					return compatibilityLegacyRequest(t, route, setup(t, tour))
 				}
 			}
 			switch strings.TrimPrefix(strings.TrimPrefix(route.Pattern, "/api/v1"), "/api/v2") {
@@ -820,6 +839,15 @@ func TestEveryWriteCompatibilityDriveHasExactlyOnePartPerMode(t *testing.T) {
 	compatibilityPartitions(t, compatibilityDrives(t))
 }
 
+func (world *compatibilityWorld) serve(t *testing.T, route apiRoute, sent tourRequest) *httptest.ResponseRecorder {
+	t.Helper()
+	if sent.As.Cookie != nil {
+		restore := compatibilityCommandSignIn(world.tour)
+		defer restore()
+	}
+	return world.server.serve(t, world.tour.request(t, route, sent, ""))
+}
+
 func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 	t.Helper()
 	t.Parallel()
@@ -921,7 +949,7 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 									world.requireRestrictedViewer(t, route, sent, fixtureProjects[index], private, sessions)
 								}
 								world.server.awaitWork(t)
-								answers[index] = world.server.serve(t, world.tour.request(t, route, sent, ""))
+								answers[index] = world.serve(t, route, sent)
 								world.server.awaitWork(t)
 								world.projects(t, private)
 							}
