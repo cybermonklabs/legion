@@ -1,10 +1,15 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 # gazelle:prefix github.com/sjawhar/legion/bazel/go/internal/actionrunner
 
 go_library(
     name = "actionrunner_lib",
-    srcs = ["main.go"],
+    srcs = [
+        "diagnostics.go",
+        "diagnostics_linux.go",
+        "diagnostics_other.go",
+        "main.go",
+    ],
     importpath = "github.com/sjawhar/legion/bazel/go/internal/actionrunner",
     visibility = ["//visibility:private"],
 )
@@ -13,4 +18,15 @@ go_binary(
     name = "actionrunner",
     embed = [":actionrunner_lib"],
     visibility = ["//bazel/go:__pkg__"],
+)
+
+go_test(
+    name = "actionrunner_test",
+    size = "small",
+    srcs = [
+        "diagnostics_linux_test.go",
+        "diagnostics_test.go",
+        "main_test.go",
+    ],
+    embed = [":actionrunner_lib"],
 )

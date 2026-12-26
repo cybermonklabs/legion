@@ -60,6 +60,8 @@ func run(args []string) (err error) {
 		cmd := goCommand(goBin, tmp, append(env, "GOWORK=off", "GOPROXY=off"), "build", "-trimpath", "-o", out, args[4])
 		return cmd.Run()
 	}
+	observations := startCoverageObservation(tmp)
+	defer func() { observations.finish(err, os.Stderr) }()
 
 	root := filepath.Join(tmp, "src")
 	if err := stageSources(root, args[9]); err != nil {

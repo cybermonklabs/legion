@@ -13,6 +13,7 @@ exports_files(
         "install-key.ts",
         "output.sh",
         "proof-sdk-offline.sh",
+        "proof_sdk_diagnostics.py",
         "proof_sdk_offline.bzl",
         "runner.sh",
     ],
@@ -44,6 +45,23 @@ tool_harness_test(
         "BUN_CAP_TEST_BUN": "$(rlocationpath @bun//:bun)",
         "BUN_CAP_TEST_CHECKER": "$(rlocationpath //bazel/casecap:check)",
     },
+    tools = ["tar"],
+)
+
+tool_harness_test(
+    name = "proof_sdk_diagnostics_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel/bun",
+        "proof_sdk_diagnostics_test",
+    ],
+    data = [
+        "proof-sdk-offline.sh",
+        "proof_sdk_diagnostics.py",
+        "proof_sdk_diagnostics_test.py",
+        "proof_sdk_offline.bzl",
+    ],
     tools = ["tar"],
 )
 

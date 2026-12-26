@@ -56,6 +56,21 @@ The optional XML index maps each `test.xml` URI from the event file to the actua
 Pass `--termination timed_out` or `--termination interrupted`, not `exited`, if the runner stopped the command or did not observe an orderly exit.
 For the predecessor, pass its own event file, revision and run identity; never fill these from the candidate's event stream.
 
+## Build failure observations
+
+The offline SDK repository fetch reports bounded phase and input identities when its subprocess fails, including the helper stages and the outer archive step.
+Its diagnostics stay outside the exported fetch archive; the native 300-second payload timeout and proxy refusal accounting stay unchanged.
+Input identities are hashes, not copied manifest contents, request URLs or environment variables.
+Missing, unreadable, oversized or time-limited observations are incomplete evidence, not an empty result.
+The fetch emits no diagnostic dump on success.
+
+A coverage build failure reports filesystem free-block/inode samples and bounded sizes of the action-local tree that remains before the runner removes it.
+The sampler stops on every ordinary return; SDK-command mode does not start it.
+Traversal checks its work deadline between filesystem operations; a blocked filesystem call can exceed that window.
+Samples can miss a short exhaustion, and Go can remove compiler intermediates before the final tree observation.
+Neither measurement identifies the host-wide largest consumer or reconstructs the compiler's peak.
+A successful later build is not evidence of the earlier failure's cause or a functional repair.
+
 ## Cache and reruns
 
 Declared test data affect Bazel's cache key.
