@@ -1,5 +1,54 @@
 #!/usr/bin/env bash
 set -euo pipefail
+if [ "${1:-}" = no-credential ]; then
+  status=0
+  echo "git config entries matching credential|insteadof|sshcommand|extraheader (names only):"
+  rc=0
+  matches=$(git config --show-origin --name-only --get-regexp 'credential|insteadof|sshcommand|extraheader') || rc=$?
+  case $rc in
+    0)
+      while IFS= read -r match; do printf '  %s\n' "$match"; done <<< "$matches"
+      echo "::error::git holds credential or SSH configuration"
+      status=1
+      ;;
+    1) echo "  none" ;;
+    *)
+      echo "::error::git config --get-regexp exited $rc, so the git configuration could not be read"
+      status=1
+      ;;
+  esac
+  # shellcheck disable=SC2088 # the label of the listing, not a path
+  echo "~/.ssh:"
+  if [ -d ~/.ssh/ ]; then
+    ls -la ~/.ssh/
+    rc=0
+    extra=$(find ~/.ssh/ -mindepth 1 ! -name known_hosts) || rc=$?
+    if [ "$rc" != 0 ]; then
+      echo "::error::find exited $rc listing ~/.ssh, so what it holds could not be read"
+      status=1
+    elif [ -n "$extra" ]; then
+      echo "::error::~/.ssh holds entries other than known_hosts"
+      status=1
+    fi
+  elif [ -e ~/.ssh ] || [ -L ~/.ssh ]; then
+    ls -la ~/.ssh
+    echo "::error::~/.ssh is not a directory"
+    status=1
+  else
+    echo "  absent"
+  fi
+  for var in GIT_SSH_COMMAND SSH_AUTH_SOCK DEPLOY_KEY ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
+    if [ -n "${!var+x}" ]; then
+      echo "$var: set"
+      echo "::error::$var is set"
+      status=1
+    else
+      echo "$var: unset"
+    fi
+  done
+  if [ "$status" = 0 ]; then echo "no credential reachable"; fi
+  exit "$status"
+fi
 # A function run in a command substitution keeps -e, so a command failing in it
 # fails the assignment, as it would outside one. bash still ignores -e in a
 # function called as a condition (if, &&, ||), so a read there is checked by hand.
@@ -968,62 +1017,6 @@ case "$command" in
       echo "::error::release-push.sh $command: changie refuses a changelog fragment of this checkout, and the release that first ships it would fail its build job: ${joined%; }" >&2
     fi
     [ ${#unconfigured[@]} -eq 0 ] && [ ${#refused[@]} -eq 0 ] || exit 1
-    ;;
-  no-credential)
-    status=0
-    echo "git config entries matching credential|insteadof|sshcommand|extraheader (names only):"
-    # --get-regexp exits 1 on no match, in or out of a repository (outside one
-    # it still reads the global and system files); any other failure means the
-    # configuration could not be read, which is not the clean case.
-    rc=0
-    matches=$(git config --show-origin --name-only --get-regexp 'credential|insteadof|sshcommand|extraheader') || rc=$?
-    case $rc in
-      0)
-        printf '  %s\n' "${matches//$'\n'/$'\n  '}"
-        echo "::error::git holds credential or SSH configuration"
-        status=1
-        ;;
-      1) echo "  none" ;;
-      *)
-        echo "::error::git config --get-regexp exited $rc, so the git configuration could not be read"
-        status=1
-        ;;
-    esac
-    # shellcheck disable=SC2088 # the label of the listing, not a path
-    echo "~/.ssh:"
-    # The trailing slash follows a ~/.ssh that is a symlink to a directory; anything else at that
-    # path (a file, a dangling link) is no runner's own and is refused like a key.
-    if [ -d ~/.ssh/ ]; then
-      ls -la ~/.ssh/
-      # find's status is read: a listing it fails to make is no ~/.ssh
-      # holding known_hosts alone.
-      rc=0
-      extra=$(find ~/.ssh/ -mindepth 1 ! -name known_hosts) || rc=$?
-      if [ "$rc" != 0 ]; then
-        echo "::error::find exited $rc listing ~/.ssh, so what it holds could not be read"
-        status=1
-      elif [ -n "$extra" ]; then
-        echo "::error::~/.ssh holds entries other than known_hosts"
-        status=1
-      fi
-    elif [ -e ~/.ssh ] || [ -L ~/.ssh ]; then
-      ls -la ~/.ssh
-      echo "::error::~/.ssh is not a directory"
-      status=1
-    else
-      echo "  absent"
-    fi
-    for var in GIT_SSH_COMMAND SSH_AUTH_SOCK DEPLOY_KEY ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
-      if [ -n "${!var+x}" ]; then
-        echo "$var: set"
-        echo "::error::$var is set"
-        status=1
-      else
-        echo "$var: unset"
-      fi
-    done
-    if [ "$status" = 0 ]; then echo "no credential reachable"; fi
-    exit "$status"
     ;;
   *)
     echo "::error::unknown release-push command: $command"

@@ -14,6 +14,26 @@ Only isolated `release-push.sh reserve-tag` and `push-pin` steps hold the releas
 Reservation reads the exact remote tag back and refuses another source without moving the tag.
 The GitHub release helper requires that tag's direct ref to exist and its own peeled commit to match the run.
 The NATS image artifact is downloaded under `runner.temp`, so its outer artifact cannot replace the checkout helper that receives `DEPLOY_KEY`.
+The credential guard accepts only a complete checkout-anchored keyed helper command with one literal or simply expanded tag argument.
+It resolves the full shell from the step, then job defaults, then workflow defaults, then the supported Ubuntu runner default.
+Authored shells are limited to literal `bash`; shell templates, wrappers, expressions and job containers are refused.
+It overlays workflow, job and step environment mappings and refuses names outside its closed set of release data variables and the canonical step-local `DEPLOY_KEY` binding.
+It scans job text and inherited workflow environment separately for unresolved secret access, so copying or serializing the entire `secrets` context cannot bypass the deploy-key restriction.
+This is a check of the static authored workflow boundary, not a sandbox against earlier trusted steps or actions changing the runner.
+
+The final build tripwire, `release-push.sh no-credential`, runs under Bash 3.2 or newer before the helper initializes modern Bash features.
+It checks Git configuration names, SSH directory entries and the presence of all five Git, SSH, deploy-key and OIDC credential variables, including empty-but-set variables.
+Failed configuration reads or directory enumeration refuse the build rather than pass as an empty result.
+It prints credential names or presence, never credential values.
+Run the native clean check with the runner's actual home, Git configuration and environment before any synthetic fixture:
+
+```sh
+/bin/bash .github/scripts/release-push.sh no-credential
+NO_CREDENTIAL_BASH=/bin/bash /bin/bash .github/scripts/release-push.test.sh no-credential
+```
+
+The second command isolates only synthetic cases and executes the whole helper with the selected interpreter.
+It runs no archive or changelog fixtures and needs only Bash, Git and standard Unix tools.
 
 For a test image, [run the release workflow on your ref](../deployment.md).
 The publisher records the `test-<full commit SHA>` tag and its digest without a production attestation.

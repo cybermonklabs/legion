@@ -17,6 +17,98 @@ trap 'rm -rf "$work"' EXIT
 
 # shellcheck source=bazel/sh/test-lib.sh
 source "$script_dir/../../bazel/sh/test-lib.sh"
+echo
+echo "Case: no-credential names a reachable credential and never shows it"
+nc="$work/nc"
+mkdir -p "$nc/a" "$nc/home"
+git init -q "$nc/a"
+no_credential_bash=${NO_CREDENTIAL_BASH:-$BASH}
+no_credential() {
+  set +e
+  out=$(cd "$nc/a" && env -i PATH="$PATH" HOME="$nc/home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    "$@" "$no_credential_bash" "$release_push" no-credential 2>&1)
+  rc=$?
+  set -e
+}
+lacks() { is "$(contains "$out" "$1")" false; }
+no_credential
+check "a clean job: exits 0 and reports no credential" \
+  "$(is "$rc|$(contains "$out" '^no credential reachable$')" '0|true')"
+for var in GIT_SSH_COMMAND SSH_AUTH_SOCK DEPLOY_KEY ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
+  check "$var absent: reports unset" "$(contains "$out" "^$var: unset$")"
+done
+for var in GIT_SSH_COMMAND SSH_AUTH_SOCK DEPLOY_KEY ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
+  for value in credential-marker-7f3a ''; do
+    no_credential "$var=$value"
+    check "$var set, including empty: refuses and names only its presence" \
+      "$(is "$rc|$(contains "$out" "^$var: set$")|$(lacks credential-marker-7f3a)|$(lacks 'no credential reachable')" '1|true|true|true')"
+  done
+done
+git -C "$nc/a" config core.sshCommand 'ssh -i /secret/marker-9c1e'
+no_credential
+check "core.sshCommand in the clone: exits 1, naming the entry" "$(is "$rc|$(contains "$out" '^  file:.*core\.sshcommand$')" '1|true')"
+check "core.sshCommand in the clone: never shows the value" "$(lacks marker-9c1e)"
+check "core.sshCommand in the clone: never reports clean" "$(lacks 'no credential reachable')"
+git -C "$nc/a" config --unset core.sshCommand
+git -C "$nc/a" config url.git@github.com:.insteadOf https://github.com/
+no_credential
+check "url.*.insteadOf in the clone: exits 1, naming the entry" "$(is "$rc|$(contains "$out" '^  file:.*url\.git@github\.com:\.insteadof$')" '1|true')"
+git -C "$nc/a" config http.https://github.com/.extraheader 'X-Credential-Fixture: header-marker-6d1'
+no_credential
+check "http.*.extraheader beside it: exits 1, each entry on its own indented line" \
+  "$(is "$rc|$(printf '%s\n' "$out" | grep -c '^  file:')|$(contains "$out" '^  file:.*http\.https://github\.com/\.extraheader$')" '1|2|true')"
+check "http.*.extraheader beside it: never shows the header" "$(lacks header-marker-6d1)"
+git -C "$nc/a" config --unset url.git@github.com:.insteadOf
+git -C "$nc/a" config --unset http.https://github.com/.extraheader
+git -C "$nc/a" config credential.helper store
+no_credential
+check "credential.helper in the clone: exits 1, naming the entry" "$(is "$rc|$(contains "$out" '^  file:.*credential\.helper$')" '1|true')"
+git -C "$nc/a" config --unset credential.helper
+mkdir "$nc/home/.ssh"
+printf 'not a key\n' > "$nc/home/.ssh/id_ed25519"
+no_credential
+check "id_ed25519 in ~/.ssh: refuses and lists the entry without its bytes" \
+  "$(is "$rc|$(contains "$out" ' id_ed25519$')|$(lacks 'not a key')|$(lacks 'no credential reachable')" '1|true|true|true')"
+rm "$nc/home/.ssh/id_ed25519"
+: > "$nc/home/.ssh/known_hosts"
+no_credential
+check "known_hosts alone in ~/.ssh: exits 0, clean" "$(is "$rc|$(contains "$out" '^no credential reachable$')" '0|true')"
+mkdir -p "$work/find-fail-bin"
+printf '#!/usr/bin/env bash\necho "find: the stub could not read the directory" >&2\nexit 1\n' > "$work/find-fail-bin/find"
+chmod +x "$work/find-fail-bin/find"
+no_credential PATH="$work/find-fail-bin:$PATH"
+check "known_hosts alone, but find cannot list ~/.ssh: refuses and never reports clean" \
+  "$(is "$rc|$(lacks 'no credential reachable')" '1|true')"
+mkdir -p "$work/ls-fail-bin"
+printf '#!/bin/sh\nexit 1\n' > "$work/ls-fail-bin/ls"
+chmod +x "$work/ls-fail-bin/ls"
+no_credential PATH="$work/ls-fail-bin:$PATH"
+check "known_hosts alone, but ls cannot read ~/.ssh: refuses and never reports clean" \
+  "$(is "$rc|$(lacks 'no credential reachable')" '1|true')"
+rm -r "$nc/home/.ssh"
+mkdir "$nc/elsewhere" && printf 'not a key\n' > "$nc/elsewhere/id_rsa" && ln -s "$nc/elsewhere" "$nc/home/.ssh"
+no_credential
+check "a symlinked .ssh directory holding a key: refuses and follows it" \
+  "$(is "$rc|$(contains "$out" ' id_rsa$')|$(lacks 'not a key')|$(lacks 'no credential reachable')" '1|true|true|true')"
+rm "$nc/home/.ssh"
+ln -s "$nc/absent" "$nc/home/.ssh"
+no_credential
+check "a dangling .ssh symlink: refuses and never reports clean" \
+  "$(is "$rc|$(lacks 'no credential reachable')" '1|true')"
+rm "$nc/home/.ssh"
+printf 'ssh-file-marker\n' > "$nc/home/.ssh"
+no_credential
+check "a regular file at .ssh: refuses without printing its bytes" \
+  "$(is "$rc|$(lacks ssh-file-marker)|$(lacks 'no credential reachable')" '1|true|true')"
+rm "$nc/home/.ssh"
+printf 'not a config [\n' > "$nc/bad.gitconfig"
+no_credential GIT_CONFIG_GLOBAL="$nc/bad.gitconfig"
+check "a failed git configuration read: refuses and never reports clean" \
+  "$(is "$rc|$(lacks 'no credential reachable')" '1|true')"
+if [ "${1:-}" = no-credential ]; then
+  summary "release-push.sh no-credential under $no_credential_bash"
+  exit 0
+fi
 
 # The leak guard's engine seam. .github/scripts/release-push.sh runs this
 # repository's private-name rules over what each write to GitHub publishes,
@@ -1417,94 +1509,6 @@ set -e
 check "an argument: exits 1 printing nothing, with the usage" \
   "$(is "$rc|$out|$(contains "$(<"$lt/err")" '^::error::release-push.sh legion-targets takes no argument; usage: release-push.sh legion-targets$')" '1||true')"
 
-echo
-echo "Case: no-credential names a reachable credential and never shows it"
-nc="$work/nc"
-setup "$nc"
-mkdir "$nc/home"
-no_credential() {
-  set +e
-  out=$(cd "$nc/a" && env -i PATH="$PATH" HOME="$nc/home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
-    "$@" bash "$release_push" no-credential 2>&1)
-  rc=$?
-  set -e
-}
-lacks() { is "$(contains "$out" "$1")" false; }
-clean='git config entries matching credential|insteadof|sshcommand|extraheader (names only):
-  none
-~/.ssh:
-  absent
-GIT_SSH_COMMAND: unset
-SSH_AUTH_SOCK: unset
-DEPLOY_KEY: unset
-ACTIONS_ID_TOKEN_REQUEST_URL: unset
-ACTIONS_ID_TOKEN_REQUEST_TOKEN: unset
-no credential reachable'
-no_credential
-check "a clean job: exits 0" "$(is "$rc" 0)"
-check "a clean job: prints none, absent, the five variables unset and no credential reachable" "$(is "$out" "$clean")"
-no_credential GIT_SSH_COMMAND=ssh-marker-7f3a
-check "GIT_SSH_COMMAND set: exits 1, naming it" \
-  "$(is "$rc|$(contains "$out" '^GIT_SSH_COMMAND: set$')|$(contains "$out" '^::error::GIT_SSH_COMMAND is set$')" '1|true|true')"
-check "GIT_SSH_COMMAND set: never shows the value" "$(lacks ssh-marker-7f3a)"
-check "GIT_SSH_COMMAND set: does not call the job clean" "$(lacks 'no credential reachable')"
-no_credential ACTIONS_ID_TOKEN_REQUEST_TOKEN=secret-value-2b7d
-check "the OIDC token set: exits 1, naming it" "$(is "$rc|$(contains "$out" '^ACTIONS_ID_TOKEN_REQUEST_TOKEN: set$')" '1|true')"
-check "the OIDC token set: never shows the value" "$(lacks secret-value-2b7d)"
-no_credential DEPLOY_KEY=keymarker-4e
-check "DEPLOY_KEY set: exits 1, naming it" "$(is "$rc|$(contains "$out" '^DEPLOY_KEY: set$')" '1|true')"
-check "DEPLOY_KEY set: never shows the value" "$(lacks keymarker-4e)"
-git -C "$nc/a" config core.sshCommand 'ssh -i /secret/marker-9c1e'
-no_credential
-check "core.sshCommand in the clone: exits 1, naming the entry" "$(is "$rc|$(contains "$out" '^  file:.*core\.sshcommand$')" '1|true')"
-check "core.sshCommand in the clone: never shows the value" "$(lacks marker-9c1e)"
-check "core.sshCommand in the clone: says git holds it" "$(contains "$out" '^::error::git holds credential or SSH configuration$')"
-git -C "$nc/a" config --unset core.sshCommand
-git -C "$nc/a" config url.git@github.com:.insteadOf https://github.com/
-no_credential
-check "url.*.insteadOf in the clone: exits 1, naming the entry" "$(is "$rc|$(contains "$out" '^  file:.*url\.git@github\.com:\.insteadof$')" '1|true')"
-git -C "$nc/a" config http.https://github.com/.extraheader 'AUTHORIZATION: basic dG9rZW4tbWFya2VyLTZkMQ=='
-no_credential
-check "http.*.extraheader beside it: exits 1, each entry on its own indented line" \
-  "$(is "$rc|$(printf '%s\n' "$out" | grep -c '^  file:')|$(contains "$out" '^  file:.*http\.https://github\.com/\.extraheader$')" '1|2|true')"
-check "http.*.extraheader beside it: never shows the header" "$(lacks dG9rZW4)"
-git -C "$nc/a" config --unset url.git@github.com:.insteadOf
-git -C "$nc/a" config --unset http.https://github.com/.extraheader
-git -C "$nc/a" config credential.helper store
-no_credential
-check "credential.helper in the clone: exits 1, naming the entry" "$(is "$rc|$(contains "$out" '^  file:.*credential\.helper$')" '1|true')"
-git -C "$nc/a" config --unset credential.helper
-mkdir "$nc/home/.ssh"
-printf 'not a key\n' > "$nc/home/.ssh/id_ed25519"
-no_credential
-check "id_ed25519 in ~/.ssh: exits 1, listing it and naming the directory" \
-  "$(is "$rc|$(contains "$out" ' id_ed25519$')|$(contains "$out" '^::error::~/\.ssh holds entries other than known_hosts$')" '1|true|true')"
-rm "$nc/home/.ssh/id_ed25519"
-: > "$nc/home/.ssh/known_hosts"
-no_credential
-check "known_hosts alone in ~/.ssh: exits 0, clean" "$(is "$rc|$(contains "$out" '^no credential reachable$')" '0|true')"
-# find's status is read: a stub find first on PATH prints nothing and exits 1, as find does over
-# a directory it cannot read, and that is no ~/.ssh holding known_hosts alone.
-mkdir -p "$work/find-fail-bin"
-printf '#!/usr/bin/env bash\necho "find: the stub could not read the directory" >&2\nexit 1\n' > "$work/find-fail-bin/find"
-chmod +x "$work/find-fail-bin/find"
-no_credential PATH="$work/find-fail-bin:$PATH"
-check "known_hosts alone, but find cannot list ~/.ssh: exits 1, naming find's exit code, never clean" \
-  "$(is "$rc|$(contains "$out" '^::error::find exited 1 listing ~/\.ssh, so what it holds could not be read$')|$(lacks 'no credential reachable')" '1|true|true')"
-rm -r "$nc/home/.ssh"
-mkdir "$nc/elsewhere" && printf 'not a key\n' > "$nc/elsewhere/id_rsa" && ln -s "$nc/elsewhere" "$nc/home/.ssh"
-no_credential
-check "a symlinked .ssh directory holding a key: exits 1, following it" \
-  "$(is "$rc|$(contains "$out" ' id_rsa$')|$(contains "$out" '^::error::~/\.ssh holds entries other than known_hosts$')" '1|true|true')"
-rm "$nc/home/.ssh"
-printf 'not a directory\n' > "$nc/home/.ssh"
-no_credential
-check "a regular file at .ssh: exits 1, refusing it" "$(is "$rc|$(contains "$out" '^::error::~/\.ssh is not a directory$')" '1|true')"
-rm "$nc/home/.ssh"
-printf 'not a config [\n' > "$nc/bad.gitconfig"
-no_credential GIT_CONFIG_GLOBAL="$nc/bad.gitconfig"
-check "an unreadable git configuration: exits 1, naming git config's exit code" \
-  "$(is "$rc|$(contains "$out" '^::error::git config --get-regexp exited 128, so the git configuration could not be read$')" '1|true')"
 
 changie_config() {
   cat > "$1/.changie.yaml" <<'CHANGIE'

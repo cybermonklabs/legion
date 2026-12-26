@@ -61,7 +61,7 @@ from pathlib import Path
 import yaml
 
 from shell_commands import commands_of
-from workflow_conditions import ConditionError, top_level_conjuncts
+from workflow_conditions import ConditionError, expression_of, top_level_conjuncts
 
 
 class LineLoader(yaml.SafeLoader):
@@ -134,6 +134,13 @@ KEYED_INVOCATION = re.compile(
     + r')"[ \t]+(?:push-pin|reserve-tag)[ \t]+'
     + f"(?:\"{KEY_TAG}\"|'[A-Za-z0-9_.-]+'|[A-Za-z0-9_.-]+)[ \t\n]*"
 )
+KEYED_DATA_ENV = {
+    "TAG", "VERSION", "DIGEST", "IMAGE", "RELEASE_SHA", "PI_ENVOY", "PI_LEGION", "CLAUDE",
+    "LEGION", "WORKER_IMAGE", "WORKER_DIGEST", "ACCEPTED_PI_ENVOY", "ACCEPTED_PI_LEGION",
+    "AWS_VERSION", "AWS_IDENTITY", "NATS_IMAGE", "NATS_DIGEST", "GOPROXY",
+    "PI_ENVOY_VERSION_ARGS", "PI_LEGION_VERSION_ARGS", "CLAUDE_ENVOY_VERSION_ARGS",
+    "LEGION_VERSION_ARGS", "LEGION_ENVOY_VERSION_ARGS",
+}
 WORKFLOWS = [RELEASE, LISTENER, INFRA, WORKER, AWS, BACKFILL, DISPATCH_INPUTS]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
@@ -258,6 +265,47 @@ def dependency_command(words: list[str]) -> str | None:
     if DEPENDENCY_PATH.search(path) and not from_checkout(command):
         return f"'{command}'"
     return None
+
+
+def full_shell_of(step: Mapping, job: Mapping, workflow: Mapping):
+    scopes = [step]
+    for scope in (job, workflow):
+        defaults = scope.get("defaults")
+        run = defaults.get("run") if isinstance(defaults, Mapping) else None
+        if isinstance(run, Mapping):
+            scopes.append(run)
+    for scope in scopes:
+        if "shell" in scope:
+            return scope["shell"]
+    runner = job.get("runs-on")
+    if isinstance(runner, str) and re.fullmatch(r"ubuntu-(?:latest|22\.04|24\.04)(?:-arm)?", runner):
+        return "bash"
+    return None
+
+
+def keyed_execution(step: Mapping, job: Mapping, workflow: Mapping) -> bool:
+    shell = full_shell_of(step, job, workflow)
+    if shell != "bash":
+        return False
+    if "container" in job:
+        return False
+    env = {}
+    for scope in (workflow, job, step):
+        if "env" not in scope:
+            continue
+        authored = scope["env"]
+        if not isinstance(authored, Mapping):
+            return False
+        env.update(authored)
+    return all(
+        isinstance(name, str) and (
+            name in KEYED_DATA_ENV or (
+                name == "DEPLOY_KEY" and isinstance(value, str)
+                and DEPLOY_KEY_VALUE.fullmatch(value.strip()) is not None
+            )
+        )
+        for name, value in env.items()
+    )
 
 
 def shell_of(step: Mapping, job: Mapping, workflow: Mapping) -> tuple[str, int | None]:
@@ -422,20 +470,65 @@ def texts_of(node, path=(), line=0) -> list[tuple[tuple, int, str]]:
     return texts
 
 
-def deploy_key_step(run: str) -> bool:
-    """A complete direct invocation with a quoted checkout helper and one literal or simply
-    expanded tag word; no other shell syntax is supported beside the keyed command."""
-    return KEYED_INVOCATION.fullmatch(run) is not None
+def unresolved_secrets(text: str, condition: bool = False) -> bool:
+    expressions = []
+    position = 0
+    while (start := text.find("${{", position)) >= 0:
+        end, quote = start + 3, None
+        while end < len(text):
+            char = text[end]
+            if quote:
+                if char == quote:
+                    if text[end:end + 2] == quote * 2:
+                        end += 2
+                        continue
+                    quote = None
+            elif char in "'\"":
+                quote = char
+            elif text[end:end + 2] == "}}":
+                break
+            end += 1
+        try:
+            expressions.append(expression_of(text[start:end + 2]))
+        except ConditionError:
+            expressions.append(text[start + 3:end])
+        position = end + 2
+    if condition and not expressions:
+        expressions.append(text)
+    for expression in expressions:
+        tokens = re.findall(r"""'(?:[^']|'')*'|"[^"]*"|[A-Za-z_][A-Za-z0-9_-]*|[^\s]""", expression)
+        for index, token in enumerate(tokens):
+            if token.lower() != "secrets" or (index and tokens[index - 1] == "."):
+                continue
+            rest = tokens[index + 1:]
+            if len(rest) >= 2 and rest[0] == "." and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", rest[1]):
+                consumed = 2
+            elif (len(rest) >= 3 and rest[0] == "[" and rest[2] == "]"
+                  and rest[1][:1] in ("'", '"') and rest[1][-1:] == rest[1][:1]
+                  and re.fullmatch(r"[\w-]+", rest[1][1:-1])):
+                consumed = 3
+            else:
+                return True
+            if len(rest) > consumed and rest[consumed] in (".", "[", "("):
+                return True
+    return False
 
 
-def deploy_key_allowed(steps: list, path: tuple, text: str) -> bool:
-    """Allow the key only in an isolated tag reservation or release pin step."""
+def deploy_key_step(step: Mapping, job: Mapping, workflow: Mapping) -> bool:
+    run = step.get("run")
+    return (
+        "uses" not in step and isinstance(run, str)
+        and KEYED_INVOCATION.fullmatch(run) is not None
+        and keyed_execution(step, job, workflow)
+    )
+
+
+def deploy_key_allowed(steps: list, path: tuple, text: str, job: Mapping, workflow: Mapping) -> bool:
     if len(path) != 4 or path[0] != "steps" or path[2:] != ("env", "DEPLOY_KEY"):
         return False
     if not DEPLOY_KEY_VALUE.fullmatch(text.strip()):
         return False
-    run = steps[path[1]].get("run")
-    return isinstance(run, str) and deploy_key_step(run)
+    return deploy_key_step(steps[path[1]], job, workflow)
 
 
 def describe(step: Mapping, index: int) -> str:
@@ -477,6 +570,16 @@ def problem(path: Path, line: int, message: str) -> None:
     problems.append(f"{path}:{line}: {message}")
 
 
+def check_secret_contexts(path: Path, name: str, texts: list, steps: list) -> None:
+    for site, line, text in texts:
+        if unresolved_secrets(text, bool(site and site[-1] == "if")):
+            problem(
+                path, line,
+                f"job '{name}' has an unresolved secrets context at {describe_site(steps, site)}; "
+                "only literal named secret references are supported",
+            )
+
+
 def check_job(
     path: Path, name: str, job: Mapping, job_line: int, steps: list, workflow: Mapping
 ) -> None:
@@ -496,6 +599,7 @@ def check_job(
         for index, step in enumerate(steps)
         if (found := dependency_code(step, job, workflow, set()))
     ]
+    check_secret_contexts(path, name, texts, steps)
 
     # 3. Every checkout leaves no token behind, whatever the job holds.
     for index, step in enumerate(steps):
@@ -578,12 +682,13 @@ def check_job(
             )
         # 1d. The deploy key reaches only the steps that run a push command and nothing else.
         for key_path, line, text in key_sites:
-            if not deploy_key_allowed(steps, key_path, text):
+            if not deploy_key_allowed(steps, key_path, text, job, workflow):
                 problem(
                     path, line,
                     f"job '{name}' names secrets.DEPLOY_KEY at {describe_site(steps, key_path)}; "
                     f"the deploy key may appear only as 'DEPLOY_KEY: ${{{{ secrets.DEPLOY_KEY }}}}' "
-                    f"in the env of a step whose run calls {KEY_STEP}",
+                    f"in the env of a step whose run calls {KEY_STEP}, with a supported literal "
+                    "Bash shell and only the closed release-data environment",
                 )
 
     # A names job holds the deployment's term list: only the allow-listed actions run beside it, so
@@ -862,6 +967,10 @@ for path in WORKFLOWS:
         if not isinstance(job, Mapping):
             continue
         if not isinstance(job.get("steps"), list):
+            texts = texts_of(job, line=jobs.lines.get(name, 1)) + texts_of(
+                doc.get("env"), WORKFLOW_ENV, doc.lines.get("env", 1)
+            )
+            check_secret_contexts(path, str(name), texts, [])
             continue
         check_job(path, str(name), job, jobs.lines.get(name, 1), job["steps"], doc)
 

@@ -609,6 +609,156 @@ add_run_step() {
   add_publish_step "$1" "      - name: $2"$'\n        run: |\n'"$3"
 }
 
+boundary_root=$(fixture keyed-boundary)
+python3 - "$boundary_root" <<'PY'
+import copy
+from pathlib import Path
+import subprocess
+import sys
+
+import yaml
+
+root = Path(sys.argv[1])
+path = root / ".github/workflows/release.yaml"
+original = yaml.safe_load(path.read_text())
+cases = 0
+
+
+def check(label, doc, accepted):
+    global cases
+    cases += 1
+    path.write_text(yaml.safe_dump(doc, sort_keys=False))
+    result = subprocess.run(["bash", ".github/scripts/check-release-credentials.sh"], cwd=root, capture_output=True, text=True)
+    if result.returncode != (0 if accepted else 1) or "Traceback" in result.stderr:
+        sys.exit(f"{label}: expected accepted={accepted}, exit={result.returncode}\n{result.stdout}{result.stderr}")
+
+
+def keyed(command):
+    doc = copy.deepcopy(original)
+    job = doc["jobs"]["pi_envoy_publish"]
+    step = next(step for step in job["steps"] if step.get("name") == "Advance pin")
+    step["run"] = f'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" {command} "$TAG"'
+    return doc, job, step
+
+
+def scope_env(doc, job, step, scope):
+    return {"workflow": doc, "job": job, "step": step}[scope].setdefault("env", {})
+
+
+def shell_at(doc, job, step, scope, shell):
+    if scope == "step":
+        step["shell"] = shell
+    else:
+        {"workflow": doc, "job": job}[scope].setdefault("defaults", {}).setdefault("run", {})["shell"] = shell
+
+
+for command in ("reserve-tag", "push-pin"):
+    doc, job, step = keyed(command)
+    check(f"{command}: Linux default", doc, True)
+    for scope in ("workflow", "job", "step"):
+        for shell in ("bash", "bash --noprofile --norc -e -o pipefail {0}",
+                      "bash -e {0}", "bash -c 'env; bash {0}'", "sh",
+                      "${{ inputs.shell }}", "python", "bash --rcfile /tmp/startup {0}"):
+            doc, job, step = keyed(command)
+            shell_at(doc, job, step, scope, shell)
+            check(f"{command}: {scope} shell {shell}", doc,
+                  shell == "bash")
+    for lower, upper in (("workflow", "job"), ("workflow", "step"), ("job", "step")):
+        doc, job, step = keyed(command)
+        shell_at(doc, job, step, lower, "bash -c 'env; bash {0}'")
+        shell_at(doc, job, step, upper, "bash")
+        if lower == "workflow":
+            for other in doc["jobs"].values():
+                if other is not job and "steps" in other:
+                    other["defaults"] = {"run": {"shell": "bash"}}
+        check(f"{command}: {upper} overrides {lower}", doc, True)
+        shell_at(doc, job, step, upper, "bash -c 'env; bash {0}'")
+        check(f"{command}: unsafe {upper} wins", doc, False)
+    for runner in ("windows-2025", "macos-15", "${{ inputs.runner }}"):
+        doc, job, step = keyed(command)
+        job["runs-on"] = runner
+        check(f"{command}: unsupported implicit runner {runner}", doc, False)
+        step["shell"] = "bash"
+        check(f"{command}: explicit bash on {runner}", doc, True)
+    for scope in ("workflow", "job", "step"):
+        for variable in ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "BASH_XTRACEFD",
+                         "PATH", "HOME", "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES",
+                         "GIT_EXEC_PATH", "GIT_SSH_COMMAND", "GIT_CONFIG_COUNT", "NODE_OPTIONS",
+                         "ARBITRARY_DATA"):
+            doc, job, step = keyed(command)
+            scope_env(doc, job, step, scope)[variable] = "ordinary"
+            check(f"{command}: {scope} rejects {variable}", doc, False)
+        doc, job, step = keyed(command)
+        scope_env(doc, job, step, scope).update(
+            VERSION="${{ inputs.version }}", DIGEST="${{ needs.build.outputs.digest }}",
+            IMAGE="example.invalid/image", RELEASE_SHA="${{ github.sha }}")
+        check(f"{command}: {scope} ordinary data", doc, True)
+    doc, job, step = keyed(command)
+    doc["env"] = {"VERSION": "1.0.0"}
+    job["env"] = {"VERSION": "2.0.0"}
+    step["env"]["VERSION"] = "3.0.0"
+    check(f"{command}: data overlay", doc, True)
+    for scope in ("workflow", "job", "step"):
+        doc, job, step = keyed(command)
+        scope_env(doc, job, step, scope)["BASH_ENV"] = "${{ github.workspace }}/startup"
+        check(f"{command}: review BASH_ENV at {scope}", doc, False)
+    doc, job, step = keyed(command)
+    step["env"]["TAG"] = "${{ toJSON(needs) }}"
+    check(f"{command}: needs metadata remains data", doc, True)
+    for variable in ("ARBITRARY_DATA", "PATH"):
+        doc, job, step = keyed(command)
+        step["env"][variable] = ""
+        check(f"{command}: empty {variable} is still unsupported", doc, False)
+    doc, job, step = keyed(command)
+    job["container"] = "example.invalid/image"
+    check(f"{command}: job container changes execution context", doc, False)
+
+for expression in ("${{ secrets }}", "${{ toJSON(secrets) }}", "${{ secrets.* }}",
+                   "${{ secrets[inputs.secret_name] }}", "${{ secrets[format('DEPLOY_{0}', 'KEY')] }}",
+                   "${{ toJSON(secrets.*) }}", "${{ secrets.GITHUB_TOKEN || secrets }}",
+                   "${{ secrets.DEPLOY_KEY || secrets.GITHUB_TOKEN }}",
+                   "${{ toJSON(secrets['DEPLOY_KEY']) }}"):
+    for site in ("workflow", "job", "publication", "run", "plain"):
+        doc, job, step = keyed("reserve-tag")
+        if site == "publication":
+            target = next(step for step in job["steps"] if step.get("name") == "Create GitHub release")
+            target["env"]["ALL"] = expression
+        elif site == "run":
+            job["steps"].append({"run": f"echo '{expression}'"})
+        elif site == "plain":
+            doc["jobs"]["changes"]["env"] = {"ALL": expression}
+        else:
+            {"workflow": doc, "job": job}[site].setdefault("env", {})["ALL"] = expression
+        check(f"{site}: refuses {expression}", doc, False)
+
+for command in ("reserve-tag", "push-pin"):
+    for expression in ("${{ secrets }}", "${{ toJSON(secrets) }}", "${{ secrets[inputs.secret_name] }}"):
+        doc, job, step = keyed(command)
+        step["env"]["TAG"] = expression
+        check(f"{command}: keyed data refuses {expression}", doc, False)
+doc = copy.deepcopy(original)
+doc["jobs"]["worker_image"]["with"] = {"builds": "${{ toJSON(secrets) }}"}
+check("reusable publisher text refuses serialized secrets", doc, False)
+
+for expression in ("${{ secrets.GITHUB_TOKEN }}", "${{ secrets['GITHUB_TOKEN'] }}",
+                   "${{ secrets.NPM_TOKEN }}", "${{ toJSON(needs) }}",
+                   "${{ inputs.secret_name }}", "${{ 'secrets' }}"):
+    doc, job, step = keyed("push-pin")
+    job["steps"].append({"env": {"DATA": expression}, "run": "echo ordinary"})
+    check(f"literal non-key or non-secret control: {expression}", doc, True)
+doc = copy.deepcopy(original)
+check("named forwarding and PRIVATE_NAME_TERMS scanner", doc, True)
+for command in ("reserve-tag", "push-pin"):
+    doc, job, step = keyed(command)
+    step["shell"] = "bash -c 'env; bash {0}'"
+    check(f"review exact wrapper: {command}", doc, False)
+print(f"PASS: {cases} effective keyed shell/env and secret-context cases")
+PY
+if [ "${1:-}" = keyed-boundary ]; then
+  summary "check-release-credentials.sh keyed boundary"
+  exit 0
+fi
+
 echo "case: production, test image and backfill jobs hold their credential boundaries"
 root=$(fixture green)
 run_check "$root"

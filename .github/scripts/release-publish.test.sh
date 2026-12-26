@@ -2,11 +2,13 @@
 set -euo pipefail
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 unset OMP_SESSION_ID PI_SESSION_FILE
+mode=${1:-all}
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/bin" "$work/package"
+if [ "$mode" != reservation-gates ]; then
 printf '{"name":"example","version":"1.2.3"}\n' > "$work/package/package.json"
 tar -czf "$work/example.tgz" -C "$work" package
 printf 'Both unreleased fragments\n' > "$work/notes"
@@ -231,8 +233,9 @@ run release-create.sh --provider "$provider" "$work/notes" "$work/old.tar.gz" "$
 grep -qF "release create $provider --repo example/project --verify-tag --target $sha" "$work/calls"
 (cd "$work" && sha256sum -- old.tar.gz new.tar.gz) | cmp - "$work/copied-sums"
 printf '%s\n' 'PASS: publishing uses standard commands and only adds missing provider assets'
+fi
 
-python3 - "$script_dir/../workflows" "$work" <<'PY'
+python3 - "$script_dir/../workflows" "$work" "$mode" <<'PY'
 from pathlib import Path
 from collections import Counter
 import fnmatch
@@ -249,27 +252,31 @@ import zipfile
 
 import yaml
 
-workflows, work = map(Path, sys.argv[1:])
-for filename, step_name, directory, assets in (
-    ("worker-image.yaml", "Publish Legion", "assets", {"legion-linux-amd64.tar.gz"}),
-    ("release-envoy-listener.yaml", "Publish the Listener archives and Dispatch grant",
-     "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "dispatch-grant.json"}),
-    ("release-envoy-infra.yaml", "Publish the Pulumi component",
-     "infra-assets", {"envoy-infra-linux-amd64.tar.gz"}),
-):
-    root = work / filename
-    target = root / directory
-    target.mkdir(parents=True)
-    for asset in assets:
-        (target / asset).write_text(asset)
-    steps = yaml.safe_load((workflows / filename).read_text())["jobs"]["publish"]["steps"]
-    [publish] = [step["run"] for step in steps if step.get("name") == step_name]
-    [checksum] = [line for line in publish.splitlines() if "sha256sum" in line and "SHA256SUMS" in line]
-    subprocess.run(["bash", "-e", "-c", checksum], cwd=root, check=True)
-    names = [row.split(maxsplit=1)[1] for row in (target / "SHA256SUMS").read_text().splitlines()]
-    assert len(names) == len(assets) and set(names) == assets, (filename, names)
-    subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=target, check=True)
-print("PASS: every publisher checksums the assets by bare name")
+workflows, work = map(Path, sys.argv[1:3])
+mode = sys.argv[3]
+
+
+def asset_checksums():
+    for filename, step_name, directory, assets in (
+        ("worker-image.yaml", "Publish Legion", "assets", {"legion-linux-amd64.tar.gz"}),
+        ("release-envoy-listener.yaml", "Publish the Listener archives and Dispatch grant",
+         "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "dispatch-grant.json"}),
+        ("release-envoy-infra.yaml", "Publish the Pulumi component",
+         "infra-assets", {"envoy-infra-linux-amd64.tar.gz"}),
+    ):
+        root = work / filename
+        target = root / directory
+        target.mkdir(parents=True)
+        for asset in assets:
+            (target / asset).write_text(asset)
+        steps = yaml.safe_load((workflows / filename).read_text())["jobs"]["publish"]["steps"]
+        [publish] = [step["run"] for step in steps if step.get("name") == step_name]
+        [checksum] = [line for line in publish.splitlines() if "sha256sum" in line and "SHA256SUMS" in line]
+        subprocess.run(["bash", "-e", "-c", checksum], cwd=root, check=True)
+        names = [row.split(maxsplit=1)[1] for row in (target / "SHA256SUMS").read_text().splitlines()]
+        assert len(names) == len(assets) and set(names) == assets, (filename, names)
+        subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=target, check=True)
+    print("PASS: every publisher checksums the assets by bare name")
 
 
 def test_image_tags():
@@ -334,9 +341,6 @@ fi
     wrong = run(sha, "sha256:" + "9" * 64)
     assert wrong.returncode != 0 and f"{worker}:test-{sha} holds digest" in wrong.stderr, wrong
 
-
-test_image_tags()
-print("PASS: branch image tags name the selected commit; the worker tag uses the local archive")
 
 def publish_steps(name):
     return yaml.safe_load((workflows / name).read_text())["jobs"]["publish"]["steps"]
@@ -422,6 +426,14 @@ def reservation_gates():
         text = text.replace("!cancelled()", "True").replace("&&", " and ").replace("||", " or ")
         return status, bool(eval(text, {}, {}))
 
+    def infrastructure_inputs(caller):
+        jobs = yaml.safe_load((workflows / caller).read_text())["jobs"]
+        [call] = [job for job in jobs.values()
+                  if job.get("uses") == "./.github/workflows/release-envoy-infra.yaml"]
+        values = {"infra_version": "5.0.1", "provider_version": "7.36.0-infra8591.1",
+                  "provider_identity": "f" * 64, "nats_digest": ""}
+        return {f"inputs.{name}": values[name] for name in call["with"]}
+
     workflows_under_test = (
         ("worker-image.yaml", {}, [
             ("npm", "@sjawhar/pi-envoy@1.0.1", "pi-envoy-v1.0.1"),
@@ -438,13 +450,20 @@ def reservation_gates():
             ("image", "example.invalid/listener:5.0.1", "legion-envoy-v5.0.1"),
             ("release", "example/project/legion-envoy-v5.0.1", "legion-envoy-v5.0.1"),
         ]),
-        ("release-envoy-infra.yaml", {"inputs.infra_version": "5.0.1", "inputs.provider_identity": "f" * 64}, [
+        ("release-envoy-infra.yaml", infrastructure_inputs("release.yaml"), [
             ("release", "example/project/envoy-infra-v5.0.1", "envoy-infra-v5.0.1"),
+        ]),
+        ("release-envoy-infra.yaml", infrastructure_inputs("aws-provider.yaml"), [
             ("release", "example/project/envoy-infra-aws-v7.36.0-infra8591.1", "envoy-infra-aws-v7.36.0-infra8591.1"),
         ]),
     )
     for name, inputs, expected in workflows_under_test:
         steps = publish_steps(name)
+        scenario_env = env | {
+            "VERSION": inputs.get("inputs.infra_version", "") if name == "release-envoy-infra.yaml" else versions["VERSION"],
+            "AWS_VERSION": inputs.get("inputs.provider_version", versions["AWS_VERSION"]),
+            "AWS_IDENTITY": inputs.get("inputs.provider_identity", ""),
+        }
 
         def run(refused, omitted=None):
             events.write_text("")
@@ -458,7 +477,7 @@ def reservation_gates():
                     outcome = "success"
                     body = step.get("run", "")
                     if publishes.search(body):
-                        step_env = env | {"REFUSED": refused or "", "OMIT_EFFECT": " ".join(omitted or ())} | {
+                        step_env = scenario_env | {"REFUSED": refused or "", "OMIT_EFFECT": " ".join(omitted or ())} | {
                             k: str(v) for k, v in step.get("env", {}).items() if "${{" not in str(v)
                         }
                         result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", body],
@@ -484,11 +503,28 @@ def reservation_gates():
 
         happy = run(None)
         assert_effects(happy)
+        if name == "release-envoy-infra.yaml":
+            own, other = (("infra_reserve", "provider_reserve") if "inputs.infra_version" in inputs
+                          else ("provider_reserve", "infra_reserve"))
+            [publication] = [step for step in steps
+                             if "release-create.sh" in step.get("run", "") and f"steps.{own}." in step.get("if", "")]
+            condition = publication["if"]
+            publication["if"] = condition.replace(f"steps.{own}.", f"steps.{other}.")
+            control = run(None)
+            try:
+                assert_effects(control)
+            except AssertionError:
+                print(f"PASS: publication oracle rejects {own} depending on {other}")
+            else:
+                raise AssertionError(("cross-dependency escaped the publication oracle", own, other, control))
+            publication["if"] = condition
         for tag in sorted({effect[2] for effect in expected}):
             refused = run(tag)
             assert ("reserve", "refused", tag) in refused, (name, tag, refused)
             assert not any(event[0] == "effect" and event[3] == tag for event in refused), (
                 name, "published after a refused reservation", tag, refused)
+            if name == "release-envoy-infra.yaml":
+                assert not any(event[0] == "effect" for event in refused), (inputs, refused)
         if name == "worker-image.yaml":
             for omitted in (
                 ("npm", "@sjawhar/claude-envoy@3.0.1", "claude-envoy-v3.0.1"),
@@ -921,6 +957,13 @@ esac
     subprocess.run(["sha256sum", "--check", "--quiet", "SHA256SUMS"], cwd=assets, check=True)
 
 
+if mode == "reservation-gates":
+    reservation_gates()
+    print("PASS: reservation gates cover 4 npm, 2 version-image and 7 GitHub release identities")
+    sys.exit(0)
+asset_checksums()
+test_image_tags()
+print("PASS: branch image tags name the selected commit; the worker tag uses the local archive")
 errors = []
 for check in (reservation_gates, artifact_isolation, combined_publication, worker_tags, latest_tag, writer_archive):
     try:
