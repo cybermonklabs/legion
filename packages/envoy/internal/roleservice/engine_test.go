@@ -450,7 +450,7 @@ func TestForwardPreemptionAndTerminalCountAreAtomic(t *testing.T) {
 		return nil
 	}
 	answer, err := r.e.HandleSend(t.Context(), r.caller, r.request)
-	if err != nil || answer.Outcome != "delivered" || answer.Holder == nil || answer.Holder.Session != "ses_holder" || answer.Holder.Process != "one" || answer.Holder.HolderState != "live" || len(r.calls) != 2 {
+	if err != nil || answer.Outcome != "stored" || answer.Holder != nil || answer.Sequence != 1 || len(r.calls) != 2 {
 		t.Fatalf("send=%+v,%v calls=%d", answer, err, len(r.calls))
 	}
 	if r.calls[1].MessageID != r.calls[0].MessageID || r.calls[1].MsgID != r.calls[0].MessageID+":"+strings.Repeat("b", 32) {
