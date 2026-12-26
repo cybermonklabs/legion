@@ -81,6 +81,60 @@ func TestWaitingLinePartAndKeyOnEveryEntry(t *testing.T) {
 	}
 }
 
+func TestWaitingOrdersFirstPhaseRootsByAdmissionAge(t *testing.T) {
+	t.Parallel()
+	owedAt := time.Date(2026, 11, 8, 7, 0, 0, 0, time.UTC)
+	admittedAt, answeredAt := owedAt.Add(time.Hour), owedAt.Add(2*time.Hour)
+	first := linePartIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "A")
+	returning := linePartIssue("LEGION-20", "LEGION-20", "in_progress", phase.Testing, "B")
+	answered := linePartIssue("LEGION-30", "LEGION-30", "in_progress", phase.AwaitingPerson, "C")
+	answered.Awaiting = &Awaiting{Ask: "ask-1", Since: EventMark{Seq: 9},
+		AnsweredAt: &answeredAt, AnsweredBy: AnsweredByReply}
+	facts := LineFacts{
+		Lifecycles: map[string]treelifecycle.Lifecycle{
+			first.Key:     {Tree: first.Key, Authority: treelifecycle.AuthorityWorkflow},
+			returning.Key: {Tree: returning.Key, Authority: treelifecycle.AuthorityWorkflow},
+		},
+		Owed: map[string]OwedStart{returning.Key: {Issue: returning.Key, ID: 42, CreatedAt: owedAt}},
+	}
+	for _, tc := range []struct {
+		name    string
+		movedAt time.Time
+		slots   []Slot
+		want    []string
+	}{
+		{
+			name:    "uses slot admission when the root holds a slot",
+			movedAt: owedAt.Add(-time.Hour),
+			slots:   []Slot{{Issue: first.Key, AdmittedAt: admittedAt}},
+			want:    []string{returning.Key, first.Key, answered.Key},
+		},
+		{
+			name:    "uses the recorded move without a slot",
+			movedAt: admittedAt,
+			want:    []string{returning.Key, first.Key, answered.Key},
+		},
+		{
+			name: "puts an undated first phase after dated returns",
+			want: []string{returning.Key, answered.Key, first.Key},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := first
+			root.MovedAt = tc.movedAt
+			line, _ := Waiting([]Issue{root, returning, answered}, tc.slots, facts)
+			if got := keysOf(WaitingIssues(line)); !slices.Equal(got, tc.want) {
+				t.Fatalf("returned line = %v, want %v", got, tc.want)
+			}
+			for _, entry := range line {
+				if entry.Issue.Key == root.Key && (entry.Part != PartReturned || entry.Kind != LineFirstPhase || !entry.Since.IsZero()) {
+					t.Errorf("first-phase entry = %+v, want first_phase in returned with no displayed time", entry)
+				}
+			}
+		})
+	}
+}
+
 func TestWaitingBreaksReturnedAgeTiesByOwedRowThenKey(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)

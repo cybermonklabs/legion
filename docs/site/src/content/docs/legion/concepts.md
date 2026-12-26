@@ -449,14 +449,13 @@ see [Supervision](#supervision) for the restart limit and how to request a retry
 
 ## Approval
 
-Where the project's gated steps require it, implementation waits for a person's approval, in
-Dispatch, of the requirements and checks that it cites. The gated steps are a setting of the
-project in Dispatch: `criteria` names the issue's Verification document, and `spec` its primary
-document. There is no tree-wide gate. The architect settles the spec's ask blocks with you first,
-then asks for approval with a summary of what the tree will do. Where the tree builds a page you
-open, or changes one a lot, the architect shows you that page first — pictures, or a page you can
-click — and gets your answer before it asks you to approve the spec; a small change, such as a
-label or a style fix, usually carries no pictures, unless the architect is unsure what you want.
+Where the project's gated steps require it, implementation waits for a person's approval in Dispatch of the requirements and checks that it cites.
+The gated steps are a setting of the project in Dispatch.
+`criteria` names the issue's Verification document, and `spec` names its primary document.
+There is no tree-wide gate.
+The architect settles the spec's ask blocks with you first, then asks for approval with a summary of what the tree will do.
+Where the tree builds or makes large changes to a page you open, the architect shows you pictures or a page you can click and gets your answer before it asks you to approve the spec.
+For a small change such as a label or a style fix, the architect shows pictures when it is unsure what you want.
 You approve from the document's header or from the approval question in your Dispatch Inbox;
 **Request changes** sends it back with your reason.
 

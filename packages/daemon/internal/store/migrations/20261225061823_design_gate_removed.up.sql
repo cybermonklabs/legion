@@ -1,7 +1,7 @@
 -- 20261225061823_design_gate_removed.up.sql — remove the daemon's design gate, its verdict copies, its basis and its design-change news.
 --
--- The daemon no longer keeps a design gate or tells design news, so this drops the tables only they
--- used (design_gates, design_gate_verdict_boots, design_changes, design_history_unread,
+-- Drop the tables used by the daemon's design gate and design news (design_gates,
+-- design_gate_verdict_boots, design_changes, design_history_unread,
 -- design_news_told, design_news_inherited, readmitted_approvals, architect_stalled_notices), the
 -- design_news_* functions and the sequence design_news_opening_marks, and the columns only they used:
 -- issues.awaiting_gate_version, awaiting_artifact, awaiting_answered_version,

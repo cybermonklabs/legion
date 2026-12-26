@@ -9,8 +9,6 @@ export type RecordLine = {
   method: string;
   host: string;
   path: string;
-  // omit_diffs is the recorder's own name for this field. A line that names none is a read that
-  // did not ask for it.
   omit_diffs?: boolean;
   status: number;
 };

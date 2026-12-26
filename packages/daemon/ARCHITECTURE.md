@@ -96,8 +96,12 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
   Under the main admission rule, P0 issues hold slots outside `admission_cap`, under a bound of their own where `admission_p0_bound` sets one.
 
-- Where the project's gated steps, a Dispatch project setting, require it, implementation waits for Dispatch's approval of the cited requirements and verification; there is no tree-wide gate.
-  The merger waits on no design state: Dispatch reports design readiness to the pull request check.
+- Implementation waits when Dispatch reports that the task's issue requires approval of its cited requirements or verification.
+  Dispatch applies the project's gated steps to roots and to issues whose parent belongs to another project.
+  An admitted child in the same project can start implementation while its root's approval is pending.
+  Dispatch lists pending approval requests in the Inbox.
+  The daemon does not send a separate overdue-approval notice.
+  Dispatch reports design readiness to the pull request check.
 
 - An authored `plan.md` is registered at a specific version and supplies the task graph.
   Each runnable task has one role.

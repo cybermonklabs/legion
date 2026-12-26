@@ -198,7 +198,10 @@ def live_proofs():
         deadline = _DEADLINES["medium"],
         envoy = ["LEGION_TEST_BUILD_DISPATCH"],
         tools = ["gh", "git", "jq", "tmux"],
-        data = [":composed_previous"],
+        data = [":composed_previous"] + native.glob(
+            ["e2e/testdata/composed-workflows/*.go.in"],
+            allow_empty = False,
+        ),
         env = {"LEGION_E2E_COMPOSED_BUILD": _runfile(":composed_previous")},
         cli = True,
     )

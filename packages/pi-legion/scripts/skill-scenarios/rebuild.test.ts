@@ -2737,6 +2737,7 @@ const RECORDED_GATES: RecordedGatesRow[] = [
     ],
     pending ? BASIS_AWAITING : undefined,
   ]),
+  ["no gate entries", [], [], undefined],
 ];
 test.each(RECORDED_GATES)(
   "rebuild stages a root catch-up with %s as its recorded gates",
@@ -2750,21 +2751,6 @@ test.each(RECORDED_GATES)(
   },
   185_000
 );
-
-test("rebuild stages a catch-up whose card holds no gates, as the head daemon's catch-up holds none", async () => {
-  const { result, staged } = await stageCatchUp(catchUpKase("DEMO-20"), {
-    session: [envoyCard("card-3", LAST_CATCH_UP, catchUpCard("DEMO-20", 3, []))],
-  });
-  expect(result).toBeUndefined();
-  expect(staged?.catchUp?.gates).toEqual([]);
-  const unread = await stageCatchUp(catchUpKase("DEMO-20"), {
-    session: [envoyCard("card-3", LAST_CATCH_UP, catchUpCard("DEMO-20", 3, ["gates: none"]))],
-  });
-  expect(unread.staged).toBeUndefined();
-  expect(String(unread.result)).toContain(
-    "the catch-up's gates have a form the stage does not read"
-  );
-}, 185_000);
 
 const ownerCall = (name: string, args: Readonly<Record<string, unknown>>) =>
   JSON.stringify({
@@ -3387,6 +3373,12 @@ await tool.legion({"op": "register_plan", **gate})`
         "  spec,true,art-1,two,false",
       ]),
     },
+    "the catch-up's gates have a form the stage does not read",
+  ],
+  [
+    "a last catch-up whose card states gates: none",
+    "DEMO-20",
+    { session: [envoyCard("card-3", LAST_CATCH_UP, catchUpCard("DEMO-20", 3, ["gates: none"]))] },
     "the catch-up's gates have a form the stage does not read",
   ],
   [

@@ -78,12 +78,12 @@ A **merger** acts when a planned merge has its required evidence, and Dispatch r
 
 Two decisions stay with people:
 
-- **Approval.** Where the project's gated steps, a setting of the project in Dispatch, require it,
-  implementation waits for a person's approval in Dispatch of the requirements and checks it
-  cites. Approval belongs to a version; Dispatch carries it to a later version when every change
-  since the approved one is one that Dispatch carries an approval over, such as an answer to an
-  ask block ([Documents](/legion/dispatch/documents/#approvals) lists them). There is no tree-wide
-  gate: Dispatch reports design readiness to the pull request check.
+- **Approval.** Where the project's gated steps require it, implementation waits for a person's approval in Dispatch of the requirements and checks it cites.
+  A child in the same project can start implementation while its root's approval is pending.
+  Approval belongs to a version.
+  Dispatch carries it to a later version when every change since the approved one qualifies, such as an answer to an ask block.
+  [Documents](/legion/dispatch/documents/#approvals) lists those changes.
+  Dispatch reports design readiness to the pull request check.
 - **The merge.** The merger reads the pull request and merges it itself, at the head it read and
   under a message it writes. The repository's own rules decide
   whether and when it lands, so a check it requires, or a review a person must give, stays

@@ -470,9 +470,9 @@ func CatchesUp(issue Issue) bool {
 }
 
 func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []HeldIssue) {
-	slotted := make(map[string]struct{}, len(slots))
+	slotted := make(map[string]time.Time, len(slots))
 	for _, slot := range slots {
-		slotted[slot.Issue] = struct{}{}
+		slotted[slot.Issue] = slot.AdmittedAt
 	}
 	pass := passOver(issues, facts)
 	byKey := pass.own()
@@ -569,10 +569,13 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 			hold(issue)
 			continue
 		}
-		_, holds := slotted[issue.Key]
+		admittedAt, holds := slotted[issue.Key]
 		entry := LineEntry{Issue: issue, Kind: LineFirstPhase, Holds: holds}
 		if claim.IsTreeRoot(issue.Key, issue.Tree) {
-			returned = append(returned, timed{entry: entry})
+			if admittedAt.IsZero() {
+				admittedAt = issue.MovedAt
+			}
+			returned = append(returned, timed{entry: entry, at: admittedAt})
 			continue
 		}
 		starting = append(starting, entry)
@@ -589,6 +592,11 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		if returnedByRank {
 			return byRank(left.entry.Issue, right.entry.Issue)
 		}
+		leftUndated := left.entry.Kind == LineFirstPhase && left.at.IsZero()
+		rightUndated := right.entry.Kind == LineFirstPhase && right.at.IsZero()
+		if leftUndated != rightUndated {
+			return !leftUndated
+		}
 		if !left.at.Equal(right.at) {
 			return left.at.Before(right.at)
 		}
@@ -604,7 +612,10 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 	line := make([]LineEntry, 0, len(returned)+len(starting))
 	for _, waiting := range returned {
 		entry := waiting.entry
-		entry.Part, entry.Since = PartReturned, waiting.at
+		entry.Part = PartReturned
+		if entry.Kind != LineFirstPhase {
+			entry.Since = waiting.at
+		}
 		line = append(line, entry)
 	}
 	for _, entry := range starting {

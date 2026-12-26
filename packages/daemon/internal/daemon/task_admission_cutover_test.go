@@ -266,11 +266,13 @@ func TestTaskAdmissionReadsBoundChildrenWithoutPositionalWriter(t *testing.T) {
 	plan := &dispatch.WorkflowPlan{ID: planID, Generation: 1, Source: "default", Tasks: []dispatch.WorkflowTask{definition}}
 	ready := dispatch.WorkflowTaskSlot{ID: taskID, Key: block, Role: "implementer", ReadinessRevision: 2, Ready: true}
 	approved := &dispatch.WorkflowApprovalBasis{Required: true, Approved: true, Revision: 2}
+	unapproved := &dispatch.WorkflowApprovalBasis{Required: true, Approved: false, Revision: 2}
+	childApproval := &dispatch.WorkflowApprovalBasis{Required: false, Approved: false, Revision: 2}
 	parentSnapshot := func(issue, planID, taskKey, child string) dispatch.WorkflowSnapshot {
 		task := dispatch.WorkflowTask{ID: "child", BlockID: taskKey, Role: "architect", ChildIssue: child}
 		snapshot := dispatch.WorkflowSnapshot{
 			Issue: issue, Project: r.cfg.Project, Revision: 2, Repository: new(liveRepo),
-			Open: true, Status: "in_progress", Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true},
+			Open: true, Status: "in_progress", Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true}, Approval: unapproved,
 			Plan:  &dispatch.WorkflowPlan{ID: planID, Generation: 1, Source: "owner", Tasks: []dispatch.WorkflowTask{task}},
 			Tasks: []dispatch.WorkflowTaskSlot{{ID: task.ID, Key: taskKey, Role: task.Role}},
 		}
@@ -296,7 +298,7 @@ func TestTaskAdmissionReadsBoundChildrenWithoutPositionalWriter(t *testing.T) {
 			snapshot := dispatch.WorkflowSnapshot{
 				Issue: child, Project: r.cfg.Project, Revision: 2, Repository: new(liveRepo),
 				Open: true, Status: r.board.statusOf(child), Parent: &dispatch.WorkflowTaskReference{Issue: root, TaskKey: parentTask},
-				Admission: dispatch.WorkflowAdmission{Eligible: true}, Approval: approved, Plan: plan,
+				Admission: dispatch.WorkflowAdmission{Eligible: true}, Approval: childApproval, Plan: plan,
 			}
 			if snapshot.Status == "in_progress" {
 				snapshot.Revision++
@@ -389,7 +391,7 @@ func TestTaskAdmissionReadsBoundChildrenWithoutPositionalWriter(t *testing.T) {
 	r.store(unrelatedChanged)
 	r.publish(unrelatedChanged)
 	testwait.ReceiveWithin(t, taskCutoverObservation, "the unrelated root's current workflow read", "the refusal control must reach reconciliation", unrelatedRead)
-	testwait.Eventually(t, "the confirmed child task to start its implementer", func() bool {
+	testwait.Eventually(t, "the confirmed child task to start its implementer while the root's approval is pending", func() bool {
 		return slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
 			return call.Method == "Spawn" && call.Spec.Issue == child && call.Spec.Role == claim.RoleImplementer
 		})

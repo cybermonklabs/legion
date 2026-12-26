@@ -703,7 +703,7 @@
 ["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0: edit readback completeness with an independent browser reply (missing)"]	300
 ["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0: edit readback completeness with an independent browser reply (no-op)"]	300
 ["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0: edit readback completeness with an independent browser reply (refused)"]	300
-["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","addresses the launched roles and gives the design gate only to the root architect"]	300
+["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","addresses the launched roles"]	300
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","composes an owner's prompt with a plan guidance file after its addressing, and no other role's"]	300
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","composes the prompt of a step of a role of the deployment: the pod part, the role's own prompt and the common part, then its addressing"]	300
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","ends an architect's addressing with the production check line of a deployment that leaves it unset"]	300
@@ -912,8 +912,8 @@
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a gate in a form the stage does not read, naming the reason in its record"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a gated document in no documents list at the moment, naming the reason in its record"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a hand-over its last catch-up states, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a last catch-up whose card holds no gates, naming the reason in its record"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a last catch-up whose card names generation 0, naming the reason in its record"]	185
+["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a last catch-up whose card states gates: none, naming the reason in its record"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a launch of the owner after its last catch-up, recorded as launch_uncertain, naming the reason in its record"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a launch of the owner after its last catch-up, recorded as launching, naming the reason in its record"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with a launch of the owner after its last catch-up, recorded as registered, naming the reason in its record"]	185
@@ -1026,6 +1026,7 @@
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a root catch-up with an approved basis as its recorded gates"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a root catch-up with an approved version other than the latest as its recorded gates"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a root catch-up with criteria beside spec as its recorded gates"]	185
+["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a root catch-up with no gate entries as its recorded gates"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages no case that holds a credential shape"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages no case whose patch holds a credential shape"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages no case whose world holds a credential shape"]	185
@@ -1130,7 +1131,7 @@
 ["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","a scored row and a score with no reach do not parse, and a reach entry with an unknown field does not"]	300
 ["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","a scored row's pass is its clauses' verdict: false for a failed clause, pending for a pending one, else true"]	300
 ["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","a split clause is a two-panel scenario's alone, and a row's pass is split when no clause fails or waits"]	300
-["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","a world request keeps registered and unregistered gate entries and refuses an empty artifact"]	300
+["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","a world request takes no gates, and a catch-up's gate entry refuses an empty artifact"]	300
 ["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","a world request with a plan and no task id does not parse"]	300
 ["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","a writes.log line holds a write's body, answer code and credential, and refuses a GET or HEAD"]	300
 ["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","a writes.log line takes ordered multipart text and a bounded incompleteness reason, not raw parts"]	300

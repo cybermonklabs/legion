@@ -383,8 +383,6 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 			t.Fatal(err)
 		}
 	}
-	// A false entry of Gates leaves that issue without the approval ACME then requires of every
-	// root issue's spec; each other issue holds an approved spec.
 	if slices.Contains(slices.Collect(maps.Values(scenario.Gates)), false) {
 		if _, err := h.database.Pool.Exec(t.Context(), `update projects set gated_steps = $1 where key = 'ACME'`, []string{model.GatedStepSpec}); err != nil {
 			t.Fatal(err)

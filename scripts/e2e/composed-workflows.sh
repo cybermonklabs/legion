@@ -7,8 +7,8 @@ preplan_writer=0031d91331fc7f175b75e08c1b4aee00248d3620
 holds_writer=b1ddce75e431fa459907f78c64122907951dd86b
 unattested_writer=7a5969af083f634b7d189a758c6760cabd0dbead
 planner_writer=a1d9a8204b6e00dbafd5e29ffbadbadb6c6b7de9
-# The writers build in older release trees, whose state holds the design gate, so their harnesses come from harness_source: this tree's copies write no gate state.
-harness_source=00e95d382e8ad00160c2ea99cc9f7e9db4089dee
+historical_harness_revision=00e95d382e8ad00160c2ea99cc9f7e9db4089dee
+historical_harnesses=$root/scripts/e2e/testdata/composed-workflows
 holds_writer_forms=failed,escalated,paused-failed,children-retro,children-merge,agent-wait,textless-behind,textless-level
 review_hold_forms=review-handoff-undecided,review-handoff-approved,review-handoff-stale-approval
 holds_pins=
@@ -42,10 +42,11 @@ usage() {
   exit 2
 }
 refuse_input() { echo "composed-workflows: $*" >&2; exit 2; }
-pinned_harness() {
+copy_historical_harness() {
+  local source=$historical_harnesses/${1##*/}.in
+  [[ -f "$source" && -s "$source" ]] || refuse_input "missing historical harness $source"
   mkdir -p "$(dirname "$2")"
-  git -C "$root" show "$harness_source:$1" >"$2" 2>/dev/null && [[ -s "$2" ]] ||
-    refuse_input "the historical harness $1 is not at $harness_source"
+  cp -- "$source" "$2"
 }
 while (($#)); do
   case "$1" in
@@ -394,7 +395,7 @@ if [[ -n "$holds_case" ]]; then
   fi
   harnesses=$scratch/harnesses
   for overlay in "${overlays[@]}"; do
-    pinned_harness "$overlay" "$harnesses/$overlay"
+    copy_historical_harness "$overlay" "$harnesses/$overlay"
   done
   (cd "$harnesses" && sha256sum -- "${overlays[@]}") >"$evidence/obsolete-holds-overlays.sha256"
   for role in "${roles[@]}"; do
@@ -459,7 +460,7 @@ if [[ -n "$holds_case" ]]; then
   tar -xf "$tarball" -C "$candidate"
   (cd "$candidate" && bun install --frozen-lockfile --ignore-scripts) >"$evidence/candidate-bun-install.log" 2>&1 ||
     refuse_input "bun install in the candidate tree failed; see $evidence/candidate-bun-install.log"
-  if [[ -n "$capture_early" ]]; then cp "$root/$chain_harness" "$candidate/$chain_harness"; fi
+  if [[ -n "$capture_early" ]]; then cp "$harnesses/$chain_harness" "$candidate/$chain_harness"; fi
   if [[ -z "$capture_early" ]]; then
   revision_migrations "$predecessor" |
     awk -F/ '$NF ~ /^[0-9]+_.+[.]up[.]sql$/ { split($NF, item, "_"); sub(/^0+/, "", item[1]); print item[1] }' \
@@ -654,18 +655,25 @@ else
   GIT_NO_REPLACE_OBJECTS=1 . "$root/scripts/e2e/lib/composed-archive.sh"
 fi
 capture_test=TestComposedWorkflowsCaptureWriter
+if [[ -n "$writer" ]]; then
+  copy_historical_harness "$harness_file" "$scratch/previous/$harness_file"
+  harness_revision=${LEGION_E2E_COMPOSED_HARNESS_REVISION:-$historical_harness_revision}
+  harness_sha=$(sha256sum "$scratch/previous/$harness_file" | awk '{print $1}')
+  if [[ -z "$archives" ]]; then
+    jq --arg revision "$harness_revision" --arg sha "$harness_sha" \
+      '.harness_revision = $revision | .harness_file_sha256 = $sha' \
+      "$evidence/producer-manifest.json" >"$scratch/producer-manifest.json"
+    mv -- "$scratch/producer-manifest.json" "$evidence/producer-manifest.json"
+  fi
+fi
 if [[ -n "$holds_capture" ]]; then
   holds_harness=packages/daemon/internal/daemon/composed_workflows_obsolete_holds_writer_live_test.go
-  pinned_harness "$harness_file" "$scratch/previous/$harness_file"
-  pinned_harness "$holds_harness" "$scratch/previous/$holds_harness"
+  copy_historical_harness "$holds_harness" "$scratch/previous/$holds_harness"
   sha256sum "$scratch/previous/$holds_harness" >"$evidence/writer-overlay.sha256"
   capture_test=TestComposedWorkflowsCaptureObsoleteHolds
   build_holds_driver "$scratch/previous" "$pinned" "$scratch/old-holds.test"
   sha256sum "$scratch/old-holds.test" >"$evidence/writer-driver.sha256"
   if [[ -n "$archives" ]]; then
-    harness_revision=${LEGION_E2E_COMPOSED_HARNESS_REVISION:-}
-    if [[ -z "$harness_revision" ]]; then harness_revision=$harness_source; fi
-    harness_sha=$(sha256sum "$scratch/previous/$harness_file" | awk '{print $1}')
     jq -n --arg producer "$pinned" --arg harness "$harness_revision" \
       --arg harness_file "$harness_file" --arg harness_sha "$harness_sha" \
       --arg forms "$forms" --arg writer "$writer" \
@@ -698,9 +706,6 @@ set +e
 (
   set -e
   if [[ -n "$writer" ]]; then
-    if [[ -z "$holds_capture" ]]; then
-      pinned_harness "$harness_file" "$scratch/previous/$harness_file"
-    fi
     root=$scratch/previous
     export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_WRITER="$writer" LEGION_E2E_COMPOSED_FORMS="$forms"
     if [[ -n "$holds_capture" ]]; then

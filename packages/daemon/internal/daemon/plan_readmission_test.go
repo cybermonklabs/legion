@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -73,15 +74,22 @@ func TestARepairedParentStartsNoGeneration(t *testing.T) {
 				launches = nil
 			} else {
 				r.relayIssueEvent(root, repair.status(), repair.Type, createdIssue{Key: root, LastSeq: repair.Seq})
-				testwait.Eventually(t, "the daemon to apply the Dispatch repair event "+repair.factID(), func() bool {
-					var applied bool
-					if err := r.st.Pool().QueryRow(ctx, `select exists (
-						select 1 from processed_events where source = 'dispatch' and event_id = $1
-					)`, repair.factID()).Scan(&applied); err != nil {
-						t.Fatal(err)
-					}
-					return applied
-				})
+				stream, err := r.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+				if err != nil {
+					t.Fatal(err)
+				}
+				subject := "notifications.dispatch.issue." + root + "." + repair.Type
+				stored, err := stream.GetLastMsgForSubject(ctx, subject)
+				if err != nil {
+					t.Fatalf("repair envelope did not reach the stream: %v", err)
+				}
+				var envelope struct {
+					EventID string `json:"event_id"`
+				}
+				if err := json.Unmarshal(stored.Data, &envelope); err != nil || envelope.EventID != repair.factID() {
+					t.Fatalf("want repair envelope %s at stream sequence %d, got %s (%v)", repair.factID(), stored.Sequence, envelope.EventID, err)
+				}
+				dispatchHandled(t, r.js, r.cfg.Project, stored.Sequence)
 			}
 
 			after := recordOf(t, r.st.Pool(), r.records, root)
