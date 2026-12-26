@@ -214,8 +214,8 @@ inventory() { # commit dir variant tree cgo goflags...
 	# A run.jsonl left here would stand in for an executed run this pod never made: the arms make
 	# none, since no --script pod of this repository gets PostgreSQL or NATS and the reference of
 	# the window is reference.sh's. SF_INPOD_REFERENCE=1 asks for the binary's own run here, which
-	# is what controls.sh uses for its one service-free program: a control of the judge needs a
-	# whole row, reference included, and that program needs no server.
+	# is what controls.sh uses: a control of the judge needs a whole row. Tests that need a server
+	# skip themselves in that run, so it is no reference for the window.
 	rm -f "$out.run.jsonl" "$out.run.status" "$out.runfrom"
 	[ "${SF_INPOD_REFERENCE:-0}" = 1 ] || return 0
 	echo "$commit" >"$out.runfrom"

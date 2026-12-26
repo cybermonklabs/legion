@@ -148,10 +148,10 @@ judge() { # workdir
 # and one RT_STORE serves both, so without it c1's run takes back the archive c2's run has just
 # stored, runs nothing, and prints c2's own verdict.
 run_arms() { # NAME OUT BIN
-	# SF_INPOD_REFERENCE=1: the arms of the window make no executed run (reference.sh does, from
-	# the repository's own targets), but a control of the judge needs one whole row, and the
-	# program these controls are given needs no PostgreSQL and no NATS, so its own binary's run
-	# here is that row's reference.
+	# SF_INPOD_REFERENCE=1: the arms of the window make no executed run, but a control of the judge
+	# needs a row that passes when nothing is wrong, so the program's own binary runs here. It is no
+	# full reference: the pod has no PostgreSQL, and tests of ./internal/dispatch/push that need it
+	# skip themselves (38 skips over the two commits, 34 tests listed at each).
 	timeout -k 30 "${SF_RUN_TIMEOUT:-3600}" env SF_OUT="$2" SF_BIN="$3" SF_COMMITS="$D/commits.txt" \
 		SF_PROGRAMS="$D/programs.tsv" SF_JOBS=1 SF_STORE_PREFIX="$1-" SF_INPOD_REFERENCE=1 \
 		"$here/run.sh" 0 1

@@ -114,7 +114,6 @@ reference)
 	work=${2:?$usage}
 	shift 2
 	(($#)) || { echo "FATAL: no commit given" >&2; exit 64; }
-	# gen-lists.sh writes one file per commit, named <commit>.labels.tsv, holding the targets that
 	# lists.py writes one file per commit, named <commit>.labels.tsv, holding the targets that
 	# exist AT that commit. Every one is checked before any Job starts, so a missing list stops the
 	# call rather than leaving one commit's reference silently unmade.

@@ -41,7 +41,7 @@ labels_file=${2:?$usage}
 W=${3:?$usage}
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo "FATAL: '$commit' is no full commit hash" >&2; exit 64; }
 inventory=${SF_INVENTORY:?SF_INVENTORY: a checkout that holds tools/inventory and bazel/casecap}
-rules_dir=${SF_RULES:?SF_RULES: the directory rulegraph.sh'"'"'s answers were taken to}
+rules_dir=${SF_RULES:?SF_RULES: the directory that holds the rule graphs of rulegraph.sh}
 
 runner=${SF_RUNNER:-/opt/legion-remote-test/legion-remote-test.sh}
 mkdir -p "$W/inventory/$commit" "$W/logs" "$W/bazel/$commit" || exit 70
