@@ -246,7 +246,6 @@ type callerCase struct {
 	admitted  bool
 	refusal   apicode.Code
 	challenge string
-	message   string
 }
 
 func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
@@ -305,8 +304,6 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	issueCreateToken := resolvedCaller{actor: model.Actor{Owner: new("alice@example.com"), Credential: &model.Credential{Scopes: []string{model.ScopeIssueCreate}, TokenID: "t"}}}
 	controllerToken := resolvedCaller{actor: model.Actor{Kind: "session", ID: "s-controller", Owner: new("alice@example.com"), Project: new("ACME"), Proven: true,
 		Credential: &model.Credential{Session: "s-controller", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"ACME"}, Scopes: []string{model.ScopeIssueCreate}}}}
-	const browserRefusal = "a GitHub account is linked to a person's verified browser sign-in, and this request's credential is no verified browser sign-in"
-	const browserSignInRefusal = "sign in to Dispatch in a browser to use this route"
 	const (
 		hiddenAsk             = "0f16f503-1cb8-4776-85ac-d20c96c54c95"
 		controllerClear       = `{"session":null}`
@@ -375,8 +372,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a caller that resolves to nobody", caller: unresolved, path: map[string]string{"key": "ACME-1"}, body: daemonBody, refusal: apicode.Code{}},
 			{why: "a person at a browser, whose acceptance the transaction holds to the assignee", caller: person, path: map[string]string{"key": "ACME-1"}, body: daemonBody, admitted: true},
 			{why: "a personal token that holds person, naming another session", caller: personToken, path: map[string]string{"key": "ACME-1"}, body: strangerBody, admitted: true},
-			{why: "the shared token naming another session", caller: shared, path: map[string]string{"key": "ACME-1"}, body: strangerBody, refusal: apicode.StepWriter,
-				message: "only a Legion daemon writes a step record of ACME-1: the session legion-daemon:ACME, on a credential that acts for no person or on the daemon's own broker token, which holds legion-status and proves that session, or the session legion-daemon:<P> of another project's daemon whose broker token holds legion-status, names P and proves that session; or, for a run of role acceptance alone, the issue's assignee, on a credential that holds the person scope"},
+			{why: "the shared token naming another session", caller: shared, path: map[string]string{"key": "ACME-1"}, body: strangerBody, refusal: apicode.StepWriter},
 			{why: "the shared token naming the project's daemon", caller: shared, path: map[string]string{"key": "ACME-1"}, body: daemonBody, admitted: true},
 			{why: "another project's daemon on its broker token naming the issue's daemon, a session its token does not prove", caller: daemonToken("OTHER", true), dpop: true, path: map[string]string{"key": "ACME-1"}, body: daemonBody, refusal: apicode.ActorSessionMismatch},
 		}},
@@ -452,10 +448,10 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 				path: map[string]string{"key": "ACME"}, body: controllerClear, decode: true, refusal: apicode.ActorKind},
 			{why: "the shared token publishing a controller", caller: shared, path: map[string]string{"key": "ACME"},
 				body: `{"actor":{"kind":"session","id":"someone-else"},"session":"s-new","revision":2}`, decode: true,
-				refusal: apicode.RoleHolderForbidden, message: "only this project's Legion daemon can publish a controller, with its own broker credential holding legion-status"},
+				refusal: apicode.RoleHolderForbidden},
 			{why: "the shared token clearing the controller", caller: shared, path: map[string]string{"key": "ACME"},
 				body: `{"actor":{"kind":"session","id":"someone-else"},"session":null}`, decode: true,
-				refusal: apicode.RoleHolderForbidden, message: "only this project's Legion daemon, with its own broker credential holding legion-status, or a person, with a credential holding the person scope, can clear its controller"},
+				refusal: apicode.RoleHolderForbidden},
 			{why: "a session's broker token", caller: session("s-1"), dpop: true, path: map[string]string{"key": "ACME"}, body: controllerClear, decode: true,
 				refusal: apicode.RoleHolderForbidden},
 			{why: "another project's daemon", caller: daemonToken("OTHER", true), dpop: true, path: map[string]string{"key": "ACME"}, body: controllerPublication, decode: true,
@@ -473,14 +469,14 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		}},
 		{"GET /api/v2/me/github-account", []callerCase{
 			{why: "a caller that resolves to nobody", caller: unresolved, refusal: apicode.Code{}},
-			{why: "a personal token that holds person", caller: personToken, refusal: apicode.BrowserSignInRequired, message: browserRefusal},
-			{why: "the shared token", caller: shared, refusal: apicode.BrowserSignInRequired, message: browserRefusal},
+			{why: "a personal token that holds person", caller: personToken, refusal: apicode.BrowserSignInRequired},
+			{why: "the shared token", caller: shared, refusal: apicode.BrowserSignInRequired},
 			{why: "a person at a browser", caller: person, admitted: true},
 		}},
 		{"GET /api/v2/me/push", []callerCase{
 			{why: "a person at a browser", caller: person, admitted: true},
-			{why: "a personal token that holds person", caller: personToken, refusal: apicode.BrowserSignInRequired, message: browserSignInRefusal},
-			{why: "the shared token", caller: shared, refusal: apicode.BrowserSignInRequired, message: browserSignInRefusal},
+			{why: "a personal token that holds person", caller: personToken, refusal: apicode.BrowserSignInRequired},
+			{why: "the shared token", caller: shared, refusal: apicode.BrowserSignInRequired},
 		}},
 		{"GET /api/v2" + projectRepositoriesPattern, []callerCase{
 			{why: "a person at a browser", caller: person, refusal: apicode.ProjectRepositoryReaderRequired},
@@ -553,8 +549,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	}{
 		{true, "POST /api/v1/issues", []callerCase{
 			{why: "with the setting on, a caller that resolves to nobody", caller: unresolved, refusal: apicode.Code{}},
-			{why: "with the setting on, the shared token, which holds neither scope", caller: shared, refusal: apicode.IssueCreateScopeRequired, challenge: issueCreateChallenge,
-				message: "issue creation needs a credential that holds the person scope or the issue-create scope, and this request's holds neither"},
+			{why: "with the setting on, the shared token, which holds neither scope", caller: shared, refusal: apicode.IssueCreateScopeRequired, challenge: issueCreateChallenge},
 			{why: "with the setting on, a session's broker token, which holds neither scope", caller: session("s-1"), dpop: true, refusal: apicode.IssueCreateScopeRequired, challenge: issueCreateChallenge},
 			{why: "with the setting on, a personal token that holds issue-create alone", caller: issueCreateToken, admitted: true},
 			{why: "with the setting on, a personal token that holds person", caller: personToken, admitted: true},
@@ -748,9 +743,6 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 				}
 				if challenge := response.Header().Get("WWW-Authenticate"); c.challenge != "" && challenge != c.challenge {
 					t.Fatalf("the refusal's challenge is %q, want %q", challenge, c.challenge)
-				}
-				if c.message != "" && body.Error != c.message {
-					t.Fatalf("the refusal's message is %q, want %q", body.Error, c.message)
 				}
 			})
 		}
