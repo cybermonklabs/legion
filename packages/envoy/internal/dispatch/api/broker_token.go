@@ -228,6 +228,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 			Projects:      caller.Projects,
 			ResultsOnly:   caller.ResultsOnly,
 			CI:            caller.CI,
+			DeploysOnly:   caller.DeploysOnly,
 			Principal:     caller.Principal(),
 			PersonPod:     caller.PersonPod,
 			BoxMachine:    caller.BoxMachine,
@@ -256,7 +257,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	case writer == "":
 		writer = serviceLoginPrefix + caller.Service
 	}
-	accesslog.Note(r.Context(), accesslog.KindBrokerToken, writer)
+	accesslog.NoteBrokerToken(r.Context(), writer, caller.Session)
 	return actor, false, nil
 }
 

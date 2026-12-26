@@ -17,7 +17,10 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -30,7 +33,6 @@ var (
 	treeIssueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`)
 	treeComment  = regexp.MustCompile(`^dispatch://([^/]+)/comment/([a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12})$`)
 	treePRURL    = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/pull/([1-9][0-9]*)$`)
-	treeHead     = regexp.MustCompile(`^[a-f0-9]{40}$`)
 	treeReadTime = 15 * time.Second
 	treeRunTime  = 45 * time.Second
 )
@@ -48,20 +50,20 @@ func newTreeWaitsCommand(stdout io.Writer) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			root, delivery, ref := args[0], args[1], args[2]
 			if !treeIssueKey.MatchString(root) || !treeIssueKey.MatchString(delivery) {
-				return usageError{errors.New("use full Dispatch issue keys for the tree and delivery")}
+				return clicmd.UsageError{Err: errors.New("use full Dispatch issue keys for the tree and delivery")}
 			}
 			if compare == delivery || cmd.Flags().Changed("compare") && !treeIssueKey.MatchString(compare) {
-				return usageError{errors.New("--compare needs a Dispatch issue key other than the delivery issue")}
+				return clicmd.UsageError{Err: errors.New("--compare needs a Dispatch issue key other than the delivery issue")}
 			}
 			parts := treeComment.FindStringSubmatch(ref)
 			if parts == nil || parts[1] != root && parts[1] != delivery {
-				return usageError{errors.New("use a full dispatch://KEY/comment/UUID reference on the tree or delivery issue")}
+				return clicmd.UsageError{Err: errors.New("use a full dispatch://KEY/comment/UUID reference on the tree or delivery issue")}
 			}
 			var pr *treePull
 			if cmd.Flags().Changed("pr") {
 				pr = parseTreePull(prURL)
 				if pr == nil {
-					return usageError{errors.New("--pr needs a full GitHub pull request URL")}
+					return clicmd.UsageError{Err: errors.New("--pr needs a full GitHub pull request URL")}
 				}
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), programbound.Of(&treeRunTime))
@@ -370,7 +372,7 @@ func (q *treeWaitQuery) pullWait(link *treePull, issue *treeIssue, out *treeWait
 	}
 	if !q.github("pull_request", prURL, endpoint+"/pulls/"+strconv.Itoa(link.number), &pr, func() bool {
 		return pr.Number == link.number && strings.EqualFold(pr.URL, prURL) && pr.Merged != nil &&
-			(pr.State == "open" || pr.State == "closed") && treeHead.MatchString(pr.Head.SHA)
+			(pr.State == "open" || pr.State == "closed") && commitid.Valid(pr.Head.SHA)
 	}, false) {
 		out.Wait.Reason = "the selected pull request could not be verified"
 		return

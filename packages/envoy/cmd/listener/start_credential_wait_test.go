@@ -21,9 +21,8 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -484,9 +483,7 @@ func startStreamResponder(t *testing.T, uri string, holdBack ...int) *streamResp
 	}); err != nil {
 		t.Fatalf("subscribe the stand-in for the server's JetStream to %s: %v", streamInfoSubject, err)
 	}
-	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
-	defer cancel()
-	if err := conn.FlushWithContext(ctx); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the stand-in's subscription to %s: %v", streamInfoSubject, err)
 	}
 	return responder

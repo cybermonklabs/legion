@@ -33,12 +33,12 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -768,6 +768,17 @@ func TestDispatchReadsItsProofOrigins(t *testing.T) {
 		}
 		if err := verify(t, verifier, elsewhere); !errors.Is(err, ciphertoken.ErrProofInvalid) {
 			t.Errorf("a proof for %s, which no setting names, answered %v, want ErrProofInvalid", elsewhere, err)
+		}
+		const deploys = "a-deploys-token-the-broker-issued"
+		broker.Says(deploys, ciphertoken.Introspection{
+			Active: true, Session: "example-deploys", Service: "example-org/example-repo/.github/workflows/deploy.yaml@refs/heads/main",
+			ProjectScope: ciphertoken.ProjectScopeDeploys, Scope: ciphertoken.ScopeDeploys,
+			ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+			ValidFor: new(int64(8)),
+		})
+		decided, err := verifier.Verify(t.Context(), caller.Signed(t, http.MethodGet, public+route, deploys))
+		if err != nil || !decided.DeploysOnly {
+			t.Errorf("the verifier main builds answered a deploys token %+v, %v; want a caller marked deploys-only", decided, err)
 		}
 	})
 

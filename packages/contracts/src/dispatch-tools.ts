@@ -9,6 +9,7 @@ import {
   MAX_ISSUE_COMPONENTS,
   MAX_ISSUE_PAGE_LIMIT,
   PROJECT_NAME_MAX,
+  RESULT_CARRY_REASON_MAX,
   SEARCH_BROADENED_NOTICE,
 } from "./dispatch-api-constants";
 import { DISPATCH_SETTINGS, type DispatchSetting } from "./dispatch-api-core";
@@ -41,6 +42,7 @@ import type { SchemaApi, SchemaNode, ToolArgumentsShape } from "./tool-schema";
 
 export interface DispatchToolSpec {
   readonly name: string;
+  readonly order: number;
   readonly description: string;
   readonly arguments: <E extends SchemaNode<E>>(z: SchemaApi<E>) => ToolArgumentsShape;
   readonly validation?: {
@@ -208,27 +210,42 @@ const ARTIFACT_DOCUMENT_BYTES_ORDER = `in the order its upload refuses a Markdow
 
 function preconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
   return z
-    .object({
-      document: z
-        .string({ min: 1 })
-        .describe("Token for the exact canonical document returned by dispatch doc-read.")
-        .optional(),
-      blocks: z
-        .array(
-          z.object({
-            id: z.string({ min: 1 }).describe("Stable block id dispatch doc-read --blocks lists."),
-            token: z
-              .string({ min: 1 })
-              .describe("That block's full-state token, including inline marks."),
-          }),
-          { min: 1 }
-        )
-        .describe(
-          "Every content block this batch changes, each with the token dispatch doc-read --blocks lists."
-        )
-        .optional(),
-    })
+    .object(
+      {
+        document: z
+          .string({ min: 1 })
+          .describe("Token for the exact canonical document returned by dispatch doc-read.")
+          .optional(),
+        blocks: z
+          .array(
+            z.object({
+              id: z
+                .string({ min: 1 })
+                .describe("Stable block id dispatch doc-read --blocks lists."),
+              token: z
+                .string({ min: 1 })
+                .describe("That block's full-state token, including inline marks."),
+            }),
+            { min: 1 }
+          )
+          .describe(
+            "Every content block this batch changes, each with the token dispatch doc-read --blocks lists."
+          )
+          .optional(),
+      },
+      { strict: true }
+    )
     .describe("Optional optimistic-concurrency guard; select exactly one of document or blocks.")
+    .optional();
+}
+
+function deleteCountArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
+  return z
+    .number({ int: true, min: 0 })
+    .describe(
+      "The delete count your read printed (`Delete count: <n>`, beside the document token), the count of the read your content was made at. " +
+        "Without it Dispatch reads the write as made at count 0, which it refuses for a document deleted at least once; the command line reads the document's text for the count just before it writes, which a write made from an older read should not rely on."
+    )
     .optional();
 }
 
@@ -253,13 +270,16 @@ function asOfArgument<E extends SchemaNode<E>>(
 
 function uploadPreconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
   return z
-    .object({
-      document: z
-        .string({ min: 1 })
-        .describe(
-          "Token of the version this upload replaces, as dispatch doc-read prints it for a document, a file or a picture."
-        ),
-    })
+    .object(
+      {
+        document: z
+          .string({ min: 1 })
+          .describe(
+            "Token of the version this upload replaces, as dispatch doc-read prints it for a document, a file or a picture."
+          ),
+      },
+      { strict: true }
+    )
     .describe(
       "The token of the version this upload replaces, which an upload over a document, a file or a picture the owner already holds names; a first upload under a name replaces nothing and names none."
     )
@@ -618,6 +638,9 @@ const READ_MESSAGE_RULE =
   "message stands alone: it names the conversation, so name no issue, project, artifact, or ref with it.";
 const READ_HISTORY_RULE =
   "history reads each body an edit or the delete of one post replaced, so it needs a ref naming one comment or one issue message: message stands alone and names a whole conversation, which keeps no history of its own.";
+const READ_VIEWS = ["plan"] as const;
+const READ_VIEW_RULE =
+  "view reads one issue's Plan, so name it with issue alone: no project, artifact, ref, message, history, events, all_events or as_of.";
 
 const DISPATCH_OWNER_RULES: readonly string[] = [
   DOCUMENT_OWNER_RULE,
@@ -634,12 +657,28 @@ function readProblem(value: unknown): string | undefined {
     readonly artifact?: unknown;
     readonly ref?: unknown;
     readonly history?: unknown;
+    readonly view?: unknown;
+    readonly events?: unknown;
+    readonly all_events?: unknown;
+    readonly as_of?: unknown;
   };
   const historyKept = input.history !== true || typeof input.ref === "string";
+  const viewKept =
+    input.view === undefined ||
+    (typeof input.issue === "string" &&
+      input.project === undefined &&
+      input.artifact === undefined &&
+      input.ref === undefined &&
+      input.message === undefined &&
+      input.history === undefined &&
+      input.events === undefined &&
+      input.all_events === undefined &&
+      input.as_of === undefined);
   if (typeof input.message !== "string") {
     return brokenParts([
       [readOwner.check(value), READ_OWNER_RULE],
       [historyKept, READ_HISTORY_RULE],
+      [viewKept, READ_VIEW_RULE],
     ]);
   }
   const alone =
@@ -650,14 +689,16 @@ function readProblem(value: unknown): string | undefined {
   return brokenParts([
     [alone, READ_MESSAGE_RULE],
     [historyKept, READ_HISTORY_RULE],
+    [viewKept, READ_VIEW_RULE],
   ]);
 }
 
 const readValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => readProblem(value) === undefined,
-  message: `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE}`,
+  message: `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE}`,
   refusal: (value) =>
-    readProblem(value) ?? `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE}`,
+    readProblem(value) ??
+    `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE}`,
 };
 
 const COMPONENTS_RULE = "components mode explicit names ids, and mode none names a reason.";
@@ -915,6 +956,23 @@ const RESULT_RECORD_FIELDS = [
   "excluded",
   "screenshots",
 ] as const;
+const RESULT_NOT_RETRACT_FIELDS = [...RESULT_RECORD_FIELDS, "carried_from"] as const;
+
+const RESULT_CARRY_REQUIRED = ["issue", "check", "commit"] as const;
+const RESULT_CARRY_REFUSED = [
+  ["verdict", "--verdict"],
+  ["run", "--run"],
+  ["surface", "--surface"],
+  ["observed", "--observed"],
+  ["negative_control", "--negative-control"],
+  ["failed", "--failed"],
+  ["skipped", "--skipped"],
+  ["excluded", "--excluded"],
+] as const;
+const RESULT_CARRY_REASON = `One nonblank line of at most ${RESULT_CARRY_REASON_MAX} characters.`;
+const RESULT_CARRY_RULE =
+  "Use --carried-from <earlier commit> with --issue, --check, --commit and --reason to carry a pass. " +
+  `Give a reason that the pass still holds. ${RESULT_CARRY_REASON} Omit ${RESULT_CARRY_REFUSED.map(([, flag]) => flag).join(", ")}.`;
 
 const RESULT_PROJECT_FIELDS: readonly string[] = ["check", "verdict", "commit", "observed"];
 
@@ -930,14 +988,15 @@ const RESULT_PROJECT_RULE =
 
 const RESULT_NOT_PROJECT_FIELDS = [
   ...RESULT_RECORD_FIELDS.filter((field) => !RESULT_PROJECT_FIELDS.includes(field)),
+  "carried_from",
   "retract",
   "reason",
 ] as const;
 
 const RESULT_SHAPE_RULE =
-  `${RESULT_RETRACT_RULE} A call with retract takes reason and no other argument. A call ` +
-  "without retract records a result, and it takes issue, check, verdict and commit. " +
-  RESULT_PROJECT_RULE;
+  `${RESULT_RETRACT_RULE} A call with retract takes reason and no other argument. ` +
+  "A new result based on a run takes issue, check, verdict and commit. " +
+  `${RESULT_CARRY_RULE} ${RESULT_PROJECT_RULE}`;
 
 const DEPLOY_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const DEPLOY_PROGRAM = /^[a-z0-9-]{1,64}$/;
@@ -990,11 +1049,8 @@ function deployProblem(value: unknown): string | undefined {
 }
 
 function resultProblem(value: unknown): string | undefined {
-  const input = value as Record<string, unknown> & {
-    readonly retract?: unknown;
-    readonly reason?: unknown;
-  };
-  const { project, verdict } = input;
+  const input = value as Record<string, unknown>;
+  const { carried_from, project, reason, retract, verdict } = input;
   if (project !== undefined) {
     const others = RESULT_NOT_PROJECT_FIELDS.filter((field) => input[field] !== undefined);
     if (others.length > 0) {
@@ -1006,22 +1062,39 @@ function resultProblem(value: unknown): string | undefined {
     }
     return undefined;
   }
-  if (verdict === "could_not_run") {
-    return "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.";
-  }
-  const carried = RESULT_RECORD_FIELDS.filter((field) => input[field] !== undefined);
-  if (typeof input.retract === "string") {
-    const reason = input.reason;
+  if (typeof retract === "string") {
     if (typeof reason !== "string" || goTrimSpace(reason) === "") {
       return "retract needs reason, the words that say why the result is wrong.";
     }
+    const carried = RESULT_NOT_RETRACT_FIELDS.filter((field) => input[field] !== undefined);
     if (carried.length > 0) {
       return `retract takes reason alone, and this call also carries ${carried.join(", ")}. Retract the result, then record a new one with a call of its own.`;
     }
     return undefined;
   }
-  if (input.reason !== undefined) {
-    return "reason goes with retract, and this call carries no retract. Name the result to retract, or drop reason.";
+  if (carried_from !== undefined) {
+    const refused = RESULT_CARRY_REFUSED.filter(([field]) => input[field] !== undefined);
+    if (refused.length > 0) {
+      return `--carried-from cannot be used with ${refused.map(([, flag]) => flag).join(", ")}.`;
+    }
+    if (
+      typeof reason !== "string" ||
+      goTrimSpace(reason) === "" ||
+      /[\r\n\u0085\u2028\u2029]/u.test(reason) ||
+      [...reason].length > RESULT_CARRY_REASON_MAX
+    ) {
+      return `--carried-from needs --reason. ${RESULT_CARRY_REASON}`;
+    }
+    const missing = RESULT_CARRY_REQUIRED.filter((field) => input[field] === undefined);
+    return missing.length === 0
+      ? undefined
+      : `--carried-from needs ${missing.map((field) => `--${field}`).join(", ")}.`;
+  }
+  if (verdict === "could_not_run") {
+    return "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.";
+  }
+  if (reason !== undefined) {
+    return "Use --reason with --retract or --carried-from. Otherwise omit --reason.";
   }
   const missing = RESULT_REQUIRED_FIELDS.filter((field) => input[field] === undefined);
   if (missing.length > 0) {
@@ -1289,7 +1362,16 @@ function configProblem(value: unknown): string | undefined {
   return undefined;
 }
 
-export const dispatchToolSpecs = [
+function byOrderThenName<const T extends readonly DispatchToolSpec[]>(
+  specs: T
+): readonly T[number][] {
+  return [...specs].sort(
+    (left, right) =>
+      left.order - right.order || (left.name < right.name ? -1 : left.name > right.name ? 1 : 0)
+  );
+}
+
+export const dispatchToolSpecs = byOrderThenName([
   ...issueFieldWrites({
     ISSUE_REFERENCE,
     BOARD_NEIGHBOUR_REFUSAL,
@@ -1305,6 +1387,7 @@ export const dispatchToolSpecs = [
   }),
   {
     name: "dispatch_ask",
+    order: 600,
     example: {
       issue: "DSP-1",
       question: "Release 4.2 is due Friday. The migration still needs review. When should it ship?",
@@ -1384,6 +1467,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_edit_ask",
+    order: 700,
     example: {
       ask: "01234567-0000-4000-8000-000000000001",
       question: "The release 4.2 migration review is scheduled for Monday. When should it ship?",
@@ -1427,6 +1511,7 @@ export const dispatchToolSpecs = [
         ),
       multiple: z.boolean().describe("Whether multiple choices may be selected.").optional(),
       urgency: z.enum(ASK_URGENCIES).describe("Replacement decision urgency.").optional(),
+      delete_count: deleteCountArgument(z),
     }),
     validation: {
       check: (value) => {
@@ -1448,6 +1533,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_resolve_ask",
+    order: 800,
     example: {
       ask: "01234567-0000-4000-8000-000000000001",
       kind: "retracted",
@@ -1481,6 +1567,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_answer",
+    order: 900,
     example: {
       ask: "01234567-0000-4000-8000-000000000001",
       options: ["Ship"],
@@ -1540,6 +1627,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_resolve_comment",
+    order: 1000,
     example: { comment: "01234567-0000-4000-8000-000000000001" },
     description:
       "Resolve a review comment thread once it has been addressed - typically your own comment " +
@@ -1553,6 +1641,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_reopen_comment",
+    order: 1100,
     example: { comment: "01234567-0000-4000-8000-000000000001" },
     description:
       "Reopen a resolved comment thread, so it reads as open again, as this session's write. Any " +
@@ -1568,6 +1657,7 @@ export const dispatchToolSpecs = [
   ...askFollowerWrites({ FOLLOW_TARGET_RULE, followTargetArguments, followTargetValidation }),
   {
     name: "dispatch_followers",
+    order: 1400,
     example: { comment: "01234567-0000-4000-8000-000000000001" },
     description:
       "Print the sessions that follow a comment thread, with how each follows it, or the sessions subscribed to an issue. It writes nothing. " +
@@ -1594,6 +1684,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_comment",
+    order: 1500,
     example: { issue: "DSP-1", body: "Step 3 never stops retrying when the list is empty." },
     description:
       "Add review feedback to an issue or project document quote, or reply to a question asked with dispatch ask. " +
@@ -1676,6 +1767,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_suggest",
+    order: 1600,
     example: {
       issue: "DSP-1",
       artifact: "spec",
@@ -1716,6 +1808,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_accept_suggestion",
+    order: 1700,
     example: { comment: "01234567-0000-4000-8000-000000000001" },
     description:
       "Accept a suggestion made with dispatch suggest: Dispatch writes its replacement in place " +
@@ -1730,6 +1823,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_reject_suggestion",
+    order: 1800,
     example: { comment: "01234567-0000-4000-8000-000000000001" },
     description:
       "Reject a suggestion made with dispatch suggest: Dispatch takes it out of the document, " +
@@ -1742,6 +1836,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_edit_comment",
+    order: 1900,
     example: {
       comment: "01234567-0000-4000-8000-000000000001",
       body: "Corrected: the retry window is 72 hours, not 24.",
@@ -1766,6 +1861,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_delete_comment",
+    order: 2000,
     example: { comment: "01234567-0000-4000-8000-000000000001" },
     description:
       "Withdraw a comment or a suggestion you wrote, where the text itself should not stand. The " +
@@ -1798,6 +1894,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_message",
+    order: 2100,
     example: { issue: "DSP-1", body: "Implementation started." },
     description:
       "Post a note humans must read now: a reply to a human's message or a deliverable that landed. A to-do only a human can " +
@@ -1842,6 +1939,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_edit_message",
+    order: 2200,
     example: {
       message: "01234567-0000-4000-8000-000000000001",
       body: "Corrected: the export runs at 02:00 UTC, not 02:00 local.",
@@ -1867,6 +1965,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_delete_message",
+    order: 2300,
     example: { message: "01234567-0000-4000-8000-000000000001" },
     description:
       "Withdraw an issue message you wrote, where the text itself should not stand. The author " +
@@ -1890,6 +1989,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_send_to_agent",
+    order: 2400,
     example: {
       session: "01234567-0000-4000-8000-000000000001",
       body: "DSP-1: the rota is nowhere written down. Please write it up.",
@@ -1936,6 +2036,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_doc_edit",
+    order: 2500,
     example: {
       issue: "DSP-1",
       artifact: "spec",
@@ -1956,7 +2057,7 @@ export const dispatchToolSpecs = [
       `${WRITE_REFUSAL_RETRY} ` +
       CHECK_WRITE_RULES +
       PLAN_TASK_WRITE_RULES +
-      "The result carries the document token this edit produced, so a chain of guarded edits passes each result's token as the next edit's precondition with no dispatch doc-read between them. " +
+      "The result carries the document token this edit produced and the delete count it was made at, so a chain of guarded edits passes each result's token as the next edit's precondition and its delete count as that edit's delete_count, with no dispatch doc-read between them. " +
       "A batch that leaves the document exactly as it was mints no version, named or not, and the result says nothing changed and names each operation that did nothing. " +
       "A change a browser removes while the edit is in flight is never reported as applied: EDIT_LOST_TO_CONCURRENT_CHANGE means the write was refused and nothing was written, so re-read the document and decide again, as with a PRECONDITION_FAILED that carries no unguarded_blocks; lost_ops on a successful result names operations whose text the live document no longer has, because the deletion landed after the version was written. " +
       "Several paragraphs, or a list, go in one replace, since with writes the blocks its markdown names; blocks beside a block go in one insert, since two inserts at one anchor come out reversed. The result prints the markdown of each block the edit wrote, so read that rather than the document again. " +
@@ -2045,18 +2146,20 @@ export const dispatchToolSpecs = [
           `Flat tagged edits; an operation takes only the keys below, a misspelled one is refused rather than ignored, and the server validates the fields its op requires. ${WRITE_RECIPIENTS_RULE}`
         ),
       precondition: preconditionArgument(z),
+      delete_count: deleteCountArgument(z),
       summary: z.string().describe("Optional named-version summary.").optional(),
     }),
     validation: documentEditValidation,
   },
   {
     name: "dispatch_doc_read",
+    order: 2600,
     example: { issue: "DSP-1" },
     description:
       "Read a live document or a named document version, or the text of an uploaded file at its latest or named version. " +
       "Do not use it for issue status, asks, or events; " +
       "use dispatch read instead. Supply ref, issue, or project plus artifact; issue plus an omitted artifact reads the primary document. " +
-      "A live read returns its document token for an optional dispatch doc-edit precondition. With blocks it lists the live document's blocks instead of its markdown, in document order: each block's id, type, token, anchored comments and asks, and opening words, then its typed-block attributes, where each non-empty attribute prints on one line; a string list prints as one-line JSON, and any other string holding a quote, a backslash, \"##[\", or a control, format or line-separator character prints as one JSON string. It lists each table row by the index delete_row takes and each cell by its row and the column delete_column takes. Block ids, block tokens and those indexes are what dispatch doc-edit takes. " +
+      "A live read returns its document token for an optional dispatch doc-edit precondition, and on the line under it `Delete count: <n>`, the document's count of deletes, which a write made from this read names as its delete_count (a Dispatch older than the count prints none). With blocks it lists the live document's blocks instead of its markdown, in document order: each block's id, type, token, anchored comments and asks, and opening words, then its typed-block attributes, where each non-empty attribute prints on one line; a string list prints as one-line JSON, and any other string holding a quote, a backslash, \"##[\", or a control, format or line-separator character prints as one JSON string. It lists each table row by the index delete_row takes and each cell by its row and the column delete_column takes. Block ids, block tokens and those indexes are what dispatch doc-edit takes. " +
       "A live read's markdown holds no ask block's state or answer, so it uploads back unchanged; beside its document token it prints one `Answered <block id> by <answerer> at <time>: <answer>` line per answered ask block (with the options chosen) and one `Resolved <block id>` line per resolved ask block, each block id JSON-quoted, read from the server's asks. The approval line's content sha256 names the approved version's stored bytes, which differ from a live read's text where they still hold ask attributes; a version read prints those stored bytes and no Answered or Resolved line. " +
       "After the markdown it prints every open thread anchored on the document in full: an open ask with its id and question and each reply's author, time and text, and a comment thread with its root's id, author, time, quote and text and each reply's author, time and text, in order; a resolved thread, and an ask that is answered or resolved, is not printed. " +
       "A picture (an uploaded PNG, JPEG, GIF or WebP of at most 3,750,000 bytes, 5 MB once base64-encoded) comes back as an image you see, with its name, type, size and version, every time you ask, including one a read already showed this session; " +
@@ -2094,6 +2197,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_spec_form",
+    order: 2700,
     example: { issue: "DSP-1" },
     description:
       "Read the form of a document's texts of The Spec, as an approval request would judge them. " +
@@ -2135,6 +2239,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_request_approval",
+    order: 2800,
     example: { issue: "DSP-1", summary: "A live sync replaces the nightly export." },
     description:
       "Ask a human to approve a document at its current version. Where the spec is large, or changed in a way you cannot check alone, a fresh read-only reader can find its gaps and check its factual claims; a Legion architect uses the readers that its role text names. Opens an approval ask (Approve / " +
@@ -2210,14 +2315,14 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_plan_approve",
+    order: 2900,
     example: { issue: "DSP-1", version: 2 },
     description:
-      "Record the plan review's approval of an issue's plan at the version it reviewed. A plan is " +
-      "approved by that review, never by a person: dispatch request-approval on a plan is refused " +
-      "409 PLAN_APPROVED_BY_REVIEW, so no plan approval ever reaches a human's Inbox. The approval " +
-      "is pinned to the version named, so a later plan version makes it stale and the review runs " +
-      "again. Refused 409 NOT_PLAN_DOCUMENT on any other document, the issue's spec included, and " +
-      "400 INVALID_REVIEW for a version the plan does not have. " +
+      "Record the plan review's approval of one version of an issue's plan. A later version makes " +
+      "the recorded approval stale. In Legion, skill://legion-plan-review says which reviewers to " +
+      "call again. Dispatch refuses dispatch request-approval on a plan with 409 PLAN_APPROVED_BY_REVIEW. " +
+      "No plan approval reaches a person's Inbox. Refused 409 NOT_PLAN_DOCUMENT on any other " +
+      "document, including the issue's spec, and 400 INVALID_REVIEW for a version the plan does not have. " +
       ISSUE_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE),
@@ -2225,13 +2330,97 @@ export const dispatchToolSpecs = [
         .string()
         .describe("Plan document artifact id, slug, or filename; the issue's plan.md by default.")
         .optional(),
-      version: z
-        .number({ int: true, min: 1 })
-        .describe("The plan version the review read and approved."),
+      version: z.number({ int: true, min: 1 }).describe("The plan version the review approved."),
     }),
   },
   {
+    name: "dispatch_parent_approve",
+    order: 3000,
+    example: {
+      issue: "DSP-1",
+      spec_version: 2,
+      verification_version: 3,
+      divides: { "read-title": "dispatch://DSP-2/spec#b-read" },
+      carries: { "read-check": "dispatch://DSP-2/artifact/verification-md#b-read-check" },
+    },
+    description:
+      "Use this command when you lead a parent issue as its architect and a child's spec or test plan is ready for approval.\n" +
+      "Use it only when both issues belong to the same project.\n" +
+      "You can approve requirements that only divide work already approved for the parent.\n" +
+      "You can approve a test plan that keeps the child's last approved checks at least as strong.\n" +
+      "The test plan can add new checks.\n" +
+      "A person must approve work outside the parent's approved scope, removal of approved child work, or a weaker check.\n" +
+      "A person must also approve additions, edits, or removals of term definitions in the child's spec or Verification.\n\n" +
+      "Give the current version of either document or both.\n" +
+      "If a requested document is missing, unreadable, or at a different version, Dispatch approves neither document.\n" +
+      "Dispatch explains that problem unless the other document needs a person's approval.\n" +
+      "If the version has changed, review the current version before you try again.\n" +
+      "When Dispatch accepts your approval, it prints the approved versions.\n\n" +
+      "If a person must approve one of the versions you give, Dispatch records no new approval for either document.\n" +
+      "Dispatch reports the document, its version, and why it needs a person's approval.\n" +
+      "A person must decide if Dispatch cannot tell whether an edited check is still as strong.\n" +
+      "If a person requests changes, Dispatch blocks parent approval until a person approves the document.\n" +
+      "A parent approval leaves any open request for a person's approval unchanged.\n" +
+      "Use dispatch request-approval on the child issue to ask the person to approve that version.\n" +
+      "You can request a person's approval even after the parent approves.",
+    arguments: (z) => ({
+      issue: z.string().describe("The child issue's key, not the parent's."),
+      spec_version: z
+        .number({ int: true, min: 1 })
+        .optional()
+        .describe("The current version number of the child's spec you reviewed."),
+      verification_version: z
+        .number({ int: true, min: 1 })
+        .optional()
+        .describe(
+          "The current version number of the child's test plan, called Verification in Dispatch."
+        ),
+      divides: z
+        .unknown()
+        .optional()
+        .describe(
+          "Give one entry for each requirement added or changed since the child's last approved spec.\n" +
+            "If the child has no approved spec, include every requirement.\n" +
+            "Use the child requirement's block ID as the key.\n" +
+            "Use the link to the approved parent requirement it helps deliver as the value.\n" +
+            "Omit this map if no requirements are new or changed.\n" +
+            "If you give this map, also give the child's spec version."
+        ),
+      carries: z
+        .unknown()
+        .optional()
+        .describe(
+          "Give one entry for each check you reuse from the parent.\n" +
+            "Use the child check's block ID as the key.\n" +
+            "Use the link to the approved parent check as the value.\n" +
+            "A new check needs no map entry.\n" +
+            "Omit this map if you reused no checks from the parent.\n" +
+            "If you give this map, also give the child's test plan version."
+        ),
+    }),
+    validation: {
+      check(value) {
+        const args = value as Readonly<Record<string, unknown>>;
+        const validMap = (links: unknown, version: unknown) =>
+          links === undefined ||
+          (version !== undefined &&
+            links !== null &&
+            typeof links === "object" &&
+            !Array.isArray(links) &&
+            Object.values(links).every((link) => typeof link === "string"));
+        return (
+          (args["spec_version"] !== undefined || args["verification_version"] !== undefined) &&
+          validMap(args["divides"], args["spec_version"]) &&
+          validMap(args["carries"], args["verification_version"])
+        );
+      },
+      message:
+        "Give at least one document version. If you give a JSON map, also give the version of the document it describes.",
+    },
+  },
+  {
     name: "dispatch_review",
+    order: 3100,
     example: { issue: "DSP-1", version: 2, verdict: "approved" },
     description:
       "Approve one version of an issue's document, or request changes on it, as the person your " +
@@ -2283,6 +2472,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_result",
+    order: 3200,
     dryRunHelp:
       "Checks the arguments as the call would and prints them as JSON. A record's dry run then asks Dispatch for the result line the record would print, and prints it; Dispatch records nothing. A retraction's dry run sends nothing.",
     example: {
@@ -2293,8 +2483,9 @@ export const dispatchToolSpecs = [
       negative_control: "Removed the guard and the test failed.",
     },
     description:
-      "Record one result of one check of an issue's Verification document, or retract a result " +
-      "recorded before. A record prints, under `Result line:`, the line Dispatch writes for it, " +
+      "Record one result of one check of an issue's Verification document. You can also carry a " +
+      "pass to a new commit or retract a result. A record prints the line Dispatch writes for it " +
+      "under `Result line:`, " +
       "then where the pull request body names the results: its one `Checks:` line names " +
       "`dispatch results --issue <KEY>` and the head, and the role that owns the body writes it " +
       "at its handoff, in place of a line per result. The result line carries no link to " +
@@ -2341,12 +2532,19 @@ export const dispatchToolSpecs = [
       "of the check's issue, the result is recorded as before only when every linked read " +
       "answers and no linked repository holds the commit: a linked read that does not answer " +
       "is 502 GITHUB_UNREADABLE and nothing is recorded. " +
+      `${RESULT_CARRY_RULE} Both commits must be heads or former heads of the same open or merged pull request of the issue. ` +
+      "Otherwise Dispatch refuses with 409 CARRY_SOURCE_NOT_IN_PULL_REQUEST. A pass must still " +
+      "stand at the earlier commit for the current check revision. Otherwise Dispatch refuses " +
+      "with 409 CARRY_SOURCE_HAS_NO_PASS. Dispatch refuses live checks with 409 CHECK_CANNOT_BE_CARRIED. " +
+      "Dispatch does not compare the commits. It records the earlier commit, copies the run, " +
+      "surface and negative control, and records why the pass still holds. " +
       "The result is recorded against the check's own issue, so a child's run of a parent's " +
       "check appears under that check. A closed issue takes a result only for a check whose " +
       "when is after_merge or default_branch, the production check after the merge. It refuses " +
       "every other record with 409 ISSUE_CLOSED. " +
-      "A pass of a before_merge check requires a negative_control that breaks the behaviour proved: " +
-      "remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient. " +
+      "A new pass of a before_merge check that does not use --carried-from requires a negative_control " +
+      "that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. " +
+      "Merely wrong, empty or missing input is insufficient. " +
       "For that pass, an absent, empty or whitespace-only negative_control is 400 NEGATIVE_CONTROL_REQUIRED, " +
       "which names the field and the check. A pass of an after_merge or default_branch check and any fail may omit it. " +
       "A check a document version rewords while the result is being written is 409 " +
@@ -2419,7 +2617,13 @@ export const dispatchToolSpecs = [
         .optional(),
       commit: z
         .string()
-        .describe(`The commit the check ran at: ${COMMIT_ID_RULE_WORDS}.`)
+        .describe(`The commit to record the result at: ${COMMIT_ID_RULE_WORDS}.`)
+        .optional(),
+      carried_from: z
+        .string()
+        .describe(
+          `The earlier pull request head where the pass still stands: ${COMMIT_ID_RULE_WORDS}. Use reason to say why the pass holds at commit.`
+        )
         .optional(),
       surface: z.string().describe("Where a person reaches the change.").optional(),
       run: z.string().describe("The command that proved it.").optional(),
@@ -2427,7 +2631,7 @@ export const dispatchToolSpecs = [
       negative_control: z
         .string()
         .describe(
-          "How you broke the behaviour proved: remove its rule or property, or give an input the rule must refuse. Merely wrong, empty or missing input is insufficient. Required for a pass on a before_merge check."
+          "How you broke the behaviour proved: remove its rule or property, or give an input the rule must refuse. Merely wrong, empty or missing input is insufficient. Required for a pass on a before_merge check unless it uses carried_from."
         )
         .optional(),
       failed: z
@@ -2456,7 +2660,9 @@ export const dispatchToolSpecs = [
         .optional(),
       reason: z
         .string()
-        .describe("Why the retracted result is wrong. It goes with retract and with nothing else.")
+        .describe(
+          `Why the pass still holds with carried_from, or why the result is wrong with retract. For a carry: ${RESULT_CARRY_REASON}`
+        )
         .optional(),
     }),
     validation: {
@@ -2467,6 +2673,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_deploy",
+    order: 3300,
     example: {
       repo: "acme/widgets",
       program: "worker",
@@ -2497,6 +2704,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_deploys",
+    order: 3400,
     example: { repo: "acme/widgets" },
     description:
       "Read the current deploy of each program in a repository, in program order, with its commit, deployment time, source and URL. --json prints the complete wire answer, including the writer and a known workflow attempt or null for an unknown attempt.",
@@ -2512,6 +2720,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_merge_bot_shadow",
+    order: 3500,
     example: { repo: "cybermonklabs/legion", day: "2026-12-07" },
     description:
       "Print the merge bot's print-only day of a repository beside GitHub's merge-group runs " +
@@ -2545,6 +2754,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_merge_bot_staging",
+    order: 3600,
     example: { repo: "acme/widgets", day: "2026-12-07" },
     description:
       "Read the merge bot's stagings started on one UTC day, oldest first. Each staging shows " +
@@ -2567,6 +2777,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_results",
+    order: 3700,
     example: { issue: "DSP-1" },
     description:
       "Print each check of an issue's Verification document with every result recorded against " +
@@ -2769,6 +2980,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_artifact",
+    order: 3800,
     example: { issue: "DSP-1", name: "design.md", content: "# Design\n" },
     dryRunHelp: `Before it asks Dispatch anything, and with Dispatch off too, it refuses with exit 1 a text past ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB, or holding a NUL character or a byte that is not UTF-8, whether it is read from --content-file, from stdin (--content-file -) or from a --path file Dispatch stores as a Markdown document, ${ARTIFACT_DOCUMENT_BYTES_ORDER} It refuses such a text once the flags are read, before it checks the arguments as the call would and before anything that needs Dispatch, as the call does. A --path file is such a Markdown file when the upload's name has the extension .md or .markdown, whatever the path, or has no extension and the path, as the command resolves it, ends in .md or .markdown. A name's trailing extensions of the digits 0 to 9 alone do not count (the name plan.md.1 reads as .md); a path counts only when it ends in .md or .markdown (the path plan.md.1 does not). For inline text, text from --content-file, or text from stdin, the dry run asks Dispatch how it would store the text (POST /api/v1/markdown/round-trip). If the upload would refuse that text for the text alone, for example because Dispatch would store it under another spelling, because it makes more elements than one write may, or because it holds markdown the parser refuses, the dry run reports the same refusal and exit code. ${ARTIFACT_ATTRIBUTE_SPELLING_RULE} For a Markdown file passed with --path, the dry run sends Dispatch the file's bytes (POST /api/v1/markdown/file-round-trip). The upload makes the same request before sending the file. If Dispatch refuses the file, the dry run reports the same refusal and exit code as the upload. The dry run does not refuse a --path file just because Dispatch would change its Markdown. Without force it also refuses what Dispatch refuses only of a new document, such as an ask block that breaks its content rule, a block id written twice, a check proved by CI that breaks its rules, or a rendering past the bytes one document holds; with force (--force), which may replace a document Dispatch judges by looser rules, it asks for none of those and checks the spelling Dispatch answers as for any text, so it passes with no warning a text the call can then refuse for one of those: under a name the owner does not hold, because the call uploads a new document; under a name the owner holds, because a replacement holds those rules for the blocks it adds or changes, and refuses a rendering that grows past the bytes one document holds over the version it replaces. It does not read whether the owner holds the name, which the call reads only after it checks the text: a text this check refuses is refused alike under a held name, and a text it passes the call without force still refuses under a held name, though the dry run passes it. Otherwise it prints the arguments as JSON. It stores nothing. For any other text but an empty one given inline, read from --content-file or from stdin, which it asks Dispatch nothing about and passes with no warning, when Dispatch cannot answer, or cannot check the text or the file, it says so on stderr and passes.`,
     description:
@@ -2807,6 +3019,7 @@ export const dispatchToolSpecs = [
         )
         .optional(),
       precondition: uploadPreconditionArgument(z),
+      delete_count: deleteCountArgument(z),
       summary: z.string().describe("Optional version summary.").optional(),
     }),
     validation: {
@@ -2817,6 +3030,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_artifact_delete",
+    order: 3900,
     example: { issue: "DSP-1", artifact: "design.md" },
     description:
       "Remove a document of an open issue that is still untouched: made by typing a title and never written in. " +
@@ -2827,6 +3041,9 @@ export const dispatchToolSpecs = [
       "so are the issue's spec, a document that plays a role, such as the issue's plan.md, and a file or an image. " +
       "A project's document is refused 400 ARTIFACT_PROJECT_DOCUMENT, and a closed issue's document 409 ISSUE_CLOSED. " +
       "A document a database already holds marked deleted stays as it is, and the command prints that it was already deleted and that this Dispatch does not restore documents yet. " +
+      "A delete stopped at the 5 s bound of one server transaction before its commit, behind another writer, is refused 503 TRANSACTION_TIMEOUT and deletes nothing; " +
+      "one whose bound ends while its commit runs is refused 503 TRANSACTION_OUTCOME_UNKNOWN and may have deleted the document: read the document to see. " +
+      "Sending the delete again after either is safe: a second delete changes nothing. " +
       OWNER_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
@@ -2842,6 +3059,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_artifact_restore",
+    order: 4000,
     example: { issue: "DSP-1", artifact: "design.md" },
     description:
       "Restore a deleted document of an issue or of a project. This Dispatch does not restore documents yet: " +
@@ -2859,6 +3077,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_artifact_rename",
+    order: 4100,
     example: { issue: "DSP-1", artifact: "plan.md", name: "Rollout plan.md" },
     description:
       "Correct the name of an issue's or a project's document, the title a reader sees, and " +
@@ -2887,6 +3106,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_read",
+    order: 4200,
     example: { issue: "DSP-1" },
     description:
       "Read an issue or document summary, targeted ask, or targeted comment reply chain, or the conversation " +
@@ -2930,6 +3150,8 @@ export const dispatchToolSpecs = [
       "and 10 MiB of them per read, each a PNG, JPEG, GIF or WebP of at most 3,750,000 bytes (5 MB of base64); a `Pictures:` section names each " +
       "one shown, in order, and the rest by reference, for dispatch doc-read. A picture this session was already shown is named, not sent again " +
       "(every request carries the session's history, and the provider refuses one over 32 MB); dispatch doc-read shows it again. " +
+      "--view plan, with issue alone, reads every page of the issue's Plan in place of the issue: one line for each plan task, its issue, block and words, " +
+      "after the tasks it needs, and one line for each issue's start and done positions. " +
       OWNER_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
@@ -2981,6 +3203,12 @@ export const dispatchToolSpecs = [
             "actor and time and no body. Name it with ref alone."
         )
         .optional(),
+      view: z
+        .enum(READ_VIEWS)
+        .describe(
+          "plan: read the Plan of the issue and of every issue under it in place of the issue: each plan task once, with its issue, in an order where a task follows the tasks it needs; each issue's start and done positions; the tasks of a cycle together and named as a cycle; and unscheduled tasks without a position. Name it with issue alone."
+        )
+        .optional(),
       as_of: asOfArgument(
         z,
         "It leaves out the parts that keep no history: the reference graph (the node line, Referenced by and Links), an issue's References and Coverage, and whether a session runs. It reads a block from its document, ask, comment or message at that time."
@@ -2990,6 +3218,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_search",
+    order: 4300,
     example: { query: "astrolabe" },
     description:
       "Search every issue, document, comment, ask, and message for a keyword or phrase and get deep links. " +
@@ -3002,6 +3231,10 @@ export const dispatchToolSpecs = [
       `and says so on a line of its own: "${SEARCH_BROADENED_NOTICE}" With that line, its hits are no proof that an item holds the phrase or lacks the word. ` +
       "Keyword matches and meaning matches are fused by rank into one list across every kind, " +
       "and an issue key searched alone lists that issue first. " +
+      "A live search lists an issue directly above the highest-ranked of its own documents that match, " +
+      "unless it already ranks higher, and, where the server turns that on, adds an issue that does not itself match there, unless the query " +
+      "writes a quoted phrase, an excluded word or OR; where one or more of those documents are on the page, " +
+      "the issue shows the matched passage of the highest-ranked of them on the page instead of its title. " +
       "An ask hit says whether it is answered: an answered one shows the latest answer, who gave it, " +
       "when, the options chosen and its text; a closed one says it was closed with no answer, or " +
       "shows the last answer it had. " +
@@ -3064,6 +3297,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_related",
+    order: 4400,
     example: { project: "CORE", title: "Retry failed webhook deliveries" },
     description:
       "Run the related-item check that dispatch issue, dispatch ask and a new ask block in " +
@@ -3112,6 +3346,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_config",
+    order: 4500,
     example: { action: "get", setting: "legion-daemon", project: "CORE" },
     description:
       "Read or change Dispatch settings. Use dispatch config list, get, set or unset. " +
@@ -3146,6 +3381,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_next_issue",
+    order: 4600,
     example: { project: "CORE" },
     description:
       "List the project's todo issues in Dispatch's delivery-rank order, with the next issue first. " +
@@ -3163,6 +3399,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_delivery_rank",
+    order: 4700,
     example: { body: { issues: ["CORE-1", "OPS-2"] } },
     description:
       "Read delivery rank from one snapshot and print the complete answer as JSON. " +
@@ -3241,6 +3478,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_issues",
+    order: 4800,
     example: { project: "PROJ", limit: 250, offset: 250 },
     description:
       "List a project's issues for a roadmap or backlog pass, or, with no project, every project's issues in the one board order (rank, then creation time, then key), each line naming its project. Each issue carries " +
@@ -3332,6 +3570,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_project",
+    order: 4900,
     example: { key: "CORE", name: "Core" },
     description:
       "Create a Dispatch project from a key and a name, so issues and project documents can be filed under it. " +
@@ -3368,6 +3607,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_projects",
+    order: 5000,
     example: {},
     description:
       "List every Dispatch project, one per line: its key, then its name, then `proven sessions on` " +
@@ -3379,6 +3619,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_priorities",
+    order: 5100,
     example: {},
     description:
       "List every live priority the deployment is working towards, in rank order, with the work " +
@@ -3406,6 +3647,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_architecture_sync",
+    order: 5200,
     example: { project: "CORE", repo: "acme/infra" },
     description:
       "Import a project's architecture model from its source repositories now, instead of waiting " +
@@ -3441,6 +3683,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_architecture_source",
+    order: 5300,
     example: { action: "list", project: "CORE" },
     description:
       "List a project's architecture sources, repositories whose .dispatch/architecture/ files " +
@@ -3455,6 +3698,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_spec_source",
+    order: 5400,
     example: { action: "list", project: "CORE" },
     description:
       "List the repositories whose approved spec a project holds. Use dispatch config set or " +
@@ -3467,6 +3711,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_open_asks",
+    order: 5500,
     example: {},
     description:
       "List active unanswered asks, oldest first, with age and whose reply is needed. Omit project to " +
@@ -3489,6 +3734,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_answers",
+    order: 5600,
     example: {},
     description:
       "List every answer and comment a person wrote to this session in the last 72 hours, newest first, each in full: " +
@@ -3509,6 +3755,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_whoami",
+    order: 5700,
     example: {},
     description:
       "Who Dispatch takes this session for: {session, owner, service, project, project_scope, scopes}. session is the session Dispatch records your writes as. It is the session your credential proved, and the tool says so when that is not the session you run in. owner is the lowercase email of the person you act for, and is the first choice of assignee for issues you create. owner is null under the shared token and under a broker token that names a service and no person. With a null owner, an issue you create with no assignee named falls back to the same-project parent's assignee, then the project's default. An ask reaches its explicit recipient, else the issue's assignee, else the project's default. service is the subject of the verified service-account token that authenticated you, or the service a broker token naming no person names: a job's identity as its job entry lists it, the Kubernetes account an exchange entry lists, or the fleet of a machine nobody has signed in on; else null. project_scope is a broker token's project scope, and null for every other credential. A job's broker token has the project scope named or public, holds no OAuth scope and writes as its service: a route that needs an OAuth scope refuses it with 403 OAUTH_SCOPE_REQUIRED before Dispatch's project check runs. named names one project, and that check judges its writes as it judges a person's named token's for the same project: it refuses a write that belongs to the deployment, such as a project create, with 403 PROJECT_SCOPE_DEPLOYMENT. public names no one project, so it may write wherever a token that names no project may. An exchange entry's broker token that names its account has the project scope named and no project, and writes as that account wherever a token that names no project may. A machine's broker token that names a service has the project scope person; it may read and is refused every write with SIGN_IN_REQUIRED, which names the command a person signs in on that machine with. project is the project your credential's token names, or null when it names none. A token that names a project also writes other projects' objects, as a credential that names none does. The one exception is a private project that the token does not name. scopes is the OAuth scopes your credential holds, such as those a Dispatch sign-in's person approved, and [] for none; the tool's text names them, and scopes is null where Dispatch names none.",
@@ -3517,6 +3764,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_limits",
+    order: 5800,
     example: {},
     description:
       "Print the server's limits for write bodies, ask wording and options, requests, documents, and handoffs. " +
@@ -3527,6 +3775,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_api",
+    order: 5900,
     example: { path: "/api/v1/issues/DSP-1/events?limit=200" },
     description:
       "Send one request of a route of Dispatch's HTTP API under /api/v1, with this session's own credential, and print the answer's body: Dispatch's JSON, indented, for jq to read; any other body of a 2xx, such as a file version's bytes or a document version's Markdown, as it came. It sends a GET of path unless method names another: path is a route beginning /api/v1, with its query after ?; dispatch api --path /api/v1 lists every route. The one route outside /api/v1 it sends is POST /api/v2/session-moves, with no query, which reserves a session move. With method it sends POST, PUT, PATCH or DELETE instead, and body, when given, as the request's JSON body (Content-Type: application/json), read from a file with --body-file <file> or from stdin with --body-file -; a body goes only with a method. A write that a named dispatch command makes goes through that command (dispatch --help lists them), or, for an issue comment POST that carries an Idempotency-Key, through dispatch proxy: dispatch api is for a route no command sends. When Dispatch answers 429 OVERLOADED or 429 EDIT_QUEUE_FULL, which it sends before anything ran, or answers a GET 503 DATABASE_BUSY or 503 REQUEST_TIMEOUT, it waits the Retry-After the answer names and sends the same request again, at most three sends for these answers, with no wait that ends past the command's deadline. It sends the request once more after Dispatch answers that the token it presented is not live (Dispatch then authenticated nothing, so nothing ran). It follows no redirect and sends no Idempotency-Key. A write sent with method may or may not have taken effect when it failed in transport after it went out, its answer's body broke off after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx: the command exits 1 saying so, and you read what the write would have changed before you send it again. On a 2xx answer it exits 0 and prints Dispatch's JSON as above, and any other body unchanged, with nothing added: an answer with Content-Disposition: attachment (a file version, a ?download=true read) is stored content, printed byte for byte whatever its type, JSON included. When Dispatch answers a GET as of a past time, under a token that carries one or with as_of in path, the command writes to standard error the Left out at <time>: line that every read at a past time prints, naming each field the answer left out, so standard output stays the answer alone. A 2xx whose body holds a credential the command presented (its token or its request's DPoP proof) is not printed: it exits 1 with CREDENTIAL_ECHOED, naming the status and saying a write may have been made. Any other answer exits 1 with its code: when Dispatch refuses the request, the command prints Dispatch's error with its code and, where Dispatch gives one, its hint, but a GET refused with 503 SEARCH_BUSY or 503 SEARCH_TIMEOUT prints the advice dispatch search prints in place of Dispatch's own; an answer that is neither a 2xx nor Dispatch's JSON, such as a proxy's page, is named by its status. A usage error, such as a path outside /api/v1 or a body with no method, exits 2. Where no host runs the command, as in a GitHub Actions job, it reads Dispatch from the environment alone, and a broker trade names the session of DISPATCH_SESSION_ID, else of AGENT_SECRETS_SESSION. Under Claude Code, a JSON answer longer than the output limit is written to a file the output names; a body printed as it came is written whole.",
@@ -3558,6 +3807,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_handoff_write",
+    order: 6000,
     example: {
       issue: "DSP-1",
       phase: "implement",
@@ -3590,6 +3840,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_handoff_read",
+    order: 6100,
     example: { issue: "DSP-1", phase: "implement" },
     description:
       "Read the newest handoff recorded for one phase of an issue, or the version you name: one " +
@@ -3611,6 +3862,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_steps",
+    order: 6200,
     example: { issue: "DSP-1" },
     description:
       "Print each task of an issue's plan and each step that ran on the issue, as the Legion " +
@@ -3656,6 +3908,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_plans",
+    order: 6300,
     example: { project: "INFRA" },
     description:
       "Print finished issues of a project, newest close first, with the plan Legion ran each " +
@@ -3706,6 +3959,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_inbox",
+    order: 6400,
     example: {},
     description:
       "List what the Inbox of the person you act for shows, read with your own credential. " +
@@ -3739,6 +3993,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_lens",
+    order: 6500,
     example: {
       issue: "DSP-1",
       on: "dispatch://DSP-1/spec",
@@ -3780,6 +4035,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_finding",
+    order: 6600,
     example: {
       issue: "DSP-1",
       lens: "dispatch://lens/01234567-0000-4000-8000-000000000001",
@@ -3808,6 +4064,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_risk",
+    order: 6700,
     example: {
       issue: "DSP-1",
       lens: "dispatch://lens/01234567-0000-4000-8000-000000000001",
@@ -3849,6 +4106,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_constraint",
+    order: 6800,
     example: {
       issue: "DSP-1",
       standard: "RFC 9110",
@@ -3885,6 +4143,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_constraints",
+    order: 6900,
     example: { issue: "DSP-1" },
     description:
       "List the constraints under an issue that you may see, in the order they were written: " +
@@ -3900,6 +4159,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_pointer",
+    order: 7000,
     example: {
       issue: "DSP-1",
       node: "dispatch://lens/01234567-0000-4000-8000-000000000001",
@@ -3958,6 +4218,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_lenses",
+    order: 7100,
     example: { on: "dispatch://DSP-1/spec" },
     description:
       "Read the lenses invoked on one node, in the order they were invoked, and each chain of " +
@@ -3987,6 +4248,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_state",
+    order: 7200,
     example: {
       issue: "DSP-1",
       node: "dispatch://DSP-1/spec#b-r-cache",
@@ -4032,6 +4294,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_settle",
+    order: 7300,
     example: { issue: "DSP-1", node: "dispatch://DSP-1/spec#b-r-cache" },
     description:
       "Settle one proposed node of an issue: its state becomes settled, written by you. A " +
@@ -4056,6 +4319,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_proposed",
+    order: 7400,
     example: { issue: "DSP-1" },
     description:
       "List the nodes of an issue whose state is proposed and that you may see: the questions " +
@@ -4069,6 +4333,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_premortem_convert",
+    order: 7500,
     example: {
       issue: "DSP-1",
       artifact: "premortem-md",
@@ -4141,4 +4406,4 @@ export const dispatchToolSpecs = [
     }),
     strict: true,
   },
-] as const satisfies readonly DispatchToolSpec[];
+] as const satisfies readonly DispatchToolSpec[]);

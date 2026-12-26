@@ -151,6 +151,7 @@ go_test(
         "-test.skip",
         PREPUSH_STEP_HARNESS,
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/leakguard/leakguard_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/daemon:files_docker_all",  # keep
         "//packages/daemon/cmd/legion:testdata/gh-help/api.txt",  # keep
@@ -215,6 +216,7 @@ go_test_part(
         "-test.skip",
         anchored(PREPUSH_SESSION_TESTS + PREPUSH_BOUND_TESTS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/leakguard/leakguard_prepush_step_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/daemon:files_docker_all",
         "//packages/daemon/cmd/legion:legion_prepush_fixture",
@@ -259,6 +261,7 @@ go_test_part(
     args = [
         "-test.run",
         anchored(PREPUSH_BOUND_TESTS),
+        "-test.parallel=18",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/daemon:files_docker_all",

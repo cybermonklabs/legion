@@ -20,9 +20,6 @@ const (
 	subjectTokenTypeHeader = "X-Subject-Token-Type"
 )
 
-// MachineIdentity is the box's own identity at the secrets broker: a subject token and the
-// subject_token_type it is presented under. envoy's cipherclient.Source, which
-// cipherclient.MachineIdentity answers, is one.
 type MachineIdentity interface {
 	Token(ctx context.Context) (token, tokenType string, err error)
 }
@@ -38,31 +35,11 @@ type paneReleaseBody struct {
 	Generation int64  `json:"generation"`
 }
 
-// PaneSessionRow is a pane registration as the broker stored it: Machine, the registrar the broker
-// read from the machine identity the write presented, which keys the row and which the pane names
-// in its trades (the tmux runtime tells it as AGENT_SECRETS_PANE_REGISTRAR), and ExpiresAt, when the
-// broker stops honouring the registration unless it is written again.
 type PaneSessionRow struct {
 	Machine   string
 	ExpiresAt time.Time
 }
 
-// RegisterPaneSession is POST /v1/oauth/exchange/pane-sessions: it records at the broker that a
-// pane proving the key thumbprint names may trade under session for the box's machine, at the
-// launch generation generation, and answers the row as stored (PaneSessionRow). It sends nothing
-// for an empty thumbprint — a registration with none would leave the session to every process of
-// the box — and answers a *MissingThumbprintError, permanent; nor with no machine identity, or one
-// that cannot be read.
-//
-// The broker answers the row as it stands after the write. An answer for another session or another
-// key is an *AnswerMismatchError, and one at a later generation a *SupersededError (a later launch's
-// row, which the broker kept): each permanent. An answer naming no machine or no expiry is an error
-// too. Any other answer than 200 is an *APIError carrying the broker's code: a registrar the broker
-// does not list yet (PANE_REGISTRAR_NOT_LISTED) is no permanent refusal (APIError.Permanent). A
-// transport failure is a plain error. None repeats a token. A 503 with a Retry-After is such an
-// *APIError, never permanent, and no registration goes to the broker before its wait has passed (a
-// call that arrives first waits for it inside ctx where ctx's deadline leaves room, and otherwise
-// answers the outage at once, sending nothing: awaitRoute).
 func (c *Client) RegisterPaneSession(ctx context.Context, session, thumbprint string, generation int64) (PaneSessionRow, error) {
 	if thumbprint == "" {
 		return PaneSessionRow{}, &MissingThumbprintError{Session: session}
@@ -106,16 +83,6 @@ func (c *Client) RegisterPaneSession(ctx context.Context, session, thumbprint st
 	return PaneSessionRow{Machine: answer.Machine, ExpiresAt: answer.ExpiresAt}, nil
 }
 
-// ReleasePaneSession is POST /v1/oauth/exchange/pane-sessions/release: it tells the broker that the
-// registration of session written at generation ends, so from the release's commit on the broker
-// refuses every trade it admitted; a registration a later launch wrote stays. It is sent under the
-// box's machine identity as RegisterPaneSession is, and nothing is sent with no identity, or one that
-// cannot be read. It answers nil only for a 200 naming session and a count of the rows it released,
-// 0 or 1: either way nothing of this launch's registration is live after it. A 200 of any other
-// shape is an answer it cannot read and an error. Any other answer is an *APIError carrying the
-// broker's code (a 404 or a 405 is a broker with no such route, RouteUnserved), and a transport
-// failure is a plain error; none releases anything, and a repeat of the call after any of them is
-// safe. A 503 with a Retry-After closes the route as it does the registration's (awaitRoute).
 func (c *Client) ReleasePaneSession(ctx context.Context, session string, generation int64) error {
 	present, err := c.machineBearer(ctx)
 	if err != nil {
@@ -158,10 +125,6 @@ func (c *Client) machineBearer(ctx context.Context) (func(*http.Request), error)
 	}, nil
 }
 
-// NewPaneKey is a fresh key of a tmux pane's own: the PKCS#8 P-256 PEM `agent-secrets keygen` writes
-// as a key directory's key.pem, which the pane's `dispatch` proves its trades with, and the RFC 7638
-// thumbprint of its public half, which the pane's registration binds (RegisterPaneSession). The
-// caller writes the key into the pane's key directory and keeps no copy.
 func NewPaneKey() (keyPEM []byte, thumb string, err error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

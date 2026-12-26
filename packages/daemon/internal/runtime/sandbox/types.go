@@ -62,6 +62,7 @@ type Virtual struct {
 	DiskSize             resource.Quantity
 	LazyListing          bool
 	GitCache             string
+	WarmPool             map[string]int
 }
 
 func (c SandboxConfig) VirtualWorkspace(issue, repo string) bool {
@@ -155,6 +156,7 @@ type Options struct {
 	CaptureSessionEvidence                   bool
 	Agent                                    []string
 	Setup                                    []string
+	Plugins                                  *runtime.PluginInstall
 	TestPostgres                             bool
 	TestPostgresDisk                         *resource.Quantity
 	MemoryGuard                              *shimwire.LauncherMemoryGuard

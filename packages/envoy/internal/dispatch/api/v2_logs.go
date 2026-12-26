@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 var (
@@ -65,12 +66,13 @@ const maxEventIDs = 50
 
 type referencesV2Query struct {
 	pageQuery
-	To     string    `query:"to"`
-	From   string    `query:"from"`
-	Kind   []string  `query:"kind,comma"`
-	After  *string   `query:"after"`
-	Before *string   `query:"before"`
-	Sort   querySort `query:"sort" enum:"created_at,source_seq" default:"-created_at"`
+	To             string    `query:"to"`
+	From           string    `query:"from"`
+	Kind           []string  `query:"kind,comma"`
+	DependencyKind string    `query:"dependency_kind" enum:"build,runtime"`
+	After          *string   `query:"after"`
+	Before         *string   `query:"before"`
+	Sort           querySort `query:"sort" enum:"created_at,source_seq" default:"-created_at"`
 }
 
 type referencesV2 struct {
@@ -234,7 +236,7 @@ func ownerEventsReadOf(r *http.Request, query ownerEventsV2Query, last int64) (o
 	}, nil
 }
 
-func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner owner, read ownerEventsRead) (page[model.Event], error) {
+func ownerEventsPage(ctx context.Context, owner owner, read ownerEventsRead) (page, where string, pageArguments, whereArguments []any, err error) {
 	var arguments []any
 	argument := func(value any) string {
 		arguments = append(arguments, value)
@@ -247,7 +249,7 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 	case owner.ArtifactID != nil:
 		conditions = append(conditions, "e.artifact_id = "+argument(*owner.ArtifactID))
 	default:
-		return page[model.Event]{}, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
+		return "", "", nil, nil, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
 	if read.after != nil {
 		conditions = append(conditions, "e.seq > "+argument(*read.after))
@@ -258,18 +260,28 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 	if len(read.ids) > 0 {
 		conditions = append(conditions, "e.id = any("+argument(read.ids)+")")
 	}
-	where := strings.Join(conditions, " and ")
+	where = ` where ` + strings.Join(conditions, " and ")
 	if owner.IssueKey != nil {
 		visible, bound := childEventVisibility(ctx, arguments)
 		where, arguments = where+visible, bound
 	}
+	whereArguments = arguments[:len(arguments):len(arguments)]
+	page = where + ` order by e.seq ` + sqlDirection(read.sort) +
+		` limit ` + argument(read.page.Limit) + ` offset ` + argument(read.page.Offset)
+	return page, where, arguments, whereArguments, nil
+}
+
+func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner owner, read ownerEventsRead) (page[model.Event], error) {
+	selection, where, arguments, counted, err := ownerEventsPage(ctx, owner, read)
+	if err != nil {
+		return page[model.Event]{}, err
+	}
 	var total int
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select count(*) from events e where `+where, arguments...).Scan(&total); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(ctx, `select count(*) from events e`+where, counted...).Scan(&total); err != nil {
 		return page[model.Event]{}, fmt.Errorf("count the owner's events: %w", err)
 	}
-	statement := eventSelect + ` where ` + where + ` order by e.seq ` + sqlDirection(read.sort) +
-		` limit ` + argument(read.page.Limit) + ` offset ` + argument(read.page.Offset)
-	events, err := s.readEventRows(ctx, who, statement, arguments...)
+	arguments = append(arguments, refs.VisibilityArg(who))
+	events, err := s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+selection, arguments...)
 	if err != nil {
 		return page[model.Event]{}, err
 	}
@@ -278,7 +290,7 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 
 const eventFeedV2Route = http.MethodGet + " /api/v2/issues/{key}/events"
 
-func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEventsRead, sight string, trees bool) string {
+func (s *server) eventFeedV2ETag(who model.Actor, basis eventFeedBasis, read ownerEventsRead, sight string, trees bool) string {
 	position := func(value *int64) string {
 		if value == nil {
 			return "none"
@@ -287,43 +299,57 @@ func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEve
 	}
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\ncreated=%d\nlast_seq=%d\nafter=%s\nbefore=%s\ndescending=%t\nlimit=%d\noffset=%d\n",
-		createdAt.UnixMicro(), lastSeq, position(read.after), position(read.before), read.sort.Descending, read.page.Limit, read.page.Offset)
+		basis.createdAt.UnixMicro(), basis.lastSeq, position(read.after), position(read.before), read.sort.Descending, read.page.Limit, read.page.Offset)
 	if sight != "" {
 		_, _ = fmt.Fprintf(hash, "sight=%s\n", sight)
 	}
 	for _, id := range read.ids {
 		_, _ = fmt.Fprintf(hash, "id=%d\n", id)
 	}
+	writeReaderScopes(hash, who, basis.scopes)
 	return s.listETag(hash, trees)
 }
 
 func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, ok := s.actingReader(w, r)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
-	lastSeq, createdAt, held, err := s.issueEventSequence(r.Context(), key)
+	query := v2Query[ownerEventsV2Query](r)
+	selection, arguments := "", []any{key}
+	if chosen, err := ownerEventsReadOf(r, query, maxIntegerColumn); err == nil {
+		if selection, _, arguments, _, err = ownerEventsPage(r.Context(), issueOwner(key), chosen); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	basis, err := s.issueEventBasis(r.Context(), selection, arguments)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if !held {
+	if !basis.held {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
 		return
 	}
-	read, err := ownerEventsReadOf(r, v2Query[ownerEventsV2Query](r), int64(lastSeq))
+	read, err := ownerEventsReadOf(r, query, int64(basis.lastSeq))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	kept := listAnswerKeyFor(r, eventFeedV2Route, key, "")
-	kept.etag = s.eventFeedV2ETag(lastSeq, createdAt, read, kept.sight, trees)
-	if answerNotModified(w, r, kept.etag) {
-		return
-	}
-	if s.listAnswers.answer(w, kept) {
-		return
+	_, limited := restrictedPersonViewer(r.Context())
+	var kept listAnswerKey
+	if !limited {
+		kept = listAnswerKeyFor(r, eventFeedV2Route, key, "")
+		kept.etag = s.eventFeedV2ETag(who, basis, read, kept.sight, trees)
+		if answerNotModified(w, r, kept.etag) {
+			return
+		}
+		if s.listAnswers.answer(w, kept) {
+			return
+		}
 	}
 	events, err := s.readOwnerEventsV2(r.Context(), s.requestReader(r), issueOwner(key), read)
 	if err != nil {
@@ -333,7 +359,12 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), trees)
 	attachEventTrees(events.Items, reader)
 	reader.resolve()
-	encoded, err := encodeListAnswer(events)
+	if limited {
+		w.Header().Set("Cache-Control", "private, no-store")
+		WriteJSON(w, http.StatusOK, scopedEventPage(events))
+		return
+	}
+	encoded, err := encodeListAnswer(scopedEventPage(events))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -372,7 +403,10 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	attachEventTrees(events.Items, reader)
 	reader.resolve()
-	WriteJSON(w, http.StatusOK, events)
+	if _, limited := restrictedPersonViewer(r.Context()); limited {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
+	WriteJSON(w, http.StatusOK, scopedEventPage(events))
 }
 
 func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
@@ -392,7 +426,7 @@ func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	edgeQuery.Since = positions.after
+	edgeQuery.Since, edgeQuery.DependencyKind = positions.after, query.DependencyKind
 	answer, ok := s.readReferences(w, r, actor, edgeQuery, ref, unknownKinds, human, false)
 	if !ok {
 		return

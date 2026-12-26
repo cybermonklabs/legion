@@ -77,7 +77,7 @@ func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheResultFormsQu
 	}
 	assertRef(t, database, "artifact", notes, "result", resultFormsResult, refsGrammarWritten)
 
-	wait := service.refsFormsTick(ctx, newFormsDrains())
+	wait := service.refsFormsTick(ctx, newFormsDuty())
 
 	if wait != BlockIndexReconcileInterval {
 		t.Fatalf("the tick asks to wait %v, want the interval %v: no queue was full", wait, BlockIndexReconcileInterval)
@@ -94,6 +94,8 @@ func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheResultFormsQu
 		"refs_decisions_forms_owed":      decisionsFormsOwedRows(t, database),
 		"refs_store_forms_owed":          storeFormsOwedRows(t, database),
 		"refs_result_forms_owed":         resultFormsOwedRows(t, database),
+		"refs_one_source_owed":           oneSourceOwedRows(t, database),
+		"refs_one_source_seed_owed":      oneSourceSeedOwedRows(t, database),
 		"refs_decisions_forms_seed_owed": decisionsFormsSeedOwedRows(t, database),
 	} {
 		if len(owed) != 0 {

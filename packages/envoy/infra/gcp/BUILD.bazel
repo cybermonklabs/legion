@@ -16,6 +16,7 @@ go_library(
         "dispatch.go",
         "dispatch_broker.go",
         "dispatch_cloud.go",
+        "dispatch_connection_budget.go",
         "dispatch_credentials.go",
         "dispatch_event_store.go",
         "dispatch_frontdoor.go",
@@ -121,6 +122,7 @@ go_test(
         "dispatch_admission_test.go",
         "dispatch_broker_test.go",
         "dispatch_cluster_only_test.go",
+        "dispatch_connection_budget_test.go",
         "dispatch_connections_test.go",
         "dispatch_construct_test.go",
         "dispatch_conversation_frame_origins_test.go",
@@ -179,6 +181,7 @@ go_test(
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
+        "//packages/envoy/infra:docs/gcp-dispatch-inputs.md",  # keep
     ],
     deadline = 60,  # keep
     embed = [":gcp"],
@@ -270,13 +273,23 @@ go_tagged_test(
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",
         "//packages/envoy/cmd/listener",
+        "//packages/envoy/cmd/listener:listener_test_identity_armed",
     ],
     deadline = 60,
     env = {"ENVOY_TEST_BINARIES": json.encode({
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath //packages/envoy/cmd/listener)",
-        }],
+        "binaries": [
+            {
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+            },
+            {
+                "flags": [
+                    "-ldflags",
+                    "-X main.identityGiveUpBuild=none",
+                ],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_identity_armed)",
+            },
+        ],
         "command": "envoy-listener",
     })},
     tag = "natslive",
@@ -305,6 +318,8 @@ go_test_part(
     args = [
         "-test.run",
         anchored([_ROUTE_CHECK_PEERS]),
+        "-test.parallel",
+        "8",
     ],
     shared_inner = True,
     tools = ["clustered_hub"],
@@ -317,6 +332,8 @@ go_test_part(
     args = [
         "-test.run",
         anchored([_ROUTE_CHECK_LOGS]),
+        "-test.parallel",
+        "8",
     ],
     shared = True,
     tools = ["clustered_hub"],
@@ -329,6 +346,8 @@ go_test_part(
     args = [
         "-test.run",
         anchored([_ROUTE_CHECK_CONNECTIONS]),
+        "-test.parallel",
+        "8",
     ],
     shared = True,
     tools = ["clustered_hub"],

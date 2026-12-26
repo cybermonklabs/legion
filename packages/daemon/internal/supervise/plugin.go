@@ -168,18 +168,10 @@ func (m *Machine) staleRefusesClaim() bool {
 	return StaleRefusesCalls(m.claim, m.deps.PluginContract, m.deps.PluginRelaunchable, m.deps.NoPluginInstall)
 }
 
-// NeedsPluginContract is whether the plugin contract this claim's session registered is below
-// floor, the plugin contract a task needs (Delivery.MinPluginContract); a floor of zero is work
-// any plugin takes.
 func (c Claim) NeedsPluginContract(floor int) bool {
 	return floor > 0 && c.PluginContract < floor
 }
 
-// OwnerStepRun names one run of an acceptance's owner step: the place of the step in its task and
-// the count of starts of that place that began the run. A task carrying it (Delivery.OwnerStep) is
-// the boot's start of that owner step for an architect on an older plugin. record.NoticeStep, the
-// run an owner-step notice names, is defined as this type: record imports this package, so the
-// fields are defined here, once.
 type OwnerStepRun struct {
 	Task   string `json:"task"`
 	Kind   string `json:"kind"`
@@ -192,8 +184,6 @@ type storedOwnerStep struct {
 	Step     OwnerStepRun `json:"step"`
 }
 
-// OwnerStepColumn is d's owner-step run as pending_task_deliveries.owner_step holds it, nil where
-// d carries none.
 func OwnerStepColumn(d Delivery) ([]byte, error) {
 	if d.OwnerStep == nil {
 		return nil, nil
@@ -204,8 +194,6 @@ func OwnerStepColumn(d Delivery) ([]byte, error) {
 	return json.Marshal(storedOwnerStep{Delivery: d.ID, Step: *d.OwnerStep})
 }
 
-// OwnerStepOf is the owner-step run that column, pending_task_deliveries.owner_step, holds for the
-// delivery with id, nil for none: a null column, and one written under another delivery's id.
 func OwnerStepOf(column []byte, id string) (*OwnerStepRun, error) {
 	if len(column) == 0 {
 		return nil, nil
@@ -234,35 +222,20 @@ func (m *Machine) gatePluginTask(p Delivery) bool {
 	if !m.claim.NeedsPluginContract(p.MinPluginContract) {
 		return false
 	}
-	if m.floorHeld == p.ID || m.claim.UpdateRound != "" {
+	if m.floorHeld == p.ID {
 		return true
 	}
 	m.floorHeld = p.ID
 	if why := m.floorHoldReason(p.MinPluginContract); why != "" {
 		m.log.Warn("supervise: the pending task needs a newer plugin than this session registered, and no relaunch of this daemon can bring one, so the task stays owed and is not sent",
 			"delivery", p.ID, "pluginContract", m.claim.PluginContract, "required", p.MinPluginContract, "why", why)
+		return true
 	}
+	m.log.Info("supervise: a plugin floor holds the pending task back from this session's older plugin; it goes with the relaunch that brings a plugin at the floor",
+		"delivery", p.ID, "pluginContract", m.claim.PluginContract, "required", p.MinPluginContract)
 	return true
 }
 
-// RaisePluginFloor gives the claim's pending task delivery, which no turn has confirmed, the
-// plugin floor floor, where the session registered a plugin below it and the task carries a lower
-// floor: the boot's step for a session still on an older plugin when a release raises the floor
-// (internal/daemon's raisePluginFloors). Its next send then waits for a process on a plugin that
-// meets the floor (gatePluginTask), and goes with the restart that brings one, rather than to the
-// older plugin, which asks the daemon for no task it missed.
-//
-// Only a task of the step the claim owes now is raised, judged under the machine's lock: the
-// delivery the boot read (delivery, its id), still pending; a task of a phase, not news alone;
-// and of a step that still stands (stepStands). An operator's task names no phase, and news alone
-// is no work of the phase, so neither is what the Legion plugin's ask recovers, and a floor on
-// either could keep from a session no relaunch can move (a Claude Code worker under Kubernetes)
-// a task its older plugin can take. A claim holding no such task, or whose plugin meets the floor,
-// is left as it is.
-//
-// The machine's lock is taken under ctx (lockWithin): a decision of this machine can hold it
-// through a launch try, and the boot's floor pass that calls this must end within its bound. A
-// ctx that ends first raises nothing and returns its error; the next boot reads the claim again.
 func (m *Machine) RaisePluginFloor(ctx context.Context, floor int, delivery string) error {
 	if err := m.lockWithin(ctx); err != nil {
 		return err

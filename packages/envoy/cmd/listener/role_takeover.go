@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -122,20 +122,27 @@ func takenFrameOf(msgID, role string) (key string, seq uint64, ok bool) {
 	return msgID[:at], seq, true
 }
 
-func takenFrameDedupeKey(dedupeKey string, seq uint64) string {
+func takenFrameDedupeKey(dedupeKey, source string, seq uint64) string {
 	sum := sha256.Sum256([]byte(dedupeKey + keptFrameMark + strconv.FormatUint(seq, 10)))
 	prefix := takenFrameKeyPrefix
 	if strings.HasPrefix(dedupeKey, bus.PublishDedupePrefix) {
 		prefix = bus.PublishDedupePrefix
+		if source == "dispatch" {
+			prefix += "takeover."
+		}
 	}
 	return prefix + hex.EncodeToString(sum[:16])
 }
 
 const takenFrameKeyPrefix = "agent.takeover."
 
+func takenFrameKeyIs(candidate, frameKey string, seq uint64) bool {
+	return candidate == takenFrameDedupeKey(frameKey, "", seq) || candidate == takenFrameDedupeKey(frameKey, "dispatch", seq)
+}
+
 func takenFrameOriginal(item contracts.Envelope, msgID, role string) contracts.Envelope {
 	key, seq, ok := takenFrameOf(msgID, role)
-	if !ok || item.DedupeKey != takenFrameDedupeKey(key, seq) {
+	if !ok || !takenFrameKeyIs(item.DedupeKey, key, seq) {
 		return item
 	}
 	original := item
@@ -149,6 +156,7 @@ type takeoverFaultSet struct {
 	beforeCopy          func(role, previous string, frameSeq uint64) error
 	beforeRecordWrite   func(role, previous string, next uint64, finished bool)
 	floorRead           func(previous string) error
+	mailCheckRead       func(ctx context.Context, previous string) error
 	relayClaimRead      func(role string) error
 	relayCopy           func(role string, frameSeq uint64) error
 	claimRecordWrite    func(role, previous string) error
@@ -157,6 +165,7 @@ type takeoverFaultSet struct {
 	withdrawPublish     func(role string) error
 	lateCopyPublish     func(role string, frameSeq uint64) error
 	lateMarkRead        func(role string, keptSeq uint64) error
+	keptCursorAnswered  func(role string)
 }
 
 type takeoverFaultHooks struct {
@@ -240,7 +249,7 @@ func narrowFormerHolder(ctx context.Context, d *listenerDeps, logger *logging.Lo
 		narrowCtx, cancel = context.WithDeadline(narrowCtx, deadline)
 		defer cancel()
 	}
-	if err := d.consumers.storedFilterWrite(narrowCtx, d.registry, former, filterAfterTakeover); err != nil {
+	if err := d.consumers.storedFilterWrite(narrowCtx, d.registry, d.sessions, former, filterAfterTakeover); err != nil {
 		logger.Warn("listener role takeover left the former holder's consumer filter unnarrowed; the role's notice lane may reach that session until its next registration or relay restart",
 			slog.String("role", role),
 			slog.String("lane", lane),
@@ -262,13 +271,17 @@ func publishTakeover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 			return fmt.Errorf("record role %s's takeover from %s: %w", role, previous, err)
 		}
 	}
-	writeCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, sendRequestBound(takeoverRecordWindow))
-	defer cancel()
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli()}
-	if err := cfg.client.WriteTakeoverRecord(writeCtx, bus.TakeoverSubject(role, previous, id.New()), record); err != nil {
+	if err := writeTakeoverClaim(ctx, cfg, bus.TakeoverSubject(role, previous, id.New()), record); err != nil {
 		return fmt.Errorf("record role %s's takeover from %s: %w", role, previous, err)
 	}
 	return nil
+}
+
+func writeTakeoverClaim(ctx context.Context, cfg listenerDeliveryHandlerConfig, subject string, record bus.TakeoverRecord) error {
+	writeCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, sendRequestBound(takeoverRecordWindow))
+	defer cancel()
+	return cfg.client.WriteTakeoverRecord(writeCtx, subject, record)
 }
 
 func runTakenRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
@@ -280,33 +293,38 @@ func runTakenRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	}
 	ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 	defer cancel()
-	guard := &keptRoleGuard{take: func(ctx context.Context) (func(), bool) { return cfg.roleKeepDrains.hold(ctx, role) }}
-	if !guard.retake(ctx) {
-		return
-	}
-	defer guard.letGo()
-	reportKeptRoleDrain(cfg, role, handOverTakenRole(ctx, cfg, role, guard))
+	reportKeptRoleDrain(cfg, role, handOverTakenRole(ctx, cfg, role))
 }
 
-func handOverTakenRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, guard *keptRoleGuard) error {
-	locked := bus.WithLockHeld(ctx)
+func handOverTakenRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) error {
+	if err := runTakenRolePasses(ctx, cfg, role); err != nil {
+		return err
+	}
+	guard := &keptRoleGuard{take: func(ctx context.Context) (func(), bool) { return cfg.roleKeepDrains.hold(ctx, role) }}
+	if !guard.retake(ctx) {
+		return ctx.Err()
+	}
+	defer guard.letGo()
+	return handOverKeptRole(ctx, cfg, role, cfg.now, guard)
+}
+
+func runTakenRolePasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) error {
 	for {
-		records, err := passRecords(locked, cfg, role)
+		records, err := passRecords(ctx, cfg, role)
 		if lostConnection(err) == nil {
 			if err != nil {
 				cfg.logger.Warn("listener takeover copy could not read the role's takeover records",
 					slog.String("role", role),
 					slog.String("error", err.Error()))
 			}
-			if _, err = runTakeoverPasses(locked, cfg, records); err == nil {
-				break
+			if _, err = runTakeoverPasses(ctx, cfg, records); err == nil {
+				return nil
 			}
 		}
-		if !guard.awaitReconnect(ctx, cfg, err) {
+		if !bus.Reconnected(ctx, err) {
 			return err
 		}
 	}
-	return handOverKeptRole(ctx, cfg, role, cfg.now, guard)
 }
 
 func passRecords(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) ([]bus.StoredTakeoverRecord, error) {
@@ -364,7 +382,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	started := cfg.now()
 	life, lifeFrom := takeoverRecordLife, time.UnixMilli(record.ClaimedAt)
 	if handover {
-		life, lifeFrom = handoverRecordLife, time.UnixMilli(max(record.ClaimedAt, record.HolderSeenAt))
+		life, lifeFrom = handoverRecordLife, takeoverBase(record)
 	}
 	lifeOver := started.Sub(lifeFrom) > life
 	result := takeoverPassResult{record: stored}
@@ -396,8 +414,11 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		if handover && (copied+handed > 0 || (writes && verdict == passRefused)) {
 			why := "the replaced session is live, so what it has not read stays its own"
-			if verdict == passRefused {
+			switch verdict {
+			case passRefused:
 				why = "the replaced session and the session that replaced it do not last register as one principal, so nothing more of the replaced session's is copied"
+			case passPending:
+				why = "the replaced session has no known-session record, so nothing more of the replaced session's is copied until a record shows both sessions register as one principal"
 			}
 			cfg.logger.Info("listener handover pass copied nothing more: "+why,
 				slog.String("role", record.Role),
@@ -407,14 +428,18 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 				slog.Int("handed_over", handed),
 				slog.Bool("finished", record.Finished))
 		}
+		var pending error
+		if verdict == passPending && !record.Finished {
+			pending = handoverPending(ctx, cfg, record, successor, started, lifeFrom.Add(life))
+		}
 		if !writes {
-			result.done = true
-			return result, nil
+			result.done = pending == nil
+			return result, pending
 		}
 		if verdict == passWaits {
 			record.HolderSeenAt = started.UnixMilli()
 		}
-		return written(record, true, nil)
+		return written(record, true, pending)
 	}
 	agent := contracts.LegacyAgentSubject(record.Previous)
 	bounded := lifeOver && !handover
@@ -450,7 +475,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	if verdict != passCopies {
 		return setBack(verdict, 0, 0)
 	}
-	base := time.UnixMilli(max(record.ClaimedAt, record.HolderSeenAt))
+	base := takeoverBase(record)
 	next := record.Next
 	if next == 0 {
 		start, missed, err := takeoverStart(ctx, cfg, record, agent, base.Add(-maxRoleKeepWindow), handover)
@@ -493,10 +518,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		if err != nil {
 			return stop(fmt.Errorf("read %s after %d: %w", agent, next, err))
 		}
-		frame, kind := takenFrame(message.Data, record.Role, record.Previous, handover)
-		if kind == takenRoleCopy && message.Time.Before(base.Add(-keptCopyWindow(message))) {
-			kind = takenNone
-		}
+		frame, kind := takenMessage(message, record, handover, base)
 		if kind == takenNone {
 			next = message.Sequence + 1
 			continue
@@ -562,7 +584,23 @@ const (
 	passCopies passVerdict = iota
 	passWaits
 	passRefused
+	passPending
 )
+
+func takeoverBase(record bus.TakeoverRecord) time.Time {
+	return time.UnixMilli(max(record.ClaimedAt, record.HolderSeenAt))
+}
+
+func floorStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous string) (uint64, bool, error) {
+	floor, known, err := cfg.client.SessionReadFloor(ctx, previous)
+	switch {
+	case err != nil:
+		return 0, false, fmt.Errorf("read the floor of %s's session consumer: %w", previous, err)
+	case !known:
+		return 1, false, nil
+	}
+	return floor + 1, true, nil
+}
 
 func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, agent string, since time.Time, handover bool) (uint64, bool, error) {
 	if refuse := cfg.takeoverFaults.faults().floorRead; refuse != nil {
@@ -570,21 +608,20 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, recor
 			return 0, false, err
 		}
 	}
-	floor, known, err := cfg.client.SessionReadFloor(ctx, record.Previous)
-	if err != nil {
-		return 0, false, fmt.Errorf("read the floor of %s's session consumer: %w", record.Previous, err)
-	}
-	if known {
-		return floor + 1, false, nil
-	}
-	if !record.FloorMissed {
+	next, known, err := floorStart(ctx, cfg, record.Previous)
+	switch {
+	case err != nil:
+		return 0, false, err
+	case known:
+		return next, false, nil
+	case !record.FloorMissed:
 		return 0, true, nil
 	}
 	var first bus.StoredMessage
 	from := since.UTC().Format(time.RFC3339)
 	if handover {
 		from = "its first message"
-		first, err = cfg.client.NextStoredMessage(ctx, agent, 1)
+		first, err = cfg.client.NextStoredMessage(ctx, agent, next)
 	} else {
 		first, err = cfg.client.FirstStoredMessageSince(ctx, agent, since)
 	}
@@ -636,10 +673,18 @@ func takenFrame(data []byte, role, previous string, handover bool) (roleFrame, t
 	return roleFrame{}, takenNone
 }
 
+func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover bool, base time.Time) (roleFrame, takenKind) {
+	frame, kind := takenFrame(message.Data, record.Role, record.Previous, handover)
+	if kind == takenRoleCopy && message.Time.Before(base.Add(-keptCopyWindow(message))) {
+		return roleFrame{}, takenNone
+	}
+	return frame, kind
+}
+
 func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, seq uint64, keep bus.Keep) (bus.StoredAck, error) {
 	key := strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
 	kept := item
-	kept.DedupeKey = takenFrameDedupeKey(key, seq)
+	kept.DedupeKey = takenFrameDedupeKey(key, item.Source, seq)
 	kept.HolderEpoch = nil
 	msgID := takenFrameMsgID(key, role, seq)
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
@@ -667,7 +712,7 @@ const withdrawnFrameKeyPrefix = "withdrawn."
 
 func withdrawnFrame(forwarded contracts.Envelope, key string, seq uint64) contracts.Envelope {
 	mark := forwarded
-	mark.DedupeKey = withdrawnFrameKeyPrefix + takenFrameDedupeKey(key, seq)
+	mark.DedupeKey = withdrawnFrameKeyPrefix + takenFrameDedupeKey(key, "", seq)
 	mark.Payload = ""
 	mark.HolderEpoch = nil
 	return mark
@@ -678,7 +723,7 @@ func isWithdrawnFrame(dedupeKey, msgID, role string) bool {
 		return false
 	}
 	key, seq, ok := takenFrameOf(msgID, role)
-	return ok && dedupeKey == withdrawnFrameKeyPrefix+takenFrameDedupeKey(key, seq)
+	return ok && takenFrameKeyIs(strings.TrimPrefix(dedupeKey, withdrawnFrameKeyPrefix), key, seq)
 }
 
 func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, forwarded contracts.Envelope, seq uint64, keep bus.Keep) (bool, error) {

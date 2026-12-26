@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -132,25 +133,29 @@ func TestTheBootsResumeRaisesNoEntry(t *testing.T) {
 	assertEntryUntouched(t, pool, claim.RoleImplementer, "the resume")
 }
 
-func TestAHeldPhasesRetryRaisesNoEntry(t *testing.T) {
+func TestAnOperatorsRetryKeepsTheOpenEntrysWorkAndIdentity(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAt(t, pool, record.Issue{Key: entryIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: entryIssue,
-		Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Testing}, Generation: 1,
-		Status: "testing", Rank: "U", HandedOver: true}, phase.Held)
+		Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1,
+		Status: "testing", Rank: "U", HandedOver: true}, phase.Testing)
 	seedTreeLifecycle(t, pool, entryIssue)
-	seedEntryRow(t, pool, claim.RoleTester, "test-claim")
+	token := wakeTokenOf(t, entryIssue, claim.RoleTester)
+	seedEntryRow(t, pool, claim.RoleTester, token)
+	if run := entryRunOf(t, pool, claim.RoleTester); run.Mark != record.RunOpen || run.Claim != token {
+		t.Fatalf("premise: tester's run = %+v, want it open on %s", run, token)
+	}
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
-	applyRefusingNothing(t, pool, engine, intake.RetryOrEscalate{Issue: entryIssue, Decision: intake.RetryDecision})
+	applyRefusingNothing(t, pool, engine, intake.RestartPhase{Issue: entryIssue, Role: claim.RoleTester, Claim: token})
 
 	assertPhase(t, pool, phase.Testing)
 	starts := superviseRowsOf(t, pool, entryIssue, "start")
 	if len(starts) != 1 {
 		t.Fatalf("the retry queued %+v, want the one start it writes", starts)
 	}
-	if starts[0].Entry != seededEntry {
-		t.Fatalf("the retry's start is of entry %d, want the %d its worker is on: the retry hands back the work it has", starts[0].Entry, seededEntry)
+	if starts[0].Entry != seededEntry || !starts[0].ResendEntry || startClaim(t, entryIssue, starts[0]) != token {
+		t.Fatalf("the retry's start = %+v, want entry %d re-sent to %s", starts[0], seededEntry, token)
 	}
 	assertEntryUntouched(t, pool, claim.RoleTester, "the retry")
 }
@@ -197,12 +202,15 @@ func TestThePromotionsStartRaisesTheEntryAndWritesItsTask(t *testing.T) {
 	}
 	start := starts[0]
 	want := phaseResumeTask(t, pool, engine, entryIssue)
-	if start.Entry != seededEntry+1 || start.Task != want || !start.ResumeTask {
-		t.Fatalf("the promotion's start = %+v, want entry %d carrying %q, marked as the phase's resume task: the promotion hands the role its work again",
+	copyLine, task, _ := strings.Cut(start.Task, "\n")
+	preparation, resume, _ := strings.Cut(task, "\n")
+	if start.Entry != seededEntry+1 || copyLine+"\n"+resume != want || !start.ResumeTask ||
+		!strings.Contains(preparation, "legion working-copy --branch legion/LEGION-208 --from <revision>") {
+		t.Fatalf("the promotion's start = %+v, want entry %d with branch preparation and %q, marked as the phase's resume task",
 			start, seededEntry+1, want)
 	}
 	run := entryRunOf(t, pool, claim.RoleImplementer)
-	if run.Entry.Entry != seededEntry+1 || run.Entry.Task != want || !run.StartedAt.Equal(engine.now()) || run.Entry.MovedBack {
+	if run.Entry.Entry != seededEntry+1 || run.Entry.Task != start.Task || !run.StartedAt.Equal(engine.now()) || run.Entry.MovedBack {
 		t.Fatalf("the implementer's entry after the promotion = entry %d, task %q, raised at %s, moved back %t; want entry %d, the task the start carries, raised at %s and moved back false: the promotion hands back the phase the issue stands in",
 			run.Entry.Entry, run.Entry.Task, run.StartedAt, run.Entry.MovedBack, seededEntry+1, engine.now())
 	}

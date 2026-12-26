@@ -18,6 +18,7 @@ import type {
   ArtifactVersionText,
   AskRead,
   AskWithTrees,
+  CarryCheckResultInput,
   CheckResultDryRun,
   CheckResultRecorded,
   CheckResultRetraction,
@@ -57,6 +58,7 @@ import type {
   EditArtifactResponse,
   EditAskInput,
   FileRoundTripInput,
+  GraphEdge,
   GraphEdgeKind,
   GraphReferences,
   Handoff,
@@ -99,6 +101,7 @@ import type {
   ProjectPlans,
   RecordCheckResultInput,
   RelatedCheckInput,
+  RequestKeyReceived,
   ResolveAskInput,
   RiskInput,
   RiskWritten,
@@ -154,8 +157,11 @@ import {
   type Sleep,
   sleep,
   TEXT_REFUSAL_HEADER,
+  TRANSACTION_OUTCOME_UNKNOWN,
+  TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
 import type {
+  IssueTreeRead,
   MeInbox,
   MergeBotShadowV2,
   MergeBotStagingsV2,
@@ -209,6 +215,7 @@ type RefusalMember = "candidates" | "changed" | "current" | "hint" | "issues" | 
 
 type RefusalMembers = { readonly [Member in RefusalMember]: DispatchServiceErrorShape[Member] } & {
   readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"];
+  readonly deleteCount: DispatchServiceErrorShape["delete_count"];
 };
 
 export class DispatchServiceError extends Error {
@@ -220,6 +227,7 @@ export class DispatchServiceError extends Error {
   readonly issues: DispatchServiceErrorShape["issues"] | undefined;
   readonly changed: DispatchServiceErrorShape["changed"] | undefined;
   readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"] | undefined;
+  readonly deleteCount: DispatchServiceErrorShape["delete_count"] | undefined;
   readonly textRefusal: boolean;
   readonly hint: string | undefined;
 
@@ -241,6 +249,7 @@ export class DispatchServiceError extends Error {
     this.issues = details.issues;
     this.changed = details.changed;
     this.unguardedBlocks = details.unguardedBlocks;
+    this.deleteCount = details.deleteCount;
     this.textRefusal = details.textRefusal ?? false;
     this.hint = details.hint;
   }
@@ -341,15 +350,36 @@ export class DispatchWriteUnsettledError extends Error {
         ? ": check whether it did before retrying it."
         : ". Dispatch finishes an attempt it received whatever this command does, so read the " +
           "write back before you send it again: a new command sends it under a new key.";
+    const bound =
+      last instanceof DispatchServiceError && last.fromDispatch
+        ? boundEnding(last.code, attempts, key)
+        : undefined;
     super(
-      running === undefined
-        ? `${answer} (${tried}), and ${why}, so it may or may not have taken effect${next}`
-        : `${answer} (${tried}): Dispatch finishes ${finishedWriteText(running.told)} whatever ` +
+      bound !== undefined
+        ? `${answer} (${tried}): ${bound}`
+        : running === undefined
+          ? `${answer} (${tried}), and ${why}, so it may or may not have taken effect${next}`
+          : `${answer} (${tried}): Dispatch finishes ${finishedWriteText(running.told)} whatever ` +
             `this side does, and the same request sent again under Idempotency-Key ${key} ` +
             "returns its outcome once Dispatch's run ends.",
       { cause: last }
     );
     this.answer = answer;
+  }
+}
+
+function boundEnding(code: string, attempts: number, key: string | undefined): string | undefined {
+  const again =
+    key === undefined
+      ? "sending it again is safe"
+      : `sending it again under Idempotency-Key ${key} is safe`;
+  switch (code) {
+    case TRANSACTION_TIMEOUT:
+      return `Dispatch stopped ${attempts === 1 ? "the write" : "that attempt"} before its commit, so it wrote nothing, and ${again}.`;
+    case TRANSACTION_OUTCOME_UNKNOWN:
+      return `Dispatch's bound of one server transaction ended while its commit ran, so its outcome is unknown, and ${again}.`;
+    default:
+      return undefined;
   }
 }
 
@@ -621,6 +651,7 @@ export interface SearchOptions {
 
 export type GraphReferencesQuery = ({ readonly to: string } | { readonly from: string }) & {
   readonly kind?: readonly GraphEdgeKind[];
+  readonly dependencyKind?: NonNullable<GraphEdge["dependency_kind"]>;
   readonly since?: number;
 };
 
@@ -848,6 +879,7 @@ function refusalIn(json: ParsedJson): DispatchRefusal | undefined {
     issues: shape.issues,
     mismatches: shape.mismatches,
     unguardedBlocks: shape.unguarded_blocks,
+    deleteCount: typeof shape.delete_count === "number" ? shape.delete_count : undefined,
   };
 }
 
@@ -948,6 +980,10 @@ function isStoredKeyAnswer(status: number, code: string | undefined): boolean {
     (status >= 400 && status < 500 && status !== 401 && !outage(status)) ||
     (status === 503 && code === CHECK_STATES_UNSETTLED)
   );
+}
+
+function storedNothing(status: number, code: string | undefined): boolean {
+  return isStoredKeyAnswer(status, code) || (status === 503 && code === TRANSACTION_TIMEOUT);
 }
 
 function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent {
@@ -1230,7 +1266,7 @@ export function writeOutcomeUnknown(error: unknown): boolean {
   if (error instanceof DispatchServiceError) {
     return (
       error.status >= 500 &&
-      !(error.fromDispatch && isStoredKeyAnswer(error.status, error.code)) &&
+      !(error.fromDispatch && storedNothing(error.status, error.code)) &&
       !tokenNotChecked(error)
     );
   }
@@ -1912,6 +1948,26 @@ export class DispatchClient {
     }
   }
 
+  async carryResult(
+    issue: string,
+    input: CarryCheckResultInput
+  ): Promise<WithWriteRecipients<CheckResultRecorded>> {
+    const path = ["api", "v1", "issues", await this.#resolveIssue(issue), "result-carries"];
+    return this.#write("POST", path, WRITE_ROWS.carryResult, input);
+  }
+
+  async dryRunCarryResult(issue: string, input: CarryCheckResultInput): Promise<CheckResultDryRun> {
+    const path = [
+      "api",
+      "v1",
+      "issues",
+      await this.#resolveIssue(issue),
+      "result-carries",
+      "dry-run",
+    ];
+    return this.#writingNothing(path, WRITE_ROWS.dryRunCarryResult, input);
+  }
+
   async issueResults(issue: string, at?: string, read: AsOfRead = {}): Promise<IssueCheckResults> {
     return this.#read(
       ["api", "v1", "issues", await this.#resolveIssue(issue, read), "results"],
@@ -1930,6 +1986,13 @@ export class DispatchClient {
 
   async mergeBotShadow(repo: string, day: string): Promise<MergeBotShadowV2> {
     return this.#json("GET", ["api", "v2", "merge-bot", "shadow"], undefined, { repo, day });
+  }
+
+  async issuePlanPage(key: string, cursor: string | undefined): Promise<IssueTreeRead> {
+    return this.#json("GET", ["api", "v2", "issues", key, "tree"], undefined, {
+      view: "plan",
+      ...(cursor === undefined ? {} : { cursor }),
+    });
   }
 
   async mergeBotStaging(repo: string, day: string): Promise<MergeBotStagingsV2> {
@@ -2709,6 +2772,7 @@ export class DispatchClient {
       ...(query.kind === undefined || query.kind.length === 0
         ? {}
         : { kind: query.kind.join(",") }),
+      ...(query.dependencyKind === undefined ? {} : { dependency_kind: query.dependencyKind }),
       ...(query.since === undefined ? {} : { since: query.since }),
     });
   }
@@ -2986,6 +3050,7 @@ export class DispatchClient {
     if (input.summary !== undefined) form.set("summary", input.summary);
     if (input.precondition !== undefined)
       form.set("precondition", JSON.stringify(input.precondition));
+    if (input.delete_count !== undefined) form.set("delete_count", String(input.delete_count));
     if (input.actor !== undefined) form.set("actor", JSON.stringify(input.actor));
     form.set("file", input.file, input.name);
     return this.#form(path, form, row, key);
@@ -3194,7 +3259,7 @@ export class DispatchClient {
     if (
       refusal instanceof DispatchServiceError &&
       refusal.fromDispatch &&
-      !isStoredKeyAnswer(refusal.status, refusal.code) &&
+      !storedNothing(refusal.status, refusal.code) &&
       !tokenNotChecked(refusal)
     ) {
       throw new DispatchWriteUnsettledError(refusal, 1, undefined);
@@ -3364,6 +3429,7 @@ export class DispatchClient {
           body,
           silenceMs,
           limit,
+          credential,
           via?.init
         );
       } catch (error) {
@@ -3558,6 +3624,7 @@ export class DispatchClient {
     body: EncodedBody | undefined,
     silenceMs: number,
     limit: AbortSignal,
+    credential: RequestCredential,
     transport?: ProxyTransport["init"]
   ): Promise<Response> {
     const cut = new AbortController();
@@ -3565,24 +3632,94 @@ export class DispatchClient {
     const armSilence = this.writeRetry.armSilence ?? armTimer;
     let disarm = armSilence(silenceMs, silent);
     let answered = false;
-    const progress = (): void => {
-      if (answered) return;
+    let movedAt = this.#now();
+    const moved = (at?: number): void => {
+      const now = this.#now();
+      const when = at ?? now;
+      if (answered || when < movedAt) return;
+      movedAt = when;
       disarm();
-      disarm = armSilence(silenceMs, silent);
+      disarm = armSilence(Math.max(0, silenceMs - (now - when)), silent);
     };
+    const signal = AbortSignal.any([limit, cut.signal]);
+    const sent = body === undefined ? { headers } : attemptBody(body, headers, moved);
+    const key = headers[IDEMPOTENCY_KEY_HEADER];
+    const stopAsking =
+      sent.body instanceof ReadableStream && key !== undefined
+        ? this.#askReceived(key, silenceMs, signal, credential, transport, () => movedAt, moved)
+        : () => {};
     try {
-      return await this.#fetch(url, {
-        method,
-        signal: AbortSignal.any([limit, cut.signal]),
-        ...transport,
-        ...(body === undefined ? { headers } : attemptBody(body, headers, progress)),
-      });
+      return await this.#fetch(url, { method, signal, ...transport, ...sent });
     } catch (error) {
       if (cut.signal.aborted && !limit.aborted) throw cut.signal.reason;
       throw error;
     } finally {
       answered = true;
       disarm();
+      stopAsking();
+    }
+  }
+
+  #askReceived(
+    key: string,
+    silenceMs: number,
+    attempt: AbortSignal,
+    credential: RequestCredential,
+    transport: ProxyTransport["init"] | undefined,
+    movedAt: () => number,
+    moved: (at: number) => void
+  ): () => void {
+    const stop = new AbortController();
+    const asking = AbortSignal.any([attempt, stop.signal]);
+    const everyMs = silenceMs / 4;
+    const url = this.#url(["api", "v1", "request-keys", key, "received"]);
+    void (async () => {
+      let earlier: { readonly received: number; readonly at: number } | undefined;
+      for (;;) {
+        try {
+          await pauseFor(everyMs, asking);
+        } catch {
+          return;
+        }
+        if (this.#now() - movedAt() < everyMs) continue;
+        const at = this.#now();
+        const received = await this.#received(
+          url,
+          credential,
+          transport,
+          AbortSignal.any([asking, AbortSignal.timeout(everyMs)])
+        );
+        if (asking.aborted) return;
+        if (received === undefined) continue;
+        if (earlier !== undefined && received > earlier.received) moved(earlier.at);
+        earlier = { received, at };
+      }
+    })();
+    return () => stop.abort();
+  }
+
+  async #received(
+    url: string,
+    credential: RequestCredential,
+    transport: ProxyTransport["init"] | undefined,
+    signal: AbortSignal
+  ): Promise<number | undefined> {
+    try {
+      const presented = await credential.headers("GET", url, undefined, signal);
+      this.#sent.note(presented);
+      const response = await this.#fetch(url, {
+        headers: requestHeaders({ Accept: "application/json" }, presented, this.#userAgent),
+        signal,
+        ...transport,
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        return undefined;
+      }
+      const answer = (await response.json()) as RequestKeyReceived;
+      return answer.received;
+    } catch {
+      return undefined;
     }
   }
 

@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/appops"
@@ -31,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -357,7 +357,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 	address := func(r *http.Request) string { return clientAddress(r, deps.TrustedProxyHeader) }
 	s := &server{
 		deps:                 deps,
-		launcherLimiter:      newLauncherLimiter(limits, address),
+		launcherLimiter:      newLauncherLimiter(limits, address, deps.timers().Now),
 		rereadLimiter:        rereadLimiter,
 		rereadOverall:        rereadBucket,
 		tokenLimiter:         ratelimit.NewKeyed(token),
@@ -821,7 +821,10 @@ func (s *server) liveIdentityToken(w http.ResponseWriter, err error, issuedAt, e
 // A verified account mapped to a person, or a role-pod account with no exact service-login entry,
 // is 403 PERSON_ACCOUNT, whether its token is bound to a pod or not.
 func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
-	account, err := s.deps.MachineLogin.VerifyServiceCaller(r.Context(), bearer(r))
+	keysDeadline, release := identityKeysContext(r.Context())
+	defer release()
+	ctx := oidc.WithKeysDeadline(r.Context(), keysDeadline)
+	account, err := s.deps.MachineLogin.VerifyServiceCaller(ctx, bearer(r))
 	if errors.Is(err, machine.ErrPersonAccount) {
 		writeError(w, http.StatusForbidden, "PERSON_ACCOUNT", "this ServiceAccount is a person's pod's, and a person's account calls no service route")
 		return caller{}, false

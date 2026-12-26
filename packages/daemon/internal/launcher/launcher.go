@@ -21,7 +21,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
@@ -52,11 +52,42 @@ type Config struct {
 	Workspace                                         string
 	GHDir                                             string
 	WatchmanDir                                       string
+	Pool                                              bool
+
+	containerInit                           func() bool
+	newMemoryGuard                          func(memoryguard.Config) *memoryguard.Guard
+	newGuest                                func(memoryguard.GuestConfig) *memoryguard.Guest
+	newCensus                               func(memoryguard.CensusConfig) *memoryguard.Census
+	podTrimmer                              func(context.Context, *trimmer)
+	roleHome, roleHomeMounts, roleFixedRoot string
+	roleInitLaunch                          roleInitLauncher
+	trimDeleteLaunch                        trimDeleteLauncher
+	workspaceReadLaunch                     workspaceReadLauncher
+	gitLock                                 gitLockConfig
+	peerProc, ptraceScopeFile               string
+	launcherExecutable                      func() (string, error)
+	resumeLookup                            resumeLookup
+	keeperSaved                             func()
+	leakCheckTag                            string
+	credentialPoll                          time.Duration
+	redialClock                             redialClock
+	watchmanLaunch                          func(WatchmanConfig) ([]string, []string, error)
+	watchmanRestartDelay                    time.Duration
+	testPG                                  testPGConfig
 }
 
 func (c Config) cover() RoleCover {
-	_, virtual := inVirtualRoot(c.Workspace)
-	return roleCoverFor(c.RolesDir, virtual)
+	cover := RoleCover{RolesDir: c.RolesDir, Home: Home, HomeMounts: HomeMountsDir, FixedRoot: c.fixedRoot()}
+	if c.roleHome != "" {
+		cover.Home = c.roleHome
+	}
+	if c.roleHomeMounts != "" {
+		cover.HomeMounts = c.roleHomeMounts
+	}
+	if _, virtual := inVirtualRoot(c.Workspace); virtual {
+		cover.AdminDir = vwsAdminDir
+	}
+	return cover
 }
 
 const (
@@ -94,6 +125,25 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	pids := &pidGuard{}
+	// A warm pod's launcher holds no role's token until the daemon adopts the pod for an issue:
+	// it serves the pool connection first, and builds its managers from the tokens the adoption
+	// wrote, once the adoption's workspace provision has succeeded (servePool). The pool connection
+	// stays served for the pod's life, so the daemon's later adoptions rewrite the secrets it
+	// refreshes; it is stopped and waited for when Run returns.
+	if cfg.Pool {
+		poolCtx, stopPool := context.WithCancel(ctx)
+		workspace, served, err := servePool(poolCtx, cfg, address, pids)
+		defer func() {
+			stopPool()
+			if served != nil {
+				<-served
+			}
+		}()
+		if err != nil {
+			return err
+		}
+		cfg.Workspace = workspace
+	}
 	managers, err := newManagers(cfg, pids)
 	if err != nil {
 		return err
@@ -172,13 +222,13 @@ func serveMetadataFor(ctx context.Context, cfg Config, managers []*manager, logf
 
 func serveVolumeTrim(ctx context.Context, m *manager, guard *pidGuard) <-chan struct{} {
 	done := make(chan struct{})
-	if !containerInit() {
+	if !m.cfg.firstProcess() {
 		m.log.linef("launcher: volume trim: off reason=the launcher is pid %d, not the container's first process, so it cannot see every process that may be using the volume",
 			os.Getpid())
 		close(done)
 		return done
 	}
-	trim := newTrimmer(m.volumeTrim, m.volumeTrimming, m.sendVolumeReport, m.logf, m.cfg.cover(), startRemover(guard, m.cfg.MicroVM))
+	trim := newTrimmer(m.volumeTrim, m.volumeTrimming, m.sendVolumeReport, m.logf, m.cfg.cover(), startRemover(guard, m.cfg.MicroVM, m.cfg.trimDeleteLaunch))
 	go func() {
 		defer close(done)
 		select {
@@ -186,24 +236,31 @@ func serveVolumeTrim(ctx context.Context, m *manager, guard *pidGuard) <-chan st
 			return
 		case <-m.acknowledged:
 		}
-		podTrimmer(ctx, trim)
+		if m.cfg.podTrimmer != nil {
+			m.cfg.podTrimmer(ctx, trim)
+			return
+		}
+		trim.run(ctx)
 	}()
 	return done
 }
 
-var podTrimmer = func(ctx context.Context, trim *trimmer) { trim.run(ctx) }
-
 func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
+	tag := cfg.leakCheckTag
+	if tag == "" {
+		tag = os.Getenv(leakguard.TagVariable)
+	}
 	buildDir := cfg.PrivateDir
 	if cfg.RolesDir != "" {
 		buildDir = filepath.Join(cfg.RolesDir, RoleHomesDir)
 	}
-	check := newCheckInstall(os.Getenv(leakguard.TagVariable), cfg.LeakCheckDir, buildDir, guard.starter())
+	check := newCheckInstall(tag, cfg.LeakCheckDir, buildDir, guard.starter())
 	if cfg.RolesDir == "" {
 		return []*manager{{
 			cfg: cfg, role: cfg.Role, token: cfg.Token, private: cfg.PrivateDir, launcherID: randomID(),
 			stderr: redact.Writer(cfg.Stderr), requests: map[string]request{}, check: check, guard: guard,
 			acknowledged: make(chan struct{}),
+			clock:        cfg.redialClock,
 		}}, nil
 	}
 	log := &roleLog{stdout: redact.Writer(cfg.Stdout), stderr: redact.Writer(cfg.Stderr)}
@@ -223,6 +280,7 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 			private: filepath.Join(cfg.RolesDir, role, RolePrivateDir), launcherID: randomID(),
 			log: log, stderr: own, requests: map[string]request{}, check: check, guard: guard,
 			acknowledged: make(chan struct{}),
+			clock:        cfg.redialClock,
 		})
 	}
 	return managers, nil
@@ -465,6 +523,8 @@ func (c Config) validate() error {
 	}
 	if c.RolesDir == "" {
 		switch {
+		case c.Pool:
+			return errors.New("launcher: a warm pod's launcher runs the roles-dir form: it needs --roles-dir")
 		case c.Token == "":
 			return errors.New("launcher: no token")
 		case c.Role == "":
@@ -483,6 +543,8 @@ func (c Config) validate() error {
 		return errors.New("launcher: no roles")
 	case !filepath.IsAbs(c.RolesDir):
 		return fmt.Errorf("launcher: roles directory %q is not absolute", c.RolesDir)
+	case c.Pool && c.Workspace != "":
+		return errors.New("launcher: a warm pod's launcher is told its workspace when the daemon adopts the pod: no --" + WorkspaceFlag)
 	}
 	seen := map[string]bool{}
 	for _, role := range c.Roles {
@@ -639,6 +701,7 @@ type manager struct {
 	mu                 sync.Mutex
 	child              *child
 	lastExit           *shimwire.LauncherExit
+	lastStop           uint64
 	requests           map[string]request
 	credentialRead     func(matched bool)
 	childStarting      func(mark startMark)
@@ -760,6 +823,10 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		m.mu.Unlock()
 		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d already exited", command.Generation)}
 	}
+	if command.Generation <= m.lastStop {
+		m.mu.Unlock()
+		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d was stopped", command.Generation)}
+	}
 	m.mu.Unlock()
 	env, err := workspace.RoleGitEnvironment(os.Environ(), command.Env)
 	if err != nil {
@@ -780,7 +847,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		return abandon(err)
 	}
 	if command.ResumeSession != "" {
-		file, err := sessionByID(ctx, env, command.ResumeSession, clientURL)
+		file, err := sessionByID(ctx, env, command.ResumeSession, clientURL, m.cfg.resumeLookup)
 		if err != nil {
 			return abandon(err)
 		}
@@ -790,10 +857,11 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	if keeper, err = newClaudeKeeper(env, command.ResumeFile, clientURL, m.stderr); err != nil {
 		return abandon(err)
 	}
+	keeper.takeSeams(m.cfg)
 	recreated := false
 	var sessions *ompsessions.Conn
 	if command.ResumeFile != "" {
-		if recreated, sessions, err = resumable(ctx, env, command.ResumeFile, clientURL, m.stderr); err != nil {
+		if recreated, sessions, err = resumable(ctx, env, command.ResumeFile, clientURL, m.cfg.resumeLookup, m.stderr); err != nil {
 			return abandon(err)
 		}
 	}
@@ -802,7 +870,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	}
 	m.gitLocks.learn(ctx, shimwire.EnvValue(env, "LEGION_WORKSPACE"))
 	env = mergeEnv(env, []string{WorkspaceRecreatedVariable + "=" + strconv.FormatBool(recreated)})
-	env = testPGEnv(env, m.cfg.TestPostgres)
+	env = testPGEnv(env, m.cfg.TestPostgres, m.cfg.fixedRoot())
 	if command.GitHubCredential != nil {
 		if err := m.awaitGitHubCredential(ctx, env, command.Generation, *command.GitHubCredential, mark); err != nil {
 			return abandon(err)
@@ -824,6 +892,8 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	var refusal error
 	if ctx.Err() != nil {
 		refusal = errors.New("the launcher's container is stopping; no generation starts")
+	} else if command.Generation <= m.lastStop {
+		refusal = fmt.Errorf("generation %d was stopped", command.Generation)
 	} else if command.GitHubCredential != nil {
 		refusal = m.credentialEnded(command.Generation, *command.GitHubCredential, mark)
 	}
@@ -887,7 +957,7 @@ func (m *manager) ghRoot(env []string) string {
 	return shimwire.EnvValue(env, "LEGION_GH_OWNERS_DIR")
 }
 
-var credentialPoll = time.Second
+const defaultCredentialPoll = time.Second
 
 var errConnectionEnded = errors.New("the daemon connection that sent this start ended before its child started")
 
@@ -934,7 +1004,11 @@ func (m *manager) awaitGitHubCredential(ctx context.Context, env []string, gener
 	}
 	expired := time.NewTimer(time.Until(mark.received.Add(time.Duration(want.WaitMs) * time.Millisecond)))
 	defer expired.Stop()
-	tick := time.NewTicker(credentialPoll)
+	poll := m.cfg.credentialPoll
+	if poll == 0 {
+		poll = defaultCredentialPoll
+	}
+	tick := time.NewTicker(poll)
 	defer tick.Stop()
 	for {
 		if err := ended(); err != nil {
@@ -974,6 +1048,7 @@ func (m *manager) command(start shimwire.LauncherStart, env []string) (*roleProc
 		stdout, stderr := m.log.writers(m.role)
 		process, err := newRoleProcess(RoleInitConfig{
 			RoleCover: m.cfg.cover(), Role: m.role, Generation: start.Generation, Argv: start.Argv,
+			launch:  m.cfg.roleInitLaunch,
 			MicroVM: m.cfg.MicroVM,
 		}, env, stdout, stderr)
 		if err != nil {
@@ -1062,12 +1137,11 @@ func (m *manager) stop(command shimwire.LauncherStop) shimwire.LauncherStopResul
 		return result
 	}
 	active := m.child
-	m.mu.Unlock()
 	if active == nil {
-		result := shimwire.LauncherStopResult{ID: command.ID, OK: true}
-		m.remember(command.ID, body, result)
-		return result
+		defer m.mu.Unlock()
+		return m.stopObeyedLocked(command, body)
 	}
+	m.mu.Unlock()
 	if active.generation != command.Generation {
 		result := shimwire.LauncherStopResult{ID: command.ID, Error: fmt.Sprintf("generation %d is running, not %d", active.generation, command.Generation)}
 		m.remember(command.ID, body, result)
@@ -1078,8 +1152,15 @@ func (m *manager) stop(command shimwire.LauncherStop) shimwire.LauncherStopResul
 		m.remember(command.ID, body, result)
 		return result
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stopObeyedLocked(command, body)
+}
+
+func (m *manager) stopObeyedLocked(command shimwire.LauncherStop, body []byte) shimwire.LauncherStopResult {
 	result := shimwire.LauncherStopResult{ID: command.ID, OK: true}
-	m.remember(command.ID, body, result)
+	m.lastStop = max(m.lastStop, command.Generation)
+	m.requests[command.ID] = request{body: body, result: result}
 	return result
 }
 
@@ -1233,7 +1314,7 @@ func (m *manager) startSession(ctx context.Context, command shimwire.LauncherSta
 	}
 	if database.WriterAudience != "" {
 		if !m.cfg.MicroVM {
-			if err := requireTraceScope(); err != nil {
+			if err := requireTraceScope(m.cfg.traceScopeFile()); err != nil {
 				return nil, "", fmt.Errorf("generation %d: %v", generation, err)
 			}
 		}
@@ -1248,7 +1329,7 @@ func (m *manager) startSession(ctx context.Context, command shimwire.LauncherSta
 	local := ompsessions.Endpoint{SocketDir: dir, Database: database.Name, User: database.User}
 	agent := local
 	if m.namespaced {
-		agent.SocketDir = generationDir(filepath.Join(roleFixedRoot, RolePrivateDir), generation)
+		agent.SocketDir = generationDir(filepath.Join(m.cfg.fixedRoot(), RolePrivateDir), generation)
 	}
 	if err := writeCredential(filepath.Join(dir, ompsessions.DSNFileName), agent.AgentURL()); err != nil {
 		return nil, "", fmt.Errorf("write the session database URL for generation %d: %v", generation, err)
@@ -1272,8 +1353,8 @@ func endSession(proxy *sessionproxy.Proxy, dir string) {
 	_ = rolefile.RemoveTree(dir)
 }
 
-func resumable(ctx context.Context, env []string, file, clientURL string, log io.Writer) (recreated bool, conn *ompsessions.Conn, err error) {
-	sessions, err := newSessionDial(env, clientURL)
+func resumable(ctx context.Context, env []string, file, clientURL string, lookup resumeLookup, log io.Writer) (recreated bool, conn *ompsessions.Conn, err error) {
+	sessions, err := newSessionDial(env, clientURL, lookup)
 	if err != nil {
 		return false, nil, fmt.Errorf("resume session %s: %w: %v", file, shimwire.SessionStoreUnreachable, err)
 	}
@@ -1312,8 +1393,8 @@ func sessionWritten(parent context.Context, sessions sessionDial, file string) (
 	return written, conn, nil
 }
 
-func sessionByID(ctx context.Context, env []string, id, clientURL string) (string, error) {
-	sessions, err := newSessionDial(env, clientURL)
+func sessionByID(ctx context.Context, env []string, id, clientURL string, lookup resumeLookup) (string, error) {
+	sessions, err := newSessionDial(env, clientURL, lookup)
 	if err != nil {
 		return "", fmt.Errorf("resume session %s: %w: %v", id, shimwire.SessionStoreUnreachable, err)
 	}

@@ -37,9 +37,9 @@ Change the source and regenerate; never edit these by hand.
   `src/dispatch-api-history-absent.ts`, which only the api package's tests compile),
   `listenerwire/legion_project_token_generated.go` (`LegionProjectToken` and
   `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`) and
-  `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go` and
-  `role_chain_generated.go` (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in
-  `fixtures/envoy-native/`),
+  `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go`,
+  `role_chain_generated.go` and `marks_generated.go` (the words and bounds of
+  `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`),
   and here `src/block-schema.generated.ts` and `src/envelope.generated.ts`.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
@@ -59,7 +59,7 @@ Change the source and regenerate; never edit these by hand.
   on every machine, so `//packages/contracts:api_generated` runs `scripts/gen-api.ts` once, in a
   cached action, and each Bun target that reads an assembled document takes its output as the
   overlay of its copy (`API_GENERATED` in `bazel/bun/defs.bzl`).
-  `//packages/contracts:typecheck` takes that overlay and runs only `tsc`.
+  `//packages/contracts:typecheck` uses that overlay and runs `bun x --no-install tsgo --noEmit`.
   The local `bun run typecheck` script still regenerates the API first.
   Go contract tests read entries directly through Dispatch's `packages/envoy/internal/dispatch/openapifiles` package.
 
@@ -206,27 +206,21 @@ Consumers subscribe at the granularity they need using wildcard patterns.
 
 ### GitHub's body on the envelope
 
-With `ENVOY_GITHUB_BODIES=on`, the listener carries GitHub's own body on each envelope of a
-non-CI kind (`pull_request`, `pull_request_review`, `pull_request_review_comment`,
-`issue_comment`, `issues`, `sub_issues`, `push`, `merge_group` and the four authority kinds),
-every mention copy among them, beside the capped `payload`:
+With `ENVOY_GITHUB_BODIES=on`, the listener adds these fields to `pull_request`,
+`pull_request_review` and `push` envelopes, including any mention copies:
 
-- `github_event`: the delivery's `X-GitHub-Event`;
-- `github_body`: GitHub's body as GitHub sent it, a JSON text, read whole, or, in its place,
-- `github_body_omitted`: the marker of a body the hub cannot take in one message (its envelope
-  within 8 KiB of the hub's max payload, or refused as too large), or of a body that holds an
-  object of another repository (a cross-repository sub-issue, an issue transferred out): why, the
-  body's `body_bytes`, the `event`, `action`, `delivery` and `repository`, and the delivery's
-  object, to read once from GitHub: `object_id` and `number` (a pull request, review, comment or
-  issue), `head_sha` (the head the object was made at), `object_name` (a push's ref, a merge
-  group's head ref), and
-  for a push its `before`, `pusher`, `sender` and `head_subject`. A marker keeps the capped
-  `payload`.
+- `github_event`: the delivery's `X-GitHub-Event`.
+- `github_body`: a JSON object encoded as a string. It keeps only the fields the event's decoder
+  reads, including the action and the fields used to check the repository and pull request
+  against the subject. Push commit entries stay intact because the decoder reads their raw JSON.
+- `github_body_omitted`: replaces `github_body` if the projected envelope is within 8 KiB of the
+  hub's limit or the hub refuses it as too large. The marker records the reason and `body_bytes`
+  (the incoming webhook size). It identifies the delivery and its object using the repository,
+  pull request number, review ID or push ref, as applicable.
 
-The CI kinds, a finished Actions job and a workflow run carry neither: their body is the CI
-copy's. Go readers take the body through `githubbody.Of` (packages/envoy/githubbody), which
-refuses a body of another repository or number than its subject's; an envelope with neither
-field comes from a listener with the bodies off, and its reader reads `payload`.
+The capped `payload` is unchanged. Other events and listeners with the setting off do not add
+these fields. Go readers use `githubbody.Of` to check the body against the envelope's subject.
+The separate CI copies do not use these fields.
 
 ### Subscription granularity
 
@@ -313,6 +307,15 @@ In that case, a consumer reads `check_runs` as each App's newest run.
 `check_runs`, the groups and `failing_checks` are unchanged by this field.
 `fixtures/checks-settlement/runs-of-two-apps.json` holds a settlement with it.
 Older consumers ignore the field; older listeners send none and drop the extra App runs when they next write the record.
+
+The payload's `repository_id` and `repository_node_id` name the repository by GitHub's ids, beside `repo`, its owner/name: the numeric id in decimal digits, as the lane writes ids, and the GraphQL node id.
+A renamed repository keeps both ids under its new name, and a repository made later under the old name has ids of its own, so a consumer tells apart two repositories that held one name by the ids, where `repo` is the same.
+The listener's record of the head keeps the ids of the newest webhook delivery that changed it: a check run, a check suite, a workflow run, a commit status, a verdict run the listener left out, or a delivery that only gave the record its webhook mark.
+A write that names none, such as Dispatch's read of GitHub's check runs, keeps the record's.
+Each field is left out where no such delivery named it: a record such a delivery has not changed since the listener's release with the fields, or one only Dispatch's reads wrote.
+The ids are no part of the snapshot, so a settlement with them and one without them, of the same runs, have one `snapshot`.
+`fixtures/checks-settlement/repository-ids.json` holds a settlement with both.
+Older consumers ignore the fields; older listeners send neither and drop the record's ids when they next write it.
 
 The payload's `statuses` names each commit status the record holds for that commit, as `{context, state, created_at}` in context order, with `state` one of `success`, `failure` and `error` and `created_at` GitHub's RFC 3339 text of when it created the status.
 The field is left out when the record holds no status.

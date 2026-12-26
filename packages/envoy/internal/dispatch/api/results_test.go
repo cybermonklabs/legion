@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -18,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -351,8 +352,11 @@ func TestResultRecordsAgainstAChecksOfTheIssueAndOfAnAncestor(t *testing.T) {
 	child := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "RES", "title": "Child", "parent": parent.Key, "force": true}, "alice"))
 
+	const run = "go test ./... -run 'Before|After' -count=1"
+	const observed = "--- PASS: TestBefore (0.00s)\nok\n"
+	const control = "-run 'A|B' with the guard taken out: 2 tests fail"
 	own := recordResult(t, handler, parent.Key, resultBody("k1", "pass", headCommit, map[string]any{
-		"surface": "cli", "run": "go test ./...", "observed": "ok", "negative_control": "broke it",
+		"surface": "cli", "run": run, "observed": observed, "negative_control": control,
 	}))
 	if own.Code != http.StatusCreated {
 		t.Fatalf("record a result on the check's own issue: status=%d body=%s", own.Code, own.Body.String())
@@ -362,7 +366,9 @@ func TestResultRecordsAgainstAChecksOfTheIssueAndOfAnAncestor(t *testing.T) {
 		t.Fatalf("result = recorded on %s against %s, want both %s", recorded.Result.IssueKey, recorded.Result.CheckIssueKey, parent.Key)
 	}
 
-	fromChild := recordResult(t, handler, child.Key, resultBody("k1", "fail", newHeadCommit, map[string]any{"failed": 2}))
+	fromChild := recordResult(t, handler, child.Key, resultBody("k1", "fail", newHeadCommit, map[string]any{
+		"failed": 2, "observed": "-", "negative_control": "-",
+	}))
 	if fromChild.Code != http.StatusCreated {
 		t.Fatalf("record a result against an ancestor's check: status=%d body=%s", fromChild.Code, fromChild.Body.String())
 	}
@@ -379,8 +385,17 @@ func TestResultRecordsAgainstAChecksOfTheIssueAndOfAnAncestor(t *testing.T) {
 	if read.VerificationArtifactID == "" || len(read.Checks) != 2 {
 		t.Fatalf("the parent's results read = %+v, want its Verification document and two checks", read)
 	}
-	if results := checkOf(t, read, "k1").Results; len(results) != 2 || results[0].ID != childResult.Result.ID {
+	results := checkOf(t, read, "k1").Results
+	if len(results) != 2 || results[0].ID != childResult.Result.ID || results[1].ID != recorded.Result.ID {
 		t.Fatalf("k1's results = %+v, want the child's newest of two", results)
+	}
+	if result := results[1]; result.Run != run || result.Observed != observed || result.NegativeControl != control {
+		t.Fatalf("the parent's stored evidence = %q, %q, %q; want %q, %q, %q",
+			result.Run, result.Observed, result.NegativeControl, run, observed, control)
+	}
+	if result := results[0]; result.Run != "" || result.Observed != "-" || result.NegativeControl != "-" {
+		t.Fatalf("the child's stored evidence = %q, %q, %q; want empty run and literal dashes",
+			result.Run, result.Observed, result.NegativeControl)
 	}
 
 	unknown := recordResult(t, handler, child.Key, resultBody("k9", "pass", headCommit, nil))
@@ -434,6 +449,123 @@ func TestCheckResultsComeBackNewestFirst(t *testing.T) {
 	if results[0].Verdict != "pass" {
 		t.Fatalf("results[0].verdict = %q, want the last recorded result's pass", results[0].Verdict)
 	}
+}
+
+func TestResultsStandingKeepsEachRulesNewestResult(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "STAND", "Standing results", "A spec\n")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
+	for range 12 {
+		recordResult(t, handler, issue.Key, resultBody("k1", "fail", headCommit, map[string]any{"failed": 1}))
+	}
+	recordResult(t, handler, issue.Key, resultBody("k2", "pass", headCommit, nil))
+	path := "/api/v1/issues/" + issue.Key + "/results"
+	read := func(query string) (*httptest.ResponseRecorder, issueResults) {
+		t.Helper()
+		res := dispatchRequest(t, handler, http.MethodGet, path+query, nil, "alice")
+		if res.Code != http.StatusOK {
+			t.Fatalf("results %s: %d %s", query, res.Code, res.Body)
+		}
+		return res, decodeBody[issueResults](t, res)
+	}
+	full, all := read("")
+	small, standing := read("?results=standing")
+	first := checkOf(t, all, "k1")
+	kept := checkOf(t, standing, "k1")
+	if len(first.Results) != 12 || first.ResultCount != nil {
+		t.Fatalf("control: wanted twelve results, got %d", len(first.Results))
+	}
+	if kept.ResultCount == nil || *kept.ResultCount != 12 || len(kept.Results) != 1 ||
+		kept.Results[0].ID != first.Results[0].ID || small.Body.Len() >= full.Body.Len() {
+		t.Fatalf("standing returned %d results and %d bytes, default returned %d bytes", len(kept.Results), small.Body.Len(), full.Body.Len())
+	}
+	_, history := read("?check=k1")
+	if len(history.Checks) != 1 || len(checkOf(t, history, "k1").Results) != 12 ||
+		!slices.EqualFunc(first.Results, checkOf(t, history, "k1").Results,
+			func(left, right displaymodel.CheckResult) bool { return left.ID == right.ID }) {
+		t.Fatalf("check history must return only the requested check and all its results: %+v", history)
+	}
+	t.Logf("result response bytes: full=%d standing=%d", full.Body.Len(), small.Body.Len())
+}
+
+func TestResultsStandingKeepsPassStands(t *testing.T) {
+	t.Parallel()
+	check := displaymodel.CheckBlock{
+		PassStands: displaymodel.CheckPassStands{
+			Results:  []string{"by-overall"},
+			Subjects: []model.PassStandsSubject{{Results: []string{"by-subject"}}},
+		},
+		Results: []displaymodel.CheckResult{
+			{ID: "newest", NotCounted: "wrong_commit"},
+			{ID: "newest-counted-retracted", Retracted: &model.CheckResultRetracted{}},
+			{ID: "newest-standing", CheckWordsMoved: new(true)},
+			{ID: "newest-naming-commit", CommitSHA: headCommit},
+			{ID: "newest-at-basis", CommitStands: &model.ResultCommitStands{Answer: model.CommitAtBasis}},
+			{ID: "dropped"},
+			{ID: "by-overall"},
+			{ID: "by-subject"},
+		},
+	}
+	keepStandingResults(&check)
+	var kept []string
+	for _, result := range check.Results {
+		kept = append(kept, result.ID)
+	}
+	want := []string{"newest", "newest-counted-retracted", "newest-standing", "newest-naming-commit", "newest-at-basis", "by-overall", "by-subject"}
+	if !slices.Equal(kept, want) || check.ResultCount == nil || *check.ResultCount != 8 {
+		t.Fatalf("kept %v, want %v and full count of eight", kept, want)
+	}
+}
+
+func TestResultsStandingPropertyFixture(t *testing.T) {
+	var seed uint32 = 0xb917c4
+	next := func() uint32 {
+		seed = 1664525*seed + 1013904223
+		return seed >> 8
+	}
+	const checks = 3000
+	masks := make([]byte, checks)
+	for i := range masks {
+		check := displaymodel.CheckBlock{}
+		for row := range 8 {
+			bits := next()
+			result := displaymodel.CheckResult{
+				CreatedAt: time.Unix(int64(8-row), 0),
+				ID:        strconv.Itoa(row),
+				Verdict:   "pass",
+			}
+			if bits&1 != 0 {
+				result.Verdict = "fail"
+			}
+			if bits&2 != 0 {
+				result.NotCounted = "other_deploy"
+			}
+			if bits&4 != 0 {
+				result.CheckWordsMoved = new(true)
+			}
+			if bits&8 != 0 {
+				result.Retracted = &model.CheckResultRetracted{}
+			}
+			if bits&16 != 0 {
+				result.CommitSHA = strconv.Itoa(int((bits >> 6) & 3))
+			}
+			if bits&32 != 0 {
+				result.CommitStands = &model.ResultCommitStands{Answer: model.CommitAtBasis}
+			}
+			check.Results = append(check.Results, result)
+		}
+		check.PassStands.Results = []string{strconv.Itoa(int(next() & 7))}
+		keepStandingResults(&check)
+		for _, result := range check.Results {
+			row, err := strconv.Atoi(result.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			masks[i] |= 1 << row
+		}
+	}
+	t.Logf("standing-fixture: %s", base64.StdEncoding.EncodeToString(masks))
 }
 
 // A pass that counts a skipped case contradicts itself.
@@ -539,6 +671,182 @@ func TestBeforeMergeResultFollowsTheHeadAndTheChecksWords(t *testing.T) {
 	uploadDocument(t, handler, owner, "verification.md", siblingChecks)
 	standsAt(t, readResults(t, handler, issue.Key), "k1", moved.Result.ID,
 		"a result of a check whose words were restored", model.CommitAtBasis, false)
+}
+
+func TestResultsStandingMayOmitComparisonsWithoutChangingVerdict(t *testing.T) {
+	t.Parallel()
+	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true},
+		func(string, string) string { return "diverged" })
+	issue := issueInRepository(t, handler, "RESS", "acme/widgets", "Standing")
+	owner := "/api/v1/issues/" + issue.Key
+	uploadDocument(t, handler, owner, "verification.md", siblingChecks)
+	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
+	recorded := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key,
+		resultBody("k1", "pass", headCommit, nil)))
+	read := func(query string) displaymodel.CheckBlock {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, owner+"/results?results=standing"+query, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", query, response.Code, response.Body)
+		}
+		return checkOf(t, decodeBody[issueResults](t, response), "k1")
+	}
+	with := read("")
+	if len(with.ComparedWith) != 1 || len(with.PassStands.Subjects) != 1 || with.PassStands.Answer != "yes" {
+		t.Fatalf("control: the pass must stand at the fixture head; got %+v", with)
+	}
+	without := read("&comparisons=none")
+	if len(without.ComparedWith) != 0 || len(without.PassStands.Subjects) != 0 ||
+		without.PassStands.Answer != with.PassStands.Answer ||
+		len(without.Results) != 1 || without.Results[0].ID != recorded.Result.ID {
+		t.Fatalf("summary must omit the lists and keep the same pass and evidence, got %+v", without)
+	}
+}
+
+func TestBeforeMergePassStaysCurrentUntilTheCheckChangeIsApproved(t *testing.T) {
+	t.Parallel()
+	const (
+		repo        = "acme/widgets"
+		branch      = "legion/work"
+		pullRequest = 7
+		checkID     = "receipt"
+		firstWords  = "The command exits successfully."
+		newWords    = "The command exits successfully and prints a receipt."
+	)
+	handler, database := resultsGitHub(t, map[string]bool{repo: true}, func(string, string) string { return "diverged" })
+	issue := issueInRepository(t, handler, "RESV", repo, "Approve a check change")
+	publishGatedSteps(t, handler, issue.Project, []string{model.GatedStepSpec})
+	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		`:::check{#`+checkID+` when="before_merge" branches="`+branch+`" surface="cli" run="go test ./..." negative_control="Break the command and watch the check fail."}`+
+			"\n"+firstWords+"\n:::\n")
+	document := verification.Artifact.ID
+	approveVersion(t, handler, issue.PrimaryArtifactID, "alice", 1)
+	approveVersion(t, handler, document, "alice", 1)
+	writeHead(t, database, repo, pullRequest, headCommit, "open", issue.Key)
+
+	recorded := recordResult(t, handler, issue.Key, resultBody(checkID, "pass", headCommit, nil))
+	if recorded.Code != http.StatusCreated {
+		t.Fatalf("record the pass of Verification v1: status=%d body=%s", recorded.Code, recorded.Body.String())
+	}
+	original := decodeBody[recordedResult](t, recorded).Result
+	if original.ID == "" || original.CheckVersion != 1 || original.CheckSHA256 == "" {
+		t.Fatalf("recorded result = %+v, want a pass pinned to the check's first version", original)
+	}
+
+	assertStanding := func(stage, answer string, moved bool, counted []string) {
+		t.Run(stage, func(t *testing.T) {
+			read := readResults(t, handler, issue.Key)
+			check := checkOf(t, read, checkID)
+			stands := check.PassStands
+			if !slices.Equal(check.Branches, []string{branch}) || len(stands.Subjects) != 1 {
+				t.Fatalf("check branches = %v, subjects = %+v; want one subject on %s", check.Branches, stands.Subjects, branch)
+			}
+			subject := stands.Subjects[0]
+			if basis := subject.Basis; basis.Kind != model.CheckBasisPullRequest || basis.Commit != headCommit ||
+				basis.PullRequest == nil || *basis.PullRequest != pullRequest || basis.Merged {
+				t.Fatalf("basis = %+v, want open pull request %d at unchanged head %s", basis, pullRequest, headCommit)
+			}
+			if stands.Answer != answer || subject.Answer != answer || !slices.Equal(subject.Results, counted) {
+				t.Errorf("pass_stands = %q, head = %q (%s) from results %v; want %q at both from %v",
+					stands.Answer, subject.Answer, subject.Reason, subject.Results, answer, counted)
+			}
+			result := resultRead(t, read, checkID, original.ID)
+			if result.CheckVersion != 1 || result.CheckSHA256 != original.CheckSHA256 ||
+				result.Verdict != "pass" || result.CommitSHA != headCommit || result.Retracted != nil ||
+				result.CommitStands == nil || result.CommitStands.Answer != model.CommitAtBasis {
+				t.Errorf("result = %+v, want the original unretracted v1 pass still at the same head", result)
+			}
+			if result.CheckWordsMoved == nil {
+				t.Fatal("the result did not say whether the check's words moved")
+			}
+			if *result.CheckWordsMoved != moved {
+				t.Errorf("check_words_moved = %t, want %t", *result.CheckWordsMoved, moved)
+			}
+		})
+	}
+	assertStanding("approved-v1", model.PassStandsYes, false, []string{original.ID})
+
+	reviseDocument(t, handler, document, firstWords, newWords, 2)
+	if markdown := versionMarkdown(t, handler, document, 2); !strings.Contains(markdown, newWords) {
+		t.Fatalf("Verification v2 = %q, want the changed check %q", markdown, newWords)
+	}
+	if reviews := listReviews(t, handler, document); len(reviews) != 1 || reviews[0].Version != 1 || reviews[0].State != "approved" {
+		t.Fatalf("reviews after drafting Verification v2 = %+v, want only the approval of v1", reviews)
+	}
+	assertStanding("draft-v2", model.PassStandsYes, false, []string{original.ID})
+
+	approveVersion(t, handler, document, "alice", 2)
+	assertStanding("approved-v2", model.PassStandsNo, true, nil)
+}
+
+func TestVerificationResultsWithAndWithoutAnApprovalRequirement(t *testing.T) {
+	t.Parallel()
+	const (
+		repo       = "acme/widgets"
+		check      = "receipt"
+		added      = "new-check"
+		firstWords = "The command exits successfully."
+		liveWords  = "The command exits successfully and prints a receipt."
+	)
+	for _, test := range []struct {
+		name     string
+		steps    []string
+		approved bool
+	}{
+		{"no steps", []string{}, false},
+		{"only the retired decisions step", []string{"decisions"}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			handler, database := resultsGitHub(t, map[string]bool{repo: true}, func(string, string) string { return "diverged" })
+			issue := issueInRepository(t, handler, "RESN", repo, "Checks without an approval gate")
+			if _, err := database.Pool.Exec(t.Context(), `update projects set gated_steps = $1 where key = 'RESN'`, test.steps); err != nil {
+				t.Fatalf("set the project's gated steps: %v", err)
+			}
+			owner := "/api/v1/issues/" + issue.Key
+			document := uploadDocument(t, handler, owner, "verification.md", checkStatesBlock(check, ciCheckOrdinary, firstWords)).Artifact.ID
+			approveVersion(t, handler, document, "alice", 1)
+			writeHead(t, database, repo, 7, headCommit, "open", issue.Key)
+			initial := recordResult(t, handler, issue.Key, resultBody(check, "pass", headCommit, nil))
+			if initial.Code != http.StatusCreated {
+				t.Fatalf("record the original pass: status=%d body=%s", initial.Code, initial.Body.String())
+			}
+			original := decodeBody[recordedResult](t, initial).Result
+			draft := uploadDocument(t, handler, owner, "verification.md", checkStatesBlock(check, ciCheckOrdinary, liveWords)+"\n"+
+				checkStatesBlock(added, ciCheckOrdinary, "The receipt identifies the command."))
+			if draft.Version.Number != 2 {
+				t.Fatalf("draft version = %d, want 2", draft.Version.Number)
+			}
+
+			if test.approved {
+				read := readResults(t, handler, issue.Key)
+				if len(read.Checks) != 1 || read.Checks[0].BlockID != check || read.Checks[0].Version != 1 {
+					t.Fatalf("checks with stored gated steps %v = %+v, want only the approved check at v1", test.steps, read.Checks)
+				}
+				standsAt(t, read, check, original.ID, "the approved check while the draft changes it", model.CommitAtBasis, false)
+				return
+			}
+
+			t.Run("read", func(t *testing.T) {
+				read := readResults(t, handler, issue.Key)
+				standsAt(t, read, check, original.ID, "the pass before the live check changed", model.CommitAtBasis, true)
+				if got := checkOf(t, read, added).Version; got != 2 {
+					t.Errorf("added check version = %d, want 2", got)
+				}
+			})
+			for _, id := range []string{check, added} {
+				t.Run("record "+id, func(t *testing.T) {
+					response := recordResult(t, handler, issue.Key, resultBody(id, "pass", headCommit, nil))
+					if response.Code != http.StatusCreated {
+						t.Fatalf("record a pass for %s at v2: status=%d body=%s", id, response.Code, response.Body.String())
+					}
+					got := decodeBody[recordedResult](t, response).Result
+					if got.CheckVersion != 2 || got.CheckSHA256 == "" || got.CheckSHA256 == original.CheckSHA256 {
+						t.Errorf("pass for %s = %+v, want a v2 pass with a new digest", id, got)
+					}
+				})
+			}
+		})
+	}
 }
 
 func resultRead(t *testing.T, read issueResults, blockID, resultID string) displaymodel.CheckResult {
@@ -2299,9 +2607,15 @@ func readThroughGitHub(t *testing.T, repos ...string) (http.Handler, *store.Stor
 type readThroughStandIn struct {
 	pem, upstream string
 	fake          *commitPullsFake
+	stagedCI      bool
 }
 
 func newReadThroughStandIn(t *testing.T, repos ...string) readThroughStandIn {
+	t.Helper()
+	return newReadThroughStandInWithChecks(t, nil, repos...)
+}
+
+func newReadThroughStandInWithChecks(t *testing.T, checks http.HandlerFunc, repos ...string) readThroughStandIn {
 	t.Helper()
 	installed := map[string]bool{}
 	for _, repo := range repos {
@@ -2328,10 +2642,14 @@ func newReadThroughStandIn(t *testing.T, repos ...string) readThroughStandIn {
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", fake.serveCommit)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", fake.serveCommitPulls)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", fake.serveCommitList)
+	if checks != nil {
+		mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", checks)
+	}
 	return readThroughStandIn{
 		pem:      fixtureAppPEM(t),
 		upstream: githubtest.Server(t, githubtest.Spec{Record: fake.record, Handle: mux.ServeHTTP}),
 		fake:     fake,
+		stagedCI: checks != nil,
 	}
 }
 
@@ -2341,6 +2659,7 @@ func (s readThroughStandIn) process(t *testing.T, database *store.Store) (http.H
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: s.pem},
 		githubAPIBase: s.upstream,
 		store:         database,
+		stagedCI:      s.stagedCI,
 	})
 	return handler, database, served
 }

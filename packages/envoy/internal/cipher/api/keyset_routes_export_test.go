@@ -34,9 +34,6 @@ func KeySetRoutes() []KeySetRoute {
 	return rows
 }
 
-// BucketIsolationRoutes is the registered account, service, operator, edge-listener and
-// approval-page traffic. Public sign-in routes are included because their handlers spend the
-// account bucket without an authentication adapter. The stylesheet spends no such bucket.
 func BucketIsolationRoutes() []KeySetRoute {
 	rows := KeySetRoutes()
 	for _, route := range routes() {

@@ -111,7 +111,7 @@
           "number": 1251,
           "head": "head-b",
           "state": "open",
-          "mergeState": "behind",
+          "mergeState": "draft",
           "task": "b",
           "linked": false
         }
@@ -178,17 +178,17 @@
             "number": 1251,
             "head": "head-b",
             "state": "open",
-            "mergeState": "behind",
+            "mergeState": "draft",
             "reviewDecision": "approved"
           },
           "mergeWait": {
             "waitsOn": "head-b",
-            "mergeState": "behind",
+            "mergeState": "draft",
             "stateReadAt": "2126-11-22T09:00:00Z",
             "headUpdatedAt": "2126-11-22T08:59:00Z",
             "checkRuns": 2,
             "toldHead": "head-b",
-            "toldState": "behind"
+            "toldState": "draft"
           },
           "counts": {
             "pass": 0
@@ -471,6 +471,7 @@
     "production_check_hours": 336,
     "pod_update_grace_minutes": 30,
     "stalled_tree_notice_hours": 6,
+    "goal_check_interval_minutes": 60,
     "worker_silence_minutes": 30,
     "worker_background_hours": 4,
     "pod_update_max_open_rounds": null,

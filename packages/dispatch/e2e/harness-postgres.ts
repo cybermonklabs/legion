@@ -1,13 +1,22 @@
-import { execFile } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+} from "node:fs";
+import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { goOutput } from "@legion/test-fixtures/go-command";
 
 import { buildStallLibrary, diskStallDir, stallEnvironment } from "./disk-stall";
-import { Interrupted } from "./local-instance-support";
+import { reapIfAbandoned, startTimeOf, stopReaping } from "./harness-reaper";
+import { announceWait, Interrupted, interruptedBefore } from "./local-instance-support";
 import { sqlAt } from "./psql";
 
 const execFileAsync = promisify(execFile);
@@ -75,7 +84,6 @@ async function serverSettings(env: NodeJS.ProcessEnv): Promise<string[]> {
   maxConnections ??= readMaxConnections(env);
   return [`max_connections=${await maxConnections}`, ...settings];
 }
-const readyMs = 120_000;
 const socketPort = 5432;
 const socketPathLimit = 107;
 
@@ -120,7 +128,7 @@ async function stackOf(
   try {
     return await started();
   } catch (error) {
-    if (signal?.aborted === true) throw new Interrupted();
+    if (signal?.aborted === true) throw error instanceof Interrupted ? error : new Interrupted();
     throw error;
   }
 }
@@ -128,31 +136,146 @@ async function stackOf(
 async function ready(
   url: string,
   what: string,
+  gone: () => boolean,
   signal?: AbortSignal,
   pidOne = false
 ): Promise<void> {
-  const deadline = Date.now() + readyMs;
-  for (;;) {
-    let failure: unknown;
-    try {
-      const statement = pidOne
-        ? "select split_part(pg_read_file('postmaster.pid'), chr(10), 1)"
-        : "select 1";
-      const answer = (await sqlAt(url, [statement], signal)).trim();
-      if (!pidOne || answer === "1") return;
-      failure = `the server that answers is process ${answer}, the entrypoint's own, not process 1`;
-    } catch (error) {
-      if (signal?.aborted === true) throw new Interrupted();
-      failure = error instanceof Error ? error.message : String(error);
+  const statement = pidOne
+    ? "select split_part(pg_read_file('postmaster.pid'), chr(10), 1)"
+    : "select 1";
+  const asked = pidOne ? "the pid of the server that answers" : "select 1";
+  const [answers, answered] = pidOne
+    ? ["answers as its container's process 1", "answered as its container's process 1"]
+    : ["answers select 1", "answered select 1"];
+  const since = Date.now();
+  const waited = announceWait("e2e/harness-postgres.ts", `${what} ${answers}`);
+  try {
+    for (;;) {
+      try {
+        const answer = (await sqlAt(url, [statement], signal)).trim();
+        if (!pidOne || answer === "1") return;
+      } catch (error) {
+        if (signal?.aborted === true) throw interruptedBefore(`${what} ${answered}`, since);
+        const code = (error as NodeJS.ErrnoException).code;
+        if (typeof code === "string" && code !== "ABORT_ERR") {
+          throw new Error(
+            `The Dispatch e2e harness cannot start: psql, which asks ${what} for ${asked}, could ` +
+              `not be started: ${error instanceof Error ? error.message : String(error)}`
+          );
+        }
+        if (gone()) {
+          throw new Error(
+            `The Dispatch e2e harness cannot start: ${what} stopped before it ${answered}: ` +
+              `${error instanceof Error ? error.message : String(error)}`
+          );
+        }
+      }
+      await sleep(200, undefined, { signal }).catch(() => {});
     }
-    if (Date.now() > deadline) {
-      throw new Error(
-        `The Dispatch e2e harness cannot start: ${what} did not answer within ` +
-          `${readyMs / 1000} s: ${String(failure)}`
+  } finally {
+    waited();
+  }
+}
+
+function postmasterGone(data: string): () => boolean {
+  let pid = Number.NaN;
+  try {
+    pid = Number(readFileSync(join(data, "postmaster.pid"), "utf8").split("\n")[0]);
+  } catch {}
+  return () => {
+    if (!Number.isInteger(pid) || pid <= 0) return true;
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ESRCH";
+    }
+  };
+}
+
+const pgCtlStartWait = String(365 * 24 * 60 * 60);
+
+function killServersOf(data: string): void {
+  let pids: string[];
+  try {
+    pids = readdirSync("/proc").filter((entry) => /^\d+$/.test(entry));
+  } catch {
+    return;
+  }
+  for (const pid of pids) {
+    let argv: string[];
+    try {
+      argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+    } catch {
+      continue;
+    }
+    const at = argv.indexOf("-D");
+    if (at < 0 || argv[at + 1] !== data || !(argv[0] ?? "").endsWith("postgres")) continue;
+    try {
+      process.kill(Number(pid), "SIGKILL");
+    } catch {}
+  }
+}
+
+function clusterKey(data: string): string {
+  return `Postgres ${data}`;
+}
+
+const logTailLines = 20;
+
+interface LoggedStart {
+  readonly pid: number | undefined;
+  readonly ended: Promise<void>;
+}
+
+function startLogged(
+  file: string,
+  args: readonly string[],
+  log: string,
+  options: {
+    readonly env?: NodeJS.ProcessEnv;
+    readonly signal?: AbortSignal;
+    readonly killSignal?: NodeJS.Signals;
+  } = {}
+): LoggedStart {
+  const { env, signal, killSignal = "SIGTERM" } = options;
+  const output = openSync(log, "a");
+  let child: ChildProcess;
+  try {
+    child = spawn(file, args, { env, stdio: ["ignore", output, output] });
+  } finally {
+    closeSync(output);
+  }
+  const ended = Promise.withResolvers<void>();
+  const tail = (): string => {
+    try {
+      return readFileSync(log, "utf8").trimEnd().split("\n").slice(-logTailLines).join("\n");
+    } catch {
+      return "";
+    }
+  };
+  const interrupt = (): void => {
+    child.kill(killSignal);
+  };
+  signal?.addEventListener("abort", interrupt, { once: true });
+  child.once("error", (error) => {
+    signal?.removeEventListener("abort", interrupt);
+    ended.reject(error);
+  });
+  child.once("exit", (code, exitSignal) => {
+    signal?.removeEventListener("abort", interrupt);
+    if (code === 0) ended.resolve();
+    else {
+      ended.reject(
+        new Error(
+          `\`${[basename(file), ...args].join(" ")}\` exited ${code ?? exitSignal} (${log}): ${tail()}`
+        )
       );
     }
-    await sleep(200);
-  }
+  });
+  if (signal?.aborted === true) interrupt();
+  ended.promise.catch(() => {});
+  return { ended: ended.promise, pid: child.pid };
 }
 
 async function startCluster(
@@ -161,7 +284,8 @@ async function startCluster(
   dir: string,
   what: string,
   env: NodeJS.ProcessEnv,
-  server: NodeJS.ProcessEnv
+  server: NodeJS.ProcessEnv,
+  signal?: AbortSignal
 ): Promise<void> {
   const options = [
     `-p ${socketPort}`,
@@ -169,20 +293,51 @@ async function startCluster(
     `-k ${dir}`,
     ...(await serverSettings(env)).map((s) => `-c ${s}`),
   ];
+  const pgCtl = join(bin, "pg_ctl");
+  const stopArgs = ["-D", data, "-m", "immediate", "-w", "stop"];
+  const stop = [pgCtl, ...stopArgs];
+  const since = Date.now();
+  const waited = announceWait(
+    "e2e/harness-postgres.ts",
+    `${what} takes connections (pg_ctl -w start)`
+  );
   try {
-    await execFileAsync(
-      join(bin, "pg_ctl"),
-      ["-D", data, "-l", join(dir, "postgres.log"), "-o", options.join(" "), "-w", "start"],
-      { env: server }
+    const starting = startLogged(
+      pgCtl,
+      [
+        "-D",
+        data,
+        "-l",
+        join(dir, "postgres.log"),
+        "-o",
+        options.join(" "),
+        "-t",
+        pgCtlStartWait,
+        "-w",
+        "start",
+      ],
+      join(dir, "pg_ctl.log"),
+      { env: server, killSignal: "SIGINT", signal }
     );
+    reapIfAbandoned(clusterKey(data), {
+      awaits: starting.pid,
+      commands: [stop],
+      needs: join(data, "postmaster.pid"),
+      start: startTimeOf(starting.pid),
+    });
+    await starting.ended;
+    reapIfAbandoned(clusterKey(data), { commands: [stop] });
   } catch (error) {
-    await execFileAsync(join(bin, "pg_ctl"), ["-D", data, "-m", "immediate", "-w", "stop"]).catch(
-      () => {}
-    );
+    await execFileAsync(pgCtl, stopArgs).catch(() => {});
+    if (signal?.aborted === true) killServersOf(data);
+    stopReaping(clusterKey(data));
+    if (signal?.aborted === true) throw interruptedBefore(`${what} took connections`, since);
     throw new Error(
       `The Dispatch e2e harness cannot start: ${what} did not start ` +
         `(${join(dir, "postgres.log")}): ${error instanceof Error ? error.message : String(error)}`
     );
+  } finally {
+    waited();
   }
 }
 
@@ -210,7 +365,9 @@ function binariesProvider(
   dir: string,
   bin: string,
   env: NodeJS.ProcessEnv,
-  stall: Stall | undefined
+  stall: Stall | undefined,
+  templateArchive: string | undefined,
+  prepare: ((url: string) => Promise<void>) | undefined
 ): StackPostgres {
   for (const tool of ["initdb", "pg_ctl"]) {
     if (!existsSync(join(bin, tool))) {
@@ -227,25 +384,48 @@ function binariesProvider(
     const templateDir = join(dir, "template");
     const data = join(templateDir, "pgdata");
     mkdirSync(templateDir, { recursive: true });
+    if (templateArchive !== undefined) {
+      mkdirSync(data);
+      await execFileAsync("tar", ["-xf", templateArchive, "-C", data], { signal });
+      return data;
+    }
     await execFileAsync(
       join(bin, "initdb"),
       ["-D", data, "-U", "postgres", "--auth=trust", "--no-sync", "-E", "UTF8"],
       { env: { ...process.env, TZ: "UTC" } }
     );
     await stall?.built();
-    await startCluster(bin, data, templateDir, "the stacks' Postgres template", env, server);
+    await startCluster(
+      bin,
+      data,
+      templateDir,
+      "the stacks' Postgres template",
+      env,
+      server,
+      signal
+    );
+    const stop = async (): Promise<void> => {
+      await execFileAsync(join(bin, "pg_ctl"), ["-D", data, "-m", "fast", "-w", "stop"]);
+      stopReaping(clusterKey(data));
+    };
     try {
       const admin = socketUrl("postgres", "postgres", templateDir);
-      await ready(admin, "the stacks' Postgres template", signal);
+      await ready(admin, "the stacks' Postgres template", postmasterGone(data), signal);
       await sqlAt(admin, [`create database ${databaseName}`], signal);
-      await sqlAt(
-        socketUrl("postgres", databaseName, templateDir),
-        ["create extension vector"],
-        signal
-      );
-    } finally {
-      await execFileAsync(join(bin, "pg_ctl"), ["-D", data, "-m", "fast", "-w", "stop"]);
+      const url = socketUrl("postgres", databaseName, templateDir);
+      await sqlAt(url, ["create extension vector"], signal);
+      await prepare?.(url);
+    } catch (error) {
+      await stop().catch(() => {});
+      throw error;
     }
+    await stop().catch((error: unknown) => {
+      throw new Error(
+        "The Dispatch e2e harness cannot start: the stacks' Postgres template's server would not " +
+          "stop, and no stack starts from a copy of a running server: " +
+          `${error instanceof Error ? error.message : String(error)}`
+      );
+    });
     return data;
   };
   return {
@@ -258,13 +438,14 @@ function binariesProvider(
         mkdirSync(stackDir, { recursive: true });
         await execFileAsync("cp", ["-a", await template, data]);
         const what = `stack ${index}'s Postgres`;
-        await startCluster(bin, data, stackDir, what, env, server);
+        await startCluster(bin, data, stackDir, what, env, server, signal);
         const stop = async (): Promise<void> => {
           await execFileAsync(join(bin, "pg_ctl"), ["-D", data, "-m", "immediate", "-w", "stop"]);
+          stopReaping(clusterKey(data));
         };
         const url = socketUrl("postgres", databaseName, stackDir);
         try {
-          await ready(url, what, signal);
+          await ready(url, what, postmasterGone(data), signal);
         } catch (error) {
           await stop().catch(() => {});
           throw error;
@@ -326,11 +507,14 @@ function imageProvider(
         const url = socketUrl("postgres:dispatch", databaseName, socketDirectory);
         mkdirSync(socketDirectory, { recursive: true });
         chmodSync(socketDirectory, 0o777);
+        const key = `Postgres container ${container}`;
+        const removal = ["rm", "--force", "--volumes", container];
         const remove = async (): Promise<void> => {
-          await execFileAsync("docker", ["rm", "--force", "--volumes", container]).catch(() => {});
+          await execFileAsync("docker", removal).catch(() => {});
+          stopReaping(key);
         };
         try {
-          await execFileAsync("docker", [
+          const running = execFileAsync("docker", [
             "run",
             "--detach",
             "--shm-size",
@@ -353,6 +537,13 @@ function imageProvider(
             "listen_addresses=",
             ...started.flatMap((setting) => ["-c", setting]),
           ]);
+          reapIfAbandoned(key, {
+            awaits: running.child.pid,
+            commands: [["docker", ...removal]],
+            start: startTimeOf(running.child.pid),
+          });
+          await running;
+          reapIfAbandoned(key, { commands: [["docker", ...removal]] });
         } catch (error) {
           const said = await containerLog(container);
           await remove();
@@ -361,10 +552,22 @@ function imageProvider(
               `${error instanceof Error ? error.message : String(error)}; the container said: ${said}`
           );
         }
+        const watching = new AbortController();
+        let exited = false;
+        execFileAsync("docker", ["wait", container], { signal: watching.signal }).then(
+          () => {
+            exited = true;
+          },
+          () => {}
+        );
         try {
-          await ready(url, what, signal, true);
+          await ready(url, what, () => exited, signal, true);
           await sqlAt(url, ["create extension if not exists vector"], signal);
         } catch (error) {
+          if (error instanceof Interrupted) {
+            await remove();
+            throw error;
+          }
           const said = await containerLog(container);
           await remove();
           throw new Error(
@@ -372,6 +575,8 @@ function imageProvider(
               `${socketDirectory} and then ${error instanceof Error ? error.message : String(error)}; ` +
               `the container said: ${said}`
           );
+        } finally {
+          watching.abort();
         }
         return {
           socketDirectory,
@@ -383,7 +588,8 @@ function imageProvider(
                   (await containerLog(container, "all"))
               );
             }
-            await execFileAsync("docker", ["rm", "--force", "--volumes", container]);
+            await execFileAsync("docker", removal);
+            stopReaping(key);
           },
         };
       }),
@@ -394,6 +600,8 @@ export function stackPostgres(options: {
   readonly dir: string;
   readonly run: string;
   readonly env?: NodeJS.ProcessEnv;
+  readonly templateArchive?: string;
+  readonly prepare?: (url: string) => Promise<void>;
 }): StackPostgres | undefined {
   const env = options.env ?? process.env;
   const image = (env[pgImageVariable] ?? "").trim();
@@ -405,8 +613,12 @@ export function stackPostgres(options: {
         "from its initdb and pg_ctl."
     );
   }
+  if (options.templateArchive && bin === "") {
+    throw new Error("preparing a Postgres template requires the Postgres binaries");
+  }
   const stall = stallOf(env);
   if (image !== "") return imageProvider(image, options.dir, options.run, env, stall);
-  if (bin !== "") return binariesProvider(options.dir, bin, env, stall);
+  if (bin !== "")
+    return binariesProvider(options.dir, bin, env, stall, options.templateArchive, options.prepare);
   return undefined;
 }

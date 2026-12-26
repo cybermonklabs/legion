@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// Apply each growing prefix through the real runner. Checking only the final schema would miss
-// a migration that made replay nondurable and a later migration that restored logging.
 func TestProofTablesAreLoggedAndNoTableIsUnlogged(t *testing.T) {
 	ctx := context.Background()
 	s := emptySchemaStore(t)
@@ -51,7 +49,6 @@ func TestProofTablesAreLoggedAndNoTableIsUnlogged(t *testing.T) {
 	}
 }
 
-// loggedTables reads actual persistence for every user table in this test's own database.
 func loggedTables(ctx context.Context, s *Store) (map[string]string, error) {
 	rows, err := s.Pool.Query(ctx, `
 		select case when n.nspname = current_schema() then c.relname::text

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -162,6 +163,16 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 		delete from refs_result_forms_owed o`+goneSourceOwed); err != nil {
 		return 0, fmt.Errorf("settle the result forms index owed by the sources the orphan sweep found gone: %w", err)
 	}
+	// kept for one release: one-source-ref-repair
+	if _, err := tx.Exec(ctx, `
+		delete from refs_one_source_owed o`+goneSourceOwed); err != nil {
+		return 0, fmt.Errorf("settle the one source index owed by the sources the orphan sweep found gone: %w", err)
+	}
+	// kept for one release: one-source-ref-repair
+	if _, err := tx.Exec(ctx, `
+		delete from refs_one_source_seed_owed o`+goneSourceOwed); err != nil {
+		return 0, fmt.Errorf("settle the bootstrap one source index owed by the sources the orphan sweep found gone: %w", err)
+	}
 	// kept for one release: decisions-ref-repair
 	if _, err := tx.Exec(ctx, `
 		delete from refs_decisions_forms_owed o`+goneSourceOwed); err != nil {
@@ -233,7 +244,11 @@ func sourceRead(kind, id string) (string, error) {
 	case "artifact":
 		return artifactSourceRead, nil
 	case "ask":
-		return `select question, author, coalesce(edited_at, created_at) from asks where id = $1::uuid`, nil
+		// AskIndexedText's rule in SQL (AskBlockHeldSQL): an ask a document block holds writes no
+		// refs rows of its own, so its text is empty here and its question is the document's to
+		// index; an ask whose block has left its document is read whole again.
+		return `select case when ` + AskBlockHeldSQL("a") + ` then '' else a.question end, a.author, coalesce(a.edited_at, a.created_at)
+			from asks a where a.id = $1::uuid`, nil
 	case "comment":
 		return `select body, author, coalesce(edited_at, created_at) from comments where id = $1::uuid`, nil
 	case "message":
@@ -317,15 +332,52 @@ var RefsStoreFormsOwed = OwedQueue{table: "refs_store_forms_owed"}
 // kept for one release: result-forms-ref-repair
 var RefsResultFormsOwed = OwedQueue{table: "refs_result_forms_owed"}
 
+// RefsOneSourceOwed is the queue of sources a build that read a mention from more than one source
+// indexed: it indexed a mention inside an ask
+// block under the ask as well as the document, a mention in the `selected` or `answer` value of an
+// old ask opener under the document, and a key or a `#id` written bare in code as an edge, where
+// this build indexes the first under the document alone (AskIndexedText), the second under the
+// ask alone (DocumentIndexed) and the third not at all (text.Indexed). It is RefsFormsOwed's rule
+// again, for a source that release has already settled: a row stays owed until a build that reads
+// each mention from one source has indexed that text itself.
+//
+// A queue of its own because none of the queues the release before drains can hold the debt. That
+// release settles RefsFormsOwed and clears the rows the settle relays into RefsDecisionsFormsOwed,
+// RefsStoreFormsOwed and RefsResultFormsOwed in the transaction that wrote the edges of its rule,
+// so nothing in any of them says the text was indexed by it. A trigger on RefsFormsOwed relays
+// each row a delete removes from it into this queue too, whoever
+// deletes it, and that release knows nothing of this table, so the row it relays stays. This
+// build deletes the row its own settle relays in settleRelayedFormsStatement, after the delete
+// from RefsFormsOwed, in every transaction that indexed the source's whole text, and the forms
+// duty drains it (docs.Service.RunRefsFormsReconciliation).
+// kept for one release: one-source-ref-repair
+var RefsOneSourceOwed = OwedQueue{table: "refs_one_source_owed"}
+
 // kept for one release: decisions-ref-repair
 var RefsDecisionsFormsOwed = OwedQueue{table: "refs_decisions_forms_owed"}
 
 // kept for one release: decisions-ref-repair
 var RefsDecisionsFormsSeedOwed = OwedQueue{table: "refs_decisions_forms_seed_owed"}
 
+// RefsOneSourceSeedOwed is the bootstrap half of RefsOneSourceOwed.
+// It contains the sources already stored when this release was deployed whose
+// edges its rule can change, which the forms duty's seed owes an index by that rule, in batches by
+// primary key (SeedOneSourceBatch): every ask a document
+// block holds, every document whose latest version holds an old ask opener's answer, and every
+// text holding a code marker. Nothing else inserts into it, and the relay inserts nowhere else, so
+// no writer of either build waits for a seed batch's uncommitted rows. A source in both queues is
+// indexed once, and a complete index clears its row of each (settleRelayedFormsStatement). It has
+// no trigger, so no delete from it relays anything. It is drained by the same duty, after the
+// seed in each pass, and once the seed is finished a drain that finds it empty never reads it
+// again.
+// kept for one release: one-source-ref-repair
+var RefsOneSourceSeedOwed = OwedQueue{table: "refs_one_source_seed_owed"}
+
 const settleRelayedFormsStatement = settleDecisionsFormsExpressions + `,
-	store as (delete from refs_store_forms_owed where kind = $1 and id = $2::uuid) -- kept for one release: store-forms-ref-repair
-	delete from refs_result_forms_owed where kind = $1 and id = $2::uuid` // kept for one release: result-forms-ref-repair
+	store as (delete from refs_store_forms_owed where kind = $1 and id = $2::uuid), -- kept for one release: store-forms-ref-repair
+	result as (delete from refs_result_forms_owed where kind = $1 and id = $2::uuid), -- kept for one release: result-forms-ref-repair
+	one_source_seed as (delete from refs_one_source_seed_owed where kind = $1 and id = $2::uuid) -- kept for one release: one-source-ref-repair
+	delete from refs_one_source_owed where kind = $1 and id = $2::uuid` // kept for one release: one-source-ref-repair
 
 // kept for one release: decisions-ref-repair
 const settleDecisionsFormsExpressions = `
@@ -510,16 +562,16 @@ func planReindex(ctx context.Context, tx pgx.Tx, kind, id, body string, origins 
 		}
 		plan.indexed = true
 	case ItemAsk:
-		ask, _, held, err := askForParts(ctx, tx, id)
+		read, found, err := askForParts(ctx, tx, id)
 		if err != nil {
 			return reindexPlan{}, err
 		}
-		if held {
+		if found {
 			index, err := ReadItemIndex(ctx, tx, ItemAsk, id)
 			if err != nil {
 				return reindexPlan{}, fmt.Errorf("index the parts of ask %s: %w", id, err)
 			}
-			if plan.indexing, err = PlanAskParts(index, resolve, ask, writtenAt); err != nil {
+			if plan.indexing, err = PlanAskParts(index, resolve, read.ask, AskIndexedText(read.ask, read.held), writtenAt); err != nil {
 				return reindexPlan{}, err
 			}
 			plan.indexed = true
@@ -608,3 +660,29 @@ func (p *questionProbe) Questions() (map[string]text.Ref, error) {
 }
 
 func (p *questionProbe) Items(prefixes []mentions.Prefix) (map[int]string, error) { return nil, nil }
+
+func CitesQuestions(body string, origins text.Origins, blocks []string) bool {
+	if len(blocks) == 0 {
+		return false
+	}
+	probe := citedQuestions{named: make(map[string]text.Ref, len(blocks))}
+	for _, block := range blocks {
+		probe.named[block] = text.Ref{Kind: citedQuestionKind, ID: block}
+	}
+	located, _ := mentions.Mentions(body, origins, probe)
+	return slices.ContainsFunc(located, func(mention text.Located) bool {
+		return mention.Kind == citedQuestionKind && !mention.InCode
+	})
+}
+
+const citedQuestionKind = "cited question"
+
+type citedQuestions struct {
+	named map[string]text.Ref
+}
+
+func (c citedQuestions) Issues([]string) (map[string]bool, error) { return nil, nil }
+
+func (c citedQuestions) Questions() (map[string]text.Ref, error) { return c.named, nil }
+
+func (c citedQuestions) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }

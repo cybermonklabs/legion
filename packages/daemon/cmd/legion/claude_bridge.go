@@ -12,6 +12,8 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
 const claudeBridgeUsage = "usage: legion claude-bridge -- <claude argv…>"
@@ -22,7 +24,7 @@ func newClaudeBridgeCommand(stdout, stderr io.Writer) *cobra.Command {
 		Short:  "run Claude Code in Oh My Pi's place under worker-shim, for a role worker_backends puts on claude",
 		Hidden: true,
 	}
-	cmd.RunE = runs(func(ctx context.Context, args []string) int { return runClaudeBridge(ctx, cmd, args, stdout, stderr) })
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, args []string) int { return runClaudeBridge(ctx, cmd, args, stdout, stderr) })
 	return cmd
 }
 
@@ -36,20 +38,20 @@ func runClaudeBridge(ctx context.Context, cmd *cobra.Command, args []string, std
 		cfg, err = claudebridge.Configure(argv, os.Environ())
 	}
 	if err != nil {
-		printRefusal(stderr, "legion claude-bridge", err)
+		redact.PrintRefusal(stderr, "legion claude-bridge", err)
 		fmt.Fprintln(stderr, claudeBridgeUsage)
 		return 2
 	}
 	frames, release, err := ownDescriptor(stdout)
 	if err != nil {
-		printRefusal(stderr, "legion claude-bridge", err)
+		redact.PrintRefusal(stderr, "legion claude-bridge", err)
 		return 1
 	}
 	defer release()
 	cfg.Stdin, cfg.Stdout, cfg.Log = os.Stdin, frames, stderr
 	code, err := claudebridge.Run(ctx, cfg)
 	if err != nil {
-		printRefusal(stderr, "legion claude-bridge", err)
+		redact.PrintRefusal(stderr, "legion claude-bridge", err)
 		return 1
 	}
 	return code

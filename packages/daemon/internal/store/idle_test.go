@@ -167,9 +167,8 @@ func TestTheIdleViewReadsTheEntryServedAndTheRecordOfEachClaimsRole(t *testing.T
 	if err := st.PutClaim(ctx, tester); err != nil {
 		t.Fatal(err)
 	}
-	if got := idleViewOf(t, st, rootIssue).Claims[0]; got.ServingEntry != 0 || got.RowEntry != 0 || got.RowCompleted ||
-		got.MergeForwardHeld || got.MergedInMerging {
-		t.Fatalf("claim = %+v, want no entry served, no phases row, no merge forward and no merged pull request", got)
+	if got := idleViewOf(t, st, rootIssue).Claims[0]; got.ServingEntry != 0 || got.RowEntry != 0 || got.RowCompleted || got.MergedInMerging {
+		t.Fatalf("claim = %+v, want no entry served, no phases row and no merged pull request", got)
 	}
 
 	tester.ServedEntry = 2
@@ -192,14 +191,12 @@ func TestTheIdleViewReadsTheEntryServedAndTheRecordOfEachClaimsRole(t *testing.T
 			return err
 		}
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: rootIssue,
-			Repo: "acme/widgets", Number: 42, Branch: "legion/" + rootIssue, HeadSHA: "c0de", Failing: []string{},
-			MergeForward: &record.MergeForward{Head: "c0de", Base: "main", Phase: phase.Testing, AskedAt: now}})
+			Repo: "acme/widgets", Number: 42, Branch: "legion/" + rootIssue, HeadSHA: "c0de", Failing: []string{}})
 	}); err != nil {
 		t.Fatalf("record the tester's row, its entry and the pull request of %s: %v", rootIssue, err)
 	}
-	if got := idleViewOf(t, st, rootIssue).Claims[0]; got.ServingEntry != 3 || got.RowEntry != 4 || !got.RowCompleted ||
-		!got.MergeForwardHeld || got.MergedInMerging {
-		t.Fatalf("claim = %+v, want entry 3 served, its row on entry 4 with its completion, the merge forward holding it and the pull request open", got)
+	if got := idleViewOf(t, st, rootIssue).Claims[0]; got.ServingEntry != 3 || got.RowEntry != 4 || !got.RowCompleted || got.MergedInMerging {
+		t.Fatalf("claim = %+v, want entry 3 served, its row on entry 4 with its completion, and the pull request open", got)
 	}
 
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -207,13 +204,12 @@ func TestTheIdleViewReadsTheEntryServedAndTheRecordOfEachClaimsRole(t *testing.T
 			return err
 		}
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: rootIssue,
-			Repo: "acme/widgets", Number: 42, Branch: "legion/" + rootIssue, HeadSHA: "c0de", Failing: []string{},
-			MergeForward: &record.MergeForward{Head: "c0de", Base: "main", Phase: phase.Testing, AskedAt: now}})
+			Repo: "acme/widgets", Number: 42, Branch: "legion/" + rootIssue, HeadSHA: "c0de", Failing: []string{}})
 	}); err != nil {
 		t.Fatalf("move %s into merging on its merged pull request: %v", rootIssue, err)
 	}
-	if got := idleViewOf(t, st, rootIssue).Claims[0]; !got.MergedInMerging || got.MergeForwardHeld {
-		t.Fatalf("claim = %+v, want the merging finished by the merged pull request and no merge forward holding it", got)
+	if got := idleViewOf(t, st, rootIssue).Claims[0]; !got.MergedInMerging {
+		t.Fatalf("claim = %+v, want the merging finished by the merged pull request", got)
 	}
 
 	merger := claim.Token("legion-legion-legion-208-merger")
@@ -1639,7 +1635,7 @@ func TestASlotWaitFollowsTheQueuedTasksOwnRunAndClaim(t *testing.T) {
 						return err
 					}
 				case "held":
-					if err := records.HoldTask(ctx, tx, task, record.HoldEscalated); err != nil {
+					if err := recordtest.SeedHeldTask(ctx, tx, task, record.HoldEscalated); err != nil {
 						return err
 					}
 				case "stopped":

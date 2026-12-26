@@ -1,3 +1,5 @@
+/** @stack real two Dispatch builds behind one origin; the previous release's QUERY_KEY_UNKNOWN
+ *  answer and the response attribution header are the assertion */
 import { createIssue, createProject } from "./api";
 import { pinnedTo, responseAttributionHeader } from "./harness-processes";
 import { expect, test } from "./test";

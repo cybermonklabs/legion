@@ -42,6 +42,7 @@ func testCrossRankScalePlan(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	for _, statement := range []string{
+		`select set_config('statement_timeout', '0', true)`,
 		`set local session_replication_role = replica`,
 		`insert into issues (key, project_key, number, title, created_by, rank, created_at, route)
 		select p.key || '-' || ((g - 1) / $2 + 1), p.key, (g - 1) / $2 + 1, 'Scale issue ' || g,
@@ -62,7 +63,7 @@ func testCrossRankScalePlan(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.db.Pool.Exec(ctx, `analyze issues`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, r.db.Pool, `analyze issues`); err != nil {
 		t.Fatal(err)
 	}
 	for _, row := range []struct {
@@ -297,6 +298,7 @@ func deploymentCollationStore(t *testing.T) *store.Store {
 	if err != nil {
 		t.Fatalf("open %s: %v", name, err)
 	}
+	storetest.WithTestDeadline(t, database)
 	testcleanup.Add(t, func() {
 		testwait.Returns(t, "every connection of the en_US database's pool to come back, so the pool closes", database.Pool.Close)
 	})

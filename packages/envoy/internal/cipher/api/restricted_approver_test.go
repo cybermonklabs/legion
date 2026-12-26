@@ -22,6 +22,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -29,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -362,16 +362,6 @@ func TestARestrictedMemberListsAndEndsNoServicesMachineLogin(t *testing.T) {
 	})
 }
 
-// TestAFullMemberEndsTheirOwnMachineLoginWhileTheirKindCannotBeRead: a person ends a lost
-// machine's login on Dispatch's machine-login page whatever Dispatch answers of them. While the
-// broker cannot read bob's member kind — Dispatch answers a kind this broker does not know, is
-// down, or refuses the broker's own account — the machine-login routes hold him to his own logins,
-// as they hold a restricted member: GET /v1/launcher-credentials lists his own login and not the
-// Legion daemon's, his revoke of his own login ends it, and his revoke of the daemon's answers 404
-// NOT_FOUND, ending nothing. Over his nine calls the broker writes the WARN line that says so
-// (api.MachineLoginsOwnOnlyMessage) once, since it writes it at most once per person per minute.
-// The control: once Dispatch answers him a full member, his list holds the daemon's login again.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
@@ -430,12 +420,6 @@ func TestAFullMemberEndsTheirOwnMachineLoginWhileTheirKindCannotBeRead(t *testin
 	})
 }
 
-// TestTheOwnLoginsLineIsWrittenOncePerPersonPerMinute: while the broker cannot read a person's
-// member kind, each machine-login call holds them to their own logins, and the WARN line that says
-// so (api.MachineLoginsOwnOnlyMessage) is written once per person per minute, however often they
-// call: Dispatch's page reads the list each time it opens. While Dispatch is down, bob lists his
-// machine logins three times and carol once: one line names bob and one names carol.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
@@ -471,13 +455,6 @@ func TestTheOwnLoginsLineIsWrittenOncePerPersonPerMinute(t *testing.T) {
 	}
 }
 
-// TestARevokeWhoseCallerHungUpWritesNothingAndNoErrorLine: Dispatch's server relays the revoke of
-// a grant by the person it names as its approver, and hangs up while the broker asks Dispatch what
-// kind of member that person is. A caller that hung up says nothing of Dispatch, so the revoke
-// does not go ahead as it would while Dispatch does not answer: it ends nothing, writes no ERROR
-// line, and is counted cancelled (answer.Recorder.NoteCallerEnded), as every route counts a caller
-// that hung up.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
@@ -538,13 +515,6 @@ func (h hangsUpAfterKinds) MemberKind(ctx context.Context, person string) (strin
 	return kind, err
 }
 
-// TestARevokeWhoseCallerHungUpAfterTheMemberKindReadWritesNoErrorLine: Dispatch's server relays
-// the revoke of a grant by the person it names as its approver, Dispatch answers that the person
-// is a full member, and Dispatch's server hangs up just after, before the revoke's transaction
-// begins. A caller that hung up says nothing of the broker or of Dispatch, so the revoke writes no
-// ERROR line and is counted cancelled (answer.Recorder.NoteCallerEnded), as a hang-up during the
-// read is; it ends nothing, since its transaction never began.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).

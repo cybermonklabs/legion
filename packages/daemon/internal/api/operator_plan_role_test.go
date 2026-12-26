@@ -49,6 +49,7 @@ func failedChecker(t *testing.T, handler intake.Handler) (*harness, claim.Token)
 }
 
 func TestTheOperatorRetriesAPlanRolesClaim(t *testing.T) {
+	t.Parallel()
 	facts := &phaseRestarter{}
 	h, token := failedChecker(t, facts)
 	calls := len(h.runtime.Calls())
@@ -68,6 +69,7 @@ func TestTheOperatorRetriesAPlanRolesClaim(t *testing.T) {
 }
 
 func TestAFreshSessionOfAPlanRolesClaimRestartsItsStep(t *testing.T) {
+	t.Parallel()
 	facts := &phaseRestarter{}
 	h := newHarness(t)
 	h.handler = NewServer("127.0.0.1", 8437, Options{

@@ -508,6 +508,13 @@ func (p *pendingFinals) begin(key record.LaunchKey) func() {
 	}
 }
 
+func (p *pendingFinals) started(key record.LaunchKey) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	write := p.writes[key]
+	return write != nil && write.begun
+}
+
 func (p *pendingFinals) underWay(agents []claim.Token) []keptWrite {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -576,6 +583,12 @@ func (s *supervisor) supervised() []*supervise.Machine {
 		return slices.Clip(*held)
 	}
 	return nil
+}
+
+func (s *supervisor) writeOwedWorkerEvents(ctx context.Context) {
+	for _, m := range s.supervised() {
+		m.WriteOwedWorkerEvents(ctx)
+	}
 }
 
 func (s *supervisor) supervisedMachine(token claim.Token) (*supervise.Machine, bool) {

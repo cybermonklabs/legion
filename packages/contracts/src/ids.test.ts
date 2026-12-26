@@ -34,7 +34,7 @@ const randomBytes = [
   [0xff, "ffffffff-ffff-4fff-bfff-ffffffffffff"],
 ] as const;
 
-test.each(randomBytes)("v4 sets version and variant bits (%s)", (byte, expected) => {
+test.each(randomBytes)("v4 sets version and variant bits (byte %i)", (byte, expected) => {
   const original = Object.getOwnPropertyDescriptor(crypto, "getRandomValues");
   Object.defineProperty(crypto, "getRandomValues", {
     configurable: true,

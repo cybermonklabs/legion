@@ -7,14 +7,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestTheImplementersAskIsWithdrawnIntoTheRound(t *testing.T) {
+func TestATesterCanPassWithoutNamingAHeadDuringAConflict(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
-	confirmsConflict(t, pool, requiresCurrent)
-	legacyRoundAsk(t, pool, conflictConfirmWait, record.ConflictRequiresCurrent)
+	confirmsConflict(t, pool)
+	if pr := recordedPR(t, pool, "LEGION-208"); pr.ConflictingHead != conflictHead {
+		t.Fatalf("confirmed conflict at %q, want %s", pr.ConflictingHead, conflictHead)
+	}
 	result := complete(t, pool, mergingEngineAt(firstConflictRead.Add(4*time.Minute)), "naming no head", intake.HandoffComplete{
 		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: seededClaim(t, claim.RoleTester), Summary: "tested", Verdict: "pass",
 		HandoffRecord: "handoff-1", HandoffVersion: 1})
@@ -24,31 +25,20 @@ func TestTheImplementersAskIsWithdrawnIntoTheRound(t *testing.T) {
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the tester's pass the issue is in %s, want reviewing", got)
 	}
-	mf := recordedPR(t, pool, "LEGION-208").MergeForward
-	if mf == nil || mf.Asked() != claim.RoleImplementer || mf.Landed != "" {
-		t.Fatalf("the record's merge forward = %+v, want the tester's round's ask of the implementer, not landed", mf)
-	}
-	held := false
-	for _, message := range mergeForwardMessages(t, pool) {
-		if message.Role == claim.RoleReviewer && message.Step == record.MergeForwardHold {
-			held = true
-		}
-	}
-	if !mf.Withdrawn || held {
-		t.Fatalf("the ask is withdrawn %t and the reviewer held %t, want the ask withdrawn on the move into reviewing and the reviewer held by nothing",
-			mf.Withdrawn, held)
+	if row := entryRow(t, pool, claim.RoleTester); !row.Completed() || row.HandoffCommit != "" || row.Verdict != "pass" || row.HandoffRecord != "handoff-1" {
+		t.Fatalf("the tester's row = %+v, want its pass naming no commit and handoff-1 recorded", row)
 	}
 }
 
-func TestAMoveAtAConflictingHeadWithNoAskCounts(t *testing.T) {
+func TestMovesBackAtAConflictingHeadStillCount(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := workBackEngine(Hook{Name: "work-back", On: HookEventWorkBack, Every: 1,
 		Roles: []claim.Role{claim.RoleImplementer}, Prompt: "Read the testing result."})
 	seedWorkBackIssue(t, pool, headOne)
 	marksConflicting(t, pool, engine, headOne)
-	if pr := recordedPR(t, pool, "LEGION-208"); pr.ConflictingHead != headOne || pr.MergeForward != nil {
-		t.Fatalf("the record must hold a confirmed conflict at %s with no merge forward asked: %+v", headOne, pr)
+	if pr := recordedPR(t, pool, "LEGION-208"); pr.ConflictingHead != headOne {
+		t.Fatalf("the record must hold a confirmed conflict at %s: %+v", headOne, pr)
 	}
 	testerFails(t, pool, engine, "conflicting-head")
 	if got := issuePhase(t, pool); got != phase.Implementing {
@@ -59,7 +49,7 @@ func TestAMoveAtAConflictingHeadWithNoAskCounts(t *testing.T) {
 	if got := issuePhase(t, pool); got != phase.Implementing {
 		t.Fatalf("after the request for changes the issue is in %s, want implementing", got)
 	}
-	if pairs != 1 || prompts != 1 {
-		t.Fatalf("testing-implementing = %d, hook prompts %d; want 1 and 1", pairs, prompts)
+	if reviews := backwardMoves(t, pool)["reviewing-implementing"]; pairs != 1 || reviews != 1 || prompts != 1 {
+		t.Fatalf("testing-implementing = %d, reviewing-implementing = %d, hook prompts %d; want 1 of each", pairs, reviews, prompts)
 	}
 }

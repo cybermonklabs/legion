@@ -96,6 +96,7 @@ go_test(
         "git_origin_relative_test.go",
         "git_origin_test.go",
         "github_graphql_share_test.go",
+        "goal_check_interval_test.go",
         "hooks_test.go",
         "idle_release_test.go",
         "kubernetes_test.go",
@@ -138,6 +139,7 @@ go_test(
         "volume_trim_test.go",
         "worker_silence_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/config/config_test.tsv",
     data = [
         "//:deploy/kubernetes/daemon/controller.yaml.example",  # keep
         "//:deploy/kubernetes/operator-route/pod.yml",  # keep

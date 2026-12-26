@@ -1,0 +1,14 @@
+["TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments"]	300
+["TestBareURLShapesParseAndRenderLinearly"]	300
+["TestDisplayBodyIsLinearInItsComments"]	300
+["TestHeavyBodiesAtTheBlockCapAreStoredOrRefusedWithinTheirStepsAndBytesPerCharacter"]	300
+["TestHeavyBodiesAtTheBlockCapParseInWorkProportionalToTheirLength"]	300
+["TestHeavyBodiesAtTheBodyCapParseAndEncodeInWorkProportionalToTheirLength"]	300
+["TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText"]	300
+["TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly"]	300
+["TestParseIsLinearInATableOfEscapedPipes"]	300
+["TestParseIsLinearInFootnoteReferences"]	300
+["TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds"]	300
+["TestSearchSnippetIsLinearInItsSource"]	300
+["TestUnclosedRawHTMLShapesParseAndRenderLinearly"]	300
+["TestUpdateIsLinearInTheBlockCount"]	300

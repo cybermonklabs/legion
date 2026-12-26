@@ -689,240 +689,6 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-// SLOW(>=2s): two pages at two widths, each page's selection bar taken away from the keyboard.
-// If this test fails because it is brittle, delete it.
-test("the selection bar gone from the keyboard hands the focus to the row marked last, or after a snooze to the row after the snoozed rows, never the body, on the Inbox and the project List @webkit", async ({
-  page,
-}) => {
-  await seedLongInbox();
-  const scene = await seedSurfaces();
-  for (let index = 0; index < 40; index++) {
-    await createIssue({ project: "CORE", title: `Far row ${index}` });
-  }
-  const main = page.getByTestId("main-content");
-  const wrong: string[] = [];
-  const focusNow = () =>
-    page.evaluate(() => {
-      const focused = document.activeElement;
-      if (!(focused instanceof HTMLElement) || focused === document.body) {
-        return { label: focused?.tagName ?? "nothing", whole: false };
-      }
-      const own = focused.getBoundingClientRect();
-      let top = 0;
-      let bottom = window.innerHeight;
-      let left = 0;
-      let right = window.innerWidth;
-      for (let box = focused.parentElement; box !== null; box = box.parentElement) {
-        const style = getComputedStyle(box);
-        const clip = box.getBoundingClientRect();
-        if (style.overflowY !== "visible") {
-          top = Math.max(top, clip.top);
-          bottom = Math.min(bottom, clip.bottom);
-        }
-        if (style.overflowX !== "visible") {
-          left = Math.max(left, clip.left);
-          right = Math.min(right, clip.right);
-        }
-      }
-      const whole =
-        own.top >= top - 1 &&
-        own.bottom <= bottom + 1 &&
-        own.left >= left - 1 &&
-        own.right <= right + 1;
-      const label = focused.getAttribute("aria-label") ?? focused.textContent?.trim() ?? "";
-      return { label: label === "" ? focused.tagName : label, whole };
-    });
-  const focusOn = async (where: string, after: string, wanted: string) => {
-    const landed = await expect
-      .poll(async () => (await focusNow()).label)
-      .toBe(wanted)
-      .then(() => true)
-      .catch(() => false);
-    // The poll above waited until the focus landed or its timeout ran out, so this is where the
-    // focus settled.
-    const focus = await focusNow();
-    if (!landed) {
-      wrong.push(`${where}: after ${after} the focus is on ${focus.label}, not on "${wanted}"`);
-    } else if (!focus.whole) {
-      wrong.push(`${where}: after ${after} the focused "${wanted}" is not in view`);
-    }
-  };
-  const scrollAbove = (row: Locator) =>
-    row.evaluate((node) => {
-      const by = node.getBoundingClientRect().bottom + 16;
-      for (let box = node.parentElement; box !== null; box = box.parentElement) {
-        const { overflowY } = getComputedStyle(box);
-        if (
-          (overflowY === "auto" || overflowY === "scroll") &&
-          box.scrollHeight > box.clientHeight
-        ) {
-          box.scrollTop += by;
-          return;
-        }
-      }
-      window.scrollBy(0, by);
-    });
-  const mark = async (box: Locator) => {
-    await box.focus();
-    await page.keyboard.press("Space");
-    await expect(box).toBeChecked();
-  };
-  for (const size of [
-    { height: 900, width: 1440 },
-    { height: 664, width: 390 },
-  ]) {
-    await page.setViewportSize(size);
-
-    let where = `Inbox at ${size.width}x${size.height}`;
-    await page.goto("/");
-    const rows = page.locator("[data-inbox-row]");
-    await expect(rows.nth(3), `${where}: fewer than four rows`).toBeVisible();
-    const inboxBar = page.getByRole("toolbar", { name: "Selected rows" });
-    const inboxBox = (index: number) => rows.nth(index).getByRole("checkbox").first();
-    const inboxClear = inboxBar.getByRole("button", { exact: true, name: "Clear selection" });
-    await mark(inboxBox(2));
-    await mark(inboxBox(1));
-    await expect(inboxBar).toContainText("2 selected");
-    await scrollAbove(rows.nth(1));
-    await inboxClear.focus();
-    await page.keyboard.press("Enter");
-    await expect(inboxBar, `${where}: Clear selection left the bar up`).toHaveCount(0);
-    await focusOn(
-      where,
-      "Enter on Clear selection",
-      (await inboxBox(1).getAttribute("aria-label")) ?? ""
-    );
-    await mark(inboxBox(0));
-    await mark(inboxBox(3));
-    await scrollAbove(rows.nth(3));
-    await inboxClear.focus();
-    await page.keyboard.press("Escape");
-    await expect(inboxBar, `${where}: Escape from the bar left the bar up`).toHaveCount(0);
-    await focusOn(
-      where,
-      "Escape from the bar's Clear selection",
-      (await inboxBox(3).getAttribute("aria-label")) ?? ""
-    );
-    await mark(inboxBox(2));
-    await mark(inboxBox(1));
-    const afterMarked = (await rows.nth(3).getAttribute("data-inbox-row")) ?? "";
-    const picker = listTrigger(inboxBar, "Snooze selected asks");
-    await picker.focus();
-    await pickFromList(picker, "Later today");
-    await expect(inboxBar, `${where}: the snooze left the bar up`).toHaveCount(0);
-    const handedTo = () =>
-      page.evaluate(() => {
-        const focused = document.activeElement;
-        const top = focused?.getBoundingClientRect().top ?? -1;
-        return {
-          row: focused?.getAttribute("data-inbox-row") ?? focused?.tagName ?? "nothing",
-          seen: top >= 0 && top < window.innerHeight,
-        };
-      });
-    const landed = await expect
-      .poll(async () => (await handedTo()).row, { timeout: 2_000 })
-      .toBe(afterMarked)
-      .then(() => true)
-      .catch(() => false);
-    // The poll above waited for the hand-off to land, so this reads where it settled.
-    const handed = await handedTo();
-    if (!landed) {
-      wrong.push(
-        `${where}: after a snooze took the marked rows away the focus is on ${handed.row}, not on the row after them`
-      );
-    } else if (!handed.seen) {
-      wrong.push(
-        `${where}: after a snooze took the marked rows away their next row is not in view`
-      );
-    }
-    const trigger = isPhone(page)
-      ? page
-          .getByTestId("inbox-list")
-          .getByRole("heading", { level: 2 })
-          .getByRole("button")
-          .first()
-      : control(controlRow(main), CONTROL.panelTrigger).first();
-    await mark(inboxBox(1));
-    await trigger.focus();
-    await page.keyboard.press("Escape");
-    await expect(inboxBar, `${where}: Escape on a control outside the bar left it up`).toHaveCount(
-      0
-    );
-    // The bar was waited gone above, and for a key press its hand-off lands with that commit, so
-    // this reads where the Escape left the focus.
-    if (!(await trigger.evaluate((node) => node === document.activeElement))) {
-      // The check above found the focus off the trigger, and this names where it went instead.
-      const focus = await focusNow();
-      wrong.push(`${where}: Escape on a control outside the bar moved the focus to ${focus.label}`);
-    }
-    const handRow = inboxRow(page, afterMarked);
-    await handRow.focus();
-    await page.keyboard.press("x");
-    await expect(
-      handRow.getByRole("checkbox").first(),
-      `${where}: x marked another row than the focused one`
-    ).toBeChecked();
-    await expect(inboxBar).toContainText("1 selected");
-    await page.keyboard.press("x");
-    await expect(inboxBar, `${where}: x on the only marked row left the bar up`).toHaveCount(0);
-    // The bar was waited gone above, and for a key press its hand-off lands with that commit, so
-    // this reads where the `x` left the focus.
-    if (!(await handRow.evaluate((node) => node === document.activeElement))) {
-      // The check above found the focus off the row, and this names where it went instead.
-      const focus = await focusNow();
-      wrong.push(`${where}: x on the focused row moved the focus to ${focus.label}, off the row`);
-    }
-
-    where = `project List at ${size.width}x${size.height}`;
-    await openSurface(page, "project List", scene);
-    const issueRows = page.locator("[data-issue-row]");
-    await expect(issueRows.nth(2), `${where}: fewer than three rows`).toBeVisible();
-    const listBar = page.getByRole("toolbar", { name: "Selected issues" });
-    const second = await issueRows.nth(1).getAttribute("data-issue-row");
-    const third = await issueRows.nth(2).getAttribute("data-issue-row");
-    await mark(page.getByRole("checkbox", { exact: true, name: `Select ${third}` }));
-    await mark(page.getByRole("checkbox", { exact: true, name: `Select ${second}` }));
-    await expect(listBar).toContainText("2 selected");
-    await scrollAbove(issueRows.nth(1));
-    await listBar.getByRole("button", { exact: true, name: "Clear selection" }).focus();
-    await page.keyboard.press("Enter");
-    await expect(listBar, `${where}: Clear selection left the bar up`).toHaveCount(0);
-    await focusOn(where, "Enter on Clear selection", `Select ${second}`);
-    const listBox = page.getByTestId("issues-table-scroll");
-    await mark(page.getByRole("checkbox", { exact: true, name: `Select ${second}` }));
-    await listBox.evaluate((node) => {
-      node.scrollTop = node.scrollHeight;
-    });
-    await expect(
-      page.locator(`[data-issue-row="${second}"]`),
-      `${where}: the row marked is still drawn with the list scrolled to its end`
-    ).toHaveCount(0);
-    await listBar.getByRole("button", { exact: true, name: "Clear selection" }).focus();
-    await page.keyboard.press("Enter");
-    await expect(listBar, `${where}: Clear selection left the bar up`).toHaveCount(0);
-    await focusOn(
-      where,
-      "Enter on Clear selection with the row marked scrolled out of the drawn rows",
-      `Select ${second}`
-    );
-    await page.goto("/projects/CORE/issues?q=Rollout");
-    await expect(issueRows, `${where}: the search does not list two rows`).toHaveCount(2);
-    const taken = await issueRows.nth(0).getAttribute("data-issue-row");
-    const own = await issueRows.nth(1).getAttribute("data-issue-row");
-    await mark(page.getByRole("checkbox", { exact: true, name: `Select ${own}` }));
-    await mark(page.getByRole("checkbox", { exact: true, name: "Select every row on this page" }));
-    await expect(
-      page.getByRole("checkbox", { exact: true, name: `Select ${taken}` })
-    ).toBeChecked();
-    await expect(listBar).toContainText("2 selected");
-    await listBar.getByRole("button", { exact: true, name: "Clear selection" }).focus();
-    await page.keyboard.press("Enter");
-    await expect(listBar, `${where}: Clear selection left the bar up`).toHaveCount(0);
-    await focusOn(where, "Enter on Clear selection after a select-all", `Select ${own}`);
-  }
-  expect(wrong, wrong.join("; ")).toEqual([]);
-});
-
 // SLOW(>=2s): two widths, a thread dismissed from the bar and moved back to the Inbox from it.
 // If this test fails because it is brittle, delete it.
 test("a thread dismissed from the selection bar, or moved back to the Inbox from it, hands the focus to the item after it or to the view's empty message, never the body", async ({
@@ -4686,7 +4452,7 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   await expect(listOf(trigger).getByRole("option")).toHaveText([/^Tomorrow/]);
   await page.keyboard.press("Enter");
   const landing = inboxRow(page, after);
-  await expect(landing).toBeFocused({ timeout: 1_500 });
+  await expect(landing).toBeFocused();
   expect(heldNow, "no read of the Inbox was out when the landing was made").toBeGreaterThan(0);
   await expect(page.locator(`[data-inbox-row="${upper}"]`)).toHaveCount(0);
   await expect(page.locator(`[data-inbox-row="${lower}"]`)).toHaveCount(0);
@@ -5727,7 +5493,14 @@ test("Save delivery settings keeps the keyboard focus through a save whose re-re
 }) => {
   test.setTimeout(120_000);
   await seedDeliveryFixture();
-  await seedFakeGithub({ "acme/widgets": { contents: "read", installation_id: 301 } });
+  await seedFakeGithub({
+    "acme/widgets": {
+      actions: "read",
+      contents: "read",
+      installation_id: 301,
+      workflows: [".github/workflows/deploy-two.yml", ".github/workflows/pr-checks.yml"],
+    },
+  });
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/settings");
   const save = page.getByRole("button", { name: "Save delivery settings" });

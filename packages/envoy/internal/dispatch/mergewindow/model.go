@@ -88,6 +88,7 @@ const (
 type DeliveryRank struct {
 	Known             bool
 	Unread            string
+	LinkUnread        bool
 	HasIssue          bool
 	IssueKey, Project string
 	Ranked            deliveryrank.Ranked
@@ -186,6 +187,10 @@ type StackPlace struct {
 // writer approves. ReviewDecision is GitHub's review decision of the pull request as a read at
 // Head answered it (APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED, or NONE where GitHub answered
 // none), "" where no read at Head answered it.
+//
+// CrossRepository is whether its head branch is in another repository than its base, a fork, as
+// GitHub's isCrossRepository or a pull_request event's head repository last said it. It is false
+// also where neither has said; the merge bot takes no pull request from a fork (mergebot.Ready).
 type PullRequest struct {
 	Number                            int
 	Head, FactsHead, HeadRef, BaseRef string
@@ -216,7 +221,9 @@ type PullRequest struct {
 	CodeOwners                        []CodeOwnerSet
 	ChangesRequested                  []string
 	ReviewDecision                    string
+	GitHubReadiness                   *GitHubReadiness `json:",omitempty"`
 	Labels                            []string
+	CrossRepository                   bool `json:",omitempty"`
 }
 
 // CheckRun is one check run of a pull request's checks at ChecksHead, the newest of its name by

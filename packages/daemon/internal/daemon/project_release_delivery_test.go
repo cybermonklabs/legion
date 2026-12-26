@@ -328,27 +328,28 @@ func TestADeliveryHeldThroughAProjectReleaseWaitsForTheRoleAfterTheClaimIsReady(
 	}
 }
 
-func TestAMergeForwardMessageHeldThroughAProjectReleaseWaitsForTheBootsStart(t *testing.T) {
+func TestAMergeQueueRemovalHeldThroughAProjectReleaseWaitsForTheBootsStart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	stored := stoppedByRelease(t, claim.RoleImplementer)
+	stored := stoppedByRelease(t, claim.RoleMerger)
 	rig := newReleaseDeliveryRig(t, stored)
 	openTree(t, rig.pool, stored.Project, stored.Tree)
-	pull := record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets",
+	issue := readIssue(t, rig.pool, "LEGION-208")
+	issue.Phase, issue.Status = phase.Merging, "retro"
+	putOutboxIssue(t, rig.pool, rig.records, *issue)
+	pull := record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: "acme/widgets",
 		Number: 86, Branch: "legion/LEGION-208", HeadSHA: "sha-1", HeadUpdatedAt: rig.clock.Now(), Failing: []string{},
-		CheckRuns: []record.AttemptRun{}, Base: "main", MergeForward: &record.MergeForward{Head: "sha-1", Base: "main",
-			Phase: phase.Implementing, Why: record.ConflictCheckNotGreen, AskedAt: rig.clock.Now()}}
+		CheckRuns: []record.AttemptRun{}, Base: "main"}
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return rig.records.PutPullRequest(ctx, tx, pull)
 	}); err != nil {
-		t.Fatalf("seed the pull request and the merge forward it holds: %v", err)
+		t.Fatalf("seed the pull request: %v", err)
 	}
-	ask := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: "sha-1", Base: "main",
-		Phase: phase.Implementing, PullRequest: 86, Why: record.ConflictCheckNotGreen}
+	removal := record.MergeQueueRemoval{Number: 86, Head: "sha-1"}
 	machine := rig.supervise(t, stored)
 	topic := notify.RoleTopicPrefix + string(stored.Token)
 	rig.publisher.setAbsent(topic)
-	rig.enqueue(t, ask)
+	rig.enqueue(t, removal)
 	id := noticeRowID(t, rig.pool)
 	key := publishKey(t, rig.pool, id)
 
@@ -364,8 +365,8 @@ func TestAMergeForwardMessageHeldThroughAProjectReleaseWaitsForTheBootsStart(t *
 	rig.run(t)
 	attempts, delivered := rig.publisher.snapshot()
 	if attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].keep ||
-		delivered[0].key != key || delivered[0].message != ask.MessageOf("LEGION-208", pull, false) {
-		t.Fatalf("once the claim holds its role: %d publish attempts delivered %+v, want the ask published once to %s under its row's key, unkept",
+		delivered[0].key != key || delivered[0].message != removal.Message(issue.Key, pull.Repo) {
+		t.Fatalf("once the claim holds its role: %d publish attempts delivered %+v, want one removal notice to %s under its row's key, unkept",
 			attempts, delivered, topic)
 	}
 	if left := outboxRows(t, rig.pool); left != 0 {
@@ -719,7 +720,7 @@ func TestARowTheProjectReleaseHoldsSpendsNoAttempt(t *testing.T) {
 				reads++
 				return githubrest.Client{}, githubPullRequest{}, errors.New("GitHub answered 502")
 			},
-			applyMergeability: func(context.Context, githubrest.Client, record.PullRequest, githubPullRequest, time.Time, string) (intake.PullRequestMergeability, error) {
+			applyMergeability: func(context.Context, record.PullRequest, githubPullRequest, time.Time, string) (intake.PullRequestMergeability, error) {
 				return intake.PullRequestMergeability{}, errors.New("a failed read applies no mergeability")
 			},
 			mergeStateWait: func() time.Duration { return time.Second }}

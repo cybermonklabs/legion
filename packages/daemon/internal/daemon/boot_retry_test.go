@@ -14,7 +14,7 @@ func TestABootFactThatFailsWhileServingIsRetriedAndOnlyTheStopEndsIt(t *testing.
 	var logged bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logged, nil))
 	calls := 0
-	retryUntilApplied(context.Background(), log, time.Millisecond, time.Millisecond, func(context.Context) error {
+	retryUntilApplied(context.Background(), log, time.Millisecond, time.Millisecond, "apply its boot", func(context.Context) error {
 		calls++
 		if calls == 1 {
 			return context.DeadlineExceeded
@@ -28,7 +28,7 @@ func TestABootFactThatFailsWhileServingIsRetriedAndOnlyTheStopEndsIt(t *testing.
 	logged.Reset()
 	ctx, stop := context.WithCancel(context.Background())
 	calls = 0
-	retryUntilApplied(ctx, log, time.Millisecond, time.Millisecond, func(context.Context) error {
+	retryUntilApplied(ctx, log, time.Millisecond, time.Millisecond, "apply its boot", func(context.Context) error {
 		calls++
 		stop()
 		return context.Canceled

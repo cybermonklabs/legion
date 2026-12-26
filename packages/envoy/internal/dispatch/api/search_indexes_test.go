@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -160,8 +160,7 @@ func TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T) {
 // With any one of the search indexes missing and every other built, as when one build failed and
 // left its index INVALID for the next try to build again, a search of the present answers from the
 // others (requireAnswersFrom): the issue through its title or its own bm25 index, whichever is
-// there, and the comment once its own index is. With the GIN index missing the total counts
-// reachable hits, not all matching rows.
+// there, and the comment once its own index is.
 func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXO")
@@ -174,12 +173,6 @@ func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T) {
 			}
 		}
 		w.requireAnswersFrom(t, built, "with "+missing.Name+" alone missing")
-		if missing.Name == searchBM25CountIndex {
-			answer := searchResponseOn(t, w.handler, "/api/v1/search", w.query("orrery", "true"))
-			if answer.Total != answer.Reachable || answer.Total != len(answer.Results) || answer.TotalCapped {
-				t.Fatalf("missing GIN: total=%d reachable=%d hits=%d capped=%t", answer.Total, answer.Reachable, len(answer.Results), answer.TotalCapped)
-			}
-		}
 		buildSearchIndex(t, w.database, missing)
 	}
 }

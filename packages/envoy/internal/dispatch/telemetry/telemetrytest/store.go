@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -59,12 +60,13 @@ type Options struct {
 	NATSURL                                 string
 	ReaderBinary                            string
 	ClickHouseImage, NATSImage, ReaderImage string
-	WithoutCI                               bool
+	WithoutCI, KeepStore                    bool
 	NotificationLanes                       []string
 	Replicas                                int
 	ClickHouseMemory                        int64
 
 	replicaNative [2]string
+	prebuilt      bool
 }
 
 const serverMemoryCap = "<max_server_memory_usage>858993459</max_server_memory_usage>"
@@ -94,6 +96,7 @@ func EnvOptions() Options {
 		NATSImage:        os.Getenv("TELEMETRY_NATS_IMAGE"),
 		ReaderImage:      os.Getenv("TELEMETRY_READER_IMAGE"),
 		replicaNative:    [2]string{os.Getenv("TELEMETRY_REPLICA_NATIVE_1"), os.Getenv("TELEMETRY_REPLICA_NATIVE_2")},
+		prebuilt:         os.Getenv("TELEMETRY_CLICKHOUSE_STATE") != "",
 	}
 }
 
@@ -196,23 +199,6 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 	if len(servers) != replicas {
 		t.Fatalf("the store's servers are %d, want %d: %v", len(servers), replicas, servers)
 	}
-	for _, server := range servers {
-		client := telemetry.NewClient(server.URL, Admin)
-		for _, statement := range []string{"DROP DATABASE IF EXISTS control SYNC", "DROP DATABASE IF EXISTS events SYNC"} {
-			if err := client.Exec(ctx, statement); err != nil {
-				t.Fatalf("clear the store on %s: %s: %v", server.Name, statement, err)
-			}
-		}
-	}
-	admin := telemetry.NewClient(clickHouse, Admin)
-	for _, statement := range []string{
-		"DROP USER IF EXISTS " + Schema.User + ", " + Reader.User + ", " + DispatchReader.User + ", " + Connect.User,
-		"DROP ROLE IF EXISTS legion_reader, legion_dispatch_reader, legion_bus_writer",
-	} {
-		if err := admin.Exec(ctx, statement); err != nil {
-			t.Fatalf("clear the store: %s: %v", statement, err)
-		}
-	}
 	conn, err := nats.Connect(natsURL)
 	if err != nil {
 		t.Fatalf("connect to the store's NATS at %s: %v", natsURL, err)
@@ -226,18 +212,18 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 	if err != nil {
 		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
 	}
-	database := "CREATE DATABASE events ENGINE = Replicated('/clickhouse/databases/events_" + strings.ReplaceAll(uuid.NewString(), "-", "") + "', '{shard}', '{replica}')"
-	for _, server := range servers {
-		if err := telemetry.NewClient(server.URL, Admin).Exec(ctx, database); err != nil {
-			t.Fatalf("make the store on %s: %s: %v", server.Name, database, err)
-		}
-	}
-	for _, statement := range append([]string{
-		"CREATE USER " + Schema.User + " IDENTIFIED WITH sha256_password BY '" + Schema.Password + "'",
-	}, schemaGrants()...) {
-		if err := admin.Exec(ctx, statement); err != nil {
-			t.Fatalf("make the store: %s: %v", statement, err)
-		}
+	admin := telemetry.NewClient(clickHouse, Admin)
+	if options.prebuilt && started.ID == "" && (options.KeepStore || !prebuiltLeased.Swap(true)) {
+		prebuiltLeased.Store(true)
+		testwait.Until(t, "the prebuilt store's events database to take statements", func() (string, bool) {
+			ready, err := PrebuiltStoreReady(ctx, admin)
+			if err != nil {
+				t.Fatalf("wait for the prebuilt store's events database: %v", err)
+			}
+			return fmt.Sprint(ready), ready
+		})
+	} else if err := ResetStore(ctx, admin, servers); err != nil {
+		t.Fatal(err)
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
@@ -246,6 +232,57 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 		store.ProvisionCI(t)
 	}
 	return store
+}
+
+var prebuiltLeased atomic.Bool
+
+func PrebuiltStoreReady(ctx context.Context, admin *telemetry.Client) (bool, error) {
+	for _, statement := range []string{
+		"SYSTEM SYNC DATABASE REPLICA events",
+		"CREATE TABLE IF NOT EXISTS events.legion_schema_versions (version UInt64) ENGINE = ReplicatedReplacingMergeTree ORDER BY version",
+	} {
+		err := admin.Exec(ctx, statement)
+		if telemetry.IsCode(err, 159) || telemetry.IsCode(err, 529) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func ResetStore(ctx context.Context, admin *telemetry.Client, servers []helper.Server) error {
+	for _, server := range servers {
+		client := telemetry.NewClient(server.URL, Admin)
+		for _, statement := range []string{"DROP DATABASE IF EXISTS control SYNC", "DROP DATABASE IF EXISTS events SYNC"} {
+			if err := client.Exec(ctx, statement); err != nil {
+				return fmt.Errorf("clear the store on %s: %s: %w", server.Name, statement, err)
+			}
+		}
+	}
+	for _, statement := range []string{
+		"DROP USER IF EXISTS " + Schema.User + ", " + Reader.User + ", " + DispatchReader.User + ", " + Connect.User,
+		"DROP ROLE IF EXISTS legion_reader, legion_dispatch_reader, legion_bus_writer",
+	} {
+		if err := admin.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("clear the store: %s: %w", statement, err)
+		}
+	}
+	database := "CREATE DATABASE events ENGINE = Replicated('/clickhouse/databases/events_" + strings.ReplaceAll(uuid.NewString(), "-", "") + "', '{shard}', '{replica}')"
+	for _, server := range servers {
+		if err := telemetry.NewClient(server.URL, Admin).Exec(ctx, database); err != nil {
+			return fmt.Errorf("make the store on %s: %s: %w", server.Name, database, err)
+		}
+	}
+	for _, statement := range append([]string{
+		"CREATE USER " + Schema.User + " IDENTIFIED WITH sha256_password BY '" + Schema.Password + "'",
+	}, schemaGrants()...) {
+		if err := admin.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("make the store: %s: %w", statement, err)
+		}
+	}
+	return nil
 }
 
 func (s *Store) ProvisionCI(t testing.TB) {

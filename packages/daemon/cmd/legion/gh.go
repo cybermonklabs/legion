@@ -16,18 +16,19 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
-const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's or pod's PATH: runs LEGION_GH_PATH through a private relay with the token of the owner the command names, under LEGION_GH_OWNERS_DIR; run watch polls at intervals of at least 60 seconds)"
+const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's or pod's PATH: runs LEGION_GH_PATH through a private relay with the token of the owner the command names, under LEGION_GH_OWNERS_DIR; refuses gh run watch and gh pr checks --watch, whose end Envoy's GitHub topics announce)"
 
 func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status int) {
 	started := time.Now()
 	environ := ghRoutedEnviron(os.Environ())
-	env := environmentOf(environ)
+	env := clicmd.EnvironmentOf(environ)
 	steps := openGhSteps(env[ghStepFileVar], started)
 	defer steps.close()
 	_ = os.Unsetenv(ghStepFileVar)
@@ -117,6 +118,8 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			})
 		if err == nil && !slices.Equal(args, expanded) && !target.PrivateNames && !target.PrivateNamesGraphQL {
 			err = errors.New("the command is a gh alias that does not expand to a guarded write. Run the command it names instead")
+		} else if err == nil && target.Watches {
+			err = ghroute.WatchRefusal(target.Command)
 		}
 		args = expanded
 		if target.RewrittenArgs != nil {
@@ -236,12 +239,6 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	stopHangup()
 	if status, ok := signalled(beforeGh); ok {
 		return status
-	}
-	if call.command == "run watch" && !target.PrintsOnly {
-		var raised bool
-		if args, raised = ghRunWatchArgs(args); raised {
-			fmt.Fprintln(stderr, ghRunWatchNotice)
-		}
 	}
 	steps.write(ghStepGh)
 	status = runGhChild(ctx, gh, args, childEnv, buffered, checkedFiles, stderr, call)

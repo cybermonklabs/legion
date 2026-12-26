@@ -20,7 +20,7 @@ func TestARootThatLeavesDropsThePendingBasisSeedItsStepWaitedOn(t *testing.T) {
 	run := r.pendingWorld([]string{"Harbour crane scheduler", "Port logistics overhaul"}, pendingOptions{place: ancestorLive})
 	held.hold(run.root.Key, record.OutboxKindPendingBasisSeed)
 	r.registerOn(run.basisRun)
-	r.pendingRegistered(run.basisRun, run.ask, true, phase.Admitted)
+	r.pendingRegistered(run.basisRun, run.ask, phase.Admitted)
 	if seeds := r.outboxCount(run.root.Key, record.OutboxKindPendingBasisSeed); seeds != 1 {
 		t.Fatalf("%s holds %d pending-basis seeds after its pending registration on %s, want the registration's one, held", run.root.Key, seeds, run.ask)
 	}

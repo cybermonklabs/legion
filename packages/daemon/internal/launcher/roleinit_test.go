@@ -212,7 +212,7 @@ func TestARoleRunsInNamespacesOfItsOwn(t *testing.T) {
 		}
 		for _, try := range refused {
 			if tries[try] != "read-only" {
-				t.Errorf("%s = %q, want %s=read-only: the role's gh directory is a read-only bind of the read-only volume\n%s", key, report[key], try, output)
+				t.Errorf("%s = %q, want %s=read-only: role-init binds the role's gh directory read-only, over a volume the stage left writable\n%s", key, report[key], try, output)
 			}
 		}
 	}
@@ -371,10 +371,9 @@ func runStage(t *testing.T, plan stagePlan) error {
 		if err := os.WriteFile(filepath.Join(rolesDir, role, RoleGHDir, ghconfig.PrepushRepositoriesFile), []byte(stagePrepushList(role)), 0o644); err != nil {
 			return err
 		}
-		gh := filepath.Join(rolesDir, role, RoleGHDir)
-		if err := bindReadOnly(gh, gh); err != nil {
-			return fmt.Errorf("make %s's gh directory read-only as the roles container mounts it: %w", role, err)
-		}
+		// The stage leaves the role's gh directory writable, as a warm pod's container mounts it
+		// for its launcher's writes at adoption (runtime/sandbox's rolesDirLayout), so what refuses
+		// the role's write is role-init's read-only bind of it alone.
 	}
 	fmt.Printf("stage ro-bind-chmod=%s\n", readOnlyBindChmod(plan.Mount))
 	serverLog := testPGLog(rolesDir)
@@ -455,7 +454,6 @@ func runStage(t *testing.T, plan stagePlan) error {
 		mqueue = "present"
 	}
 	fmt.Printf("stage mqueue=%s\n", mqueue)
-	roleInitLaunch = roleInitHelperLaunch(t, stageSelf)
 	layout := agentPlan{
 		Home: home, HomeMounts: homeMounts, RolesDir: rolesDir, FixedRoot: fixedRoot, Role: plan.Role,
 		Sibling: plan.Sibling, Owner: plan.Owner, OutsidePID: outside.Process.Pid, Detached: detachedToken(),
@@ -671,7 +669,8 @@ func runGeneration(t *testing.T, plan stagePlan, layout agentPlan, generation ui
 			HomeMounts: layout.HomeMounts, FixedRoot: layout.FixedRoot,
 		},
 		Role: plan.Role, Generation: generation,
-		Argv: append([]string{stageSelf}, reentry(t, "TestRoleInitAgentHelper")...),
+		Argv:   append([]string{stageSelf}, reentry(t, "TestRoleInitAgentHelper")...),
+		launch: roleInitHelperLaunch(t, stageSelf),
 	}, append(os.Environ(), roleInitAgentEnv+"="+string(agent)), os.Stdout, os.Stderr)
 	if err != nil {
 		return roleHold{unreadable: "no role-init was started"}, err
@@ -1493,15 +1492,15 @@ func TestTheRoleNamespaceCheckRunsARoleGeneration(t *testing.T) {
 			fmt.Println("check error:", err)
 			os.Exit(1)
 		}
-		roleInitLaunch = roleInitHelperLaunch(t, stageSelf)
+		launch := roleInitHelperLaunch(t, stageSelf)
 		answer := func(err error) string {
 			if err == nil {
 				return "passed"
 			}
 			return strings.ReplaceAll(err.Error(), "\n", " ")
 		}
-		fmt.Printf("check clean=%s\n", answer(CheckRoleNamespaces(filepath.Join(dir, "clean"), "/bin/true")))
-		fmt.Printf("check failing=%s\n", answer(CheckRoleNamespaces(filepath.Join(dir, "failing"), "/bin/false")))
+		fmt.Printf("check clean=%s\n", answer(checkRoleNamespaces(filepath.Join(dir, "clean"), launch, "/bin/true")))
+		fmt.Printf("check failing=%s\n", answer(checkRoleNamespaces(filepath.Join(dir, "failing"), launch, "/bin/false")))
 		exitHelper(t)
 	}
 	requireRoleNamespaces(t)
@@ -1950,7 +1949,6 @@ func runRoleDrain(t *testing.T, plan roleDrainPlan) error {
 	if err := mountTmpfs(plan.Dir, "size=16m"); err != nil {
 		return err
 	}
-	roleInitLaunch = roleInitHelperLaunch(t, stageSelf)
 	const role = "drain"
 	caught := "rm -f /tmp/" + roleDrainFile + "; while :; do /bin/sleep 600 & wait; done"
 	if plan.Leaves {
@@ -1960,6 +1958,7 @@ func runRoleDrain(t *testing.T, plan roleDrainPlan) error {
 		RolesDir: filepath.Join(plan.Dir, "roles"), Role: role, Generation: 1,
 		Home: filepath.Join(plan.Dir, "home"), HomeMounts: filepath.Join(plan.Dir, "home-mounts"),
 		FixedRoot: filepath.Join(plan.Dir, "fixed"), Argv: []string{"/bin/sh", "-c", roleDrainShim(caught)},
+		launch: roleInitHelperLaunch(t, stageSelf),
 	}
 	dirs := []string{cfg.Home, cfg.HomeMounts}
 	for _, name := range []string{RoleGHDir, RolePrivateDir, RoleStateDir} {

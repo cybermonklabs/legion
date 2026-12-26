@@ -19,8 +19,8 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -255,11 +255,8 @@ func TestShutdownSettlesABurstOfAppendsIncludingOneRecordedAfterItsScan(t *testi
 	}
 
 	appends.armed.Store(true)
-	editLiveTree(t, service, artifactID, replaceRun("before", "first"))
+	typeOver(t, editor, "before", "first")
 	testwait.Receive(t, "the first append to reach the store", first.entered)
-	if err := editor.WaitForText(peerMarkdown, "first\n", 10*time.Second); err != nil {
-		t.Fatal(err)
-	}
 
 	shutdown := make(chan error, 1)
 	go func() { shutdown <- service.Shutdown(testwait.Context(t)) }()

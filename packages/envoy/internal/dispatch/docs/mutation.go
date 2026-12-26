@@ -660,7 +660,11 @@ type textRefusalError struct{ error }
 
 func (e *textRefusalError) Unwrap() error { return e.error }
 
+// locks; a replacement that names none is taken unchecked (see below). It also names the count of
+// deletes the caller made the replacement at, and a replacement made at another count than the
+// document's is refused (withCallerContent, forkLive). A replacement whose live
 func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (Stored, error) {
+	ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return Stored{}, errUnjoined
@@ -693,10 +697,10 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			current = nil
 		}
 		if repairing {
-			if precondition != nil {
+			if precondition.ChecksContent() {
 				return ErrPreconditionUnavailable
 			}
-		} else if precondition != nil {
+		} else if precondition.ChecksContent() {
 			if _, err := checkEditPrecondition(current, *precondition); err != nil {
 				return err
 			}
@@ -811,7 +815,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		return Stored{}, wrapUnlessTooLarge(err, "replace live document")
 	}
 	if roomRead != nil {
-		authors, err := pendingRoomAuthors(ctx, tx, artifactID, joinedLiveWrite(ctx, artifactID))
+		authors, err := s.pendingRoomAuthors(ctx, tx, artifactID, joinedLiveWrite(ctx, artifactID))
 		if err == nil {
 			err = holdRoomRemovals(ctx, tx, artifactID, roomRead, authors)
 		}
@@ -1714,12 +1718,19 @@ func (s *Service) currentToken(ctx context.Context, artifactID string) (string, 
 	return nodeToken(tree)
 }
 
+// check-to-apply window. An edit whose precondition names only the count of deletes the caller
+// made it at is unconditional; at another count than the document's it is refused
+// (withCallerContent, forkLive). An edit whose live state would pass the decode cap, because of
+// the items the document's earlier versions deleted, is stored as a fresh history of the document
+// while no room of it may be open (batchWrite.options, rebuildUpload), and is refused otherwise, as
+// the decode cap's ErrDocumentTooLarge, which the route serves as the edit's own refusal
 func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error) {
+	ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return EditOutcome{}, errUnjoined
 	}
-	if precondition == nil {
+	if !precondition.ChecksContent() {
 		return s.applyOpsUnconditional(ctx, artifactID, ops, actor)
 	}
 	if _, err := s.joinLiveWrite(ctx, ledgerFrom(ctx), artifactID); err != nil {
@@ -1768,6 +1779,10 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 			before, err := checkEditPrecondition(tree, *precondition)
 			if err != nil {
 				mutationErr = adviseRemovedPreconditionBlock(start, ops, err)
+				return
+			}
+			if expected := reviewedDocument(ctx); expected != "" && expected != before {
+				mutationErr = reviewedDocumentChanged(expected, before)
 				return
 			}
 			if len(snapshots) > 0 {
@@ -2166,7 +2181,8 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	capture, err := s.capturePendingAuthors(ctx, tx, room, nil, actor, through)
+	bound := s.readCreditBound(ctx, room, through, point)
+	capture, err := s.capturePendingAuthors(ctx, tx, room, nil, actor, bound)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
@@ -2247,7 +2263,8 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 	if err := ledgerFrom(ctx).flushThrough(ctx, tx, room, write.point); err != nil {
 		return renderedTree{}, authorCapture{}, fmt.Errorf("store the room's updates ahead of a version: %w", err)
 	}
-	capture, err := s.capturePendingAuthors(ctx, tx, room, write, actor, write.forkSeq)
+	bound := s.readCreditBound(ctx, room, write.forkSeq, write.point)
+	capture, err := s.capturePendingAuthors(ctx, tx, room, write, actor, bound)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
@@ -2487,8 +2504,15 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 	if err != nil {
 		return model.Version{}, nil, fmt.Errorf("write document version %d of %s: %w", number, artifactID, err)
 	}
-	return version, execStep("write document version", statement, args...), nil
+	return version, func(b *store.WriteBatch) error {
+		restore := b.QueueStatementTimeout(versionInsertStatementTimeout)
+		b.Queue("write document version", statement, args...)
+		restore()
+		return nil
+	}, nil
 }
+
+const versionInsertStatementTimeout = 150 * time.Second
 
 func versionSlot(ctx context.Context, tx pgx.Tx, artifactID string) (int, time.Time, error) {
 	if ledger := queueFor(ctx, tx); ledger != nil {
@@ -2541,4 +2565,109 @@ func actorSlice(actors map[string]model.Actor) []model.Actor {
 		result = append(result, actors[key])
 	}
 	return result
+}
+
+type reviewedDocumentKey struct{}
+
+// WithReviewedDocument binds a command write to the document displayed for approval.
+// ApplyOps and MarkQuote compare the token on their actual write fork.
+func WithReviewedDocument(ctx context.Context, token string) context.Context {
+	return context.WithValue(ctx, reviewedDocumentKey{}, token)
+}
+
+func reviewedDocument(ctx context.Context) string {
+	token, _ := ctx.Value(reviewedDocumentKey{}).(string)
+	return token
+}
+
+func reviewedDocumentChanged(expected, current string) error {
+	return &ErrPreconditionFailed{
+		CurrentDocument: current,
+		Mismatches: []model.EditPreconditionMismatch{{
+			Scope: "document", Expected: expected, Current: &current,
+		}},
+	}
+}
+
+func checkReviewedDocument(ctx context.Context, tree pmdoc.ValidDocument) error {
+	expected := reviewedDocument(ctx)
+	if expected == "" {
+		return nil
+	}
+	current, err := validToken(tree)
+	if err != nil {
+		return err
+	}
+	if current != expected {
+		return reviewedDocumentChanged(expected, current)
+	}
+	return nil
+}
+
+// PreviewEdit runs the same structural operations and guard checks as ApplyOps
+// on a read-only tree. It returns the canonical before and proposed renderings.
+func (s *Service) PreviewEdit(ctx context.Context, artifactID string, ops []model.EditOp, base model.EditPrecondition) (before, after, token string, err error) {
+	tree, _, err := s.loadTree(ctx, artifactID)
+	if err != nil {
+		return "", "", "", err
+	}
+	if tree == nil {
+		return "", "", "", &ErrInvalidOp{Field: "ops", Reason: "the document has no live content"}
+	}
+	token, err = checkEditPrecondition(tree, base)
+	if err != nil {
+		return "", "", "", err
+	}
+	start := newBatchTree(tree)
+	batch, err := applyBatch(start, ops, nil, token)
+	if err != nil {
+		return "", "", "", err
+	}
+	if _, err := requirePreconditionCoverage(start, ops, base, token); err != nil {
+		return "", "", "", err
+	}
+	batch, err = settleBatchTree(batch)
+	if err != nil {
+		return "", "", "", err
+	}
+	before, err = renderTree(tree)
+	if err != nil {
+		return "", "", "", err
+	}
+	after, err = renderTree(batch.tree)
+	return before, after, token, err
+}
+
+// PreviewSuggestion resolves the quote and uses Accept's splice on a read-only
+// tree. The mark and replacement are not written.
+func (s *Service) PreviewSuggestion(ctx context.Context, artifactID, quote, replacement string, occurrence *int) (before, after, token string, err error) {
+	tree, _, err := s.loadTree(ctx, artifactID)
+	if err != nil {
+		return "", "", "", err
+	}
+	if tree == nil {
+		return "", "", "", &ErrInvalidOp{Field: "quote", Reason: "the document has no live content"}
+	}
+	valid, err := pmdoc.ValidateDocument(tree, "EncodeTokenJSON")
+	if err != nil {
+		return "", "", "", err
+	}
+	match, err := pmdoc.FindQuote(tree, quote, occurrence, nil)
+	if err != nil {
+		return "", "", "", err
+	}
+	next, err := acceptedSuggestionTree(valid, match, "", pmdoc.LineFeeds(replacement))
+	if err != nil {
+		return "", "", "", err
+	}
+	token, err = validToken(valid)
+	if err != nil {
+		return "", "", "", err
+	}
+	before, err = renderTree(tree)
+	if err != nil {
+		return "", "", "", err
+	}
+	after, err = renderTree(next)
+	return before, after, token, err
 }

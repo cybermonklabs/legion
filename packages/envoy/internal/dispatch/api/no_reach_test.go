@@ -292,6 +292,16 @@ func threeBadRequests(t *testing.T) {
 			}
 			continue
 		}
+		if strings.Contains(route.Pattern, "/pull-request-attestations/") {
+			if response.Code != http.StatusOK {
+				t.Errorf("%s answers %d, want 200, an attestation of the issue it names: %s",
+					route.Method+" "+target, response.Code, firstLine(response.Body.String()))
+			}
+			if after := asJSON(t, listedAttestations(t, handler, "/api/v1", owned.issue)); after != owned.attestations {
+				t.Errorf("%s changed %s's attestations:\nbefore %s\nafter  %s", route.Method+" "+target, owned.issue, owned.attestations, after)
+			}
+			continue
+		}
 		if response.Code < 400 {
 			t.Errorf("%s answers %d for an identifier of another project: %s",
 				route.Method+" "+target, response.Code, firstLine(response.Body.String()))
@@ -414,7 +424,6 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/agents/states":                                          "an Envoy listener (ENVOY_URL)",
 	"GET /api/v1/issues/{key}/handoffs/{phase}/latest":                   "a handoff",
 	"GET /api/v1/handoffs/{id}":                                          "a handoff",
-	"GET /api/v1/going/requests/{id}/stream":                             "a going request's answer run",
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}":                   "a session's own document",
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": "a session's own document",
 	"GET /api/v1/agents/{session_id}/stream/history":                     "a live session that answers its cursor through the agent stream relay (NATS)",
@@ -463,7 +472,12 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/access/person":                      "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
 	"GET /api/v1/projects/{key}/membership":          "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
 	"GET /api/v2/projects/{key}/membership":          "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
+	"GET /api/v1/projects/{key}/privacy-state":       "a listed privacy store, which the probe's person is not",
+	"GET /api/v2/projects/{key}/privacy-state":       "a listed privacy store, which the probe's person is not",
 	"GET /api/v2/access/projects/{key}/repositories": "a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names, which the probe's person is not",
+
+	"GET /api/v1/request-keys/{key}/received": "a keyed request whose body this process is still reading",
+	"GET /api/v2/request-keys/{key}/received": "a keyed request whose body this process is still reading",
 }
 
 func routeProbeQueries(owned crossProject) map[string]string {
@@ -644,6 +658,7 @@ type crossProject struct {
 	specSource                                     string
 	nearCopyCheck                                  string
 	deployRepo                                     string
+	attestationKey, attestations                   string
 	goingRun                                       string
 	tradeoff, premortem, constraint                lensOrConstraint
 }
@@ -715,6 +730,10 @@ func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) 
 	owned.priority = createTestPriority(t, handler, map[string]any{"title": "A priority of the deployment"}, "alice").ID
 	owned.deployRepo = "acme/widgets"
 	postDeploy(t, handler, map[string]any{"repo": owned.deployRepo, "program": "worker", "commit": headCommit}, http.StatusCreated)
+	attested := namedAttestationPath("/api/v1", issue.Key, owned.deployRepo+"/7")
+	requireAttestationResponse(t, sessionRequest(t, handler, http.MethodPut, attested, attestationBody(daemonSessionOf("TEST"), owned.step, "pass")))
+	owned.attestationKey = strings.TrimPrefix(attested, "/api/v1/issues/"+issue.Key+"/pull-request-attestations/")
+	owned.attestations = asJSON(t, listedAttestations(t, handler, "/api/v1", issue.Key))
 	owned.goingRun = startCommandBarRun(t, handler, "alice")
 	if stopped := dispatchRequest(t, handler, http.MethodPut, commandBarRuns+"/"+owned.goingRun+"/state",
 		map[string]string{"state": "stopped"}, "alice"); stopped.Code != http.StatusOK {
@@ -805,6 +824,8 @@ func crossProjectPath(t *testing.T, route apiRoute, owned crossProject) (string,
 		{"/issues/{key}/plans/{id}", "{id}", owned.plan},
 		{"/projects/{key}/architecture-sources/{owner}/{repo}", "{owner}/{repo}", owned.architectureSource},
 		{"/projects/{key}/spec-sources/{owner}/{repo}", "{owner}/{repo}", owned.specSource},
+		{"/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
+			"{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}", owned.attestationKey},
 	} {
 		if strings.Contains(route.Pattern, place.named) {
 			pattern = strings.ReplaceAll(pattern, place.wildcard, place.object)
@@ -911,6 +932,8 @@ func crossProjectRequest(t *testing.T, handler http.Handler, route apiRoute, tar
 		return sessionRequest(t, handler, route.Method, target, map[string]any{
 			"actor": daemonSessionOf(owned.otherKey), "experiment": "planning", "variant": "b",
 		})
+	case "PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}":
+		return sessionRequest(t, handler, route.Method, target, attestationBody(daemonSessionOf(owned.otherKey), uuid.NewString(), "fail"))
 	case "PUT /issues/{key}/plans/{id}":
 		return sessionRequest(t, handler, route.Method, target, defaultPlanBody(daemonSessionOf(owned.otherKey), 1))
 	case "POST /issues/{key}/artifacts/{slug}/versions", "POST /projects/{key}/artifacts/{slug}/versions":

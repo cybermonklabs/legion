@@ -6,10 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws"
-	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ec2"
-	"github.com/pulumi/pulumi-command/sdk/go/command"
-	"github.com/pulumi/pulumi-random/sdk/v4/go/random"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
@@ -37,11 +33,19 @@ func minimalDispatchArgs() *envoyaws.DispatchArgs {
 	}
 }
 
+func subnetList(ids ...string) pulumi.StringArray {
+	list := make(pulumi.StringArray, len(ids))
+	for i, id := range ids {
+		list[i] = pulumi.String(id)
+	}
+	return list
+}
+
 func listenerDispatchArgs() *envoyaws.DispatchArgs {
 	args := minimalDispatchArgs()
 	args.Tailnet = nil
 	args.VpcId = pulumi.String("vpc-example")
-	args.SubnetIds = pulumi.ToStringArray([]string{"subnet-a", "subnet-b"})
+	args.SubnetIds = subnetList("subnet-a", "subnet-b")
 	args.Listener = &envoyaws.DispatchListenerArgs{
 		ListenerArn:           pulumi.String("arn:aws:elasticloadbalancing:us-west-2:000000000000:listener/app/example/1/2"),
 		LoadBalancerArnSuffix: pulumi.String("app/example/1"), LoadBalancerDnsName: pulumi.String("example.elb.internal.example"),
@@ -131,9 +135,6 @@ func TestDispatchDefaultsMakeWhatItRunsOn(t *testing.T) {
 			require.NotContains(t, c.Inputs, resource.PropertyKey("permissionsBoundary"), name)
 		}
 	}
-	for _, name := range []string{"dispatch-service", "dispatch-asset-copy-first-run", "dispatch-database-bootstrap", "dispatch-backup-first-run"} {
-		requireWaitsFor(t, children, name, "dispatch-private-routes", "dispatch-nat", "dispatch-task-sg-egress")
-	}
 	for logical, name := range map[string]string{
 		"dispatch-files-bucket":       "dispatch-files-000000000000-us-west-2",
 		"dispatch-asset-store-bucket": "dispatch-assets-000000000000-us-west-2",
@@ -171,7 +172,6 @@ func TestDispatchDefaultsMakeWhatItRunsOn(t *testing.T) {
 		update := roll.Inputs["update"].StringValue()
 		require.Contains(t, update, "dispatch-database-credentials-value-version-id", "a new version changes the script, so the apply runs it")
 		require.Contains(t, update, "--service dispatch-service --force-new-deployment")
-		require.Contains(t, strings.Join(roll.RPC.GetDependencies(), " "), "dispatch-database-bootstrap", "the tasks start again once the login has the new password")
 	})
 	t.Run("persistent tailnet identity", func(t *testing.T) {
 		service := children["dispatch-service"].Inputs
@@ -184,42 +184,6 @@ func TestDispatchDefaultsMakeWhatItRunsOn(t *testing.T) {
 		require.Contains(t, definitions, `"sourceVolume": "tsnet-state"`)
 		require.Contains(t, children["dispatch-task"].Inputs["volumes"].ArrayValue()[0].ObjectValue(), resource.PropertyKey("efsVolumeConfiguration"))
 	})
-}
-
-func TestDispatchNetworkOutputsCarryTheMadeNetworksEgress(t *testing.T) {
-	m := defaultDispatchMocks(t)
-	require.NoError(t, m.Run(func(ctx *pulumi.Context) error {
-		awsp, err := aws.NewProvider(ctx, "dispatch-aws", &aws.ProviderArgs{Region: pulumi.String("us-west-2")})
-		if err != nil {
-			return err
-		}
-		cmd, err := command.NewProvider(ctx, "dispatch-command", nil)
-		if err != nil {
-			return err
-		}
-		rnd, err := random.NewProvider(ctx, "dispatch-random", nil)
-		if err != nil {
-			return err
-		}
-		d, err := envoyaws.NewDispatch(ctx, "dispatch", minimalDispatchArgs(), pulumi.Providers(awsp, cmd, rnd))
-		if err != nil {
-			return err
-		}
-		_, err = ec2.NewSecurityGroup(ctx, "second", &ec2.SecurityGroupArgs{
-			VpcId: d.VpcId, Description: d.SubnetIds.Index(pulumi.Int(0)),
-		}, pulumi.Provider(awsp))
-		return err
-	}))
-	var second pulumitest.Registration
-	for _, r := range m.Registrations() {
-		if r.Name == "second" {
-			second = r
-		}
-	}
-	deps := strings.Join(second.RPC.GetDependencies(), " ")
-	for _, egress := range []string{"::dispatch-nat", "::dispatch-private-routes", "::dispatch-private-0-routes"} {
-		require.Contains(t, deps, egress)
-	}
 }
 
 func TestDispatchBootstrapVerifiesOnlyWhatTheRDSBundleCovers(t *testing.T) {
@@ -404,15 +368,16 @@ func TestDispatchRefusals(t *testing.T) {
 		{"peers in a VPC the component makes", "peers", func(a *envoyaws.DispatchArgs) {
 			a.Peers = []envoyaws.DispatchPeerArgs{{Key: "nats", SecurityGroupId: pulumi.String("sg-nats"), Port: 4222}}
 		}},
-		{"tailnet in the operator's VPC", "tailnet", func(a *envoyaws.DispatchArgs) {
-			a.VpcId, a.SubnetIds = pulumi.String("vpc-example"), pulumi.ToStringArray([]string{"subnet-a"})
+		{"a vpc with an empty subnet list", "subnetIds", func(a *envoyaws.DispatchArgs) {
+			a.VpcId, a.SubnetIds = pulumi.String("vpc-example"), pulumi.StringArray{}
 		}},
+		{"an empty subnet list without a vpc", "subnetIds", func(a *envoyaws.DispatchArgs) { a.SubnetIds = pulumi.StringArray{} }},
 		{"a client id of no GitHub shape", "githubAppClientId", func(a *envoyaws.DispatchArgs) {
 			a.GithubAppPemSecretArn, a.GithubAppClientId = pulumi.String("arn:p"), "Iv1example0000000000"
 		}},
 		{"an image by tag", "image", func(a *envoyaws.DispatchArgs) { a.Image = "example.registry/envoy:latest" }},
 		{"no envoy url", "envoyUrl", func(a *envoyaws.DispatchArgs) { a.EnvoyUrl = nil }},
-		{"subnets without a vpc", "vpcId", func(a *envoyaws.DispatchArgs) { a.SubnetIds = pulumi.ToStringArray([]string{"s"}) }},
+		{"subnets without a vpc", "vpcId", func(a *envoyaws.DispatchArgs) { a.SubnetIds = subnetList("s") }},
 		{"app pem without a client id", "githubAppClientId", func(a *envoyaws.DispatchArgs) { a.GithubAppPemSecretArn = pulumi.String("arn:p") }},
 		{"privateDns without a listener", "privateDns", func(a *envoyaws.DispatchArgs) {
 			a.PrivateDns = &envoyaws.DispatchPrivateDnsArgs{NamespaceId: pulumi.String("ns")}

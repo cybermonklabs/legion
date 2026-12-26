@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -159,7 +159,8 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		githubreads.NoteFailure(ctx, importErr)
 		return i.failed(ctx, parent, source, importErr, flight, retirement)
 	}
-	if source.LastError == nil && source.LastCommit != nil && *source.LastCommit == commit {
+	current := source.LastError == nil && !source.edgesWithoutKind
+	if current && source.LastCommit != nil && *source.LastCommit == commit {
 		switch {
 		case !authority:
 			return i.touch(ctx, source, commit, retirement)
@@ -216,8 +217,12 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	if mapWrite != nil {
 		mapWrite.readSeq = readSeq
 	}
-	if source.LastError == nil && source.LastTreeSha != nil && *source.LastTreeSha == archTreeSHA {
+	if current && source.LastTreeSha != nil && *source.LastTreeSha == archTreeSHA {
 		return i.touch(ctx, source, commit, mapWrite)
+	}
+	key := syncKey(project, repo)
+	if known := i.knownTreeFailure(key, source, archTreeSHA); known != nil {
+		return i.failed(ctx, parent, source, known, flight, mapWrite)
 	}
 	files := map[string][]byte{}
 	if archEntry != nil {
@@ -228,7 +233,9 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		}
 		files, importErr = i.github.DirFiles(ctx, token, owner, name, listing)
 		if importErr != nil {
-			if !errors.Is(importErr, notes.ErrFileTooLarge) && !errors.Is(importErr, notes.ErrSetTooLarge) {
+			if errors.Is(importErr, notes.ErrFileTooLarge) || errors.Is(importErr, notes.ErrSetTooLarge) {
+				i.failedTrees.Store(key, treeFailure{treeSHA: archTreeSHA, err: importErr})
+			} else {
 				githubreads.NoteFailure(ctx, importErr)
 			}
 			return i.failed(ctx, parent, source, importErr, flight, mapWrite)
@@ -236,9 +243,13 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	}
 	parsed, importErr := notes.Parse(files)
 	if importErr != nil {
+		i.failedTrees.Store(key, treeFailure{treeSHA: archTreeSHA, err: importErr})
 		return i.failed(ctx, parent, source, importErr, flight, mapWrite)
 	}
 	updated, importErr := i.project(ctx, source, commit, archTreeSHA, files, parsed, flight, mapWrite)
+	if importErr == nil {
+		i.failedTrees.Delete(key)
+	}
 	if importErr != nil && !errors.Is(importErr, errSourceMoved) && !errors.Is(importErr, ErrNoSource) &&
 		!errors.Is(importErr, errSuperseded) {
 		return i.failed(ctx, parent, source, importErr, flight, mapWrite)
@@ -256,4 +267,21 @@ func (i *Importer) failed(ctx, parent context.Context, source loadedSource, impo
 		return model.ArchitectureSource{}, err
 	}
 	return updated, importErr
+}
+
+type treeFailure struct {
+	treeSHA string
+	err     error
+}
+
+func (i *Importer) knownTreeFailure(key string, source loadedSource, treeSHA string) error {
+	known, ok := i.failedTrees.Load(key)
+	if !ok || source.LastError == nil {
+		return nil
+	}
+	failure := known.(treeFailure)
+	if failure.treeSHA != treeSHA || *source.LastError != capFailureMessage(failure.err) {
+		return nil
+	}
+	return failure.err
 }

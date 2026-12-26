@@ -7,8 +7,10 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/envoy/commitid"
+
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -28,9 +30,9 @@ func readReviewLaunch(ws workspaceProcess, base bool) (reviewLaunch, error) {
 	switch {
 	case !filepath.IsAbs(launch.workspace):
 		return reviewLaunch{}, reviewLaunchVariable(reviewWorkspaceEnv, launch.workspace, "the absolute path of the issue workspace")
-	case !reviewround.IsHead(launch.head):
+	case !commitid.Valid(launch.head):
 		return reviewLaunch{}, reviewLaunchVariable(workspace.ReviewHeadEnv, launch.head, "the full ID of the recorded pull request head")
-	case base && !reviewround.IsHead(launch.base):
+	case base && !commitid.Valid(launch.base):
 		return reviewLaunch{}, reviewLaunchVariable(workspace.ReviewBaseEnv, launch.base, "the full ID of the pull request's base tip")
 	case !filepath.IsAbs(launch.git) || isScript(launch.git):
 		return reviewLaunch{}, reviewLaunchVariable(workspace.ReviewGitExecEnv, launch.git, "the absolute path of a compiled Git executable")
@@ -103,5 +105,5 @@ func newReviewReadCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command 
 			_, err = stdout.Write(review.Patch)
 			return err
 		}}
-	return group(&cobra.Command{Use: "review-read", Short: "Read evidence from the recorded pull request commit"}, file, diff, list)
+	return clicmd.Group(&cobra.Command{Use: "review-read", Short: "Read evidence from the recorded pull request commit"}, file, diff, list)
 }

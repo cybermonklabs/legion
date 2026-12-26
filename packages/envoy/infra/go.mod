@@ -204,6 +204,7 @@ require (
 	github.com/spf13/pflag v1.0.10 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.8.1 // indirect
 	github.com/testcontainers/testcontainers-go v0.41.0 // indirect
+	github.com/testcontainers/testcontainers-go/modules/nats v0.41.0 // indirect
 	github.com/tetratelabs/wabin v0.0.0-20230304001439-f6f874872834 // indirect
 	github.com/tetratelabs/wazero v1.12.0 // indirect
 	github.com/texttheater/golang-levenshtein v1.0.1 // indirect
@@ -260,7 +261,7 @@ replace github.com/sjawhar/envoy => ../
 
 // The ygo fork at envoy's version (packages/envoy/go.mod), for this module's builds with no
 // workspace: a replace acts only in a main module, and envoy's pmdoc needs the fork's crdt.ApplyView.
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.26
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.28
 
 // github.com/gorilla/websocket at the ygo fork's version, as the root go.work holds it, for this
 // module's builds with no workspace (the heldport wrapper image's). A later one makes ygo's closing

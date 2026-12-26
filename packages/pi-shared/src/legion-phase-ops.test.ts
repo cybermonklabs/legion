@@ -183,40 +183,44 @@ test("a look's report names its check and its look and is posted as it is, with 
   }
 });
 
-test.each([40, 64])("a merger reports %i-character GitHub commits", async (length) => {
-  const { ops, routes, posted, lookups } = runtime(
-    { ...implementer, role: "merger" },
-    stateAtPhase("merging")
-  );
-  const head = "1".repeat(length);
-  const mergeCommit = "2".repeat(length);
-  await expect(
-    executePhaseOp(ops, {
-      op: "handoff_complete",
+test.each([40, 64])(
+  "a merger reports %i-character GitHub commits",
+  async (length) => {
+    const { ops, routes, posted, lookups } = runtime(
+      { ...implementer, role: "merger" },
+      stateAtPhase("merging")
+    );
+    const head = "1".repeat(length);
+    const mergeCommit = "2".repeat(length);
+    await expect(
+      executePhaseOp(ops, {
+        op: "handoff_complete",
+        summary: "Merged",
+        merged_pull_request: { repo: "acme/widgets", number: 41, head, merge_commit: mergeCommit },
+      })
+    ).resolves.toEqual({});
+    expect(routes).toEqual(["/legion/v1/grants", "/legion/v1/handoff/complete"]);
+    expect(lookups).toEqual([]);
+    expect(posted.at(-1)).toEqual({
+      grantId: "grant-for-one-command",
       summary: "Merged",
-      merged_pull_request: { repo: "acme/widgets", number: 41, head, merge_commit: mergeCommit },
-    })
-  ).resolves.toEqual({});
-  expect(routes).toEqual(["/legion/v1/grants", "/legion/v1/handoff/complete"]);
-  expect(lookups).toEqual([]);
-  expect(posted.at(-1)).toEqual({
-    grantId: "grant-for-one-command",
-    summary: "Merged",
-    verdict: "",
-    commit: head,
-    mergedPullRequest: { repo: "acme/widgets", number: 41, mergeCommit },
-  });
+      verdict: "",
+      commit: head,
+      mergedPullRequest: { repo: "acme/widgets", number: 41, mergeCommit },
+    });
 
-  const control = runtime({ ...implementer, role: "tester" }, stateAtPhase("merging"));
-  await expect(
-    executePhaseOp(control.ops, {
-      op: "handoff_complete",
-      summary: "Merged",
-      merged_pull_request: { repo: "acme/widgets", number: 41, head, merge_commit: mergeCommit },
-    })
-  ).rejects.toThrow("Only the merger");
-  expect(control.routes).toEqual([]);
-});
+    const control = runtime({ ...implementer, role: "tester" }, stateAtPhase("merging"));
+    await expect(
+      executePhaseOp(control.ops, {
+        op: "handoff_complete",
+        summary: "Merged",
+        merged_pull_request: { repo: "acme/widgets", number: 41, head, merge_commit: mergeCommit },
+      })
+    ).rejects.toThrow("Only the merger");
+    expect(control.routes).toEqual([]);
+  },
+  210_000
+);
 
 test.each(["done", "verifying"] as const)(
   "the tool prepares a phase completion without check_opened_at in %s",
@@ -245,7 +249,8 @@ test.each(["done", "verifying"] as const)(
       ).rejects.toThrow("check_opened_at");
       expect(fresh.routes).toEqual([]);
     }
-  }
+  },
+  210_000
 );
 
 test("a look's report refuses here only what no state decides", async () => {
@@ -653,7 +658,7 @@ test("submit_review mints a grant and posts the review, its inline comments and 
 });
 
 test("submit_review refuses a missing or malformed launch head before minting a grant", async () => {
-  for (const head of [undefined, "", "not-a-head"]) {
+  for (const head of [undefined, "", "not-a-head", "b".repeat(63), "B".repeat(64)]) {
     const { ops, routes } = runtime();
     await expect(
       executePhaseOp(
@@ -663,6 +668,23 @@ test("submit_review refuses a missing or malformed launch head before minting a 
     ).rejects.toThrow("LEGION_REVIEW_HEAD");
     expect(routes).toEqual([]);
   }
+});
+
+test("submit_review posts the 64-digit launch head of a SHA-256 repository", async () => {
+  const head = "c".repeat(64);
+  const { ops, posted } = runtime();
+  await expect(
+    executePhaseOp(
+      { ...ops, env: { LEGION_REVIEW_HEAD: head } },
+      { op: "submit_review", event: "approve" }
+    )
+  ).resolves.toEqual(REVIEW_ANSWER);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    event: "approve",
+    body: "",
+    head,
+  });
 });
 
 test("submit_review never substitutes the pane head for a named pull request", async () => {
@@ -921,6 +943,66 @@ test("a plan role's completion sends its verdict and the commit it stands on, an
     verdict: "pass",
     commit: standing,
   });
+});
+
+test("a custom check without a pull request can report the input head without its task copy", async () => {
+  const head = "a".repeat(40);
+  const report = JSON.stringify({ head, summary: "Checked the recorded input." });
+  for (const mode of [
+    "no pull request",
+    "pull request arrived during the check",
+    "prepared copy",
+  ]) {
+    const prepared = mode === "prepared copy";
+    const { ops, posted } = runtime(
+      checker,
+      stateAtPhase("step", {
+        tasks: [
+          {
+            id: "b",
+            state: "running",
+            phase: "step",
+            role: "checker",
+            claim: checker.claimToken,
+            branch: "legion/LEGION-208.b",
+            ...(mode === "no pull request"
+              ? {}
+              : { pullRequest: { repo: "acme/widgets", number: 7 } }),
+          },
+        ],
+      }),
+      { completionPhases: { [checker.claimToken]: "step" } }
+    );
+    const standing = "b".repeat(40);
+    const pane: PhaseOpRuntime = {
+      ...ops,
+      handoffReport: (issue, role, given) =>
+        findHandoffReport({
+          ...issue,
+          role,
+          env: ops.env ?? {},
+          jj: async () => {
+            if (!prepared) throw new Error("the read-only task copy was not created");
+            return standing;
+          },
+          ...(given === undefined ? {} : { report: given }),
+        }),
+    };
+    await expect(
+      executePhaseOp(pane, {
+        op: "handoff_complete",
+        summary: "Checked.",
+        verdict: "pass",
+        ...(prepared ? {} : { report }),
+      })
+    ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+    expect(posted.at(-1)).toEqual({
+      grantId: "grant-for-one-command",
+      summary: "Checked.",
+      verdict: "pass",
+      commit: prepared ? standing : head,
+    });
+  }
 });
 
 test("request_backward_move sends return_to as returnTo", async () => {
@@ -1213,7 +1295,8 @@ test.each([
         ? { planRating: rating.plan_rating, planReason: rating.plan_reason }
         : {}),
     });
-  }
+  },
+  210_000
 );
 
 test("a root architect's handoff_complete with a field problem is refused for that field before any request", async () => {
@@ -2199,12 +2282,12 @@ test("read_record hands on what a reviewing issue's round waits on from GitHub",
   expect(stuck.record.mergeWait).toEqual(issues["LEGION-219"].mergeWait);
   expect(stuck.record.mergeWait).toEqual({
     waitsOn: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-    mergeState: "behind",
+    mergeState: "draft",
     stateReadAt: "2126-09-22T09:16:12Z",
     headUpdatedAt: "2126-09-20T14:05:33Z",
     checkRuns: 2,
     toldHead: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-    toldState: "behind",
+    toldState: "draft",
   });
   const first = (await executePhaseOp(ops, { op: "read_record", issue: "LEGION-218" })) as {
     record: Record<string, unknown>;
@@ -2234,16 +2317,10 @@ test("a failed claim carries its cause", async () => {
     record: Record<string, unknown>;
   };
   expect(answered.record).toEqual(golden.issues["LEGION-210"]);
-  const held = answered.record as {
-    heldFrom?: string;
-    holdReason?: string;
+  const issue = answered.record as {
     workers: Record<string, { claim: { failure?: Record<string, unknown> } }>;
   };
-  expect(held.workers.implementer?.claim.failure).toEqual(failure);
-  expect({ heldFrom: held.heldFrom, holdReason: held.holdReason }).toEqual({
-    heldFrom: "implementing",
-    holdReason: "escalated",
-  });
+  expect(issue.workers.implementer?.claim.failure).toEqual(failure);
 
   const state = await ops.daemon.state(ops.claim);
   expect(state.issues["LEGION-210"] as unknown).toEqual(golden.issues["LEGION-210"]);

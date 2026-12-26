@@ -301,8 +301,36 @@ func TestAGoingResultCallNamingAProjectFillsNoRoute(t *testing.T) {
 	if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "POST /api/v1/issues/{key}/results needs issue") {
 		t.Fatalf("the caller answered %v, want the project form refused naming what the issue row needs", err)
 	}
+	if strings.Contains(refused.Reason, "<nil>") || !strings.Contains(refused.Reason, "POST /api/v1/issues/{key}/result-carries needs issue with carried_from") {
+		t.Errorf("the refusal %q, want the carry row named as needing issue with carried_from", refused.Reason)
+	}
 	if len(doer.requests) != 0 {
 		t.Fatalf("the caller sent %d request(s) for a call no row takes", len(doer.requests))
+	}
+}
+
+func TestAGoingCarryUsesOnlyTheDedicatedRoute(t *testing.T) {
+	t.Parallel()
+	for _, version := range []apiVersion{apiV1, apiV2} {
+		catalogue, err := buildGoingCatalogue((&server{}).routes(), version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doer := &countingDoer{}
+		caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+		if _, err := caller.Do(t.Context(), "dispatch_result", map[string]any{
+			"issue": "ACME-1", "check": "k1", "commit": formerB, "carried_from": formerA, "reason": "the tests still pass",
+		}); err != nil {
+			t.Fatalf("carry at v%d: %v", version, err)
+		}
+		want := versionPrefix(version) + "/issues/ACME-1/result-carries"
+		if len(doer.requests) != 1 || doer.requests[0].URL.Path != want {
+			t.Fatalf("carry at v%d sent %v, want only %s", version, doer.requests, want)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(doer.requests[0].Body).Decode(&body); err != nil || body["carried_from"] != formerA || len(body) != 4 {
+			t.Fatalf("carry at v%d sent %v (decode error %v), want the four carry fields", version, body, err)
+		}
 	}
 }
 
@@ -347,6 +375,54 @@ func TestAGoingCallerNamesItsRunOnEveryWriteItMakes(t *testing.T) {
 	}
 	if named := doer.requests[0].Header.Values(contracts.GoingRunHeader); len(named) != 0 {
 		t.Fatalf("a caller acting for no run sent %s %v, want none", contracts.GoingRunHeader, named)
+	}
+}
+
+func TestAGoingCallerSendsTheDeleteCountOnlyAsTheWritesOwn(t *testing.T) {
+	t.Parallel()
+	catalogue, err := BuildGoingCatalogue()
+	if err != nil {
+		t.Fatalf("build the catalogue: %v", err)
+	}
+	edit := func(precondition map[string]any, count any) map[string]any {
+		arguments := map[string]any{"issue": "DSP-1", "artifact": "spec",
+			"ops": []any{map[string]any{"op": "delete_column", "block": "table-123", "index": 1}}, "precondition": precondition}
+		if count != nil {
+			arguments["delete_count"] = count
+		}
+		return arguments
+	}
+	guard := func() map[string]any {
+		return map[string]any{"blocks": []any{map[string]any{"id": "table-123", "token": "sha256:current-table-token"}}}
+	}
+	doer := &countingDoer{}
+	caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+	if _, err := caller.Do(context.Background(), "dispatch_doc_edit", edit(guard(), 2)); err != nil {
+		t.Fatalf("a call naming the count in the body: %v", err)
+	}
+	if len(doer.requests) != 1 {
+		t.Fatalf("the caller sent %d request(s), want 1", len(doer.requests))
+	}
+	var body struct {
+		DeleteCount  *float64       `json:"delete_count"`
+		Precondition map[string]any `json:"precondition"`
+	}
+	if err := json.NewDecoder(doer.requests[0].Body).Decode(&body); err != nil {
+		t.Fatalf("read the sent body: %v", err)
+	}
+	if body.DeleteCount == nil || *body.DeleteCount != 2 {
+		t.Errorf("the write's delete_count is %v, want 2", body.DeleteCount)
+	}
+	for _, args := range []map[string]any{
+		edit(func() map[string]any { g := guard(); g["delete_count"] = 2; return g }(), nil),
+		edit(func() map[string]any { g := guard(); g["delete_count"] = 2; return g }(), 2),
+	} {
+		doer := &countingDoer{}
+		caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+		var refused GoingArgumentError
+		if _, err := caller.Do(context.Background(), "dispatch_doc_edit", args); !errors.As(err, &refused) || len(doer.requests) != 0 {
+			t.Fatalf("a call naming a count inside its precondition = %v with %d request(s), want a GoingArgumentError and none sent", err, len(doer.requests))
+		}
 	}
 }
 

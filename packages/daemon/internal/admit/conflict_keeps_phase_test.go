@@ -29,13 +29,13 @@ func TestAConflictKeepsPhaseAndTakesNoSlot(t *testing.T) {
 		number int
 	}{
 		{rowRuleCase{key: "LEGION-450", stands: phase.Accepting, status: "needs_review",
-			why: "the architect reads the head the step before its acceptance passed (in the default steps, a reviewed head), and the merge forward starts nobody"}, 450},
+			why: "a conflict does not start work during acceptance"}, 450},
 		{rowRuleCase{key: "LEGION-451", stands: phase.Retro, status: "retro",
-			why: "the retro writes no more of the change, and the merge forward starts nobody"}, 451},
+			why: "a conflict does not start work during retro"}, 451},
 		{rowRuleCase{key: "LEGION-452", stands: phase.Merging, status: "retro",
-			why: "the merger merges work already reviewed, and the merge forward starts nobody"}, 452},
+			why: "the conflict belongs to the existing merge step"}, 452},
 		{rowRuleCase{key: "LEGION-453", stands: phase.Testing, status: "testing", seeded: true, holds: true,
-			why: "a worker is testing the change, and the conflict asks nobody and leaves it the slot it held"}, 453},
+			why: "a conflict leaves the testing slot in place"}, 453},
 	}
 	for index, tc := range cases {
 		rowRuleRoot(t, pool, tc.row, string(rune('a'+index)))
@@ -51,8 +51,7 @@ func TestAConflictKeepsPhaseAndTakesNoSlot(t *testing.T) {
 	for _, tc := range cases {
 		for _, after := range []time.Duration{0, time.Minute} {
 			read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: tc.number, Base: "main", HeadSHA: "head",
-				Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: fixedNow.Add(after),
-				Rules: &record.BaseRules{Required: []string{"ci"}, Strict: true}}
+				Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: fixedNow.Add(after)}
 			if result, err := applyRankedFact(t, ctx, pool, "github", "conflict-"+tc.row.key+"-"+after.String(), read, engine, admission); err != nil || result.Refusal != nil {
 				t.Fatalf("apply the conflicting read of %s %s after the first = %+v, %v", tc.row.key, after, result.Refusal, err)
 			}
@@ -80,25 +79,23 @@ func TestAConflictKeepsPhaseAndTakesNoSlot(t *testing.T) {
 				t.Fatalf("read the pull request of %s: %v", key, err)
 			}
 		})
-		if asks, asked := tc.row.stands == phase.Merging, pr.MergeForward; !asks && asked != nil {
-			t.Fatalf("the merge forward of %s = %+v, want none asked in %s: only merging asks for the merge forward", key, asked, tc.row.stands)
-		} else if asks && (asked == nil || asked.Head != "head" || asked.Phase != phase.Merging || asked.Asked() != claim.RoleMerger ||
-			asked.Why != record.ConflictMergeNext) {
-			t.Fatalf("the merge forward of %s = %+v, want the merger asked of head in merging, because the merge comes next", key, asked)
+		if pr == nil || pr.ConflictingHead != "head" || pr.ConflictRead != nil {
+			t.Fatalf("pull request of %s = %+v, want the conflict confirmed at head", key, pr)
 		}
-		var starts, messages int
+		var starts int
 		if err := pool.QueryRow(ctx, "select count(*) from outbox where kind = 'supervise' and issue = $1", key).Scan(&starts); err != nil {
 			t.Fatalf("count the starts of %s: %v", key, err)
 		}
 		if starts != 0 {
 			t.Fatalf("%s holds %d supervise rows after the confirmed conflict, want none: a conflict starts no phase", key, starts)
 		}
-		if err := pool.QueryRow(ctx, "select count(*) from outbox where kind = $1 and issue = $2",
-			string(record.OutboxKindMergeForward), key).Scan(&messages); err != nil {
-			t.Fatalf("count the merge-forward messages of %s: %v", key, err)
-		}
-		if tc.row.stands != phase.Merging && messages != 0 {
-			t.Fatalf("%s holds %d merge-forward messages after the confirmed conflict in %s, want no ask and no hold", key, messages, tc.row.stands)
+		if tc.row.stands == phase.Merging {
+			told := pwPayloads[record.RoleMessage](t, pool, key)
+			want := record.ConflictDelivery{Generation: 1, Phase: phase.Merging, Repo: "acme/widgets", Number: tc.number, Head: "head"}
+			if len(told) != 1 || told[0].Role != string(pwRoleToken(t, key, claim.RoleMerger)) ||
+				told[0].Conflict == nil || *told[0].Conflict != want {
+				t.Fatalf("role messages of %s = %+v, want one conflict notice to its merger for %+v", key, told, want)
+			}
 		}
 		if held := holdsSlot(t, pool, key); held != tc.row.holds {
 			t.Fatalf("after the pass %s in %s holds a slot = %t, want %t: %s", key, tc.row.stands, held, tc.row.holds, tc.row.why)

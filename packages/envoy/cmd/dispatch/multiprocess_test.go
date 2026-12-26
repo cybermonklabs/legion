@@ -41,9 +41,10 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -2508,7 +2509,7 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 	before := publishMergedPullRequests(t, js, run, 1, 2, 0)
 	waitForHandled(t, pair, fake, before, frozenHolderHandledWithin)
 	requireHandledBy(t, pair, fake, before, frozen, "before the freeze")
-	waitForDurableDrained(t, pair.buffers, js, bus.DispatchDeliveryDurable, "before the freeze", 30*time.Second)
+	waitForDurableDrained(t, pair.buffers, js, bus.DispatchDeliveryDurable, "before the freeze")
 	reconciledBefore := countLease(pair.a, leaseRan, "delivery-reconcile") + countLease(pair.b, leaseRan, "delivery-reconcile")
 
 	boundBeforeFreeze, standbyBoundBeforeFreeze := map[string]int{}, map[string]int{}
@@ -2598,7 +2599,7 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 				durable, bindings[durable], binding, time.Since(resumedAt).Round(time.Millisecond), pair.buffers())
 		}
 	}
-	waitForDurableDrained(t, pair.buffers, js, bus.DispatchDeliveryDurable, "once every published pull request was handled", 30*time.Second)
+	waitForDurableDrained(t, pair.buffers, js, bus.DispatchDeliveryDurable, "once every published pull request was handled")
 	requireOneHoldPerDurable(t, pair)
 	pair.requireRunning(t)
 }
@@ -2728,7 +2729,7 @@ func publishMergedPullRequests(t *testing.T, js natsgo.JetStreamContext, run str
 			SourceEventID: id,
 			Topic:         contracts.GithubResourceSubject("acme", "deploy", "pr", strconv.Itoa(number)),
 			DedupeKey:     id,
-			IssuedAt:      time.Now().Unix(),
+			IssuedAt:      time.Now().UnixMilli(),
 			Payload:       string(payload),
 			TraceID:       id,
 		}
@@ -2900,7 +2901,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	eventID := "nats-cut-pr-" + number
 	envelope, err := json.Marshal(contracts.Envelope{
 		EventID: eventID, Source: "github", SourceEventID: eventID, TraceID: eventID,
-		Topic: subject, Payload: string(payload), IssuedAt: time.Now().Unix(),
+		Topic: subject, Payload: string(payload), IssuedAt: time.Now().UnixMilli(),
 	})
 	if err != nil {
 		t.Fatalf("encode the merged pull request's envelope: %v", err)
@@ -3041,24 +3042,29 @@ func requireOneBinderThroughout(t *testing.T, pair *dispatchPair, js natsgo.JetS
 
 func requireOneHoldPerDurable(t *testing.T, pair *dispatchPair) {
 	t.Helper()
-	rows, err := pair.database.Pool.Query(context.Background(),
-		`select name from duty_holds where name like 'delivery-intake-%' order by name`)
-	if err != nil {
-		t.Fatalf("read the intakes' holds: %v", err)
-	}
-	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the intakes' holds: %v", err)
-	}
-	want := make([]string, 0, len(deliveryDurables)+2)
+	want := make([]string, 0, len(deliveryDurables)+4)
 	for _, durable := range deliveryDurables {
 		want = append(want, "delivery-intake-"+durable)
 	}
-	want = append(want, "delivery-intake-"+bus.DispatchCIDurable, "delivery-intake-"+bus.DispatchLegionStateDurable)
-	slices.Sort(want)
-	if !slices.Equal(held, want) {
-		t.Errorf("the intakes hold %v, want the one hold per durable every process takes, %v:\n%s", held, want, pair.buffers())
+	for _, durable := range []string{bus.DispatchCICopiesPosition, cievidence.ReceiptsDurable, bus.DispatchCINotificationsDurable, bus.DispatchLegionStateDurable} {
+		want = append(want, "delivery-intake-"+durable)
 	}
+	slices.Sort(want)
+	testwait.Until(t, fmt.Sprintf("one hold for each durable %v", want), func() (string, bool) {
+		rows, err := pair.database.Pool.Query(t.Context(),
+			`select name from duty_holds where name like 'delivery-intake-%' and expires_at > now() order by name`)
+		if err != nil {
+			t.Fatalf("read the intakes' holds: %v", err)
+		}
+		held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the intakes' holds: %v", err)
+		}
+		if slices.Equal(held, want) {
+			return "", true
+		}
+		return fmt.Sprintf("held %v:\n%s", held, pair.buffers()), false
+	})
 }
 
 func readDurableBinding(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContext, durable string) durableBinding {
@@ -3438,7 +3444,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	requireLeasedOncePerPeriod(t, pair, "document-compaction")
 	requireLeasedOncePerPeriod(t, pair, "search-term-stats")
 	for _, unobserved := range []struct{ lease, why string }{
-		{"refs-forms-result", "a timer loop whose passes, on a database owing nothing, are one read of each of refs_forms_owed, refs_decisions_forms_owed, refs_store_forms_owed and refs_result_forms_owed and one count of each, with one such pass of the bootstrap queue refs_decisions_forms_seed_owed, which the duty then stops reading, so whether the two processes' passes meet is luck"},
+		{"refs-forms-one-source", "the duty takes the lease for short passes on an empty database, so forcing two passes to overlap needs owed work"},
 		{"issue-ask-repair", "each process takes the lease for a full startup sweep, but this fixture holds no repair work to make the sweeps overlap"},
 		{"suggestion-outcomes", "only the keyed writes' maintenance sweep holds it, which no longer touches write_suggestions; api.TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners holds its lease"},
 		{"architecture-import", "its first pass is jittered over SyncInterval (5 min) and each process draws its own"},
@@ -3540,7 +3546,8 @@ func waitOutABucketBoundary(t *testing.T, period time.Duration) {
 	time.Sleep(left + time.Second)
 }
 
-func cookieSignIn(issuer *oidctest.Issuer) map[string]string {
+func cookieSignIn(t *testing.T, issuer *oidctest.Issuer) map[string]string {
+	t.Helper()
 	return map[string]string{
 		"DISPATCH_IDENTITY":             "cookie",
 		"DISPATCH_SIGNIN_ISSUER":        issuer.URL(),
@@ -3548,6 +3555,7 @@ func cookieSignIn(issuer *oidctest.Issuer) map[string]string {
 		"DISPATCH_SIGNIN_CLIENT_SECRET": cookieClientSecret,
 		"DISPATCH_SIGNIN_GROUP":         cookieGroup,
 		"DISPATCH_INSECURE_COOKIE":      "1",
+		"DISPATCH_TEST_OIDC_GIVE_UP":    clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
 	}
 }
 
@@ -3558,7 +3566,7 @@ func TestASignInStartedOnOneProcessCompletesOnTheOther(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), cookieClientID, cookieClientSecret, multiprocessServerURL+"/auth/callback")
-	env := issuerReadsEndAtTheGiveUp(t, cookieSignIn(issuer))
+	env := cookieSignIn(t, issuer)
 	env["DISPATCH_SERVER_URL"] = multiprocessServerURL
 	pair := startPair(t, env)
 	issuer.SignInAs(map[string]any{
@@ -3623,7 +3631,7 @@ func TestASessionMintedOnOneProcessAuthenticatesOnTheOtherUnderOneSigningKey(t *
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), cookieClientID, cookieClientSecret, loopbackCallback)
 	pair := newPair(t)
-	pair.start(t, issuerReadsEndAtTheGiveUp(t, cookieSignIn(issuer)))
+	pair.start(t, cookieSignIn(t, issuer))
 
 	session := signInThrough(t, pair.a, issuer)
 	for _, target := range []struct {
@@ -3798,10 +3806,10 @@ func TestAKeyRotationKeepsPeopleSignedInAcrossTwoProcesses(t *testing.T) {
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), cookieClientID, cookieClientSecret, loopbackCallback)
 	pair := newPair(t)
 	pair.a = startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
-		NATSURL: pair.nats, SkipProvision: true, SigningKey: rotationK1 + " " + rotationK0, Env: issuerReadsEndAtTheGiveUp(t, cookieSignIn(issuer)),
+		NATSURL: pair.nats, SkipProvision: true, SigningKey: rotationK1 + " " + rotationK0, Env: cookieSignIn(t, issuer),
 	})
 	pair.b = startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
-		NATSURL: pair.nats, SkipProvision: true, SigningKey: rotationK0 + " " + rotationK1, Env: issuerReadsEndAtTheGiveUp(t, cookieSignIn(issuer)),
+		NATSURL: pair.nats, SkipProvision: true, SigningKey: rotationK0 + " " + rotationK1, Env: cookieSignIn(t, issuer),
 	})
 	pair.a.waitHealthy(t)
 	pair.b.waitHealthy(t)
@@ -3911,7 +3919,7 @@ func TestAStagedKeyRotationAcrossThreeAppliesKeepsPeopleSignedIn(t *testing.T) {
 	start := func(setting string) *dispatchProcess {
 		t.Helper()
 		process := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
-			NATSURL: pair.nats, SkipProvision: true, SigningKey: setting, Env: issuerReadsEndAtTheGiveUp(t, cookieSignIn(issuer)), Binary: binary,
+			NATSURL: pair.nats, SkipProvision: true, SigningKey: setting, Env: cookieSignIn(t, issuer), Binary: binary,
 		})
 		process.waitHealthy(t)
 		return process
@@ -5281,6 +5289,8 @@ func decodeLostEdit(t *testing.T, answer httpAnswer) lostEditAnswer {
 	return decoded
 }
 
+// The second tab receives the delete only once the store holds it (INFRA-9179's R4), so a barrier
+// bob's tab announces after the delete, which the room relays at once, shows the room applied it.
 // If this test fails because it is brittle, delete it.
 func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 	t.Parallel()
@@ -5301,9 +5311,19 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 		}
 		return artifactID, bob, bobsOtherTab
 	}
-	deleteP := func(t *testing.T, artifactID string, bob, bobsOtherTab *docstest.Peer, want string) {
+	deleteP := func(t *testing.T, artifactID string, bob, bobsOtherTab *docstest.Peer) {
 		t.Helper()
 		deleteParagraph(t, bob, "pear")
+		barrier := map[string]any{"barrier": "bob's delete of P"}
+		if err := bob.SetAwareness(bobAwarenessClient, barrier); err != nil {
+			t.Fatalf("announce bob's barrier after his delete of P: %v", err)
+		}
+		if err := bobsOtherTab.AwaitAwareness(t, holdsState(bobAwarenessClient, barrier)); err != nil {
+			t.Fatalf("B's room never relayed bob's barrier after his delete of P to his other tab: %v; %s", err, pair.roomCloses(t, artifactID))
+		}
+	}
+	deleteShown := func(t *testing.T, artifactID string, bobsOtherTab *docstest.Peer, want string) {
+		t.Helper()
 		if err := bobsOtherTab.WaitForText(markdown, want, liveWithin); err != nil {
 			t.Fatalf("B's room never showed bob's delete of P to his other tab: %v; %s", err, pair.roomCloses(t, artifactID))
 		}
@@ -5313,7 +5333,7 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 		artifactID, bob, bobsOtherTab := open(t, "Deleted before the agent forks")
 		pair.b.holdPersistenceUntilFlush(t, artifactID)
 		deleted := time.Now()
-		deleteP(t, artifactID, bob, bobsOtherTab, agentRowWithoutP)
+		deleteP(t, artifactID, bob, bobsOtherTab)
 		answer := pair.a.send(t, http.MethodPost, editPath(artifactID), editBody(t, "pear", "plum", "", true), asAgent())
 		t.Logf("the agent's edit through A answered %v after bob's delete", time.Since(deleted))
 		if released := pair.b.roomCounters(t, artifactID).FlushReleasedHolds; released != 1 {
@@ -5325,18 +5345,29 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 		if answer.status != http.StatusNotFound || answer.code() != "TARGET_NOT_FOUND" {
 			t.Fatalf("the agent's edit of a paragraph bob had deleted on B answered %v, want 404 TARGET_NOT_FOUND", answer)
 		}
+		deleteShown(t, artifactID, bobsOtherTab, agentRowWithoutP)
 	})
 
 	t.Run("while the write is open: a delete on the other process refuses it with its participants", func(t *testing.T) {
 		artifactID, bob, bobsOtherTab := open(t, "Deleted while the agent writes")
 		head := storedHead(t, pair, artifactID)
 		pair.a.armLiveWritePause(t, artifactID, docs.PauseAfterFirstAppend)
+		released := false
+		t.Cleanup(func() {
+			if !released {
+				_, _ = pair.a.tryCall(http.MethodDelete, liveWritePausePath(artifactID, docs.PauseAfterFirstAppend), "", http.StatusOK)
+			}
+		})
 		write := pair.a.requestInBackground(http.MethodPost, editPath(artifactID), editBody(t, "pear", "pear tart", "", true), asAgent())
 		pair.a.awaitLiveWriteParked(t, artifactID, docs.PauseAfterFirstAppend)
-		deleteP(t, artifactID, bob, bobsOtherTab, agentRowWithoutP)
+		deleteP(t, artifactID, bob, bobsOtherTab)
+		if shown := markdown(bobsOtherTab); !strings.Contains(shown, "The pear is ripe.") {
+			t.Fatalf("bob's other tab renders %q while the agent's write holds the store of his delete of P, want P still there: B sent it the unstored delete", shown)
+		}
 		if moved := storedHead(t, pair, artifactID); moved != head {
 			t.Fatalf("the document moved from update %d to %d while the agent's write held its lock, so bob's delete is not the update in flight this case is about", head, moved)
 		}
+		released = true
 		if !pair.a.releaseLiveWritePause(t, artifactID, docs.PauseAfterFirstAppend) {
 			t.Fatalf("the release found no write parked")
 		}
@@ -5355,6 +5386,7 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
+		deleteShown(t, artifactID, bobsOtherTab, agentRowWithoutP)
 	})
 
 	t.Run("after the commit: a delete on the other process is reported in lost_ops", func(t *testing.T) {
@@ -5384,7 +5416,7 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 		write := pair.a.requestInBackground(http.MethodPost, editPath(artifactID), editBody(t, "pear", "pear tart", "", true), asAgent())
 		pair.a.awaitLiveWriteParked(t, artifactID, docs.PauseAfterCommit)
 		pair.b.holdPersistence(t, artifactID, 300*time.Millisecond)
-		deleteP(t, artifactID, bob, bobsOtherTab, "Intro, first.\n\nOutro.\n")
+		deleteP(t, artifactID, bob, bobsOtherTab)
 		if !evicted.IsZero() {
 			if spent := time.Since(evicted); spent >= 1500*time.Millisecond {
 				t.Fatalf("the judged write and bob's delete took %v of B's two-second eviction window, so B's room may close before the write is judged; this case measured nothing", spent)
@@ -5405,6 +5437,7 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 			}
 			t.Fatalf("the agent's write into P, which bob deleted on B after it committed and before it published, answered 200 with lost_ops %s; want [0], its one operation: the loss was judged on A's room alone, which never receives B's delete. Answer: %v", got, answer)
 		}
+		deleteShown(t, artifactID, bobsOtherTab, "Intro, first.\n\nOutro.\n")
 	})
 }
 

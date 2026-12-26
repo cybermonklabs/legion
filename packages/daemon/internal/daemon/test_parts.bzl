@@ -1,8 +1,27 @@
 """The parts of //packages/daemon/internal/daemon:daemon_test that run their tests apart."""
 
 load("//bazel/bun:defs.bzl", "bun_output")
-load("//bazel/go:defs.bzl", "anchored", "go_tagged_inner", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_case_cap", "go_tagged_inner", "go_test_part")
 load("//bazel/tools:defs.bzl", "with_tools_test")
+
+def _merged_directories_impl(ctx):
+    output = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.run_shell(
+        command = 'set -eu; out=$1; shift; mkdir -p "$out"; for dir in "$@"; do cp -RL -- "$dir/." "$out/"; done',
+        arguments = [output.path] + [directory.path for directory in ctx.files.directories],
+        inputs = ctx.files.directories,
+        outputs = [output],
+        mnemonic = "MergedDirectories",
+        progress_message = "Merging the directories of %{label}",
+    )
+    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
+
+_merged_directories = rule(
+    implementation = _merged_directories_impl,
+    attrs = {"directories": attr.label_list(mandatory = True)},
+    doc = "One directory holding the files of each of directories, so a test that reads one directory " +
+          "takes outputs that separate actions write, and no action does another's work again.",
+)
 
 _PLUGIN_PACK = [
     "TestTheAgentModelCheckOnTheRealOhMyPi",
@@ -37,6 +56,7 @@ def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
     go_test_part(
         name = "daemon_kept_property_test",
+        case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_kept_property_test.tsv",
         size = "medium",
         of = "daemon_test",
         args = [
@@ -118,40 +138,37 @@ def daemon_test_parts(daemon_test_env):
 
     go_test_part(
         name = "daemon_plugin_pack_test",
+        case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_plugin_pack_test.tsv",
         size = "medium",
         of = "daemon_test",
         args = [
             "-test.run",
             anchored(_PLUGIN_PACK),
         ],
-        data = native.glob(["testdata/**"]) + plugin_sources,
+        data = native.glob(["testdata/**"]) + [":daemon_plugin_releases"],
         deadline = 120,
-        env = {},
+        env = {"LEGION_TEST_PLUGIN_RELEASES": "$(rlocationpath :daemon_plugin_releases)"},
         env_inherit = [],
         services = [],
         tags = ["x86_64"],
         tools = [
-            "bun",
-            "bun_checkout",
             "jj",
             "jq",
             "omp",
-            "source_tree",
+            "tar",
         ],
     )
 
     go_tagged_inner(
         name = "daemon_step_models_chain_test_inner",
         of = "daemon_plugin_pack_test",
+        data = [],
         tag = "e2e",
     )
 
     bun_output(
-        name = "daemon_step_models_chain_plugins",
-        srcs = plugin_sources + [
-            "//:bazel_pins",
-            "//packages/claude-envoy:tree",
-        ],
+        name = "daemon_plugin_releases",
+        srcs = plugin_sources,
         command = [
             "bash",
             "-ec",
@@ -161,13 +178,40 @@ for package in pi-envoy pi-legion; do
     mv "$tarball" "$1/$package.tgz"
     rmdir "$1/$package"
 done
-bun packages/claude-envoy/scripts/build.ts --out "$1/claude-envoy"
 """,
-            "build-chain-plugins",
+            "pack-plugin-releases",
         ],
         tools = ["//bazel/tools:jq"],
     )
 
+    bun_output(
+        name = "daemon_claude_envoy_build",
+        srcs = plugin_sources + [
+            "//:bazel_pins",
+            "//packages/claude-envoy:tree",
+        ],
+        command = [
+            "bash",
+            "-ec",
+            'bun packages/claude-envoy/scripts/build.ts --out "$1/claude-envoy"',
+            "build-claude-envoy",
+        ],
+    )
+
+    _merged_directories(
+        name = "daemon_step_models_chain_plugins",
+        directories = [
+            ":daemon_claude_envoy_build",
+            ":daemon_plugin_releases",
+        ],
+    )
+
+    caps = go_case_cap(
+        "daemon_step_models_chain_test",
+        {},
+        ["//bazel/go:wrapper.sh"],
+        "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_step_models_chain_test.tsv",
+    )
     with_tools_test(
         name = "daemon_step_models_chain_test",
         size = "medium",
@@ -177,12 +221,13 @@ bun packages/claude-envoy/scripts/build.ts --out "$1/claude-envoy"
             anchored(_STEP_MODELS_CHAIN),
             "-test.v",
         ],
-        data = native.glob(["testdata/**"]) + plugin_sources + [
+        data = caps.data + native.glob(["testdata/**"]) + plugin_sources + [
             ":daemon_step_models_chain_test_inner",
             ":daemon_step_models_chain_plugins",
             ":test_files",
             "//:go_work",
             "//packages/daemon/cmd/legion",
+            "//packages/daemon/cmd/legiond",
             "//packages/envoy/cmd/dispatch:dispatch_test_plain",
             "//scripts:e2e/step-models-check.sh",
             "//scripts/e2e/lib:dispatch-read.sh",
@@ -194,13 +239,14 @@ bun packages/claude-envoy/scripts/build.ts --out "$1/claude-envoy"
             "LEGION_TEST_BUILD_BAZEL": "1",
             "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
             "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
+            "LEGION_TEST_BUILD_LEGIOND": "$(rlocationpath //packages/daemon/cmd/legiond)",
             "LEGION_TEST_CHAIN_PLUGINS": "$(rlocationpath :daemon_step_models_chain_plugins)",
-        },
+        } | caps.env,
         services = [
             "nats_jetstream",
             "postgres",
         ],
-        tags = ["x86_64"],
+        tags = ["go-case-cap", "x86_64"],
         test = "step-models-chain-run.sh",
         tools = [
             "bun",

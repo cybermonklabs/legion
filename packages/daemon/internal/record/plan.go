@@ -213,10 +213,6 @@ func (t PlanTask) BranchOf(issueKey string) string {
 	return t.Branch
 }
 
-func (t PlanTask) JoinBranchOf(issueKey string) string {
-	return t.BranchOf(issueKey) + claim.JoinBranchSuffix
-}
-
 func IssueBranches(issueKey string, plan *StoredPlan) []string {
 	branches := []string{claim.IssueBranch(issueKey)}
 	if plan == nil {
@@ -340,13 +336,6 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 	return p.Tasks[at], true
 }
 
-func (p *StoredPlan) Sinks() []string {
-	if p == nil {
-		return nil
-	}
-	return sinksOf(p.Tasks)
-}
-
 func sinksOf(tasks []PlanTask) []string {
 	shape := make([]plan.Task, len(tasks))
 	for i, row := range tasks {
@@ -382,30 +371,15 @@ func MergingTaskOf(tasks []PlanTask) (string, bool) {
 	return merging, merging != ""
 }
 
-func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
-	task, ok := p.TaskOf(id)
-	if !ok {
-		return "", fmt.Errorf("the base of task %s of %s: its plan holds no such task", id, issue.Key)
+func CanCarryPlan(p *StoredPlan, keepsProgress bool) bool {
+	if p == nil || len(p.Tasks) < 2 {
+		return true
 	}
-	var first PlanTask
-	for i, name := range task.Needs {
-		need, ok := p.TaskOf(name)
-		if !ok {
-			return "", fmt.Errorf("the base of task %s of %s: it needs %s, which its plan holds no task of", id, issue.Key, name)
-		}
-		if i == 0 {
-			first = need
-		}
+	if !keepsProgress {
+		return len(sinksOf(p.Tasks)) <= 1
 	}
-	merging, _ := p.MergingTask()
-	switch {
-	case len(task.Needs) == 0 || id == merging || !p.Implements(id):
-		return issue.DefaultBranch, nil
-	case len(task.Needs) == 1:
-		return first.BranchOf(issue.Key), nil
-	default:
-		return task.JoinBranchOf(issue.Key), nil
-	}
+	_, merges := MergingTaskOf(p.Tasks)
+	return merges
 }
 
 func (p StoredPlan) Implements(id string) bool {
@@ -853,6 +827,31 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
 	return plan, nil
+}
+
+func (s *Postgres) PlanVersionsInUse(ctx context.Context, tx pgx.Tx, keys []string) (map[string]PlanVersion, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `select i.key, i.generation, p.version, p.artifact_id, p.source
+		from issues i
+		cross join lateral (
+			select version, artifact_id, source from issue_plans
+			where issue = i.key and generation = i.generation order by version desc limit 1
+		) p
+		where i.key = any($1)`, keys)
+	if err != nil {
+		return nil, fmt.Errorf("read the current plan versions: %w", err)
+	}
+	plans := make(map[string]PlanVersion, len(keys))
+	var version PlanVersion
+	if _, err := pgx.ForEachRow(rows, []any{&version.Issue, &version.Generation, &version.Version, &version.ArtifactID, &version.Source}, func() error {
+		plans[version.Issue] = version
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the current plan versions: %w", err)
+	}
+	return plans, nil
 }
 
 func (s *Postgres) PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string]*StoredPlan, error) {
@@ -1306,7 +1305,7 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place T
 	case TaskStopped:
 		return fmt.Errorf("%s: a stop is StopTask's, which records why", describe)
 	case TaskHeld:
-		return fmt.Errorf("%s: a hold is HoldTask's, which records why", describe)
+		return fmt.Errorf("%s: no writer holds a task", describe)
 	default:
 		return fmt.Errorf("%s: no task has that state", describe)
 	}

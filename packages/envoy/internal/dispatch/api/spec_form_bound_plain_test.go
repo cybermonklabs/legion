@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork(t *testing.T) {
+func TestTheReadRouteAnswersAndStopsTheJudgmentOfADocumentOfOneMebibyte(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{})
 	served := tree.deps.SpecForm
@@ -29,6 +29,7 @@ func TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork(t *testing.T) {
 		return len(result.documents[0].findings), nil
 	}
 	t.Run("the findings it answers", func(t *testing.T) {
+		t.Parallel()
 		findings, err := judge(context.Background())
 		if err != nil {
 			t.Fatalf("judge the broken document: %v", err)
@@ -50,6 +51,7 @@ func TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork(t *testing.T) {
 		}
 	})
 	t.Run("a context that ends", func(t *testing.T) {
+		t.Parallel()
 		inner, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		ctx := &cancelAtPoll{Context: inner, cancel: cancel, poll: int64(statements / 2)}

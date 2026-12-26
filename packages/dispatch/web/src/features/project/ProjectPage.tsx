@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useState } from "react";
+import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
 
 import { Link, useNavigate } from "react-router-dom";
 
@@ -31,16 +31,22 @@ import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildProjectPath, type ProjectTab, parseProjectPath } from "../refs/page-routes";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
+import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useUserPreference } from "../shell/userPreference";
 import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
-import { IssuesTable } from "./IssuesTable";
 import { ProjectAccessPanel } from "./ProjectAccessPanel";
 import { ProjectDeliveryTab } from "./ProjectDeliveryTab";
 import { ProjectPipelineTab } from "./ProjectPipelineTab";
+
+const IssuesTable = lazy(() =>
+  importWhenOnline(() => import("./IssuesTable")).then((module) => ({
+    default: module.IssuesTable,
+  }))
+);
 
 const architectureTab: TabDefinition<ProjectTab> = { id: "architecture", label: "Architecture" };
 const tabs: readonly TabDefinition<ProjectTab>[] = [
@@ -291,7 +297,9 @@ export function ProjectPage(): ReactNode {
       >
         {activeTab === "issues" ? (
           issueView === "list" ? (
-            <IssuesTable key={route.project} listing={{ project: route.project }} />
+            <Suspense fallback={<p className={textMutedOnCanvas}>Loading issues…</p>}>
+              <IssuesTable key={route.project} listing={{ project: route.project }} />
+            </Suspense>
           ) : (
             <IssueBoard
               key={route.project}

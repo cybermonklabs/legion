@@ -12,8 +12,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -313,7 +313,7 @@ func TestARelayBacksOffAQuickSecondInjectedLoss(t *testing.T) {
 
 		attempts, calls := injectRestartLosses(t, rig, sessionID, 3)
 
-		rig.relays.registered(sessionID, true, rig.deps.consumers.mark())
+		rig.relays.registered(sessionID, true, rig.deps.consumers.mark(), relayConsumerFloor{})
 
 		testwait.Receive(t, "the relay's first injected loss", calls)
 		testwait.Receive(t, "the relay's immediate restart after its first loss", calls)

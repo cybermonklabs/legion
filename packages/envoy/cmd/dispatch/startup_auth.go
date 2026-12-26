@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -61,22 +61,22 @@ func serviceTokenVerifier(boot bootConfig, options ...oidc.LazyOption) *oidc.Ver
 	if len(boot.OIDCIssuers) == 0 {
 		return nil
 	}
-	return oidc.NewVerifierSet(boot.OIDCIssuers, boot.OIDCAudience, append(oidcDiscoveryRetry(boot), options...)...)
+	return oidc.NewVerifierSet(boot.OIDCIssuers, boot.OIDCAudience, append(oidcOptions(boot), options...)...)
 }
 
-func oidcDiscoveryRetry(boot bootConfig) []oidc.LazyOption {
-	return append([]oidc.LazyOption{
+func oidcOptions(boot bootConfig) []oidc.LazyOption {
+	return []oidc.LazyOption{
 		oidc.WithDiscoveryRetrySpacing(boot.OIDCDiscoveryRetry),
 		oidc.WithDiscoveryRetryFirst(boot.OIDCDiscoveryRetry),
-	}, oidcGiveUp(boot)...)
+		oidcGiveUp(boot.OIDCGiveUp),
+	}
 }
 
-func oidcGiveUp(boot bootConfig) []oidc.LazyOption {
-	giveUp := oidcGiveUpClock(boot)
-	if giveUp == nil {
-		return nil
+func oidcGiveUp(giveUp clock.Deadline) oidc.LazyOption {
+	if giveUp.IsZero() {
+		return oidc.WithWaitArm(nil)
 	}
-	return []oidc.LazyOption{oidc.WithWaitArm(giveUp.WithTimeout)}
+	return oidc.WithWaitArm(giveUpTimeouts{at: giveUp}.WithTimeout)
 }
 
 func oidcGiveUpClock(boot bootConfig) clock.Timeouts {
@@ -106,6 +106,7 @@ func brokerTokenVerifier(boot bootConfig, database *store.Store, serverURL strin
 		ServesResults:     true,
 		ServesApproveOnly: true,
 		ServesDelegation:  true,
+		ServesDeploys:     true,
 	})
 }
 

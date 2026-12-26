@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import {
   ARTIFACT_NAME_EXISTS_RULE,
@@ -31,6 +31,7 @@ import {
 } from "@legion/contracts/dispatch-tools";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
 import { type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { UPLOAD_MATRIX_NAMES, UPLOAD_MATRIX_PATHS } from "../../test/upload-type-matrix";
@@ -38,7 +39,7 @@ import { bearerCredential } from "../bearer";
 import { cliRefusals } from "../dispatch-cli";
 import { closeAccount } from "../dispatch-commands/failures";
 import { linkFor } from "../dispatch-commands/links";
-import { edgeLine, inboundWords } from "../dispatch-commands/render-graph";
+import { edgeLine, graphSectionLines, inboundWords } from "../dispatch-commands/render-graph";
 import { withWriteRecipients } from "../dispatch-commands/results";
 import { uploadIsDocument } from "../dispatch-commands/upload-checks";
 import type { ExecFn } from "../dispatch-cwd";
@@ -106,6 +107,13 @@ function uploadPreflight(url: RequestInfo | URL, init?: RequestInit): Response |
   return undefined;
 }
 
+function editTextRead(url: RequestInfo | URL): Response | undefined {
+  const { pathname } = new URL(String(url));
+  return /^\/api\/v1\/artifacts\/[^/]+\/text$/.test(pathname)
+    ? response({ markdown: "", version: 1, token: "sha256:live" })
+    : undefined;
+}
+
 let writeClock = 0;
 const writeRetry: DispatchWriteRetry = {
   ...DISPATCH_WRITE_RETRY,
@@ -124,6 +132,34 @@ function deferred<T>() {
 }
 function emptyGraph(kind: string): { node: { kind: string; id: string }; edges: never[] } {
   return { node: { kind, id: "node" }, edges: [] };
+}
+
+function answerShape(answer: unknown): string[] {
+  const shape = new Set<string>();
+  const walk = (value: unknown, prefix: readonly string[]) => {
+    const children: [string, unknown][] = Array.isArray(value)
+      ? value.map((item) => ["[]", item])
+      : value !== null && typeof value === "object"
+        ? Object.entries(value)
+        : [];
+    for (const [key, child] of children) {
+      const keys = [...prefix, key];
+      const type = child === null ? "null" : Array.isArray(child) ? "array" : typeof child;
+      shape.add(`${keys.join(".")} ${type}`);
+      walk(child, keys);
+    }
+  };
+  walk(JSON.parse(JSON.stringify(answer)), []);
+  return [...shape].sort();
+}
+
+function mainShape(read: string): string[] {
+  const file = new URL(
+    `../../../envoy/internal/dispatch/api/testdata/main-answer-shapes/${read}.shape.json`,
+    import.meta.url
+  );
+  const entries: { path: string; type: string }[] = JSON.parse(readFileSync(file, "utf8"));
+  return entries.map((entry) => `${entry.path} ${entry.type}`).sort();
 }
 
 type FixtureNode = Pick<GraphNode, "kind" | "id"> & Partial<GraphNode>;
@@ -189,6 +225,7 @@ const architectureComponentsGuidance =
 const createdIssueLines = [
   "Created LEGION-216: Architecture work → http://dispatch.test/issues/LEGION-216",
   "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project LEGION --query 'Architecture work'",
+  "Before asking a person, run skill://dispatch-decision-support.",
 ].join("\n");
 
 const architectureSourceUnavailableGuidance =
@@ -364,6 +401,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe(
       `Asked ask-1 on DSP-41 (urgency med): ${releaseQuestion}\n` +
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'release ready should'\n" +
+        "Before asking a person, run skill://dispatch-decision-support.\n" +
         "You follow this ask: its answer and replies reach you directly."
     );
   });
@@ -3558,6 +3596,56 @@ describe("executeDispatchTool", () => {
     });
   });
 
+  test("dispatch read --view plan follows Plan cursors and keeps each task's owning issue", async () => {
+    const requests: string[] = [];
+    const fetchImpl = async (input: RequestInfo | URL): Promise<Response> => {
+      const url = new URL(String(input));
+      if (
+        url.pathname !== "/api/v2/issues/DSP-42/tree" ||
+        url.searchParams.get("view") !== "plan"
+      ) {
+        throw new Error(`unexpected Plan request: ${url.pathname}${url.search}`);
+      }
+      const cursor = url.searchParams.get("cursor");
+      requests.push(cursor ?? "first");
+      if (cursor !== null && cursor !== "second-page") throw new Error("wrong Plan cursor");
+      const child = cursor === null;
+      return response({
+        issue: "DSP-42",
+        view: "plan",
+        cursor: child ? "second-page" : null,
+        nodes: [
+          {
+            id: child ? "DSP-43/plan-md#same" : "DSP-42/plan-md#same",
+            issue: child ? "DSP-43" : "DSP-42",
+            kind: "block",
+            plan_position: child ? 2 : 4,
+            supertag: "plan_task",
+            block_id: "same",
+            text: child ? "Child task first." : "Root task follows.",
+          },
+        ],
+        tuples: [],
+      });
+    };
+    const result = await executeDispatchTool({
+      tool: "dispatch_read",
+      args: { issue: "DSP-42", view: "plan" },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+    expect(requests).toEqual(["first", "second-page"]);
+    expect(result.text.indexOf("DSP-43")).toBeGreaterThanOrEqual(0);
+    expect(result.text).toContain("DSP-42");
+    expect(result.text).toMatch(
+      /DSP-43.*same[\s\S]+Child task first\.[\s\S]+DSP-42.*same[\s\S]+Root task follows\./
+    );
+  });
+
   // If this test fails because it is brittle, delete it.
   test("dispatch_read says whether the issue's route reaches anyone", async () => {
     const read = async (reach: Record<string, unknown>) => {
@@ -4304,7 +4392,8 @@ describe("executeDispatchTool", () => {
 
     expect(result.text).toBe(
       "Created LEGION-13: New global search work → http://dispatch.test/issues/LEGION-13\n" +
-        "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project LEGION --query 'global search work'"
+        "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project LEGION --query 'global search work'\n" +
+        "Before asking a person, run skill://dispatch-decision-support."
     );
     expect(result.details).toEqual({ issue: "LEGION-13" });
     expect(followedAsk(result.details)).toBeNull();
@@ -4351,7 +4440,8 @@ describe("executeDispatchTool", () => {
 
       expect(result.text).toBe(
         `Created LEGION-13: New global search work → https://dispatch.example.org/issues/LEGION-13${said}\n` +
-          "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project LEGION --query 'global search work'"
+          "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project LEGION --query 'global search work'\n" +
+          "Before asking a person, run skill://dispatch-decision-support."
       );
     }
   );
@@ -8814,7 +8904,7 @@ describe("executeDispatchTool", () => {
     });
 
     try {
-      await documentRequested.promise;
+      await settled("dispatch_doc_read to request the document", documentRequested.promise);
       expect(started).toEqual(["document", "asks", "comments"]);
     } finally {
       document.resolve(response({ markdown: "# Notes", version: 1, token: "sha256:notes" }));
@@ -11734,6 +11824,8 @@ describe("executeDispatchTool", () => {
               : asks
           );
         }
+        const textRead = editTextRead(url);
+        if (textRead !== undefined) return textRead;
         if (target.pathname === "/api/v1/artifacts/artifact-42/edits") {
           edits.push(JSON.parse(init?.body as string).ops);
           return response({ applied: ops.length, version: { number: 5 }, token: "sha256:t" });
@@ -12860,6 +12952,8 @@ describe("executeDispatchTool", () => {
   test("renders a no-new-version document edit and forwards its summary and precondition", async () => {
     const requests: Array<{ url: string; init: RequestInit }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const textRead = editTextRead(url);
+      if (textRead !== undefined) return textRead;
       const request = { url: String(url), init: init ?? {} };
       requests.push(request);
       const path = new URL(request.url).pathname;
@@ -12915,6 +13009,8 @@ describe("executeDispatchTool", () => {
   test("edits the issue's primary document when no artifact names another", async () => {
     const requests: Array<{ url: string; init: RequestInit }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const textRead = editTextRead(url);
+      if (textRead !== undefined) return textRead;
       const request = { url: String(url), init: init ?? {} };
       requests.push(request);
       const path = new URL(request.url).pathname;
@@ -12956,6 +13052,8 @@ describe("executeDispatchTool", () => {
   // If this test fails because it is brittle, delete it.
   test("says nothing changed and names the operations that changed nothing", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const textRead = editTextRead(url);
+      if (textRead !== undefined) return textRead;
       const path = new URL(String(url)).pathname;
       if (path === "/api/v1/issues/DSP-42") {
         return response({
@@ -13012,6 +13110,8 @@ describe("executeDispatchTool", () => {
   // If this test fails because it is brittle, delete it.
   test("prints the ask block's check under the Applied line and the markdown it wrote under that", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const textRead = editTextRead(url);
+      if (textRead !== undefined) return textRead;
       const path = new URL(String(url)).pathname;
       if (path === "/api/v1/issues/DSP-42") {
         return response({
@@ -13071,6 +13171,8 @@ describe("executeDispatchTool", () => {
   // If this test fails because it is brittle, delete it.
   test("prints a Block guard line naming the typed blocks a guarded edit rewrote in place that its guard did not name", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const textRead = editTextRead(url);
+      if (textRead !== undefined) return textRead;
       const path = new URL(String(url)).pathname;
       if (path === "/api/v1/issues/DSP-42") {
         return response({
@@ -13135,6 +13237,8 @@ describe("executeDispatchTool", () => {
   // If this test fails because it is brittle, delete it.
   test("prints a Block guard line naming each block a refused guarded edit would remove with its token, the advice once in Dispatch's words", async () => {
     const refusal = (body: Record<string, unknown>) => async (url: RequestInfo | URL) => {
+      const textRead = editTextRead(url);
+      if (textRead !== undefined) return textRead;
       const path = new URL(String(url)).pathname;
       if (path === "/api/v1/issues/DSP-42") {
         return response({
@@ -13232,6 +13336,8 @@ describe("executeDispatchTool", () => {
   test("names the operations whose text the live document no longer has", async () => {
     const editResponse = (body: Record<string, unknown>) => {
       return async (url: RequestInfo | URL): Promise<Response> => {
+        const textRead = editTextRead(url);
+        if (textRead !== undefined) return textRead;
         const path = new URL(String(url)).pathname;
         if (path === "/api/v1/issues/DSP-42") {
           return response({
@@ -13297,6 +13403,8 @@ describe("executeDispatchTool", () => {
 
   test("omits the document token when the server returns none", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const textRead = editTextRead(url);
+      if (textRead !== undefined) return textRead;
       const path = new URL(String(url)).pathname;
       if (path === "/api/v1/issues/DSP-42") {
         return response({
@@ -14743,6 +14851,14 @@ describe("executeDispatchTool", () => {
       const { pathname } = new URL(String(url));
       if (pathname === "/api/v1/markdown/round-trip") {
         return response({ markdown: JSON.parse(String(init?.body)).markdown });
+      }
+      if (pathname === "/api/v1/issues/DSP-42/artifacts" && (init?.method ?? "GET") === "GET") {
+        return response([
+          { id: "artifact-plan", slug: "plan-md", name: "plan.md", kind: "doc", versions: [] },
+        ]);
+      }
+      if (pathname === "/api/v1/artifacts/artifact-plan/text") {
+        return response({ markdown: "# Old plan\n", version: 2, token: "sha256:old-plan" });
       }
       if (pathname === "/api/v1/issues/DSP-42/artifacts" && init?.method === "POST") {
         posts.push(pathname);
@@ -18168,6 +18284,67 @@ describe("executeDispatchTool", () => {
     ] as const)("the inbound kinds %p read %p", (kinds, words) => {
       expect(inboundWords(kinds)).toBe(words);
     });
+
+    test("a depends_on edge prints its kind from either end, and an edge with no kind as before", () => {
+      const component = (id: string): GraphNode => ({
+        kind: "component",
+        id: `ACME/${id}`,
+        project: "ACME",
+        ref: `dispatch://ACME/component/${id}`,
+        made_by: [],
+        made_at: "2026-11-05T10:00:00Z",
+        changed_by: [],
+        changed_at: "2026-11-06T10:00:00Z",
+        parent: { kind: "component", id: "ACME/app", ref: "dispatch://ACME/component/app" },
+        parent_version: null,
+        state: "live",
+        visibility: "project",
+      });
+      const edge = (
+        direction: "in" | "out",
+        id: string,
+        title: string,
+        dependencyKind?: NonNullable<GraphEdge["dependency_kind"]>
+      ): GraphEdge => ({
+        kind: "depends_on",
+        ...(dependencyKind === undefined ? {} : { dependency_kind: dependencyKind }),
+        direction,
+        node: component(id),
+        excerpt: { text: title },
+        created_at: "2026-11-07T10:00:00Z",
+        source_seq: null,
+      });
+      const outgoing: GraphReferences = {
+        node: component("web"),
+        edges: [
+          edge("out", "contracts", "Contracts", "build"),
+          edge("out", "docs", "Docs"),
+          edge("out", "server", "Server", "runtime"),
+        ],
+      };
+      const incoming: GraphReferences = {
+        node: component("web"),
+        edges: [edge("in", "cli", "Command line", "runtime")],
+      };
+
+      for (const [answer, read] of [
+        [outgoing, "references-v1-from"],
+        [incoming, "references-v1-to"],
+      ] as const) {
+        expect(answerShape(answer), read).toEqual(
+          [...mainShape(read), "edges.[].dependency_kind string"].sort()
+        );
+      }
+      expect(graphSectionLines(incoming, outgoing)).toEqual([
+        "Node: component dispatch://ACME/component/web · made by nobody recorded at 2026-11-05T10:00:00Z · changed by nobody recorded at 2026-11-06T10:00:00Z · part of dispatch://ACME/component/app",
+        "Referenced by:",
+        "- depends_on (runtime) from component dispatch://ACME/component/cli (Command line · 2026-11-07T10:00:00Z)",
+        "Links:",
+        "- depends_on (build) component dispatch://ACME/component/contracts (Contracts · 2026-11-07T10:00:00Z)",
+        "- depends_on component dispatch://ACME/component/docs (Docs · 2026-11-07T10:00:00Z)",
+        "- depends_on (runtime) component dispatch://ACME/component/server (Server · 2026-11-07T10:00:00Z)",
+      ]);
+    });
   });
 
   // If this test fails because it is brittle, delete it.
@@ -19611,9 +19788,12 @@ describe("executeDispatchTool", () => {
     );
 
     try {
-      await issueRequested.promise;
+      await settled("dispatch_read to request the issue", issueRequested.promise);
       expect(referencesRequested).toBe(true);
-      await referenceResponseRead.promise;
+      await settled(
+        "dispatch_read to read the 404 reference response",
+        referenceResponseRead.promise
+      );
       issue.resolve(issueResponse);
 
       const { error } = await outcome;
@@ -22569,11 +22749,21 @@ test("edits an open ask with the calling session identity", async () => {
 });
 
 test("reports why an answered ask cannot be edited", async () => {
-  const fetchImpl = async (_url: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-    new Response(JSON.stringify({ error: "only open asks may be edited", code: "ASK_NOT_OPEN" }), {
-      status: 409,
-      headers: { "Content-Type": "application/json" },
-    });
+  const fetchImpl = async (_url: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
+    (init?.method ?? "GET") === "GET"
+      ? response({
+          ask: {
+            id: "a5c42000-0000-4000-8000-000000000042",
+            issue_key: "DSP-42",
+            state: "answered",
+          },
+          replies: [],
+          answers: [],
+        })
+      : new Response(
+          JSON.stringify({ error: "only open asks may be edited", code: "ASK_NOT_OPEN" }),
+          { status: 409, headers: { "Content-Type": "application/json" } }
+        );
 
   await expect(
     executeDispatchTool({
@@ -22641,17 +22831,18 @@ test("rejects a non-ask Dispatch reference before issuing a request", async () =
 
 test("editing a document ask reports the document it lives on without claiming a follow", async () => {
   const requests: string[] = [];
-  const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+  const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const pathname = new URL(String(url)).pathname;
     requests.push(pathname);
     if (pathname === "/api/v1/asks/a5cd0c00-0000-4000-8000-0000000000d0") {
-      return response({
+      const ask = {
         id: "a5cd0c00-0000-4000-8000-0000000000d0",
         issue_key: null,
         artifact_id: "a4cf7999-cab2-4326-939d-cb1e76733cc3",
         question: documentReviewQuestion,
         state: "open",
-      });
+      };
+      return response((init?.method ?? "GET") === "GET" ? { ask, replies: [], answers: [] } : ask);
     }
     if (pathname === "/api/v1/artifacts/a4cf7999-cab2-4326-939d-cb1e76733cc3") {
       return response({
@@ -22690,6 +22881,7 @@ test("editing a document ask reports the document it lives on without claiming a
   });
   expect(requests).toEqual([
     "/api/v1/asks/a5cd0c00-0000-4000-8000-0000000000d0",
+    "/api/v1/asks/a5cd0c00-0000-4000-8000-0000000000d0",
     "/api/v1/artifacts/a4cf7999-cab2-4326-939d-cb1e76733cc3",
   ]);
 });
@@ -22724,7 +22916,7 @@ const askWriteTools = [
   {
     tool: "dispatch_edit_ask",
     args: (ask: string) => ({ ask, question: revisedPlanQuestion }),
-    writes: [`PATCH /api/v1/asks/${askUUID}`],
+    writes: [`GET /api/v1/asks/${askUUID}`, `PATCH /api/v1/asks/${askUUID}`],
   },
   {
     tool: "dispatch_resolve_ask",

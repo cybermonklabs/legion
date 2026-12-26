@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -42,7 +42,7 @@ func TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLat
 	podIssuer.FailDiscovery(http.StatusServiceUnavailable)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		SigningKey: "issuer-down-signing-key",
-		Env: issuerReadsEndAtTheGiveUp(t, map[string]string{
+		Env: map[string]string{
 			"DISPATCH_IDENTITY":                  "cookie",
 			"DISPATCH_SIGNIN_ISSUER":             signInIssuer.URL(),
 			"DISPATCH_SIGNIN_CLIENT_ID":          cookieClientID,
@@ -52,7 +52,8 @@ func TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLat
 			"DISPATCH_OIDC_ISSUER":               podIssuer.URL(),
 			"DISPATCH_OIDC_AUDIENCE":             issuerDownAudience,
 			"DISPATCH_TEST_OIDC_DISCOVERY_RETRY": "100ms",
-		}),
+			"DISPATCH_TEST_OIDC_GIVE_UP":         clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
+		},
 	})
 	process.waitHealthy(t)
 
@@ -156,12 +157,6 @@ const (
 	cookiePerson       = "alice@example.test"
 	loopbackCallback   = "http://127.0.0.1/auth/callback"
 )
-
-func issuerReadsEndAtTheGiveUp(t *testing.T, env map[string]string) map[string]string {
-	t.Helper()
-	env["DISPATCH_TEST_OIDC_GIVE_UP"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
-	return env
-}
 
 func signInThrough(t *testing.T, p *dispatchProcess, issuer *oidctest.Issuer) *http.Cookie {
 	t.Helper()

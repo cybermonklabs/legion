@@ -14,49 +14,51 @@ import (
 )
 
 type Notice struct {
-	Kind             NoticeKind      `json:"kind"`
-	Role             claim.Role      `json:"role,omitempty"`
-	Claim            claim.Token     `json:"claim,omitempty"`
-	Phase            phase.Phase     `json:"phase,omitempty"`
-	Summary          string          `json:"summary,omitempty"`
-	Verdict          string          `json:"verdict,omitempty"`
-	Version          int             `json:"version,omitempty"`
-	Reason           string          `json:"reason,omitempty"`
-	Topic            string          `json:"topic,omitempty"`
-	Obligation       *ObligationRef  `json:"obligation,omitempty"`
-	Failure          *NoticeFailure  `json:"failure,omitempty"`
-	Escalation       string          `json:"escalation,omitempty"`
-	StoppedBy        claim.Token     `json:"stoppedBy,omitempty"`
-	Resends          int             `json:"resends,omitempty"`
-	PacedAt          time.Time       `json:"paced_at,omitzero"`
-	PacedFrom        time.Time       `json:"paced_from,omitzero"`
-	PacedTurns       int             `json:"paced_turns,omitempty"`
-	PacedDue         time.Time       `json:"paced_due,omitzero"`
-	PacedPassedBy    int             `json:"paced_passed_by,omitempty"`
-	PacedLeftAhead   int             `json:"paced_left_ahead,omitempty"`
-	PacedLate        time.Duration   `json:"paced_late,omitempty"`
-	ResendOf         int64           `json:"resend_of,omitempty"`
-	CatchUp          *CatchUp        `json:"catch_up,omitempty"`
-	OpenCapabilities []string        `json:"openCapabilities,omitempty"`
-	Question         *AgentQuestion  `json:"question,omitempty"`
-	AgentDecision    *AgentDecision  `json:"agent_decision,omitempty"`
-	Blocked          []BlockedIssue  `json:"blocked,omitempty"`
-	Held             []HeldIssue     `json:"held,omitempty"`
-	Silent           []SilentIssue   `json:"silent,omitempty"`
-	StalledMerges    []StalledMerge  `json:"stalledMerges,omitempty"`
-	Slots            *SlotsReading   `json:"slots,omitempty"`
-	Actor            string          `json:"actor,omitempty"`
-	Ref              string          `json:"ref,omitempty"`
-	Review           EventMark       `json:"review,omitzero"`
-	Artifact         string          `json:"artifact,omitempty"`
-	Decision         DecisionKind    `json:"decision,omitempty"`
-	Root             string          `json:"root,omitempty"`
-	Update           *UpdateStalled  `json:"update,omitempty"`
-	Pause            *ProjectPause   `json:"pause,omitempty"`
-	Volume           *VolumeNearFull `json:"volume,omitempty"`
-	Count            int             `json:"count,omitempty"`
-	GiveUps          []NoticeGiveUp  `json:"giveUps,omitempty"`
-	OwnerStep        *NoticeStep     `json:"ownerStep,omitempty"`
+	Kind             NoticeKind       `json:"kind"`
+	Role             claim.Role       `json:"role,omitempty"`
+	TreeGeneration   uint64           `json:"treeGeneration,omitempty"`
+	Claim            claim.Token      `json:"claim,omitempty"`
+	Phase            phase.Phase      `json:"phase,omitempty"`
+	Summary          string           `json:"summary,omitempty"`
+	Verdict          string           `json:"verdict,omitempty"`
+	Version          int              `json:"version,omitempty"`
+	Reason           string           `json:"reason,omitempty"`
+	Topic            string           `json:"topic,omitempty"`
+	Obligation       *ObligationRef   `json:"obligation,omitempty"`
+	GoalCheck        *NoticeGoalCheck `json:"goalCheck,omitempty"`
+	Failure          *NoticeFailure   `json:"failure,omitempty"`
+	Escalation       string           `json:"escalation,omitempty"`
+	StoppedBy        claim.Token      `json:"stoppedBy,omitempty"`
+	Resends          int              `json:"resends,omitempty"`
+	PacedAt          time.Time        `json:"paced_at,omitzero"`
+	PacedFrom        time.Time        `json:"paced_from,omitzero"`
+	PacedTurns       int              `json:"paced_turns,omitempty"`
+	PacedDue         time.Time        `json:"paced_due,omitzero"`
+	PacedPassedBy    int              `json:"paced_passed_by,omitempty"`
+	PacedLeftAhead   int              `json:"paced_left_ahead,omitempty"`
+	PacedLate        time.Duration    `json:"paced_late,omitempty"`
+	ResendOf         int64            `json:"resend_of,omitempty"`
+	CatchUp          *CatchUp         `json:"catch_up,omitempty"`
+	OpenCapabilities []string         `json:"openCapabilities,omitempty"`
+	Question         *AgentQuestion   `json:"question,omitempty"`
+	AgentDecision    *AgentDecision   `json:"agent_decision,omitempty"`
+	Blocked          []BlockedIssue   `json:"blocked,omitempty"`
+	Held             []HeldIssue      `json:"held,omitempty"`
+	Silent           []SilentIssue    `json:"silent,omitempty"`
+	StalledMerges    []StalledMerge   `json:"stalledMerges,omitempty"`
+	Slots            *SlotsReading    `json:"slots,omitempty"`
+	Actor            string           `json:"actor,omitempty"`
+	Ref              string           `json:"ref,omitempty"`
+	Review           EventMark        `json:"review,omitzero"`
+	Artifact         string           `json:"artifact,omitempty"`
+	Decision         DecisionKind     `json:"decision,omitempty"`
+	Root             string           `json:"root,omitempty"`
+	Update           *UpdateStalled   `json:"update,omitempty"`
+	Pause            *ProjectPause    `json:"pause,omitempty"`
+	Volume           *VolumeNearFull  `json:"volume,omitempty"`
+	Count            int              `json:"count,omitempty"`
+	GiveUps          []NoticeGiveUp   `json:"giveUps,omitempty"`
+	OwnerStep        *NoticeStep      `json:"ownerStep,omitempty"`
 }
 
 func (n Notice) validateObligation(issue string) error {
@@ -77,9 +79,6 @@ func (n Notice) validateObligation(issue string) error {
 	return nil
 }
 
-// (StepRef.Starts, StepRef.Notice). Its fields are supervise.OwnerStepRun's, defined once there,
-// so a start that carries the run (SuperviseRequest.OwnerStep) and the delivery the daemon builds
-// from it name it alike.
 type NoticeStep supervise.OwnerStepRun
 
 func (s NoticeStep) StepPlace() StepPlace {
@@ -284,9 +283,6 @@ type StalledMerge struct {
 	Number int    `json:"number"`
 }
 
-// (workflow.BackgroundStalledWorker). It is when the
-// Silent formats the duration rounded to the minute (for example, "2h30m0s"), so the
-// controller can read its length at a glance.
 type SilentIssue struct {
 	Issue           string     `json:"issue"`
 	Role            claim.Role `json:"role"`

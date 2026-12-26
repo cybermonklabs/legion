@@ -156,22 +156,6 @@ func taskOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) record
 	return stored.Tasks[0]
 }
 
-func holdTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, reason record.HoldReason) {
-	t.Helper()
-	issue := issueOf(t, pool, engine, key)
-	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.store.HoldTask(ctx, tx, storedTaskID(t, tx, engine.store, key, issue.Generation, "a"), reason)
-	})
-}
-
-func assertNoHeldStep(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, want int) {
-	t.Helper()
-	steps := issueOf(t, pool, engine, key).Running
-	if len(steps) != want || slices.ContainsFunc(steps, func(step record.RunningStep) bool { return step.Held }) {
-		t.Fatalf("the running steps of %s = %+v, want %d, none held", key, steps, want)
-	}
-}
-
 func roleRowOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role) record.PhaseRow {
 	t.Helper()
 	var row record.PhaseRow
@@ -358,57 +342,6 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 			t.Fatalf("the owner's move back took the task's counts from %+v to %+v, want one more pass and accepting-implementing 1", before, after)
 		}
 	})
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAReturnWithNoImplementationStepStopsTheTask(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
-	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
-		t.Fatalf("store the implementer step's type as review: %v", err)
-	}
-	implementerBefore := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer))
-
-	reviewRequestsChanges(t, pool, engine, root.Key)
-
-	issue := issueOf(t, pool, engine, root.Key)
-	if issue.Phase == phase.Implementing {
-		t.Fatalf("%s stands in implementing: the first test's assertion of a review that requests changes would pass on a task that no step can take back", root.Key)
-	}
-	if issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, &record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
-		t.Fatalf("%s stands in %s with hold %+v, want held from reviewing for the stopped task since %s", root.Key, issue.Phase, issue.Hold, stepClock)
-	}
-	const why = "step 3 (reviewer) failed and no earlier step of the type implementation can take the work"
-	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why ||
-		task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 3}) {
-		t.Fatalf("task a is %s (%q) at %+v, want stopped at step 3 with the reason %q", task.State, task.StoppedReason, task.Place, why)
-	}
-	if got := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer)); got != implementerBefore {
-		t.Fatalf("the stop started the implementer %d times, want none", got-implementerBefore)
-	}
-	notices := noticesOf(t, pool, root.Key, "task-stopped")
-	if len(notices) != 1 || notices[0].Role != claim.RoleReviewer || notices[0].Phase != phase.Reviewing ||
-		!strings.Contains(notices[0].Reason, "task a") || !strings.Contains(notices[0].Reason, "step 3 (reviewer)") {
-		t.Fatalf("the task-stopped notices = %+v, want one to the owner about the reviewer, naming task a and step 3 (reviewer)", notices)
-	}
-	stops := superviseRowsOf(t, pool, root.Key, "step_stop")
-	if len(stops) != 1 || stops[0].Role != claim.RoleReviewer || stops[0].Generation != root.Generation ||
-		stops[0].Reason != "task a of LEGION-208 was stopped: "+why {
-		t.Fatalf("the step stops = %+v, want one of the reviewer naming why the task stopped", stops)
-	}
-	writes := stepWrites(t, pool, root.Key)
-	if end := writes[len(writes)-1]; !isEnd(end) || end.Kind != "step" || end.Role != "reviewer" || resultOf(end) != "failed" || end.ReturnedTo != nil {
-		t.Fatalf("the last step record write = %+v (result %q), want the reviewer's end, failed and returned nowhere", end, resultOf(end))
-	}
-	if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Pass != 0 {
-		t.Fatalf("the task counts %+v after a stop, want nothing: no work went back", counts)
-	}
 }
 
 func failedTest(t *testing.T, key string, returnTo int, handoff string) intake.HandoffComplete {

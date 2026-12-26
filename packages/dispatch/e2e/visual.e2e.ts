@@ -1,81 +1,4 @@
-/** The visual review: one row per page of `e2e/review-routes.ts`'s shot set, each compared
- *  against a committed baseline in light and in dark. The accessibility layer
- *  (`e2e/accessibility.e2e.ts`) reads the same corpus and the same readiness locators, so a
- *  finding of one layer is a finding about the page the other shot.
- *
- *  TWO PROJECTS, ONE FILE. The desktop rows run in the `visual` project at 1280x800; the pages a
- *  phone width rearranges run again, in the `visual-phone` project's iPhone 13 viewport, and
- *  their titles carry ` @phone` - the tag the suite already selects phone rows by. That project
- *  greps the tag and `visual` inverts it (e2e/playwright.config.ts), so each row runs under
- *  exactly one project and each project writes into its own `__screenshots__` directory.
- *
- *  WHERE IT RUNS. `//packages/dispatch:e2e_visual` uses Chromium and fonts that Bazel extracts
- *  from the pinned Playwright image. `e2e/visual-run.sh` runs that image manually. Both provide the
- *  shared seed; a plain `bun run e2e` selects these rows but does not provide that seed,
- *  so the rows skip themselves.
- *
- *  WHAT IT MAY IMPORT. Nothing that reaches `./psql`: not `./seed`, not `./review-seed`, not
- *  `./delivery-seed`. The image carries no `psql` binary. `e2e/visual-seed.ts` runs on the host
- *  before the container starts, writes the corpus and saves its ids as JSON, and
- *  `DISPATCH_E2E_VISUAL_SEED` names that file here. `./review-routes` imports Playwright's types
- *  and `./two-builds-routes`'s route paths, from a module of data whose one import,
- *  `web/src/route-data.ts`, imports nothing, and `./users` reaches no further than `./api` and the
- *  harness ports, so both are safe.
- *
- *  ONE SEED FOR THE WHOLE FILE. No row resets the database or seeds it. Every row draws the
- *  corpus the host wrote once, so a write could change what later rows draw. Each row signs in
- *  and navigates afresh. The seed writes the broadcast page's read of its replies and the Spec
- *  tab's read of the spec first, so repeating either mark changes nothing (`e2e/review-seed.ts`).
- *  The guard stops other writes to `/api/` and `/auth/` and records them (`guardSharedCorpus`,
- *  `e2e/visual-guard.ts`). It drops document socket frames that would change the document or
- *  that it cannot read. It counts repeats and changes to derived attributes instead of naming
- *  them as writes.
- *  On the live socket it drops and records frames other than subscribes and unsubscribes.
- *  It also drops subscribes of unlisted view kinds and records those kinds. The row fails if the
- *  guard records a stopped write or finds an unlisted API read, sign-in read or live view kind.
- *
- *  WHAT WOULD DRIFT BETWEEN TWO RUNS OF ONE PAGE, and what is done about each:
- *
- *  - The clock. `/` and `/agents` draw relative times ("2 minutes ago") that move with the gap
- *    between the seed and the shot, and `<EarlierApproval>` draws the seeded day's own date.
- *    Nothing else in this suite freezes a clock for a whole page; `page.clock.install()` is used
- *    by rows that drive time themselves. Here each row installs it a minute after the moment
- *    `e2e/visual-seed.ts` wrote the corpus (`seededAt`), so every relative label reads the same
- *    gap on every run - a fixed literal would drift against a corpus written at wall-clock time.
- *    The day headings ("Today", "Yesterday") read that same clock, so the seed is written on one
- *    UTC day with the rows' reach after it (`e2e/visual-day.ts`) and the rows draw in UTC.
- *    The `<time>` elements (`web/src/features/refs/Timestamp.tsx`, `web/src/features/inbox/
- *    Inbox.tsx`, `web/src/features/ask-body/EarlierApproval.tsx`) are painted over as well, by the
- *    page itself (`e2e/visual-time.css`; the mask list below says why that is not a mask). The
- *    cost is that the text of a timestamp is in no baseline; its place, its size and the layout
- *    around it still are.
- *  - Animations. `toHaveScreenshot` disables CSS animations, CSS transitions and Web Animations
- *    by default (`animations: "disabled"`), so no option is passed for them.
- *  - The 150 ms colour ease. `web/src/styles.css:51-57` transitions `color`, `background-color`
- *    and `border-color` on every button and link, so the frames right after `emulateMedia`
- *    switches the scheme are mid-ease. Two things cover it: the assertion waits until two
- *    consecutive screenshots are identical before it compares, and a finite transition is
- *    fast-forwarded to completion by the default above.
- *  - The caret and the focus ring. No row clicks, types or focuses anything: it signs in,
- *    navigates and waits. A page that focuses an element of its own on load draws the same ring
- *    in the baseline and in the comparison, and the text caret is hidden by `caret: "hide"`,
- *    `toHaveScreenshot`'s default.
- *  - Scrollbars. Headless Chromium is launched with `--hide-scrollbars`
- *    (`playwright-core/lib/coreBundle.js`), so no scrollbar is in any capture. The shot is
- *    `fullPage`, the whole scrollable page rather than whatever part of it the window is
- *    scrolled to, so a scroll position is in no baseline either, and a change below the fold is
- *    reviewed like one above it. Each project pins its viewport, so the width and every layout
- *    breakpoint are fixed and only the page's own height follows its content.
- *  - Lazy chunks, a pending query, a document still connecting, a reference still resolving, and
- *    the rail's Inbox number while a read mark the page wrote is still reaching it. One wait
- *    covers them all: `waitForRouteSettled` (e2e/review-routes.ts), which the accessibility
- *    layer calls too, so no baseline is of a skeleton, of a route whose chunk is still coming or
- *    of a page that is still filling itself in.
- *  - The rail's Inbox number after that wait. CI drew a value that a host run of the same seed
- *    never reaches, so the rail's Inbox entry is masked (the mask list below says what was
- *    measured).
- *
- *  @stack real it compares a page against a committed baseline with pinned Chromium and fonts
+/** @stack real it compares a page against a committed baseline with pinned Chromium and fonts
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -104,7 +27,7 @@ import {
   unlistedShotReads,
   unlistedShotViews,
 } from "./visual-guard";
-import { reviewSessions } from "./workspace";
+import { reviewSessionsSeenAt } from "./workspace";
 
 const SCHEMES = ["light", "dark"] as const;
 
@@ -122,7 +45,7 @@ const SKIP_REASON =
 
 test.beforeAll(async () => {
   if (seedPath === undefined) return;
-  await setLiveSessions(reviewSessions);
+  await setLiveSessions(reviewSessionsSeenAt(Date.parse(readVisualSeed(seedPath).seededAt)));
 });
 
 function readVisualSeed(path: string): VisualSeed {
@@ -158,7 +81,6 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
     const writes = await guardSharedCorpus(page, seed.readMarks);
     await page.clock.install({ time: new Date(Date.parse(seed.seededAt) + CLOCK_AFTER_SEED_MS) });
     await page.goto(route.path(seed));
-    // Read the live context's pointer rather than the row's name. The layout uses this query.
     const touchViewport = (await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches))
       ? page.viewportSize()
       : null;
@@ -166,6 +88,7 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
       await page.emulateMedia({ colorScheme });
       await waitForRouteSettled(page, route, listedRequests(page));
       const screenshotOptions = {
+        caret: "initial" as const,
         mask: [
           page
             .locator("header")
@@ -178,6 +101,7 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
         stylePath: TIME_PAINT,
         threshold: 0,
         maxDiffPixels: 20,
+        timeout: 0,
       };
       const name = `${route.name}-${colorScheme}.png`;
       if (touchViewport === null) {

@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
-	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
@@ -98,6 +97,8 @@ func newSessionRig(t *testing.T, cfg Config) *rig {
 	private := shortTempDir(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	g := &rig{t: t, listener: listener, private: private, cancel: cancel, result: make(chan error, 1), stderr: &lockedBuffer{}}
+	keepRigLog(t, g.stderr)
+	cfg = launcherFor(t, cfg)
 	cfg.Connect, cfg.Token, cfg.Sandbox = "tcp://"+listener.Addr().String(), token, "legion-legion-legion-208"
 	cfg.Role, cfg.PodUID, cfg.PrivateDir, cfg.Stderr = "tester", "pod-1", g.private, g.stderr
 	go func() {
@@ -124,6 +125,55 @@ func newSessionRig(t *testing.T, cfg Config) *rig {
 	})
 	g.accept()
 	return g
+}
+
+type fastRedialClock struct{}
+
+func (fastRedialClock) Now() time.Time { return time.Now() }
+func (fastRedialClock) After(time.Duration) <-chan time.Time {
+	return time.After(10 * time.Millisecond)
+}
+
+var launcherSeams = struct {
+	sync.Mutex
+	of map[string][]func(*Config)
+}{of: map[string][]func(*Config){}}
+
+func withLauncher(t *testing.T, set func(*Config)) {
+	t.Helper()
+	name := t.Name()
+	launcherSeams.Lock()
+	defer launcherSeams.Unlock()
+	if _, held := launcherSeams.of[name]; !held {
+		t.Cleanup(func() {
+			launcherSeams.Lock()
+			defer launcherSeams.Unlock()
+			delete(launcherSeams.of, name)
+		})
+	}
+	launcherSeams.of[name] = append(launcherSeams.of[name], set)
+}
+
+func launcherFor(t *testing.T, cfg Config) Config {
+	t.Helper()
+	if cfg.redialClock == nil {
+		cfg.redialClock = fastRedialClock{}
+	}
+	var changes []func(*Config)
+	launcherSeams.Lock()
+	name := ""
+	for _, part := range strings.Split(t.Name(), "/") {
+		if name != "" {
+			name += "/"
+		}
+		name += part
+		changes = append(changes, launcherSeams.of[name]...)
+	}
+	launcherSeams.Unlock()
+	for _, change := range changes {
+		change(&cfg)
+	}
+	return cfg
 }
 
 func killGroupLedBy(pid int) {
@@ -285,9 +335,22 @@ func published(t *testing.T, marker string) (int, string) {
 		pid, rest = n, tail
 		return true
 	}) {
-		t.Fatal("the child never published its marker")
+		msg := "the child never published its marker"
+		if log, ok := rigLogs.Load(t); ok {
+			msg += "; the launcher's log, which names how the child ended:\n" + log.(*lockedBuffer).String()
+		}
+		t.Fatal(msg)
 	}
 	return pid, rest
+}
+
+// rigLogs holds the launcher log of each running rig by its test, so a wait for a child's marker
+// that gives up can say how the child ended.
+var rigLogs sync.Map
+
+func keepRigLog(t *testing.T, log *lockedBuffer) {
+	rigLogs.Store(t, log)
+	t.Cleanup(func() { rigLogs.Delete(t) })
 }
 
 func publishedAll(t *testing.T, marker string) observed {
@@ -314,6 +377,7 @@ func zombie(pid int) bool {
 
 func TestAGenerationsCredentialsLiveExactlyAsLongAsItsChild(t *testing.T) {
 	t.Parallel()
+	withLauncher(t, func(cfg *Config) { cfg.redialClock = nil })
 	g := newRig(t)
 	marker := filepath.Join(t.TempDir(), "marker")
 	files := map[string]string{"LEGION_BOOT_TOKEN": "boot-7", "ENVOY_TOKEN": "envoy-7"}
@@ -460,6 +524,28 @@ func TestStartsAreIdempotentAndRefusedBeforeWriting(t *testing.T) {
 	}
 }
 
+func TestAStartReadAfterTheStopOfItsGenerationStartsNoChild(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	g.stop(4)
+	for _, generation := range []uint64{4, 3} {
+		marker := filepath.Join(t.TempDir(), "marker")
+		got := g.start(g.childStart(generation, marker, map[string]string{"ENVOY_TOKEN": "envoy"}))
+		if want := fmt.Sprintf("generation %d was stopped", generation); got.OK || got.Error != want {
+			t.Fatalf("start of generation %d after the stop of generation 4 = %#v, want the refusal %q", generation, got, want)
+		}
+		if _, err := os.Lstat(g.generationDir(generation)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the refused start of generation %d wrote its directory: %v", generation, err)
+		}
+	}
+	marker := filepath.Join(t.TempDir(), "marker")
+	if got := g.start(g.childStart(5, marker, map[string]string{"ENVOY_TOKEN": "envoy-5"})); !got.OK || got.RunningGeneration != 5 {
+		t.Fatalf("start of generation 5 after the stop of generation 4 = %#v, want it running", got)
+	}
+	published(t, marker)
+	g.stop(5)
+}
+
 func (g *rig) told(generation uint64, expansion string, env []string, resume string) string {
 	g.t.Helper()
 	told := filepath.Join(g.t.TempDir(), "told")
@@ -487,6 +573,7 @@ func (g *rig) told(generation uint64, expansion string, env []string, resume str
 }
 
 func TestRoleLaunchKeepsPodGitConfiguration(t *testing.T) {
+	// Not parallel: t.Setenv sets the pod git configuration the launcher's child inherits.
 	t.Setenv("GIT_CONFIG_COUNT", "1")
 	t.Setenv("GIT_CONFIG_KEY_0", "include.path")
 	include := filepath.Join(t.TempDir(), "route")
@@ -579,6 +666,7 @@ func newFleetDialedOf(t *testing.T, cfg Config, roles ...string) *fleet {
 	ctx, cancel := context.WithCancel(context.Background())
 	f.cancel = cancel
 	cfg.Connect, cfg.Sandbox, cfg.PodUID = "tcp://"+listener.Addr().String(), "legion-legion-legion-208", "pod-1"
+	cfg = launcherFor(t, cfg)
 	cfg.RolesDir, cfg.Roles, cfg.Stdout, cfg.Stderr = f.rolesDir, roles, f.stderr, f.stderr
 	go func() {
 		err := Run(ctx, cfg)
@@ -658,8 +746,8 @@ func (f *fleet) waitForRoleFile(path string) string {
 	return said
 }
 
-//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestAMultiRoleLauncherConnectsOncePerRoleWithThatRolesToken(t *testing.T) {
+	t.Parallel()
 	f := newFleet(t, 2*time.Second, "tester", "reviewer")
 	for _, role := range []string{"tester", "reviewer"} {
 		hello := f.role(role).hello
@@ -682,8 +770,8 @@ func TestAMultiRoleLauncherConnectsOncePerRoleWithThatRolesToken(t *testing.T) {
 	f.role("reviewer").stop(1)
 }
 
-//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestTheLauncherHelloSaysItResumesBySession(t *testing.T) {
+	t.Parallel()
 	if hello := newRig(t).hello; !hello.ResumesBySession {
 		t.Errorf("the single role's hello = %#v, want it to say it resumes a session by its id", hello)
 	}
@@ -695,8 +783,8 @@ func TestTheLauncherHelloSaysItResumesBySession(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp(t *testing.T) {
+	t.Parallel()
 	if hello := newRig(t).hello; !hello.ActsAfterGiveUp {
 		t.Errorf("the single role's hello = %#v, want it to say its guard acts again after a give-up", hello)
 	}
@@ -708,8 +796,8 @@ func TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
 	f := newFleet(t, 10*time.Second, "tester", "reviewer")
 	const beating = `while :; do /bin/date +%s%N > /tmp/beat.tmp && /bin/mv /tmp/beat.tmp /tmp/beat; /bin/sleep 0.05; done`
@@ -747,8 +835,8 @@ func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
 	f.role("reviewer").stop(2)
 }
 
-//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestARolesExitIsReportedWithTheShimsOwnStatus(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
 	f := newFleet(t, 10*time.Second, "tester", "reviewer")
 	if got := f.role("tester").start(shimwire.LauncherStart{
@@ -769,8 +857,8 @@ func TestARolesExitIsReportedWithTheShimsOwnStatus(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestTheContainersStopEndsEveryRoleWithinOneStopGrace(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
 	grace := waitBound(t)
 	giveUp := time.Now().Add(grace)
@@ -1444,7 +1532,7 @@ func TestAGenerationWhoseSessionDatabaseNeverAnswersIsRefusedWhileTheDaemonWaits
 	t.Parallel()
 	dialer := &sessionDialer{addr: idleUpstream(t)}
 	dialer.stallAt(silentUpstream(t))
-	grace := shim.DefaultStopGrace
+	const grace = 2 * time.Second
 	g := newSessionRig(t, Config{SessionDatabase: testDatabase, SessionDialer: dialer.build, StopGrace: grace})
 	marker := filepath.Join(t.TempDir(), "marker")
 

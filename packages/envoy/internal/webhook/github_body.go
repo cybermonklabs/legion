@@ -46,7 +46,7 @@ func (b *deliveryBody) fields(item contracts.Envelope) string {
 	state := "none"
 	switch {
 	case item.GithubBody != "":
-		state = "whole"
+		return fmt.Sprintf(" body=projected body_bytes=%d body_projection_bytes=%d", b.size, len(item.GithubBody))
 	case item.GithubBodyOmitted != nil:
 		state = "omitted"
 	}

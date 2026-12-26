@@ -167,6 +167,7 @@ func testAmbiguousAttestationRole(t *testing.T, role claim.Role) {
 }
 
 func TestAttestationFailureOfInputsOnMainStandsAndRecordsTheirDefects(t *testing.T) {
+	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
 		for _, merged := range []bool{true, false} {
 			name := string(role) + ", inputs merged"
@@ -240,6 +241,7 @@ func TestAttestationFailureOfInputsOnMainStandsAndRecordsTheirDefects(t *testing
 }
 
 func TestALateTesterFailureOfMergedWorkReachesTheEndedStepAndDefect(t *testing.T) {
+	t.Parallel()
 	const comparedHead = "source-b2"
 	for _, tc := range []struct {
 		name       string
@@ -283,8 +285,10 @@ func TestALateTesterFailureOfMergedWorkReachesTheEndedStepAndDefect(t *testing.T
 					}
 				}
 				if tc.wait {
-					_, err := records.WaitForJoin(ctx, tx, key, 1, "c", time.Now())
-					return err
+					var attempt int
+					return tx.QueryRow(ctx, `update plan_tasks set step_wait = $4, step_wait_since = $5, join_attempt = join_attempt + 1
+						where issue = $1 and generation = $2 and task = $3 and state = 'running' returning join_attempt`,
+						key, int64(1), "c", string(record.StepWaitJoin), time.Now()).Scan(&attempt)
 				}
 				if tc.inputMoved {
 					return records.SetPassedHead(ctx, tx, key, 1, "b", comparedHead)
@@ -360,6 +364,7 @@ func assertEndedTesterDefect(t *testing.T, h *harness, facts *factRecorder, req 
 // A failure cannot return inputs when their stored evidence is from a later join.
 // If the reporting task already merged, its own failure stands and the route keeps the report.
 func TestMergedAttesterFallbackRecordsItsOwnFailure(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-211"
 	h, facts, tester, req := attestationHandoffFixture(t, claim.RoleTester, nil)
 	records := record.NewStore()
@@ -496,6 +501,7 @@ func (c *attestationKinds) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
+//nolint:paralleltest // githubrest.SetTransport changes the process's GitHub transport.
 func TestAttestationReadsGitHubUnderItsOwnKind(t *testing.T) {
 	calls := &attestationKinds{}
 	githubrest.SetTransport(calls)
@@ -591,6 +597,7 @@ func TestAttestationReadNamesTheRunsEntryWhileTheClaimServesTheEntryBefore(t *te
 }
 
 func TestAttestationCompletionSharesReworkAtTheJoinedHead(t *testing.T) {
+	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
 		t.Run(string(role), func(t *testing.T) {
 			h, facts, attester, req := attestationHandoffFixture(t, role, nil)
@@ -636,6 +643,7 @@ func TestAttestationCompletionSharesReworkAtTheJoinedHead(t *testing.T) {
 }
 
 func TestAttestationCompletionRechecksTheSharedRead(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		holdA, stale bool
@@ -662,11 +670,6 @@ func TestAttestationCompletionRechecksTheSharedRead(t *testing.T) {
 					}
 					if err := records.PutReturnCounts(ctx, tx, attester.issue, 1, id, record.ReturnCounts{Pass: 1}); err != nil {
 						return err
-					}
-					if id == "a" {
-						if err := records.HoldTask(ctx, tx, task, ""); err != nil {
-							return err
-						}
 					}
 				}
 				return nil
@@ -738,7 +741,7 @@ func TestAnUncountedRunsCompletionIsTakenWhileItsClaimServesTheEntryBefore(t *te
 			return err
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 50, Branch: branch,
-			HeadSHA: "joined-head", State: record.PullRequestOpen, Failing: []string{}}); err != nil {
+			HeadSHA: attesterJoinedHead, State: record.PullRequestOpen, Failing: []string{}}); err != nil {
 			return err
 		}
 		open, err := records.OpenRuns(ctx, tx, []string{key})

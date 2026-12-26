@@ -245,6 +245,7 @@ func defaultsFor(port int) Config {
 		ProductionCheckBound:    336 * time.Hour,
 		PodUpdateGrace:          30 * time.Minute,
 		StalledTreeNotice:       6 * time.Hour,
+		GoalCheckInterval:       time.Hour,
 		WorkerSilence:           30 * time.Minute,
 		WorkerBackground:        4 * time.Hour,
 		ControllerLaunch:        ControllerLaunchOperator,
@@ -493,12 +494,6 @@ func TestDispatchTokenBrokerNeedsThePodIdentity(t *testing.T) {
 	}
 }
 
-// Under runtime tmux `dispatch_token_broker: true` is the daemon's own credential and each Oh My
-// Pi pane's own session, and dispatch_token_file stays beside it as the bearer each Claude Code
-// pane presents, which the tmux runtime requires beside dispatch_url; the setting needs no
-// exchange audience. Without dispatch_token_file it is refused, naming the key and why; with it
-// the file loads beside the setting, its path resolved against the configuration's directory, and
-// without dispatch_url the setting is refused as under kubernetes.
 func TestATmuxDaemonTakesTheBrokerBesideTheClaudeCodePanesBearer(t *testing.T) {
 	withFile := minimalFile + brokerOn
 	cfg, err := Load(writeConfigFile(t, withFile), noEnv)
@@ -2305,8 +2300,8 @@ func TestLoadRefuses(t *testing.T) {
 		},
 		{
 			name: "a hook naming a move the daemon does not count",
-			body: aHook("{name: stuck, on: work_back, every: 1, moves: [reviewing-implementing, testing-testing], roles: [tester], prompt: Words.}"),
-			want: `hooks[0].moves entry 2 is no move the daemon counts: a move is written "<from>-<to>", two workflow phases, which differ but in step-step`,
+			body: aHook("{name: stuck, on: work_back, every: 1, moves: [reviewing-implementing, planning-planning], roles: [tester], prompt: Words.}"),
+			want: `hooks[0].moves entry 2 is no move the daemon counts: a move is written "<from>-<to>", two workflow phases, which differ but in a step that runs again at its own place: step-step, implementing-implementing, testing-testing or reviewing-reviewing`,
 		},
 		{
 			name: "a hook with both prompt and prompt_file",
@@ -2563,6 +2558,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "linger_hours", line: "linger_hours: 72", class: modelled},
 		{key: "production_check_hours", line: "production_check_hours: 336", class: modelled},
 		{key: "pod_update_grace_minutes", line: "pod_update_grace_minutes: 30", class: modelled},
+		{key: "goal_check_interval_minutes", line: "goal_check_interval_minutes: 0.05", class: modelled},
 		{key: "worker_silence_minutes", line: "worker_silence_minutes: 45", class: modelled},
 		{key: "worker_background_hours", line: "worker_background_hours: 6", class: modelled},
 		{key: "max_fix_attempts", line: "max_fix_attempts: 3", class: warned},
