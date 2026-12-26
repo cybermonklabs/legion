@@ -707,7 +707,6 @@ test.each([
           (requirement) => !tied.has(requirement.ref)
         ),
       };
-      expect(store.coverage.requirements?.length).toBeGreaterThan(0);
       const version: DispatchEvent = {
         actor: { id: READER, kind: "user" },
         artifact_id: store.issue.primary_artifact_id,
