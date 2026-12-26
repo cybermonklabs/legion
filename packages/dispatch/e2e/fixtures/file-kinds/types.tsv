@@ -7,4 +7,5 @@ log.txt	text/plain	c-text
 change.patch	application/octet-stream	c-text
 latin1.txt	text/plain	c-text
 utf8.txt	text/plain	c-text
+notes.md	text/plain	c-markdown
 not-a-table.json	application/json	c-logged-table
