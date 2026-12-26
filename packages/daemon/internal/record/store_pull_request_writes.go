@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error {
@@ -186,19 +184,6 @@ func (s *Postgres) MarkPullRequestMergeStateUnread(ctx context.Context, tx pgx.T
 	return writePullRequestOf(ctx, tx, fmt.Sprintf("mark the merge state of pull request %s#%d unread", repo, number),
 		`update pull_requests set `+unreadMergeState+` where lower(repo) = lower($2) and number = $3 and state = $4 returning issue`,
 		time.Now().UTC(), repo, number, PullRequestOpen)
-}
-
-func (s *Postgres) MarkProjectPullRequestMergeStatesUnread(ctx context.Context, tx pgx.Tx, project string) error {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return err
-	}
-	tag, err := tx.Exec(ctx, `update pull_requests set `+unreadMergeState+`
-		where state = $2 and issue in (select key from issues where project = $3)`, time.Now().UTC(), PullRequestOpen, project)
-	if err != nil {
-		return fmt.Errorf("mark %s's open pull requests unread after a GitHub consumer gap: %w", project, err)
-	}
-	noteRowsWritten(ctx, tag)
-	return nil
 }
 
 func (s *Postgres) MovePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int, to string) error {

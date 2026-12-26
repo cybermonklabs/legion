@@ -76,7 +76,6 @@ type Store interface {
 
 	ReopenPullRequestEndedWhileLeft(ctx context.Context, tx pgx.Tx, repo string, number int, reopenedAt *time.Time) (bool, error)
 	MarkPullRequestMergeStateUnread(ctx context.Context, tx pgx.Tx, repo string, number int) error
-	MarkProjectPullRequestMergeStatesUnread(ctx context.Context, tx pgx.Tx, project string) error
 
 	NoteIssueRepositoryChange(ctx context.Context, tx pgx.Tx, key string, change *RepositoryChange) error
 

@@ -21,8 +21,6 @@ const (
 	MergeHistoryNone     MergeHistoryClass = "NONE"
 )
 
-var MergeHistoryClasses = []MergeHistoryClass{MergeHistoryAnswered, MergeHistoryPartial, MergeHistoryNone}
-
 type MergeEvidencePullRequest struct {
 	Repo     string
 	Number   int
