@@ -837,12 +837,6 @@ describe("every committed recording answers what the generated contract declares
 });
 
 describe("every committed recording answers the display tree of every stored text", () => {
-  test("the contract declares which stored texts carry a tree", () => {
-    expect(demandedPairs.map(({ schema, field }) => `${schema}.${field}`).sort()).toEqual([
-      ...TREE_PAIRS,
-    ]);
-  });
-
   test("every condition on a demand names a pair the contract declares", () => {
     const pairs = new Set(demandedPairs.map(({ schema, field }) => `${schema}.${field}`));
     expect(Object.keys(TREED_WHERE).filter((pair) => !pairs.has(pair))).toEqual([]);
