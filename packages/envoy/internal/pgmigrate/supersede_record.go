@@ -37,7 +37,7 @@ func RecordSuperseding(ctx context.Context, q versionTable, table string, set []
 		values ($1::bigint, $2, $3, $4) returning applied_checksum
 	), skipped as (
 		insert into ` + quoted + ` (version, name, checksum, applied_checksum)
-		select $5::bigint, $6, $7, applied_checksum from applied
+		select $5::bigint, $6, $7, null::text from applied
 		on conflict (version) do nothing returning version
 	) select exists (select from skipped)
 		where 1 / case when exists (select from applied) and (
