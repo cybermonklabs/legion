@@ -73,6 +73,11 @@ class PlanTests(unittest.TestCase):
         self.assertIn("ci-inner", excluded["//p:api_inner"])
         self.assertIn("manual", excluded["//p:manual_test"])
 
+    def test_a_target_filter_cuts_every_other_target(self):
+        document = plan.plan(graph(), [], targets=["//p:api_test"])
+        self.assertEqual(sorted(by_label(document)), ["//p:api_test"])
+        self.assertTrue(plan.complete(document))
+
     def test_a_target_filter_names_a_missing_rule(self):
         document = plan.plan(graph(), [], targets=["//p:no_such_test"])
         self.assertFalse(plan.complete(document))
