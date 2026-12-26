@@ -298,6 +298,8 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_stage_segments_test": [
         "TestStageVisitSegmentsAddUpToTheVisit",
+    ],
+    "telemetry_containers_stage_segments_open_visit_test": [
         "TestStageVisitSegmentsRunAnOpenVisitToTheReadAndCutANewCIRowAgain",
     ],
     "telemetry_containers_13_test": [
@@ -401,6 +403,7 @@ _PART_BUDGETS = {
     "telemetry_containers_review_rounds_public_test": ("small", 60),
     "telemetry_containers_spec_lock_segments_test": ("small", 60),
     "telemetry_containers_stage_ended_no_exit_test": ("small", 60),
+    "telemetry_containers_stage_segments_open_visit_test": ("small", 60),
     "telemetry_containers_step_run_launch_test": ("small", 60),
     "telemetry_containers_timeline_volume_test": ("large", 840),
     "telemetry_containers_tree_facts_cache_test": ("small", 60),
@@ -505,6 +508,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_review_rounds_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_spec_lock_segments_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_stage_ended_no_exit_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_stage_segments_open_visit_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_stage_segments_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_step_run_launch_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_farm_issue_test": _EXPANDED_MIGRATED_CLICKHOUSE,
