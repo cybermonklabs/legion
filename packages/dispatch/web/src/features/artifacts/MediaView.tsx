@@ -48,27 +48,42 @@ export function MediaView({
     queryKey: ["artifact", artifact.id, "version", version.number, "media"],
     structuralSharing: (previous, next) => previous ?? next,
   });
-  const blob = bytes.isError ? undefined : bytes.data?.blob;
+  if (bytes.isError) return <FileLine failed words={readFailedLine(bytes.error)} />;
+  const blob = bytes.data?.blob;
+  if (blob === undefined) return <FileLine words={loading(artifact.name)} />;
   const extension = nameExtension(artifact.name);
   const type =
     (Object.hasOwn(MEDIA_TYPE, extension) ? MEDIA_TYPE[extension] : undefined) ??
     storedType(version);
+  return <MediaPlayer blob={blob} kind={kind} name={artifact.name} type={type} />;
+}
+
+function MediaPlayer({
+  blob,
+  kind,
+  name,
+  type,
+}: {
+  blob: Blob;
+  kind: "audio" | "video";
+  name: string;
+  type: string;
+}): ReactNode {
   const [source, setSource] = useState<{ blob: Blob; type: string; url: string }>();
   const [failed, setFailed] = useState<string>();
   const [ready, setReady] = useState<string>();
 
   useEffect(() => {
-    if (blob === undefined) return;
+    if (failed !== undefined) return;
     const url = URL.createObjectURL(new Blob([blob], { type }));
     setSource({ blob, type, url });
     return () => URL.revokeObjectURL(url);
-  }, [blob, type]);
+  }, [blob, type, failed]);
 
   const url =
     source !== undefined && source.blob === blob && source.type === type ? source.url : undefined;
-  if (bytes.isError) return <FileLine failed words={readFailedLine(bytes.error)} />;
   if (url === undefined) {
-    return <FileLine words={loading(artifact.name)} />;
+    return <FileLine words={loading(name)} />;
   }
   if (failed === url) return <FileLine words={unplayable} />;
   const events = {
