@@ -2541,3 +2541,64 @@ test("an issue page choice another tab stores, under the focus at a Threads addr
     await alice.close();
   }
 });
+
+// A record whose address names a message, drawn again after the shell's fallback. The row asserts
+// the page was hidden under the fallback and the same message entry survived, so a redraw, not a
+// reload, is what restores the focus.
+// SLOW(>=2s): it seeds the threads of two issues, opens a message's record, and makes one trip
+// away and back.
+test("an opened record drawn again after the shell's fallback focuses the address's message", async ({
+  browser,
+}) => {
+  await phase(browser, seedWithSecond, async (page, seed) => {
+    const message = seed.messages.agentsReply;
+    const address = buildIssuePath({ id: message, key: seed.key, kind: "message" });
+    const inboxCode = Promise.withResolvers<void>();
+    let asked = 0;
+    await page.route(
+      (url) => /\/assets\/inbox-surface-[^/]*\.js$/.test(url.pathname),
+      async (route) => {
+        asked += 1;
+        await inboxCode.promise;
+        await route.continue();
+      }
+    );
+    try {
+      await gotoIssue(page, address);
+      await expect
+        .poll(() => focusInside(recordEntry(page, message)), {
+          message: "the message's address does not focus its entry",
+        })
+        .toBe(true);
+
+      await page
+        .getByTestId("icon-rail")
+        .getByRole("link", { exact: true, name: "Dispatch" })
+        .click();
+      await expect
+        .poll(() => asked, { message: "the press on Dispatch asked for no Inbox code" })
+        .toBeGreaterThan(0);
+      await expect(
+        page.locator("main [aria-busy='true']"),
+        "the shell took the page away rather than hiding it under its fallback"
+      ).toHaveCount(1);
+      await page.goBack();
+      // The page replaces a message's address with its record's own (`issue-page/address-target.ts`).
+      await expect(openedRecord(page), "Back opened no record again").toHaveAttribute(
+        "data-thread-record",
+        seed.messages.agents
+      );
+      await expect(
+        recordEntry(page, message),
+        "the shell drew another entry rather than the message's own"
+      ).toHaveCount(1);
+      await expect
+        .poll(() => focusInside(recordEntry(page, message)), {
+          message: "the record drawn again leaves the focus off the address's message",
+        })
+        .toBe(true);
+    } finally {
+      inboxCode.resolve();
+    }
+  });
+});

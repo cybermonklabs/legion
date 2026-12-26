@@ -1005,3 +1005,60 @@ test("a view's late first row after a reader act and a live focus loss keeps foc
 }) => {
   await lateDecisionRow(browser, false);
 });
+
+// The Decisions view's own row for the drawing a hidden page gets, the same shape as the Spec
+// view's in `e2e/issue-page-k.e2e.ts`. Decisions gives the shared lifecycle a lookup and a placing
+// of its own (`decisions-filter/DecisionsFilterBody.tsx`).
+// SLOW(>=2s): it seeds the review list, loads Decisions at an address that names a decision, and
+// makes one trip away and back.
+test("the Decisions view drawn again after the shell's fallback lands the address's decision", async ({
+  browser,
+}) => {
+  await phase(browser, seedReviewList, async (page, seeded) => {
+    const decision = blockNodeId(seeded.specSlug, seeded.tiedNewer);
+    const address = `${presetPath(seeded.key, "decisions")}#b-${seeded.tiedNewer}`;
+    const inboxCode = Promise.withResolvers<void>();
+    let asked = 0;
+    await page.route(
+      (url) => /\/assets\/inbox-surface-[^/]*\.js$/.test(url.pathname),
+      async (route) => {
+        asked += 1;
+        await inboxCode.promise;
+        await route.continue();
+      }
+    );
+    try {
+      await gotoIssue(page, address);
+      await expect
+        .poll(() => focusedNodeId(page), {
+          message: "the Decisions view's address leaves the focus on no decision of its own",
+        })
+        .toBe(decision);
+
+      await page
+        .getByTestId("icon-rail")
+        .getByRole("link", { exact: true, name: "Dispatch" })
+        .click();
+      await expect
+        .poll(() => asked, { message: "the press on Dispatch asked for no Inbox code" })
+        .toBeGreaterThan(0);
+      await expect(
+        page.locator("main [aria-busy='true']"),
+        "the shell took the page away rather than hiding it under its fallback"
+      ).toHaveCount(1);
+      await page.goBack();
+      await expect(page).toHaveURL(new RegExp(`${address}$`));
+      await expect(
+        nodeRow(page, decision),
+        "the shell drew another decision's row rather than the one it had"
+      ).toHaveCount(1);
+      await expect
+        .poll(() => focusedNodeId(page), {
+          message: "the Decisions view drawn again leaves the focus on no decision of its own",
+        })
+        .toBe(decision);
+    } finally {
+      inboxCode.resolve();
+    }
+  });
+});

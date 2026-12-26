@@ -31,6 +31,8 @@ import {
 } from "../../refs/reference-names";
 import { parseNodeReference } from "../../refs/routes";
 import { focusIsLoose, focusOnDocument } from "../../shell/roving";
+import { useLandingLifecycle } from "../address-landing";
+import { useDrawing } from "../drawing";
 import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
@@ -51,6 +53,7 @@ import {
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
 import { FailedReadLine } from "../slots/failed-read-line";
+import { useFollowing } from "../slots/following";
 import { FAILED_READ_RETRY } from "../tree-focus";
 import type { DrawnRow } from "../tree-fold";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
@@ -223,25 +226,63 @@ export function DecisionsFilterBody({
     opening.current = acts;
     return () => acts.abort();
   }, [addressActs]);
-  const taken = useRef<string | undefined>(undefined);
+  // A node of this view is reached through the write-ups it draws, and its focus is left where
+  // the reads leave it rather than scrolled to.
+  const landingActs = addressActs ?? opening;
+  const landingFollowing = useFollowing();
+  const drawnRows = useMemo(() => drawn.map((each) => each.node.id).join(" "), [drawn]);
+  const entryOfAddress = useCallback(
+    (id: string) => {
+      const restated = writeUps?.get(id);
+      const entry =
+        restated === undefined
+          ? drawn.find((each) => each.node.id === id)
+          : drawn.find((each) => restated.has(each.node.id));
+      return { entry, restated };
+    },
+    [drawn, writeUps]
+  );
+  const findRow = useCallback(
+    (id: string): HTMLElement | null => {
+      const { entry } = entryOfAddress(id);
+      if (entry === undefined) return null;
+      if (entry.node.type === "reading" && writeUps === undefined) return null;
+      return rowOf(body.current, entry.node.id);
+    },
+    [entryOfAddress, writeUps]
+  );
+  // The agents' decisions are drawn behind the group the foot opens, so an address that names one
+  // of them opens that group. It is the reader's to close again, and a page drawn again keeps it
+  // as they left it: this reads the address, not the landing.
+  // Each following of an address opens the group its decision is behind once. The reader's own
+  // press on the group is theirs after that, for as long as they stay on that address.
+  const shownFor = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (reveal === undefined || taken.current === reveal) return;
-    const restated = writeUps?.get(reveal);
-    const entry =
-      restated === undefined
-        ? drawn.find((each) => each.node.id === reveal)
-        : drawn.find((each) => restated.has(each.node.id));
-    if (entry === undefined) {
-      if (restated === undefined && partOf.get(reveal) === "agents") setFootShown(true);
+    if (reveal === undefined) {
+      shownFor.current = undefined;
       return;
     }
-    if (entry.node.type === "reading" && writeUps === undefined) return;
-    const row = rowOf(body.current, entry.node.id);
-    if (row === null) return;
-    taken.current = reveal;
-    if ((addressActs ?? opening).current?.signal.aborted !== true)
-      focusForFollowing((addressActs ?? opening).current?.signal, row);
-  }, [addressActs, drawn, partOf, reveal, writeUps]);
+    const visit = `${landingFollowing}:${reveal}`;
+    if (shownFor.current === visit) return;
+    const { entry, restated } = entryOfAddress(reveal);
+    if (entry === undefined && restated === undefined && partOf.get(reveal) !== "agents") return;
+    shownFor.current = visit;
+    if (entry !== undefined || restated !== undefined) return;
+    setFootShown(true);
+  }, [entryOfAddress, landingFollowing, partOf, reveal]);
+  const placeRow = useCallback(
+    (row: HTMLElement) => {
+      focusForFollowing(landingActs.current?.signal, row);
+    },
+    [landingActs]
+  );
+  useLandingLifecycle({
+    acts: landingActs,
+    drawn: drawnRows,
+    find: findRow,
+    id: reveal,
+    place: placeRow,
+  });
   useLayoutEffect(() => {
     if (onRevealDrawn === undefined) return;
     if (reveal === undefined) {
@@ -274,21 +315,23 @@ export function DecisionsFilterBody({
     },
     [placeFoot]
   );
-  const footReached = useRef(false);
+  // The foot is what this view opens on where it draws no row.
+  const footDrawing = useDrawing();
+  const footReached = useRef<number | undefined>(undefined);
   const footAgain = useRef<number | undefined>(undefined);
   useEffect(() => {
-    if (footReached.current) return;
+    if (footReached.current === footDrawing) return;
     if (
       opening.current?.signal.aborted === true ||
       addressActs?.current?.signal.aborted === true ||
       reveal !== undefined ||
       !focusIsLoose(body.current)
     ) {
-      footReached.current = true;
+      footReached.current = footDrawing;
       return;
     }
     if (!readsHeld) return;
-    footReached.current = true;
+    footReached.current = footDrawing;
     if (!placeFoot()) return;
     footAgain.current = requestAnimationFrame(() => {
       footAgain.current = undefined;

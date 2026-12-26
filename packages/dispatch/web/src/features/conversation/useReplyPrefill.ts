@@ -1,5 +1,6 @@
-import { type RefObject, useEffect } from "react";
+import { type RefObject, useEffect, useRef } from "react";
 
+import { useDrawing, useDrawingClaim } from "../issue-page/drawing";
 import { quoteWaiting } from "../threads/quote-reply";
 import { type Draft, prefillMentions, replyPrefill, type SeededMention } from "./composer-draft";
 import type { ReplyTarget } from "./composer-model";
@@ -36,11 +37,22 @@ export function useReplyPrefill({
   replyTo,
   standing,
 }: ReplyPrefillInput): void {
+  // A drawing prefills nothing: the words in the box are the reader's (`issue-page/drawing.tsx`).
+  const drawing = useDrawing();
+  const claimDrawing = useDrawingClaim();
+  const drawnFor = useRef<number | undefined>(undefined);
   useEffect(() => {
     const tookHeldDraft = mountedHeldRef.current;
     mountedHeldRef.current = false;
     if (replyTo === null) {
       previousReplyRef.current = undefined;
+      drawnFor.current = drawing;
+      return;
+    }
+    const drawnAgain = drawnFor.current !== drawing && previousReplyRef.current === replyTo.id;
+    drawnFor.current = drawing;
+    if (drawnAgain) {
+      if (!standing && !replyKept && claimDrawing()) field.current?.textarea()?.focus();
       return;
     }
     if (previousReplyRef.current === replyTo.id) return;
@@ -73,6 +85,8 @@ export function useReplyPrefill({
     takeFocus();
   }, [
     composerName,
+    claimDrawing,
+    drawing,
     field,
     holdsSend,
     mountedHeldRef,

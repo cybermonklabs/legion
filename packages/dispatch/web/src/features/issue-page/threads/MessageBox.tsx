@@ -2,7 +2,6 @@ import type { CreateMessageInput } from "@legion/contracts";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
-
 import { ApiError, api } from "../../../api/client";
 import type { DeliveryCapability, Message } from "../../../api/types";
 import {
@@ -34,6 +33,7 @@ import { roleHolders } from "../../refs/role-holders";
 import { ownWords, useQuoteIntake, useQuotePlacement } from "../../threads/quote-reply";
 import { type ThreadMessage, threadMessageWrite } from "../../threads/thread-message-write";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
+import { useDrawing, useDrawingClaim } from "../drawing";
 import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 
@@ -116,9 +116,17 @@ export function MessageBox({
     },
     write: (press, bounds) => api.createMessage(issueKey, press.input, bounds),
   });
+  // Only where the reader has placed no focus since that drawing (`../drawing.tsx`).
+  const drawing = useDrawing();
+  const claimDrawing = useDrawingClaim();
+  const drawnFor = useRef(drawing);
   useEffect(() => {
-    if (autoFocus) field.current?.focus();
-  }, [autoFocus]);
+    if (!autoFocus) return;
+    const again = drawnFor.current !== drawing;
+    drawnFor.current = drawing;
+    if (again && !claimDrawing()) return;
+    field.current?.focus();
+  }, [autoFocus, claimDrawing, drawing]);
   const placeQuote = useQuotePlacement(field, body);
   useQuoteIntake(name, (blocks) =>
     placeQuote(blocks, (quoted) => unsent.write(name, { body: quoted, replacement: "" }))

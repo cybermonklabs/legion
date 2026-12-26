@@ -1260,3 +1260,62 @@ test("a late Plan chart address after a reader act and a live focus loss keeps f
     await reader.close();
   }
 });
+
+// A Spec address that names a statement, drawn again after the shell's fallback. The row asserts
+// the page was hidden under the fallback and the same statement row survived, so a redraw, not a
+// reload, is what lands the focus. The Spec and Verification views land through one hook
+// (`issue-page/address-landing.ts`).
+// SLOW(>=2s): it seeds the ordered plan, loads Spec at an address that names a statement, and
+// makes one trip away and back.
+test("the Spec view drawn again after the shell's fallback lands the address's statement", async ({
+  browser,
+}) => {
+  await phase(browser, seedSizedPlanOrder, async (page, seeded) => {
+    const block = requirementBlockId(1);
+    const statement = blockNodeId(await primarySlug(seeded.key), block);
+    const address = `${presetPath(seeded.key, "spec")}#b-${block}`;
+    const inboxCode = Promise.withResolvers<void>();
+    let asked = 0;
+    await page.route(
+      (url) => /\/assets\/inbox-surface-[^/]*\.js$/.test(url.pathname),
+      async (route) => {
+        asked += 1;
+        await inboxCode.promise;
+        await route.continue();
+      }
+    );
+    try {
+      await gotoIssue(page, address);
+      await expect
+        .poll(() => focusedNodeId(page), {
+          message: "the Spec view's address leaves the focus on no statement of its own",
+        })
+        .toBe(statement);
+
+      await page
+        .getByTestId("icon-rail")
+        .getByRole("link", { exact: true, name: "Dispatch" })
+        .click();
+      await expect
+        .poll(() => asked, { message: "the press on Dispatch asked for no Inbox code" })
+        .toBeGreaterThan(0);
+      await expect(
+        page.locator("main [aria-busy='true']"),
+        "the shell took the page away rather than hiding it under its fallback"
+      ).toHaveCount(1);
+      await page.goBack();
+      await expect(page).toHaveURL(new RegExp(`${address}$`));
+      await expect(
+        nodeRow(page, statement),
+        "the shell drew another statement's row rather than the one it had"
+      ).toHaveCount(1);
+      await expect
+        .poll(() => focusedNodeId(page), {
+          message: "the Spec view drawn again leaves the focus on no statement of its own",
+        })
+        .toBe(statement);
+    } finally {
+      inboxCode.resolve();
+    }
+  });
+});
