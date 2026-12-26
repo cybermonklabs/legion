@@ -13,6 +13,8 @@ go_library(
         "listenerwire.go",
         "moveback_sender.go",
         "recovery.go",
+        "retirements.go",
+        "retirements_generated.go",
         "role_claim.go",
         "role_claim_generated.go",
         "stored_header_block.go",
@@ -40,6 +42,7 @@ go_test(
         "moveback_sender_vectors_test.go",
         "outage_test.go",
         "recovery_live_test.go",
+        "retirements_test.go",
         "role_claim_test.go",
         "stored_header_block_test.go",
     ],
@@ -78,8 +81,10 @@ filegroup(
         "catchup_generated.go",
         "envelope_generated.go",
         "legion_project_token_generated.go",
+        "retirements_generated.go",
         "role_claim_generated.go",
         ":catchup_vectors",
+        ":retirement_vectors",
     ],
     visibility = ["//packages/contracts:__pkg__"],
 )
@@ -88,6 +93,13 @@ filegroup(
 filegroup(
     name = "catchup_vectors",
     srcs = glob(["testdata/catchup/*.json"]),
+    visibility = ["//packages/contracts:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "retirement_vectors",
+    srcs = glob(["testdata/retirements/*.json"]),
     visibility = ["//packages/contracts:__pkg__"],
 )
 

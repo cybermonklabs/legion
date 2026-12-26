@@ -33,6 +33,10 @@ The four share one module, which pins their dependency versions, and one image; 
   Its start check reads fan-out's partition ownership through `fanoutready` (`internal/fanout/readiness`), using only the direct get of the readiness key in `envoy_fanout`, whose other keys include the secret `wake-key`.
   Any replica may answer the read; an older entry must meet the same freshness and ownership checks.
 
+- Dispatch reads its hub's legacy-relay retirement through `envoybus.ConnectLegacyRelayRetirement`, using only the direct get of `envoy_retirements.legacy-relay`.
+  A positive result requires a writer-owned put with the canonical bounded record.
+  Absence, an unreadable record and a delete marker grant no permission to start closing.
+
 - `internal/contextstate`: the pure reducer, `ResolveRegistration` and the restore's comparison of a head with a record.
   It sits below the serving adapters and outside `infra`, so every reader of a context's records decides from one copy of these rules; catch-up imports it.
   The resolver reads the head subject through its caller's reader and only as far as the rows it reaches need, so a confirmed registration resolves with no read of it and a context's churn does not raise the cost of the next change.

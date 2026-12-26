@@ -1224,29 +1224,27 @@ func TestCollectionAnAbandonedRegistrationInPartsHasAnIdentifiableCreationHead(t
 }
 
 func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testing.T) {
-	const secondSession = "ses_collect_second"
+	const (
+		secondSession      = "ses_collect_second"
+		contextsPerSession = 4
+	)
 	r := newRig(t, rigConfig{sessions: []string{secondSession}, storeRoom: 112 << 20})
 	clock := &collectionClock{}
 	a := r.start("a", 0, replicaConfig{now: clock.now})
 	clients := make([]*contextClient, 0, 8)
 	for _, sid := range []string{rigSession, secondSession} {
-		for index := range 4 {
+		for index := range contextsPerSession {
 			c := r.contextOf(1, sid, index)
 			c.registered()
 			clients = append(clients, c)
 		}
 	}
-	jobs := make(chan *contextClient, len(clients))
-	for _, c := range clients {
-		jobs <- c
-	}
-	close(jobs)
 	var workers sync.WaitGroup
-	for range len(clients) {
+	for sessionClients := range slices.Chunk(clients, contextsPerSession) {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			for c := range jobs {
+			for _, c := range sessionClients {
 				parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
 				if err != nil {
 					t.Error(err)
@@ -1301,11 +1299,8 @@ func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testin
 		digest, _ := native.TopicDigest(followed)
 		key, _ := native.ContextTopicKeySubject(c.sid, c.ctx, digest)
 		wanted[key] = true
-		// The last registration follows its topic, which keeps the topic's follower index key.
 		follower, _ := indexKeysOf(t, c, followed, false)
 		wanted["$KV."+native.ContextRecordsBucket+"."+follower] = true
-		// A session that holds a head keeps its read-fence key, which its contexts' challenges stored,
-		// and its slot record.
 		wanted[fenceSubject(t, c.sid)] = true
 		wanted[slotSubject(t, c.sid)] = true
 	}

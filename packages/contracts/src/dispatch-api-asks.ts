@@ -189,10 +189,7 @@ export const askFields = {
 };
 
 export const AskSchema = z
-  .strictObject({
-    ...askFields,
-    question_document: z.string().nullable().optional(),
-  })
+  .strictObject({ ...askFields, question_document: z.string().nullable().optional() })
   .readonly();
 
 export type Ask = Omit<

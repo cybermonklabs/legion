@@ -146,14 +146,6 @@ var catchupDispatchRows = []string{
 	"$JS.API.DIRECT.GET.KV_envoy_context_records.$KV.envoy_context_records.served",
 }
 
-// With no layout step the render is default-render-main.golden but the barrier deny, Dispatch's
-// two reads of the control store and catch-up's three Dispatch rows: the render of
-// defaultRenderInput differs from that frozen text only by the two barrier entries each deny list
-// built on the listener grant holds and by the five rows, the two reads and then catch-up's three,
-// which end the publish allow list of the user built on natsgrant.Dispatch and no other user's. It
-// declares no account and carries no step tag, and no rendered grant takes a flow-control entry.
-// no-roll: the render with the five rows and without them carries the same pod-template
-// annotations, so the rows roll no pod.
 func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *testing.T) {
 	t.Parallel()
 	a := defaultRenderInput(t)
@@ -167,9 +159,9 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 	withoutBarriers := strings.ReplaceAll(text, `, "deny": [`+barriers+"]", "")
 	withoutBarriers = strings.ReplaceAll(withoutBarriers, "["+barriers+", ", "[")
 	withoutBarriers = strings.ReplaceAll(withoutBarriers, ", "+barriers, "")
-	dispatchRows := slices.Concat(controlReads, catchupDispatchRows)
+	dispatchRows := append(slices.Concat(controlReads, catchupDispatchRows), "$JS.API.DIRECT.GET.KV_envoy_retirements.$KV.envoy_retirements.legacy-relay")
 	rows := `, "` + strings.Join(dispatchRows, `", "`) + `"]`
-	require.Equal(t, 1, strings.Count(withoutBarriers, rows), "the render's lists that end in the control store's two reads and catch-up's three rows")
+	require.Equal(t, 1, strings.Count(withoutBarriers, rows), "only Dispatch's publish allow list ends with its control reads")
 	requireSameText(t, main, strings.Replace(withoutBarriers, rows, "]", 1))
 	users, err := core.ConfUsers([]byte(text))
 	require.NoError(t, err)
@@ -196,13 +188,13 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 		require.GreaterOrEqual(t, at, 0, "defaultRenderInput holds no Dispatch user")
 		publish := *without.Users[at].Publish
 		publish.Allow = slices.DeleteFunc(slices.Clone(publish.Allow), func(s string) bool { return slices.Contains(dispatchRows, s) })
-		require.Len(t, publish.Allow, len(without.Users[at].Publish.Allow)-len(dispatchRows), "Dispatch's user holds the five rows")
+		require.Len(t, publish.Allow, len(without.Users[at].Publish.Allow)-len(dispatchRows), "Dispatch's user holds each control read")
 		without.Users[at].Publish = &publish
 		with, err := core.PodTemplateAnnotations(defaultRenderInput(t))
 		require.NoError(t, err)
 		bare, err := core.PodTemplateAnnotations(without)
 		require.NoError(t, err)
-		require.Equal(t, bare, with, "the pod-template annotations with the five rows and without them")
+		require.Equal(t, bare, with, "the read-only rows do not change the pod-template annotations")
 	})
 }
 

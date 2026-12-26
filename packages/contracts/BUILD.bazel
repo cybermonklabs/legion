@@ -61,6 +61,7 @@ bun_test(
         "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
         "//packages/envoy/internal/dispatch/text:reads_contracts",
         "//packages/envoy/listenerwire:catchup_vectors",
+        "//packages/envoy/listenerwire:retirement_vectors",
         "//packages/test-fixtures:srcs",
     ],
     overlay = API_GENERATED,
