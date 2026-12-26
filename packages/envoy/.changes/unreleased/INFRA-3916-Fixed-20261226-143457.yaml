@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch reads pull-request attribution through the public attributiontext contract, backed by the listener's existing parser. Both readers preserve versioned body inputs, citation order and unread-versus-empty lists. A head write now locks its row before it reads whether to keep that row's attribution, keeps it only from that row, and leaves the row unread when there is nothing to keep.
+time: 2026-12-26T14:34:57Z
+custom:
+  Issue: INFRA-3916

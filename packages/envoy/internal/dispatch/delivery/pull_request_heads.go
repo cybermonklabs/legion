@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -23,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/prtext"
 )
 
 // PullRequestHead is one pull request's current head, as pull_request_heads stores it, and the
@@ -81,18 +81,21 @@ type keptRead struct {
 // event names no candidate of its own ($7 false), so a full read is decided by those same commits
 // alone. A row whose source is anything else proves nothing of its commits: an unresolved body
 // trailer stores `none` with no commit read. An incomplete read stores no digest and keeps no
-// event, so a row whose commit list GitHub refused is read again by its next event. In the write's
-// transaction it locks the row, so a link change that leaves the row unread
-// (LeaveLinkedHeadsUnread) lands after the write, not under it.
+// event, so a row whose commit list GitHub refused is read again by its next event. It locks nothing:
+// a pull request can have a row under each of two spellings of its repository, so a write keeps the
+// answer only from the row it stores to, whose lock it already holds (headIssueBefore). A link
+// change that leaves that row unread (LeaveLinkedHeadsUnread) then lands after the write, not under
+// it.
 const keptHeadRead = `
-	select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads
+	select repo, issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads
 	where lower(repo) = lower($1) and number = $2 and head_sha = $3 and base_ref = $4
 		and checked_at is not null and attribution_rule = $5 and attribution_complete
 		and (read_inputs_digest = $6
 			or (read_inputs_digest is null and attribution_source = 'commit_message' and not $7::boolean))
-	order by repo limit 1 for no key update`
+	order by repo limit 1`
 
 type keptAttribution struct {
+	repo      string
 	issueKey  *string
 	source    string
 	complete  bool
@@ -109,7 +112,7 @@ var standsForNoInputs = ""
 func readKeptHead(ctx context.Context, db store.Queryer, repo string, number int, head, base string, kept keptRead) (*keptAttribution, error) {
 	var stored keptAttribution
 	err := db.QueryRow(ctx, keptHeadRead, repo, number, head, base, AttributionRuleVersion, kept.digest, kept.named).
-		Scan(&stored.issueKey, &stored.source, &stored.complete, &stored.checkedAt)
+		Scan(&stored.repo, &stored.issueKey, &stored.source, &stored.complete, &stored.checkedAt)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil, nil
@@ -233,7 +236,7 @@ func markHeadNotStored(err error) error {
 // carries the body, from those inputs (attributionFacts.body).
 //
 // A write that read the commit messages stores the keys they name with the head and base it read
-// them at (storeCommitKeys) and prtext.Version, where it applies and the row stands at that head
+// them at (storeCommitKeys) and attributiontext.Version, where it applies and the row stands at that head
 // and base. The messages are that head's: a merged pull request's own list, a list of one page
 // whose last commit is the head, or else GitHub's comparison of the base and the head
 // (commitHead.proves, CommitMessageReads.readAt). A later envelope of that head and base is
@@ -250,7 +253,8 @@ func markHeadNotStored(err error) error {
 // reads no commit list and keeps that read: under the row's lock the write keeps the row's issue,
 // source, completeness, read time and rule, and where the row no longer stands for it, a link
 // change having left it unread or another write having moved it, the write is incomplete and
-// unread instead.
+// unread instead (leaveUnkeptHeadUnread), also for an event no newer than the row, whose read time
+// headLaidRules keeps.
 //
 // The row stores the write's completeness (attribution_complete) under the guard every other
 // column is written under, by headLaidRules' rule, which a read-only caller's laying of its
@@ -467,20 +471,20 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		moved = dropped
 	}
 	head.Repo = repo
+	left, stored, err := headIssueBefore(ctx, tx, head.Repo, head.Number)
+	if err != nil {
+		return headWritten{}, err
+	}
 	if head.keep != nil {
 		kept, err := readKeptHead(ctx, tx, head.Repo, head.Number, head.HeadSHA, head.BaseRef, *head.keep)
 		if err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
-		if kept != nil {
+		if kept != nil && kept.repo == head.Repo {
 			head.IssueKey, head.AttributionSource, head.AttributionComplete, head.CheckedAt = kept.issueKey, kept.source, kept.complete, kept.checkedAt
 		} else {
 			head.AttributionComplete, head.CheckedAt = false, nil
 		}
-	}
-	left, stored, err := headIssueBefore(ctx, tx, head.Repo, head.Number)
-	if err != nil {
-		return headWritten{}, err
 	}
 	if !stored {
 		before, err := attributionBefore(ctx, tx, head.Repo, head.Number)
@@ -528,7 +532,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			}
 		}
 		if keys := head.commitKeys; keys != nil {
-			if _, err := tx.Exec(ctx, storeCommitKeys, head.Repo, head.Number, keys.head, keys.base, keys.keys, keys.trailerKeys, prtext.Version); err != nil {
+			if _, err := tx.Exec(ctx, storeCommitKeys, head.Repo, head.Number, keys.head, keys.base, keys.keys, keys.trailerKeys, attributiontext.Version); err != nil {
 				return headWritten{}, markHeadNotStored(err)
 			}
 		}
@@ -538,6 +542,10 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 				inputs = nil
 			}
 			if _, err := tx.Exec(ctx, storeReadInputs, head.Repo, head.Number, inputs); err != nil {
+				return headWritten{}, markHeadNotStored(err)
+			}
+		} else if !head.AttributionComplete {
+			if _, err := tx.Exec(ctx, leaveUnkeptHeadUnread, head.Repo, head.Number); err != nil {
 				return headWritten{}, markHeadNotStored(err)
 			}
 		}
@@ -2305,7 +2313,7 @@ func readCommitKeys(at commitHead, messages []string) *headCommitKeys {
 	if messages == nil || at.sha == "" || !at.baseRead {
 		return nil
 	}
-	return &headCommitKeys{head: at.sha, base: at.base, commitKeys: commitKeys{keys: prtext.Keys(messages...), trailerKeys: commitTrailerKeys(messages)}}
+	return &headCommitKeys{head: at.sha, base: at.base, commitKeys: commitKeys{keys: attributiontext.Keys(messages...), trailerKeys: commitTrailerKeys(messages)}}
 }
 
 const storeCommitKeys = `
@@ -2315,12 +2323,14 @@ const storeCommitKeys = `
 
 const storeReadInputs = `update pull_request_heads set read_inputs_digest = $3 where repo = $1 and number = $2`
 
+const leaveUnkeptHeadUnread = `update pull_request_heads set checked_at = null where repo = $1 and number = $2 and checked_at is not null`
+
 func storedCommitKeys(ctx context.Context, db store.Queryer, repoFull string, number int, head, base string) (*commitKeys, error) {
 	var keys commitKeys
 	err := db.QueryRow(ctx, `
 		select commit_keys, commit_trailer_keys from pull_request_heads
 		where lower(repo) = lower($1) and number = $2 and commit_keys_head = $3 and commit_keys_base = $4 and commit_keys_version = $5
-		order by repo limit 1`, repoFull, number, head, base, prtext.Version).Scan(&keys.keys, &keys.trailerKeys)
+		order by repo limit 1`, repoFull, number, head, base, attributiontext.Version).Scan(&keys.keys, &keys.trailerKeys)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil, nil
@@ -2946,7 +2956,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 	headRepo := payload["head_repo"]
 	deleted := headRepo == "" && payload["head_repo_deleted"] == "true"
 	read := payload["body_truncated"] != "true"
-	if inputs, carried := prtext.ParseBodyInputs(payload["body_inputs"]); !read && carried {
+	if inputs, carried := attributiontext.ParseBodyInputs(payload["body_inputs"]); !read && carried {
 		facts.body, read = &inputs, true
 	}
 	state, stated := envelopeHeadState(payload)
