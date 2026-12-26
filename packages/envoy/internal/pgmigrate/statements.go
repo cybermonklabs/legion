@@ -883,7 +883,7 @@ func DefinedBelow(set []Migration, version int) func(RelationName) []CreateFunct
 // underscore counts as moved by a move of any type name. The zero value holds none; it is not safe
 // for concurrent use.
 type Overloads struct {
-	order     []Overload
+	order     map[string][]Overload
 	defined   map[Overload]definedAt
 	moved     map[string]int
 	movedType int
@@ -928,9 +928,10 @@ func (o *Overloads) Read(st Statement) {
 	key := f.Overload()
 	if o.defined == nil {
 		o.defined = map[Overload]definedAt{}
+		o.order = map[string][]Overload{}
 	}
 	if _, ok := o.defined[key]; !ok {
-		o.order = append(o.order, key)
+		o.order[f.Name.Name] = append(o.order[f.Name.Name], key)
 	}
 	o.defined[key] = definedAt{f, o.read}
 }

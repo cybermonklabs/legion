@@ -1,6 +1,11 @@
 package store
 
-import "testing"
+import (
+	"errors"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
+)
 
 const catalogTargetUpsert = `create function ib_up() returns void language plpgsql as $f$ begin
 	insert into ib_tv (a, b) values (1, 2) on conflict (a, b) do nothing;
@@ -98,12 +103,12 @@ func TestAddedMigrationsConflictTargetsKeepCatalogTimeIdentity(t *testing.T) {
 	for _, row := range []struct {
 		name, tables, entryTarget, later, finalTarget string
 		held                                          int
-		listed, reliance                              bool
+		listed, reliance, entryArbiter                bool
 		before, after                                 catalogTargetRows
 	}{
 		{
 			name: "call_before_conditional_view_replacement", tables: ibPlainKey, entryTarget: "ib_t",
-			later: callBeforeReplacement, finalTarget: "ib_safe", listed: true, reliance: true,
+			later: callBeforeReplacement, finalTarget: "ib_safe", listed: true, reliance: true, entryArbiter: true,
 			before: catalogTargetRows{targetRows: 1, targetSum: 3},
 			after:  catalogTargetRows{targetRows: 1, targetSum: 3, safeRows: 1, safeSum: 3},
 		},
@@ -115,7 +120,7 @@ func TestAddedMigrationsConflictTargetsKeepCatalogTimeIdentity(t *testing.T) {
 		},
 		{
 			name: "direct_insert_before_conditional_view_replacement", tables: ibPlainKey, entryTarget: "ib_t",
-			later: directBeforeReplacement, finalTarget: "ib_safe", listed: true, reliance: true,
+			later: directBeforeReplacement, finalTarget: "ib_safe", listed: true, reliance: true, entryArbiter: true,
 			before: catalogTargetRows{targetRows: 1, targetSum: 3},
 			after:  catalogTargetRows{targetRows: 1, targetSum: 3, safeRows: 1, safeSum: 3},
 		},
@@ -170,6 +175,9 @@ func TestAddedMigrationsConflictTargetsKeepCatalogTimeIdentity(t *testing.T) {
 			var want []wantRefusal
 			if row.reliance {
 				want = []wantRefusal{atLine(3, 1, ibIndex)}
+			}
+			if row.entryArbiter {
+				checkRefusals(t, refusals, len(files), want, saysArbiter)
 			}
 			checkRefusals(t, refusals, len(files), want, "on conflict")
 			checkCatalogTargetBindings(t, database, row.finalTarget, row.held)
@@ -240,5 +248,241 @@ func TestAddedMigrationsConflictTargetStatementAndRegistrationReach(t *testing.T
 				checkCatalogTargetRows(t, database, after)
 			})
 		}
+	}
+}
+
+func catalogTargetSeededBase(tables string) string {
+	return catalogTargetBase(tables, "ib_t", catalogTargetUpsert) + `;
+alter table ib_t add constraint ib_t_positive check (a > 0);
+insert into ib_t (a, b) values (7, 11);
+create table ib_key_entry (relation_oid oid, constraint_oid oid, index_oid oid, key_attributes int2[]);
+insert into ib_key_entry
+	select t.oid, c.oid, c.conindid, c.conkey
+	from pg_class t left join pg_constraint c on c.conrelid = t.oid
+		and c.contype in ('p', 'u') and not c.condeferrable
+	where t.oid = 'public.ib_t'::regclass;`
+}
+
+func checkCatalogTargetGuarantee(t *testing.T, database *Store, held int, original, check bool) {
+	t.Helper()
+	checkCatalogTargetBindings(t, database, "ib_t", held)
+	var entryKey, sameTable, sameConstraint, sameIndex, hasCheck bool
+	if err := database.Pool.QueryRow(t.Context(), `select
+		e.constraint_oid is not null,
+		e.relation_oid = 'public.ib_t'::regclass,
+		exists (select from pg_constraint c where c.oid = e.constraint_oid
+			and c.conrelid = e.relation_oid and c.conindid = e.index_oid
+			and c.contype in ('p', 'u') and not c.condeferrable
+			and c.conkey = e.key_attributes and c.conkey = array[1, 2]::int2[]),
+		exists (select from pg_index i where i.indexrelid = e.index_oid
+			and i.indrelid = e.relation_oid and i.indisunique and i.indisvalid
+			and i.indnkeyatts = 2 and i.indkey[0] = 1 and i.indkey[1] = 2),
+		exists (select from pg_constraint c where c.conrelid = 'public.ib_t'::regclass
+			and c.conname = 'ib_t_positive' and c.contype = 'c')
+		from public.ib_key_entry e`).Scan(&entryKey, &sameTable, &sameConstraint, &sameIndex, &hasCheck); err != nil {
+		t.Fatalf("read the original conflict key and unrelated check: %v", err)
+	}
+	if entryKey != (held != 0) || !sameTable || sameConstraint != original || sameIndex != original || hasCheck != check {
+		t.Errorf("conflict key has entry=%t same table=%t same constraint=%t same index=%t check=%t; want %t, true, %t, %t, %t",
+			entryKey, sameTable, sameConstraint, sameIndex, hasCheck, held != 0, original, original, check)
+	}
+}
+
+func TestAddedMigrationsUnrelatedCheckDropKeepsAnIndependentConflictKey(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, tables, drop, action string
+		held                       int
+	}{
+		{name: "primary_key", tables: catalogTargetPrimaryKey, drop: "drop constraint ib_t_positive", action: catalogTargetInsert, held: 1},
+		{name: "unique_constraint", tables: catalogTargetUniqueKey, drop: "drop constraint if exists ib_t_positive", action: "perform ib_up()", held: 1},
+		{name: "ordinary_unique_index_is_not_a_guarantee", tables: ibPlainKey, drop: "drop constraint ib_t_positive", action: catalogTargetInsert},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			later := `do $d$ begin
+				if exists (select from ib_t where a = 7 and b = 11) then
+					alter table ib_t ` + row.drop + `;
+					` + row.action + `;
+				end if;
+			end $d$`
+			files := []string{catalogTargetSeededBase(row.tables), ibBuild, later}
+			database, refusals := catalogCallWitness(t, files, map[int]string{3: "the seeded branch drops an unrelated named check before the upsert"})
+			var want []wantRefusal
+			if row.held == 0 {
+				want = []wantRefusal{atLine(3, 1, ibIndex)}
+			}
+			checkRefusals(t, refusals, len(files), want, saysArbiter)
+			checkCatalogTargetGuarantee(t, database, row.held, row.held != 0, false)
+			checkCatalogTargetRows(t, database, catalogTargetRows{targetRows: 2, targetSum: 21})
+			tag, err := database.Pool.Exec(t.Context(), catalogTargetInsert)
+			if err != nil || tag.RowsAffected() != 0 {
+				t.Fatalf("repeat the applied upsert: rows=%d err=%v, want 0 and nil", tag.RowsAffected(), err)
+			}
+			tag, err = database.Pool.Exec(t.Context(), `insert into public.ib_tv (a, b) values (3, 4) on conflict (a, b) do nothing`)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("insert a new conflict key: rows=%d err=%v, want 1 and nil", tag.RowsAffected(), err)
+			}
+			checkCatalogTargetRows(t, database, catalogTargetRows{targetRows: 3, targetSum: 28})
+		})
+	}
+}
+
+func TestAddedMigrationsConflictKeyReplacementKeepsOriginalProvenance(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, tables, constraint, definition string
+	}{
+		{name: "primary_key", tables: catalogTargetPrimaryKey, constraint: "ib_t_pkey", definition: "primary key (a, b)"},
+		{name: "unique_constraint", tables: catalogTargetUniqueKey, constraint: "ib_t_a_b_key", definition: "unique (a, b)"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			later := `do $d$ begin
+				if exists (select from ib_t where a = 7 and b = 11) then
+					alter table ib_t drop constraint ` + row.constraint + `;
+					alter table ib_t add constraint ` + row.constraint + ` ` + row.definition + `;
+				end if;
+				` + catalogTargetInsert + `;
+			end $d$`
+			files := []string{catalogTargetSeededBase(row.tables), ibBuild, later}
+			database, refusals := catalogCallWitness(t, files, map[int]string{3: "the seeded branch replaces the original key constraint before the upsert"})
+			checkRefusals(t, refusals, len(files), []wantRefusal{atLine(3, 1, ibIndex)}, saysArbiter)
+			checkCatalogTargetGuarantee(t, database, 1, false, true)
+			checkCatalogTargetRows(t, database, catalogTargetRows{targetRows: 2, targetSum: 21})
+			if _, err := database.Pool.Exec(t.Context(), `select public.ib_up()`); err != nil {
+				t.Fatalf("upsert through the replacement constraint: %v", err)
+			}
+			checkCatalogTargetRows(t, database, catalogTargetRows{targetRows: 2, targetSum: 21})
+		})
+	}
+}
+
+func catalogTargetRolledBackChange(t *testing.T, tables, later string, fails bool) {
+	t.Helper()
+	base := catalogTargetSeededBase(tables)
+	database, refusals := catalogCallWitness(t, []string{base, ibBuild}, nil)
+	checkRefusals(t, refusals, 2, nil, "")
+	checkCatalogTargetGuarantee(t, database, 1, true, true)
+	checkCatalogTargetRows(t, database, catalogTargetRows{targetRows: 1, targetSum: 18})
+	migration := loadFiles(t, base, ibBuild, later)[2]
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	check := database.statementCheck.(*laterCheck)
+	if err := check.before(t.Context(), tx, migration, 0); err != nil {
+		t.Fatalf("judge the conflict key against its applied catalog: %v", err)
+	}
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	checkRefusals(t, check.refusals, 3, []wantRefusal{atLine(3, 1, ibIndex)}, "may use an intermediate catalog binding")
+	checkCatalogTargetGuarantee(t, database, 1, true, true)
+	checkCatalogTargetRows(t, database, catalogTargetRows{targetRows: 1, targetSum: 18})
+	_, err = database.Pool.Exec(t.Context(), later)
+	sourceRows := 1
+	if fails {
+		var pgerr *pgconn.PgError
+		if !errors.As(err, &pgerr) || pgerr.Code != "P0001" {
+			t.Fatalf("execute the failing conflict-key change: got %v, want SQLSTATE P0001", err)
+		}
+		sourceRows = 0
+	} else if err != nil {
+		t.Fatalf("execute the handled conflict-key change: %v", err)
+	}
+	checkCatalogTargetGuarantee(t, database, 1, true, true)
+	checkCatalogTargetRows(t, database, catalogTargetRows{targetRows: 1, targetSum: 18, sourceRows: sourceRows})
+	tag, err := database.Pool.Exec(t.Context(), catalogTargetInsert)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("upsert after catalog rollback: rows=%d err=%v, want 1 and nil", tag.RowsAffected(), err)
+	}
+	checkCatalogTargetRows(t, database, catalogTargetRows{targetRows: 2, targetSum: 21, sourceRows: sourceRows})
+}
+
+func TestAddedMigrationsRolledBackConflictKeyChangesStillRefuse(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, later string
+		fails       bool
+	}{
+		{
+			name: "exception_restores_the_original_constraint_oid",
+			later: `do $d$ begin
+				begin
+					alter table ib_t drop constraint ib_t_pkey;
+					` + catalogTargetInsert + `;
+					raise exception 'restore the key';
+				exception when raise_exception then
+					insert into ib_u values (1, 2);
+				end;
+			end $d$`,
+		},
+		{
+			name: "failed_trial_restores_the_original_constraint_oid", fails: true,
+			later: `do $d$ begin
+				alter table ib_t drop constraint ib_t_pkey;
+				` + catalogTargetInsert + `;
+				raise exception 'roll back the trial';
+			end $d$`,
+		},
+		{
+			name: "dynamic_key_drop_has_no_continuous_survival_proof",
+			later: `do $d$ begin
+				begin
+					execute 'alter table ib_t drop constraint ' || quote_ident('ib_t_pkey');
+					` + catalogTargetInsert + `;
+					raise exception 'restore the dynamic change';
+				exception when raise_exception then
+					insert into ib_u values (1, 2);
+				end;
+			end $d$`,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			catalogTargetRolledBackChange(t, catalogTargetPrimaryKey, row.later, row.fails)
+		})
+	}
+}
+
+func TestAddedMigrationsIndirectConflictKeyChangesStillRefuse(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, tables, mutation string
+	}{
+		{
+			name: "rename_rebinds_the_view_to_a_different_table", tables: catalogTargetPrimaryKey,
+			mutation: `alter table ib_t rename to ib_original;
+				create table ib_t (a integer, b integer, unique (a, b));
+				` + catalogTargetMarkedView + `;
+				` + catalogTargetInsert,
+		},
+		{
+			name: "type_cascade_destroys_the_guaranteed_key",
+			tables: `create domain ib_key_type as integer;
+				create table ib_t (a ib_key_type, b integer, primary key (a, b));
+				create table ib_u (x integer, y integer);
+				create unique index ib_t_ab_plain on ib_t (a, b);`,
+			mutation: catalogTargetInsert + `; drop domain ib_key_type cascade`,
+		},
+		{
+			name: "inheritance_parent_drop_destroys_the_guaranteed_key",
+			tables: `create table ib_parent (a integer, b integer);
+				create table ib_t (primary key (a, b)) inherits (ib_parent);
+				create table ib_u (x integer, y integer);
+				create unique index ib_t_ab_plain on ib_t (a, b);`,
+			mutation: catalogTargetInsert + `; alter table ib_parent drop column a cascade`,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			later := `do $d$ begin
+				begin
+					` + row.mutation + `;
+					raise exception 'restore the indirect change';
+				exception when raise_exception then
+					insert into ib_u values (1, 2);
+				end;
+			end $d$`
+			catalogTargetRolledBackChange(t, row.tables, later, false)
+		})
 	}
 }

@@ -59,7 +59,7 @@ func (d *FunctionDefinitions) Define(call RelationName, found ...CreateFunction)
 
 func (d *FunctionDefinitions) define(call RelationName, found []CreateFunction) []CreateFunction {
 	matches := definitionMatches{call: call, functions: found, shared: found != nil}
-	for _, key := range d.overloads.order {
+	for _, key := range d.overloads.order[call.Name] {
 		matches.add(d.overloads.defined[key].function)
 	}
 	for _, candidate := range d.possible {
@@ -74,7 +74,7 @@ func matchesFunction(f CreateFunction, call RelationName) bool {
 }
 
 func (o *Overloads) define(call RelationName, found []CreateFunction) []CreateFunction {
-	for _, key := range o.order {
+	for _, key := range o.order[call.Name] {
 		if f := o.defined[key].function; matchesFunction(f, call) {
 			found = append(found, f)
 		}

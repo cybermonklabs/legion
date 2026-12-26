@@ -1,0 +1,306 @@
+package pgmigrate
+
+import (
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+)
+
+type rolePieceWant struct {
+	text   string
+	placed []Placed
+}
+
+func requireRoleFacts(t *testing.T, reader string, got, want []Statement) {
+	t.Helper()
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("%s facts = %#v, want independently specified %#v", reader, got, want)
+	}
+	for _, statement := range got {
+		if why := ReadInPart(statement); why != "" {
+			t.Errorf("%s reads a supported role-bearing statement only in part: %q; %#v", reader, why, statement)
+		}
+	}
+}
+
+func requireRolePieces(t *testing.T, sql string, want []rolePieceWant) Reading {
+	t.Helper()
+	var statements []Statement
+	var texts []string
+	for _, piece := range want {
+		texts = append(texts, piece.text)
+		for _, placed := range piece.placed {
+			statements = append(statements, placed.Statement)
+		}
+	}
+	oracle, err := libpgQueryRead(sql)
+	if err != nil {
+		t.Fatalf("libpg_query's walk: %v", err)
+	}
+	got, err := ReadStatements(sql)
+	if err != nil {
+		t.Errorf("ReadStatements: %v", err)
+	} else {
+		if err := sameReadings(got, oracle.statements, oracle.sqlBodies, true); err != nil {
+			t.Errorf("ReadStatements differs from libpg_query: %v", err)
+		}
+		requireRoleFacts(t, "ReadStatements", got, statements)
+	}
+	withCalls, _, err := ReadStatementsAndCalls(sql)
+	if err != nil {
+		t.Errorf("ReadStatementsAndCalls: %v", err)
+	} else {
+		if err := sameReadings(withCalls, oracle.statements, oracle.sqlBodies, true); err != nil {
+			t.Errorf("ReadStatementsAndCalls differs from libpg_query: %v", err)
+		}
+		requireRoleFacts(t, "ReadStatementsAndCalls", withCalls, statements)
+	}
+	gotTexts, err := StatementTexts(sql)
+	if err != nil || !slices.Equal(gotTexts, texts) {
+		t.Errorf("StatementTexts = %q, %v; want %q", gotTexts, err, texts)
+	}
+	reading, err := ReadPieces(sql)
+	if err != nil {
+		t.Fatalf("ReadPieces: %v", err)
+	}
+	if len(reading.Pieces) != len(want) {
+		t.Fatalf("ReadPieces has %d pieces, want %d: %#v", len(reading.Pieces), len(want), reading.Pieces)
+	}
+	tree, err := parseTree(sql)
+	if err != nil || len(tree.GetStmts()) != len(want) {
+		t.Fatalf("libpg_query boundaries: %v, %v; want %d statements", tree, err, len(want))
+	}
+	for i, expected := range want {
+		piece := reading.Pieces[i]
+		if piece.Err != nil {
+			t.Errorf("piece %d refuses a supported statement: %v", i, piece.Err)
+			continue
+		}
+		raw := tree.GetStmts()[i]
+		start, end := int(raw.GetStmtLocation()), len(sql)
+		if raw.GetStmtLen() > 0 {
+			end = start + int(raw.GetStmtLen())
+		}
+		interval := sql[start:end]
+		start += len(interval) - len(strings.TrimLeft(interval, " \t\r\n"))
+		end -= len(interval) - len(strings.TrimRight(interval, " \t\r\n"))
+		if sql[start:end] != expected.text {
+			t.Fatalf("libpg_query statement %d occupies %q, want fixture %q", i, sql[start:end], expected.text)
+		}
+		if piece.Start != start || piece.End != end || piece.Text != expected.text {
+			t.Errorf("piece %d = [%d:%d] %q, want libpg_query's [%d:%d] %q", i, piece.Start, piece.End, piece.Text, start, end, expected.text)
+		}
+		if !reflect.DeepEqual(piece.Placed, expected.placed) {
+			t.Errorf("piece %d placement = %#v, want %#v", i, piece.Placed, expected.placed)
+		}
+		for _, placed := range piece.Placed {
+			if why, fix := AnySizeRefusal(placed); why != "" || fix != "" {
+				t.Errorf("piece %d refuses supported facts at any size: %q; fix %q; %#v", i, why, fix, placed)
+			}
+		}
+	}
+	return reading
+}
+
+func TestReadStatementsSeparatesRoutineSignaturesFromAtomicBodies(t *testing.T) {
+	t.Parallel()
+	const nested = "case when true then case when false then (array[1, (2)])[1] else 3 end else 4 end"
+	const atomicBody = "select " + nested + "; insert into public.ib_body values (ib_role_inner());"
+	const tail = "alter table public.ib_target add column role_key integer unique references public.ib_parent (id), add column role_after integer"
+	trailing := []Placed{
+		{Statement: AddColumn{Table: RelationName{Name: "ib_target"}, Column: AddedColumn{Name: "role_key", Type: "int4", TypeSchema: "pg_catalog", Catalog: true, Unique: true}, References: []RelationName{{Name: "ib_parent"}}}},
+		{Statement: AddColumn{Table: RelationName{Name: "ib_target"}, Column: AddedColumn{Name: "role_after", Type: "int4", TypeSchema: "pg_catalog", Catalog: true}}},
+	}
+	for _, row := range []struct {
+		name, definition, args, body, function string
+		bodyStatements                         []Statement
+		atomic, innerCall                      bool
+	}{
+		{name: "bare_function", definition: "create function ib_role(begin atomic) returns integer language sql as 'select 1'", args: "atomic", body: "select 1"},
+		{name: "bare_procedure", definition: "create procedure ib_role(in begin atomic) language sql as 'select 1'", args: "atomic", body: "select 1"},
+		{name: "signature_default_and_options", definition: "create or replace function public.ib_role(in begin atomic default (null::atomic)) returns integer immutable called on null input parallel safe language sql cost 7 as $$select 1$$", args: "atomic", body: "select 1"},
+		{name: "bracketed_argument_default", definition: "create function ib_role(begin atomic, rest integer[] default array[(1), (2)]) returns integer language sql as 'select 1'", args: "atomic, int4[]", body: "select 1"},
+		{name: "quoted_qualified_names", definition: `create function public."Rôle"("begin" public."atomic") returns integer language sql as 'select 1'`, args: "atomic", body: "select 1", function: "Rôle"},
+		{name: "qualified_type_control", definition: "create function ib_role(begin public.atomic) returns integer language sql as 'select 1'", args: "atomic", body: "select 1"},
+		{name: "returns_table_signature", definition: "create function ib_role() returns table (begin atomic) language sql as 'select null::atomic'", body: "select null::atomic"},
+		{name: "real_atomic_function", definition: "create function ib_role(begin atomic) returns void language sql begin atomic " + atomicBody + " end", args: "atomic", body: atomicBody, bodyStatements: []Statement{DML{}, DML{Writes: []RelationName{{Name: "ib_body"}}}}, atomic: true, innerCall: true},
+		{name: "real_atomic_procedure", definition: "create procedure ib_role(in begin atomic, in rest integer[] default array[(1), (2)]) language sql begin atomic " + atomicBody + " end", args: "atomic, int4[]", body: atomicBody, bodyStatements: []Statement{DML{}, DML{Writes: []RelationName{{Name: "ib_body"}}}}, atomic: true, innerCall: true},
+		{name: "sql_return_body", definition: "create function ib_role(begin atomic) returns integer language sql return " + nested, args: "atomic", body: "select " + nested},
+		{name: "ordinary_argument_control", definition: "create function ib_role(start integer) returns integer language sql as 'select 1'", args: "int4", body: "select 1"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			name := row.function
+			if name == "" {
+				name = "ib_role"
+			}
+			definition := CreateFunction{Name: RelationName{Name: name}, Args: row.args, Language: "sql", Body: row.body}
+			placed := []Placed{{Statement: definition}}
+			body := row.bodyStatements
+			if body == nil {
+				body = []Statement{DML{}}
+			}
+			for _, statement := range body {
+				placed = append(placed, Placed{Statement: statement, InBody: true, Function: true, At: -1})
+			}
+			sql := " \n\t" + row.definition + ";\n" + tail + ";"
+			reading := requireRolePieces(t, sql, []rolePieceWant{{text: row.definition, placed: placed}, {text: tail, placed: trailing}})
+			if !row.atomic {
+				if got := Statements(sql); !slices.Equal(got, []string{row.definition, tail}) {
+					t.Errorf("Statements = %q, want the independent signature and outer ALTER", got)
+				}
+			}
+			if row.innerCall {
+				inner := RelationName{Name: "ib_role_inner"}
+				if !slices.Contains(reading.Pieces[0].Calls, inner) || slices.Contains(reading.Pieces[0].ExecutedCalls, inner) || slices.Contains(reading.Pieces[1].Calls, inner) {
+					t.Errorf("routine boundary changed a dormant body's call: %#v", reading.Pieces)
+				}
+			}
+			gotBody, _, err := ReadFunctionBody(definition)
+			if err != nil {
+				t.Fatalf("ReadFunctionBody: %v", err)
+			}
+			requireRoleFacts(t, "ReadFunctionBody", gotBody, body)
+		})
+	}
+}
+
+func TestReadStatementsKeepsConflictTargetsAfterOutputLabels(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, sql, target string
+		writes            []RelationName
+	}{
+		{name: "select_case_returning_end", sql: "insert into public.ib_target (a, b) select 1 case, 2 on conflict (a, b) do nothing returning a end", target: "(a, b)"},
+		{name: "returning_case_is_a_label", sql: "insert into public.ib_target (a, b) values (1, 2) on conflict (b, a) do nothing returning a case", target: "(b, a)"},
+		{name: "returning_end_then_case", sql: "insert into public.ib_target (a, b) values (1, 2) on conflict (a, b) do update set b = excluded.b returning a end, b case", target: "(a, b)"},
+		{name: "real_nested_case_then_bare_label", sql: "insert into public.ib_target (a, b) select case when true then case when false then (array[1, (2)])[1] else 1 end else 9 end case, 2 on conflict (a, b) do nothing returning a end", target: "(a, b)"},
+		{name: "returning_labels_in_modifying_with", sql: "with d as (insert into public.ib_source (x, y) values (3, 4) returning x case, y end) insert into public.ib_target (a, b) select 1 case, 2 on conflict (a, b) do nothing returning a end", target: "(a, b)", writes: []RelationName{{Name: "ib_source"}, {Name: "ib_target"}}},
+		{name: "quoted_labels_control", sql: `insert into public.ib_target (a, b) select 1 "case", 2 "end" on conflict (a, b) do nothing returning a "case", b "end"`, target: "(a, b)"},
+		{name: "explicit_as_labels_control", sql: "insert into public.ib_target (a, b) select 1 as case, 2 as end on conflict (a, b) do nothing returning a as case, b as end", target: "(a, b)"},
+		{name: "qualified_names_control", sql: `insert into public.ib_target (a, b) select q."case", q."end" from (select 1 as "case", 2 as "end") q where true on conflict (b, a) do nothing`, target: "(b, a)"},
+		{name: "labels_without_conflict", sql: "insert into public.ib_target (a, b) select 1 case, 2 returning a end"},
+		{name: "select_labels_without_a_write", sql: "select 1 case, 2 end", writes: []RelationName{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			writes := row.writes
+			if writes == nil {
+				writes = []RelationName{{Name: "ib_target"}}
+			} else if len(writes) == 0 {
+				writes = nil
+			}
+			want := DML{Writes: writes}
+			if row.target != "" {
+				want.Conflicts = []Conflict{{Table: RelationName{Name: "ib_target"}, Target: row.target}}
+			}
+			requireRolePieces(t, " \n"+row.sql+";", []rolePieceWant{{text: row.sql, placed: []Placed{{Statement: want}}}})
+		})
+	}
+}
+
+func TestReadStatementsRefusesLateOrMissingRoleClosers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, sql string }{
+		{"missing_signature_parenthesis", "create function ib_role(begin atomic returns integer language sql as 'select 1'; alter table ib_target add column role_key integer unique"},
+		{"late_signature_parenthesis", "create function ib_role(begin atomic returns integer language sql as 'select 1'; alter table ib_target add column role_key integer unique; )"},
+		{"missing_atomic_end", "create function ib_role(start integer) returns void language sql begin atomic select 1; alter table ib_target add column role_key integer unique;"},
+		{"late_case_end", "insert into ib_target (a) select case when true then 1; update ib_source set x = 2; end"},
+		{"late_parenthesis", "insert into ib_target (a) select (1; update ib_source set x = 2; )"},
+		{"late_bracket", "insert into ib_target (a) select array[1, (2); update ib_source set x = 2; ]"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if _, err := parseTree(row.sql); err == nil {
+				t.Fatal("libpg_query accepts the fixture intended to have an unclosed caller interval")
+			}
+			check := func(reader string, statements []Statement) {
+				t.Helper()
+				if len(statements) == 0 {
+					t.Fatalf("%s lost the malformed statement without a classification refusal", reader)
+				}
+				if _, ok := statements[0].(Unclassified); !ok {
+					t.Errorf("%s first statement = %#v, want mandatory classification refusal rather than an admitted incomplete reading", reader, statements[0])
+					return
+				}
+				why, fix := AnySizeRefusal(Placed{Statement: statements[0]})
+				if !strings.HasPrefix(why, "a statement the reader does not classify (") || fix != fixUnclassified {
+					t.Errorf("%s refusal = %q, fix %q; want classification refusal and its classification remedy", reader, why, fix)
+				}
+			}
+			statements, err := ReadStatements(row.sql)
+			if err != nil {
+				t.Fatalf("ReadStatements returned an unrelated reader error instead of classifying the lexically complete malformed scope: %v", err)
+			}
+			check("ReadStatements", statements)
+			reading, err := ReadPieces(row.sql)
+			if err != nil || len(reading.Pieces) == 0 {
+				t.Fatalf("ReadPieces = %#v, %v; want a piece carrying the mandatory classification refusal", reading, err)
+			}
+			var placed []Statement
+			for _, piece := range reading.Pieces {
+				if piece.Err != nil {
+					t.Fatalf("ReadPieces returned an unrelated piece error instead of a mandatory classification refusal: %v", piece.Err)
+				}
+				for _, statement := range piece.Placed {
+					placed = append(placed, statement.Statement)
+				}
+			}
+			check("ReadPieces", placed)
+		})
+	}
+}
+
+func TestReadStatementsKeepsRoutineSignatureBoundariesInsidePLpgSQL(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, definition string }{
+		{"function", "create function ib_role(begin atomic) returns integer language sql as 'select 1'"},
+		{"procedure", "create procedure ib_role(in begin atomic) language sql as 'select 1'"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const alter = "alter table public.ib_target add column role_key integer unique references public.ib_parent (id)"
+			text := "do $role$ begin\n" + row.definition + ";\n" + alter + ";\nend $role$"
+			sql := text + ";\nselect 7;"
+			function := CreateFunction{Name: RelationName{Name: "ib_role"}, Args: "atomic", Language: "sql", Body: "select 1"}
+			column := AddColumn{Table: RelationName{Name: "ib_target"}, Column: AddedColumn{Name: "role_key", Type: "int4", TypeSchema: "pg_catalog", Catalog: true, Unique: true}, References: []RelationName{{Name: "ib_parent"}}}
+			want := []Statement{function, DML{}, column, DML{}}
+			oracle, err := libpgQueryRead(sql)
+			if err != nil {
+				t.Fatalf("libpg_query's nested routine reading: %v", err)
+			}
+			for _, reader := range []struct {
+				name string
+				read func(string) ([]Statement, error)
+			}{
+				{"ReadStatements", ReadStatements},
+				{"ReadStatementsAndCalls", func(sql string) ([]Statement, error) {
+					statements, _, err := ReadStatementsAndCalls(sql)
+					return statements, err
+				}},
+			} {
+				got, err := reader.read(sql)
+				if err != nil {
+					t.Errorf("%s: %v", reader.name, err)
+					continue
+				}
+				if err := sameReadings(got, oracle.statements, oracle.sqlBodies, true); err != nil {
+					t.Errorf("%s differs from libpg_query: %v", reader.name, err)
+				}
+				requireRoleFacts(t, reader.name, got, want)
+			}
+			reading, err := ReadPieces(sql)
+			if err != nil || len(reading.Pieces) != 2 {
+				t.Fatalf("ReadPieces = %#v, %v; want the do body and independent outer SELECT", reading, err)
+			}
+			expected := []Placed{
+				{Statement: function, InBody: true, At: strings.Index(text, row.definition)},
+				{Statement: DML{}, InBody: true, Function: true, At: -1},
+				{Statement: column, InBody: true, At: strings.Index(text, alter)},
+			}
+			if piece := reading.Pieces[0]; piece.Err != nil || piece.Text != text || !reflect.DeepEqual(piece.Placed, expected) {
+				t.Errorf("PL/pgSQL routine signature swallowed or misplaced the unsafe outer ALTER: %#v, want %#v", piece, expected)
+			}
+			if piece := reading.Pieces[1]; piece.Err != nil || piece.Text != "select 7" || !reflect.DeepEqual(piece.Placed, []Placed{{Statement: DML{}}}) {
+				t.Errorf("SELECT after the do body = %#v, want an independent top-level DML", piece)
+			}
+		})
+	}
+}

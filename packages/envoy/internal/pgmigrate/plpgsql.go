@@ -498,7 +498,7 @@ func (p *plBody) assignment() bool {
 func (p *plBody) sqlStatement() error {
 	p.nonControl = true
 	from := p.at
-	to := statementEnd(p.sql, p.toks, from)
+	to, complete := statementEnd(p.sql, p.toks, from)
 	s := &stmt{r: p.r, sql: p.sql, toks: p.toks[from:to], base: from, pl: true}
 	s.headerSkips(p.skip)
 	trigger := s.word(0) == "create" && s.find(1, "trigger") >= 0
@@ -509,5 +509,9 @@ func (p *plBody) sqlStatement() error {
 		}
 	}
 	p.at = to + 1
+	if !complete {
+		s.unclassified()
+		return nil
+	}
 	return s.classify()
 }

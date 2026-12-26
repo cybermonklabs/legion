@@ -80,14 +80,19 @@ func ReadPieces(sql string) (Reading, error) {
 	}
 	reading := Reading{Checksum: tokenChecksum(sql, tokens)}
 	for from := 0; from < len(tokens); {
-		to := statementEnd(sql, tokens, from)
+		to, complete := statementEnd(sql, tokens, from)
 		if to > from {
 			start, end := tokens[from].start, tokens[to-1].end
 			piece := Piece{Text: sql[start:end], Start: start, End: end}
 			var r statementReader
 			named, err := unicodeNames(sql, tokens[from:to])
 			if err == nil {
-				err = r.readTokens(sql, named)
+				if complete {
+					err = r.readTokens(sql, named)
+				} else {
+					(&stmt{r: &r, sql: sql, toks: named}).unclassified()
+					r.settle(start)
+				}
 			}
 			if piece.Err = err; err == nil {
 				piece.Placed, piece.Calls = r.placed(start), r.calls
@@ -149,7 +154,7 @@ func StatementTexts(sql string) ([]string, error) {
 	}
 	var texts []string
 	for from := 0; from < len(tokens); {
-		to := statementEnd(sql, tokens, from)
+		to, _ := statementEnd(sql, tokens, from)
 		if to > from {
 			texts = append(texts, sql[tokens[from].start:tokens[to-1].end])
 		}

@@ -415,49 +415,268 @@ func (s *stmt) languageAt(i int) string {
 	return strings.ToLower(value)
 }
 
+type routineHeader struct {
+	name                 nameRef
+	closeArgs, body, end int
+	bodyEnd              int
+	language             string
+	refusal              anySize
+	parsedBody, returned bool
+}
+
+func (s *stmt) functionHeader(i int) (routineHeader, bool) {
+	h := routineHeader{body: -1, end: len(s.toks)}
+	for j := i; j < len(s.toks); j++ {
+		if s.punct(j, ";") {
+			h.end = j
+			break
+		}
+	}
+	header := *s
+	header.toks = s.toks[:h.end]
+	h.name = header.name(i)
+	if !h.name.ok || !header.punct(h.name.to, "(") {
+		return h, false
+	}
+	end, _, complete := header.expressionScope(h.name.to, h.end)
+	if !complete {
+		return h, false
+	}
+	h.closeArgs = end - 1
+	for j := end; j < h.end; {
+		next := j
+		switch {
+		case header.is(j, "returns", "table") && header.punct(j+2, "("):
+			next, _, complete = header.expressionScope(j+2, h.end)
+			if !complete {
+				return h, false
+			}
+		case header.is(j, "returns") && !header.is(j+1, "null"):
+			next = j + 1
+			if header.is(next, "setof") {
+				next++
+			}
+			if _, next, complete = header.typeAt(next); !complete {
+				return h, false
+			}
+		case header.is(j, "language"):
+			if j+1 >= h.end {
+				return h, false
+			}
+			h.language = header.languageAt(j + 1)
+			next = j + 2
+		case header.is(j, "as") && h.body < 0:
+			if j+1 >= h.end || !routineLiteral(header.toks[j+1].kind) {
+				return h, false
+			}
+			h.body, next = j+1, j+2
+			if header.punct(next, ",") {
+				if next+1 >= h.end || !routineLiteral(header.toks[next+1].kind) {
+					return h, false
+				}
+				next += 2
+			}
+		case header.is(j, "begin", "atomic") && h.body < 0:
+			end, complete = s.boundedScope(j+2, len(s.toks), "end", true)
+			if !complete || end < len(s.toks) && !s.punct(end, ";") {
+				return h, false
+			}
+			h.body, h.bodyEnd, h.end, h.parsedBody = j+2, end-1, end, true
+			return h, true
+		case header.is(j, "return") && h.body < 0:
+			if j+1 >= h.end {
+				return h, false
+			}
+			h.body, h.bodyEnd, h.parsedBody, h.returned = j+1, h.end, true, true
+			return h, true
+		case header.is(j, "set"), header.is(j, "reset"):
+			var setting string
+			next, setting, complete = header.routineSetting(j)
+			if !complete {
+				return h, false
+			}
+			h.refusal = cmp.Or(h.refusal, functionSettingRefusal(setting))
+		case header.is(j, "transform"):
+			next = j + 1
+			for {
+				if !header.is(next, "for", "type") {
+					return h, false
+				}
+				if _, next, complete = header.typeAt(next + 2); !complete {
+					return h, false
+				}
+				if !header.punct(next, ",") {
+					break
+				}
+				next++
+			}
+		case header.is(j, "support"):
+			name := header.name(j + 1)
+			if !name.ok {
+				return h, false
+			}
+			next = name.to
+		case header.is(j, "external"), header.is(j, "security"):
+			next = j + 1
+			if header.is(j, "external") {
+				if !header.is(next, "security") {
+					return h, false
+				}
+				next++
+			}
+			if !header.is(next, "definer") && !header.is(next, "invoker") {
+				return h, false
+			}
+			next++
+		case header.is(j, "parallel"):
+			if !header.is(j+1, "safe") && !header.is(j+1, "unsafe") && !header.is(j+1, "restricted") {
+				return h, false
+			}
+			next = j + 2
+		case header.is(j, "cost"), header.is(j, "rows"):
+			next = j + 1
+			if header.punct(next, "+") || header.punct(next, "-") {
+				next++
+			}
+			if next >= h.end || header.toks[next].kind != sqlNumber {
+				return h, false
+			}
+			next++
+		case header.is(j, "called", "on", "null", "input"), header.is(j, "returns", "null", "on", "null", "input"):
+			next = j + 4
+			if header.is(j, "returns") {
+				next++
+			}
+		case header.is(j, "not", "leakproof"):
+			next = j + 2
+		case header.is(j, "immutable"), header.is(j, "stable"), header.is(j, "volatile"), header.is(j, "strict"),
+			header.is(j, "leakproof"), header.is(j, "window"):
+			next = j + 1
+		case header.is(j, "with") && header.punct(j+1, "("):
+			next, _, complete = header.expressionScope(j+1, h.end)
+			if !complete {
+				return h, false
+			}
+		default:
+			return h, false
+		}
+		if next <= j || next > h.end {
+			return h, false
+		}
+		j = next
+	}
+	return h, h.body >= 0 || h.language != ""
+}
+
+func routineLiteral(kind sqlTokenKind) bool {
+	return kind == sqlString || kind == sqlDollarString || kind == sqlUnicodeEscape
+}
+
+func (s *stmt) routineSetting(i int) (int, string, bool) {
+	reset := s.is(i, "reset")
+	i++
+	setting, value := "", i
+	switch {
+	case s.is(i, "time", "zone"):
+		setting, value = "timezone", i+2
+	case s.is(i, "session", "authorization"):
+		setting, value = "session_authorization", i+2
+	case s.is(i, "transaction", "isolation", "level") && reset:
+		return i + 3, "transaction_isolation", true
+	case s.is(i, "transaction", "snapshot") && !reset:
+		setting, value = "transaction_snapshot", i+2
+	case s.is(i, "xml", "option") && !reset:
+		setting, value = "xmloption", i+2
+	case !reset && (s.is(i, "schema") || s.is(i, "role") || s.is(i, "names")) && !s.is(i+1, "to") && !s.punct(i+1, "=") && !s.is(i+1, "from"):
+		setting, value = s.word(i), i+1
+		if setting == "schema" {
+			setting = "search_path"
+		} else if setting == "names" {
+			setting = "client_encoding"
+			if value == len(s.toks) || !routineLiteral(s.toks[value].kind) && !s.is(value, "default") {
+				return value, setting, true
+			}
+		}
+	default:
+		n := s.name(i)
+		if !n.ok {
+			return i, "", false
+		}
+		setting = s.settingAt(i)
+		if reset {
+			return n.to, setting, true
+		}
+		i = n.to
+		if s.is(i, "from", "current") {
+			return i + 2, setting, true
+		}
+		if !s.is(i, "to") && !s.punct(i, "=") {
+			return i, "", false
+		}
+		value = i + 1
+	}
+	if reset {
+		return value, setting, true
+	}
+	for i = value; ; i++ {
+		if setting == "timezone" && s.is(i, "interval") {
+			i++
+			if s.punct(i, "(") {
+				end, _, complete := s.expressionScope(i, len(s.toks))
+				if !complete {
+					return end, "", false
+				}
+				i = end
+			}
+			if i >= len(s.toks) || !routineLiteral(s.toks[i].kind) {
+				return i, "", false
+			}
+			i++
+			if s.is(i, "hour") || s.is(i, "minute") {
+				i++
+				if s.is(i, "to", "minute") {
+					i += 2
+				}
+			}
+		} else {
+			if s.punct(i, "+") || s.punct(i, "-") {
+				i++
+			}
+			if i >= len(s.toks) {
+				return i, "", false
+			}
+			switch s.toks[i].kind {
+			case sqlWord, sqlQuotedIdentifier, sqlString, sqlDollarString, sqlUnicodeEscape, sqlNumber:
+				i++
+			default:
+				return i, "", false
+			}
+		}
+		if !s.punct(i, ",") {
+			return i, setting, true
+		}
+	}
+}
+
 func (s *stmt) createFunction(i int) error {
-	fn := s.name(i)
-	if !fn.ok || !s.punct(fn.to, "(") {
+	header, complete := s.functionHeader(i)
+	if !complete || header.end != len(s.toks) {
 		s.unclassified()
 		return nil
 	}
-	closeArgs := s.closing(fn.to)
-	f := CreateFunction{Name: fn.name}
-	f.Args, f.copiesType, f.underscoreArg = s.functionArgs(fn.to+1, closeArgs)
-	body, parsedBody := -1, false
-	for j := closeArgs + 1; j < len(s.toks); j++ {
-		switch {
-		case s.punct(j, "("):
-			j = s.closing(j)
-		case s.is(j, "language"):
-			f.Language = s.languageAt(j + 1)
-			j++
-		case s.is(j, "set"):
-			f.refusal = cmp.Or(f.refusal, functionSettingRefusal(s.settingAt(j+1)))
-			j++
-		case s.is(j, "as") && body < 0:
-			body = j + 1
-			j++
-		case s.scopeKeyword(j, "begin", "atomic"):
-			end, _, complete := s.expressionScope(j, len(s.toks))
-			if !complete {
-				s.unclassified()
-				return nil
-			}
-			f.Body = strings.TrimSpace(s.sql[s.toks[j+1].end:s.toks[end-1].start])
-			parsedBody = true
-			j = end - 1
-		case s.is(j, "return"):
-			f.Body = "select " + strings.TrimSpace(s.sql[s.toks[j].end:s.toks[len(s.toks)-1].end])
-			parsedBody = true
-			j = len(s.toks)
+	f := CreateFunction{Name: header.name.name, Language: header.language, refusal: header.refusal}
+	f.Args, f.copiesType, f.underscoreArg = s.functionArgs(header.name.to+1, header.closeArgs)
+	body, parsedBody, decoded := header.body, header.parsedBody, false
+	if parsedBody {
+		if header.returned {
+			f.Body = "select " + strings.TrimSpace(s.sql[s.toks[body].start:s.toks[header.bodyEnd-1].end])
+		} else {
+			f.Body = strings.TrimSpace(s.sql[s.toks[body-1].end:s.toks[header.bodyEnd].start])
 		}
-	}
-	if parsedBody && f.Language == "" {
-		f.Language = "sql"
-	}
-	decoded := false
-	if body >= 0 && body < len(s.toks) {
+		if f.Language == "" {
+			f.Language = "sql"
+		}
+	} else if body >= 0 {
 		f.Body, decoded = literalValue(s.sql, s.toks[body])
 	}
 	s.emit(f, s.all())

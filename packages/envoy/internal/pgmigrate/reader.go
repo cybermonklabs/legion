@@ -139,12 +139,17 @@ func (r *statementReader) readTokens(text string, tokens []sqlToken) error {
 	defer r.callScope()()
 	skip := map[int]bool{}
 	for from := 0; from < len(tokens); {
-		to := statementEnd(text, tokens, from)
+		to, complete := statementEnd(text, tokens, from)
 		if to > from {
 			s := &stmt{r: r, sql: text, toks: tokens[from:to], base: from}
 			s.headerSkips(skip)
 			done := r.reading(r.statementAt(tokens[from].start))
-			err := s.classify()
+			var err error
+			if complete {
+				err = s.classify()
+			} else {
+				s.unclassified()
+			}
 			done()
 			if err != nil {
 				return err
@@ -357,26 +362,44 @@ func literalValue(sql string, token sqlToken) (string, bool) {
 	return "", false
 }
 
-func statementEnd(sql string, tokens []sqlToken, from int) int {
+func statementEnd(sql string, tokens []sqlToken, from int) (int, bool) {
 	i := from + 1
 	if wordAt(sql, tokens, i) == "or" && wordAt(sql, tokens, i+1) == "replace" {
 		i += 2
 	}
-	defines := wordAt(sql, tokens, from) == "create" && (wordAt(sql, tokens, i) == "function" || wordAt(sql, tokens, i) == "procedure")
-	s := stmt{sql: sql, toks: tokens}
+	if wordAt(sql, tokens, from) == "create" && (wordAt(sql, tokens, i) == "function" || wordAt(sql, tokens, i) == "procedure") {
+		routine := tokens[from:]
+		first := 0
+		for first < len(routine) && !punctAt(sql, routine, first, ";") {
+			first++
+		}
+		named, err := unicodeNames(sql, routine[:first])
+		if err != nil {
+			return from + first, false
+		}
+		folded := len(named) != first || len(named) > 0 && &named[0] != &routine[0]
+		if folded {
+			routine = append(named, routine[first:]...)
+		}
+		s := stmt{r: &statementReader{}, sql: sql, toks: routine}
+		header, complete := s.functionHeader(i + 1 - from)
+		if !folded {
+			return from + header.end, complete
+		}
+		if header.end == len(routine) {
+			return len(tokens), complete
+		}
+		at, _ := slices.BinarySearchFunc(tokens[from:], routine[header.end].start, func(token sqlToken, start int) int {
+			return token.start - start
+		})
+		return from + at, complete
+	}
 	for i := from; i < len(tokens); i++ {
-		switch {
-		case defines && s.scopeKeyword(i, "begin", "atomic"):
-			end, _, complete := s.expressionScope(i, len(tokens))
-			if !complete {
-				return len(tokens)
-			}
-			i = end - 1
-		case punctAt(sql, tokens, i, ";"):
-			return i
+		if punctAt(sql, tokens, i, ";") {
+			return i, true
 		}
 	}
-	return len(tokens)
+	return len(tokens), true
 }
 
 func wordAt(sql string, tokens []sqlToken, i int) string {

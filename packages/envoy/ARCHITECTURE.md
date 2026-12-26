@@ -50,9 +50,11 @@ The three share one module, which pins their dependency versions, and one image;
   Its preflight compares possible earlier effects with each measurement's dependencies, keeping relation-only effects apart from partition and inheritance reach, so unrelated statements do not postpone a refusal until earlier migrations have committed.
   Mandatory confinement and topology facts are complete even when expression classification is partial; a missing mandatory fact refuses the statement at any size.
   Expression and SQL `BEGIN ATOMIC` scopes use one bounded reader, whose success ends inside its caller's interval.
+  Routine headers establish the SQL body's boundary before delimiter matching; argument names, option values and query output labels cannot open a body or expression.
   Possible function definitions and type-name moves within one executing piece are unordered, since source order does not establish branch or loop execution order.
   Database-backed later-index trials resolve named bodies from their own applied catalog, retaining entry definitions only for calls within the same uncertain piece; offline release ordering remains text-only.
   They judge entry-reachable conflict targets before the piece can rebind them and refuse an unresolved intermediate target.
+  Target binding and independent-key survival are separate proofs: an unrelated named CHECK change preserves a known guaranteed key, but rollback or equal endpoint OIDs cannot prove its continuous survival.
 
 - A seeded test template restores its dump only where the migration's structured statements require no state outside its transfer contract.
   Its sidecar preserves original index-attribute names and types with their ordered index and partition-parent structure; the consumer validates that structure and uses supported, collision-safe index-column renames after restore.

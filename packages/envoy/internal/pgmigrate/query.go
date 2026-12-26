@@ -254,8 +254,29 @@ func (s *stmt) searchClause(i, b int) int {
 }
 
 func (s *stmt) clauses(q *queryRead, i, b int, head string, target RelationName, top bool) {
+	output, operand := false, true
 	for i < b {
 		switch {
+		case s.clause(i, "select"), s.clause(i, "returning"):
+			output, operand = true, true
+			i++
+			if s.is(i, "all") || s.is(i, "distinct") {
+				i++
+				if s.is(i-1, "distinct") && s.is(i, "on") && s.punct(i+1, "(") {
+					end, _, complete := s.expressionScope(i+1, b)
+					if !complete {
+						q.unplaced = true
+						return
+					}
+					s.expression(q, i+2, end-1)
+					i = end
+				}
+			}
+		case s.clause(i, "from"), s.clause(i, "where"), s.clause(i, "group"), s.clause(i, "having"),
+			s.clause(i, "window"), s.clause(i, "order"), s.clause(i, "limit"), s.clause(i, "offset"),
+			s.clause(i, "fetch"), s.clause(i, "for"), s.clause(i, "union"), s.clause(i, "intersect"), s.clause(i, "except"):
+			output, operand = false, true
+			i++
 		case s.punct(i, "("):
 			end, _, complete := s.expressionScope(i, b)
 			if !complete {
@@ -263,20 +284,22 @@ func (s *stmt) clauses(q *queryRead, i, b int, head string, target RelationName,
 				return
 			}
 			s.parenthesised(q, i, end-1)
-			i = end
-		case s.punct(i, "["), s.scopeKeyword(i, "case"):
+			i, operand = end, false
+		case s.punct(i, "["), (!output || operand) && s.scopeKeyword(i, "case"):
 			end, _, complete := s.expressionScope(i, b)
 			if !complete {
 				q.unplaced = true
 				return
 			}
 			s.expression(q, i+1, end-1)
-			i = end
+			i, operand = end, false
 		case s.clause(i, "as") && i+1 < b && isNamePart(s.toks[i+1].kind):
-			i += 2
+			i, operand = i+2, false
 		case s.clause(i, "into") && head == "select" && top && !s.pl && !q.into.ok:
 			i = s.selectInto(q, i+1, b)
+			output, operand = false, true
 		case s.clause(i, "on", "conflict") && head == "insert":
+			output, operand = false, true
 			if s.r.template && target.Placeholder != "" {
 				q.conflictPlaceholder = true
 			}
@@ -291,8 +314,14 @@ func (s *stmt) clauses(q *queryRead, i, b int, head string, target RelationName,
 				conflict.Target = s.sql[s.toks[from].start:s.toks[i-1].end]
 			}
 			q.conflicts = append(q.conflicts, conflict)
+		case output && s.punct(i, ","):
+			i, operand = i+1, true
+		case output && (s.operator(i) || s.is(i, "and") || s.is(i, "or") || s.is(i, "not") ||
+			s.is(i, "is") || s.is(i, "in") || s.is(i, "at") || operandWords[s.word(i)]):
+			i, operand = i+1, true
 		default:
 			i++
+			operand = false
 		}
 	}
 }

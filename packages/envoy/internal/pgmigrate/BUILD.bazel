@@ -76,6 +76,7 @@ go_test(
         "redaction_differential_test.go",
         "redaction_test.go",
         "relation_lists_generated_test.go",
+        "role_semantics_test.go",
         "scan_test.go",
         "scanl_test.go",
         "scope_semantics_test.go",

@@ -273,12 +273,15 @@
 // in object-name slots proved by statement classification, not by a preceding keyword. Referenced
 // tables remain structured targets of CREATE TABLE and ALTER TABLE column or constraint additions.
 // Clause recognition distinguishes qualified identifiers, aliases and nested expressions from
-// syntax keywords. Expression and SQL BEGIN ATOMIC scopes share one bounded reader: a complete
-// scope ends after its matching closer within the caller's interval; an unfinished scope never
-// becomes a successful overrun. Partial expression classification preserves mandatory relation,
-// schema and partition facts; an unread mandatory fact makes the statement Unclassified at every
-// table size. The generated oracle compares mandatory facts even where size classification remains
-// partial. A named type remains distinct from a compound built-in unless its full syntax matches.
+// syntax keywords. Routine headers establish the body boundary before delimiter matching, so
+// argument signatures and option values cannot open a SQL body. Query traversal distinguishes
+// expression starts from SELECT and RETURNING output labels. Expression and SQL BEGIN ATOMIC scopes
+// share one bounded reader: a complete scope ends after its matching closer within the caller's
+// interval; an unfinished scope never becomes a successful overrun. Partial expression
+// classification preserves mandatory relation, schema and partition facts; an unread mandatory
+// fact makes the statement Unclassified at every table size. The generated oracle compares
+// mandatory facts even where size classification remains partial. A named type remains distinct
+// from a compound built-in unless its full syntax matches.
 // [Overloads.Read] keeps deterministic top-level replacement semantics. [FunctionDefinitions] owns
 // possible executable-body candidates and type-name moves as an unordered set for each executing
 // piece. A later deterministic definition replaces a candidate only while its argument-type

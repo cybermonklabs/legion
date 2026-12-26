@@ -99,6 +99,12 @@ body: |-
   cannot hide inline keys or move statement boundaries. Compound built-in type syntax no longer
   rejects legal named types. Later-index trials judge entry-reachable conflict targets before
   same-piece rebinding and refuse unresolved intermediate targets.
+  Routine headers separate signatures and option values from SQL bodies, and query output labels
+  no longer hide ON CONFLICT targets. Independent-key survival is judged separately from target
+  rebinding, so an unrelated named CHECK drop preserves a guaranteed key without admitting a
+  dropped/recreated key or treating rollback-restored endpoint identities as continuous survival.
+  Function lookup visits only same-name overloads, avoiding repeated catalog-wide scans during
+  migration guard preparation while retaining definition order and type-move semantics.
 time: 2026-12-21T14:00:00Z
 custom:
   Issue: INFRA-9383

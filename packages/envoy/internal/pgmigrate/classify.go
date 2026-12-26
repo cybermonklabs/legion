@@ -54,7 +54,7 @@ func (s *stmt) expressionScope(i, b int) (end int, scoped, complete bool) {
 	if i >= b {
 		return b, false, false
 	}
-	closer, from := "", i+1
+	closer := ""
 	switch {
 	case s.punct(i, "("):
 		closer = ")"
@@ -62,17 +62,32 @@ func (s *stmt) expressionScope(i, b int) (end int, scoped, complete bool) {
 		closer = "]"
 	case s.scopeKeyword(i, "case"):
 		closer = "end"
-	case i+1 < b && s.scopeKeyword(i, "begin", "atomic"):
-		closer, from = "end", i+2
 	default:
 		return i, false, true
 	}
+	end, complete = s.boundedScope(i+1, b, closer, false)
+	return end, true, complete
+}
+
+func (s *stmt) boundedScope(from, b int, closer string, atomic bool) (int, bool) {
 	for j := from; j < b; {
 		if s.punct(j, closer) || closer == "end" && s.scopeKeyword(j, "end") {
-			return j + 1, true, true
+			return j + 1, true
 		}
-		if s.punct(j, ")") || s.punct(j, "]") {
-			return b, true, false
+		if atomic {
+			if s.punct(j, ";") {
+				j++
+				continue
+			}
+			end, complete := statementEnd(s.sql, s.toks[:b], j)
+			if !complete || end >= b {
+				return b, false
+			}
+			j = end + 1
+			continue
+		}
+		if s.punct(j, ";") || s.punct(j, ")") || s.punct(j, "]") {
+			return b, false
 		}
 		if closer != "end" && !s.punct(j, "(") && !s.punct(j, "[") {
 			j++
@@ -80,7 +95,7 @@ func (s *stmt) expressionScope(i, b int) (end int, scoped, complete bool) {
 		}
 		next, nested, closed := s.expressionScope(j, b)
 		if !closed {
-			return b, true, false
+			return b, false
 		}
 		if nested {
 			j = next
@@ -88,7 +103,7 @@ func (s *stmt) expressionScope(i, b int) (end int, scoped, complete bool) {
 			j++
 		}
 	}
-	return b, true, false
+	return b, false
 }
 
 func (s *stmt) find(from int, words ...string) int {
