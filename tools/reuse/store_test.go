@@ -893,10 +893,16 @@ func TestInvalidateKeepsTheCausePublishedFirstOfTwoRunningAtOnce(t *testing.T) {
 	}
 }
 
+// TestADirectoryStoreWithdrawsBesideItsRecordsWhenItsAnswersMoveTheWorkingDirectory holds a store
+// on an absolute root to writing where its records are while its answers move the working
+// directory under it. Dir reads no working directory at this head, so the test passes against the
+// root resolution it replaced too; it guards against a path joined against the directory of the
+// moment coming back.
 func TestADirectoryStoreWithdrawsBesideItsRecordsWhenItsAnswersMoveTheWorkingDirectory(t *testing.T) {
 	base, other := t.TempDir(), t.TempDir()
 	t.Chdir(base)
-	store := mustDir(t, "records")
+	records := filepath.Join(base, "records")
+	store := mustDir(t, records)
 	rec := recordOf("run-1", "h")
 	mustAdd(t, store, rec)
 	var moved error
@@ -917,10 +923,10 @@ func TestADirectoryStoreWithdrawsBesideItsRecordsWhenItsAnswersMoveTheWorkingDir
 	if dec := decideFrom(t, store, "h"); dec.Reuse || dec.Reason != ReasonInvalidated {
 		t.Fatalf("after the invalidation the record gives reuse=%t for %q, want a run for %q", dec.Reuse, dec.Reason, ReasonInvalidated)
 	}
-	if dec := decideFrom(t, mustDir(t, "records"), "h"); dec.Reuse {
+	if dec := decideFrom(t, mustDir(t, records), "h"); dec.Reuse {
 		t.Fatalf("a store opened afresh reuses the record for %q, want it withdrawn", dec.Reason)
 	}
-	held := dirUnitPath(filepath.Join(base, "records"), testUnit())
+	held := dirUnitPath(records, testUnit())
 	if !published(filepath.Join(held, invalidDirName, string(rec.ID)+recordSuffix)) {
 		t.Fatalf("the withdrawal of %s is not beside the record under %s", rec.ID, held)
 	}
@@ -929,24 +935,60 @@ func TestADirectoryStoreWithdrawsBesideItsRecordsWhenItsAnswersMoveTheWorkingDir
 	}
 }
 
-func TestADirectoryStoreMadeWithARelativeRootKeepsItWhenTheWorkingDirectoryMoves(t *testing.T) {
-	base, other := t.TempDir(), t.TempDir()
-	t.Chdir(base)
-	store := mustDir(t, "records")
-	if err := os.Chdir(other); err != nil {
-		t.Fatalf("Chdir: %v", err)
+// TestDirRefusesARootThatNamesNoOneDirectory holds Dir to an absolute root with no ".." element.
+// At a755aed1706 an invalidation through "<base>/child/../records", with child a link to another
+// directory, and one through "records" with PWD naming the working directory through such a link,
+// each returned no error, withdrew nothing, and left the record reusable.
+func TestDirRefusesARootThatNamesNoOneDirectory(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	for name, root := range map[string]string{
+		"a relative root": "records",
+		"a relative root under the one of the moment": "./records",
+		"no root at all": "",
+		"an absolute root through a parent element":      base + "/child/../records",
+		"an absolute root that ends in a parent element": base + "/..",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store, err := Dir(root)
+			if err == nil {
+				t.Fatalf("Dir(%q) takes the root and returns %v, want a refusal", root, store)
+			}
+			if store != nil {
+				t.Errorf("Dir(%q) refuses the root %q and returns the store %v", root, root, store)
+			}
+			if !strings.Contains(err.Error(), root) {
+				t.Errorf("Dir(%q) refuses it with %q, which does not name the root", root, err)
+			}
+		})
 	}
-	rec := recordOf("run-1", "h")
-	mustAdd(t, store, rec)
-	if got := runsOf(mustRecords(t, store).Records()); !slices.Equal(got, []string{rec.Run}) {
-		t.Fatalf("after the working directory moved the store holds %v, want the record of %s", got, rec.Run)
-	}
-	held := dirUnitPath(filepath.Join(base, "records"), testUnit())
-	if !published(filepath.Join(held, string(rec.ID)+recordSuffix)) {
-		t.Fatalf("the record of %s is not under %s", rec.Run, held)
-	}
-	if _, err := os.Stat(filepath.Join(other, "records")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the store wrote under the working directory of the moment: Stat = %v", err)
+}
+
+// TestDirTakesAnAbsoluteRootWhateverElseItsNamesHold holds the refusal above to the two forms it
+// is for, so a root whose names merely hold dots or a trailing separator is still a root a store
+// keeps records under.
+func TestDirTakesAnAbsoluteRootWhateverElseItsNamesHold(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	for name, root := range map[string]string{
+		"a name that begins with two dots": filepath.Join(base, "..records"),
+		"a name of three dots":             filepath.Join(base, "..."),
+		"a trailing separator":             base + "/records/",
+		"a here element":                   base + "/./records",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store, err := Dir(root)
+			if err != nil {
+				t.Fatalf("Dir(%q) = %v, want a store", root, err)
+			}
+			rec := recordOf("run-1", "h")
+			mustAdd(t, store, rec)
+			if got := runsOf(mustRecords(t, store).Records()); !slices.Equal(got, []string{rec.Run}) {
+				t.Fatalf("the store on %q holds %v, want the record of %s", root, got, rec.Run)
+			}
+		})
 	}
 }
 

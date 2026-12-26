@@ -27,5 +27,8 @@ go_test(
     embed = [":proof"],
     shards = 16,  # keep
     tools = ["lean"],  # keep
-    deps = ["//tools/reuse/proof/enum"],
+    deps = [
+        "//tools/reuse",
+        "//tools/reuse/proof/enum",
+    ],
 )
